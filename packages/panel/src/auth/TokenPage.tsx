@@ -24,7 +24,7 @@ import { Button } from "../ui/Button.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
@@ -570,7 +570,7 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
   return (
     <Page
       title={token?.name ?? "Agent token"}
-      description={token ? <CopyableId id={token.id} what="Token ID" /> : undefined}
+      description={token ? <CopyValue text={token.id} what="Token ID" long="unfold" /> : undefined}
       scope="you"
       eyebrow={<ScopeLabel scope="you" name={username} />}
       up={metaOf({ page: "token", token: tokenId }).parent}

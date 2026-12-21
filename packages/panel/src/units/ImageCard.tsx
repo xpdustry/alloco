@@ -16,7 +16,7 @@ import { RebuildButton } from "../projects/RebuildButton.tsx";
 import { announce } from "../ui/Announcer.tsx";
 import { Button } from "../ui/Button.tsx";
 import { CardBody } from "../ui/Card.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -40,8 +40,8 @@ const shortDigest = (digest: string, prefix = 12) => {
 
 function Row({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5 @max-sm/image:flex-row @max-sm/image:items-center @max-sm/image:gap-2">
-      <dt className="text-xs text-muted-foreground @max-sm/image:w-21 @max-sm/image:shrink-0">
+    <div className="flex min-w-0 flex-col gap-0.5 @max-sm/image:flex-row @max-sm/image:items-center @max-sm/image:gap-1.5">
+      <dt className="text-xs text-muted-foreground @max-sm/image:w-20 @max-sm/image:shrink-0">
         {label}
       </dt>
       <dd className="flex min-h-6 min-w-0 items-center gap-1 text-sm pointer-coarse:min-h-11">
@@ -55,7 +55,7 @@ function Row({ label, children }: { readonly label: string; readonly children: R
 function PinnedDigest({ digest }: { readonly digest: string }) {
   return (
     <Row label="Pinned digest">
-      <CopyableValue text={digest} shown={shortDigest(digest)} what="Image digest" truncate />
+      <CopyValue text={digest} shown={shortDigest(digest)} what="Image digest" />
     </Row>
   );
 }
@@ -256,20 +256,15 @@ function BuildRows({ build }: { readonly build: Build }) {
   return (
     <>
       <Row label="Source">
-        <CopyableValue
+        <CopyValue
           text={`${build.repository}@${build.ref}`}
           what="Repository and ref"
-          truncate
+          long="unfold"
         />
       </Row>
       {build.commit === null ? null : (
         <Row label="Commit">
-          <CopyableValue
-            text={build.commit}
-            shown={build.commit.slice(0, 7)}
-            what="Commit"
-            truncate
-          />
+          <CopyValue text={build.commit} shown={build.commit.slice(0, 7)} what="Commit" />
         </Row>
       )}
       {Object.keys(build.args).length === 0 ? null : (
@@ -319,7 +314,7 @@ function Image({
     <dl className="grid gap-x-3 gap-y-1 @sm/image:grid-cols-2 @sm/image:gap-y-2">
       {build === undefined ? (
         <Row label="Source">
-          <CopyableValue text={process.image} what="Image" truncate />
+          <CopyValue text={process.image} what="Image" long="unfold" />
         </Row>
       ) : (
         <BuildRows build={build} />

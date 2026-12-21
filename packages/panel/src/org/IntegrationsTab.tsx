@@ -19,7 +19,7 @@ import { CardBody } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -632,19 +632,19 @@ function IntegrationItem({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {integration.kind === "discord" ? (
             <span className="text-xs">
-              Webhook <CopyableValue what="Webhook ID" text={integration.address} />
+              Webhook <CopyValue what="Webhook ID" text={integration.address} long="unfold" />
             </span>
           ) : (
-            <CopyableValue what="Integration address" text={integration.address} />
+            <CopyValue what="Integration address" text={integration.address} long="unfold" />
           )}
           {integration.accessKeyId === null ? null : (
             <span className="text-xs">
-              Key <CopyableValue text={integration.accessKeyId} what="Access key ID" />
+              Key <CopyValue text={integration.accessKeyId} what="Access key ID" long="unfold" />
             </span>
           )}
           {integration.username === null ? null : (
             <span className="text-xs">
-              User <CopyableValue text={integration.username} what="Username" />
+              User <CopyValue text={integration.username} what="Username" long="unfold" />
             </span>
           )}
           <span className="inline-flex gap-1 text-xs desk:hidden">

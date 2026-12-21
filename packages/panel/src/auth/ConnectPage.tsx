@@ -11,7 +11,7 @@ import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
-import { CopyField } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { Page } from "../ui/Page.tsx";
@@ -56,7 +56,11 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
       <CardBody className="flex flex-col gap-5">
         <div className="flex flex-col gap-1.5 [&_code]:break-normal [&_code]:wrap-anywhere">
           <p className="text-sm">Run this command on the agent’s machine.</p>
-          <CopyField text={`alloco mcp setup --url ${globalThis.location.origin}`} what="Command" />
+          <CopyValue
+            text={`alloco mcp setup --url ${globalThis.location.origin}`}
+            what="Command"
+            long="frame"
+          />
         </div>
         <form
           className="flex flex-col gap-3"

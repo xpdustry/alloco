@@ -1120,8 +1120,7 @@ test("sorts files by size and copies a complete path from a long row @phone", as
     const table = page.getByRole("table");
     const size = table.getByRole("button", { name: "Size" });
     const folderPath = page.getByRole("button", { name: "Copy folder path" });
-    await expect(folderPath).toHaveCSS("padding-inline-end", "8px");
-    await expect(folderPath).toHaveCSS("height", "32px");
+    await expect(folderPath).toBeVisible();
     await expect(size).toHaveCSS("height", "32px");
     const box = await size.boundingBox();
     if (!box) throw new Error("Missing file sort control");

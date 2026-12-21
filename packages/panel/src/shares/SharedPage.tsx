@@ -11,7 +11,7 @@ import { OrgName } from "../org/ScopeName.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { CardBody } from "../ui/Card.tsx";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -57,7 +57,7 @@ function Incoming({
       {groups.length === 0 ? (
         <CardBody className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
           <p>Give another organisation this ID so they can share a server with you.</p>
-          <CopyableId id={org} what="Organisation ID" />
+          <CopyValue text={org} what="Organisation ID" long="unfold" />
         </CardBody>
       ) : (
         <>

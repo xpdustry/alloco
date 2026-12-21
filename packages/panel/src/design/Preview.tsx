@@ -7,7 +7,7 @@ import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { Button } from "../ui/Button.tsx";
 import { CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -73,7 +73,7 @@ export function Inspect({
         </Imprime>
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           {mobile ? <StatePill unit={unit} /> : <StateBadge unit={unit} />}
-          <CopyableId id={unit.id} />
+          <CopyValue text={unit.id} what="ID" />
         </div>
         {consoleOpen ? (
           <pre

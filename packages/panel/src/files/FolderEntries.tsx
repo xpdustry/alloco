@@ -14,7 +14,7 @@ import type { Schemas } from "../api/client.ts";
 import { replacedEntries, useExtractArchive } from "../api/files.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { copy } from "../ui/CopyButton.tsx";
+import { copy } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Table, Td, Tr, type Column } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -213,7 +213,7 @@ function Row({
             entry,
             write,
             {
-              copyPath: () => void copy(path, "Path", () => undefined),
+              copyPath: () => void copy(path, "Path"),
               download: () => downloadAs(unit, path, entry.name),
               extract: () => {
                 if (extract.isPending) return;

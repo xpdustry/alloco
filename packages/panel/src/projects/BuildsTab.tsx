@@ -22,7 +22,7 @@ import { withheld } from "../api/problem.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { countOf } from "../ui/count.ts";
 import { DataSize } from "../ui/DataSize.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -106,13 +106,8 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
         {build.commit !== null ? (
           <>
             <span className="shrink-0 desk:@sm:hidden">{shortCommit(build.commit)}</span>
-            <span className="relative z-10 hidden shrink-0 desk:@sm:inline-flex">
-              <CopyableValue
-                truncate
-                text={build.commit}
-                what="Commit"
-                shown={shortCommit(build.commit)}
-              />
+            <span className="hidden shrink-0 desk:@sm:inline-flex">
+              <CopyValue text={build.commit} what="Commit" shown={shortCommit(build.commit)} />
             </span>
           </>
         ) : null}

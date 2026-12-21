@@ -23,7 +23,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -132,15 +132,15 @@ function BuildDetails({ build }: { readonly build: Build }) {
         <dl className="mt-1 grid grid-cols-build-details items-baseline gap-x-3 gap-y-1">
           <dt className="text-muted-foreground">Repository</dt>
           <dd className="min-w-0">
-            <CopyableValue text={build.repository} what="Repository" />
+            <CopyValue text={build.repository} what="Repository" long="unfold" />
           </dd>
           <dt className="text-muted-foreground">Git ref</dt>
           <dd className="min-w-0">
-            <CopyableValue text={build.ref} what="Git ref" />
+            <CopyValue text={build.ref} what="Git ref" long="unfold" />
           </dd>
           <dt className="text-muted-foreground">Dockerfile</dt>
           <dd className="min-w-0">
-            <CopyableValue text={dockerfileLabel(build)} what="Dockerfile path" />
+            <CopyValue text={dockerfileLabel(build)} what="Dockerfile path" long="unfold" />
           </dd>
           {build.imageBytes !== null ? (
             <>
@@ -317,12 +317,7 @@ export function BuildLogSheet({
                 <span className="truncate">{build.ref}</span>
               </span>
               {build.commit ? (
-                <CopyableValue
-                  text={build.commit}
-                  what="Commit"
-                  shown={shortCommit(build.commit)}
-                  truncate
-                />
+                <CopyValue text={build.commit} what="Commit" shown={shortCommit(build.commit)} />
               ) : null}
               <span className="inline-flex items-center gap-3">
                 <span>

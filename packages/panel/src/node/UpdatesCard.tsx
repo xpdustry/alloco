@@ -15,7 +15,7 @@ import {
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -109,10 +109,10 @@ function Recovery({ record }: { readonly record: Status["record"] }) {
       <p>
         Run this on the host for the full <code>alloco update resume</code> command.
       </p>
-      <CopyableValue
+      <CopyValue
         text="docker exec alloco alloco update status"
         what="Recovery command"
-        className="font-semibold [&>span]:break-normal"
+        long="wrap"
       />
     </Callout>
   );
@@ -151,22 +151,22 @@ function Followed({
       return (
         <Callout tone="danger" raised title="The updater stopped before it began">
           Read why with{" "}
-          <CopyableValue text="docker logs alloco-updater" what="Updater log command" /> on the
-          host.
+          <CopyValue text="docker logs alloco-updater" what="Updater log command" long="wrap" /> on
+          the host.
         </Callout>
       );
     case "timed_out":
       return (
         <Callout tone="warning" title="The update has taken more than 3 minutes">
           <p>Check the updater log on the host.</p>
-          <CopyableValue
+          <CopyValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="font-semibold [&>span]:break-normal"
+            long="wrap"
           />
           <p>
             If the updater stopped before finishing, resume it with{" "}
-            <CopyableValue text="docker start alloco-updater" what="Resume command" />.
+            <CopyValue text="docker start alloco-updater" what="Resume command" long="wrap" />.
           </p>
         </Callout>
       );

@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useRetryDomain } from "../api/network.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -22,7 +22,7 @@ function Paths({ unit, domain }: { readonly unit: Unit; readonly domain: HttpDom
     <ul className="flex flex-col gap-1">
       {domain.routes.map((route) => (
         <li key={route.path} className="flex flex-wrap items-center gap-x-2">
-          <CopyableValue what="Path" text={route.path} />
+          <CopyValue what="Path" text={route.path} long="unfold" />
           <ArrowRight aria-hidden className="size-3.5 text-muted-foreground" />
           <span className="font-mono">
             {targets.find((target) => target.value === route.portId)?.label ?? route.portId}
@@ -140,12 +140,7 @@ export function DomainDetails({
           {domain.redirect !== null ? (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               Redirect {domain.redirect.status}
-              <CopyableValue
-                what="Redirect URL"
-                text={domain.redirect.to}
-                hint={domain.redirect.to}
-                truncate
-              />
+              <CopyValue what="Redirect URL" text={domain.redirect.to} long="unfold" />
               <span className="text-muted-foreground">
                 {domain.redirect.preservePath
                   ? "Keeps the original path"

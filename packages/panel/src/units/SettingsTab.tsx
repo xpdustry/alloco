@@ -8,7 +8,7 @@ import { paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { CopyableId, CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -39,14 +39,17 @@ function Runtime({ unit }: { readonly unit: Unit }) {
         value={unit.runtime.observedAt === null ? "Never" : <Time at={unit.runtime.observedAt} />}
       />
       <FieldRow label="Created" value={<Time at={unit.createdAt} />} />
-      <FieldRow label="Server ID" value={<CopyableId id={unit.id} what="Server ID" />} />
+      <FieldRow
+        label="Server ID"
+        value={<CopyValue text={unit.id} what="Server ID" long="unfold" />}
+      />
       <FieldRow
         label="Run ID"
         value={
           unit.runtime.runId === null ? (
             <Default>None</Default>
           ) : (
-            <CopyableId id={unit.runtime.runId} what="Run ID" />
+            <CopyValue text={unit.runtime.runId} what="Run ID" long="unfold" />
           )
         }
       />
@@ -85,14 +88,12 @@ function Arguments({
 }) {
   if (args === null) return <Default>Image default</Default>;
   if (args.length === 0) return <Default>None</Default>;
-  const shown = args.map(shownArg);
   return (
-    <CopyableValue
+    <CopyValue
       what={label}
       text={args.join("\n")}
-      line={shown.join(" ")}
-      hint={<span className="font-mono whitespace-pre-line">{shown.join("\n")}</span>}
-      truncate
+      shown={args.map(shownArg).join(" ")}
+      long="unfold"
     />
   );
 }
@@ -110,7 +111,7 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
       return (
         <span className={PARTS}>
           <span>Console</span>
-          <CopyableValue what="Console line" text={check.doneLine} truncate />
+          <CopyValue what="Console line" text={check.doneLine} long="unfold" />
         </span>
       );
     case "tcp":
@@ -119,7 +120,7 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
       return (
         <span className={PARTS}>
           <span>HTTP port {check.port}</span>
-          <CopyableValue what="Readiness path" text={check.path} truncate />
+          <CopyValue what="Readiness path" text={check.path} long="unfold" />
           <span className="text-muted-foreground">
             Expect {check.expectedStatus ?? "2xx or 3xx"}
           </span>
@@ -132,14 +133,14 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
   return (
     <>
       <FieldRow label="Image">
-        <CopyableValue text={process.image} what="Image" truncate />
+        <CopyValue text={process.image} what="Image" long="unfold" />
       </FieldRow>
       <FieldRow label="Pinned digest">
-        <CopyableValue
+        <CopyValue
           text={process.imageDigest}
           what="Image digest"
-          line={process.imageDigest.slice(process.imageDigest.lastIndexOf("@") + 1)}
-          truncate
+          shown={process.imageDigest.slice(process.imageDigest.lastIndexOf("@") + 1)}
+          long="unfold"
         />
       </FieldRow>
       <FieldRow label="Command">
@@ -152,11 +153,11 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
         {process.workingDir === null ? (
           <Default>Image default</Default>
         ) : (
-          <CopyableValue text={process.workingDir} what="Working directory" truncate />
+          <CopyValue text={process.workingDir} what="Working directory" long="unfold" />
         )}
       </FieldRow>
       <FieldRow label="User (UID:GID)">
-        <CopyableValue text={`${process.runsAs.uid}:${process.runsAs.gid}`} what="User" />
+        <CopyValue text={`${process.runsAs.uid}:${process.runsAs.gid}`} what="User" />
       </FieldRow>
       <FieldRow
         label="Shared memory"
@@ -172,7 +173,7 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
         {process.capAdd.length === 0 ? (
           <Default>None added</Default>
         ) : (
-          <CopyableValue text={process.capAdd.join(" ")} what="Capabilities" />
+          <CopyValue text={process.capAdd.join(" ")} what="Capabilities" long="unfold" />
         )}
       </FieldRow>
       <FieldRow
@@ -194,7 +195,7 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
                 key={entry.path}
                 className="flex min-h-8 min-w-0 items-center justify-between gap-3 text-sm pointer-coarse:min-h-11"
               >
-                <CopyableValue text={entry.path} what="Scratch path" truncate />
+                <CopyValue text={entry.path} what="Scratch path" long="unfold" />
                 <DataSize bytes={entry.sizeMiB * Bytes.MiB} />
               </li>
             ))}
@@ -275,7 +276,7 @@ function Mounts({
               </>
             }
           >
-            <CopyableValue text={mount.target} what="Mount path" truncate />
+            <CopyValue text={mount.target} what="Mount path" long="unfold" />
           </FieldRow>
         ))
       )}

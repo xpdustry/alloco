@@ -92,19 +92,19 @@ it("keeps a standalone copy action while hidden and copies the revealed text wit
     await act(async () => {
       await vi.waitFor(() => expect(button("Reveal")).not.toBeNull());
     });
-    expect(button("Copy")?.textContent).toBe("");
+    expect(button("Copy")?.textContent).toBe("Secret");
     expect(reveal).not.toHaveBeenCalled();
     await act(async () => button("Reveal")?.click());
-    const text = button("Copy")?.parentElement?.querySelector("code");
+    const text = button("Copy")?.querySelector<HTMLElement>("[data-slot=copy-text]");
     expect(text?.textContent).toBe(sample);
-    expect(text?.closest("button")).toBeNull();
+    expect(text?.closest("button")).toBe(button("Copy"));
     expect(button("Copy")?.getAttribute("aria-describedby")).toBe(text?.id);
     await act(async () => text?.click());
     expect(writeText).toHaveBeenCalledWith(sample);
     expect(reveal).toHaveBeenCalledTimes(1);
     await act(async () => button("Hide")?.click());
     expect(host.textContent).not.toContain("sample value");
-    expect(button("Copy")?.textContent).toBe("");
+    expect(button("Copy")?.textContent).toBe("Secret");
   } finally {
     await act(async () => root.unmount());
   }
@@ -201,7 +201,7 @@ it("marks the variables its recipe's fixed values hide, and warns as one is adde
   }
 });
 
-it("unfolds a clipped value on press and copies independently in either state", async () => {
+it("unfolds a cut value from its chevron and copies it from its text in either state", async () => {
   const width = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (
     this: HTMLElement,
   ) {

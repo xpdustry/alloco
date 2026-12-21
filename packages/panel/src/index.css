@@ -404,10 +404,40 @@
 @utility focus-ring-inset {
   @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:ring-inset;
 }
-/* Some phones select text on a single tap to look it up: a tap here copies instead. */
+/*
+ * A value and its copy glyph (ui/CopyValue.tsx). Its tint reaches 4px past the text on both sides, so
+ * the text still lines up with what is above it. In a `copy-room`, whose
+ * lines sit close together, touch gives each line 44px so that hit areas do not overlap.
+ * Some phones select text on a single tap to look it up: a tap here copies instead.
+ */
 @utility copy-value {
-  @apply touch-target pointer-coarse:select-none;
+  @apply touch-target relative z-2 inline-flex min-w-0 items-start gap-1 rounded-md px-1 text-left align-middle font-mono text-xs tracking-tight pointer-coarse:select-none;
   @apply cursor-copy focus-ring hover:bg-muted focus-visible:bg-muted motion-safe:transition-colors;
+  margin: var(--copy-rise, 0px) -0.25rem;
+  max-width: calc(100% + 0.5rem);
+  min-height: var(--copy-room, 1.5rem);
+  padding-block: calc((var(--copy-room, 1.5rem) - 1rem) / 2);
+  &:has(> svg:only-child) {
+    @apply w-6 justify-center;
+  }
+  &[data-framed] {
+    @apply mx-0 w-full max-w-full border border-border bg-background p-2 hover:bg-muted;
+  }
+}
+/* Unfolds the value beside it. On touch its own width is its hit area, so neither covers the other. */
+@utility copy-unfold {
+  @apply touch-target relative z-2 inline-flex w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:w-11;
+  height: var(--copy-room, 1.5rem);
+  margin: var(--copy-rise, 0px) 0 var(--copy-rise, 0px) 0.25rem;
+}
+@utility copy-room {
+  @media (pointer: coarse) {
+    --copy-room: 2.75rem;
+  }
+}
+/* Takes 20px of a dense line for its 24px paint, except where a `copy-room` gives it 44px. */
+@utility copy-tight {
+  --copy-rise: min(0px, var(--copy-room, 0px) - 0.125rem);
 }
 /* The active page's pip, on a sidebar entry's left edge (used as `before:pip`). */
 @utility pip {
@@ -782,7 +812,7 @@
   > :last-child {
     opacity: 0;
   }
-  [aria-expanded="true"] > & {
+  &[data-open] {
     grid-template-rows: 1fr;
     > :first-child {
       opacity: 0;

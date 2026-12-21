@@ -89,7 +89,7 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
               {
                 key: "copy",
                 label: "Duplicate",
-                icon: "copy",
+                icon: "duplicate",
                 onSelect: () => navigate(paths.newRecipe({ copy: recipe.id })),
                 ...refused,
               },

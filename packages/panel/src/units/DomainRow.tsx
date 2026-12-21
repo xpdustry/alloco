@@ -7,7 +7,7 @@ import { useReleaseDomain, useUpdateDomain } from "../api/network.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Td, Tr } from "../ui/DataTable.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -131,9 +131,7 @@ function Destination({ unit, domain, ports }: Pick<RowProps, "unit" | "domain" |
       <div className="flex items-center gap-2">
         <CornerUpRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <Badge tone="outline">{domain.redirect.status}</Badge>
-        <span className="relative z-10 min-w-0">
-          <CopyableValue what="Redirect URL" text={domain.redirect.to} truncate />
-        </span>
+        <CopyValue what="Redirect URL" text={domain.redirect.to} long="unfold" />
       </div>
     );
   }
@@ -246,7 +244,7 @@ export function DomainRow(props: RowProps) {
     <Disclosure.Root open={open} onOpenChange={setOpen} render={({ children }) => <>{children}</>}>
       <Tr
         className={cn(
-          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-1.5 @max-4xl:py-1.5 @max-4xl:pr-2 @max-4xl:pb-3 @max-4xl:pl-4 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0 @max-4xl:[&>td]:py-0",
+          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-1.5 @max-4xl:py-1.5 @max-4xl:pr-2 @max-4xl:pb-3 @max-4xl:pl-4 pointer-coarse:@max-4xl:gap-y-3 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0 @max-4xl:[&>td]:py-0",
           details && "border-b-0 @max-4xl:pb-1.5",
         )}
       >

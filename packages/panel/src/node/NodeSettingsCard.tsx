@@ -19,7 +19,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Input, Select } from "../ui/Field.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -360,10 +360,10 @@ function Outcome({ progress }: { readonly progress: UpdateProgress | undefined }
       return (
         <Callout tone="warning" title="The restart has not finished">
           <p>Read the updater's log on the host.</p>
-          <CopyableValue
+          <CopyValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="font-semibold [&>span]:break-normal"
+            long="wrap"
           />
         </Callout>
       );

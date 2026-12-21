@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { Schemas } from "../api/client.ts";
 import type { LogLevel } from "../api/system.ts";
 import { cn } from "../ui/cn.ts";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyAction } from "../ui/CopyValue.tsx";
 /**
  * One line of alloco's own log: a severity rail, its time, and what it says on one row. A request
  * line reads as `GET /path 200 14ms`; any other shows its message, its cause's first line and its
@@ -141,7 +141,7 @@ function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean
             </>
           )}
         </p>
-        <CopyButton text={entry.raw} what="Log line as JSON" />
+        <CopyAction text={entry.raw} what="JSON" />
       </div>
       {set.length === 0 ? null : (
         <dl className="grid grid-cols-1 gap-y-1 font-mono text-xs">

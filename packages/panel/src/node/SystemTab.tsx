@@ -12,7 +12,7 @@ import {
 } from "../api/system.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue, CopyButton } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -111,7 +111,7 @@ function Status({ status }: { readonly status: Schemas["SystemStatus"] }) {
       />
       <FieldRow label="Gateway image">
         {container.image ? (
-          <CopyableValue text={container.image} what="Gateway image" truncate />
+          <CopyValue text={container.image} what="Gateway image" long="unfold" />
         ) : (
           <span className="text-sm text-muted-foreground">None</span>
         )}
@@ -142,13 +142,16 @@ function BackupRow({
           <Time at={backup.createdAt} />
           <Badge tone={kind.tone}>{kind.label}</Badge>
         </div>
-        <div className="mt-1.5 flex flex-wrap gap-2">
-          <CopyButton text={backup.id} what="Backup ID">
-            ID
-          </CopyButton>
-          <CopyButton text={backup.sha256} what="SHA-256">
+        <div className="flex flex-wrap items-center gap-x-4 text-xs text-muted-foreground copy-room">
+          <CopyValue text={backup.id} what="Backup ID" />
+          <span className="inline-flex min-w-0 items-center gap-1.5">
             SHA-256
-          </CopyButton>
+            <CopyValue
+              text={backup.sha256}
+              shown={`${backup.sha256.slice(0, 12)}…`}
+              what="SHA-256"
+            />
+          </span>
         </div>
       </Td>
       <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">

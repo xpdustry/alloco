@@ -129,7 +129,7 @@ function CardActions({
   if (role.builtIn) {
     return (
       <GatedButton gate={duplicate} size="toolbar" onClick={() => onAsk("duplicate")}>
-        <Icon name="copy" />
+        <Icon name="duplicate" />
         Duplicate
       </GatedButton>
     );

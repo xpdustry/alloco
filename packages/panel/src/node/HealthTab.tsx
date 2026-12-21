@@ -16,7 +16,7 @@ import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
 import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -487,9 +487,11 @@ function Addresses() {
           {node.addresses.length === 0 ? (
             <span className="text-sm text-muted-foreground">None</span>
           ) : (
-            node.addresses.map((address) => (
-              <CopyableValue key={address} text={address} what="Public address" />
-            ))
+            <div className="flex min-w-0 flex-wrap justify-end gap-x-3 pointer-coarse:gap-y-5">
+              {node.addresses.map((address) => (
+                <CopyValue key={address} text={address} what="Public address" long="unfold" />
+              ))}
+            </div>
           )}
         </FieldRow>
       )}

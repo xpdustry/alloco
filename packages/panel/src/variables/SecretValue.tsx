@@ -1,6 +1,6 @@
 /** Secret variable cell. Plaintext lives only in component state (never in TanStack Query) and clears on hide, unmount, or loss of reveal permission. */
 import { Eye, EyeOff } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -8,47 +8,11 @@ import { problemText } from "../api/problem.ts";
 import { revealSecret, type VariableOwner } from "../api/variables.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { copy, CopyField, CopyMark } from "../ui/CopyButton.tsx";
+import { copy, CopyTarget, CopyValue } from "../ui/CopyValue.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { SecretReveal } from "./reveal.ts";
-
-function IconAction({
-  tip,
-  label,
-  busy,
-  disabled,
-  pressed,
-  onClick,
-  children,
-}: {
-  readonly tip: string;
-  readonly label: string;
-  readonly busy: boolean;
-  readonly disabled: boolean;
-  readonly pressed?: boolean;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-}) {
-  return (
-    <Tooltip content={tip}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="text-muted-foreground"
-        aria-label={label}
-        aria-pressed={pressed}
-        loading={busy}
-        disabled={disabled}
-        onClick={onClick}
-      >
-        {children}
-      </Button>
-    </Tooltip>
-  );
-}
 
 export const SECRET_BADGE = (
   <Badge tone="outline">
@@ -78,31 +42,36 @@ function RevealableSecret({
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- holds the revealed plaintext only while mounted: unmounting drops it and any reveal response still in flight.
   useEffect(() => reveal.release, [reveal]);
   const { shown, busy, copied } = useSyncExternalStore(reveal.subscribe, reveal.getSnapshot);
-  const copyValue = () => void reveal.copyOut();
   return (
     <>
-      {shown === null ? SECRET_BADGE : <CopyField compact text={shown} what={name} />}
-      <IconAction
-        tip={shown === null ? "Reveal" : "Hide"}
-        label={shown === null ? `Reveal ${name}` : `Hide ${name}`}
-        pressed={shown !== null}
-        busy={busy === "reveal"}
-        disabled={busy !== null}
-        onClick={() => void reveal.toggle()}
-      >
-        {shown === null ? <Eye /> : <EyeOff />}
-      </IconAction>
       {shown === null ? (
-        <IconAction
-          tip={copied ? "Copied" : "Copy"}
-          label={`Copy ${name}`}
-          busy={busy === "copy"}
+        <CopyTarget
+          aria-label={`Copy ${name}`}
+          copied={copied}
           disabled={busy !== null}
-          onClick={copyValue}
+          onClick={() => void reveal.copyOut()}
+          className="items-center py-0"
         >
-          <CopyMark copied={copied} />
-        </IconAction>
-      ) : null}
+          {SECRET_BADGE}
+        </CopyTarget>
+      ) : (
+        <CopyValue text={shown} what={name} long="wrap" />
+      )}
+      <Tooltip content={shown === null ? "Reveal" : "Hide"}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="text-muted-foreground"
+          aria-label={shown === null ? `Reveal ${name}` : `Hide ${name}`}
+          aria-pressed={shown !== null}
+          loading={busy === "reveal"}
+          disabled={busy !== null}
+          onClick={() => void reveal.toggle()}
+        >
+          {shown === null ? <Eye /> : <EyeOff />}
+        </Button>
+      </Tooltip>
     </>
   );
 }
@@ -120,7 +89,7 @@ export function SecretValue({
     { strict: true },
   );
   return (
-    <span className="flex min-w-0 items-center gap-1">
+    <span className="flex min-w-0 items-center gap-1 pointer-coarse:gap-3">
       {allowed.allowed ? (
         <RevealableSecret
           key={`${owner.kind}:${owner.id}:${variable.key}`}

@@ -7,7 +7,7 @@ import { useEdit } from "../api/seen.ts";
 import { BackupPolicies } from "../backups/Policies.tsx";
 import { navigate } from "../navigation/router.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Input } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -68,7 +68,7 @@ function NameGroup({ organisation }: { readonly organisation: Organisation }) {
         </FieldRow>
         <FieldRow label="ID" description="Use it in the CLI and API.">
           <span className="min-w-0 font-mono text-xs">
-            <CopyableId id={organisation.id} what="Organisation ID" />
+            <CopyValue text={organisation.id} what="Organisation ID" long="unfold" />
           </span>
         </FieldRow>
         <FieldRow label="Created">

@@ -8,8 +8,7 @@ import { domainsQuery } from "../api/network.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
 import { answered, dataOf, failureOf, remoteOf } from "../api/remote.ts";
 import { cn } from "../ui/cn.ts";
-import { useCopy } from "../ui/CopyButton.tsx";
-import { Tooltip as Root, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { formatHostPort } from "./addressFormat.ts";
 import { certificateState, directAddress, directDomainOf } from "./domains.ts";
 
@@ -228,18 +227,6 @@ export const addressStatus = (
   return null;
 };
 
-const lowerLead = (text: string) =>
-  /^[A-Z]{2,}\b/u.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
-
-const addressDetail = (address: AddressSummary): string => {
-  const status = addressStatus(address);
-  if (status !== null) return lowerLead(status);
-  if (address.kind === "port" && address.protocol !== null && address.protocol !== undefined) {
-    return `public ${address.protocol.toUpperCase()} port`;
-  }
-  return ADDRESS_WORD[address.kind].toLowerCase();
-};
-
 function AddressIcon({
   kind,
   certificate,
@@ -251,7 +238,10 @@ function AddressIcon({
   return (
     <span
       data-certificate={certificate ?? undefined}
-      className={cn("inline-flex shrink-0 [&_svg]:size-3.5", addressIconTone(kind, certificate))}
+      className={cn(
+        "mt-px inline-flex shrink-0 [&_svg]:size-3.5",
+        addressIconTone(kind, certificate),
+      )}
     >
       <Glyph aria-hidden />
     </span>
@@ -265,53 +255,26 @@ export function AddressLine({
   readonly address: AddressSummary;
   readonly className?: string;
 }) {
-  const { copied: done, onClick } = useCopy(address.text, "Address");
   const port = address.kind !== "domain" ? /:[0-9]+$/u.exec(address.text)?.[0] : undefined;
-  const status = addressStatus(address);
   return (
-    <span className={cn("flex min-w-0", className)}>
-      <Root>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label={`Copy ${address.text}, ${ADDRESS_WORD[address.kind].toLowerCase()}`}
-              aria-description={status ?? undefined}
-              data-copied={done ? "" : undefined}
-              className={cn(
-                "copy-value relative z-10 -my-1 -ml-1 flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1",
-                done && "text-success-foreground",
-              )}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onClick();
-              }}
-            />
-          }
-        >
-          <AddressIcon kind={address.kind} certificate={address.certificate} />
-          <span
-            className={cn(
-              "truncate font-mono text-xs tracking-tight",
-              address.kind === "inside" && !done && "text-muted-foreground",
-              port !== undefined && "flex min-w-0",
-            )}
-          >
-            {port === undefined ? (
-              address.text
-            ) : (
-              <>
-                <span className="truncate">{address.text.slice(0, -port.length)}</span>
-                <span className="shrink-0">{port}</span>
-              </>
-            )}
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>
-          {done ? "Copied" : `Copy ${address.text} (${addressDetail(address)})`}
-        </TooltipContent>
-      </Root>
+    <span className={cn("flex min-w-0 copy-tight", className)}>
+      <CopyValue
+        text={address.text}
+        what="Address"
+        label={`Copy ${address.text}, ${ADDRESS_WORD[address.kind].toLowerCase()}`}
+        note={addressStatus(address) ?? undefined}
+        icon={<AddressIcon kind={address.kind} certificate={address.certificate} />}
+        className={address.kind === "inside" ? "text-muted-foreground" : undefined}
+        shown={
+          // The port stays whole: without it the address leads elsewhere.
+          port === undefined ? undefined : (
+            <span className="flex min-w-0">
+              <span className="truncate">{address.text.slice(0, -port.length)}</span>
+              <span className="shrink-0">{port}</span>
+            </span>
+          )
+        }
+      />
     </span>
   );
 }

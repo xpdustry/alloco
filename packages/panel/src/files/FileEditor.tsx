@@ -22,7 +22,7 @@ import { guarded, useLeaveGuard } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { isSaveShortcut } from "../ui/CodeArea.tsx";
-import { copy } from "../ui/CopyButton.tsx";
+import { copy } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -599,7 +599,7 @@ function Editor({
         recheck={recheck}
         onClose={() => guarded(onClose)}
         onCompare={() => setComparing(true)}
-        onCopy={() => void copy(view.text, "Text", () => undefined)}
+        onCopy={() => void copy(view.text, "Text")}
         onSaveAs={() => onSaveAs(true)}
         onDownload={() => downloadAs(unit, path, nameOf(path))}
         onReload={() => {
@@ -775,7 +775,7 @@ const fileEntries = ({
     {
       key: "saveAs",
       label: "Save as…",
-      icon: "copy",
+      icon: "duplicate",
       group: "file",
       disabled: !write.allowed,
       reason: write.reason,

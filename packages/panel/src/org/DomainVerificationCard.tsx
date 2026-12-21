@@ -5,7 +5,7 @@ import { type Capability, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { orgDomainVerificationQuery, useRevokeProvenZone } from "../api/network.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -92,7 +92,7 @@ function Body({
         <span className="font-mono text-xs">_alloco-verify.&lt;zone&gt;</span>
       </FieldRow>
       <FieldRow label="Record value">
-        <CopyableValue text={verification.zoneRecordValue} what="TXT value" truncate />
+        <CopyValue text={verification.zoneRecordValue} what="TXT value" long="unfold" />
       </FieldRow>
       <Zones org={org} zones={verification.zones} gate={gate} />
     </>

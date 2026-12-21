@@ -295,8 +295,8 @@ function PortRow({
   readonly onRemove: () => void;
 }) {
   return (
-    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 phone:[&_.copy-value]:my-0 @max-xl:[&>td]:px-4">
-      <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0">
+    <Tr className="copy-room @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 @max-xl:[&>td]:px-4">
+      <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0 pointer-coarse:py-0">
         <AccessCell port={port} domains={domains} access={access} />
       </Td>
       <Td className="@max-xl:col-start-1 @max-xl:row-start-2 @max-xl:h-auto @max-xl:min-w-0 @max-xl:pr-0">

@@ -2,7 +2,7 @@ import { Check, Eye, EyeOff } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 
 import { cn } from "../ui/cn.ts";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyBeside } from "../ui/CopyValue.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { passwordStrength, type StrengthTone } from "./passwordStrength.ts";
@@ -93,7 +93,7 @@ export function PasswordInput({
       <InputGroup className={className}>
         <InputGroupInput {...props} type={visible ? "text" : "password"} value={value} />
         <InputGroupAddon align="inline-end">
-          {copyable && value !== "" ? <CopyButton text={value} what={toggleSubject} /> : null}
+          {copyable && value !== "" ? <CopyBeside text={value} what={toggleSubject} /> : null}
           <Button
             type="button"
             variant="ghost"

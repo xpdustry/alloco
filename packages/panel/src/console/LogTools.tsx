@@ -15,7 +15,7 @@ import type { ReactNode } from "react";
 import { Button } from "../ui/Button.tsx";
 import { PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
-import { copy } from "../ui/CopyButton.tsx";
+import { copy } from "../ui/CopyValue.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -54,7 +54,7 @@ function Options({
   readonly lines: ReadonlyArray<LogEntry>;
   readonly live: ConsoleControls | undefined;
 }) {
-  const copyLogs = () => void copy(logsText(lines), "Logs", () => {});
+  const copyLogs = () => void copy(logsText(lines), "Logs");
   if (!compact && live === undefined) {
     return (
       <Tooltip content="Copy logs">

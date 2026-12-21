@@ -1,5 +1,5 @@
 import type { Schemas } from "../api/client.ts";
-import { CopyableValue, CopyField } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Table, Td, Tr } from "../ui/DataTable.tsx";
 import { Group } from "../ui/Group.tsx";
 
@@ -21,7 +21,7 @@ export function BuiltinValue({
       ) : picker ? (
         <code className="truncate text-muted-foreground">{row.value}</code>
       ) : (
-        <CopyableValue what={`${row.key} value`} text={row.value} truncate />
+        <CopyValue what={`${row.key} value`} text={row.value} long="unfold" />
       )}
       {row.fixed ? (
         <span className="text-muted-foreground">Recipe sets the environment value</span>
@@ -52,10 +52,10 @@ export function BuiltinVariables({ rows }: { readonly rows: readonly Builtin[] }
         {rows.map((row) => (
           <Tr
             key={row.key}
-            className="@max-xl:grid @max-xl:gap-y-0.5 @max-xl:px-4 @max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:min-w-0 @max-xl:[&>td]:px-0"
+            className="copy-room @max-xl:grid @max-xl:gap-y-0.5 @max-xl:px-4 @max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:min-w-0 @max-xl:[&>td]:px-0"
           >
             <Td>
-              <CopyField compact text={row.key} what={`${row.key} name`} />
+              <CopyValue text={row.key} what={`${row.key} name`} long="unfold" />
             </Td>
             <Td className="py-1 @max-xl:pt-0">
               <BuiltinValue row={row} />

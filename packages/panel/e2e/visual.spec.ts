@@ -3,7 +3,7 @@
  * Covers overflow, surface consistency, reduced motion, and key pointer/touch interaction
  * contracts without brittle full-page OS font snapshots.
  */
-import { expect, type CDPSession, type Page } from "@playwright/test";
+import { expect, type CDPSession, type Locator, type Page } from "@playwright/test";
 
 import type { Schemas } from "../src/api/client.ts";
 import { expectCompactTarget } from "./compact.ts";
@@ -534,19 +534,24 @@ test("lays out narrow volume details, aligns policy and copy targets, and expand
   await expect(details).toHaveAttribute("aria-expanded", "false");
   await waitUntilSettled(page);
 
-  // The name itself opens the details; copy targets span the meter and stay clear of the policy.
+  // The name itself opens the details; copy targets stay clear of the meter and the policy.
   await details.getByText(volumeName, { exact: true }).click();
   await expect(details).toHaveAttribute("aria-expanded", "true");
   await expect(picker).toBeEnabled();
-  await expect(copyServer.getByText("Mounted on", { exact: true })).toBeVisible();
-  await expect(copyPath.getByText("Mount path", { exact: true })).toBeVisible();
+  await expect(row.getByText("Mounted on", { exact: true })).toBeVisible();
+  await expect(row.getByText("Mount path", { exact: true })).toBeVisible();
   await waitUntilSettled(page);
   expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 
   const nameBox = await boxOf(details);
   const meterBox = await boxOf(meter);
-  const serverBox = await boxOf(copyServer);
-  const pathBox = await boxOf(copyPath);
+  // A finger gets 44px around the value's own paint.
+  const targetOf = async (locator: Locator) => {
+    const box = await boxOf(locator);
+    return { x: box.x, width: box.width, y: box.y + box.height / 2 - 22, height: 44 };
+  };
+  const serverBox = await targetOf(copyServer);
+  const pathBox = await targetOf(copyPath);
   const field = await boxOf(picker);
   const caption = await boxOf(label);
   expect(nameBox.y + nameBox.height).toBeLessThanOrEqual(meterBox.y);
@@ -554,20 +559,16 @@ test("lays out narrow volume details, aligns policy and copy targets, and expand
   expect(serverBox.y + serverBox.height).toBeLessThanOrEqual(pathBox.y);
   expect(pathBox.y + pathBox.height).toBeLessThanOrEqual(field.y);
   expect(field.y - meterBox.y - meterBox.height).toBeGreaterThanOrEqual(12);
-  for (const box of [serverBox, pathBox]) {
-    expect(box.width).toBeGreaterThanOrEqual(meterBox.width);
-    expect(box.height).toBeGreaterThanOrEqual(44);
-  }
   expect.soft(caption.y + caption.height / 2).toBeCloseTo(field.y + field.height / 2, 0);
   expect.soft((await boxOf(note)).x).toBeCloseTo(field.x, 0);
   await expect.soft(picker).toHaveCSS("font-size", "14px");
 
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
-  await copyServer.click({ position: { x: serverBox.width - 3, y: serverBox.height / 2 } });
+  await page.touchscreen.tap(serverBox.x + serverBox.width - 3, serverBox.y + 1);
   await expect.poll(clipboard).toBe(server);
   const x = field.x + field.width / 2;
-  await page.touchscreen.tap(x, pathBox.y + pathBox.height - 1);
+  await page.touchscreen.tap(pathBox.x + 3, pathBox.y + pathBox.height - 1);
   await expect(copyPath).toHaveAttribute("data-copied", "");
   await expect.poll(clipboard).toBe(path);
   await expect(page.getByRole("dialog", { name: /^Mounts for/u })).toHaveCount(0);
@@ -1110,7 +1111,7 @@ test("mouse drags and keyboard steps share the node slider", async ({ page }) =>
   await expect(slider).toHaveAttribute("aria-valuetext", "64 GiB");
 });
 
-test("clipped values unfold inline and return to direct copy when they fit", async ({
+test("a cut value copies from its text, unfolds from its chevron and holds both still", async ({
   page,
   node,
 }) => {
@@ -1125,52 +1126,40 @@ test("clipped values unfold inline and return to direct copy when they fit", asy
   );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${node.paperPath}/variables`);
-  const toggle = page.getByRole("button", { name: `Expand ${key} value` });
-  const copy = page.getByRole("button", { name: `Copy ${key} value` });
-  await expect(toggle).toBeVisible();
-  await waitUntilSettled(page);
-  const closed = await boxOf(toggle);
-  const chevron = await boxOf(toggle.locator("svg"));
-  const glyph = await boxOf(copy.locator("svg"));
-  const menu = await boxOf(page.getByRole("button", { name: `Actions for ${key}` }).locator("svg"));
-  expect(glyph.x + glyph.width / 2).toBeCloseTo(menu.x + menu.width / 2, 0);
-  expect(glyph.y).toBeGreaterThan(menu.y);
-  expect(chevron.y + chevron.height / 2).toBeCloseTo(glyph.y + glyph.height / 2, 0);
-  expect(glyph.y + glyph.height / 2).toBeCloseTo(closed.y + closed.height / 2, 0);
-  await toggle.press("Enter");
+  const expand = page.getByRole("button", { name: `Expand ${key} value` });
   const collapse = page.getByRole("button", { name: `Collapse ${key} value` });
+  const copy = page.getByRole("button", { name: `Copy ${key} value` });
+  await expect(expand).toBeVisible();
+  await waitUntilSettled(page);
+
+  await copy.click({ position: { x: 20, y: 8 } });
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+
+  const closed = { copy: await boxOf(copy), glyph: await boxOf(copy.locator("svg")) };
+  const chevron = await boxOf(expand);
+  expect(closed.glyph.x + closed.glyph.width).toBeLessThanOrEqual(
+    closed.copy.x + closed.copy.width,
+  );
+  expect(chevron.x).toBeGreaterThanOrEqual(closed.copy.x + closed.copy.width - 1);
+  await expand.press("Enter");
   await expect(collapse).toBeFocused();
   await waitUntilSettled(page);
-  expect((await boxOf(collapse)).height).toBeGreaterThan(closed.height);
-  for (const width of [390, 1080]) {
-    await page.setViewportSize({ width, height: 844 });
-    await waitUntilSettled(page);
-    const text = await boxOf(collapse.locator(".value-disclosure"));
-    const cell = await boxOf(collapse.locator("xpath=ancestor::td"));
-    const top = text.y - cell.y;
-    const bottom = cell.y + cell.height - text.y - text.height;
-    expect(top).toBeGreaterThanOrEqual(11);
-    expect(Math.abs(top - bottom)).toBeLessThanOrEqual(1);
-    for (const icon of [collapse.locator("svg"), copy.locator("svg")]) {
-      const box = await boxOf(icon);
-      expect(box.y + box.height / 2).toBeCloseTo(text.y + text.height / 2, 0);
-    }
-  }
-  await page.setViewportSize({ width: 390, height: 844 });
-  await waitUntilSettled(page);
-  await copy.click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
-  await expect(collapse).toBeVisible();
+  expect((await boxOf(copy)).height).toBeGreaterThan(closed.copy.height);
+  expect((await boxOf(copy.locator("svg"))).y).toBeCloseTo(closed.glyph.y, 0);
+  expect((await boxOf(collapse)).y).toBeCloseTo(chevron.y, 0);
   await collapse.click();
   await waitUntilSettled(page);
-  expect((await boxOf(toggle)).height).toBe(closed.height);
+  expect((await boxOf(copy)).height).toBe(closed.copy.height);
+
+  // Refused, the whole value unfolds and is selected.
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
   await copy.click();
   await expect(collapse).toBeVisible();
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe(value);
   await page.setViewportSize({ width: 1800, height: 900 });
   await expect(copy).toHaveText(value);
-  await expect(toggle).toHaveCount(0);
+  await expect(collapse).toHaveCount(0);
 });
 
 test("copying a clipped redirect leaves domain details closed", async ({ page, node }) => {

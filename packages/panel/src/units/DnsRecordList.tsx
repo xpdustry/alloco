@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { nodeIdentityQuery } from "../api/node.ts";
 import { answered, remoteOf } from "../api/remote.ts";
 import { Callout } from "../ui/Callout.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import type { DnsRecord } from "./dns.ts";
 
@@ -21,11 +21,11 @@ function RecordLine({ record }: { readonly record: DnsRecord }) {
       <span className="flex min-w-0 flex-1 flex-col gap-x-3 sm:flex-row">
         <span className="min-w-0 sm:flex-1">
           <span className="sr-only">Name: </span>
-          <CopyableValue text={record.name} what={`${what} name`} truncate />
+          <CopyValue text={record.name} what={`${what} name`} long="unfold" />
         </span>
         <span className="min-w-0 sm:flex-1">
           <span className="sr-only">Value: </span>
-          <CopyableValue text={record.value} what={`${what} value`} truncate />
+          <CopyValue text={record.value} what={`${what} value`} long="unfold" />
         </span>
       </span>
     </li>

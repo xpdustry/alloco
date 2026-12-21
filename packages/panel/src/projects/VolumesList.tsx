@@ -13,7 +13,7 @@ import { useVolumeTransfers } from "../backups/VolumeTransfers.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
-import { copy, CopyableValue } from "../ui/CopyButton.tsx";
+import { copy, CopyValue } from "../ui/CopyValue.tsx";
 import { countOf } from "../ui/count.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -184,7 +184,7 @@ function VolumeActions({
       key: "copy-name",
       label: "Copy volume name",
       icon: "copy",
-      onSelect: () => void copy(volume.name, "Volume name", () => undefined),
+      onSelect: () => void copy(volume.name, "Volume name"),
     });
   }
   return (
@@ -277,7 +277,7 @@ function VolumeRow({
       {compact ? (
         <VolumeTrigger volume={volume} />
       ) : (
-        <CopyableValue what="Volume name" text={volume.name} truncate />
+        <CopyValue what="Volume name" text={volume.name} long="unfold" />
       )}
       {/* The trigger spans the compact row. Only independent controls sit above it. */}
       <div className="min-w-0 @max-2xl:col-span-2 @max-2xl:grid @max-2xl:min-h-11 @max-2xl:items-center @2xl:col-start-3 @2xl:row-start-1 @max-2xl:[&_.cursor-help]:no-underline @max-2xl:[&_button]:relative @max-2xl:[&_button]:z-2">

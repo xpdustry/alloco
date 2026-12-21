@@ -24,7 +24,7 @@ import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue, CopyField } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, FormLabel, Select } from "../ui/Field.tsx";
@@ -281,7 +281,11 @@ function InviteLink({
           <InviteScopeList home={home} scopes={scopes} className="mt-2 max-h-36 overflow-y-auto" />
         ) : null}
       </div>
-      <CopyField text={inviteLinkOf(globalThis.location.origin, made.code)} what="Invite link" />
+      <CopyValue
+        text={inviteLinkOf(globalThis.location.origin, made.code)}
+        what="Invite link"
+        long="frame"
+      />
       {list.state === "denied" ? (
         <p className="mt-3 text-xs text-muted-foreground">
           You can’t view the organisation’s invites. After closing, ask an organisation owner to
@@ -892,7 +896,7 @@ function InviteRow({
         <div className="mt-1 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
           Created by{" "}
           {author === undefined ? (
-            <CopyableValue text={invite.createdBy} truncate what="Creator ID" />
+            <CopyValue text={invite.createdBy} what="Creator ID" />
           ) : (
             <span className="max-w-full truncate">{author}</span>
           )}
