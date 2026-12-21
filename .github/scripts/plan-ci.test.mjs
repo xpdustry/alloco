@@ -30,6 +30,17 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   NodeAssert.deepEqual(mixed.labs, install);
   NodeAssert.deepEqual(plan(["packages/server/src/cli/recipe/Offline.ts"]).labs, install);
   NodeAssert.equal(plan(["docker/gateway.Dockerfile"]).labs[0], "*");
+  const action = plan(["action.yml", "action/deploy.sh"]);
+  NodeAssert.equal(action.check_mode, "full");
+  NodeAssert.deepEqual(action.tests, []);
+  NodeAssert.ok(!action.cli && !action.smoke && !action.image_alloco);
+  const skill = plan([".agents/skills/deploy-from-github-actions/SKILL.md"]);
+  NodeAssert.equal(skill.check_mode, "full");
+  NodeAssert.deepEqual(skill.tests, [
+    "packages/server/src/app/McpHttp.test.ts",
+    "packages/server/src/mcp/Skills.test.ts",
+  ]);
+  NodeAssert.ok(skill.cli && skill.image_alloco && !skill.smoke);
 });
 
 await NodeTest.test("unknown, shared, empty and unreadable diffs run the full suite", () => {

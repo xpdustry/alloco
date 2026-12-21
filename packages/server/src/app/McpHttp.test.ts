@@ -24,6 +24,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpHttp from "#api/McpHttp.ts";
 import * as LogFile from "#host/LogFile.ts";
+import * as Skills from "#mcp/Skills.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { freePort } from "#test/Ports.ts";
 
@@ -457,6 +458,46 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
       }).pipe(Effect.scoped),
     );
 
+    it.effect.each([McpProtocol.v2026_07_28, McpProtocol.v2025_11_25])(
+      "publishes agent skills over $protocolVersion with verified digests",
+      (protocol) =>
+        Effect.gen(function* () {
+          const { mint } = yield* admin;
+          const token = yield* mint("as-me");
+          const origin = yield* Origin;
+          // Effect's MCP client stands in for any other here; experimental, as the server side was.
+          // @effect-diagnostics-next-line experimentalApiUsage:off
+          const connected = McpClient.layerHttp({
+            name: "alloco-skills-test",
+            version: "0",
+            url: `${origin}${McpHttp.PATH}`,
+            protocol,
+            extensions: { skills: true },
+            headers: { authorization: `Bearer ${token.secret}` },
+          });
+          const services = yield* Layer.build(connected);
+          // @effect-diagnostics-next-line experimentalApiUsage:off
+          const client = Context.get(services, McpClient.McpClient);
+          const skills = yield* client.listSkills();
+          const deploy = skills.find((entry) => entry.uri === Skills.DEPLOY_GITHUB_ACTION_URI);
+          assert.isDefined(deploy);
+          if (deploy === undefined) return;
+          assert.strictEqual(deploy.frontmatter.name, "deploy-from-github-actions");
+          const fetched = yield* client.getSkill({ uri: Skills.DEPLOY_GITHUB_ACTION_URI });
+          assert.deepStrictEqual(fetched, deploy);
+          const read = yield* client.readSkillResource({
+            skill: deploy,
+            uri: Skills.DEPLOY_GITHUB_ACTION_URI,
+          });
+          assert.strictEqual(read.contents.length, 1);
+          const [first] = read.contents;
+          assert.isDefined(first);
+          if (first === undefined || !("text" in first)) return;
+          assert.include(first.text, "xpdustry/alloco");
+          assert.include(first.text, "power.update");
+        }).pipe(Effect.scoped),
+    );
+
     it.effect("stops waiting when the client goes away, and the operation goes on", () =>
       Effect.gen(function* () {
         const { mint, archiving } = yield* admin;
@@ -550,7 +591,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
       }),
     );
 
-    it.effect("takes an initialize of at most 64 KiB", () =>
+    it.effect("takes an initialize of at most 64 KiB, even with a 2026-07-28 header", () =>
       Effect.gen(function* () {
         const { mint } = yield* admin;
         const token = yield* mint("as-me");
@@ -558,6 +599,12 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
         const refused = yield* mcp(padded, bearer(token.secret));
         assert.strictEqual(refused.status, 413);
         assert.isUndefined(refused.headers["mcp-session-id"]);
+        const spoofed = yield* mcp(padded, {
+          ...bearer(token.secret),
+          "mcp-protocol-version": McpProtocol.v2026_07_28.protocolVersion,
+        });
+        assert.strictEqual(spoofed.status, 413);
+        assert.isUndefined(spoofed.headers["mcp-session-id"]);
         const small = { ...INITIALIZE, params: { ...INITIALIZE.params, pad: "a".repeat(60_000) } };
         assert.strictEqual((yield* mcp(small, bearer(token.secret))).status, 200);
       }),

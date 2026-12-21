@@ -29,7 +29,17 @@ export function plan(files, exists = NodeFS.existsSync) {
 }
 
 function selection(file, exists) {
+  // Bundled into both the server image (`Bundle.ts`) and standalone CLI (`BuildCli.ts`).
+  if (file.startsWith(".agents/skills/")) {
+    return {
+      tests: ["packages/server/src/mcp/Skills.test.ts", "packages/server/src/app/McpHttp.test.ts"],
+      cli: true,
+      image_alloco: true,
+    };
+  }
   if (file.endsWith(".md")) return {};
+  // The GitHub Action has a workflow of its own (action.yaml); here it only needs static checks.
+  if (file === "action.yml" || file.startsWith("action/")) return {};
   if (/^packages\/server\/src\/app\/docker-labs\/[\w-]+\.docker\.test\.ts$/u.test(file)) {
     return exists(file) ? { labs: [file] } : full;
   }
@@ -75,7 +85,9 @@ function affected(files, exists) {
   if (jobs.includes(full)) return full;
   const labs = jobs.flatMap((job) => job.labs ?? []);
   return {
-    check_mode: files.every((file) => file.endsWith(".md")) ? "format" : "full",
+    check_mode: files.every((file) => file.endsWith(".md") && !file.startsWith(".agents/skills/"))
+      ? "format"
+      : "full",
     tests: unique(jobs.flatMap((job) => job.tests ?? [])),
     deep: false,
     root: jobs.some((job) => job.root),

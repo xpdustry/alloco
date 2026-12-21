@@ -31,6 +31,7 @@
                 ./packages/contract/src
                 ./packages/server/package.json
                 ./packages/server/src
+                ./.agents/skills
               ];
             };
 
@@ -61,6 +62,11 @@
               runHook preBuild
               substituteInPlace packages/contract/src/Version.ts \
                 --replace-fail 'VERSION = "0.0.0"' 'VERSION = "${finalAttrs.version}"'
+              node --input-type=module -e '
+                import * as fs from "node:fs";
+                import { SHIPPED_SKILLS } from "./packages/server/src/mcp/SkillFiles.ts";
+                fs.writeFileSync("packages/server/src/mcp/SkillFiles.ts", `export const SHIPPED_SKILLS = ''${JSON.stringify(SHIPPED_SKILLS)};\n`);
+              '
               esbuild packages/server/src/app/Cli.ts --outfile=alloco.mjs \
                 --bundle --platform=node --format=esm --target=node26 --keep-names \
                 --main-fields=module,main --external:undici --legal-comments=none \

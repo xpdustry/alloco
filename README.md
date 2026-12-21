@@ -9,7 +9,8 @@
   <a href="#manage-a-server">CLI</a> ·
   <a href="#connect-an-mcp-agent">MCP</a> ·
   <a href="#build">Build</a> ·
-  <a href="#test">Test</a>
+  <a href="#test">Test</a> ·
+  <a href="#deploy-from-github-actions">GitHub Actions</a>
 </p>
 
 <p align="center">
@@ -177,3 +178,61 @@ pnpm test:e2e     # Playwright panel smoke tests
 pnpm test:docker  # live Docker-in-Docker labs
 pnpm test:recipes # run built-in recipes against live upstreams
 ```
+
+## Deploy from GitHub Actions
+
+Use `xpdustry/alloco` on Linux x64 or arm64 runners to install the matching CLI release and deploy a server, waiting until it is ready.
+
+| How your app ships               | Inputs                | Token grants                                                                                           |
+| -------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------ |
+| Moving registry tag (`app:main`) | `unit`                | `power.update:<unit>`                                                                                  |
+| Tag per commit (`app:<sha>`)     | `unit`, `image`       | `power.control:<unit>`, `settings.write:<unit>`, `servers.custom:<project>`                            |
+| Git build on the node            | `unit`, `build: true` | `power.control:<unit>`, `settings.write:<unit>`, `settings.read:<project>`, `servers.custom:<project>` |
+
+A moving tag needs the least privilege (`power.update` permits redeploying, updating and reinstalling that server, without stopping it or editing settings). `image` and `build: true` need `servers.custom` on the project (custom images and Git builds run arbitrary code inside the server's runtime environment); direct access to stored secrets still requires `secrets.manage`. For `build: true`, deploy the server from Git once in the panel first so the action can reuse its repository, Dockerfile, integration and build arguments on the node.
+
+1. Mint a token with only the grants above:
+
+   ```sh
+   # Moving tag
+   alloco token mint --name github-myapp --grant power.update:unt_k7m4t9 --expires-at 365d
+
+   # Immutable image tag (also add --grant settings.read:prj_r8hj3r for build: true)
+   alloco token mint --name github-myapp \
+     --grant power.control:unt_k7m4t9 \
+     --grant settings.write:unt_k7m4t9 \
+     --grant servers.custom:prj_r8hj3r \
+     --expires-at 365d
+   ```
+
+2. Save `ALLOCO_TOKEN` as a secret and `ALLOCO_URL` and `ALLOCO_UNIT` as variables in your repository (or deploy environment, e.g. `production`).
+3. Add a deploy job pinned to a release commit SHA:
+
+   ```yaml
+   deploy:
+     needs: image
+     if: github.ref == 'refs/heads/master'
+     runs-on: ubuntu-latest
+     timeout-minutes: 20
+     environment:
+       name: production
+       url: ${{ steps.deploy.outputs.url }}
+     concurrency:
+       group: deploy-production
+       cancel-in-progress: false
+     permissions: {}
+     steps:
+       - id: deploy
+         uses: xpdustry/alloco@<commit-sha> # vYYYY.M.N
+         with:
+           url: ${{ vars.ALLOCO_URL }}
+           token: ${{ secrets.ALLOCO_TOKEN }}
+           unit: ${{ vars.ALLOCO_UNIT }}
+           # Pick one, or omit both for a moving registry tag:
+           image: ghcr.io/${{ github.repository }}:${{ github.sha }}
+           # build: true
+   ```
+
+- **Optional inputs:** `ref` (default `github.sha`, for `build: true`), `timeout` (default `15m` per step), and `version` (`vYYYY.M.N`, `latest`, or `preinstalled`).
+- **Outputs:** `version`, `build-id`, `image`, and `url` (the server's primary HTTP domain as `https://…`, when it has one).
+- **CLI-only mode:** Omit `unit` to only install the CLI and export `ALLOCO_URL` for later steps.

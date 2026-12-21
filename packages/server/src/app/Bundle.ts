@@ -8,9 +8,14 @@
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import * as Esbuild from "esbuild";
 
+import { SHIPPED_SKILLS } from "#mcp/SkillFiles.ts";
+
 const SERVER = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
+const encodeJson = Schema.encodeExit(Schema.fromJsonString(Schema.Unknown));
 
 /** Where each entrypoint lands under the output directory. */
 export const ENTRYPOINTS = {
@@ -18,6 +23,24 @@ export const ENTRYPOINTS = {
   cli: "app/Cli.mjs",
   worker: "worker/contained/Main.mjs",
 } as const;
+
+/** Inlines `.agents/skills/` into `SkillFiles.ts` so bundles need no `.agents/` directory at runtime. */
+export const inlineSkills = (): Esbuild.Plugin => ({
+  name: "inline-skills",
+  setup: (build) => {
+    // No `u` flag: esbuild runs filters in Go, which has none.
+    build.onLoad({ filter: /[\\/]mcp[\\/]SkillFiles\.ts$/ }, () => {
+      const encoded = encodeJson(SHIPPED_SKILLS);
+      if (Exit.isFailure(encoded)) {
+        return { errors: [{ text: `cannot inline shipped skills: ${String(encoded.cause)}` }] };
+      }
+      return {
+        contents: `export const SHIPPED_SKILLS = ${encoded.value};`,
+        loader: "js",
+      };
+    });
+  },
+});
 
 export const bundle = (outdir: string) =>
   Esbuild.build({
@@ -49,6 +72,7 @@ export const bundle = (outdir: string) =>
     // alloco talks HTTP through `node:http`; Effect's lazily loaded undici client stays out of the
     // bundle, so using it fails loudly in the image, which has no `node_modules`.
     external: ["undici"],
+    plugins: [inlineSkills()],
   });
 
 if (import.meta.main) await bundle(NodeProcess.argv[2] ?? "dist");

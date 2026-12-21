@@ -27,6 +27,8 @@ import * as Esbuild from "esbuild";
 import * as Crypto from "#crypto/Crypto.ts";
 import { parseVersion, readGitVersion } from "#system/ReleaseVersion.ts";
 
+import { inlineSkills } from "./Bundle.ts";
+
 const SERVER = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
 const VERSION_FILE = NodeURL.fileURLToPath(
   new URL("../../../contract/src/Version.ts", import.meta.url),
@@ -142,7 +144,7 @@ const bundle = (versionSource: string, outfile: string) =>
         legalComments: "none",
         logLevel: "warning",
         external: ["undici"],
-        plugins: [stampVersion(versionSource)],
+        plugins: [stampVersion(versionSource), inlineSkills()],
       }),
     catch: (cause) => failed(`cannot bundle the CLI: ${String(cause)}`),
   });
