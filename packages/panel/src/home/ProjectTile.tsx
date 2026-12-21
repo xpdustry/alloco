@@ -62,7 +62,7 @@ export function Highlight({ text, needle }: { readonly text: string; readonly ne
 
 export const SEGMENT: Readonly<Record<DotTone, string>> = {
   ok: "bg-success-foreground/75",
-  busy: "animate-pulse bg-info motion-reduce:animate-none",
+  busy: "animate-busy-pulse bg-info motion-reduce:animate-none",
   idle: "bg-muted-foreground/35",
   danger: "bg-destructive",
   warn: "bg-warning",

@@ -154,6 +154,9 @@
 
   /* Short attention burst for urgent alerts so the bell does not animate at 60 fps indefinitely. */
   --animate-alert-ping: ping 1s cubic-bezier(0, 0, 0.2, 1) 3 forwards;
+  /* Stepped busy indicators avoid 60 fps compositor churn while a server starts or installs. */
+  --animate-busy-pulse: pulse 2s steps(4, end) infinite;
+  --animate-busy-spin: spin 1s steps(8, end) infinite;
 
   /* What just arrived glows, then fades. Without motion it only glows, until the mark goes. */
   --animate-landed: landed 4s ease-in;
