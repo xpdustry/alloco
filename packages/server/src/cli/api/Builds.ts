@@ -347,13 +347,26 @@ const follow = Effect.fnUntraced(function* (
       })}`,
     ),
   );
-  return yield* Effect.gen(function* () {
+  const limit = yield* Settings.Timeout;
+  const completed = Effect.gen(function* () {
     for (;;) {
       const log = yield* page;
       if (log.done) break;
       if (log.entries.length === 0) yield* Effect.sleep(interval);
     }
-    const { build: ended } = yield* Calls.call(api.builds.getBuild({ params: { buildId: id } }));
+    return yield* Calls.call(api.builds.getBuild({ params: { buildId: id } }));
+  });
+  return yield* Effect.gen(function* () {
+    // `--timeout` stops following, as Ctrl-C does; the build keeps going.
+    const result = yield* Option.match(limit, {
+      onNone: () => Effect.asSome(completed),
+      onSome: (duration) => Effect.timeoutOption(completed, duration),
+    });
+    if (Option.isNone(result)) {
+      yield* stopped;
+      return yield* CliExit.make({ code: EXIT.waitTimedOut });
+    }
+    const { build: ended } = result.value;
     if (!json) {
       yield* Render.out(`== ${id} ${ended.state}${ended.error === null ? "" : `: ${ended.error}`}`);
     }
@@ -375,7 +388,9 @@ const buildLog = Command.make(
     ),
     follow: Flag.Boolean("follow").pipe(
       Flag.withAlias("f"),
-      Flag.withDescription("Stream log output until the build finishes"),
+      Flag.withDescription(
+        "Stream log output until the build finishes; exit 1 unless it succeeded, 8 after --timeout",
+      ),
       Flag.withDefault(false),
     ),
   },

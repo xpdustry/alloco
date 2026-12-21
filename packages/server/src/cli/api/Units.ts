@@ -2,7 +2,9 @@ import { Backups, Catalog, Console, Exec, Ids, RecipeFormat, Runtime } from "@al
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
+import * as Clock from "effect/Clock";
 import type * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpClientError } from "effect/http";
 import * as Option from "effect/Option";
@@ -14,7 +16,7 @@ import * as Struct from "effect/Struct";
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
-import { CliExit, invalidInput, usage } from "./Exit.ts";
+import { CliExit, EXIT, invalidInput, usage } from "./Exit.ts";
 import { unitForward } from "./Forward.ts";
 import * as Input from "./Input.ts";
 import * as Power from "./Power.ts";
@@ -442,13 +444,25 @@ const recipeRun = (phase: "install" | "update" | "reinstall", description: strin
     ),
   );
 
-const showRedeploy = Calls.outcome(Runtime.RedeployResult, (result, ended) => [
+const redeployLines = (
+  result: Runtime.RedeployResult,
+  ended: Runtime.Operation | null,
+  ready: boolean,
+) =>
   result.operationId === null
-    ? `${result.unitId} already runs ${result.imageDigest}; nothing restarted (pass --force to restart anyway)`
+    ? [
+        `${result.unitId} already runs ${result.imageDigest}; nothing restarted (pass --force to restart anyway)`,
+      ]
     : ended === null
-      ? `${result.unitId}: redeploying ${result.image} as ${result.imageDigest}; ${Calls.startedLine(result.operationId)}`
-      : `${result.unitId}: redeployed ${result.image} as ${result.imageDigest} (${result.operationId})`,
-]);
+      ? [
+          `${result.unitId}: redeploying ${result.image} as ${result.imageDigest}; ${Calls.startedLine(result.operationId)}`,
+        ]
+      : [
+          `${result.unitId}: redeployed ${result.image} as ${result.imageDigest} (${result.operationId})${ready ? ", ready" : ""}`,
+        ];
+
+const showRedeploy = (ready: boolean) =>
+  Calls.outcome(Runtime.RedeployResult, (result, ended) => redeployLines(result, ended, ready));
 
 const unitRedeploy = Command.make(
   "redeploy",
@@ -460,15 +474,62 @@ const unitRedeploy = Command.make(
     ),
   },
   ({ unit, force }) =>
-    Calls.sendFollowed((api) =>
-      api.runtime.redeployUnit({
-        params: { unitId: unit },
-        payload: force ? { force: true } : {},
-      }),
-    ).pipe(Effect.flatMap(showRedeploy)),
+    Effect.gen(function* () {
+      const api = yield* Client.connect;
+      const waiting = yield* Calls.waiting;
+      // One deadline for the initial read, the redeploy call, the operation and the readiness wait.
+      const limit = yield* Settings.Timeout;
+      const started = yield* Clock.currentTimeMillis;
+      const left = Effect.map(Clock.currentTimeMillis, (now) =>
+        Option.map(limit, (duration) =>
+          Duration.subtract(duration, Duration.millis(now - started)),
+        ),
+      );
+      const timedOut = Calls.refuseWith({
+        code: EXIT.waitTimedOut,
+        wire: { title: "wait timed out", unitId: unit },
+        lines: [
+          `error: stopped waiting; the redeploy of ${unit} may still be in progress`,
+          `  check with: alloco unit get ${unit}`,
+        ],
+      });
+      const bounded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.flatMap(left, (remaining) =>
+          Option.match(remaining, {
+            onNone: () => effect,
+            onSome: (duration) =>
+              Effect.flatMap(Effect.timeoutOption(effect, duration), (got) =>
+                Option.isSome(got) ? Effect.succeed(got.value) : timedOut,
+              ),
+          }),
+        );
+      // The run to see replaced. A server wanted stopped only takes the digest at its next start.
+      const before = waiting
+        ? yield* bounded(Calls.call(Power.restartable(api, unit)))
+        : Option.none<Ids.RunId | null>();
+      const answer = yield* bounded(
+        Calls.call(
+          api.runtime.redeployUnit({
+            params: { unitId: unit },
+            payload: force ? { force: true } : {},
+          }),
+        ),
+      );
+      const outcome = yield* Calls.followed(api, answer).pipe(
+        Effect.provideServiceEffect(Settings.Timeout, left),
+      );
+      const restarted =
+        Option.isSome(before) && outcome.answer.operationId !== null && outcome.operation !== null;
+      if (restarted) {
+        yield* Power.readyAfter(api, unit, before.value).pipe(
+          Effect.provideServiceEffect(Settings.Timeout, left),
+        );
+      }
+      yield* showRedeploy(restarted)(outcome);
+    }),
 ).pipe(
   Command.withDescription(
-    "Check the image tag again. If the digest changed, save it and restart a running server without waiting for readiness",
+    "Check the image tag again. If the digest changed, save it and restart a running server, then wait for the new run to be ready",
   ),
 );
 
