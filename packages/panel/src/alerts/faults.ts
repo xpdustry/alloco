@@ -8,19 +8,27 @@ import { humanize } from "../operations/words.ts";
 type Alert = Schemas["Alert"];
 type Operation = Schemas["Operation"];
 
-export type FaultGroup = "halted" | "failed" | "timeout";
+export type FaultGroup = "halted" | "failed" | "full" | "timeout";
 
 /** Most severe first. */
-const GROUPS: ReadonlyArray<FaultGroup> = ["halted", "failed", "timeout"];
+const GROUPS: ReadonlyArray<FaultGroup> = ["halted", "failed", "full", "timeout"];
 
 export const GROUP_LABELS: Readonly<Record<FaultGroup, string>> = {
   halted: "Halted",
   failed: "Failed",
+  full: "Nearly full",
   timeout: "Soft timeout",
 };
 
 /** `crash` reads as `oom` once the server's runs show it ran out of memory. */
-export type FaultKind = "crash" | "oom" | "backup" | "certificate" | "timeout" | "operation";
+export type FaultKind =
+  | "crash"
+  | "oom"
+  | "backup"
+  | "certificate"
+  | "volume"
+  | "timeout"
+  | "operation";
 
 export interface Fault {
   readonly key: string;
@@ -50,6 +58,7 @@ const KIND_GROUPS: Readonly<Record<Alert["kind"], FaultGroup>> = {
   crash_loop_halted: "halted",
   backup_failed: "failed",
   certificate_failed: "failed",
+  volume_near_full: "full",
   dependency_ready_timeout: "timeout",
 };
 
@@ -57,6 +66,7 @@ const KINDS: Readonly<Record<Alert["kind"], FaultKind>> = {
   crash_loop_halted: "crash",
   backup_failed: "backup",
   certificate_failed: "certificate",
+  volume_near_full: "volume",
   dependency_ready_timeout: "timeout",
 };
 
@@ -69,7 +79,8 @@ const placeOf = (unit: string | null, project: string | null, names: Names) => {
 
 const subjectOf = (alert: Alert, unit: string | null, names: Names): string => {
   if (alert.kind === "certificate_failed") return after("domain:", alert.subject) ?? alert.subject;
-  if (alert.kind === "backup_failed") return text(alert.detail["volume"]) ?? "A volume";
+  if (alert.kind === "backup_failed" || alert.kind === "volume_near_full")
+    return text(alert.detail["volume"]) ?? "A volume";
   return (
     (unit === null ? undefined : names.units.get(unit)?.name) ??
     text(alert.detail["unit"]) ??
@@ -140,6 +151,8 @@ export const whatOf = (fault: Fault): string => {
       return "backup failed";
     case "certificate":
       return "certificate failed";
+    case "volume":
+      return "nearly full";
     case "timeout":
       return `started without ${fault.alert === null ? "a dependency" : startedWithout(fault.alert)}`;
     case "operation":

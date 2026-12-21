@@ -109,7 +109,7 @@ const alertList = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "List alerts (what alloco gave up on: a dependency that never became ready, a crash loop, a failed backup or certificate), most severe then most recent first; open ones unless --state says otherwise. Narrow with --org, --project, --unit or --node. AGE is since the alert last happened",
+    "List alerts (what alloco gave up on: a dependency that never became ready, a crash loop, a failed backup or certificate, a volume nearly full), most severe then most recent first; open ones unless --state says otherwise. Narrow with --org, --project, --unit or --node. AGE is since the alert last happened",
   ),
 );
 

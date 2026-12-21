@@ -54,6 +54,7 @@ const KINDS: Readonly<Record<Alerts.AlertKind, string>> = {
   crash_loop_halted: "Keeps crashing",
   backup_failed: "Backup failed",
   certificate_failed: "Certificate failed",
+  volume_near_full: "Volume nearly full",
   dependency_ready_timeout: "Started without its dependencies",
 };
 
