@@ -6,6 +6,7 @@ import { useState } from "react";
 import { tokensQuery, useUpdateToken } from "../api/auth.ts";
 import { useCapabilities } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { failureOf } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
@@ -24,9 +25,22 @@ import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
-import { type Bringer, planExtension, repicked, type Row, rowsOf, slotOf } from "./extension.ts";
+import {
+  type Bringer,
+  changesOf,
+  type Choice,
+  comingWith,
+  grantsAfter,
+  groundOf,
+  placeOf,
+  repicked,
+  type Row,
+  rowsOf,
+  slotOf,
+  UNTOUCHED,
+} from "./extension.ts";
 import { GrantChips, permissionLabel } from "./GrantChips.tsx";
-import { coveringOf as coveringOfPlace, placeLabel, sortGrants } from "./grants.ts";
+import { placeLabel, sortGrants } from "./grants.ts";
 import { EditTokenDialog } from "./TokenDialog.tsx";
 import { isLive, RevokeDialog, TokenState } from "./Tokens.tsx";
 import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
@@ -145,9 +159,9 @@ function ChangeRow({
             {say(by)}
           </span>
         )}
-        {row.change.with.length > 0 ? (
+        {comingWith(row).length > 0 ? (
           <span className="text-xs text-muted-foreground">
-            {comesWith(row.change.with, addition.scope)}
+            {comesWith(comingWith(row), addition.scope)}
           </span>
         ) : null}
         {row.kind === "add" && permission.warns !== null ? (
@@ -204,8 +218,22 @@ const laidOut = (directory: GrantDirectory, rows: ReadonlyArray<Row>) => {
 
 type ChangeGroup = ReturnType<typeof laidOut>[number]["groups"][number];
 
+/** Past this many rows, a page runs long on a phone. */
+const LONG = 6;
+
 /**
- * One catalog group of a place's changes. A whole role asked for runs long on a phone: there each
+ * Whether `group` starts folded: on a phone, where the page runs long and its place has more than
+ * one group, unless anything in it warns, which stays in view above the button.
+ */
+const foldsOnPhone = (long: boolean, groups: ReadonlyArray<ChangeGroup>, group: ChangeGroup) =>
+  long &&
+  groups.length > 1 &&
+  !group.rows.some(
+    (row) => Permissions.permissionOf(row.change.addition.permission).warns !== null,
+  );
+
+/**
+ * One catalog group of a place's changes. A whole role asked for runs long on a phone: there a
  * group starts folded, saying how much of it is picked.
  */
 function GroupChanges({
@@ -255,15 +283,18 @@ function GroupChanges({
 function PlaceChanges({
   label,
   groups,
+  long,
   say,
   onPick,
 }: {
   readonly label: string;
   readonly groups: ReadonlyArray<ChangeGroup>;
+  /** The page lists more rows than a phone shows at once. */
+  readonly long: boolean;
   readonly say: SayBringer;
   readonly onPick: (row: Row, picked: boolean) => void;
 }) {
-  const folded = useIsMobile() && groups.length > 1;
+  const phone = useIsMobile();
   return (
     <div data-place={label} className="flex flex-col gap-2">
       <h4 className="text-sm font-medium wrap-anywhere">{label}</h4>
@@ -272,7 +303,7 @@ function PlaceChanges({
           key={group.id}
           group={group}
           place={label}
-          folded={folded}
+          folded={phone && foldsOnPhone(long, groups, group)}
           say={say}
           onPick={onPick}
         />
@@ -292,10 +323,12 @@ function ExtensionCard({
 }) {
   const me = useMe();
   const update = useUpdateToken();
-  const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());
-  const coveringOf = (scope: string) => coveringOfPlace(directory.places, scope);
-  const plan = planExtension(token.grants, extension.add, directory.permissionsOfRole, coveringOf);
-  const asked = plan.changes.filter((change) => change.state !== "held");
+  const [choice, setChoice] = useState<Choice>(UNTOUCHED);
+  const ground = groundOf(token.grants, directory.permissionsOfRole, (scope) =>
+    placeOf(directory.places, scope),
+  );
+  const changes = changesOf(ground, extension.add);
+  const asked = changes.filter((change) => change.state !== "held");
   const gates = useCapabilities(
     asked.map(({ addition }) => ({
       action: "token.update",
@@ -303,9 +336,10 @@ function ExtensionCard({
     })),
   );
   // Until the page knows what holds each place, it cannot tell what a pick brings along there.
-  const placed = plan.changes.every((change) => directory.placed(change.addition.scope));
+  const placed = changes.every((change) => directory.placed(change.addition.scope));
   const rows = rowsOf(
-    plan.changes,
+    ground,
+    changes,
     (change) => {
       if (!placed) return "checking";
       if (change.state === "held") return "held";
@@ -315,18 +349,19 @@ function ExtensionCard({
       if (gate?.allowed === true) return "add";
       return gate?.state === "denied" ? "above" : "checking";
     },
-    unpicked,
-    coveringOf,
+    choice.unpicked,
   );
   const picked = rows.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
   // What one row says depends on the others: none is sent while any is still unsure.
   const checking = rows.some((row) => row.kind === "checking");
   const unread = placed ? null : directory.unplaced;
-  const [unchecked] = gates.flatMap((gate) => (gate.state === "failed" ? [gate] : []));
-  const say = (by: Bringer) =>
-    by === "here"
-      ? "Comes with any access here"
-      : `Comes with “${permissionLabel(by.addition.permission, by.addition.scope)}” on ${placeLabel(directory.places, by.addition.scope)}`;
+  // One Try again checks again every row whose check failed.
+  const unchecked = failureOf(gates.flatMap((gate) => (gate.state === "failed" ? [gate] : [])));
+  const say = ({ change: { addition }, from }: Bringer) => {
+    const what = `“${permissionLabel(addition.permission, addition.scope)}”`;
+    const where = placeLabel(directory.places, addition.scope);
+    return from === "here" ? `Comes with ${what} here` : `Comes with ${what} on ${where}`;
+  };
   const done = () => navigate(paths.token(token.id), { replace: true });
   return (
     <Card>
@@ -367,7 +402,7 @@ function ExtensionCard({
               onRetry={unread.retry}
             />
           )}
-          {unchecked === undefined ? null : (
+          {unchecked === null ? null : (
             <ProblemBanner
               error={unchecked.error}
               title="Couldn't check what you can give"
@@ -381,9 +416,10 @@ function ExtensionCard({
                 key={place.scope}
                 label={place.label}
                 groups={place.groups}
+                long={rows.length > LONG}
                 say={say}
                 onPick={(row, next) =>
-                  setUnpicked((was) => repicked(plan.changes, was, row.change, next))
+                  setChoice((was) => repicked(ground, rows, was, row.change, next))
                 }
               />
             ))}
@@ -413,16 +449,7 @@ function ExtensionCard({
                 update.mutate(
                   {
                     tokenId: token.id,
-                    update: {
-                      grants: [
-                        ...planExtension(
-                          token.grants,
-                          picked.map((change) => change.addition),
-                          directory.permissionsOfRole,
-                          coveringOf,
-                        ).grants,
-                      ],
-                    },
+                    update: { grants: [...grantsAfter(token.grants, rows)] },
                   },
                   {
                     onSuccess: () => {

@@ -442,13 +442,14 @@ export const inviteBob = Effect.fn("Api.inviteBob")(function* (
   cookie: string,
   scope: Access.Scope,
   roleId: Ids.RoleId = Access.VIEWER_ROLE_ID,
+  username = "bob",
 ) {
   const invite = yield* send
     .post("/v1/invites", cookie, { scope, roleId })
     .pipe(bodyAs(Access.InviteCreated));
   return yield* send("/v1/invites/accept", {
     method: "POST",
-    json: { code: invite.code, username: "bob", password: PASSWORD },
+    json: { code: invite.code, username, password: PASSWORD },
   }).pipe(bodyAs(Access.Membership));
 });
 

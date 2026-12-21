@@ -7,8 +7,10 @@ import type { Schemas } from "../api/client.ts";
 import { membershipsQuery, useDeleteRole, useUpdateRole } from "../api/orgAdmin.ts";
 import { usePinned } from "../api/seen.ts";
 import { Link } from "../navigation/Link.tsx";
+import { useNodeTabs } from "../navigation/me.ts";
 import { guarded, paths } from "../navigation/router.ts";
 import { Card, CardHeader } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -33,6 +35,38 @@ type Role = Schemas["Role"];
 
 const holdersPath = (home: RoleHome, role: string) =>
   home === NODE_HOME ? paths.node("people") : paths.org(home, "members", role);
+
+const HOLDERS = "flex items-center gap-1.5 text-muted-foreground";
+
+/** How many people hold a role, leading to them where the viewer may open the page they are on. */
+function PeopleHolding({
+  home,
+  role,
+  people,
+}: {
+  readonly home: RoleHome;
+  readonly role: string;
+  readonly people: number;
+}) {
+  const opens = useNodeTabs().includes("people") || home !== NODE_HOME;
+  const text = (
+    <>
+      <Icon name="users" />
+      <span className="text-foreground tabular-nums">{people}</span>
+      {people === 1 ? "member" : "members"}
+    </>
+  );
+  return opens ? (
+    <Link
+      to={holdersPath(home, role)}
+      className={cn(HOLDERS, "hover:text-foreground hover:underline")}
+    >
+      {text}
+    </Link>
+  ) : (
+    <span className={HOLDERS}>{text}</span>
+  );
+}
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -59,18 +93,9 @@ function Holders({
   const people = members.people;
   return (
     <>
-      {people > 0 ? (
-        <Link
-          to={holdersPath(home, role.id)}
-          className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground hover:underline"
-        >
-          <Icon name="users" />
-          <span className="text-foreground tabular-nums">{people}</span>
-          {people === 1 ? "member" : "members"}
-        </Link>
-      ) : null}
+      {people > 0 ? <PeopleHolding home={home} role={role.id} people={people} /> : null}
       {others > 0 ? (
-        <span className="flex items-center gap-1.5 text-muted-foreground">
+        <span className={HOLDERS}>
           <Icon name="key" />
           <span className="text-foreground tabular-nums">{others}</span>
           {others === 1 ? "token or invite" : "tokens or invites"}
@@ -122,6 +147,8 @@ function CardActions({
     entryOf("rename", "Rename", rename, onAsk),
     entryOf("delete", "Delete", deletable(remove, role), onAsk),
   ];
+  // Nothing in it for whoever may do nothing to the role.
+  if (entries.every((entry) => entry.disabled === true)) return null;
   return <Menu label={`Actions for ${role.name}`} align="end" toolbar entries={entries} />;
 }
 

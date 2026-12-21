@@ -80,7 +80,8 @@ const CATALOG = [
     group: "backups",
     label: "Restore and delete backups, set their schedule",
     includes: ["files.read"],
-    warns: "Restoring stops the servers using the volume.",
+    warns:
+      "Restoring stops every server using the volume, and takes “Start, stop and restart” on each.",
   },
   {
     id: "volumes.manage",
@@ -260,6 +261,16 @@ export const FLOOR: ReadonlyArray<PermissionId> = PERMISSIONS.filter((each) => e
 export const NODE_ONLY: ReadonlySet<PermissionId> = new Set(
   PERMISSIONS.filter((each) => each.reach === "node").map((each) => each.id),
 );
+
+/**
+ * What an organisation that only runs recipes refuses to everyone, whatever they hold: running
+ * commands, custom servers and their builds. The server's rules are tested against it, so the
+ * panel can say so where it lists who holds them.
+ */
+export const RECIPES_ONLY_REFUSED: ReadonlySet<PermissionId> = new Set<PermissionId>([
+  "console.exec",
+  "servers.custom",
+]);
 
 /**
  * What holding `ids` comes to: each with all it includes, and never a floor permission, which no

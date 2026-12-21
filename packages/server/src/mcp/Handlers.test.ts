@@ -618,7 +618,7 @@ describe("mcp/Handlers", () => {
           assert.isUndefined(refused.extendUrl);
           assert.include(refused.hint, "more than one approval link carries");
           assert.include(refused.hint, "Ask for fewer places or permissions in one call");
-          assert.notInclude(refused.hint, "owner needs these permissions first");
+          assert.notInclude(refused.hint, "No approval link can add these here");
         }),
     );
 
@@ -634,17 +634,18 @@ describe("mcp/Handlers", () => {
           ownerLacks.hint,
           "Missing “Create organisations, set budgets and ports” on the node.",
         );
-        assert.include(ownerLacks.hint, "owner needs these permissions first");
+        assert.include(ownerLacks.hint, "No approval link can add these here.");
+        assert.include(ownerLacks.hint, "If the token's owner holds them, the owner can add them");
         assert.include(
           ownerLacks.hint,
-          "Ask someone who holds “Give and change access to the node” on the node to give them",
+          "ask someone who holds “Give and change access to the node” on the node to give them",
         );
         const inside = yield* over({
           [`POST /v1/units/${UNIT}/actions/restart`]: [403, forbidden([POWER_CONTROL])],
         }).refused("alloco_unit_power", { unitId: UNIT, action: "restart" });
         assert.include(
           inside.hint,
-          "Ask someone who holds “Invite, change and remove members” there to give them",
+          "ask someone who holds “Invite, change and remove members” there to give them",
         );
         const personOnly = yield* over({
           [`POST /v1/orgs/${ORG}/projects`]: [403, forbidden([{ kind: "person" }])],

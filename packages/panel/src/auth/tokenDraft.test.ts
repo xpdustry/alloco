@@ -1,4 +1,4 @@
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
 import { placesOf, type TokenGrant } from "./grants.ts";
@@ -8,6 +8,7 @@ import {
   grantsOfDrafts,
   shownOf,
   startDrafts,
+  undone,
   withPermissions,
 } from "./tokenDraft.ts";
 
@@ -165,6 +166,63 @@ describe("token drafts", () => {
     );
     expect(grantedOn(shown)).toEqual(["files.read"]);
     expect(shown.rolePermissions?.has("node.read")).toBe(false);
+  });
+
+  it("carries only what reaches the place: of a grant below its reach, what it includes", () => {
+    const unit = "unit:unt_01kbx6z1yq8wqz3y3m2v9n4t5d";
+    const drafts = draftsOfGrants([
+      { scope: unit, roleId: BuiltInRoles.OWNER_ROLE_ID },
+      { scope: unit, permission: "projects.manage" },
+      // Below its reach it still gives reading the members there, which the token keeps.
+      { scope: ORG, permission: "node.access" },
+    ]);
+    expect(grantsOfDrafts(drafts)).toEqual([
+      { scope: unit, roleId: BuiltInRoles.OWNER_ROLE_ID },
+      { scope: ORG, permission: "members.read" },
+    ]);
+    const [draft] = drafts;
+    if (draft === undefined) throw new Error("no draft");
+    const held = grantedOn(shownOf(draft, permissionsOfRole));
+    expect(held).toEqual(held.filter((id) => Permissions.permissionOf(id).reach === "unit"));
+    expect(held).toContain("servers.custom");
+  });
+
+  it("keeps a place seen through a grant that does nothing there: saved, it is still seen", () => {
+    const unit = "unit:unt_01kbx6z1yq8wqz3y3m2v9n4t5d";
+    const drafts = draftsOfGrants([
+      { scope: unit, permission: "servers.create" },
+      { scope: ORG, permission: "console.read" },
+    ]);
+    // The token lists that server today; a change saved on the organisation must not lose it.
+    expect(grantsOfDrafts(drafts)).toEqual([
+      { scope: unit, permission: "power.read" },
+      { scope: unit, permission: "network.read" },
+      { scope: ORG, permission: "console.read" },
+    ]);
+  });
+
+  it("gives back the grants as stored once a tick is undone, one that includes others too", () => {
+    const grants: ReadonlyArray<TokenGrant> = [{ scope: ORG, permission: "files.write" }];
+    const origin = draftsOfGrants(grants);
+    const [draft] = origin;
+    if (draft === undefined) throw new Error("no draft");
+    const shown = shownOf(draft, permissionsOfRole);
+    const more = withPermissions(shown, new Set([...shown.permissions, "power.control"]));
+    const back = withPermissions(shownOf(more, permissionsOfRole), shown.permissions);
+    expect(grantsOfDrafts(undone([more], origin))).toHaveLength(3);
+    expect(grantsOfDrafts(undone([back], origin))).toEqual(grants);
+  });
+
+  it("sees a place held by its floor alone again once what was ticked there is taken away", () => {
+    const sees = { scope: ORG, permission: "power.read" } as const;
+    const [draft] = draftsOfGrants([sees]);
+    if (draft === undefined) throw new Error("no draft");
+    const show = (each: typeof draft) => shownOf(each, permissionsOfRole);
+    const more = withPermissions(show(draft), new Set(["console.read"]));
+    const back = withPermissions(show(more), new Set());
+    expect(grantsOfDrafts([back])).toEqual([sees]);
+    // Unticking the floor itself takes the place away.
+    expect(grantsOfDrafts([withPermissions(show(back), new Set())])).toEqual([]);
   });
 });
 

@@ -1,4 +1,5 @@
 import { Access, Ids } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -42,15 +43,19 @@ type Account =
       readonly password: Redacted.Redacted<string>;
     };
 
+type Listed = Omit<typeof Access.MembershipList.Type, "cursor">;
+
 interface Shape {
   /**
    * Lists memberships whose scope covers, matches, or lies inside `scope`. Those held on the node
-   * are the node's to list: an organisation's list names none of them.
+   * are the node's to list: an organisation's list names none of them. The roles they hold come
+   * with them, so whoever reads one project's members knows what each holds there without reading
+   * the organisation's roles.
    */
   readonly list: (
     principal: PrincipalLoader.Principal,
     scope: Access.Scope,
-  ) => Effect.Effect<Seen<ReadonlyArray<Access.Membership>>, ReadFailure<Forbidden | NotFound>>;
+  ) => Effect.Effect<Seen<Listed>, ReadFailure<Forbidden | NotFound>>;
   /** Returns one membership if the caller owns it or can list members on its scope. */
   readonly get: (
     principal: PrincipalLoader.Principal,
@@ -131,9 +136,15 @@ const MembershipRow = Schema.Struct({
   role_id: Ids.RoleId,
   scope: Access.Scope,
   created_at: Schema.Int,
+  disabled_at: Schema.NullOr(Schema.Int),
   ...Users.PersonRow.fields,
 });
 const HeldRow = Schema.Struct({ scope: Access.Scope, role_id: Ids.RoleId });
+const ListedRoleRow = Schema.Struct({
+  id: Ids.RoleId,
+  name: Schema.String,
+  ...PrincipalLoader.PERMISSION_COLUMNS,
+});
 const ScopesJson = Schema.fromJsonString(Schema.Array(Access.Scope));
 const encodeScopes = Schema.encodeEffect(ScopesJson);
 const InviteRow = Schema.Struct({
@@ -160,7 +171,12 @@ const OfferRow = Schema.Struct({
   role_name: Schema.String,
   ...PrincipalLoader.PERMISSION_COLUMNS,
 });
-const ScopeNameRow = Schema.Struct({ name: Schema.NullOr(Schema.String) });
+const NamePathRow = Schema.Struct({
+  scope: Access.Scope,
+  org_name: Schema.NullOr(Schema.String),
+  project_name: Schema.NullOr(Schema.String),
+  unit_name: Schema.NullOr(Schema.String),
+});
 const RemovedMembershipRow = Schema.Struct({
   role_id: Ids.RoleId,
   id: Ids.MembershipId,
@@ -172,7 +188,7 @@ const isInviteId = Schema.is(Ids.InviteId);
 
 const membershipOf = (row: typeof MembershipRow.Type): Access.Membership => ({
   id: row.id,
-  person: Users.summaryOf(row),
+  person: { ...Users.summaryOf(row), disabled: row.disabled_at !== null },
   roleId: row.role_id,
   scope: row.scope,
   createdAt: DateTime.makeUnsafe(row.created_at),
@@ -181,7 +197,7 @@ const membershipOf = (row: typeof MembershipRow.Type): Access.Membership => ({
 const fetch = (where: (sql: SqlClient.SqlClient) => Statement.Fragment) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT m.id, m.role_id, m.scope, m.created_at, p.id AS person_id, p.username
+      SELECT m.id, m.role_id, m.scope, m.created_at, p.id AS person_id, p.username, p.disabled_at
       FROM membership m JOIN person p ON p.id = m.person_id
       WHERE ${where(sql)} ORDER BY p.username, m.scope
     `,
@@ -192,6 +208,28 @@ const fetchOne = (membership: Ids.MembershipId) =>
     fetch((sql) => sql`m.id = ${membership}`),
     Rows.firstOr(() => NotFound.make({ resource: membership })),
   );
+
+/** The live roles among `ids`, as a list of members names them. */
+const rolesOf = (ids: ReadonlyArray<Ids.RoleId>) =>
+  ids.length === 0
+    ? Effect.succeed([])
+    : SqlClient.SqlClient.use(
+        (sql) => sql`
+          SELECT id, name, permissions_json FROM role
+          WHERE ${sql.in("id", ids)} AND deleted_at IS NULL
+          ORDER BY created_at, id
+        `,
+      ).pipe(
+        Rows.all(ListedRoleRow),
+        Effect.map(
+          Arr.map((row): Access.MembershipRole => ({
+            id: row.id,
+            name: row.name,
+            permissions: Permissions.sorted(PrincipalLoader.permissionsOf(row)),
+            builtIn: PrincipalLoader.isBuiltIn(row.id),
+          })),
+        ),
+      );
 
 /** Upserts a membership; each person holds at most one role per scope. */
 export const put = Effect.fn("Memberships.put")(function* (held: {
@@ -261,18 +299,17 @@ const offer = (invite: string, now: number) =>
     `,
   ).pipe(Rows.oneOption(OfferRow), Effect.map(Option.getOrUndefined));
 
-/** The human path of each scope in order, `null` for the node and for a place that is gone. */
-const scopeNames = Effect.fn("Memberships.scopeNames")(function* (
+/**
+ * The names of each scope and of what holds it, from its organisation in, `null` for a place that
+ * is gone; the node has none.
+ */
+const namePaths = Effect.fn("Memberships.namePaths")(function* (
   scopes: ReadonlyArray<Access.Scope>,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const wanted = yield* Effect.orDie(encodeScopes(scopes));
   const rows = yield* sql`
-    SELECT CASE
-        WHEN wanted.value GLOB 'org:*' THEN o.name
-        WHEN wanted.value GLOB 'project:*' THEN o.name || ' / ' || p.name
-        ELSE o.name || ' / ' || p.name || ' / ' || u.name
-      END AS name
+    SELECT wanted.value AS scope, o.name AS org_name, p.name AS project_name, u.name AS unit_name
     FROM json_each(${wanted}) AS wanted
     LEFT JOIN unit u
       ON wanted.value GLOB 'unit:*' AND u.id = substr(wanted.value, 6) AND u.deleted_at IS NULL
@@ -281,9 +318,21 @@ const scopeNames = Effect.fn("Memberships.scopeNames")(function* (
     LEFT JOIN organisation o ON o.deleted_at IS NULL AND o.id =
       CASE WHEN wanted.value GLOB 'org:*' THEN substr(wanted.value, 5) ELSE p.organisation_id END
     ORDER BY wanted.key
-  `.pipe(Rows.all(ScopeNameRow));
-  return Arr.map(rows, (row) => row.name);
+  `.pipe(Rows.all(NamePathRow));
+  return Arr.map(rows, (row): ReadonlyArray<string> | null => {
+    if (row.scope === Access.NODE_SCOPE) return [];
+    const depth = row.scope.startsWith("org:") ? 1 : row.scope.startsWith("project:") ? 2 : 3;
+    const path = [row.org_name, row.project_name, row.unit_name].slice(0, depth);
+    return path.every((name) => name !== null) ? path : null;
+  });
 });
+
+/** The human path of each scope in order, `null` for the node and for a place that is gone. */
+const scopeNames = (scopes: ReadonlyArray<Access.Scope>) =>
+  Effect.map(
+    namePaths(scopes),
+    Arr.map((path) => (path === null || path.length === 0 ? null : path.join(" / "))),
+  );
 
 const RoleName = Schema.Struct({ name: Schema.String });
 
@@ -364,6 +413,22 @@ const notifyRights = (
     { concurrency: 1 },
   );
 
+/** A listed place as the list names it: where it sits and its names, or gone, with neither. */
+const placeOf = (
+  scope: Access.Scope,
+  place: Place | undefined,
+  path: ReadonlyArray<string> | null | undefined,
+): Access.MembershipPlace =>
+  place === undefined || path === null || path === undefined
+    ? { scope, kind: Access.parseScope(scope).kind, orgId: null, projectId: null, path: null }
+    : {
+        scope,
+        kind: place.kind,
+        orgId: place.kind === "node" ? null : place.org,
+        projectId: place.kind === "project" || place.kind === "unit" ? place.project : null,
+        path,
+      };
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const readDb = yield* ReadDb;
@@ -392,11 +457,19 @@ const make = Effect.gen(function* () {
           ...Arr.map(all, (membership) => membership.scope),
         ]);
         const target = places.get(scope);
-        return Arr.filter(all, (membership) => {
+        const listed = Arr.filter(all, (membership) => {
           const held = places.get(membership.scope);
           if (target === undefined || held === undefined) return false;
           return held.kind === "node" ? target.kind === "node" : touches(held, target);
         });
+        const roles = yield* rolesOf(Arr.dedupe(Arr.map(listed, (each) => each.roleId)));
+        const scopes = Arr.dedupe(Arr.map(listed, (each) => each.scope));
+        const paths = yield* namePaths(scopes);
+        return {
+          memberships: listed,
+          roles,
+          places: Arr.map(scopes, (each, index) => placeOf(each, places.get(each), paths[index])),
+        };
       }),
     );
 

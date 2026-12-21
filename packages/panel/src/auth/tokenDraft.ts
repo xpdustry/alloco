@@ -1,7 +1,7 @@
-import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
 
-import { brought, settled } from "../org/outline.ts";
-import { isPermissionGrant, NODE_SCOPE, type Place, type TokenGrant } from "./grants.ts";
+import { brought, isFloor, settled } from "../org/outline.ts";
+import { isPermissionGrant, type Place, type TokenGrant } from "./grants.ts";
 
 type Permission = Permissions.PermissionId;
 
@@ -14,6 +14,10 @@ export interface ScopeDraft {
   readonly role: string | null;
   /** The permissions granted beside the role, or alone without one, as the token stores them. */
   readonly beside: ReadonlySet<Permission>;
+  /** What of it came along with a tick, unchosen: unticking what brought it takes it away too. */
+  readonly along: ReadonlySet<Permission>;
+  /** The floor permission the place was held by alone, before anything else brought it. */
+  readonly sees: Permission | null;
 }
 
 /** What a role gives on a scope now; `undefined` for one this person cannot list. */
@@ -35,15 +39,19 @@ export interface ShownScope extends ScopeDraft {
   readonly extras: ReadonlyArray<Permission>;
 }
 
-/** A permission of the node does nothing anywhere else: off the node it is dropped. */
-const placed = (scope: string, held: Iterable<Permission>): ReadonlySet<Permission> =>
-  new Set([...held].filter((id) => scope === NODE_SCOPE || !Permissions.NODE_ONLY.has(id)));
+/** Of `held`, what does anything on `scope`: below its reach a permission does nothing, and is dropped. */
+const placed = (scope: string, held: Iterable<Permission>): ReadonlySet<Permission> => {
+  const kind = Places.kindOfScope(scope);
+  return new Set([...held].filter((id) => Places.reaches(id, kind)));
+};
 
-const draftOf = (scope: string, role: string | null, beside: Iterable<Permission>): ScopeDraft => ({
-  scope,
-  role,
-  beside: placed(scope, beside),
-});
+const draftOf = (
+  scope: string,
+  role: string | null,
+  beside: Iterable<Permission>,
+  along: ReadonlySet<Permission> = NOTHING,
+  sees: Permission | null = null,
+): ScopeDraft => ({ scope, role, beside: placed(scope, beside), along, sees });
 
 /** `draft` as the form shows it now: a role's permissions are read live, never kept from when it opened. */
 export const shownOf = (draft: ScopeDraft, permissionsOfRole: PermissionsOfRole): ShownScope => {
@@ -59,30 +67,55 @@ export const shownOf = (draft: ScopeDraft, permissionsOfRole: PermissionsOfRole)
       : Permissions.sorted(
           [...Permissions.closed(draft.beside)].filter((id) => !rolePermissions?.has(id)),
         );
-  return { ...draft, rolePermissions, permissions, extras };
+  // What the role gives now is the role's, whatever brought it before.
+  const along = new Set(
+    [...draft.along].filter((id) => permissions.has(id) && !rolePermissions?.has(id)),
+  );
+  return { ...draft, along, rolePermissions, permissions, extras };
 };
 
 /** A scope that holds nothing yet. */
 export const emptyDraft = (scope: string): ScopeDraft => draftOf(scope, null, NOTHING);
 
 /**
- * `shown` holding `next`. Adding keeps the role and holds what it lacks beside it; taking away
+ * What `shown`, set by hand, holds as `next`: a place the token saw by its floor alone is seen
+ * still once whatever was ticked there since is taken away again.
+ */
+const byHand = (
+  shown: ShownScope,
+  next: ReadonlySet<Permission>,
+  along: ReadonlySet<Permission>,
+): ScopeDraft => {
+  const alone = [...shown.permissions].find(isFloor);
+  const sees = alone ?? shown.sees;
+  const back = next.size === 0 && alone === undefined && sees !== null ? [sees] : next;
+  return draftOf(shown.scope, null, back, along, next.size === 0 ? null : sees);
+};
+
+/**
+ * `shown` holding `next`, of which `along` came with a tick unchosen. Adding keeps the role and
+ * holds what it lacks beside it; taking away
  * what the role gives sets the whole scope by hand, so the role no longer reaches it. A role that
  * cannot be listed stays: what is set there is held beside it. A permission granted beside the
  * role stays while it is ticked, even one the role gives too: the role may change later.
  */
-export const withPermissions = (shown: ShownScope, next: ReadonlySet<Permission>): ScopeDraft => {
+export const withPermissions = (
+  shown: ShownScope,
+  next: ReadonlySet<Permission>,
+  along: ReadonlySet<Permission> = shown.along,
+): ScopeDraft => {
   const { role, rolePermissions } = shown;
-  if (role !== null && rolePermissions === undefined) return draftOf(shown.scope, role, next);
-  if (role === null || rolePermissions === undefined) return draftOf(shown.scope, null, next);
+  if (role === null) return byHand(shown, next, along);
+  if (rolePermissions === undefined) return draftOf(shown.scope, role, next, along);
   const keeps = [...rolePermissions].every((id) => next.has(id));
   return keeps
     ? draftOf(
         shown.scope,
         role,
         [...next].filter((id) => !rolePermissions.has(id) || shown.beside.has(id)),
+        along,
       )
-    : draftOf(shown.scope, null, next);
+    : draftOf(shown.scope, null, next, along);
 };
 
 /** `scope` following `role` alone. */
@@ -103,6 +136,24 @@ export const countOn = (shown: ShownScope): number =>
     (id) => !shown.permissions.has(id) && brought(shown.permissions, id, shown.role !== null),
   ).length;
 
+const sameSet = (a: ReadonlySet<Permission>, b: ReadonlySet<Permission>) =>
+  a.size === b.size && [...a].every((id) => b.has(id));
+
+/**
+ * `drafts`, each back as it was in `origin` where it comes to the same again: a tick undone leaves
+ * the grants exactly as they were stored, not each permission they include spelled out.
+ */
+export const undone = (
+  drafts: ReadonlyArray<ScopeDraft>,
+  origin: ReadonlyArray<ScopeDraft>,
+): ReadonlyArray<ScopeDraft> =>
+  drafts.map((draft) => {
+    const was = origin.find((each) => each.scope === draft.scope);
+    if (was === undefined || was.role !== draft.role) return draft;
+    const comesTo = (each: ScopeDraft) => settled(each.beside, each.role !== null);
+    return sameSet(comesTo(was), comesTo(draft)) ? was : draft;
+  });
+
 /** The grants a token gets from its drafts: the role a scope follows, and each permission beside it. */
 export const grantsOfDrafts = (drafts: ReadonlyArray<ScopeDraft>): ReadonlyArray<TokenGrant> =>
   drafts.flatMap((draft): ReadonlyArray<TokenGrant> => [
@@ -111,8 +162,19 @@ export const grantsOfDrafts = (drafts: ReadonlyArray<ScopeDraft>): ReadonlyArray
   ]);
 
 /**
+ * What a token granted `permission` on `scope` holds by it: the permission itself, or, granted
+ * below its reach, what of all it includes does anything there.
+ */
+export const workingOn = (scope: string, permission: Permission): ReadonlySet<Permission> => {
+  const itself = placed(scope, [permission]);
+  return itself.size > 0 ? itself : placed(scope, Permissions.closed([permission]));
+};
+
+/**
  * A token's grants as one draft per place, so a scope the owner leaves alone keeps exactly what it
- * held: its role, read or not, and the permissions beside it, as they were granted.
+ * held: its role, read or not, and the permissions beside it, as they were granted. Only what was
+ * granted below its reach, and so does nothing there, is left out. A place whose grants all do
+ * nothing there is still seen through them, and stays so: saved, it keeps its floor.
  */
 export const draftsOfGrants = (grants: ReadonlyArray<TokenGrant>): ReadonlyArray<ScopeDraft> => {
   const drafts = new Map<string, ScopeDraft>();
@@ -121,11 +183,18 @@ export const draftsOfGrants = (grants: ReadonlyArray<TokenGrant>): ReadonlyArray
     drafts.set(
       grant.scope,
       isPermissionGrant(grant)
-        ? { ...draft, beside: new Set([...draft.beside, grant.permission]) }
+        ? {
+            ...draft,
+            beside: new Set([...draft.beside, ...workingOn(grant.scope, grant.permission)]),
+          }
         : { ...draft, role: grant.roleId },
     );
   }
-  return [...drafts.values()];
+  return [...drafts.values()].map((draft) =>
+    draft.role === null && draft.beside.size === 0
+      ? { ...draft, beside: placed(draft.scope, Permissions.FLOOR) }
+      : draft,
+  );
 };
 
 /** The read-only role on `place`: Node Viewer on the node, Viewer anywhere else. */

@@ -66,3 +66,26 @@ export const testUnit = ({
   createdAt: "2026-11-23T00:00:00Z",
   ...unit,
 });
+
+const kindOf = (scope: string): Schemas["MembershipPlace"]["kind"] => {
+  if (scope === "node") return "node";
+  if (scope.startsWith("org:")) return "org";
+  return scope.startsWith("project:") ? "project" : "unit";
+};
+
+/**
+ * A place as a list of members names it: `path` from its organisation in, and the IDs of what
+ * holds it, which an organisation or a project also takes from its own scope.
+ */
+export const listedPlace = (
+  scope: string,
+  path: ReadonlyArray<string>,
+  holders: { readonly org?: string; readonly project?: string } = {},
+): Schemas["MembershipPlace"] => ({
+  scope,
+  kind: kindOf(scope),
+  orgId: holders.org ?? (scope.startsWith("org:") ? scope.slice("org:".length) : null),
+  projectId:
+    holders.project ?? (scope.startsWith("project:") ? scope.slice("project:".length) : null),
+  path: [...path],
+});

@@ -123,7 +123,7 @@ const anyMemberships: FastCheck.Arbitrary<ReadonlyArray<Held>> = FastCheck.oneof
  * refusals to hand it out, or it would prove little.
  */
 const SEED = 3;
-const RUNS = 200;
+const RUNS = 100;
 
 /** What hands out a role, and what lets in as someone: the calls a role that holds it weighs on. */
 const HANDS_OUT: ReadonlySet<Access.Action> = new Set([

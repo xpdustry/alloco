@@ -4,14 +4,19 @@
  * public panel address.
  */
 import { Access, History, type Ids, System } from "@alloco/contract";
-import { TokenExtension } from "@alloco/contract/pure";
+import { type Permissions, TokenExtension } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
+import * as PermissionRules from "#access/PermissionRules.ts";
+import { NODE, type Place } from "#access/Places.ts";
+import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import { Domains } from "#catalog/Domains.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
@@ -26,6 +31,7 @@ import {
   type Send,
   signIn,
   withAdmin,
+  withSeed,
 } from "./TestHttp.ts";
 
 const PANEL = "panel.example.com";
@@ -128,6 +134,53 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       });
       assert.strictEqual(hidden.status, 404);
       yield* answers(send.get(`/v1/projects/${away.project.id}`, cookie), 200);
+    }),
+  );
+
+  it.effect(
+    "gives a token approved for a server's files the floor of every place around the server",
+    withSeed(function* ({ send, cookie, project, first }, { org }) {
+      const agent = yield* mint(send, cookie, [
+        { scope: Access.unitScope(first.id), permission: "console.read" },
+      ]);
+      // What the approval page shows as already granted, and ticked once approved, the node holds.
+      const held = Effect.fn("Tokens.held")(function* (
+        permission: Permissions.PermissionId,
+        place: Place,
+      ) {
+        const readDb = yield* ReadDb;
+        const now = yield* Clock.currentTimeMillis;
+        const { subject } = yield* readDb.read(
+          PrincipalLoader.loadSubject({ kind: "token", id: agent.token.id }, now),
+        );
+        return subject.kind === "token" && PermissionRules.holds(subject.own, permission, place);
+      });
+      const addresses = (scope: Access.Scope) =>
+        send("/v1/checks", {
+          method: "POST",
+          bearer: agent.secret,
+          json: { checks: [{ action: "network.read", targets: { scope } }] },
+        }).pipe(
+          bodyAs(Access.CheckResult),
+          Effect.map(({ decisions }) => decisions[0]?.status),
+        );
+      const onOrg: Place = { kind: "org", org };
+      assert.isTrue(yield* held("power.read", onOrg));
+      assert.strictEqual(yield* addresses(Access.orgScope(org)), "allow");
+
+      // Approving only the server's files, as the page sends them, gives the organisation's floor.
+      yield* answers(
+        send.patch(`/v1/me/tokens/${agent.token.id}`, cookie, {
+          grants: [{ scope: Access.unitScope(first.id), permission: "files.read" }],
+        }),
+        200,
+      );
+      assert.isTrue(yield* held("power.read", onOrg));
+      assert.isTrue(yield* held("network.read", { kind: "project", org, project: project.id }));
+      assert.isFalse(yield* held("files.read", onOrg));
+      assert.isFalse(yield* held("power.read", NODE));
+      assert.strictEqual(yield* addresses(Access.orgScope(org)), "allow");
+      assert.strictEqual(yield* addresses(Access.projectScope(project.id)), "allow");
     }),
   );
 

@@ -24,3 +24,4 @@ export * as TestTerminal from "./TestTerminal.ts";
 export * as VariableValues from "./VariableValues.ts";
 export * as DomainRouting from "./DomainRouting.ts";
 export * as Permissions from "./Permissions.ts";
+export * as Places from "./Places.ts";

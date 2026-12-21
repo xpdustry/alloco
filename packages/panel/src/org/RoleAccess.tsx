@@ -1,8 +1,7 @@
-import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
 import {
   Box,
   Folder,
-  Info,
   Crown,
   Eye,
   Gamepad2,
@@ -13,11 +12,9 @@ import {
 } from "lucide-react";
 import { createElement } from "react";
 
-import type { Schemas } from "../api/client.ts";
 import { cn } from "../ui/cn.ts";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { PermissionOutline } from "./PermissionOutline.tsx";
-import { listedIn, NODE_HOME, roleOf } from "./roles.ts";
+import { catalogOf, homeScope, NODE_HOME } from "./roles.ts";
 import { ScopeName } from "./ScopeName.tsx";
 
 const ICONS: ReadonlyMap<string, LucideIcon> = new Map([
@@ -38,25 +35,32 @@ export function RoleIcon({ id, className }: { readonly id: string; readonly clas
 
 /**
  * What a role holds where it is held, read-only: each group with what of it the role gives, and
- * a line on what comes with any access. Permissions of the node show on the node alone.
+ * a line on what comes with any access. Only what can work there shows and counts: permissions of
+ * the node on the node alone, creating servers on a project or above. An organisation's built-in
+ * held on the node gives nothing of the node itself, so it reads as it does in an organisation.
  */
 export function RoleHolds({
-  permissions,
+  role,
   scope,
   className,
 }: {
-  readonly permissions: ReadonlyArray<Permissions.PermissionId>;
+  readonly role: {
+    readonly id: string;
+    readonly permissions: ReadonlyArray<Permissions.PermissionId>;
+  };
   readonly scope: string;
   readonly className?: string;
 }) {
+  const at = scope === NODE_HOME ? homeScope(catalogOf(role.id, NODE_HOME)) : scope;
+  const works = (id: Permissions.PermissionId) => Places.reaches(id, Places.kindOfScope(at));
   return (
     <PermissionOutline
       label="Permissions this role gives"
-      held={new Set(permissions)}
+      held={new Set(role.permissions.filter(works))}
       elsewhere
       floor="noted"
-      listed={listedIn(scope)}
-      onServer={scope.startsWith("unit:")}
+      listed={works}
+      onServer={at.startsWith("unit:")}
       className={cn("border-0", className)}
     />
   );
@@ -81,62 +85,5 @@ export function GrantScope({ org, scope, direct }: GrantPlace) {
       <span className="sr-only">{server ? "server" : "project"} </span>
       <ScopeName org={org} scope={scope} plain />
     </span>
-  );
-}
-
-export function RoleBadge({
-  org,
-  roleId,
-  roles,
-  scope,
-  direct,
-}: GrantPlace & {
-  readonly roleId: string;
-  readonly roles: ReadonlyArray<Schemas["Role"]> | undefined;
-}) {
-  const role = roleOf(roles, roleId);
-  const label = (
-    <>
-      <RoleIcon
-        id={roleId}
-        className={cn(
-          "size-3.5 shrink-0",
-          roleId === BuiltInRoles.OWNER_ROLE_ID ? "text-chart-1" : "text-muted-foreground",
-        )}
-      />
-      <span className="relative max-w-2/5 min-w-0 shrink-0 truncate font-medium text-foreground">
-        {role && <span className="sr-only">View </span>}
-        {role?.name ?? "Custom role"}
-        {role && <span className="sr-only"> permissions </span>}
-      </span>
-      <GrantScope org={org} scope={scope} direct={direct} />
-    </>
-  );
-  const chip =
-    "inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs text-muted-foreground @sm:gap-1.5";
-  if (!role) return <span className={chip}>{label}</span>;
-  return (
-    <Popover>
-      <PopoverTrigger
-        className={cn(
-          chip,
-          "touch-target focus-ring hover:bg-muted aria-expanded:bg-muted pointer-coarse:min-h-10",
-        )}
-      >
-        {label}
-        <Info aria-hidden className="hidden size-3 shrink-0 @sm:block" />
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 max-w-(--available-width)">
-        <PopoverTitle className="px-3 pt-2.5 text-sm wrap-anywhere">
-          {role.name} permissions
-        </PopoverTitle>
-        <div className="border-b px-3 pt-0.5 pb-2 text-xs text-muted-foreground">
-          <ScopeName scope={scope} org={org} wrap />
-        </div>
-        <div className="min-h-0 overflow-y-auto px-1 py-0.5">
-          <RoleHolds permissions={role.permissions} scope={scope} />
-        </div>
-      </PopoverContent>
-    </Popover>
   );
 }

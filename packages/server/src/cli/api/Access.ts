@@ -15,21 +15,35 @@ import * as Input from "./Input.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 
-const membershipRow = (membership: Access.Membership) => [
-  membership.id,
-  membership.person.username,
-  Args.roleName(membership.roleId),
-  membership.scope,
-  Render.when(membership.createdAt),
-];
+const membershipRow =
+  (roleName: (role: Ids.RoleId) => string) => (membership: Access.Membership) => [
+    membership.id,
+    membership.person.username,
+    roleName(membership.roleId),
+    membership.scope,
+    Render.when(membership.createdAt),
+  ];
 
 const MEMBERSHIP_HEADERS = ["MEMBERSHIP", "PERSON", "ROLE", "SCOPE", "SINCE"];
 
-const showMemberships = Render.answer(Access.MembershipList, (list) =>
-  Render.table(MEMBERSHIP_HEADERS, Arr.map(list.memberships, membershipRow)),
-);
+// A list names the roles it holds, so an organisation's own reads by name rather than by ID.
+const showMemberships = Render.answer(Access.MembershipList, (list) => {
+  const own = new Map(
+    Arr.map(
+      Arr.filter(list.roles, (role) => !role.builtIn),
+      (role) => [role.id, role.name] as const,
+    ),
+  );
+  return Render.table(
+    MEMBERSHIP_HEADERS,
+    Arr.map(
+      list.memberships,
+      membershipRow((role) => own.get(role) ?? Args.roleName(role)),
+    ),
+  );
+});
 const showMembership = Render.answer(Access.Membership, (membership) =>
-  Render.table(MEMBERSHIP_HEADERS, [membershipRow(membership)]),
+  Render.table(MEMBERSHIP_HEADERS, [membershipRow(Args.roleName)(membership)]),
 );
 
 const membershipId = Args.argument("membership", Ids.MembershipId, "Membership ID (mem_...)");

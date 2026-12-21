@@ -3,19 +3,15 @@ import { useState } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useRemoveMembership, useUpdateMembership } from "../api/orgAdmin.ts";
-import { Badge } from "../ui/Badge.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
-import { Time } from "../ui/Time.tsx";
 import { FormDialog } from "./FormDialog.tsx";
-import type { Holder } from "./members.ts";
-import { RoleBadge } from "./RoleAccess.tsx";
-import { PlaceAndRole } from "./RoleFields.tsx";
+import type { Grant } from "./nearest.ts";
+import { PlaceAndRole, useAssignable } from "./RoleFields.tsx";
 import { ScopeName } from "./ScopeName.tsx";
 
 type Membership = Schemas["Membership"];
-type Role = Schemas["Role"];
+type Role = Pick<Schemas["Role"], "id" | "name">;
 
 function EditAccess({
   membership,
@@ -75,7 +71,7 @@ function EditAccess({
   );
 }
 
-export function RemoveMemberDialog({
+function RemoveMemberDialog({
   org,
   membership,
   me,
@@ -108,59 +104,33 @@ export function RemoveMemberDialog({
   );
 }
 
-export function PersonLabel({
-  person,
+/**
+ * What may be done to one grant, for whoever may: change its role or move it, or remove it. A role
+ * on the node is changed where the node's people are. Nothing shows to whoever may do neither.
+ */
+export function GrantMenu({
+  grant,
+  named,
   me,
 }: {
-  readonly person: Membership["person"];
+  readonly grant: Grant;
+  /** The roles the list of members named. */
+  readonly named: ReadonlyArray<Role>;
   readonly me: string | undefined;
 }) {
-  return (
-    <span className="flex min-w-0 items-center gap-3 @xs:@max-sm:gap-1.5">
-      <Avatar size="sm">
-        <AvatarFallback className="text-2xs">
-          {person.username.slice(0, 2).toUpperCase()}
-        </AvatarFallback>
-      </Avatar>
-      <span className="min-w-0 font-medium wrap-anywhere">{person.username}</span>
-      {person.id === me ? <Badge tone="outline">You</Badge> : null}
-    </span>
-  );
-}
-
-interface AccessProps {
-  readonly org: string;
-  readonly roles: ReadonlyArray<Role> | undefined;
-  readonly onRemove: (grant: Membership) => void;
-}
-
-function Grant({
-  org,
-  membership,
-  roles,
-  onRemove,
-}: AccessProps & { readonly membership: Membership }) {
-  const [editing, setEditing] = useState(false);
+  const { membership, place } = grant;
+  const org = place.kind === "node" ? "" : place.org;
+  const [open, setOpen] = useState<"edit" | "remove" | null>(null);
   const targets = { resource: membership.id };
   const remove = useCapability({ action: "member.remove", targets });
   const edit = useCapability({ action: "member.update", targets });
+  const roles = useAssignable(org, named);
+  if (!remove.allowed && !edit.allowed) return null;
+  const movable = org !== "";
   return (
-    <div className="flex min-w-0 items-center gap-2 @max-md:pl-9 @md:col-start-2 any-pointer-coarse:min-h-10">
-      <div className="min-w-0 flex-1">
-        <RoleBadge
-          org={org}
-          roleId={membership.roleId}
-          roles={roles}
-          scope={membership.scope}
-          direct={false}
-        />
-      </div>
-      <span className="hidden w-24 text-right text-xs text-muted-foreground @xl:block">
-        <span className="sr-only">Added </span>
-        <Time at={membership.createdAt} />
-      </span>
+    <>
       <Menu
-        label={`Manage access for ${membership.person.username}`}
+        label={`Manage ${membership.person.username}'s access here`}
         align="end"
         className="touch-target shrink-0 pointer-coarse:size-10"
         entries={[
@@ -168,9 +138,11 @@ function Grant({
             key: "edit",
             label: "Edit access…",
             icon: "edit",
-            disabled: !edit.allowed || !roles,
-            reason: edit.reason,
-            onSelect: () => setEditing(true),
+            disabled: !edit.allowed || !movable || roles === undefined,
+            reason: movable
+              ? edit.reason
+              : "A role on the node changes with Change node role, in this person's actions.",
+            onSelect: () => setOpen("edit"),
           },
           {
             key: "remove",
@@ -179,36 +151,21 @@ function Grant({
             disabled: !remove.allowed,
             reason: remove.reason,
             danger: true,
-            onSelect: () => onRemove(membership),
+            onSelect: () => setOpen("remove"),
           },
         ]}
       />
-      {editing && roles ? (
-        <EditAccess
-          membership={membership}
+      {open === "edit" && roles !== undefined ? (
+        <EditAccess membership={membership} org={org} roles={roles} onClose={() => setOpen(null)} />
+      ) : null}
+      {open === "remove" ? (
+        <RemoveMemberDialog
           org={org}
-          roles={roles}
-          onClose={() => setEditing(false)}
+          membership={membership}
+          me={me ?? ""}
+          onClose={() => setOpen(null)}
         />
       ) : null}
-    </div>
-  );
-}
-
-export function MemberRow({
-  holder,
-  me,
-  ...props
-}: AccessProps & {
-  readonly holder: Holder;
-  readonly me: string;
-}) {
-  return (
-    <li className="grid items-center gap-x-3 gap-y-1 px-4 py-2.5 transition-colors focus-within:bg-accent/40 hover:bg-accent/40 @md:grid-cols-access-compact">
-      <PersonLabel person={holder.person} me={me} />
-      {holder.grants.map((grant) => (
-        <Grant key={grant.id} membership={grant} {...props} />
-      ))}
-    </li>
+    </>
   );
 }

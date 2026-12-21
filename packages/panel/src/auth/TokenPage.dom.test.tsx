@@ -1,4 +1,4 @@
-import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -172,6 +172,53 @@ describe("TokenPage", () => {
     await page.unmount();
   });
 
+  it("refuses with an asked permission what came only with it, unless ticked back", async () => {
+    const page = await open(link([`console.exec:${UNIT}`]));
+    await until(() => expect(page.button("Add 4 permissions")).toBeDefined());
+    const exec = () => page.box("Run commands in the container on Unknown server");
+    const edit = () => page.box("Edit files, create and download backups on Unknown server");
+    expect(page.host.textContent).toContain("Comes with “Run commands in the container”");
+    await act(async () => exec()?.click());
+    expect(page.button("Add permissions")?.disabled).toBe(true);
+    expect(page.host.textContent).not.toContain("Comes with");
+    await act(async () => edit()?.click());
+    expect(page.button("Add 1 permission")).toBeDefined();
+    expect(page.host.textContent).toContain("1 of 1 picked");
+    expect(page.host.textContent).not.toContain("Comes with");
+    await act(async () => page.button("Add 1 permission")?.click());
+    await until(() => expect(page.sent).toHaveLength(1));
+    expect(page.sent).toEqual([
+      { grants: [...DEPLOY.grants, { scope: `unit:${UNIT}`, permission: "files.write" }] },
+    ]);
+    await page.unmount();
+  });
+
+  it("folds on a phone only a long page's groups, and none that warns", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    const lists = (page: Awaited<ReturnType<typeof open>>) =>
+      [...page.host.querySelectorAll("ul[aria-label]")].map((each) =>
+        each.getAttribute("aria-label"),
+      );
+    const short = await open(link([`console.exec:${UNIT}`]));
+    await until(() => expect(short.button("Add 4 permissions")).toBeDefined());
+    expect(lists(short)).toEqual(["Console", "Files"]);
+    await short.unmount();
+    const asked = ["power.control", "power.update", "servers.delete", "network.manage"];
+    const long = await open(
+      link(
+        [...asked, "network.forward", "members.read", "shares.manage"].map((id) => `${id}:${UNIT}`),
+      ),
+    );
+    await until(() => expect(long.button("Add 7 permissions")).toBeDefined());
+    expect(lists(long)).toEqual(["Network"]);
+    await long.unmount();
+  });
+
   it("unticks what needs a permission with it, and ticks what one includes", async () => {
     const page = await open(link([`console.read:${UNIT}`, `console.send:${UNIT}`]));
     await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
@@ -213,7 +260,9 @@ describe("TokenPage", () => {
     expect(
       status()?.getAttribute("aria-disabled") ?? status()?.hasAttribute("data-disabled"),
     ).toBeTruthy();
-    expect(status()?.closest("li")?.textContent).toContain("Comes with any access here");
+    expect(status()?.closest("li")?.textContent).toContain(
+      "Comes with “View files and backups” here",
+    );
     await act(async () => status()?.click());
     expect(status()?.getAttribute("aria-checked")).toBe("true");
     expect(page.button("Add 2 permissions")).toBeDefined();
@@ -235,7 +284,9 @@ describe("TokenPage", () => {
       box?.getAttribute("aria-disabled") ?? box?.hasAttribute("data-disabled");
     expect(addresses()?.getAttribute("aria-checked")).toBe("true");
     expect(locked(addresses())).toBeTruthy();
-    expect(addresses()?.closest("li")?.textContent).toContain("Comes with any access here");
+    expect(addresses()?.closest("li")?.textContent).toContain(
+      "Comes with “View status and usage” here",
+    );
     await act(async () => status()?.click());
     expect(status()?.getAttribute("aria-checked")).toBe("false");
     expect(addresses()?.getAttribute("aria-checked")).toBe("false");
@@ -248,7 +299,7 @@ describe("TokenPage", () => {
     await page.unmount();
   });
 
-  it("shows what comes with the one asked, and counts it", async () => {
+  it("shows what comes with the one asked, counts it, and grants the one", async () => {
     const page = await open(link([`console.send:${UNIT}`]));
     await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
     const read = page.box("View console and logs on Unknown server");
@@ -258,18 +309,19 @@ describe("TokenPage", () => {
     await until(() => expect(page.sent).toHaveLength(1));
     expect(page.sent).toEqual([
       {
-        grants: [
-          ...DEPLOY.grants,
-          { scope: `unit:${UNIT}`, permission: "console.send" },
-          { scope: `unit:${UNIT}`, permission: "console.read" },
-        ],
+        grants: [...DEPLOY.grants, { scope: `unit:${UNIT}`, permission: "console.send" }],
       },
     ]);
     await page.unmount();
   });
 
   it("lays a role's worth out by place, then by group", async () => {
-    const asked = Permissions.PERMISSION_IDS.filter((id) => !Permissions.permissionOf(id).floor);
+    // Each where it does anything: on the server, or else on the node.
+    const asked = Permissions.PERMISSION_IDS.filter(
+      (id) =>
+        !Permissions.permissionOf(id).floor &&
+        (Permissions.NODE_ONLY.has(id) || Places.reaches(id, "unit")),
+    );
     const page = await open(
       link([
         ...asked.map((id) => (Permissions.NODE_ONLY.has(id) ? id : `${id}:${UNIT}`)),
@@ -351,6 +403,10 @@ describe("TokenPage", () => {
     const bad = await open(`/account/tokens/${TOKEN}?add=nonsense`);
     await until(() => expect(bad.host.textContent).toContain("This permission link isn't valid"));
     await bad.unmount();
+    // Creating servers granted on one server does nothing there, so no link asks it.
+    const below = await open(link([`servers.create:${UNIT}`]));
+    await until(() => expect(below.host.textContent).toContain("This permission link isn't valid"));
+    await below.unmount();
     const theirs = await open("/account/tokens/tok_01kbx6z1yq8wqz3y3m2v9n4t5z?add=node.read");
     await until(() => expect(theirs.host.textContent).toContain("Token not found"));
     expect(theirs.button(/^Add/u)).toBeUndefined();
@@ -452,7 +508,7 @@ describe("TokenPage on a token that follows a role", () => {
     const page = await openOnRole(BuiltInRoles.VIEWER_ROLE_ID);
     await until(() => expect(page.host.textContent).toContain("Already granted"));
     expect(page.row("View files and backups")?.getAttribute("aria-disabled")).toBe("true");
-    expect(page.add()?.textContent).toBe("Add 1 permission");
+    await until(() => expect(page.add()?.textContent).toBe("Add 1 permission"));
     expect(page.host.textContent).not.toContain(MAY_HOLD);
     await page.unmount();
   });
@@ -772,16 +828,37 @@ describe("TokenPage over the places that hold the one asked", () => {
     await act(async () => onOrg()?.click());
     expect(onServer()?.getAttribute("aria-checked")).toBe("true");
     expect(locked(onServer())).toBe(true);
+    // The server's was unticked, and the organisation's grant reads its files: only that is sent.
     await act(async () => page.add()?.click());
     await until(() => expect(page.sent).toHaveLength(1));
-    expect(page.sent).toEqual([
-      {
-        grants: [
-          { scope: `org:${ORG}`, permission: "files.read" },
-          { scope: `unit:${UNIT}`, permission: "files.read" },
-        ],
-      },
+    expect(page.sent).toEqual([{ grants: [{ scope: `org:${ORG}`, permission: "files.read" }] }]);
+    await page.unmount();
+  });
+
+  it("lets an organisation's floor be declined beside a server asked inside it", async () => {
+    const page = await openPlaced([`power.read:${ORG}`, `files.read:${UNIT}`], Promise.resolve());
+    await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
+    const status = () => page.box("View status and usage on xpdustry");
+    // Reading the lobby's files shows the organisation, not its other servers: this row would.
+    expect(status()?.getAttribute("aria-checked")).toBe("true");
+    expect(locked(status())).toBe(false);
+    await act(async () => status()?.click());
+    expect(status()?.getAttribute("aria-checked")).toBe("false");
+    expect(page.add()?.textContent).toBe("Add 1 permission");
+    await act(async () => page.add()?.click());
+    await until(() => expect(page.sent).toHaveLength(1));
+    expect(page.sent).toEqual([{ grants: [{ scope: `unit:${UNIT}`, permission: "files.read" }] }]);
+    await page.unmount();
+  });
+
+  it("offers an organisation's floor to a token that holds something on one server only", async () => {
+    const page = await openPlaced([`network.read:${ORG}`], Promise.resolve(), [
+      { scope: `unit:${UNIT}`, permission: "console.read" },
     ]);
+    await until(() => expect(page.add()?.textContent).toBe("Add 1 permission"));
+    const addresses = page.box("View addresses on xpdustry");
+    expect(addresses?.closest("li")?.textContent).not.toContain("Already granted");
+    expect(locked(addresses)).toBe(false);
     await page.unmount();
   });
 
@@ -796,6 +873,24 @@ describe("TokenPage over the places that hold the one asked", () => {
     down = false;
     await act(async () => page.button("Try again")?.click());
     await until(() => expect(page.add()?.textContent).toBe("Add 1 permission"));
+    await page.unmount();
+  });
+
+  it("checks again every row whose check failed, not only the first", async () => {
+    let down = true;
+    const page = await openPlaced(
+      [`files.read:${ORG}`, `settings.read:${ORG}`],
+      Promise.resolve(),
+      [],
+      {
+        refusing: () => down,
+      },
+    );
+    await until(() => expect(page.host.textContent).toContain("Couldn't check what you can give"));
+    down = false;
+    await act(async () => page.button("Try again")?.click());
+    await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
+    expect(page.host.textContent).not.toContain("Couldn't check what you can give");
     await page.unmount();
   });
 });

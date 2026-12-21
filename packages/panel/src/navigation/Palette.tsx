@@ -30,7 +30,7 @@ import {
   CommandSeparator,
 } from "../ui/shadcn/command.tsx";
 import { KindTile } from "../units/UnitState.tsx";
-import { useHoldsOnNode } from "./me.ts";
+import { useNodeTabs } from "./me.ts";
 import { setPalette, togglePalette, usePaletteOpen } from "./palette.ts";
 import { navigate, paths } from "./router.ts";
 
@@ -157,8 +157,9 @@ function Unloaded({ failure }: { readonly failure: Failure | null }) {
 }
 
 export function Palette({ org }: { readonly org: string | null }) {
-  const node = useHoldsOnNode("node.read");
-  const access = useHoldsOnNode("people.read");
+  const nodeTabs = useNodeTabs();
+  const node = nodeTabs.includes("health");
+  const [firstOnNode] = nodeTabs;
   const open = usePaletteOpen();
   useShortcut();
   const { found, failure, loading } = useFindables(open);
@@ -284,10 +285,10 @@ export function Palette({ org }: { readonly org: string | null }) {
                 </CommandItem>
               </>
             ) : null}
-            {access && !node ? (
+            {firstOnNode !== undefined && !node ? (
               <CommandItem
                 value="page node people roles access"
-                onSelect={go(paths.node("people"))}
+                onSelect={go(paths.node(firstOnNode))}
               >
                 <Activity />
                 Node

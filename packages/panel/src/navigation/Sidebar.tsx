@@ -75,7 +75,7 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Link } from "./Link.tsx";
-import { holdsOnNode } from "./me.ts";
+import { holdsOnNode, nodeTabsOf } from "./me.ts";
 import { OrgMark } from "./OrgMark.tsx";
 import { navigate, paths, type OrgTab, type Route } from "./router.ts";
 import { ThemeMenu } from "./ThemeMenu.tsx";
@@ -554,18 +554,13 @@ function NavScroll({ children }: { readonly children: ReactNode }) {
   );
 }
 
-/** The node's own pages, beside the account: its health, or its people for who reads only those. */
+/** The node's own pages, beside the account: the first of them its reader may open. */
 function NodeLink({ me, route }: { readonly me: Schemas["Me"]; readonly route: Route }) {
-  const health = holdsOnNode(me, "node.read");
-  if (!health && !holdsOnNode(me, "people.read")) return null;
+  const [first] = nodeTabsOf(me);
+  if (first === undefined) return null;
   return (
     <SidebarMenu>
-      <NavItem
-        to={health ? paths.node() : paths.node("people")}
-        icon={Server}
-        label="Node"
-        active={route.page === "node"}
-      />
+      <NavItem to={paths.node(first)} icon={Server} label="Node" active={route.page === "node"} />
     </SidebarMenu>
   );
 }

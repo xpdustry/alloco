@@ -98,3 +98,28 @@ it("says a permission on a server as what it does there", () => {
   expect(shown).toContain("Resize and mount its volumes");
   expect(shown).not.toContain("Create, resize and mount volumes");
 });
+
+it("names on a place only what works there, and leaves to a permission what it includes", () => {
+  // As a token granted `config:write` on one server reads after the upgrade.
+  const migrated = summary([
+    { scope: "unit:u", permission: "settings.write" },
+    { scope: "unit:u", permission: "servers.create" },
+  ]);
+  expect(migrated).toContain("Edit settings and secrets");
+  expect(migrated).not.toContain("Create servers from recipes");
+  expect(migrated).not.toContain("more");
+  // A grant is a grant: one that does nothing there still shows the place.
+  expect(summary([{ scope: "unit:u", permission: "servers.create" }])).toContain("Sees this place");
+  // Granted below its reach, a permission still gives what of all it includes works there.
+  expect(summary([{ scope: "unit:u", permission: "roles.manage" }])).toContain(
+    "View members, roles and invites",
+  );
+  const exec = summary([
+    { scope: "org:a", permission: "console.send" },
+    { scope: "org:a", permission: "console.exec" },
+    { scope: "org:a", permission: "files.write" },
+    { scope: "org:a", permission: "settings.write" },
+  ]);
+  expect(exec).toContain("Run commands in the container");
+  expect(exec).not.toContain("more");
+});

@@ -73,7 +73,7 @@ const showTokens = Render.answer(Access.TokenList, (list) =>
 );
 
 const ADDITION = "PERMISSION[:ID]";
-const ADDITION_HELP = `permissions: ${Arr.join(Permissions.PERMISSION_IDS, ", ")}; ID: org_..., prj_... or unt_..., left out for the whole node; node.*, people.* and node.access on the whole node only`;
+const ADDITION_HELP = `permissions: ${Arr.join(Permissions.PERMISSION_IDS, ", ")}; ID: org_..., prj_... or unt_..., left out for the whole node; each where it does something: node.*, people.* and node.access on the whole node only, and none below what it acts on (servers.create on a project or above)`;
 
 const roleGrantOf = (pair: string): Access.TokenGrant | undefined => {
   const at = pair.lastIndexOf("=");
@@ -93,7 +93,7 @@ const grantOf = (given: string) => {
   const grant = given.includes("=") ? roleGrantOf(given) : permissionGrantOf(given);
   return grant === undefined
     ? Effect.fail(
-        `invalid --grant "${given}": expected SCOPE=ROLE (project:prj_...=viewer) or ${ADDITION} (power.control:unt_..., node.read)`,
+        `invalid --grant "${given}": ${TokenExtension.misplaced(given) ?? `expected SCOPE=ROLE (project:prj_...=viewer) or ${ADDITION} (power.control:unt_..., node.read)`}`,
       )
     : Effect.succeed(grant);
 };
@@ -268,7 +268,9 @@ const additionsOf = (given: ReadonlyArray<string>) =>
     (text) => {
       const addition = TokenExtension.parseAddition(text);
       return addition === undefined
-        ? usage(`invalid --add "${text}": expected ${ADDITION} (${ADDITION_HELP})`)
+        ? usage(
+            `invalid --add "${text}": ${TokenExtension.misplaced(text) ?? `expected ${ADDITION} (${ADDITION_HELP})`}`,
+          )
         : Effect.succeed(addition);
     },
     { concurrency: 1 },

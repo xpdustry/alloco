@@ -114,7 +114,7 @@ const missingHint = (
   if (permissionsIn(missing) > TokenExtension.MAX_ADDITIONS) {
     return `${lacks} That is more than one approval link carries, whether or not the token's owner holds them. Ask for fewer places or permissions in one call, or ask the owner to edit the token.`;
   }
-  return `${lacks} The token's owner needs these permissions first. Ask ${whoGives(missing)} to give them to the owner.`;
+  return `${lacks} No approval link can add these here. If the token's owner holds them, the owner can add them to the token on their Account page. If not, ask ${whoGives(missing)} to give them to the owner first.`;
 };
 
 const refused = (status: number, title: string, problem: Readonly<Record<string, unknown>>) => {
@@ -944,7 +944,8 @@ const additionsOf = (texts: ReadonlyArray<string>) =>
         ? Effect.fail(
             refused(400, `Invalid grant \`${Printable.escape(text)}\`.`, {
               detail:
-                "Each grant is `<permission>[:<id>]`: a permission ID as `missing` names it, such as `power.control`, and an org_, prj_ or unt_ ID, or none for the whole node. `node.*`, `people.*` and `node.access` are only asked on the whole node.",
+                TokenExtension.misplaced(text) ??
+                "Each grant is `<permission>[:<id>]`: a permission ID as `missing` names it, such as `power.control`, and an org_, prj_ or unt_ ID, or none for the whole node. A permission is asked where it does something: `node.*`, `people.*` and `node.access` only on the whole node, `servers.create` on a project or above.",
             }),
           )
         : Effect.succeed(addition);

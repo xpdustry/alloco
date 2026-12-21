@@ -8,6 +8,7 @@ import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { flipIn } from "../ui/flipIn.ts";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { GROUP_IDS, inView, isFloor, type Permission, settled, tallyOf } from "./outline.ts";
 import { PermissionOutline } from "./PermissionOutline.tsx";
@@ -60,12 +61,6 @@ export const findIn = (
       ? [{ role, by: "permission" }]
       : [];
   });
-};
-
-const flip = (set: ReadonlySet<string>, id: string) => {
-  const next = new Set(set);
-  if (!next.delete(id)) next.add(id);
-  return next;
 };
 
 /** What the node's list says under the organisations' built-ins. */
@@ -133,7 +128,9 @@ export function RolesList({
                       members?.get(role.id)?.people ?? (members === undefined ? undefined : 0)
                     }
                     onFold={() =>
-                      filtered ? setShut(flip(shut, role.id)) : setUnfolded(flip(unfolded, role.id))
+                      filtered
+                        ? setShut(flipIn(shut, role.id))
+                        : setUnfolded(flipIn(unfolded, role.id))
                     }
                     onOpen={() => onOpen(role)}
                   />
@@ -279,7 +276,7 @@ function OpenButton({
       variant="ghost"
       size="toolbar"
       aria-label={edits ? `Edit ${role.name}` : `Details of ${role.name}`}
-      className="shrink-0 self-start text-muted-foreground max-md:mt-1.5"
+      className="w-22 shrink-0 self-start text-muted-foreground max-md:mt-1.5"
       onClick={onOpen}
     >
       {edits ? <Pencil /> : <PanelRightOpen />}
