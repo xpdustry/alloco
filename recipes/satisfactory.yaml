@@ -15,7 +15,7 @@
 # game.
 slug: satisfactory
 name: Satisfactory
-description: Claim the server immediately in Satisfactory's Server Manager. Anyone who connects first can claim it. Allow 8 GiB of memory, or at least 12 GiB for large factories. Stopping the server while players are online can cost them up to 5 minutes of progress.
+description: Satisfactory's official dedicated server. Claim it in the game's Server Manager right after it starts, because the first person to connect can. Needs 8 GiB of memory, or 12 GiB for large factories. Stopping it with players online can lose up to 5 minutes of progress.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl
