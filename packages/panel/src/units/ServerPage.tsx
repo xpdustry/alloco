@@ -166,7 +166,7 @@ function AddressesMenu({
       >
         {failure === null ? `+${addresses.length - 1}` : "Addresses"}
       </PopoverTrigger>
-      <PopoverContent align="start" className="max-w-(--available-width) gap-0">
+      <PopoverContent align="start">
         <PopoverTitle className="border-b px-3 py-2">Addresses</PopoverTitle>
         {failure === null ? null : (
           <ProblemBanner

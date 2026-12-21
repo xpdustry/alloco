@@ -555,7 +555,8 @@
 /* In narrow tables the column headers double as a compact sort bar. */
 /* What names the columns of a table or a list: one height everywhere, whether they sort or not. */
 @utility column-head {
-  @apply h-9 text-xs font-medium text-muted-foreground pointer-coarse:h-11;
+  /* On touch, 44px controls and the rule under them, so it lines up with a pane's head beside it. */
+  @apply h-9 text-xs font-medium text-muted-foreground pointer-coarse:h-11.25;
 }
 @utility compact-sort {
   &,

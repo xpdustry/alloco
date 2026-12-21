@@ -25,7 +25,7 @@ import { Frozen } from "../ui/FormSurface.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
-import { DISK_STOPS, stopsAround } from "../ui/sliderStops.ts";
+import { stopsAround, VOLUME_STOPS } from "../ui/sliderStops.ts";
 import { SaveFooter, SaveNotice, useUnitSave, type UnitSave } from "../units/UnitSave.tsx";
 import { Advanced } from "./Advanced.tsx";
 import {
@@ -65,7 +65,7 @@ function CapSlider({
     <ResourceSlider
       label={label}
       unit="GiB"
-      stops={stopsAround(DISK_STOPS, ceilingIn(usage, "diskMiB"), cap)}
+      stops={stopsAround(VOLUME_STOPS, ceilingIn(usage, "diskMiB"), cap)}
       available={freeIn(usage, "diskMiB", own)}
       value={cap}
       error={error}

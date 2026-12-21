@@ -157,12 +157,14 @@ function BudgetDialog({
 }
 
 function ResourceSection({
+  org,
   resource,
   usage,
   holdings,
   projectsRead,
   inkOf,
 }: {
+  readonly org: string;
   readonly resource: Resource;
   readonly usage: OrgUsage;
   readonly holdings: ReadonlyArray<ProjectUsage>;
@@ -179,7 +181,7 @@ function ResourceSection({
     <section className="flex flex-col gap-2.5" aria-label={RESOURCE_WORD[resource]}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="text-sm font-medium">
-          <ResourceBreakdown resource={resource} bar={summary.bar} inkOf={inkOf} />
+          <ResourceBreakdown org={org} resource={resource} bar={summary.bar} inkOf={inkOf} />
         </h3>
         <span className="text-sm tabular-nums">
           <span className="text-lg font-medium">{amountOf(resource, summary.held)}</span>
@@ -189,7 +191,7 @@ function ResourceSection({
           </span>
         </span>
       </div>
-      <BudgetBar resource={resource} bar={summary.bar} inkOf={inkOf} />
+      <BudgetBar org={org} resource={resource} bar={summary.bar} inkOf={inkOf} />
       <BarLegend resource={resource} summary={summary} />
     </section>
   );
@@ -300,6 +302,7 @@ function BudgetCard({
             {RESOURCES.map((resource) => (
               <ResourceSection
                 key={resource}
+                org={organisation.id}
                 resource={resource}
                 usage={usageRead.data}
                 holdings={holdings}

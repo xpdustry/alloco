@@ -1,6 +1,8 @@
 import { ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { Link } from "../navigation/Link.tsx";
+import { paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Popover, PopoverContent, PopoverTrigger, PopoverTitle } from "../ui/shadcn/popover.tsx";
@@ -73,12 +75,15 @@ function Figures({
 function Hinted({
   label,
   hint,
+  action,
   className,
   share,
   children,
 }: {
   readonly label: string;
   readonly hint: ReactNode;
+  /** Shown under the hint once pressed: a tooltip takes no pointer. */
+  readonly action?: ReactNode;
   readonly className: string;
   readonly share: number;
   readonly children?: ReactNode;
@@ -102,21 +107,23 @@ function Hinted({
         </TooltipTrigger>
         <TooltipContent>{hint}</TooltipContent>
       </Root>
-      <PopoverContent className="w-fit max-w-(--available-width) p-3 text-xs">
+      <PopoverContent size="note">
         {hint}
+        {action}
       </PopoverContent>
     </Popover>
   );
 }
 
 interface ResourceBarProps {
+  readonly org: string;
   readonly resource: Resource;
   readonly bar: Bar;
   readonly inkOf: (project: string) => Ink;
 }
 
 /** The same values as the chart, including slices that are too small to tap. */
-export function ResourceBreakdown({ resource, bar, inkOf }: ResourceBarProps) {
+export function ResourceBreakdown({ org, resource, bar, inkOf }: ResourceBarProps) {
   const title = RESOURCE_WORD[resource];
   const label = (
     <>
@@ -137,10 +144,7 @@ export function ResourceBreakdown({ resource, bar, inkOf }: ResourceBarProps) {
         {label}
         <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden />
       </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="max-w-(--available-width) overflow-y-auto p-3 text-xs"
-      >
+      <PopoverContent align="start" className="overflow-y-auto p-3 text-xs">
         <PopoverTitle>{title} allocations</PopoverTitle>
         <table className="mt-1 text-right tabular-nums">
           <thead className="text-muted-foreground">
@@ -152,7 +156,7 @@ export function ResourceBreakdown({ resource, bar, inkOf }: ResourceBarProps) {
           </thead>
           <tbody>
             {bar.segments.map((segment) => (
-              <tr key={segment.id} className="border-t border-border/60">
+              <tr key={segment.id} className="border-t border-border/60 pointer-coarse:h-11">
                 <th scope="row" className="py-2 text-left font-normal">
                   <span className="flex items-center gap-1.5 wrap-anywhere">
                     <span
@@ -162,7 +166,16 @@ export function ResourceBreakdown({ resource, bar, inkOf }: ResourceBarProps) {
                         segment.other ? OTHER_INK.solid : inkOf(segment.id).solid,
                       )}
                     />
-                    {segment.label}
+                    {segment.other ? (
+                      segment.label
+                    ) : (
+                      <Link
+                        to={paths.project(org, segment.id)}
+                        className="touch-target relative rounded-sm focus-ring hover:underline"
+                      >
+                        {segment.label}
+                      </Link>
+                    )}
                   </span>
                 </th>
                 <td className="pl-2 whitespace-nowrap">{usedOf(resource, segment.fig.used)}</td>
@@ -181,7 +194,7 @@ export function ResourceBreakdown({ resource, bar, inkOf }: ResourceBarProps) {
   );
 }
 
-export function BudgetBar({ resource, bar, inkOf }: ResourceBarProps) {
+export function BudgetBar({ org, resource, bar, inkOf }: ResourceBarProps) {
   return (
     <div className="relative">
       <div
@@ -217,6 +230,16 @@ export function BudgetBar({ resource, bar, inkOf }: ResourceBarProps) {
                     ],
                   ]}
                 />
+              }
+              action={
+                segment.other ? null : (
+                  <Link
+                    to={paths.project(org, segment.id)}
+                    className="touch-target relative mt-1 w-fit rounded-sm text-brand focus-ring hover:underline"
+                  >
+                    Open project
+                  </Link>
+                )
               }
             >
               <span

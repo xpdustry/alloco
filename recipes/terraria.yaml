@@ -13,7 +13,7 @@
 # this file read-only and rejects line breaks in the password.
 slug: terraria
 name: Terraria
-description: Terraria's official dedicated server. Updates install the latest version. Back up your worlds first. Older versions cannot open upgraded worlds. On dual-stack servers, add IPv4 bans in IPv4-mapped IPv6 form (for example, ::ffff:192.0.2.1). Plain IPv4 entries no longer match.
+description: Terraria's official dedicated server. Updates install the latest version, and older versions cannot open upgraded worlds, so back up first. On dual-stack servers, write IPv4 bans as ::ffff:192.0.2.1, because plain IPv4 entries do not match.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl

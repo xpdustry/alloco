@@ -14,11 +14,7 @@
   "categories": {
     "correctness": "error"
   },
-  "ignorePatterns": [
-    "**/dist/**",
-    "packages/contract/openapi.json",
-    "packages/panel/src/api/schema.d.ts"
-  ],
+  "ignorePatterns": ["**/dist/**", "packages/panel/src/api/schema.d.ts"],
   "rules": {
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",
@@ -288,7 +284,7 @@
     },
     {
       "files": ["packages/contract/src/**/*.ts"],
-      "excludeFiles": ["packages/contract/src/exportOpenApi.ts"],
+      "excludeFiles": ["packages/contract/src/exportRecipeSchema.ts"],
       "rules": {
         "alloco/wire-schema-identifier": "error",
         "eslint/no-restricted-imports": [

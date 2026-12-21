@@ -62,10 +62,7 @@ function OtherMounts({
           +{volume.mounters.length - 1}
         </span>
       </PopoverTrigger>
-      <PopoverContent
-        aria-label={`Mounts for ${volume.name}`}
-        className="max-w-(--available-width) overflow-y-auto"
-      >
+      <PopoverContent aria-label={`Mounts for ${volume.name}`} className="overflow-y-auto">
         <p className="border-b px-3 py-2 font-mono text-xs font-medium wrap-anywhere">
           {volume.name}
         </p>

@@ -39,7 +39,7 @@
       "enablers": ["oxlint"],
       "entryPoints": [
         "oxlint/plugin.ts",
-        "packages/contract/src/exportOpenApi.ts",
+        "packages/contract/src/exportRecipeSchema.ts",
         "packages/panel/genApi.ts",
       ],
       "entryPointRole": "support",
@@ -107,6 +107,8 @@
       { "name": "app", "patterns": ["packages/server/src/app/**"] },
       { "name": "contract-pure", "patterns": ["packages/contract/src/pure/**"] },
       { "name": "contract", "patterns": ["packages/contract/**"] },
+      // Before "panel", whose shipped code may not import the contract's Effect schemas.
+      { "name": "panel-types", "patterns": ["packages/panel/genApi.ts"] },
       { "name": "panel", "patterns": ["packages/panel/**"] },
       { "name": "lint", "patterns": ["oxlint/**"] },
       { "name": "marketing", "patterns": ["marketing/**"] },
@@ -114,6 +116,7 @@
     "rules": [
       { "from": "test-support", "allow": [] },
       { "from": "observability", "allow": ["fibers"] },
+      { "from": "panel-types", "allow": ["contract"] },
       { "from": "locks", "allow": [] },
       // How every fiber and loop starts (lint refuses a raw fork), so every zone that runs one
       // reads it.

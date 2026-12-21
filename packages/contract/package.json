@@ -10,8 +10,8 @@
     "./recipe.schema.json": "./recipe.schema.json"
   },
   "scripts": {
-    "gen:api": "node src/exportOpenApi.ts openapi.json",
-    "gen:api:check": "node src/exportOpenApi.ts --check openapi.json"
+    "gen:api": "node src/exportRecipeSchema.ts",
+    "gen:api:check": "node src/exportRecipeSchema.ts --check"
   },
   "dependencies": {
     "effect": "4.2.0"

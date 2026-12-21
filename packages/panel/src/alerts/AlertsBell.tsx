@@ -130,7 +130,7 @@ export function AlertsBell({
         <TooltipTrigger render={<PopoverTrigger render={bell({})} />} />
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
-      <PopoverContent align="end" className="w-100 max-w-(--available-width)">
+      <PopoverContent align="end" className="w-100">
         <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2.5">
           <PopoverTitle className="text-sm font-semibold">Alerts</PopoverTitle>
           {count > 0 ? <Count count={count} /> : null}

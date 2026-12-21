@@ -409,7 +409,7 @@ function NodeRole({
           <span className="sr-only"> permissions</span>
         </span>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 max-w-(--available-width)">
+      <PopoverContent align="start" className="w-80">
         <PopoverTitle className="border-b px-3 py-2 wrap-anywhere">
           {role.name} permissions
         </PopoverTitle>

@@ -52,11 +52,7 @@ function ManagedFacts({
             </span>
             <Icon name="chevronDown" className="size-3 text-muted-foreground" />
           </PopoverTrigger>
-          <PopoverContent
-            aria-label="Managed file details"
-            align="start"
-            className="w-64 px-3 py-2 text-xs"
-          >
+          <PopoverContent aria-label="Managed file details" align="start" size="note">
             {volume === null ? (
               "Alloco fills in this file's variables and mounts it read-only before each start. Volume backups never include it."
             ) : (

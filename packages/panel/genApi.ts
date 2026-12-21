@@ -1,20 +1,21 @@
 /**
  * `pnpm gen:api`: writes the panel's wire types (`src/api/schema.d.ts`, untracked) from the
- * contract's OpenAPI document. A no-op while the file's stamp still matches the document and the
- * generator, so every script that reads the panel's types runs it first.
+ * contract's OpenAPI document. Writes nothing while the file's stamp still matches the document and
+ * the generator, so every script that reads the panel's types runs it first.
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 
-const source = new URL("../contract/openapi.json", import.meta.url);
+import { openApiDocument } from "../contract/src/OpenApiDocument.ts";
+
 const target = new URL("src/api/schema.d.ts", import.meta.url);
 
-const document = NodeFS.readFileSync(source, "utf8");
+const document = JSON.stringify(openApiDocument());
 const generator = NodeFS.readFileSync(
   new URL(import.meta.resolve("openapi-typescript/package.json")),
   "utf8",
 );
-const stamp = `// openapi.json+openapi-typescript sha256 ${NodeCrypto.hash("sha256", document + generator)}\n`;
+const stamp = `// contract+openapi-typescript sha256 ${NodeCrypto.hash("sha256", document + generator)}\n`;
 
 const stamped = (() => {
   try {

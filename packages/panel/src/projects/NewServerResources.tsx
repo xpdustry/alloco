@@ -13,7 +13,7 @@ import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
-import { DISK_STOPS, parseAmount, stopsAround } from "../ui/sliderStops.ts";
+import { parseAmount, stopsAround, VOLUME_STOPS } from "../ui/sliderStops.ts";
 import {
   addedMount,
   newVolumeNames,
@@ -99,7 +99,7 @@ function NewVolumeFields({
       <ResourceSlider
         label="Disk limit"
         unit="GiB"
-        stops={stopsAround(DISK_STOPS, ceilingIn(usage, "diskMiB"), mount.sizeGiB)}
+        stops={stopsAround(VOLUME_STOPS, ceilingIn(usage, "diskMiB"), mount.sizeGiB)}
         available={freeFor(usage, others)}
         value={mount.sizeGiB}
         onChange={(sizeGiB) => onChange({ ...mount, sizeGiB })}

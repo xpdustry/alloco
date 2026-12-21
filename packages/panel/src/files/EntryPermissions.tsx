@@ -44,7 +44,7 @@ export function EntryPermissions({ entry }: { readonly entry: Entry }) {
       >
         {label} <Info aria-hidden className="size-3.5" />
       </PopoverTrigger>
-      <PopoverContent align="end" className="gap-3 overflow-y-auto p-4">
+      <PopoverContent align="end" className="gap-3 overflow-y-auto p-3">
         <div>
           <PopoverTitle>Basic Linux permissions</PopoverTitle>
           <p className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">{entry.name}</p>
