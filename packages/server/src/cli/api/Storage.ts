@@ -160,7 +160,7 @@ const managedFiles = Flag.ChoiceWithValue("managed-files", [
   ["exclude", false],
 ] as const).pipe(
   Flag.withDescription(
-    "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups. Requires Config write permission on the project.",
+    "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups. Requires settings.write on the project.",
   ),
   Flag.optional,
 );

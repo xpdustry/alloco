@@ -72,7 +72,7 @@ const answers = <A, E, R>(effect: Effect.Effect<A, E, R>, expected: unknown, mes
   Effect.map(effect, (actual) => assert.deepStrictEqual<unknown>(actual, expected, message));
 
 layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
-  it.effect("refuses to change an alert to whoever reads it without Power write there", () =>
+  it.effect("refuses to change an alert to whoever reads it without power.control there", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
         const queries = yield* standing;
@@ -112,18 +112,10 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
         const queries = yield* standing;
         const games = yield* TestAccess.project(org, "games");
         const inGames = Access.projectScope(games);
-        // Power write and no Configuration: it operates the project, and reads none of its alerts.
+        // Power and no settings: it operates the project, and reads none of its alerts.
         const blind = yield* (yield* Roles).create(admin, org, {
           name: "Switch",
-          levels: {
-            console: "none",
-            power: "write",
-            data: "none",
-            config: "none",
-            network: "none",
-            access: "none",
-            node: "none",
-          },
+          permissions: ["power.control", "power.update"],
         });
         const switcher = yield* TestAccess.join(admin, "sam", inGames, blind.id);
         const agent = yield* TestAccess.agent(switcher.principal, [
@@ -221,7 +213,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
     ),
   );
 
-  it.effect("changes a node alert for a token granted node write, and hides it from others", () =>
+  it.effect("changes a node alert for a token granted node.operate, and hides it from others", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
         const queries = yield* standing;

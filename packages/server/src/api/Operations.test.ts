@@ -5,7 +5,6 @@ import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { ADMIN, PASSWORD } from "#access/TestAccess.ts";
 import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -136,12 +135,16 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const role = yield* send
           .post(`/v1/orgs/${org}/roles`, cookie, {
             name: "Watcher",
-            levels: { ...NO_LEVELS, power: "read" },
+            permissions: [],
           })
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.unitScope(first.id), role.id);
         const bob = yield* signIn(send, "bob");
-        assert.isFalse((yield* read(bob)).operation.steps[0]?.hasLogs);
+        const seen = (yield* read(bob)).operation;
+        assert.isFalse(seen.steps[0]?.hasLogs);
+        // A cursor into a log the route refuses would say how far it runs.
+        assert.isNull(seen.outputCursor);
+        assert.isNotNull((yield* read(cookie)).operation.outputCursor);
         yield* answersProblem(send.get(`${path}/log`, bob), 403);
       }),
     );

@@ -8,7 +8,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { TestClock } from "effect/testing";
 
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -123,7 +122,16 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       const steward = yield* send
         .post("/v1/node/roles", cookie, {
           name: "Steward",
-          levels: { ...NO_LEVELS, access: "full", power: "read", network: "read" },
+          permissions: [
+            "members.read",
+            "members.manage",
+            "roles.manage",
+            "shares.manage",
+            "people.read",
+            "people.manage",
+            "people.impersonate",
+            "node.access",
+          ],
         })
         .pipe(bodyAs(Access.Role));
       const sam = yield* send

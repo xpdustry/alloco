@@ -755,7 +755,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
       ),
     );
 
-    it.effect("waits for an interrupted update, and refuses a caller without Node full", () =>
+    it.effect("waits for an interrupted update, and refuses a caller without node.settings", () =>
       updating(({ admin }) =>
         Effect.gen(function* () {
           yield* runningImage;

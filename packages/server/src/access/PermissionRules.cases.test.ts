@@ -1,9 +1,9 @@
 /**
- * The standing proof of who may do what, as it was when roles held levels: each holder here is
- * built from levels, through the permissions they come to, and decided on those.
+ * The standing proof of who may do what: each holder here holds the built-in roles' permissions,
+ * or a set spelled out, as the loader hands them to `PermissionRules`.
  */
 import { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
@@ -11,7 +11,6 @@ import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
-import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PermissionRules from "./PermissionRules.ts";
 import { covers, NODE, type Place, scopeOf, touches } from "./Places.ts";
 
@@ -38,45 +37,67 @@ const onLobby: Place = { kind: "unit", org: orgA, project: games, unit: lobby };
 const onSite: Place = { kind: "unit", org: orgA, project: web, unit: site };
 const onFar: Place = { kind: "unit", org: orgB, project: elsewhere, unit: far };
 
-const levelsOf = (id: Ids.RoleId): Access.Levels => {
-  const found = Arr.findFirst(Access.BUILT_IN_ROLES, (role) => role.id === id);
+/** What a set of permissions is held as: each with all it includes. */
+type Held = ReadonlyArray<Permission>;
+
+const builtIn = (id: Ids.RoleId): Held => {
+  const found = Arr.findFirst(BuiltInRoles.ALL_ROLES, (role) => role.id === id);
   assert.isTrue(found._tag === "Some", id);
-  return found._tag === "Some" ? found.value.levels : PermissionMatrix.NO_LEVELS;
+  return found._tag === "Some" ? found.value.permissions : [];
 };
 
-const OWNER = levelsOf(Access.OWNER_ROLE_ID);
-const HOST = levelsOf(Access.HOST_ROLE_ID);
-const OPERATOR = levelsOf(Access.OPERATOR_ROLE_ID);
-const VIEWER = levelsOf(Access.VIEWER_ROLE_ID);
-const NODE_ADMIN = levelsOf(Access.NODE_ADMIN_ROLE_ID);
-const NODE_OPERATOR = levelsOf(Access.NODE_OPERATOR_ROLE_ID);
-const NODE_VIEWER = levelsOf(Access.NODE_VIEWER_ROLE_ID);
+const OWNER = builtIn(Access.OWNER_ROLE_ID);
+const HOST = builtIn(Access.HOST_ROLE_ID);
+const OPERATOR = builtIn(Access.OPERATOR_ROLE_ID);
+const VIEWER = builtIn(Access.VIEWER_ROLE_ID);
+const NODE_ADMIN = builtIn(Access.NODE_ADMIN_ROLE_ID);
+const NODE_OPERATOR = builtIn(Access.NODE_OPERATOR_ROLE_ID);
+const NODE_VIEWER = builtIn(Access.NODE_VIEWER_ROLE_ID);
 
-/** One category at one level, as a token's level grant was loaded. */
-const only = (category: Access.Category, level: Access.Level): Access.Levels =>
-  PermissionMatrix.clampLevels({ ...PermissionMatrix.NO_LEVELS, [category]: level });
+/** Everything of the node itself but its accounts and its access. */
+const NODE_ALL: Held = [
+  "node.read",
+  "node.orgs",
+  "node.orgs.delete",
+  "node.recipes",
+  "node.operate",
+  "node.settings",
+];
 
-const { permissionsOf } = PermissionMatrix;
+/** Managing members, roles and shares everywhere, and the node's accounts: nothing above. */
+const ACCESS_ON_NODE: Held = ["members.manage", "roles.manage", "shares.manage", "people.manage"];
 
-/** `levels` on `place`, as the loader turns a role held there. */
-const grant = (place: Place, levels: Access.Levels): PermissionRules.Grant => ({
+/** Every permission of servers, settings and volumes. */
+const SETTINGS_ALL: Held = [
+  "volumes.manage",
+  "settings.write",
+  "servers.create",
+  "servers.custom",
+  "servers.delete",
+  "projects.manage",
+  "org.manage",
+];
+
+const minus = (held: Held, ...taken: Held): Held =>
+  Arr.filter(held, (id) => !Arr.contains(taken, id));
+
+/** `held` on `place`, as the loader turns a role held there. */
+const grant = (place: Place, held: Held): PermissionRules.Grant => ({
   place,
-  permissions: permissionsOf(levels),
+  permissions: Permissions.closed(held),
 });
 
-const holding = (
-  ...grants: ReadonlyArray<readonly [Place, Access.Levels]>
-): PermissionRules.Holder => ({
-  grants: Arr.map(grants, ([place, levels]) => grant(place, levels)),
+const holding = (...grants: ReadonlyArray<readonly [Place, Held]>): PermissionRules.Holder => ({
+  grants: Arr.map(grants, ([place, held]) => grant(place, held)),
 });
 
-/** All `levels` come to on a place they are held on: the floor too. */
-const withFloor = (levels: Access.Levels): ReadonlyArray<Permission> =>
-  Permissions.sorted([...Permissions.FLOOR, ...permissionsOf(levels)]);
+/** All `held` comes to on a place it is held on: the floor too. */
+const withFloor = (held: Held): ReadonlyArray<Permission> =>
+  Permissions.sorted([...Permissions.FLOOR, ...Permissions.closed(held)]);
 
 const ADMIN = holding([NODE, NODE_ADMIN]);
 /** Manages the node's people and nothing else. */
-const PEOPLE = holding([NODE, only("access", "full")]);
+const PEOPLE = holding([NODE, [...ACCESS_ON_NODE, "people.impersonate", "node.access"]]);
 
 const person = (holder: PermissionRules.Holder): PermissionRules.Subject => ({
   kind: "person",
@@ -137,106 +158,77 @@ const beyondToken = (
   extend: Arr.map(missing, ({ permission, scope }) => ({ permission, scope })),
 });
 
-/** The level a permission stood for, as `category:level`. */
-const wasOf = (permission: Permission) => Arr.join(PermissionMatrix.WAS[permission], ":");
-
-const LEVELS = ["none", "read", "write", "full"] as const;
-
 const byString = Arr.sort(Order.String);
 
-const canGrantRoleOnScope = (holder: PermissionRules.Holder, levels: Access.Levels, place: Place) =>
-  PermissionRules.canGrantRoleOnScope(holder, permissionsOf(levels), place);
+/** Leaving the recipe sandbox, what cannot be undone, and running the node: the weightiest. */
+const WEIGHTIEST: Held = [
+  "backups.manage",
+  "volumes.delete",
+  "servers.custom",
+  "projects.manage",
+  "org.manage",
+  "node.orgs.delete",
+  "node.settings",
+  "people.impersonate",
+  "node.access",
+];
 
-describe("access/PermissionMatrix", () => {
-  it("clamps every category to the levels it has", () => {
-    const clamped = Record.map(PermissionMatrix.CATEGORIES, (_, category) =>
-      Arr.map(LEVELS, (wanted) => PermissionMatrix.clamp(category, wanted)),
-    );
-    assert.deepStrictEqual(clamped, {
-      console: ["none", "read", "write", "write"],
-      power: ["read", "read", "write", "write"],
-      data: ["none", "read", "write", "full"],
-      config: ["none", "read", "write", "full"],
-      network: ["read", "read", "write", "write"],
-      access: ["none", "read", "write", "full"],
-      node: ["none", "read", "write", "full"],
-    });
-    assert.deepStrictEqual(Arr.map(LEVELS, PermissionMatrix.rank), [0, 1, 2, 3]);
+const canGrantRoleOnScope = (holder: PermissionRules.Holder, held: Held, place: Place) =>
+  PermissionRules.canGrantRoleOnScope(holder, Permissions.closed(held), place);
+
+describe("access/PermissionRules cases", () => {
+  it("spells every built-in role in full, the organisation's holding nothing of the node", () => {
     assert.deepStrictEqual(
-      PermissionMatrix.clampLevels({
-        console: "full",
-        power: "none",
-        data: "full",
-        config: "none",
-        network: "none",
-        access: "full",
-        node: "full",
-      }),
-      {
-        console: "write",
-        power: "read",
-        data: "full",
-        config: "none",
-        network: "read",
-        access: "full",
-        node: "full",
-      },
+      NODE_ADMIN,
+      Permissions.sorted(Permissions.closed(Permissions.PERMISSION_IDS)),
     );
-  });
-
-  it("keeps every built-in role within the levels its categories allow", () => {
-    assert.deepStrictEqual(NODE_ADMIN, {
-      console: "write",
-      power: "write",
-      data: "full",
-      config: "full",
-      network: "write",
-      access: "full",
-      node: "full",
-    });
-    assert.isTrue(
-      Arr.every(Access.BUILT_IN_ROLES, ({ levels }) =>
-        Record.every(
-          PermissionMatrix.CATEGORIES,
-          (_, category) => PermissionMatrix.clamp(category, levels[category]) === levels[category],
-        ),
+    for (const role of BuiltInRoles.ALL_ROLES) {
+      assert.deepStrictEqual(
+        role.permissions,
+        Permissions.sorted(Permissions.closed(role.permissions)),
+        `${role.name} holds all it includes, in catalog order, and never the floor`,
+      );
+    }
+    assert.deepStrictEqual(
+      Arr.map([OWNER, HOST, OPERATOR, VIEWER], (held) =>
+        Arr.filter(held, (id) => Permissions.NODE_ONLY.has(id)),
       ),
-      "no built-in role names a level its category lacks",
+      [[], [], [], []],
     );
   });
 
-  it("keeps Full to what leaves the recipe sandbox, cannot be undone, or runs the node", () => {
-    const fullNeeds = Arr.flatMap(Access.Action.literals, (action) =>
+  it("keeps the weightiest permissions to what leaves the recipe sandbox, cannot be undone, or runs the node", () => {
+    const weighty = Arr.flatMap(Access.Action.literals, (action) =>
       Arr.filterMap(
         PermissionRules.needsOf(action, { place: onPaper, customUnit: true }) ?? [],
         (need) =>
-          need.kind === "permission" && PermissionMatrix.WAS[need.permission][1] === "full"
-            ? Result.succeed(`${PermissionMatrix.WAS[need.permission][0]}:${action}`)
+          need.kind === "permission" && Arr.contains(WEIGHTIEST, need.permission)
+            ? Result.succeed(`${need.permission}:${action}`)
             : Result.failVoid,
       ),
     );
-    assert.deepStrictEqual(byString(fullNeeds), [
-      "access:person.resetPassword",
-      "access:person.view",
-      "config:backupPolicy.delete",
-      "config:backupPolicy.update",
-      "config:build.cancel",
-      "config:build.create",
-      "config:org.update",
-      "config:project.create",
-      "config:project.delete",
-      "config:unit.custom",
-      "config:unit.delete",
-      "data:backup.delete",
-      "data:volume.delete",
-      "data:volume.restore",
-      "data:volume.setBackupPolicy",
-      "node:node.settings.update",
-      "node:org.delete",
-      "node:org.setDomainVerification",
-      "node:system.update",
-      "node:systemBackup.create",
-      "node:systemBackup.delete",
+    assert.deepStrictEqual(byString(weighty), [
+      "backups.manage:backup.delete",
+      "backups.manage:volume.restore",
+      "backups.manage:volume.setBackupPolicy",
+      "node.orgs.delete:org.delete",
+      "node.settings:node.settings.update",
+      "node.settings:org.setDomainVerification",
+      "node.settings:system.update",
+      "node.settings:systemBackup.create",
+      "node.settings:systemBackup.delete",
+      "org.manage:backupPolicy.delete",
+      "org.manage:backupPolicy.update",
+      "org.manage:org.update",
+      "people.impersonate:person.resetPassword",
+      "people.impersonate:person.view",
+      "projects.manage:project.create",
+      "projects.manage:project.delete",
+      "servers.custom:build.cancel",
+      "servers.custom:build.create",
+      "servers.custom:unit.custom",
+      "servers.custom:unit.delete",
+      "volumes.delete:volume.delete",
     ]);
     const operator = person(holding([inGames, OPERATOR]));
     assert.deepStrictEqual(
@@ -245,7 +237,7 @@ describe("access/PermissionMatrix", () => {
         statusOf(operator, "backup.download", { place: onPaper }),
       ],
       ["allow", "allow"],
-      "updating takes a safety backup first, and Data read already reads every file",
+      "updating takes a safety backup first, and viewing files already reads every file",
     );
   });
 
@@ -268,7 +260,7 @@ describe("access/PermissionMatrix", () => {
     ]);
   });
 
-  it("takes the highest covering level per category and inherits down the tree", () => {
+  it("holds what each covering grant holds, and inherits down the tree", () => {
     const holder = holding([inA, VIEWER], [inGames, OPERATOR], [onPaper, OWNER]);
     const held = (target: Place) => PermissionRules.heldOn(holder, target);
     assert.deepStrictEqual(held(onPaper), withFloor(OWNER));
@@ -277,16 +269,16 @@ describe("access/PermissionMatrix", () => {
     assert.deepStrictEqual(held(onSite), withFloor(VIEWER));
     assert.deepStrictEqual(held(inA), withFloor(VIEWER));
     assert.deepStrictEqual(held(NODE), [], "nothing inside covers it");
-    const configFull = permissionsOf(only("config", "full"));
-    assert.isTrue(Arr.every([...configFull], (id) => PermissionRules.holds(holder, id, onPaper)));
-    assert.isFalse(Arr.every([...configFull], (id) => PermissionRules.holds(holder, id, onLobby)));
+    const settings = Permissions.closed(SETTINGS_ALL);
+    assert.isTrue(Arr.every([...settings], (id) => PermissionRules.holds(holder, id, onPaper)));
+    assert.isFalse(Arr.every([...settings], (id) => PermissionRules.holds(holder, id, onLobby)));
   });
 
-  it("floors Power and Network at Read for whoever sees a place inside, never on the node", () => {
-    const caretaker = holding([onPaper, only("data", "write")]);
+  it("gives the floor to whoever sees a place inside, never on the node", () => {
+    const caretaker = holding([onPaper, ["files.write"]]);
     const held = (target: Place) => PermissionRules.heldOn(caretaker, target);
     const floorOnly = Permissions.FLOOR;
-    assert.deepStrictEqual(held(onPaper), withFloor(only("data", "write")));
+    assert.deepStrictEqual(held(onPaper), withFloor(["files.write"]));
     assert.deepStrictEqual(held(inGames), floorOnly, "the project of a server they hold");
     assert.deepStrictEqual(held(inA), floorOnly, "the organisation of a server they hold");
     assert.deepStrictEqual(held(onLobby), []);
@@ -325,11 +317,11 @@ describe("access/PermissionMatrix", () => {
     assert.strictEqual(PermissionRules.organisationsSeen(person(watcher)), "all");
   });
 
-  it("holds grant ceilings: nobody hands out a level they lack where it lands", () => {
+  it("holds grant ceilings: nobody hands out a permission they lack where it lands", () => {
     const operator = holding([inGames, OPERATOR]);
     const owner = holding([inGames, OWNER]);
-    const coversRole = (holder: PermissionRules.Holder, levels: Access.Levels, place: Place) =>
-      PermissionRules.coversRole(holder, permissionsOf(levels), place);
+    const coversRole = (holder: PermissionRules.Holder, held: Held, place: Place) =>
+      PermissionRules.coversRole(holder, Permissions.closed(held), place);
     assert.isTrue(coversRole(operator, VIEWER, inGames));
     assert.isTrue(coversRole(operator, OPERATOR, onPaper));
     assert.isFalse(coversRole(operator, OWNER, onPaper));
@@ -338,16 +330,19 @@ describe("access/PermissionMatrix", () => {
 
     assert.isFalse(
       canGrantRoleOnScope(operator, VIEWER, inGames),
-      "covering a role is not enough without Access write",
+      "covering a role is not enough without managing members",
     );
     assert.isTrue(canGrantRoleOnScope(owner, OWNER, onPaper));
     assert.isFalse(canGrantRoleOnScope(owner, VIEWER, inWeb));
   });
 
-  it("hands out roles on the node with Access full there, and within the giver's own rights", () => {
+  it("hands out roles on the node with access to the node, and within the giver's own rights", () => {
     const orgOwner = holding([inA, OWNER]);
-    const nodeWriter = holding([NODE, { ...NODE_OPERATOR, access: "write" }]);
-    const deputy = holding([NODE, { ...NODE_OPERATOR, access: "full" }]);
+    const nodeWriter = holding([NODE, [...NODE_OPERATOR, ...ACCESS_ON_NODE]]);
+    const deputy = holding([
+      NODE,
+      [...NODE_OPERATOR, ...ACCESS_ON_NODE, "people.impersonate", "node.access"],
+    ]);
     assert.deepStrictEqual(
       Arr.map([orgOwner, nodeWriter, PEOPLE, deputy, ADMIN], (holder) => [
         canGrantRoleOnScope(holder, NODE_VIEWER, NODE),
@@ -362,17 +357,17 @@ describe("access/PermissionMatrix", () => {
         [true, true, false, false],
         [true, true, true, true],
       ],
-      "an organisation's Owner, Access write or Node levels alone, Node write, then Node Admin",
+      "an organisation's Owner, the node's accounts and members or its own permissions alone, giving access to the node, then Node Admin",
     );
     assert.isTrue(
-      canGrantRoleOnScope(nodeWriter, only("power", "read"), inB),
-      "Access write on the node is Access write in every organisation",
+      canGrantRoleOnScope(nodeWriter, [], inB),
+      "managing members on the node manages them in every organisation",
     );
 
-    const grants = (holder: PermissionRules.Holder, levels: Access.Levels) =>
+    const grants = (holder: PermissionRules.Holder, held: Held) =>
       decide(person(holder), "member.grant", {
         place: NODE,
-        handed: [grant(NODE, levels)],
+        handed: [grant(NODE, held)],
       });
     assert.deepStrictEqual(grants(ADMIN, NODE_ADMIN), ALLOW);
     assert.deepStrictEqual(grants(PEOPLE, NODE_VIEWER), {
@@ -409,7 +404,7 @@ describe("access/PermissionMatrix", () => {
         { kind: "permission", permission: "node.access", place: NODE, ceiling: false },
         { kind: "permission", permission: "members.manage", place: inA, ceiling: false },
       ],
-      "moving someone from an organisation onto the node takes each end's own level",
+      "moving someone from an organisation onto the node takes each end's own permission",
     );
     assert.deepStrictEqual(PermissionRules.needsOf("role.create", { place: inGames }), [
       { kind: "permission", permission: "roles.manage", place: inA, ceiling: false },
@@ -417,13 +412,21 @@ describe("access/PermissionMatrix", () => {
   });
 
   it("rechecks every holder when a role is edited", () => {
-    const raised = { ...VIEWER, data: "full" } as const;
+    const raised: Held = [...VIEWER, "files.write", "backups.manage", "volumes.delete"];
     const editing = { place: inA, handed: [grant(onSite, raised)] };
     const decision = decide(person(holding([inA, OPERATOR])), "role.update", editing);
     assert.strictEqual(decision.status, "deny");
-    assert.strictEqual(decision.cause, "rights", "Access write on the organisation is missing too");
+    assert.strictEqual(
+      decision.cause,
+      "rights",
+      "managing roles in the organisation is missing too",
+    );
     assert.deepStrictEqual(
-      decide(person(holding([inA, { ...OPERATOR, access: "write" }])), "role.update", editing),
+      decide(
+        person(holding([inA, [...OPERATOR, "members.manage", "roles.manage", "shares.manage"]])),
+        "role.update",
+        editing,
+      ),
       {
         status: "deny",
         reason: "Missing rights.",
@@ -436,12 +439,18 @@ describe("access/PermissionMatrix", () => {
       "allow",
       "nobody holds it yet",
     );
-    const nodeRole = { ...NODE_VIEWER, node: "write" } as const;
+    const nodeRole = [...NODE_VIEWER, "node.orgs", "node.recipes", "node.operate"] as const;
     assert.deepStrictEqual(
-      decide(person(holding([NODE, { ...NODE_VIEWER, access: "full" }])), "role.update", {
-        place: NODE,
-        handed: [grant(NODE, nodeRole)],
-      }),
+      decide(
+        person(
+          holding([NODE, [...NODE_VIEWER, ...ACCESS_ON_NODE, "people.impersonate", "node.access"]]),
+        ),
+        "role.update",
+        {
+          place: NODE,
+          handed: [grant(NODE, nodeRole)],
+        },
+      ),
       {
         status: "deny",
         reason: "Missing rights.",
@@ -491,11 +500,11 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
-  it("maps each node action to the level it takes on the node", () => {
+  it("maps each node action to the permission it takes on the node", () => {
     const onNode = (action: Access.Action) =>
       Arr.filterMap(PermissionRules.needsOf(action, { place: inA, handed: [] }) ?? [], (need) =>
         need.kind === "permission" && need.place.kind === "node"
-          ? Result.succeed(wasOf(need.permission))
+          ? Result.succeed(need.permission)
           : Result.failVoid,
       );
     const none: Readonly<Record<string, ReadonlyArray<string>>> = {};
@@ -506,35 +515,33 @@ describe("access/PermissionMatrix", () => {
       })),
     );
     assert.deepStrictEqual(Record.map(grouped, byString), {
-      "node:read": byString([
+      "node.read": byString([
         "node.health.read",
         "node.operations.read",
         "system.read",
         "system.builds.read",
       ]),
-      "node:write": byString([
+      "node.orgs": byString([
         "org.create",
         "org.setBudget",
         "org.addPortRange",
         "org.releasePortRange",
         "org.setPortRanges",
         "org.setRecipePolicy",
-        "recipe.write",
-        "system.builds.update",
-        "gateway.reconcile",
-        "node.alerts.update",
       ]),
-      "node:full": byString([
+      "node.recipes": byString(["recipe.write", "system.builds.update"]),
+      "node.operate": byString(["gateway.reconcile", "node.alerts.update"]),
+      "node.settings": byString([
         "node.settings.update",
         "system.update",
         "systemBackup.create",
         "systemBackup.delete",
         "org.setDomainVerification",
-        "org.delete",
       ]),
-      "access:read": ["person.list"],
-      "access:write": byString(["person.create", "person.update", "person.revokeSessions"]),
-      "access:full": ["person.resetPassword", "person.view"],
+      "node.orgs.delete": ["org.delete"],
+      "people.read": ["person.list"],
+      "people.manage": byString(["person.create", "person.update", "person.revokeSessions"]),
+      "people.impersonate": ["person.resetPassword", "person.view"],
     });
   });
 
@@ -592,7 +599,7 @@ describe("access/PermissionMatrix", () => {
     assert.deepStrictEqual(
       resets(person(holding([inA, OWNER])), holding([onPaper, VIEWER])).missing,
       [lacks("people.impersonate", NODE)],
-      "covering the person is not enough without Access full on the node",
+      "covering the person is not enough without impersonating on the node",
     );
   });
 
@@ -619,17 +626,17 @@ describe("access/PermissionMatrix", () => {
       reason: "Missing rights.",
       missing: Arr.map(
         [
-          // Console write
+          // The console
           "console.read",
           "console.send",
-          // Power write
+          // Power
           "power.control",
           "power.update",
-          // Data full
+          // Files and backups
           "files.read",
           "files.write",
           "backups.manage",
-          // Config full, Data full's own among them in catalog order
+          // Volumes, settings and servers, in catalog order
           "volumes.manage",
           "volumes.delete",
           "settings.read",
@@ -639,10 +646,10 @@ describe("access/PermissionMatrix", () => {
           "servers.delete",
           "projects.manage",
           "org.manage",
-          // Network write
+          // The network
           "network.manage",
           "network.forward",
-          // Node full
+          // The node itself
           "node.read",
           "node.orgs",
           "node.orgs.delete",
@@ -667,7 +674,7 @@ describe("access/PermissionMatrix", () => {
     // A new password is a way in as somebody who exists: no token gets one, whatever it holds,
     // and no link is offered for it.
     assert.deepStrictEqual(
-      resets(token(holding([NODE, only("node", "read")]), ADMIN), holding([onPaper, VIEWER])),
+      resets(token(holding([NODE, ["node.read"]]), ADMIN), holding([onPaper, VIEWER])),
       PERSON_ONLY,
     );
     assert.deepStrictEqual(resets(token(ADMIN, ADMIN), holding([onPaper, VIEWER])), PERSON_ONLY);
@@ -713,13 +720,13 @@ describe("access/PermissionMatrix", () => {
           person(ADMIN),
           person(holding([NODE, NODE_OPERATOR])),
           person(holding([NODE, NODE_VIEWER])),
-          token(holding([NODE, only("node", "write")]), ADMIN),
-          token(holding([NODE, only("node", "read")]), ADMIN),
+          token(holding([NODE, ["node.orgs", "node.recipes", "node.operate"]]), ADMIN),
+          token(holding([NODE, ["node.read"]]), ADMIN),
         ],
         nodeAlert,
       ),
       ["deny", "allow", "allow", "deny", "allow", "deny"],
-      "an alert about the node: whoever holds Node write, a token too",
+      "an alert about the node: whoever operates the node, a token too",
     );
   });
 
@@ -734,13 +741,13 @@ describe("access/PermissionMatrix", () => {
     assert.deepStrictEqual(
       deletes(person(holding([onPaper, HOST])), true).missing,
       [lacks("servers.custom", onPaper)],
-      "a server that runs no recipe takes Configuration full on it",
+      "a server that runs no recipe takes running custom images on it",
     );
     assert.deepStrictEqual(deletes(person(holding([onPaper, OWNER])), true), ALLOW);
   });
 
   it("reaches a volume through its project, or through every server that mounts it", () => {
-    const dataFull = { ...VIEWER, data: "full" } as const;
+    const restorer = [...VIEWER, "files.write", "backups.manage", "volumes.delete"] as const;
     const shared = { place: inGames, mounters: [onPaper, onLobby] };
     const alone = { place: inGames, mounters: [onPaper] };
     const unmounted = { place: inGames, mounters: [] };
@@ -790,13 +797,13 @@ describe("access/PermissionMatrix", () => {
       },
     );
     assert.deepStrictEqual(
-      statusOf(person(holding([onPaper, dataFull], [onLobby, OWNER])), "volume.restore", shared),
+      statusOf(person(holding([onPaper, restorer], [onLobby, OWNER])), "volume.restore", shared),
       "deny",
-      "restoring also stops every server: Power write on each",
+      "restoring also stops every server: starting and stopping each",
     );
     assert.deepStrictEqual(statusOf(onBoth, "volume.restore", shared), "allow");
     assert.strictEqual(
-      statusOf(person(holding([inGames, dataFull])), "volume.restore", unmounted),
+      statusOf(person(holding([inGames, restorer])), "volume.restore", unmounted),
       "allow",
       "a volume nobody mounts stops nobody",
     );
@@ -845,11 +852,11 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
-  it("needs Data write and Power write for save and restart", () => {
-    const dataOnly = { ...VIEWER, data: "write" } as const;
-    const powerOnly = { ...VIEWER, power: "write" } as const;
-    const saves = (levels: Access.Levels) =>
-      decide(person(holding([onPaper, levels])), "files.saveAndRestart", { place: onPaper });
+  it("needs editing files and restarting for save and restart", () => {
+    const dataOnly = [...VIEWER, "files.write"] as const;
+    const powerOnly = [...VIEWER, "power.control", "power.update"] as const;
+    const saves = (held: Held) =>
+      decide(person(holding([onPaper, held])), "files.saveAndRestart", { place: onPaper });
     assert.deepStrictEqual(saves(dataOnly).missing, [lacks("power.control", onPaper)]);
     assert.deepStrictEqual(saves(powerOnly).missing, [lacks("files.write", onPaper)]);
     assert.strictEqual(saves(OPERATOR).status, "allow");
@@ -860,15 +867,16 @@ describe("access/PermissionMatrix", () => {
   });
 
   it("runs a command in a server for whoever may write its console, data and secrets", () => {
-    const runs = (levels: Access.Levels) =>
-      decide(person(holding([inGames, levels])), "console.exec", { place: onPaper });
+    const runs = (held: Held) =>
+      decide(person(holding([inGames, held])), "console.exec", { place: onPaper });
     assert.strictEqual(runs(HOST).status, "allow");
     assert.strictEqual(runs(OWNER).status, "allow");
     assert.deepStrictEqual(runs(OPERATOR).missing, [lacks("settings.write", onPaper)]);
-    assert.deepStrictEqual(runs({ ...HOST, data: "read" }).missing, [
-      lacks("files.write", onPaper),
-    ]);
-    assert.deepStrictEqual(runs({ ...HOST, console: "read" }).missing, [
+    assert.deepStrictEqual(
+      runs(minus(HOST, "files.write", "backups.manage", "volumes.delete")).missing,
+      [lacks("files.write", onPaper)],
+    );
+    assert.deepStrictEqual(runs(minus(HOST, "console.send")).missing, [
       lacks("console.send", onPaper),
     ]);
     assert.deepStrictEqual(
@@ -946,7 +954,10 @@ describe("access/PermissionMatrix", () => {
   });
 
   it("lets a grant with no role carry its permissions on its place, and the floors that seeing it brings", () => {
-    const agent = token(holding([onPaper, only("power", "write")]), holding([inA, OWNER]));
+    const agent = token(
+      holding([onPaper, ["power.control", "power.update"]]),
+      holding([inA, OWNER]),
+    );
     assert.deepStrictEqual(decide(agent, "power.restart", { place: onPaper }), ALLOW);
     assert.deepStrictEqual(
       decide(agent, "console.write", { place: onPaper }),
@@ -961,7 +972,7 @@ describe("access/PermissionMatrix", () => {
   });
 
   it("lets a token run node-wide and system actions when both it and its owner hold them", () => {
-    const system = token(holding([NODE, only("node", "full")]), ADMIN);
+    const system = token(holding([NODE, NODE_ALL]), ADMIN);
     assert.deepStrictEqual(decide(system, "system.update", {}), ALLOW);
     assert.deepStrictEqual(decide(system, "org.delete", { place: inB }), ALLOW);
     assert.deepStrictEqual(
@@ -1037,28 +1048,28 @@ describe("access/PermissionMatrix", () => {
 
   it("keeps a person from minting a token above their own rights", () => {
     const owner = holding([inGames, OPERATOR]);
-    const minting = (levels: Access.Levels, place: Place) =>
-      decide(person(owner), "token.mint", { handed: [grant(place, levels)] });
+    const minting = (held: Held, place: Place) =>
+      decide(person(owner), "token.mint", { handed: [grant(place, held)] });
     assert.deepStrictEqual(minting(OPERATOR, onPaper), ALLOW);
-    assert.deepStrictEqual(minting(only("power", "write"), onPaper), ALLOW);
+    assert.deepStrictEqual(minting(["power.control", "power.update"], onPaper), ALLOW);
     assert.deepStrictEqual(
       [minting(OWNER, onPaper).status, minting(OWNER, onPaper).cause],
       ["deny", "ceiling"],
     );
     assert.deepStrictEqual(minting(VIEWER, inWeb), PermissionRules.NO_TARGET);
     assert.deepStrictEqual(
-      minting(only("node", "read"), NODE),
+      minting(["node.read"], NODE),
       {
         status: "deny",
         reason: "Missing rights.",
         missing: [lacks("power.read", NODE), lacks("network.read", NODE), lacks("node.read", NODE)],
         cause: "ceiling",
       },
-      "the node is no secret, and it is beyond them, the floors a level grant brings included",
+      "the node is no secret, and it is beyond them, the floors a grant brings included",
     );
     assert.deepStrictEqual(
       decide(person(ADMIN), "token.mint", {
-        handed: [grant(NODE, NODE_ADMIN), grant(inB, only("node", "full"))],
+        handed: [grant(NODE, NODE_ADMIN), grant(inB, NODE_ALL)],
       }),
       ALLOW,
     );
@@ -1103,7 +1114,7 @@ describe("access/PermissionMatrix", () => {
         handed: [grant(onPaper, VIEWER)],
       }),
       "deny",
-      "no Access write where the member leaves",
+      "no managing members where the member leaves",
     );
     assert.deepStrictEqual(
       decide(mover, "member.update", {
@@ -1115,9 +1126,11 @@ describe("access/PermissionMatrix", () => {
       "a membership on a server they do not see is not there for them",
     );
 
-    const inviter = person(holding([inGames, { ...OPERATOR, access: "write" }]));
-    const granting = (levels: Access.Levels) =>
-      decide(inviter, "member.grant", { place: onPaper, handed: [grant(onPaper, levels)] });
+    const inviter = person(
+      holding([inGames, [...OPERATOR, "members.manage", "roles.manage", "shares.manage"]]),
+    );
+    const granting = (held: Held) =>
+      decide(inviter, "member.grant", { place: onPaper, handed: [grant(onPaper, held)] });
     assert.strictEqual(granting(OPERATOR).status, "allow");
     assert.deepStrictEqual([granting(OWNER).status, granting(OWNER).cause], ["deny", "ceiling"]);
   });
@@ -1201,7 +1214,7 @@ describe("access/PermissionMatrix", () => {
     }
   });
 
-  it("keeps custom workloads to Configuration full, and recipe servers to write", () => {
+  it("keeps custom workloads to custom images, and recipe servers to creating them", () => {
     const host = person(holding([inGames, HOST]));
     const owner = person(holding([inGames, OWNER]));
     const onProject = { place: inGames };
@@ -1252,8 +1265,8 @@ describe("access/PermissionMatrix", () => {
   });
 
   it("weighs an organisation's backup policies exactly as the organisation itself", () => {
-    for (const levels of [OWNER, OPERATOR, VIEWER]) {
-      const standing = holding([inA, levels]);
+    for (const held of [OWNER, OPERATOR, VIEWER]) {
+      const standing = holding([inA, held]);
       for (const subject of [person(standing), token(standing, holding([inA, OWNER]))]) {
         for (const action of ["backupPolicy.update", "backupPolicy.delete"] as const) {
           assert.deepStrictEqual(
@@ -1280,7 +1293,7 @@ describe("access/PermissionMatrix", () => {
           person(holding()),
           token(holding([NODE, NODE_VIEWER]), tenant),
           token(holding([inA, VIEWER]), ADMIN),
-          token(holding([NODE, only("node", "read")]), ADMIN),
+          token(holding([NODE, ["node.read"]]), ADMIN),
           token(both, holding([inB, VIEWER])),
         ],
         (subject) => [seen(subject), affecting(subject)],

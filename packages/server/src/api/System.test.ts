@@ -10,7 +10,6 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import { Domains } from "#catalog/Domains.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
@@ -428,7 +427,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         );
         yield* answers(send.get("/v1/node/health", bobCookie), 200);
         yield* answers(send.get("/v1/system/status", bobCookie), 200);
-        // Node read lists no one and changes nothing.
+        // node.read lists no one and changes nothing.
         yield* answersProblem(send.get("/v1/people", bobCookie), 403);
         yield* answersProblem(
           send.post("/v1/orgs", bobCookie, { name: "mine", budget: ADMIN.budget }),
@@ -561,7 +560,16 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         const role = yield* send
           .post("/v1/node/roles", cookie, {
             name: "People",
-            levels: { ...NO_LEVELS, access: "full" },
+            permissions: [
+              "members.read",
+              "members.manage",
+              "roles.manage",
+              "shares.manage",
+              "people.read",
+              "people.manage",
+              "people.impersonate",
+              "node.access",
+            ],
           })
           .pipe(bodyAs(Access.Role));
         const carol = yield* createPerson(send, cookie, "carol");
@@ -573,7 +581,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
             password: "a much longer new passphrase",
           });
         yield* answers(reset(bob.id), 204);
-        // A new password is a way in as the admin, whose Node full Carol does not hold.
+        // A new password is a way in as the admin, whose node permissions Carol does not hold.
         const refusal = yield* answersProblem(reset(admin.id), 403);
         assert.strictEqual(refusal.type, "https://alloco.dev/problems/forbidden");
         yield* answers(login(send, ADMIN.username, PASSWORD), 200);

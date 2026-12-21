@@ -1,7 +1,7 @@
 /**
  * Reads of the alerts a caller may see, and the two things a caller does to one: acknowledge it
  * and resolve it. Whoever may read operations on an alert's scope reads it; changing it takes
- * Power write where it is filed, or the node's own rule for an alert about the node.
+ * `power.control` where it is filed, or the node's own rule for an alert about the node.
  */
 import { Access, type Alerts as Wire, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";

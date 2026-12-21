@@ -22,7 +22,8 @@ const parentOf = (entry: Entry): Permission | null =>
 const inGroup = (group: GroupId) =>
   Permissions.PERMISSIONS.filter((entry) => entry.group === group);
 
-const isFloor = (id: Permission) => Permissions.permissionOf(id).floor;
+/** Whether any access to a place brings `id` there: never chosen, so a role never lists it. */
+export const isFloor = (id: Permission) => Permissions.permissionOf(id).floor;
 
 /**
  * `held` as it is kept: each permission with all it includes, and a floor permission only when
@@ -52,6 +53,63 @@ export const unticked = (held: ReadonlySet<Permission>, id: Permission, elsewher
     [...held].filter((each) => each !== id && !Permissions.closed([each]).has(id)),
     elsewhere,
   );
+
+/** What changing `held` comes to: what is held after, and which of it came along unchosen. */
+export interface Picked {
+  readonly held: ReadonlySet<Permission>;
+  readonly along: ReadonlySet<Permission>;
+}
+
+/**
+ * `held` with each of `ids` ticked: each is chosen, and what it brings that was not held already
+ * came along with it, unchosen, joining what came along before.
+ */
+export const pickedOn = (
+  held: ReadonlySet<Permission>,
+  ids: ReadonlyArray<Permission>,
+  along: ReadonlySet<Permission>,
+  elsewhere = false,
+): Picked => {
+  const next = ids.reduce((sum, id) => ticked(sum, id, elsewhere), held);
+  const came = [...along, ...[...next].filter((id) => !held.has(id))];
+  return { held: next, along: new Set(came.filter((id) => next.has(id) && !ids.includes(id))) };
+};
+
+/**
+ * `held` with each of `ids` unticked, with whatever needs it, and with what came `along` that
+ * nothing chosen and kept still brings: unticking undoes what the tick brought.
+ */
+export const droppedFrom = (
+  held: ReadonlySet<Permission>,
+  ids: ReadonlyArray<Permission>,
+  along: ReadonlySet<Permission>,
+  elsewhere = false,
+): Picked => {
+  const rest = ids.reduce((sum, id) => unticked(sum, id, elsewhere), held);
+  const brought = Permissions.closed([...rest].filter((id) => !along.has(id)));
+  const next = settled(
+    [...rest].filter((id) => !along.has(id) || brought.has(id)),
+    elsewhere,
+  );
+  return { held: next, along: new Set([...along].filter((id) => next.has(id))) };
+};
+
+/** What `id` brings from other groups, among what is `listed`: what a tick changes out of sight. */
+export const beyondOf = (id: Permission, listed: (id: Permission) => boolean) => {
+  const { group } = Permissions.permissionOf(id);
+  return Permissions.sorted(Permissions.closed([id])).flatMap((other) => {
+    const entry = Permissions.permissionOf(other);
+    return entry.group === group || !listed(other) ? [] : [entry];
+  });
+};
+
+/** Permission labels as a phrase: “One”, “One” and “Two”, “One”, “Two” and “Three”. */
+export const quoted = (labels: ReadonlyArray<string>) => {
+  const each = labels.map((label) => `“${label}”`);
+  return each.length < 2
+    ? each.join("")
+    : `${each.slice(0, -1).join(", ")} and ${each.at(-1) ?? ""}`;
+};
 
 export type Line =
   | {
@@ -166,6 +224,21 @@ export const countIn = (
   const on = all.filter((id) => held.has(id) || brought(held, id, elsewhere));
   return { held: on.length, total: all.length };
 };
+
+/** How much of all `listed` is held, the floor on wherever it comes: what an outline's footer says. */
+export const tallyOf = (
+  held: ReadonlySet<Permission>,
+  listed: (id: Permission) => boolean,
+  elsewhere = false,
+  groups: ReadonlyArray<GroupId> = GROUP_IDS,
+) =>
+  groups.reduce(
+    (sum, group) => {
+      const each = countIn(group, held, listed, "", elsewhere);
+      return { held: sum.held + each.held, total: sum.total + each.total };
+    },
+    { held: 0, total: 0 },
+  );
 
 export type TickState = "on" | "off" | "some";
 

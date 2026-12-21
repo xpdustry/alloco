@@ -9,6 +9,7 @@ import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
+import * as Str from "effect/String";
 
 import { NotFound } from "#store/Errors.ts";
 
@@ -97,9 +98,24 @@ interface Decided {
 }
 
 /**
+ * Every sentence the reasons say, each once and in the order first said: denials that a grant would
+ * lift share their first sentences and differ only in what they add of places the caller cannot
+ * see, which the one refusal must keep.
+ */
+const sentencesOf = (denied: Arr.NonEmptyReadonlyArray<Decided>) =>
+  Arr.join(
+    Arr.dedupe(
+      Arr.flatMap(denied, ({ decision }) =>
+        decision.reason === null ? [] : Str.split(decision.reason, /(?<=\.) /u),
+      ),
+    ),
+    " ",
+  );
+
+/**
  * One refusal for every denied check. A check no grant would lift decides alone: the first of
  * them. Otherwise every denied check is a token's that its owner could extend, and the refusal
- * names what all of them lack, so one link carries the whole call through.
+ * names and says what all of them lack, so one link carries the whole call through.
  */
 const refusalOf = (denied: Arr.NonEmptyReadonlyArray<Decided>): Decided => {
   const [first] = denied;
@@ -109,6 +125,7 @@ const refusalOf = (denied: Arr.NonEmptyReadonlyArray<Decided>): Decided => {
     check: first.check,
     decision: {
       ...first.decision,
+      reason: sentencesOf(denied),
       missing: Arr.dedupeWith(
         Arr.flatMap(denied, ({ decision }) => decision.missing),
         (left, right) => rightKey(left) === rightKey(right),

@@ -2,11 +2,12 @@
  * Access policy for managed paths inside Files.
  *
  * A managed path belongs to unit configuration, not volume data:
- * - Reading a file that fills names in requires secret-reveal access on its unit (Files does not
- *   know which variables were secrets at last start). Reading one that fills none requires unit
- *   config read access.
- * - Modifying a managed path (or an ancestor directory) requires unit config edit access; moving it
- *   requires both read and edit access so rendered secrets cannot be renamed to a readable path.
+ * - Reading a file that fills names in requires revealing secrets, `settings.write`, on its unit
+ *   (Files does not know which variables were secrets at last start). Reading one that fills none
+ *   requires `settings.read` on the unit.
+ * - Modifying a managed path (or an ancestor directory) requires `settings.write` on the unit;
+ *   moving it requires reading and changing it both, so rendered secrets cannot be renamed to a
+ *   readable path.
  * - Archives exclude managed paths and extractions leave them untouched, matching backups/restores.
  */
 import { Access, Ids } from "@alloco/contract";

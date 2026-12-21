@@ -37,6 +37,37 @@ describe("editOf", () => {
     expect(edit.moved).toBe(false);
   });
 
+  it("lets go of a draft back to what it was made over while nobody else changed it", () => {
+    // Undone by hand: nothing is left to save, so the form follows live data again.
+    const held = { base: at2, value: draftOf(at2) };
+    expect(editOf(at2, draftOf, held)).toEqual({
+      base: at2,
+      value: draftOf(at2),
+      touched: false,
+      moved: false,
+    });
+    const renamed = { ...at2, revision: 3, name: "b.cfg" };
+    expect(editOf(renamed, draftOf, held)).toEqual({
+      base: renamed,
+      value: draftOf(renamed),
+      touched: false,
+      moved: false,
+    });
+  });
+
+  it("holds a draft someone else moved the record under, even one spelling what it was made over", () => {
+    // Typing "prod-eu" over "prod" while someone renamed it "staging": on the way the draft reads
+    // "prod" again, and must neither jump to theirs nor lose the notice.
+    const held = { base: at2, value: draftOf(at2) };
+    const theirs = { ...at2, revision: 3, content: "a=1\ntheirs=1\n" };
+    expect(editOf(theirs, draftOf, held)).toEqual({
+      base: at2,
+      value: draftOf(at2),
+      touched: true,
+      moved: true,
+    });
+  });
+
   it("never moves the base back to an older read", () => {
     const held = { base: { ...at2, revision: 4 }, value: draftOf(at2) };
     expect(editOf(at2, draftOf, held).base.revision).toBe(4);

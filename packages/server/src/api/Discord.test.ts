@@ -8,7 +8,6 @@ import * as Schedule from "effect/Schedule";
 import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { select } from "#access/TestAccess.ts";
 import { DiscordDelivery } from "#discord/Delivery.ts";
 import { FakeDiscord, pingedBy, type Seen, URL_PASTED } from "#discord/FakeDiscord.ts";
@@ -892,7 +891,7 @@ layer(TestStore.platform, { buildPerTest: true })("discord/Delivery", (it) => {
         const role = yield* send
           .post(`/v1/orgs/${org}/roles`, cookie, {
             name: "Networker",
-            levels: { ...NO_LEVELS, network: "write" },
+            permissions: ["network.manage", "network.forward"],
           })
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.orgScope(org), role.id);

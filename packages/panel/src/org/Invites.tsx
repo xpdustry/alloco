@@ -39,16 +39,6 @@ import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import {
-  builtInRolesOf,
-  homeScope,
-  homeTargets,
-  NODE_HOME,
-  type RoleHome,
-  roleNameOf,
-  roleSummaryOf,
-  viewerRoleOf,
-} from "./grid.ts";
-import {
   buildInvitePayload,
   combineInviteGates,
   inviteScopesOf,
@@ -58,8 +48,18 @@ import {
   toggleInviteScope,
 } from "./invites.ts";
 import { inviteLinkOf, visibleInvites } from "./members.ts";
-import { RoleDetails, RoleIcon } from "./RoleAccess.tsx";
+import { RoleHolds, RoleIcon } from "./RoleAccess.tsx";
 import { roleOptions } from "./RoleFields.tsx";
+import {
+  builtInRolesOf,
+  homeScope,
+  homeTargets,
+  NODE_HOME,
+  type RoleHome,
+  roleNameOf,
+  roleSummaryOf,
+  viewerRoleOf,
+} from "./roles.ts";
 import { ScopeName } from "./ScopeName.tsx";
 
 type Invite = Schemas["Invite"];
@@ -637,7 +637,7 @@ function InvitePermissions({
   readonly rolesError: unknown;
   readonly onRetryRoles: () => void;
   readonly roleGate: Capability;
-  readonly current: Pick<Role, "levels"> | undefined;
+  readonly current: { readonly permissions: ReadonlyArray<Schemas["Permission"]> } | undefined;
   readonly previewScope: string;
   readonly grant: Capability;
 }) {
@@ -660,7 +660,7 @@ function InvitePermissions({
             />
           </Disclosure.Trigger>
           <Disclosure.Panel>
-            <RoleDetails levels={current.levels} scope={previewScope} />
+            <RoleHolds permissions={current.permissions} scope={previewScope} className="-mx-2" />
           </Disclosure.Panel>
         </Disclosure.Root>
       ) : (
@@ -720,7 +720,9 @@ function InviteForm({
 }: {
   readonly home: RoleHome;
   readonly fixedScope?: string;
-  readonly roles: ReadonlyArray<Pick<Role, "id" | "name" | "levels">>;
+  readonly roles: ReadonlyArray<
+    Pick<Role, "id" | "name"> & { readonly permissions: ReadonlyArray<Schemas["Permission"]> }
+  >;
   readonly roleGate: Capability;
   readonly rolesError: unknown;
   readonly onRetryRoles: () => void;

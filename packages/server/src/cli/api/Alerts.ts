@@ -113,7 +113,8 @@ const alertList = Command.make(
   ),
 );
 
-const WRITES = "Needs Power write where the alert is filed; an alert about the node, Node write";
+const WRITES =
+  "Needs power.control where the alert is filed; an alert about the node, node.operate";
 
 const alertAcknowledge = Command.make("acknowledge", { alert: alertArgument }, ({ alert }) =>
   Calls.send((api) => api.alerts.acknowledgeAlert({ params: { alertId: alert } })).pipe(

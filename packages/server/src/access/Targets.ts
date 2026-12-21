@@ -36,7 +36,8 @@ export type ActionTargets = {
   readonly "org.setDomainVerification": Org;
   readonly "role.list": RoleHome;
   readonly "role.create": RoleHome;
-  readonly "role.update": RoleHome & Role & { readonly levels: Access.Levels };
+  readonly "role.update": RoleHome &
+    Role & { readonly permissions: ReadonlyArray<Access.Permission> };
   readonly "role.delete": RoleHome & Role;
   readonly "member.list": AtScope;
   readonly "member.grant": AtScope & Role & Row<Ids.PersonId>;

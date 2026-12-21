@@ -19,6 +19,8 @@ const directory: GrantDirectory = {
   permissionsOfRole: () => undefined,
   rolesOn: () => [],
   settledUnder: () => true,
+  placed: () => true,
+  unplaced: null,
   orgs: [],
 };
 

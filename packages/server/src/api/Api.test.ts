@@ -22,7 +22,6 @@ import * as Tracer from "effect/Tracer";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer, rightsChanged } from "#access/Authorizer.ts";
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { ADMIN, NOWHERE, select } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
@@ -693,7 +692,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const custom = yield* send
           .post("/v1/node/roles", cookie, {
             name: "Node helper",
-            levels: { ...NO_LEVELS, access: "read" },
+            permissions: ["members.read", "people.read"],
           })
           .pipe(bodyAs(Access.Role));
 
@@ -710,7 +709,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         yield* answers(
           send.patch(`/v1/node/roles/${custom.id}`, cookie, {
             name: custom.name,
-            levels: { ...custom.levels, node: "read" },
+            permissions: [...custom.permissions, "node.read"],
             revision: custom.revision,
           }),
           200,
@@ -739,7 +738,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const ops = yield* send
           .post("/v1/node/roles", cookie, {
             name: "Ops",
-            levels: { ...NO_LEVELS, power: "read" },
+            permissions: [],
           })
           .pipe(bodyAs(Access.Role));
         // Carol holds Node Viewer, and her token follows Ops: she is not told as a holder of Ops.
@@ -775,7 +774,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         yield* answers(
           send.patch(`/v1/node/roles/${ops.id}`, cookie, {
             name: ops.name,
-            levels: { ...ops.levels, network: "read" },
+            permissions: ops.permissions,
             revision: ops.revision,
           }),
           200,
@@ -1381,7 +1380,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const role = yield* send
           .post(`/v1/orgs/${org}/roles`, cookie, {
             name: "Switcher",
-            levels: { ...NO_LEVELS, power: "write" },
+            permissions: ["power.control", "power.update"],
           })
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.projectScope(project.id), role.id);
@@ -1503,7 +1502,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const restricted = yield* send
           .post(`/v1/orgs/${org}/roles`, cookie, {
             name: "Power reader",
-            levels: { ...NO_LEVELS, power: "read" },
+            permissions: [],
           })
           .pipe(bodyAs(Access.Role));
         const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
@@ -1763,7 +1762,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const role = yield* send
           .post(`/v1/orgs/${org}/roles`, cookie, {
             name: "Watcher",
-            levels: { ...NO_LEVELS, power: "read" },
+            permissions: [],
           })
           .pipe(bodyAs(Access.Role));
         const membership = yield* inviteBob(send, cookie, Access.projectScope(project.id), role.id);
@@ -2025,7 +2024,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const powerRole = yield* send
           .post(`/v1/orgs/${org}/roles`, adminCookie, {
             name: "power-only",
-            levels: { ...NO_LEVELS, power: "write" },
+            permissions: ["power.control", "power.update"],
           })
           .pipe(bodyAs(Access.Role));
         const org2 = yield* send

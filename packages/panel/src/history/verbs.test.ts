@@ -94,6 +94,39 @@ describe("Access changes", () => {
   });
 });
 
+describe("Role changes", () => {
+  it("say what a role was given and what was taken away", () => {
+    const changed = readVerb("access.role.updated", {
+      role: "Moderator",
+      added: "console.read console.send",
+      removed: "files.write",
+    });
+    expect(changed.before).toBe("Changed role Moderator");
+    expect(changed.note).toBe(
+      "Added View console and logs, Send console commands. Took away Edit files, create and download backups",
+    );
+    expect(
+      readVerb("access.role.created", { role: "Moderator", permissions: "settings.read" }).note,
+    ).toBe("Gives View settings and builds");
+  });
+
+  it("read an entry written while roles held levels as the change alone", () => {
+    const old = readVerb("access.role.updated", {
+      roleId: "rol_k7m4t9",
+      role: "Moderator",
+      console: "write",
+      power: "read",
+      data: "full",
+      config: "none",
+      network: "read",
+      access: "none",
+      node: "none",
+    });
+    expect([old.before, old.note]).toEqual(["Changed role Moderator", null]);
+    expect(readVerb("access.role.created", { role: "Old", console: "read" }).note).toBeNull();
+  });
+});
+
 describe("Server shares", () => {
   const share = { server: "paper", receivingOrganisationId: "org_receiver" };
 

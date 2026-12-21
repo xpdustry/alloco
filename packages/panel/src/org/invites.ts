@@ -1,6 +1,6 @@
 import { ALLOWED, CHECKING, deniedBecause, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { NODE_HOME } from "./grid.ts";
+import { NODE_HOME } from "./roles.ts";
 
 /** One primary scope plus at most 19 additional scopes (20 total). */
 export const MAX_ADDITIONAL_SCOPES = 19;

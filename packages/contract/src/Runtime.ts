@@ -362,7 +362,7 @@ export const Operation = Schema.Struct({
 }).annotate({
   identifier: "Operation",
   description:
-    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression.",
+    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any or for a viewer who may not read it. `progress` is only on a single operation read while it runs, and only for a compression.",
 });
 export type Operation = typeof Operation.Type;
 

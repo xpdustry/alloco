@@ -3424,7 +3424,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants.",
+            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3557,7 +3557,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants.",
+            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3690,7 +3690,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants.",
+            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4024,7 +4024,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants.",
+            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4149,7 +4149,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants.",
+            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4274,7 +4274,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants.",
+            "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14061,7 +14061,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression.",
+            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any or for a viewer who may not read it. `progress` is only on a single operation read while it runs, and only for a compression.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14186,7 +14186,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression.",
+            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any or for a viewer who may not read it. `progress` is only on a single operation read while it runs, and only for a compression.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26023,6 +26023,7 @@
           "invalid_limits",
           "invalid_node_settings",
           "invalid_recipe",
+          "invalid_role",
           "invalid_share",
           "invalid_token_grants",
           "invalid_unit",
@@ -27664,7 +27665,7 @@
           "disabled"
         ],
         "additionalProperties": false,
-        "description": "Disables or re-enables the account. The last active person holding both `node.settings` and `node.access` on `node` cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does."
+        "description": "Disables or re-enables the account. The last active person holding, on `node`, a role with every permission of the Node and Access groups cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does."
       },
       "PersonCreate": {
         "type": "object",
@@ -31090,7 +31091,7 @@
           "finishedAt"
         ],
         "additionalProperties": false,
-        "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression."
+        "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any or for a viewer who may not read it. `progress` is only on a single operation read while it runs, and only for a compression."
       },
       "OperationProgress": {
         "type": "object",
@@ -33713,7 +33714,7 @@
           "createdAt"
         ],
         "additionalProperties": false,
-        "description": "A server: one container with a static address on its project's bridge. `config` is `null` for a caller without Configuration read on the unit."
+        "description": "A server: one container with a static address on its project's bridge. `config` is `null` for a caller without `settings.read` on the unit."
       },
       "UnitConfig": {
         "type": "object",
@@ -34199,7 +34200,7 @@
           "at"
         ],
         "additionalProperties": false,
-        "description": "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without Configuration read); retry with the install action (a server made from a recipe) or a start, or delete the server. `at` is when it last changed."
+        "description": "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without `settings.read`); retry with the install action (a server made from a recipe) or a start, or delete the server. `at` is when it last changed."
       },
       "UnitRuntime": {
         "type": "object",
@@ -35224,8 +35225,12 @@
           "role": {
             "$ref": "#/components/schemas/RoleId"
           },
-          "levels": {
-            "$ref": "#/components/schemas/Levels"
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "With `role.update`: what the role would hold."
           },
           "grants": {
             "type": "array",
@@ -35282,53 +35287,6 @@
         ],
         "additionalProperties": false,
         "description": "A role on a place."
-      },
-      "Levels": {
-        "type": "object",
-        "properties": {
-          "console": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "power": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "data": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "config": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "network": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "access": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "node": {
-            "$ref": "#/components/schemas/Level"
-          }
-        },
-        "required": [
-          "console",
-          "power",
-          "data",
-          "config",
-          "network",
-          "access",
-          "node"
-        ],
-        "additionalProperties": false,
-        "description": "One level per category: what a role gives."
-      },
-      "Level": {
-        "type": "string",
-        "enum": [
-          "none",
-          "read",
-          "write",
-          "full"
-        ],
-        "description": "Each level includes the ones below it."
       },
       "Action": {
         "type": "string",
@@ -35925,15 +35883,12 @@
           "name": {
             "$ref": "#/components/schemas/Name"
           },
-          "levels": {
-            "$ref": "#/components/schemas/Levels"
-          },
           "permissions": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Permission"
             },
-            "description": "What `levels` come to: every permission the role holds, each with all it includes, in catalog order. Read-only: a role is edited by its levels."
+            "description": "Every permission the role holds, each with all it includes, in catalog order. The floor permissions (`power.read`, `network.read`) come with any role and are never listed."
           },
           "builtIn": {
             "type": "boolean"
@@ -35951,14 +35906,13 @@
           "id",
           "organisationId",
           "name",
-          "levels",
           "permissions",
           "builtIn",
           "revision",
           "holders"
         ],
         "additionalProperties": false,
-        "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants."
+        "description": "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants."
       },
       "RoleUpdate": {
         "type": "object",
@@ -35966,8 +35920,12 @@
           "name": {
             "$ref": "#/components/schemas/Name"
           },
-          "levels": {
-            "$ref": "#/components/schemas/Levels"
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "What the role holds. Each permission brings what it includes; the floor permissions come with any role. A role of an organisation holds no permission of the node."
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
@@ -35975,7 +35933,7 @@
         },
         "required": [
           "name",
-          "levels",
+          "permissions",
           "revision"
         ],
         "additionalProperties": false
@@ -35998,13 +35956,17 @@
           "name": {
             "$ref": "#/components/schemas/Name"
           },
-          "levels": {
-            "$ref": "#/components/schemas/Levels"
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "What the role holds. Each permission brings what it includes; the floor permissions come with any role. A role of an organisation holds no permission of the node."
           }
         },
         "required": [
           "name",
-          "levels"
+          "permissions"
         ],
         "additionalProperties": false
       },

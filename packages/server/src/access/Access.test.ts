@@ -1,4 +1,5 @@
 import { Access, Ids } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -36,18 +37,23 @@ const [OWNER, OPERATOR, VIEWER] = [
   Access.VIEWER_ROLE_ID,
 ];
 
-const OPERATOR_LEVELS: Access.Levels = {
-  console: "write",
-  power: "write",
-  data: "write",
-  config: "read",
-  network: "read",
-  access: "read",
-  node: "none",
-};
+type Held = ReadonlyArray<Access.Permission>;
+
+const OPERATOR_HELD: Held = Access.BUILT_IN_ROLES[2]?.permissions ?? [];
 
 /** May invite and edit roles everywhere in the organisation, but holds little else to hand out. */
-const MANAGER_LEVELS: Access.Levels = { ...OPERATOR_LEVELS, access: "write" };
+const MANAGER_HELD: Held = [...OPERATOR_HELD, "members.manage", "roles.manage", "shares.manage"];
+
+/** Every permission of servers, settings and volumes. */
+const SETTINGS_ALL: Held = [
+  "volumes.manage",
+  "settings.write",
+  "servers.create",
+  "servers.custom",
+  "servers.delete",
+  "projects.manage",
+  "org.manage",
+];
 
 const adminId = Effect.map(
   TestAccess.select`SELECT id FROM person WHERE username = ${TestAccess.ADMIN.username}`,
@@ -72,7 +78,7 @@ const scene = Effect.fn("scene")(function* ({ admin, org }: TestAccess.World) {
   const lobby = yield* TestAccess.unit(games, "lobby");
   const site = yield* TestAccess.unit(web, "site");
   const beta = yield* organisations.create(admin, { name: "beta", budget: TestAccess.BUDGET });
-  const manager = yield* roles.create(admin, org, { name: "Manager", levels: MANAGER_LEVELS });
+  const manager = yield* roles.create(admin, org, { name: "Manager", permissions: MANAGER_HELD });
   const lena = yield* TestAccess.join(admin, "lena", Access.projectScope(games), OWNER);
   const mia = yield* TestAccess.join(admin, "mia", Access.orgScope(org), manager.id);
   const rook = yield* TestAccess.join(admin, "rook", Access.orgScope(beta.id), OWNER);
@@ -493,9 +499,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const { admin, org } = world;
         const offered = yield* roles.create(admin, org, {
           name: "Offered",
-          levels: OPERATOR_LEVELS,
+          permissions: OPERATOR_HELD,
         });
-        const lapsed = yield* roles.create(admin, org, { name: "Lapsed", levels: OPERATOR_LEVELS });
+        const lapsed = yield* roles.create(admin, org, {
+          name: "Lapsed",
+          permissions: OPERATOR_HELD,
+        });
         yield* memberships.createInvite(admin, { scope: Access.orgScope(org), role: offered.id });
         const now = yield* Clock.currentTimeMillis;
         yield* tokens.mint(admin, {
@@ -606,7 +615,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual([budgeted.budget, budgeted.revision], [budget, 2]);
         assert.deepStrictEqual([renamed.name, renamed.revision], ["r-team", 3]);
         assert.strictEqual(staleRename, "Conflict");
-        assert.strictEqual(notTheirs, "Forbidden", "renaming takes Configuration full");
+        assert.strictEqual(notTheirs, "Forbidden", "renaming takes org.manage");
         assert.deepStrictEqual(
           Arr.map(refusedRanges, (error) =>
             error._tag === "Conflict" ? error.detail : error._tag,
@@ -657,7 +666,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             refusal(
               roles.update(admin, org, OPERATOR, {
                 name: "Operator",
-                levels: OPERATOR_LEVELS,
+                permissions: OPERATOR_HELD,
                 revision: 1,
               }),
             ),
@@ -666,27 +675,32 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           { concurrency: 1 },
         );
         const caretaker = yield* roles.duplicate(mia, org, VIEWER, "Caretaker");
-        const clamped = yield* roles.create(mia, org, {
+        const everything = yield* roles.create(mia, org, {
           name: "Everything",
-          levels: {
-            console: "full",
-            power: "none",
-            data: "full",
-            config: "full",
-            network: "full",
-            access: "full",
-            node: "full",
-          },
+          permissions: Arr.filter(
+            Permissions.PERMISSION_IDS,
+            (id) => !Permissions.NODE_ONLY.has(id),
+          ),
         });
-        const reclamped = yield* roles.update(mia, org, clamped.id, {
-          name: "Everything",
-          levels: { ...clamped.levels, access: "full", node: "write" },
-          revision: clamped.revision,
-        });
+        const ofNode = yield* Effect.all(
+          [
+            refusal(
+              roles.create(mia, org, { name: "Nodal", permissions: ["files.read", "node.read"] }),
+            ),
+            refusal(
+              roles.update(mia, org, everything.id, {
+                name: "Everything",
+                permissions: [...everything.permissions, "people.read"],
+                revision: everything.revision,
+              }),
+            ),
+          ],
+          { concurrency: 1 },
+        );
         const takenNames = yield* Effect.all(
           [
             refusal(roles.duplicate(mia, org, OPERATOR, "Owner")),
-            refusal(roles.create(mia, org, { name: "Caretaker", levels: OPERATOR_LEVELS })),
+            refusal(roles.create(mia, org, { name: "Caretaker", permissions: OPERATOR_HELD })),
           ],
           { concurrency: 1 },
         );
@@ -704,12 +718,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           name: "lobby keeper",
           grants: [{ scope: Access.unitScope(lobby), roleId: caretaker.id }],
         });
-        const raised = { ...caretaker.levels, config: "full" } as const;
-        const edit = (levels: Access.Levels, revision: number) =>
-          roles.update(mia, org, caretaker.id, { name: "Caretaker", levels, revision });
+        const raised = [...caretaker.permissions, ...SETTINGS_ALL];
+        const edit = (permissions: Held, revision: number) =>
+          roles.update(mia, org, caretaker.id, { name: "Caretaker", permissions, revision });
 
         const before = yield* world.published;
-        const within = yield* edit({ ...caretaker.levels, data: "write" }, caretaker.revision);
+        const within = yield* edit([...caretaker.permissions, "files.write"], caretaker.revision);
         const afterEdit = yield* world.published;
         const beyond = yield* Effect.flip(edit(raised, within.revision));
         yield* tokens.revoke(admin, holder.token.id);
@@ -725,26 +739,25 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
 
         assert.deepStrictEqual(builtIn, ["Conflict", "Conflict"]);
         assert.deepStrictEqual(
-          [caretaker.builtIn, caretaker.organisationId, caretaker.levels, caretaker.holders],
-          [false, org, Access.BUILT_IN_ROLES[3]?.levels, 0],
+          [caretaker.builtIn, caretaker.organisationId, caretaker.permissions, caretaker.holders],
+          [false, org, Access.BUILT_IN_ROLES[3]?.permissions, 0],
         );
-        assert.deepStrictEqual(clamped.levels, {
-          console: "write",
-          power: "read",
-          data: "full",
-          config: "full",
-          network: "write",
-          access: "write",
-          node: "none",
-        });
         assert.deepStrictEqual(
-          [reclamped.levels.access, reclamped.levels.node, reclamped.revision],
-          ["write", "none", 2],
-          "an organisation's role keeps neither Access full nor any Node level, edited or created",
+          everything.permissions,
+          Permissions.sorted(Permissions.closedInTenant(Permissions.PERMISSION_IDS)),
+          "all an organisation's role can hold, the floor coming with it unlisted",
+        );
+        assert.deepStrictEqual(
+          ofNode,
+          ["Invalid", "Invalid"],
+          "an organisation's role holds no permission of the node, created or edited",
         );
         assert.deepStrictEqual(takenNames, ["Conflict", "Conflict"]);
         assert.strictEqual(foreign, "NotFound", "a role is copied inside its organisation");
-        assert.deepStrictEqual([within.levels.data, within.revision], ["write", 2]);
+        assert.deepStrictEqual(
+          [within.permissions.includes("files.write"), within.revision],
+          [true, 2],
+        );
         assert.deepStrictEqual(TestAccess.accessChanges(before, afterEdit), [
           `rights.changed:${caretaker.id}`,
           "history.appended",
@@ -771,8 +784,8 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         assert.strictEqual(stale, "Conflict");
         assert.deepStrictEqual(
-          [everyHolderCovered.levels.config, everyHolderCovered.revision],
-          ["full", 3],
+          [everyHolderCovered.permissions.includes("servers.custom"), everyHolderCovered.revision],
+          [true, 3],
         );
         const rows = Arr.map(listed, ({ builtIn: fixed, holders, name }) => [name, fixed, holders]);
         assert.deepStrictEqual(rows.slice(0, 4), [
@@ -1067,7 +1080,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const { admin, org } = world;
         const custom = yield* roles.create(mia, org, {
           name: "Starter",
-          levels: Access.BUILT_IN_ROLES[3]?.levels ?? OPERATOR_LEVELS,
+          permissions: Access.BUILT_IN_ROLES[3]?.permissions ?? OPERATOR_HELD,
         });
         const pending = yield* memberships.createInvite(mia, {
           scope: Access.orgScope(org),
@@ -1076,7 +1089,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const escalate = yield* refusal(
           roles.update(mia, org, custom.id, {
             name: "Starter",
-            levels: Access.BUILT_IN_ROLES[0]?.levels ?? OPERATOR_LEVELS,
+            permissions: Access.BUILT_IN_ROLES[0]?.permissions ?? OPERATOR_HELD,
             revision: custom.revision,
           }),
         );
@@ -1308,7 +1321,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         });
         const custom = yield* roles.create(admin, org, {
           name: "Starter",
-          levels: OPERATOR_LEVELS,
+          permissions: OPERATOR_HELD,
         });
         yield* memberships.createInvite(admin, {
           scope: Access.unitScope(paper),
@@ -1323,7 +1336,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const escalate = yield* refusal(
           roles.update(mia, org, custom.id, {
             name: "Starter",
-            levels: { ...OPERATOR_LEVELS, data: "full" },
+            permissions: [...OPERATOR_HELD, "backups.manage", "volumes.delete"],
             revision: custom.revision,
           }),
         );

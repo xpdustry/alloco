@@ -473,7 +473,7 @@ export const definitions = [
     success: Console.ConsoleOutput,
   }),
   tool("alloco_unit_exec", CHANGES, {
-    description: `Run one command inside a running unit's container as the unit's user, e.g. to inspect files, processes or a database: \`cmd\` is the program and its arguments, run without a shell (wrap in \`["sh", "-c", "..."]\` for pipes), without a terminal and with no stdin. Returns \`exitCode\`, \`stdout\` and \`stderr\`, each cut to \`maxOutputBytes\` (\`*Truncated\` says so). Past \`timeoutMs\` alloco kills it, best effort, and \`timedOut\` is true; \`killed: false\` then means it may still be running. Refused \`unit_not_running\` unless the unit runs, \`exec_limit\` past 2 at once per unit or 8 per node, and in organisations that only run recipes; recorded in the unit's history without its arguments. Needs console write, data write and config write on the unit: the command can read its secrets and change its files.`,
+    description: `Run one command inside a running unit's container as the unit's user, e.g. to inspect files, processes or a database: \`cmd\` is the program and its arguments, run without a shell (wrap in \`["sh", "-c", "..."]\` for pipes), without a terminal and with no stdin. Returns \`exitCode\`, \`stdout\` and \`stderr\`, each cut to \`maxOutputBytes\` (\`*Truncated\` says so). Past \`timeoutMs\` alloco kills it, best effort, and \`timedOut\` is true; \`killed: false\` then means it may still be running. Refused \`unit_not_running\` unless the unit runs, \`exec_limit\` past 2 at once per unit or 8 per node, and in organisations that only run recipes; recorded in the unit's history without its arguments. Needs \`console.send\`, \`files.write\` and \`settings.write\` on the unit: the command can read its secrets and change its files.`,
     parameters: Schema.Struct({
       ...UnitParams,
       cmd: Exec.ExecRequest.fields.cmd,
@@ -862,13 +862,13 @@ export const definitions = [
   }),
   tool("alloco_roles_list", READS, {
     description:
-      "List built-in and custom roles with their levels, holders and revisions. Pass exactly one of `orgId` or `node: true` for node roles.",
+      "List built-in and custom roles with the permissions they hold, holders and revisions. Pass exactly one of `orgId` or `node: true` for node roles.",
     parameters: AccessHome,
     success: Access.RoleList,
   }),
   tool("alloco_role_create", CREATES, {
     description:
-      "Create an organisation role with a name and a level for every category. Set `node` to `none`.",
+      "Create an organisation role with a name and the permissions it holds; each brings what it includes. An organisation's role holds no permission of the node (`node.*`, `people.*`).",
     parameters: Schema.Struct({ orgId: OrgId, ...Access.RoleInput.fields }),
     success: changed(Access.Role),
   }),
@@ -879,7 +879,7 @@ export const definitions = [
   }),
   tool("alloco_role_update", CHANGES, {
     description:
-      "Replace a custom organisation role's name and levels for every holder. Send its current `revision` from alloco_roles_list.",
+      "Replace a custom organisation role's name and permissions for every holder. Send the whole set, and its current `revision` from alloco_roles_list. You may give only what you hold wherever the role is held.",
     parameters: Schema.Struct({ ...RoleParams, ...Access.RoleUpdate.fields }),
     success: changed(Access.Role),
   }),

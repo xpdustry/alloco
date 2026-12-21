@@ -1,7 +1,7 @@
 /**
  * "Save as recipe" on a server. The node drafts it for someone who may read the server's
  * configuration (`power.read` on the server and `config.read` on its scope, as in
- * `RecipeDrafts.draftOf`), and only someone who may write recipes (Node write) can save it.
+ * `RecipeDrafts.draftOf`), and only someone who may write recipes (`node.recipes`) can save it.
  */
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { allOf } from "../org/gates.ts";

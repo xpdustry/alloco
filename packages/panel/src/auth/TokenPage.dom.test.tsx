@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
+import { keys } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
 import { navigate } from "../navigation/router.ts";
@@ -360,23 +361,22 @@ describe("TokenPage", () => {
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const ROLE = "rol_01kbx6z1yq8wqz3y3m2v9n4t5r";
 const MAY_HOLD = "The token's role here may already give this.";
-const NO_LEVELS: Schemas["Role"]["levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
 
-/** A token following `role` on the organisation, whose roles are listed once `listed` settles. */
+/**
+ * A token following `role` on the organisation, whose roles are listed once `listed` settles,
+ * asked for `adds`.
+ */
 const openOnRole = async (
   role: string,
   {
     listable = true,
     listed,
-  }: { readonly listable?: boolean; readonly listed?: Promise<void> } = {},
+    adds = [`files.read:${ORG}`, `settings.write:${ORG}`],
+  }: {
+    readonly listable?: boolean;
+    readonly listed?: Promise<void>;
+    readonly adds?: ReadonlyArray<string>;
+  } = {},
 ) => {
   const token: Schemas["AgentToken"] = {
     ...DEPLOY,
@@ -389,12 +389,11 @@ const openOnRole = async (
     builtIn: false,
     revision: 1,
     holders: 1,
-    levels: { ...NO_LEVELS, data: "write" },
     permissions: ["files.read", "files.write"],
   };
   const sent: Array<unknown> = [];
   const asked = Promise.withResolvers<void>();
-  navigate(`/account/tokens/${TOKEN}?add=files.read:${ORG}&add=settings.write:${ORG}`, {
+  navigate(`/account/tokens/${TOKEN}?${adds.map((add) => `add=${add}`).join("&")}`, {
     replace: true,
   });
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -480,6 +479,28 @@ describe("TokenPage on a token that follows a role", () => {
     expect(page.host.textContent).not.toContain(MAY_HOLD);
     await page.unmount();
   });
+
+  it("cannot be confirmed while one row still waits on the role, whatever the others say", async () => {
+    const listed = Promise.withResolvers<void>();
+    const page = await openOnRole(ROLE, {
+      listed: listed.promise,
+      adds: [`settings.write:${ORG}`, `files.read:${UNIT}`],
+    });
+    await act(async () => page.rolesAsked);
+    await until(() =>
+      expect(
+        page.host
+          .querySelector('[role=checkbox][aria-label="View files and backups on Unknown server"]')
+          ?.getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    // Whether the role already edits settings is still unknown, so nothing may be sent yet.
+    expect(page.row("Edit settings and secrets")?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.add()?.disabled).toBe(true);
+    await act(async () => listed.resolve());
+    await until(() => expect(page.add()?.textContent).toBe("Add 3 permissions"));
+    await page.unmount();
+  });
 });
 
 describe("TokenPage over the places that hold the one asked", () => {
@@ -531,5 +552,250 @@ describe("TokenPage over the places that hold the one asked", () => {
     await until(() => expect(host.textContent).toContain("Already granted"));
     expect(host.textContent).toContain("Add 1 permission");
     await act(async () => root.unmount());
+  });
+
+  const PROJECT = "prj_01kbx6z1yq8wqz3y3m2v9n4t5f";
+
+  const LOBBY = { id: UNIT, projectId: PROJECT, name: "lobby" };
+
+  /**
+   * Asks for `adds` for a token holding `grants`, while the servers wait for `served` and then
+   * answer with `units`, or fail while `failing` says so, as the checks do while `refusing` does. The lobby is the one server in the
+   * organisation's one project. `client` may come warm with lists read earlier.
+   */
+  const openPlaced = async (
+    adds: ReadonlyArray<string>,
+    served: Promise<void>,
+    grants: Schemas["AgentToken"]["grants"] = [],
+    {
+      failing = () => false,
+      refusing = () => false,
+      units = [LOBBY],
+      client = createQueryClient({ retryDelay: 0 }),
+    }: {
+      readonly failing?: () => boolean;
+      readonly refusing?: () => boolean;
+      readonly units?: ReadonlyArray<typeof LOBBY>;
+      readonly client?: ReturnType<typeof createQueryClient>;
+    } = {},
+  ) => {
+    navigate(`/account/tokens/${TOKEN}?${adds.map((add) => `add=${add}`).join("&")}`, {
+      replace: true,
+    });
+    const sent: Array<unknown> = [];
+    let checked = 0;
+    vi.stubGlobal("fetch", async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/me/tokens") return json({ cursor: "c1", tokens: [{ ...DEPLOY, grants }] });
+      if (path === `/v1/me/tokens/${TOKEN}`) {
+        sent.push(await request.json());
+        return json(DEPLOY);
+      }
+      if (path === "/v1/orgs") {
+        return json({ cursor: "c1", organisations: [{ id: ORG, name: "xpdustry" }] });
+      }
+      if (path === `/v1/orgs/${ORG}/projects`) {
+        return json({
+          cursor: "c1",
+          projects: [{ id: PROJECT, organisationId: ORG, name: "games" }],
+        });
+      }
+      if (path === `/v1/projects/${PROJECT}/units`) {
+        await served;
+        if (failing()) return json({ title: "Service unavailable" }, 503);
+        return json({ cursor: "c1", units });
+      }
+      if (path === `/v1/orgs/${ORG}/roles`) return json({ cursor: "c1", roles: [] });
+      if (path === "/v1/checks") {
+        checked += 1;
+        if (refusing()) return json({ title: "Service unavailable" }, 503);
+        return answerChecks(request, () => true);
+      }
+      return json({}, 404);
+    });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <MeContext value={ME}>
+            <TokenPage token={TOKEN} />
+          </MeContext>
+        </QueryClientProvider>,
+      ),
+    );
+    const box = (label: string) =>
+      host.querySelector<HTMLElement>(`[role=checkbox][aria-label^="${label}"]`);
+    const add = () =>
+      [...host.querySelectorAll("button")].find((each) => each.textContent?.startsWith("Add"));
+    const button = (name: string) =>
+      [...host.querySelectorAll("button")].find((each) => each.textContent?.trim() === name);
+    return {
+      host,
+      sent,
+      box,
+      add,
+      button,
+      checked: () => checked,
+      unmount: () => act(async () => root.unmount()),
+    };
+  };
+
+  const locked = (box: HTMLElement | null) => box?.getAttribute("aria-disabled") === "true";
+
+  it("holds every row until it knows the server is in the organisation", async () => {
+    const served = Promise.withResolvers<void>();
+    const page = await openPlaced([`files.read:${ORG}`, `power.read:${UNIT}`], served.promise);
+    await until(() => expect(page.checked()).toBeGreaterThan(0));
+    await delivered();
+    await delivered();
+    // The checks answered, but not where the server is: files on the organisation would bring
+    // the floor on it whatever its box says, so nothing may be picked yet.
+    const status = page.box("View status and usage");
+    expect(status?.getAttribute("aria-checked")).toBe("false");
+    expect(locked(status)).toBe(true);
+    expect(locked(page.box("View files and backups"))).toBe(true);
+    expect(page.add()?.disabled).toBe(true);
+    await act(async () => served.resolve());
+    await until(() => expect(page.host.textContent).toContain("xpdustry › games › lobby"));
+    await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
+    const placed = page.box("View status and usage on xpdustry › games › lobby");
+    expect(placed?.getAttribute("aria-checked")).toBe("true");
+    expect(locked(placed)).toBe(true);
+    expect(placed?.closest("li")?.textContent).toContain(
+      "Comes with “View files and backups” on xpdustry",
+    );
+    await page.unmount();
+  });
+
+  it("offers no floor the token holds through the organisation before it knows the server is in it", async () => {
+    const served = Promise.withResolvers<void>();
+    const page = await openPlaced([`power.read:${UNIT}`], served.promise, [
+      { scope: `org:${ORG}`, permission: "files.read" },
+    ]);
+    await until(() => expect(page.checked()).toBeGreaterThan(0));
+    await delivered();
+    await delivered();
+    expect(page.box("View status and usage")?.getAttribute("aria-checked")).toBe("false");
+    expect(page.add()?.disabled).toBe(true);
+    await act(async () => served.resolve());
+    await until(() => expect(page.host.textContent).toContain("Already granted"));
+    expect(page.add()?.disabled).toBe(true);
+    await page.unmount();
+  });
+
+  it("settles a server it can never place as unknown, and lets it be picked", async () => {
+    const gone = "unt_01kbx6z1yq8wqz3y3m2v9n4t5z";
+    const page = await openPlaced([`files.read:${ORG}`, `power.read:${gone}`], Promise.resolve());
+    await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
+    const status = page.box("View status and usage on Unknown server");
+    expect(status?.getAttribute("aria-checked")).toBe("true");
+    expect(locked(status)).toBe(false);
+    await act(async () => status?.click());
+    expect(page.add()?.textContent).toBe("Add 1 permission");
+    await page.unmount();
+  });
+  it("holds every row while the servers fail to list, says so, and settles once they answer", async () => {
+    let down = true;
+    const page = await openPlaced(
+      [`files.read:${ORG}`, `power.read:${UNIT}`],
+      Promise.resolve(),
+      [],
+      {
+        failing: () => down,
+      },
+    );
+    await until(() => expect(page.button("Try again")).toBeDefined());
+    // A list that failed said nothing of where the server is: it is not unknown, only unread.
+    expect(page.host.textContent).not.toContain("Unknown server");
+    expect(page.host.querySelector("[role=alert]")).not.toBeNull();
+    expect(locked(page.box("View status and usage"))).toBe(true);
+    expect(locked(page.box("View files and backups"))).toBe(true);
+    expect(page.add()?.disabled).toBe(true);
+    down = false;
+    await act(async () => page.button("Try again")?.click());
+    await until(() => expect(page.host.textContent).toContain("xpdustry › games › lobby"));
+    await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
+    expect(page.host.querySelector("[role=alert]")).toBeNull();
+    await page.unmount();
+  });
+
+  it("does not take a server missing from lists read earlier as unknown while they are read again", async () => {
+    const client = createQueryClient({ retryDelay: 0 });
+    client.setQueryData(keys.orgs, {
+      cursor: "c1",
+      organisations: [{ id: ORG, name: "xpdustry" }],
+    });
+    client.setQueryData(keys.projects(ORG), {
+      cursor: "c1",
+      projects: [{ id: PROJECT, organisationId: ORG, name: "games" }],
+    });
+    client.setQueryData(keys.units(PROJECT), { cursor: "c1", units: [] });
+    const served = Promise.withResolvers<void>();
+    const page = await openPlaced([`files.read:${ORG}`, `power.read:${UNIT}`], served.promise, [], {
+      client,
+    });
+    await until(() => expect(page.checked()).toBeGreaterThan(0));
+    await delivered();
+    await delivered();
+    expect(page.host.textContent).not.toContain("Unknown server");
+    expect(locked(page.box("View status and usage"))).toBe(true);
+    expect(page.add()?.disabled).toBe(true);
+    await act(async () => served.resolve());
+    await until(() => expect(page.host.textContent).toContain("xpdustry › games › lobby"));
+    await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
+    expect(locked(page.box("View status and usage on xpdustry › games › lobby"))).toBe(true);
+    await page.unmount();
+  });
+
+  it("locks a server's permission while the same one on its organisation is ticked, and frees it with it", async () => {
+    const page = await openPlaced([`files.read:${ORG}`, `files.read:${UNIT}`], Promise.resolve());
+    await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
+    const onOrg = () => page.box("View files and backups on xpdustry");
+    const onServer = () => page.box("View files and backups on xpdustry › games › lobby");
+    expect(onServer()?.getAttribute("aria-checked")).toBe("true");
+    expect(locked(onServer())).toBe(true);
+    expect(onServer()?.closest("li")?.textContent).toContain(
+      "Comes with “View files and backups” on xpdustry",
+    );
+    // Unticked, the organisation's grant would still read the server's files.
+    await act(async () => onServer()?.click());
+    expect(onServer()?.getAttribute("aria-checked")).toBe("true");
+    expect(page.add()?.textContent).toBe("Add 2 permissions");
+    await act(async () => onOrg()?.click());
+    expect(locked(onServer())).toBe(false);
+    expect(onServer()?.getAttribute("aria-checked")).toBe("true");
+    expect(page.add()?.textContent).toBe("Add 1 permission");
+    await act(async () => onServer()?.click());
+    expect(onServer()?.getAttribute("aria-checked")).toBe("false");
+    expect(page.add()?.disabled).toBe(true);
+    await act(async () => onOrg()?.click());
+    expect(onServer()?.getAttribute("aria-checked")).toBe("true");
+    expect(locked(onServer())).toBe(true);
+    await act(async () => page.add()?.click());
+    await until(() => expect(page.sent).toHaveLength(1));
+    expect(page.sent).toEqual([
+      {
+        grants: [
+          { scope: `org:${ORG}`, permission: "files.read" },
+          { scope: `unit:${UNIT}`, permission: "files.read" },
+        ],
+      },
+    ]);
+    await page.unmount();
+  });
+
+  it("says when the checks fail, and holds every row until they answer", async () => {
+    let down = true;
+    const page = await openPlaced([`files.read:${ORG}`], Promise.resolve(), [], {
+      refusing: () => down,
+    });
+    await until(() => expect(page.host.textContent).toContain("Couldn't check what you can give"));
+    expect(locked(page.box("View files and backups"))).toBe(true);
+    expect(page.add()?.disabled).toBe(true);
+    down = false;
+    await act(async () => page.button("Try again")?.click());
+    await until(() => expect(page.add()?.textContent).toBe("Add 1 permission"));
+    await page.unmount();
   });
 });

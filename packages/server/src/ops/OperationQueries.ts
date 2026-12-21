@@ -326,7 +326,8 @@ const describe = Effect.fn("OperationQueries.describe")(function* (
   for (const entry of outputs) {
     if (entry.output.trim() !== "") logged.add(entry.step);
   }
-  const readable = logged.size > 0 && (yield* readsLogsOn(viewer, operation.scope));
+  // The cursor says how far the log runs, so it is offered only to who may read the log.
+  const reads = outputs.length > 0 && (yield* readsLogsOn(viewer, operation.scope));
   return {
     id: operation.id,
     kind: operation.kind,
@@ -340,11 +341,11 @@ const describe = Effect.fn("OperationQueries.describe")(function* (
       tag: step.tag,
       state: step.state,
       attempts: step.attempts,
-      hasLogs: readable && logged.has(step.idx),
+      hasLogs: reads && logged.has(step.idx),
       startedAt: at(step.startedAt),
       finishedAt: at(step.finishedAt),
     })),
-    outputCursor: outputCursorOf(outputs),
+    outputCursor: reads ? outputCursorOf(outputs) : null,
     createdAt: DateTime.makeUnsafe(operation.createdAt),
     finishedAt: at(operation.finishedAt),
   };

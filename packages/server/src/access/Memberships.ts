@@ -27,7 +27,6 @@ import {
 import * as Credentials from "./Credentials.ts";
 import { type Forbidden, InviteInvalid } from "./Errors.ts";
 import * as NodeAdmins from "./NodeAdmins.ts";
-import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PermissionRules from "./PermissionRules.ts";
 import { type Place, touches } from "./Places.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
@@ -159,7 +158,7 @@ const OfferRow = Schema.Struct({
   expires_at: Schema.Int,
   organisation_name: Schema.NullOr(Schema.String),
   role_name: Schema.String,
-  ...PrincipalLoader.LEVEL_COLUMNS,
+  ...PrincipalLoader.PERMISSION_COLUMNS,
 });
 const ScopeNameRow = Schema.Struct({ name: Schema.NullOr(Schema.String) });
 const RemovedMembershipRow = Schema.Struct({
@@ -253,7 +252,7 @@ const offer = (invite: string, now: number) =>
     (sql) => sql`
       SELECT i.code_hash, i.organisation_id, i.role_id, i.scope, i.additional_scopes_json,
         i.created_by_person_id, i.expires_at, o.name AS organisation_name, r.name AS role_name,
-        ${sql.literal(PrincipalLoader.levelColumns("r"))}
+        r.permissions_json
       FROM invite i
       LEFT JOIN organisation o ON o.id = i.organisation_id AND o.deleted_at IS NULL
       JOIN role r ON r.id = i.role_id AND r.deleted_at IS NULL
@@ -647,7 +646,7 @@ const make = Effect.gen(function* () {
     if (inviter === undefined) {
       return yield* InviteInvalid.make({});
     }
-    const permissions = PermissionMatrix.permissionsOf(PrincipalLoader.levelsOf(row));
+    const permissions = PrincipalLoader.permissionsOf(row);
     const grantable = Arr.every(scopes, (scope) => {
       const place = places.get(scope);
       return (

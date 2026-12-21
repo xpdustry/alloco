@@ -16,11 +16,11 @@ import {
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { MIN_PASSWORD } from "../auth/setup.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
-import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleOf, roleSummaryOf } from "../org/grid.ts";
 import { InviteDialog, InvitesCard } from "../org/Invites.tsx";
 import { PersonLabel } from "../org/MemberRow.tsx";
-import { RoleDetails, RoleIcon } from "../org/RoleAccess.tsx";
+import { RoleHolds, RoleIcon } from "../org/RoleAccess.tsx";
 import { roleOptions } from "../org/RoleFields.tsx";
+import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleOf, roleSummaryOf } from "../org/roles.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -377,8 +377,8 @@ function NodeRole({
         <PopoverTitle className="border-b px-3 py-2 wrap-anywhere">
           {role.name} permissions
         </PopoverTitle>
-        <div className="min-h-0 overflow-y-auto px-3">
-          <RoleDetails levels={role.levels} scope="node" />
+        <div className="min-h-0 overflow-y-auto px-1">
+          <RoleHolds permissions={role.permissions} scope="node" />
         </div>
       </PopoverContent>
     </Popover>

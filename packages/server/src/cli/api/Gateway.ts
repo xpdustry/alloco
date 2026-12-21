@@ -34,11 +34,11 @@ const showGateway = Render.answer(Gateway.GatewayStatus, (status) =>
 
 const gatewayStatus = Command.make("status", {}, () =>
   Calls.read((api) => api.gateway.getGateway(), showGateway),
-).pipe(Command.withDescription("Show gateway route status and last error (Node full)"));
+).pipe(Command.withDescription("Show gateway route status and last error (node.settings)"));
 
 const gatewayReconcile = Command.make("reconcile", {}, () =>
   Calls.send((api) => api.gateway.reconcileGateway()).pipe(Effect.flatMap(showGateway)),
-).pipe(Command.withDescription("Re-push gateway routes now (Node write)"));
+).pipe(Command.withDescription("Re-push gateway routes now (node.operate)"));
 
 const gatewayPanelHostname = Command.make(
   "panel-hostname",
@@ -68,7 +68,7 @@ const gatewayPanelHostname = Command.make(
     ).pipe(Effect.flatMap(showGateway)),
 ).pipe(
   Command.withDescription(
-    "Set the hostname the panel is served at, and how its certificate is issued; no unit may claim it (Node full)",
+    "Set the hostname the panel is served at, and how its certificate is issued; no unit may claim it (node.settings)",
   ),
 );
 

@@ -225,7 +225,7 @@ describe("cli/api unit forward", () => {
       const result = yield* forward(
         ["8080:80", "5432"],
         problem(403, "Permission denied", {
-          detail: "This needs Network write.",
+          detail: "This needs network.forward.",
           missing: [{ kind: "permission", permission: "network.forward", scope: `unit:${UNIT}` }],
           extendUrl: "https://alloco.example/tokens/extend?x=1",
         }),
@@ -238,7 +238,7 @@ describe("cli/api unit forward", () => {
       );
       assert.deepStrictEqual(result.err, [
         "error: Permission denied (403)",
-        "  detail: This needs Network write.",
+        "  detail: This needs network.forward.",
         `  missing: “Connect to private ports” on server ${UNIT}`,
         "  the token's owner can add it at:",
         "https://alloco.example/tokens/extend?x=1",

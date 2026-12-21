@@ -1,7 +1,6 @@
 /**
  * Pure evaluator on permission sets: what each action takes, where, and whether a person or a
- * token holds it. Roles are still stored as levels: the loader turns each into its set once, with
- * `PermissionMatrix.permissionsOf`, before anything is asked here.
+ * token holds it. The loader reads each role and token grant as the set it holds.
  */
 import type { Access, Ids } from "@alloco/contract";
 import { Permissions } from "@alloco/contract/pure";
@@ -98,8 +97,8 @@ const meets = (holder: Holder, need: Need): boolean => {
 
 /**
  * A grant brings its floor with it, so handing one out takes the floor where it lands too. Inside
- * an organisation a permission of the node does nothing, so handing it out there takes nothing:
- * a role's levels still come to some, and no token is granted them there.
+ * an organisation a permission of the node does nothing, so handing it out there takes nothing,
+ * whatever a set handed out names.
  */
 const ceilingNeeds = (handed: ReadonlyArray<Grant>): ReadonlyArray<Need> =>
   Arr.flatMap(handed, ({ permissions, place }) =>

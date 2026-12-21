@@ -388,7 +388,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
-      "refuses a token without Configuration write, and runs for one with it",
+      "refuses a token without settings.write, and runs for one with it",
       withRunning(function* (scene, world) {
         const operator = yield* mint(scene, Access.orgScope(world.org), Access.OPERATOR_ROLE_ID);
         const refused = yield* exec(scene, { cmd: ["env"] }, { bearer: operator.secret });

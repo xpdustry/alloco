@@ -61,7 +61,7 @@ function PickedField({
   return (
     <Field
       label="Share with"
-      hint="Requires Access write permission in the receiving organisation."
+      hint="Requires “Share a server with another organisation” in the receiving organisation."
     >
       {(id, hint) => (
         <Select
@@ -94,7 +94,7 @@ function TypedField({
   return (
     <Field
       label={label}
-      hint="Ask someone with Access write permission in that organisation for its ID."
+      hint="Ask someone who may share servers in that organisation for its ID."
       error={taken ? "Already shared with that organisation." : null}
     >
       {(id, hint) => (

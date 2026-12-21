@@ -160,23 +160,6 @@ export const useCreateRole = (home: string) =>
     { inline: true, success: "Role created", invalidates: () => [keys.roles(home)] },
   );
 
-export const useDuplicateRole = (home: string) =>
-  useAction(
-    ({ role, name }: { readonly role: string; readonly name: string }) =>
-      send(
-        home === ON_NODE
-          ? api.POST("/v1/node/roles/{roleId}/duplicate", {
-              params: { path: { roleId: role } },
-              body: { name },
-            })
-          : api.POST("/v1/orgs/{orgId}/roles/{roleId}/duplicate", {
-              params: { path: { orgId: home, roleId: role } },
-              body: { name },
-            }),
-      ),
-    { inline: true, success: "Role duplicated", invalidates: () => [keys.roles(home)] },
-  );
-
 export const useUpdateRole = (home: string) =>
   useAction(
     ({ role, update }: { readonly role: string; readonly update: Based<Schemas["RoleUpdate"]> }) =>

@@ -1,4 +1,4 @@
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 import {
   Box,
   Folder,
@@ -15,9 +15,9 @@ import { createElement } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { cn } from "../ui/cn.ts";
-import { Icon } from "../ui/Icons.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
-import { categoriesOf, LEVEL_LABELS, roleOf, permissionDetail } from "./grid.ts";
+import { PermissionOutline } from "./PermissionOutline.tsx";
+import { listedIn, NODE_HOME, roleOf } from "./roles.ts";
 import { ScopeName } from "./ScopeName.tsx";
 
 const ICONS: ReadonlyMap<string, LucideIcon> = new Map([
@@ -36,53 +36,29 @@ export function RoleIcon({ id, className }: { readonly id: string; readonly clas
   return createElement(roleIcon(id), { "aria-hidden": true, className });
 }
 
-export function RoleDetails({
-  levels,
+/**
+ * What a role holds where it is held, read-only: each group with what of it the role gives, and
+ * a line on what comes with any access. Permissions of the node show on the node alone.
+ */
+export function RoleHolds({
+  permissions,
   scope,
+  className,
 }: {
-  readonly levels: Schemas["Levels"];
+  readonly permissions: ReadonlyArray<Permissions.PermissionId>;
   readonly scope: string;
+  readonly className?: string;
 }) {
-  const categories = categoriesOf(scope);
   return (
-    <>
-      <dl className="divide-y divide-border/60 text-xs">
-        {categories.map(({ id, icon, label }) => {
-          const level = levels[id];
-          return (
-            <div key={id} className="grid gap-0.5 py-2">
-              <dt className="flex items-center gap-1.5 font-medium">
-                <Icon name={icon} className="size-3.5 text-muted-foreground" />
-                {label}
-                <span
-                  className={cn(
-                    "ml-auto text-2xs",
-                    level === "none" || level === "read"
-                      ? "text-muted-foreground"
-                      : "text-foreground",
-                    level === "full" && "font-semibold",
-                  )}
-                >
-                  {LEVEL_LABELS[level]}
-                </span>
-              </dt>
-              {level === "none" ? null : (
-                <dd className="pl-5 text-pretty text-muted-foreground">
-                  {permissionDetail(scope, id, level)}
-                </dd>
-              )}
-            </div>
-          );
-        })}
-      </dl>
-      {(levels.config === "none" || levels.config === "read") &&
-      (levels.console === "write" || levels.data === "write" || levels.data === "full") ? (
-        <p className="border-t py-2 text-xs text-pretty text-warning">
-          {levels.console === "write" ? "Console commands" : "File edits"} can expose server
-          secrets.
-        </p>
-      ) : null}
-    </>
+    <PermissionOutline
+      label="Permissions this role gives"
+      held={new Set(permissions)}
+      elsewhere
+      floor="noted"
+      listed={listedIn(scope)}
+      onServer={scope.startsWith("unit:")}
+      className={cn("border-0", className)}
+    />
   );
 }
 
@@ -92,7 +68,9 @@ interface GrantPlace {
   readonly direct: boolean;
 }
 
-function GrantScope({ org, scope, direct }: GrantPlace) {
+/** Where something is held, as a phrase: `in this organisation`, `on <project name>`. */
+export function GrantScope({ org, scope, direct }: GrantPlace) {
+  if (scope === NODE_HOME) return <span>on the node</span>;
   const server = scope.startsWith("unit:");
   if (direct) return <span>on this {server ? "server" : "project"}</span>;
   if (scope === `org:${org}`) return <span>in this organisation</span>;
@@ -155,8 +133,8 @@ export function RoleBadge({
         <div className="border-b px-3 pt-0.5 pb-2 text-xs text-muted-foreground">
           <ScopeName scope={scope} org={org} wrap />
         </div>
-        <div className="min-h-0 overflow-y-auto px-3 py-0.5">
-          <RoleDetails levels={role.levels} scope={scope} />
+        <div className="min-h-0 overflow-y-auto px-1 py-0.5">
+          <RoleHolds permissions={role.permissions} scope={scope} />
         </div>
       </PopoverContent>
     </Popover>

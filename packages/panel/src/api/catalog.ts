@@ -33,7 +33,7 @@ export const orgUsageQuery = (org: string) =>
   );
 
 /**
- * Reads `org`'s usage only for someone with Configuration read on all of it: a friend invited to
+ * Reads `org`'s usage only for someone with `settings.read` on all of it: a friend invited to
  * one project or server creates and edits servers without it.
  */
 export const useOrgUsageIfReadable = (org: string) => {

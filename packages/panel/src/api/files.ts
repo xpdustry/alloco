@@ -11,7 +11,7 @@ import { isUnanswered, ProblemError } from "./problem.ts";
 
 const OCTETS = { "content-type": "application/octet-stream" };
 
-/** Lists volume mount roots for callers with file read access, even without configuration read. Leading '/' keeps keys distinct from listings. */
+/** Lists volume mount roots for callers with `files.read`, even without `settings.read`. Leading '/' keeps keys distinct from listings. */
 export const fileRootsQuery = (unit: string) =>
   readQuery([...keys.fileLists(unit), "roots"], (signal) =>
     api.GET("/v1/units/{unitId}/files/roots", {

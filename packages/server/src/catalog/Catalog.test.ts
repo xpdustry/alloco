@@ -1009,7 +1009,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
   describe("catalog/Variables reveal", () => {
     it.effect(
-      "reveals a secret to a person with Configuration write, and records it",
+      "reveals a secret to a person with settings.write, and records it",
       catalogTest(function* ({ admin, org }) {
         const projects = yield* Projects;
         const units = yield* Units;

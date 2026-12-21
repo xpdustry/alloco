@@ -113,6 +113,35 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AccessHistory", (it) => {
   );
 
   it.effect(
+    "files a role by the permissions it gives, and a change by what it adds and takes",
+    () =>
+      TestAccess.world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const roles = yield* Roles;
+          const made = yield* roles.create(admin, org, {
+            name: "Keeper",
+            permissions: ["files.write", "console.read"],
+          });
+          yield* roles.update(admin, org, made.id, {
+            name: "Keeper",
+            permissions: ["console.send", "files.read"],
+            revision: made.revision,
+          });
+          const rows = yield* changes(admin, Access.orgScope(org), "Keeper");
+          const detail = (verb: string) =>
+            rows.find((row) => row.verb === verb)?.detail ?? assert.fail(verb);
+          assert.deepInclude(detail("access.role.created"), {
+            permissions: "console.read files.read files.write",
+          });
+          assert.deepInclude(detail("access.role.updated"), {
+            added: "console.send",
+            removed: "files.write",
+          });
+        }),
+      ),
+  );
+
+  it.effect(
     "keeps one millisecond's entries in the order they were written, whatever their IDs",
     () =>
       TestAccess.world(({ admin, org }) =>

@@ -7,7 +7,6 @@ import * as PubSub from "effect/PubSub";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -45,12 +44,12 @@ const awaitActivity = (
 /** Sees servers run, reads nothing of how they are configured. */
 const WATCHER = {
   name: "Watcher",
-  levels: { ...NO_LEVELS, power: "read" },
+  permissions: [],
 };
 
 const CONSOLE_ONLY = {
   name: "Console",
-  levels: { ...NO_LEVELS, console: "write", power: "read", network: "read" },
+  permissions: ["console.read", "console.send"],
 };
 
 const NEXT_IMAGE = "registry.example/paper@sha256:def";

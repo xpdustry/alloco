@@ -2,7 +2,7 @@ import { Permissions } from "@alloco/contract/pure";
 import { Fragment } from "react";
 
 import type { Schemas } from "../api/client.ts";
-import { NODE_HOME } from "../org/grid.ts";
+import { NODE_HOME } from "../org/roles.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { isPermissionGrant, placeLabel, sortGrants } from "./grants.ts";
 import type { GrantDirectory } from "./useGrantDirectory.ts";

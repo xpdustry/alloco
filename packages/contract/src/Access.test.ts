@@ -31,19 +31,26 @@ describe("Access", () => {
     assert.isTrue(Arr.every(scopes, isScope));
   });
 
-  it("limits node and access rights by built-in role", () => {
+  it("keeps the node's own permissions to the node's built-in roles", () => {
+    const has = (permissions: ReadonlyArray<string>, id: string) => permissions.includes(id);
     assert.deepStrictEqual(
       Object.fromEntries(
-        Access.BUILT_IN_ROLES.map(({ levels, id }) => [id, [levels.access, levels.node]]),
+        Access.BUILT_IN_ROLES.map(({ permissions, id }) => [
+          id,
+          [
+            has(permissions, "members.manage"),
+            permissions.some((each) => Permissions.NODE_ONLY.has(each)),
+          ],
+        ]),
       ),
       {
-        [Access.OWNER_ROLE_ID]: ["write", "none"],
-        [Access.HOST_ROLE_ID]: ["read", "none"],
-        [Access.OPERATOR_ROLE_ID]: ["read", "none"],
-        [Access.VIEWER_ROLE_ID]: ["read", "none"],
-        [Access.NODE_ADMIN_ROLE_ID]: ["full", "full"],
-        [Access.NODE_OPERATOR_ROLE_ID]: ["none", "write"],
-        [Access.NODE_VIEWER_ROLE_ID]: ["none", "read"],
+        [Access.OWNER_ROLE_ID]: [true, false],
+        [Access.HOST_ROLE_ID]: [false, false],
+        [Access.OPERATOR_ROLE_ID]: [false, false],
+        [Access.VIEWER_ROLE_ID]: [false, false],
+        [Access.NODE_ADMIN_ROLE_ID]: [true, true],
+        [Access.NODE_OPERATOR_ROLE_ID]: [false, true],
+        [Access.NODE_VIEWER_ROLE_ID]: [false, true],
       },
     );
   });

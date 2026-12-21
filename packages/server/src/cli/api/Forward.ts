@@ -540,6 +540,6 @@ export const unitForward = Command.make(
   ({ unit, ports }) => Effect.scoped(run(unit, ports)),
 ).pipe(
   Command.withDescription(
-    "Forward a local TCP port on 127.0.0.1 to a running server through the node. Requires Network write on the server. HTTP headers pass through unchanged. Browser apps may require the local URL to match their configured origin. Press Ctrl-C to stop. Exits if the node stays unreachable for 30 seconds",
+    "Forward a local TCP port on 127.0.0.1 to a running server through the node. Requires network.forward on the server. HTTP headers pass through unchanged. Browser apps may require the local URL to match their configured origin. Press Ctrl-C to stop. Exits if the node stays unreachable for 30 seconds",
   ),
 );

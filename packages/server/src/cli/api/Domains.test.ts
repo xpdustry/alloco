@@ -218,7 +218,7 @@ describe("cli/api domain diagnostics", () => {
         "  the whole zone, for every claim of the organisation beneath it:",
         "    name:  _alloco-verify.example.com",
         "    value: zone-1",
-        "or ask someone with Node full: alloco domain verify <domain>",
+        "or ask someone with node.settings: alloco domain verify <domain>",
       ]);
     }),
   );

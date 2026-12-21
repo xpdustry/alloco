@@ -3,7 +3,6 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { NOWHERE } from "#access/TestAccess.ts";
 import * as TestBuilds from "#builds/TestBuilds.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -125,10 +124,10 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
     201,
   );
   const unitOwner = yield* signIn(send, "carol");
-  // Holds Org A with nothing but Power read: reaches all of it, reads no build or integration.
+  // Holds Org A with nothing but the floor: reaches all of it, reads no build or integration.
   const observerRole = yield* post(`/v1/orgs/${org}/roles`, {
     name: "Observer",
-    levels: { ...NO_LEVELS, power: "read" },
+    permissions: [],
   }).pipe(bodyAs(Access.Role));
   const dave = yield* post("/v1/people", { username: "dave", password: PASSWORD }).pipe(
     bodyAs(System.Person),

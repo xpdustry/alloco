@@ -23,7 +23,7 @@ const startsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getStartSettings(), showSettings),
 ).pipe(
   Command.withDescription(
-    "Show how alloco paces the starts it makes on its own: after a reboot, a crash, or finding a server stopped that should run (Node full)",
+    "Show how alloco paces the starts it makes on its own: after a reboot, a crash, or finding a server stopped that should run (node.settings)",
   ),
 );
 
@@ -69,11 +69,11 @@ const startsSet = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Change how alloco paces its own starts; unset flags keep their value, and without --revision the current one is read first (Node full)",
+    "Change how alloco paces its own starts; unset flags keep their value, and without --revision the current one is read first (node.settings)",
   ),
 );
 
 export const starts = Command.make("starts").pipe(
-  Command.withDescription("Read and change how many servers alloco starts at once (Node full)"),
+  Command.withDescription("Read and change how many servers alloco starts at once (node.settings)"),
   Command.withSubcommands([startsGet, startsSet]),
 );

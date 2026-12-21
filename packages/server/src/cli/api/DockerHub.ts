@@ -24,7 +24,9 @@ const Username = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2
 const accountGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getDockerHubCredential(), showAccount),
 ).pipe(
-  Command.withDescription("Show the node's Docker Hub account; the token never shows (Node full)"),
+  Command.withDescription(
+    "Show the node's Docker Hub account; the token never shows (node.settings)",
+  ),
 );
 
 /** Saves `username` (null clears) on the revision given, or the one read right before. */
@@ -59,17 +61,17 @@ const accountSet = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Set the Docker Hub account the node pulls with when no organisation's registry integration covers docker.io; the token is needed the first time (Node full)",
+    "Set the Docker Hub account the node pulls with when no organisation's registry integration covers docker.io; the token is needed the first time (node.settings)",
   ),
 );
 
 const accountClear = Command.make("clear", { revision: Args.revision }, ({ revision }) =>
   save(null, Option.none(), revision),
-).pipe(Command.withDescription("Pull from Docker Hub anonymously again (Node full)"));
+).pipe(Command.withDescription("Pull from Docker Hub anonymously again (node.settings)"));
 
 export const dockerHub = Command.make("docker-hub").pipe(
   Command.withDescription(
-    "The node's Docker Hub account, sparing anonymous pull limits (Node full)",
+    "The node's Docker Hub account, sparing anonymous pull limits (node.settings)",
   ),
   Command.withSubcommands([accountGet, accountSet, accountClear]),
 );

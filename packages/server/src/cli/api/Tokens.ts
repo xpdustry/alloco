@@ -45,7 +45,7 @@ const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
       grant.scope === Access.NODE_SCOPE &&
       ("roleId" in grant
         ? Access.BUILT_IN_ROLES.some(
-            (role) => role.id === grant.roleId && role.levels.node !== "none",
+            (role) => role.id === grant.roleId && role.permissions.includes("node.read"),
           )
         : grant.permission === "node.read"),
   )

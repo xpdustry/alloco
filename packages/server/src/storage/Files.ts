@@ -136,7 +136,7 @@ const RootRow = Schema.Struct({
 });
 
 interface Shape {
-  /** Lists the unit's mounted volume roots for callers with file-read access (without requiring config-read). */
+  /** Lists the unit's mounted volume roots for callers with `files.read` (without requiring `settings.read`). */
   readonly listRoots: (
     principal: Principal,
     unit: Ids.UnitId,

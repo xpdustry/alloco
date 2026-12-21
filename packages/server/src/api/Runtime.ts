@@ -176,7 +176,7 @@ export const layer = HttpApiBuilder.group(
         snapshot("usage", usage.read, params.orgId).pipe(concealed(params.orgId)),
       )
       .handle("recheckNodeHealth", () =>
-        // Bypasses EngineGate so a caller with Node full can recheck health even when the engine is rootless.
+        // Bypasses EngineGate so a caller with `node.settings` can recheck health even when the engine is rootless.
         asCaller((principal) => problemsOnEngine(probe.recheck(principal))),
       );
   }),

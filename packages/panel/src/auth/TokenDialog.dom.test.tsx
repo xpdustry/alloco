@@ -30,17 +30,6 @@ interface Check {
 
 const NODE_VIEWER: Schemas["Me"]["node"] = ["power.read", "network.read", "node.read"];
 
-/** Roles keep their levels this step; the panel reads what one gives from its permissions. */
-const NO_LEVELS: Schemas["Levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
 const role = (
   id: string,
   name: string,
@@ -53,7 +42,6 @@ const role = (
   builtIn: false,
   revision: 1,
   holders: 0,
-  levels: NO_LEVELS,
   permissions: [...permissions],
 });
 
@@ -205,18 +193,26 @@ const open = async ({
     if (path === "/v1/checks") {
       if (checksFail) return json({ title: "Internal error", status: 500 }, 500);
       const body: { readonly checks: ReadonlyArray<Check> } = await request.json();
+      // A refusal names what is lacked where, as the node does.
+      const lacking = (grant: NonNullable<Check["targets"]["grants"]>[number]) =>
+        permissionsIn(grant, [...orgRoles, ...nodeRoles])
+          .filter((permission) => above(permission, onNode))
+          .map((permission) => ({ kind: "permission", permission, scope: grant.scope }));
       return json({
         cursor: "c1",
-        decisions: body.checks.map((check) =>
-          check.targets.grants?.some(
-            (grant) => holds !== undefined && !holds.includes(grant.scope ?? ""),
-          ) === true ||
-          check.targets.grants
-            ?.flatMap((grant) => permissionsIn(grant, [...orgRoles, ...nodeRoles]))
-            .some((permission) => above(permission, onNode)) === true
-            ? { status: "deny", reason: "Above your access.", missing: [], extendUrl: null }
-            : { status: "allow", reason: null, missing: [], extendUrl: null },
-        ),
+        decisions: body.checks.map((check) => {
+          if (
+            check.targets.grants?.some(
+              (grant) => holds !== undefined && !holds.includes(grant.scope ?? ""),
+            ) === true
+          ) {
+            return { status: "deny", reason: "Above your access.", missing: [], extendUrl: null };
+          }
+          const missing = (check.targets.grants ?? []).flatMap(lacking);
+          return missing.length > 0
+            ? { status: "deny", reason: "Missing rights.", missing, extendUrl: null }
+            : { status: "allow", reason: null, missing: [], extendUrl: null };
+        }),
       });
     }
     return json({}, 404);
@@ -331,23 +327,46 @@ describe("New token", () => {
     // Every row is locked until the checks answer: wait for one they allow.
     await until(() => expect(locked("Edit files, create and download backups")).toBe(false));
     expect(locked("Restore and delete backups, set their schedule")).toBe(true);
+    // Each locked row says it short; where the owner lacks them is said once, by the place's name.
     expect(permissionRow("Restore and delete backups, set their schedule")?.textContent).toContain(
-      "Above your access.",
+      "Not yours to give",
+    );
+    expect(document.body.textContent).not.toContain(ORG);
+    expect(document.body.textContent).not.toContain("Missing");
+    expect(document.body.textContent).toContain(
+      "You lack what is marked “Not yours to give” on xpdustry.",
     );
     expect(document.body.textContent).toContain("Bounded by your own access.");
     await act(async () => dialog.root.unmount());
   });
 
-  it("keeps node health opt-in and adds just node read without replacing other grants", async () => {
+  it("clears a group whose other rows are above the owner's own, and ticks it again", async () => {
+    const dialog = await open();
+    await unfold();
+    await until(() => expect(locked("Edit files, create and download backups")).toBe(false));
+    expect(locked("Invite, change and remove members")).toBe(true);
+    const access = () =>
+      document.body.querySelector<HTMLElement>('[role=treeitem][aria-label^="Access,"]');
+    expect(access()?.getAttribute("aria-label")).toBe("Access, 1 of 4");
+    await act(async () => access()?.querySelector("button")?.click());
+    expect(ticked("View members, roles and invites")).toBe("false");
+    expect(access()?.getAttribute("aria-label")).toBe("Access, 0 of 4");
+    await act(async () => access()?.querySelector("button")?.click());
+    expect(ticked("View members, roles and invites")).toBe("true");
+    expect(ticked("Invite, change and remove members")).toBe("false");
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("keeps node health opt-in and adds just node.read without replacing other grants", async () => {
     const dialog = await open({ node: NODE_VIEWER });
     await dialog.named("laptop");
-    await until(() => expect(dialog.button("Add node read access")?.disabled).toBe(false));
+    await until(() => expect(dialog.button("Add to token")?.disabled).toBe(false));
     expect(document.body.textContent).toContain("View node health, logs and activity, and builds.");
-    await act(async () => dialog.button("Add node read access")?.click());
+    await act(async () => dialog.button("Add to token")?.click());
     await unfold();
     expect(ticked("View node health, logs and activity")).toBe("true");
     expect(ticked("Start, stop and restart")).toBe("false");
-    expect(dialog.button("Add node read access")).toBeUndefined();
+    expect(dialog.button("Add to token")).toBeUndefined();
     const minted = await dialog.create();
     expect(minted?.["grants"]).toEqual([
       { scope: `org:${ORG}`, roleId: BuiltInRoles.VIEWER_ROLE_ID },
@@ -681,12 +700,12 @@ describe("New token", () => {
     await act(async () => dialog.root.unmount());
   });
 
-  it("adds node read to a node scope it already has, keeping what that scope holds", async () => {
+  it("adds node.read to a node scope it already has, keeping what that scope holds", async () => {
     const dialog = await open({ node: NODE_VIEWER });
     await dialog.addScope("Node (all orgs)");
     await tick("View files and backups");
-    await until(() => expect(dialog.button("Add node read access")?.disabled).toBe(false));
-    await act(async () => dialog.button("Add node read access")?.click());
+    await until(() => expect(dialog.button("Add to token")?.disabled).toBe(false));
+    await act(async () => dialog.button("Add to token")?.click());
     expect(ticked("View node health, logs and activity")).toBe("true");
     expect(ticked("View files and backups")).toBe("true");
     expect(

@@ -26,22 +26,22 @@ const showNodeHealth = Render.answer(Catalog.NodeHealthSnapshot, (snapshot) =>
 );
 const showReport = Render.answer(Catalog.NodeHealthReport, checkRows);
 
-/** The full report names paths and fixes: it takes Node read. */
+/** The full report names paths and fixes: it takes node.read. */
 const REPORT_HINTS: Calls.Hints = {
-  403: "the full health report takes Node read; `alloco health status` shows what any member may read (engine, gateway, headroom)",
+  403: "the full health report takes node.read; `alloco health status` shows what any member may read (engine, gateway, headroom)",
 };
 
 const healthNode = Command.make("node", {}, () =>
   Calls.read((api) => api.catalog.getNodeHealth(), showNodeHealth, REPORT_HINTS),
 ).pipe(
   Command.withDescription(
-    "Show the full node health report with its fixes (Node read; others get health status instead)",
+    "Show the full node health report with its fixes (node.read; others get health status instead)",
   ),
 );
 
 const healthRecheck = Command.make("recheck", {}, () =>
   Calls.read((api) => api.runtime.recheckNodeHealth(), showReport, REPORT_HINTS),
-).pipe(Command.withDescription("Re-run all node health checks now (Node full)"));
+).pipe(Command.withDescription("Re-run all node health checks now (node.settings)"));
 
 const showReady = Render.answer(Readiness, (ready: Readiness) => [
   `alloco ${ready.version}: ${ready.status}`,

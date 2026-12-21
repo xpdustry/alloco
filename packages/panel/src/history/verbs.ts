@@ -1,4 +1,4 @@
-import type { HistoryVerbs } from "@alloco/contract/pure";
+import { type HistoryVerbs, Permissions } from "@alloco/contract/pure";
 
 import type { ServerTab } from "../navigation/router.ts";
 import { humanize } from "../operations/words.ts";
@@ -124,6 +124,27 @@ const access = (before: string, note: string | null = null): Reading => ({
   tone: "plain",
   note,
 });
+
+/** Permission IDs a role entry keeps, space-separated, as their labels: one this panel lacks reads as its ID. */
+const permissionsIn = (value: unknown) =>
+  (text(value) ?? "")
+    .split(" ")
+    .filter((id) => id !== "")
+    .map((id) => (Permissions.isPermissionId(id) ? Permissions.permissionOf(id).label : id));
+
+/**
+ * What a role change gave and took away. Entries written while roles held levels name none, and
+ * read as the change alone.
+ */
+const roleChange = (d: Detail) => {
+  const added = permissionsIn(d["added"]);
+  const removed = permissionsIn(d["removed"]);
+  const parts = [
+    ...(added.length === 0 ? [] : [`Added ${added.join(", ")}`]),
+    ...(removed.length === 0 ? [] : [`Took away ${removed.join(", ")}`]),
+  ];
+  return parts.length === 0 ? null : parts.join(". ");
+};
 
 const member = (d: Detail) => text(d["member"]) ?? "a former member";
 const role = (d: Detail) => text(d["role"]) ?? "a role";
@@ -303,8 +324,11 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "access.member.updated": (d) =>
     access(`Changed ${member(d)}’s role to ${role(d)}`, text(d["places"])),
   "access.member.removed": (d) => access(`Removed ${role(d)} from ${member(d)}`, text(d["places"])),
-  "access.role.created": (d) => access(`Created role ${role(d)}`),
-  "access.role.updated": (d) => access(`Changed role ${role(d)}`),
+  "access.role.created": (d) => {
+    const held = permissionsIn(d["permissions"]);
+    return access(`Created role ${role(d)}`, held.length === 0 ? null : `Gives ${held.join(", ")}`);
+  },
+  "access.role.updated": (d) => access(`Changed role ${role(d)}`, roleChange(d)),
   "access.role.deleted": (d) => access(`Deleted role ${role(d)}`),
   // Only the receiving organisation's entry names the source.
   "access.share.created": (d) => {

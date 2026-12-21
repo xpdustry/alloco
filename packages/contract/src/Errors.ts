@@ -112,6 +112,7 @@ export const ValidationCode = Schema.Literals([
   "invalid_limits",
   "invalid_node_settings",
   "invalid_recipe",
+  "invalid_role",
   "invalid_share",
   "invalid_token_grants",
   "invalid_unit",

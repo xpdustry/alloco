@@ -12,4 +12,19 @@ describe("mcp/Tools", () => {
     );
     assert.strictEqual(Object.keys(tools.tools).length, names.length);
   });
+
+  it("names what a tool needs by permission, never by the levels roles used to hold", () => {
+    const LEVEL =
+      /\b(?:console|power|data|config|configuration|network|access|node)[ -](?:read|write|full|none)\b/iu;
+    assert.deepStrictEqual(
+      Arr.filter(definitions, (tool) => LEVEL.test(tool.description ?? "")).map(
+        (tool) => tool.name,
+      ),
+      [],
+    );
+    const exec = definitions.find((tool) => tool.name === "alloco_unit_exec");
+    for (const permission of ["console.send", "files.write", "settings.write"]) {
+      assert.include(exec?.description, `\`${permission}\``);
+    }
+  });
 });

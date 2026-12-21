@@ -38,6 +38,11 @@ interface Spec {
   readonly onServer?: string;
 }
 
+/**
+ * Roles and token grants store these IDs, and are read back through this list: an ID it no longer
+ * holds fails the read. Removing or renaming one takes a migration of the stored roles and token
+ * grants in the same change; adding one takes none.
+ */
 const CATALOG = [
   { id: "console.read", group: "console", label: "View console and logs" },
   {

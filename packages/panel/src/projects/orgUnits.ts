@@ -11,7 +11,7 @@ export interface ProjectUnits {
   readonly read: RemoteData<ReadonlyArray<Schemas["Unit"]>>;
 }
 
-export const useUnitReads = (projects: ReadonlyArray<Schemas["Project"]>) =>
+const useUnitReads = (projects: ReadonlyArray<Schemas["Project"]>) =>
   useQueries({
     queries: projects.map((project) => unitsQuery(project.id)),
     combine: (results) => results.map((result) => remoteOf(result, (data) => data.units)),

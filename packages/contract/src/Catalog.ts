@@ -257,7 +257,7 @@ export const UnitSetup = Schema.Struct({
 }).annotate({
   identifier: "UnitSetup",
   description:
-    "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without Configuration read); retry with the install action (a server made from a recipe) or a start, or delete the server. `at` is when it last changed.",
+    "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without `settings.read`); retry with the install action (a server made from a recipe) or a start, or delete the server. `at` is when it last changed.",
 });
 export type UnitSetup = typeof UnitSetup.Type;
 
@@ -312,7 +312,7 @@ export const Unit = Schema.Struct({
 }).annotate({
   identifier: "Unit",
   description:
-    "A server: one container with a static address on its project's bridge. `config` is `null` for a caller without Configuration read on the unit.",
+    "A server: one container with a static address on its project's bridge. `config` is `null` for a caller without `settings.read` on the unit.",
 });
 export type Unit = typeof Unit.Type;
 

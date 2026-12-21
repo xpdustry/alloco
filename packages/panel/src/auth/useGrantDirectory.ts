@@ -3,13 +3,15 @@ import { useState } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
 import { useCapabilities } from "../api/capabilities.ts";
-import { orgsQuery, projectsQuery } from "../api/catalog.ts";
+import { orgsQuery, projectsQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { isNotFound } from "../api/problem.ts";
 import {
   answered,
   dataOf,
   type Failure,
   failureOf,
+  type QueryResult,
   type RemoteData,
   remoteOf,
 } from "../api/remote.ts";
@@ -20,8 +22,7 @@ import {
   NODE_BUILT_IN_ROLES,
   NODE_HOME,
   roleNameOf,
-} from "../org/grid.ts";
-import { useUnitReads } from "../projects/orgUnits.ts";
+} from "../org/roles.ts";
 import { NODE_SCOPE, type Place, placesOf } from "./grants.ts";
 import type { PermissionsOfRole } from "./tokenDraft.ts";
 
@@ -40,6 +41,15 @@ export interface GrantDirectory {
   readonly rolesOn: (scope: string) => ReadonlyArray<ScopeRole>;
   /** Whether what `scope` holds has answered: an organisation's projects, a project's servers. */
   readonly settledUnder: (scope: string) => boolean;
+  /**
+   * Whether it is known what holds `scope`: it is among the places, or every list that could
+   * name it has answered without it, as for a server since deleted or out of this person's sight.
+   * A list that failed, or is being read again, has not answered: a place created since it was
+   * last read may be on its way.
+   */
+  readonly placed: (scope: string) => boolean;
+  /** A list that failed to answer, so a place missing from the others cannot be placed yet. */
+  readonly unplaced: Failure | null;
 }
 
 /**
@@ -58,15 +68,51 @@ export interface ScopeRole extends Pick<Schemas["Role"], "id" | "name"> {
 
 const LOADING: RemoteData<never> = { state: "loading" };
 
-export const useGrantDirectory = (): GrantDirectory => {
-  const orgsRead = remoteOf(useQuery(orgsQuery), (data) => data.organisations);
+/** A list as read, and whether it says what it holds now. */
+interface Listing<A> {
+  readonly read: RemoteData<A>;
+  /** Read without failing and not being read again. Gone counts: nothing is there any more. */
+  readonly settled: boolean;
+  /** Why it has not answered, while that is worth trying again. */
+  readonly failure: Failure | null;
+}
+
+const listingOf = <T, A>(
+  result: QueryResult<T> & { readonly isFetching: boolean },
+  pick: (data: T) => A,
+): Listing<A> => {
+  const failed = result.isError && !isNotFound(result.error);
+  return {
+    read: remoteOf(result, pick),
+    settled: !result.isFetching && (result.isError ? !failed : result.data !== undefined),
+    failure: failed ? { error: result.error, retry: () => void result.refetch() } : null,
+  };
+};
+
+/**
+ * Every place a grant can name, and the roles held on them. `fresh` reads the lists again on
+ * arrival, for a page that must not take a place missing from an older read as unknown.
+ */
+export const useGrantDirectory = ({
+  fresh = false,
+}: { readonly fresh?: boolean } = {}): GrantDirectory => {
+  const again = fresh ? { refetchOnMount: "always" as const } : {};
+  const orgsListing = listingOf(useQuery({ ...orgsQuery, ...again }), (data) => data.organisations);
+  const orgsRead = orgsListing.read;
   const orgs = dataOf(orgsRead) ?? [];
-  const projectReads = useQueries({
-    queries: orgs.map((org) => projectsQuery(org.id)),
-    combine: (results) => results.map((result) => remoteOf(result, (data) => data.projects)),
+  const projectListings = useQueries({
+    queries: orgs.map((org) => ({ ...projectsQuery(org.id), ...again })),
+    combine: (results) => results.map((result) => listingOf(result, (data) => data.projects)),
   });
+  const projectReads = projectListings.map((listing) => listing.read);
   const projects = projectReads.flatMap((read) => (answered(read) ? read.data : []));
-  const unitReads = useUnitReads(projects);
+  const unitListings = useQueries({
+    queries: projects.map((project) => ({ ...unitsQuery(project.id), ...again })),
+    combine: (results) => results.map((result) => listingOf(result, (data) => data.units)),
+  });
+  const unitReads = unitListings.map((listing) => listing.read);
+  const listings = [orgsListing, ...projectListings, ...unitListings];
+  const listed = listings.every((listing) => listing.settled);
   // A token can only be given what its owner holds, so the node is offered to who holds some of it.
   const onNode = useMe().node.length > 0;
   const [nodeGate, ...roleGates] = useCapabilities([
@@ -144,5 +190,12 @@ export const useGrantDirectory = (): GrantDirectory => {
     },
     rolesOn,
     settledUnder,
+    placed: (scope) =>
+      scope === NODE_SCOPE || listed || places.some((place) => place.scope === scope),
+    unplaced: failureOf(
+      listings.flatMap((listing): ReadonlyArray<RemoteData<unknown>> =>
+        listing.failure === null ? [] : [{ state: "failed", ...listing.failure }],
+      ),
+    ),
   };
 };

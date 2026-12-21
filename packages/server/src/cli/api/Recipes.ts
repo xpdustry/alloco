@@ -171,7 +171,7 @@ const recipeCreate = Command.make(
         }),
       ),
     ).pipe(Effect.flatMap(showRecipeChanged)),
-).pipe(Command.withDescription("Add a recipe from its YAML (Node write)"));
+).pipe(Command.withDescription("Add a recipe from its YAML (node.recipes)"));
 
 const recipeUpdate = Command.make(
   "update",
@@ -218,7 +218,7 @@ const recipeUpdate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Rename a recipe, replace its share groups, or append a YAML revision (Node write)",
+    "Rename a recipe, replace its share groups, or append a YAML revision (node.recipes)",
   ),
 );
 
@@ -240,7 +240,7 @@ const recipeCheck = Command.make("check", { yaml: yamlFile }, ({ yaml }) =>
   }),
 ).pipe(
   Command.withDescription(
-    "Check recipe YAML the way the node would, without saving it (Node write)",
+    "Check recipe YAML the way the node would, without saving it (node.recipes)",
   ),
 );
 
@@ -248,7 +248,7 @@ const recipeDelete = Command.make("delete", { recipe: recipeId }, ({ recipe }) =
   Calls.send((api) => api.catalog.deleteRecipe({ params: { recipeId: recipe } })).pipe(
     Effect.andThen(Render.done(`deleted ${recipe}`, { recipeId: recipe })),
   ),
-).pipe(Command.withDescription("Delete a recipe (Node write)"));
+).pipe(Command.withDescription("Delete a recipe (node.recipes)"));
 
 export const recipe = <const Extras extends ReadonlyArray<Command.Command.Any>>(extras: Extras) =>
   Command.make("recipe").pipe(
