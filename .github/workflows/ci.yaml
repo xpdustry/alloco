@@ -213,7 +213,7 @@ jobs:
   smoke:
     name: Smoke
     needs: [plan, browser]
-    if: always() && needs.plan.outputs.smoke == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.smoke == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -379,7 +379,7 @@ jobs:
   docker:
     name: Docker labs
     needs: [plan, labs]
-    if: always() && needs.plan.outputs.docker == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.docker == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -401,7 +401,7 @@ jobs:
   cli-result:
     name: CLI builds
     needs: [plan, cli]
-    if: always() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -416,11 +416,12 @@ jobs:
           esac
 
   # Keep the existing required name stable across matrix changes. A skipped job
-  # alone reports success to branch protection, even if its prerequisite failed.
+  # alone reports success to branch protection, even if its prerequisite failed. Not `always()`,
+  # which would run it in a cancelled run too and fail it there.
   check:
     name: Check
     needs: [plan, static, unit, deep, root, browser, image, labs]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

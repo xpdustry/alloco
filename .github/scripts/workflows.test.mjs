@@ -86,7 +86,7 @@ await NodeTest.test("triage only blocks merges included since the previous relea
 await NodeTest.test("CLI builds pass only on success or a planned skip", () => {
   const job = workflow("ci").jobs["cli-result"];
   NodeAssert.deepEqual(job.needs, ["plan", "cli"]);
-  NodeAssert.match(job.if, /always\(\)/u);
+  NodeAssert.match(job.if, /!cancelled\(\)/u);
   for (const planned of ["true", "false", ""]) {
     for (const result of ["success", "failure", "cancelled", "skipped"]) {
       const expected =
@@ -103,7 +103,7 @@ await NodeTest.test("CLI builds pass only on success or a planned skip", () => {
 await NodeTest.test("Check blocks failures and unexpected skips including a failed plan", () => {
   const { jobs } = workflow("ci");
   const check = jobs.check;
-  NodeAssert.match(check.if, /always\(\)/u);
+  NodeAssert.match(check.if, /!cancelled\(\)/u);
   const gates = { unit: "unit", deep: "deep", root: "root", browser: "smoke", labs: "docker" };
   const plan = { check_mode: "full", image_alloco: "true", image_gateway: "false" };
   const needs = Object.fromEntries(check.needs.map((name) => [name, { result: "success" }]));
@@ -340,7 +340,7 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
     ["docker", "labs"],
   ]) {
     const job = jobs[gate];
-    NodeAssert.equal(job.if, "always() && needs.plan.outputs." + gate + " == 'true'");
+    NodeAssert.equal(job.if, "${{ !cancelled() && needs.plan.outputs." + gate + " == 'true' }}");
     for (const result of ["success", "skipped", "cancelled", "failure"]) {
       const script = job.steps[0].run.replace("${{ needs." + matrix + ".result }}", result);
       NodeAssert.equal(
