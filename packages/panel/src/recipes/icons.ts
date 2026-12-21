@@ -6,7 +6,6 @@
 import {
   Anvil,
   Blocks,
-  Bolt,
   Bot,
   Box,
   ChartLine,
@@ -31,7 +30,10 @@ import {
 
 import type { Brand } from "../ui/BrandIcons.tsx";
 import { type Category, categoryOf, recipeTerms } from "./categories.ts";
+import mindustry from "./marks/mindustry.webp?no-inline";
 import papermc from "./marks/papermc.svg?no-inline";
+import satisfactory from "./marks/satisfactory.webp?no-inline";
+import terraria from "./marks/terraria.webp?no-inline";
 import velocity from "./marks/velocity.svg?no-inline";
 
 const TONES = {
@@ -61,18 +63,15 @@ interface Named extends RecipeArt {
   readonly label: string;
 }
 
-/**
- * Real marks only where their terms allow shipping them (THIRD_PARTY.md). Mindustry's icon is
- * GPL-3.0, and Satisfactory's and Terraria's belong to their studios: those get a fitting glyph.
- */
+/** Each mark's source and terms are in THIRD_PARTY.md. */
 export const RECIPE_ICONS: ReadonlyArray<Named> = [
   { id: "mariadb", label: "MariaDB", tone: "light", mark: { brand: "mariadb" } },
-  { id: "mindustry", label: "Mindustry", tone: "game", mark: { glyph: Bolt } },
+  { id: "mindustry", label: "Mindustry", tone: "plain", mark: { image: mindustry } },
   // PaperMC's terms for both of its logos: no recolouring, so they are files, not `BrandIcons`.
   { id: "paper", label: "Paper", tone: "plain", mark: { image: papermc } },
   { id: "postgresql", label: "PostgreSQL", tone: "light", mark: { brand: "postgresql" } },
-  { id: "satisfactory", label: "Satisfactory", tone: "game", mark: { glyph: Factory } },
-  { id: "terraria", label: "Terraria", tone: "game", mark: { glyph: Trees } },
+  { id: "satisfactory", label: "Satisfactory", tone: "plain", mark: { image: satisfactory } },
+  { id: "terraria", label: "Terraria", tone: "plain", mark: { image: terraria } },
   { id: "uptime-kuma", label: "Uptime Kuma", tone: "plain", mark: { brand: "uptime-kuma" } },
   { id: "valkey", label: "Valkey", tone: "light", mark: { brand: "valkey" } },
   { id: "velocity", label: "Velocity", tone: "plain", mark: { image: velocity } },

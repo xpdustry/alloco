@@ -70,6 +70,17 @@ are not under this repository's licence but under PaperMC's own terms
 selectors and the like, but not altered, and Paper's not sold as part of another product without
 permission. Keep the files as they are.
 
+## Game icons
+
+These are the games' own icons, only made smaller. They name the game a recipe runs, imply no
+endorsement, and are not under this repository's licence:
+
+- `src/recipes/marks/mindustry.webp` is `core/assets/icons/icon.png` of Mindustry
+  (https://github.com/Anuken/Mindustry), by Anuken, under GPL-3.0
+  (https://www.gnu.org/licenses/gpl-3.0.html).
+- `src/recipes/marks/terraria.webp` is copyright and a trademark of Re-Logic.
+- `src/recipes/marks/satisfactory.webp` is copyright and a trademark of Coffee Stain Studios.
+
 ## Valkey logo
 
 Valkey's mark in `src/ui/BrandIcons.tsx` is `static/img/Valkey-logo.svg` of the valkey.io website
