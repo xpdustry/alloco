@@ -1,9 +1,11 @@
 import { MoreHorizontal, Palette, Pin, PinOff, Plus } from "lucide-react";
-import { useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { navigate, paths } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
+import { useShellDialog } from "../navigation/ShellDialogs.tsx";
 import { Button } from "../ui/Button.tsx";
 import {
   DropdownMenu,
@@ -13,9 +15,12 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { CustomizeProjectDialog } from "./CustomizeProjectDialog.tsx";
 
-const pinLabel = (pinned: boolean) => (pinned ? "Unpin from sidebar" : "Pin to sidebar");
+/** Pinning puts a project first in Fleet, and in the desktop's sidebar. */
+const pinLabel = (pinned: boolean, phone: boolean) => {
+  if (phone) return pinned ? "Unpin" : "Pin to top";
+  return pinned ? "Unpin from sidebar" : "Pin to sidebar";
+};
 
 /** The menu's actions as buttons on a sidebar row; an action the person may not take is `null`. */
 function SidebarShortcuts({
@@ -37,7 +42,7 @@ function SidebarShortcuts({
       data-project-shortcuts=""
       className="absolute inset-y-0 right-1 hidden items-center gap-0.5 text-muted-foreground group-data-[collapsible=icon]:hidden"
     >
-      <Tooltip content={pinLabel(pinned)}>
+      <Tooltip content={pinLabel(pinned, false)}>
         <Button
           size="icon-xs"
           variant="ghost"
@@ -87,8 +92,6 @@ export function ProjectMenu({
   side,
   align = "end",
   includeNewServer = true,
-  onNavigate,
-  onCustomize,
   sidebar = false,
 }: {
   readonly org: string;
@@ -99,21 +102,17 @@ export function ProjectMenu({
   readonly side?: "top" | "right" | "bottom" | "left";
   readonly align?: "start" | "center" | "end";
   readonly includeNewServer?: boolean;
-  readonly onNavigate?: () => void;
-  readonly onCustomize?: () => void;
   readonly sidebar?: boolean;
 }) {
   const create = useCapability({ action: "unit.create", targets: { project: project.id } });
   const update = useCapability({ action: "project.update", targets: { project: project.id } });
-  const [customizing, setCustomizing] = useState(false);
-  const customize = update.allowed ? (onCustomize ?? (() => setCustomizing(true))) : null;
+  const openDialog = useShellDialog();
+  const phone = useShell() === "phone";
+  const customize = update.allowed
+    ? () => openDialog({ kind: "customize-project", org, project })
+    : null;
   const newServer =
-    includeNewServer && create.allowed
-      ? () => {
-          onNavigate?.();
-          navigate(paths.newServer(org, project.id));
-        }
-      : null;
+    includeNewServer && create.allowed ? () => navigate(paths.newServer(org, project.id)) : null;
   const PinIcon = pinned ? PinOff : Pin;
   return (
     <>
@@ -133,7 +132,7 @@ export function ProjectMenu({
         <DropdownMenuContent side={side} align={align} className="w-auto min-w-44">
           <DropdownMenuItem onClick={onTogglePin}>
             <PinIcon />
-            {pinLabel(pinned)}
+            {pinLabel(pinned, phone)}
           </DropdownMenuItem>
           {newServer ? (
             <DropdownMenuItem onClick={newServer}>
@@ -152,9 +151,6 @@ export function ProjectMenu({
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-      {customizing ? (
-        <CustomizeProjectDialog project={project} onClose={() => setCustomizing(false)} />
-      ) : null}
     </>
   );
 }

@@ -1,24 +1,56 @@
+/* What stands at the foot of the screen, one at a time. `--floor` is how high it reaches above the
+   home indicator: the last row and the toasts both clear that. */
+:root {
+  --dock-height: 3.75rem;
+  --dock-gap: 0.75rem;
+  --dock-side: 0.75rem;
+  --jump: var(--dock-height);
+  --pill-height: 2.625rem;
+  --pill-gap: 1.25rem;
+  /* A command bar or a wizard's footer. */
+  --bar-height: 4rem;
+  --floor: 0rem;
+  --frame: 0rem;
+  @media (pointer: coarse) {
+    --pill-height: 3.375rem;
+  }
+  /* The narrowest phones give the labels the room. */
+  @media (width < 22.5rem) {
+    --dock-side: 0.5rem;
+    --jump: 3rem;
+  }
+  @media (height < 31.25rem) {
+    --dock-height: 3rem;
+    --dock-gap: 0.5rem;
+  }
+  &:not([data-keyboard]):has([data-phone-dock]) {
+    --floor: calc(var(--dock-gap) + var(--dock-height));
+  }
+  &[data-shell="phone"]:has(main [data-dockless]) {
+    --floor: var(--bar-height);
+  }
+  &:has([data-unsaved-pill]:not([inert])) {
+    --floor: calc(var(--pill-gap) + var(--pill-height));
+    /* The desktop's page, and the pill in it, stand this far inside the window. */
+    &[data-shell="desktop"] {
+      --frame: 0.5rem;
+    }
+  }
+}
+
+/* The phone's dock (navigation/Dock.tsx): a pill of destinations and Jump beside it. */
 [data-phone-dock] {
   position: fixed;
   pointer-events: none;
   z-index: 10;
-  bottom: calc(0.75rem + var(--safe-bottom));
+  bottom: calc(var(--dock-gap) + var(--safe-bottom));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 0.75rem;
-  width: min(21.5rem, calc(100% - 2rem));
-  height: 3.75rem;
-}
-/* Typing takes the whole frame. The dock keeps its place, for a closing sheet to hand focus back to. */
-[data-keyboard] [data-phone-dock] {
-  opacity: 0;
-}
-[data-keyboard] [data-phone-dock] > :is(button, [data-destinations]) {
-  pointer-events: none;
-}
-[data-phone-dock]:has(> button):not(:has([data-destinations] > :nth-child(3))) {
-  max-width: 20.375rem;
+  align-items: center;
+  gap: 0.5rem;
+  width: min(24rem, calc(100% - 2 * var(--dock-side)));
+  height: var(--dock-height);
 }
 [data-phone-dock] > button,
 [data-phone-dock] [data-destinations] {
@@ -54,7 +86,8 @@
   }
 }
 [data-phone-dock] > button {
-  width: 3.75rem;
+  width: var(--jump);
+  height: var(--jump);
   flex: none;
 }
 [data-phone-dock] > button:focus-visible {
@@ -66,38 +99,35 @@
 }
 [data-phone-dock] [data-destinations] {
   flex: 1;
+  height: 100%;
   min-width: 0;
-  padding: 0.25rem;
+  padding-inline: 0.25rem;
   position: relative;
   isolation: isolate;
 }
+/* The highlight slides to the current place: `--at` of `--count`, set by the dock. */
 [data-phone-dock] [data-destinations]::before {
   content: "";
   position: absolute;
   z-index: -1;
   left: 0.25rem;
   inset-block: 0.25rem;
-  width: calc((100% - 0.5rem) / 3);
+  width: calc((100% - 0.5rem) / var(--count));
+  transform: translateX(calc(var(--at) * 100%));
   border-radius: inherit;
   background:
     linear-gradient(145deg, #ffffff0f, transparent),
     color-mix(in srgb, var(--brand) 13%, var(--background) 38%);
   box-shadow: inset 0 1px 1px #ffffff20;
 }
-[data-phone-dock] [data-destinations]:not(:has(> :nth-child(3)))::before {
-  width: calc((100% - 0.5rem)/2);
-}
-[data-phone-dock] [data-destinations]:has(> :nth-child(2)[aria-current])::before {
-  transform: translateX(100%);
-}
-[data-phone-dock] [data-destinations]:has(> :nth-child(3)[aria-current])::before {
-  transform: translateX(200%);
+[data-phone-dock] [data-destinations]:not(:has([aria-current]))::before {
+  display: none;
 }
 [data-phone-dock] [data-destinations] > :is(button, a) {
   display: flex;
   flex: 1;
+  min-width: 0;
   height: 100%;
-  padding-inline: 0.25rem;
   border-radius: inherit;
   align-items: center;
   justify-content: center;
@@ -106,6 +136,11 @@
   font-size: 0.6875rem;
   font-weight: 500;
   color: color-mix(in srgb, var(--foreground) 92%, transparent);
+  /* On its side a phone is short but wide: the label goes beside its icon. */
+  @media (height < 31.25rem) {
+    flex-direction: row;
+    gap: 0.375rem;
+  }
 }
 [data-phone-dock] [data-destinations] > :is(button, a)[aria-current] {
   color: color-mix(in srgb, var(--brand) 55%, white);
@@ -114,6 +149,14 @@
 @media (prefers-reduced-motion: no-preference) {
   [data-phone-dock] [data-destinations]::before {
     transition: transform 300ms cubic-bezier(0.2, 0.8, 0.2, 1.1);
+  }
+  [data-phone-dock] > button,
+  [data-phone-dock] [data-destinations] svg {
+    transition: scale 120ms ease-out;
+  }
+  [data-phone-dock] > button:active,
+  [data-phone-dock] [data-destinations] > :is(button, a):active svg {
+    scale: 0.92;
   }
 }
 [data-phone-dock] [data-destinations] > :is(button, a):focus-visible {
@@ -130,42 +173,52 @@
     outline-offset: -4px;
   }
 }
-
 [data-phone-dock] [data-destinations] [aria-current] svg {
   fill: color-mix(in srgb, currentColor 24%, transparent);
 }
-
 [data-phone-dock] [data-destinations] svg {
   width: 1.175rem;
   height: 1.175rem;
   stroke-width: 1.6;
 }
-[data-phone-dock] [data-destinations]:not(:has([aria-current]))::before {
+
+/* Typing takes the whole frame, so the dock goes, for a screen reader too. Under an open sheet it is
+   only unseen: Jump must be there to take focus back as the sheet closes, before the keyboard goes. */
+[data-keyboard] [data-phone-dock] {
+  opacity: 0;
+  & > :is(button, [data-destinations]) {
+    pointer-events: none;
+  }
+}
+[data-keyboard]:not(:has([data-slot="sheet-content"])) [data-phone-dock]:not(:focus-within) {
+  visibility: hidden;
+  transition: visibility 0s 400ms;
+}
+
+/* A screen that needs the bottom edge says so with `data-dockless`, and the pill takes the dock's
+   place until it has slid away. */
+[data-slot="sidebar-inset"]:has(main [data-dockless], [data-unsaved-pill]) [data-phone-dock] {
   display: none;
-}
-/* Leave room to scroll and keyboard-focus the last row clear of the overlay. */
-[data-slot="sidebar-inset"]:is(:has([data-phone-dock]), :has([data-unsaved-pill]:not([inert])))
-  > main
-  > [data-slot="scroll-area"]
-  > [data-slot="scroll-area-viewport"] {
-  scroll-padding-bottom: calc(5.5rem + var(--safe-bottom));
-}
-[data-slot="sidebar-inset"]:is(:has([data-phone-dock]), :has([data-unsaved-pill]:not([inert])))
-  [data-screen] {
-  padding-bottom: calc(5.5rem + var(--safe-bottom));
 }
 
 /* The unsaved changes pill floats at the foot of the content, clear of the home indicator. */
 [data-unsaved-pill] {
-  bottom: calc(1.25rem + var(--safe-bottom));
+  bottom: calc(var(--pill-gap) + var(--safe-bottom));
+  height: var(--pill-height);
   max-width: calc(100% - 1.5rem);
   box-shadow: 0 10px 28px #0009;
 }
-/* It takes the phone dock's place until it has slid away. */
-[data-slot="sidebar-inset"]:has([data-unsaved-pill]) [data-phone-dock] {
-  display: none;
-}
-/* Toasts rise above it where they share the bottom edge; on a phone they already clear the dock. */
-[data-shell="desktop"] body:has([data-unsaved-pill]:not([inert])) .toast-viewport {
-  bottom: calc(5.5rem + var(--kb, 0px) + var(--safe-bottom));
+/* Leave room to scroll and keyboard-focus the last row clear of whichever floats there. */
+[data-slot="sidebar-inset"]:is(
+    :has([data-phone-dock]):not(:has(main [data-dockless])),
+    :has([data-unsaved-pill]:not([inert]))
+  )
+  > main {
+  --foot: calc(var(--floor) + 1.125rem + var(--safe-bottom));
+  & > [data-slot="scroll-area"] > [data-slot="scroll-area-viewport"] {
+    scroll-padding-bottom: var(--foot);
+  }
+  & [data-screen] {
+    padding-bottom: var(--foot);
+  }
 }

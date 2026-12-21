@@ -1,7 +1,7 @@
 import { paths, type Route } from "./router.ts";
 
-/** The places the phone's dock switches between, and what belongs under each. */
-type Root = "fleet" | "activity" | "recipes" | "settings";
+/** The places the phone's dock switches between. Every screen belongs under one of them. */
+export type Root = "fleet" | "activity" | "recipes" | "settings";
 
 /** Where a screen's back button goes. `label` names it: "Back to Fleet". */
 export interface Up {
@@ -12,7 +12,7 @@ export interface Up {
 interface RouteMeta {
   /** How far down the stack the screen sits. Going deeper slides one way, coming back the other. */
   readonly depth: 0 | 1 | 2;
-  /** The dock destination this screen is, or `null` when it is not one. */
+  /** The dock destination this screen is or belongs under, or `null` when it is under none. */
   readonly root: Root | null;
   /** The screen above, as far as the address tells. A server names its project once it has loaded. */
   readonly parent: Up | null;
@@ -21,32 +21,34 @@ interface RouteMeta {
 type RouteOf = { readonly [R in Route as R["page"]]: R };
 
 const top = (root: Root | null): RouteMeta => ({ depth: 0, root, parent: null });
-/** A settings page. Its parent is the settings screen, once there is one to go up to. */
-const setting: RouteMeta = { depth: 1, root: null, parent: null };
-const under = (depth: 1 | 2, to: string, label: string): RouteMeta => ({
+const under = (depth: 1 | 2, root: Root, to: string, label: string): RouteMeta => ({
   depth,
-  root: null,
+  root,
   parent: { to, label },
 });
+const setting = under(1, "settings", paths.settings, "Settings");
 
 const ROUTES: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => RouteMeta } = {
   root: () => top("fleet"),
   home: () => top("fleet"),
   history: () => top("activity"),
   recipes: () => top("recipes"),
-  project: (route) => under(1, paths.home(route.org), "Fleet"),
-  "new-server": (route) => under(2, paths.project(route.org, route.project), "project"),
-  server: (route) => under(2, paths.home(route.org), "Fleet"),
+  settings: () => top("settings"),
+  project: (route) => under(1, "fleet", paths.home(route.org), "Fleet"),
+  "new-server": (route) => under(2, "fleet", paths.project(route.org, route.project), "project"),
+  server: (route) => under(2, "fleet", paths.home(route.org), "Fleet"),
   org: (route) =>
-    route.role === null ? setting : under(2, paths.org(route.org, "members"), "members"),
+    route.role === null
+      ? setting
+      : under(2, "settings", paths.org(route.org, "members"), "members"),
   shared: () => setting,
   orgs: () => setting,
   account: () => setting,
   node: () => setting,
-  token: () => under(2, paths.account, "account"),
-  connect: () => under(2, paths.account, "account"),
-  recipe: () => under(1, paths.recipes, "recipes"),
-  "new-recipe": () => under(1, paths.recipes, "recipes"),
+  token: () => under(2, "settings", paths.account, "account"),
+  connect: () => under(2, "settings", paths.account, "account"),
+  recipe: () => under(1, "recipes", paths.recipes, "recipes"),
+  "new-recipe": () => under(1, "recipes", paths.recipes, "recipes"),
   bootstrap: () => top(null),
   invite: () => top(null),
   "not-found": () => top(null),

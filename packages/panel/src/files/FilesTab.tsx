@@ -378,6 +378,8 @@ function Workspace({
         </div>
         <div
           ref={nav.paneRef}
+          // An open file edits down to the bottom edge.
+          data-dockless={nav.paned && !nav.shown.folder ? "" : undefined}
           className={cn(
             "flex min-h-0 min-w-0 flex-col overflow-y-auto",
             !nav.paned && "@max-xl/files:hidden",

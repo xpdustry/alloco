@@ -735,6 +735,30 @@ describe("short panel links", () => {
     }
   });
 
+  it("carries Back on past a place the shell does not stop at, but never out of the panel", () => {
+    const { host, flushPops } = makeFakeHost("/recipes", true);
+    const router = createHistoryRouter(host);
+    router.navigate("/settings");
+    router.navigate("/account");
+    router.setPassed((location) => pathOf(location) === "/settings");
+    host.history.go(-1);
+    flushPops();
+    expect(router.getSnapshot()).toBe("/recipes");
+    expect(router.entry()).toMatchObject({ idx: 0, kind: "pop" });
+    // Forward stops there, as does a Back with nothing of the panel beneath.
+    host.history.go(1);
+    flushPops();
+    expect(router.getSnapshot()).toBe("/settings");
+
+    const linked = makeFakeHost("/settings", true);
+    const alone = createHistoryRouter(linked.host);
+    alone.navigate("/account");
+    alone.setPassed((location) => pathOf(location) === "/settings");
+    linked.host.history.go(-1);
+    linked.flushPops();
+    expect(alone.getSnapshot()).toBe("/settings");
+  });
+
   it("shortens an old bookmark in place and keeps full IDs through Back and Forward", () => {
     const full = paths.server(org, unit, "files");
     const query = "?path=%2Fdata%2Fworld";

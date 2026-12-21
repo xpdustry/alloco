@@ -6,8 +6,8 @@ import { useCapability } from "../api/capabilities.ts";
 import { orgQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { orgSharesQuery } from "../api/shares.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
-import { useShell } from "../navigation/shell.ts";
 import { OrgName } from "../org/ScopeName.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -166,12 +166,15 @@ function Outgoing({
 }
 
 export function SharedPage({ org }: { readonly org: string }) {
-  const mobile = useShell() === "phone";
   const name = useQuery(orgQuery(org)).data?.organisation.name;
   const gate = useCapability({ action: "share.list", targets: { org } });
   const shares = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed });
   return (
-    <Page title="Shared servers" eyebrow={mobile ? name : <ScopeLabel scope="org" name={name} />}>
+    <Page
+      title="Shared servers"
+      eyebrow={<ScopeLabel scope="org" name={name} />}
+      up={metaOf({ page: "shared", org }).parent}
+    >
       {gate.state === "denied" ? (
         <EmptyState icon="lock" title="Only members can view this organisation's shares" />
       ) : gate.state === "failed" ? (

@@ -281,7 +281,7 @@ describe("ServerPage mobile Switchboard", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders the phone's header, section chips, flat overview, and bottom dock", async () => {
+  it("renders the phone's header with switch and power, section chips and flat overview", async () => {
     const { host } = await mountServer({ mobile: true, tab: "overview" });
     // Up goes to the server's project, not past it to Fleet.
     const back = host.querySelector<HTMLAnchorElement>('a[aria-label="Back to mindustry"]');
@@ -295,11 +295,9 @@ describe("ServerPage mobile Switchboard", () => {
       "OverviewConsoleFilesBackupsVariablesVolumesSettingsNetworkAccessActivity",
     );
 
-    const dock = host.querySelector('[role="region"][aria-label="Server actions"]');
-    expect(dock).not.toBeNull();
-    expect(dock?.textContent).toContain("Switch");
-    expect(dock?.querySelector('button[aria-label="Console"]')).not.toBeNull();
-    expect(dock?.querySelector('button[aria-label="Power actions"]')).not.toBeNull();
+    expect(
+      host.querySelector('header button[aria-label="Power actions, survival"]'),
+    ).not.toBeNull();
 
     const quick = host.querySelector('nav[aria-label="Quick sections"]');
     expect(quick?.textContent).toContain("Backups");
@@ -382,21 +380,15 @@ describe("ServerPage mobile Switchboard", () => {
     expect(link?.getAttribute("href")).toBe(panelHref(paths.server(ORG, UNIT, "console")));
   });
 
-  it("leaves the bottom dock off the Console tab", async () => {
-    const { host } = await mountServer({ mobile: true, tab: "console" });
-    expect(host.querySelector('[role="region"][aria-label="Server actions"]')).toBeNull();
-  });
-
-  it("keeps Switch and Power below read-only logs", async () => {
-    const { host } = await mountServer({
+  it("asks for the bottom edge only where a command can be typed", async () => {
+    const typed = await mountServer({ mobile: true, tab: "console" });
+    expect(typed.host.querySelector("[data-dockless]")).not.toBeNull();
+    const read = await mountServer({
       unit: makeUnit({ kind: "app" }),
       mobile: true,
       tab: "console",
     });
-    const dock = host.querySelector('[role="region"][aria-label="Server actions"]');
-    expect(dock?.textContent).toContain("Switch");
-    expect(dock?.querySelector('button[aria-label="Power actions"]')).not.toBeNull();
-    expect(dock?.querySelector('button[aria-label="Logs"]')).toBeNull();
+    expect(read.host.querySelector("[data-dockless]")).toBeNull();
   });
 
   it.each([true, false])(
@@ -435,7 +427,7 @@ describe("ServerPage mobile Switchboard", () => {
 
   it("requires explicit confirmation before running destructive Stop in Power sheet", async () => {
     const { host, powerCalls } = await mountServer({ mobile: true, tab: "overview" });
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Power actions"]');
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="Power actions"]');
     expect(trigger).not.toBeNull();
     await act(async () => {
       trigger?.click();

@@ -5,7 +5,7 @@ import { test } from "./harness.ts";
 
 const rail = (page: Page) => page.getByRole("navigation", { name: "Settings" });
 const entry = (page: Page) =>
-  page.locator('[data-slot="sidebar-inner"]').getByRole("link", { name: /^Settings/u });
+  page.locator('[data-sidebar-panel="app"]').getByRole("link", { name: /^Settings/u });
 
 /** Runs `act` in the page, then reads where the content starts on every frame of the slide. */
 const slotDuring = (page: Page, act: "enter" | "leave") =>
@@ -151,14 +151,4 @@ test("names a project's health while its shortcuts cover the count", async ({ pa
   await link.focus();
   await expect(page.locator("[data-project-count]").first()).toBeHidden();
   await expect(link).toHaveAccessibleName(/, \d+ of \d+ running/u);
-});
-
-test("still reaches every setting from the phone's drawer @phone", async ({ page, node }) => {
-  await page.goto(`${node.orgPath}/members`);
-  await page.locator('[data-slot="sidebar-trigger"]').first().click();
-  const drawer = page.getByRole("dialog", { name: "Sidebar" });
-  for (const name of ["Roles", "Budget", "Integrations", "Settings", "Node"])
-    await expect(drawer.getByRole("link", { name, exact: true })).toBeVisible();
-  await drawer.getByRole("link", { name: "Node", exact: true }).click();
-  await expect(page).toHaveURL(/\/node$/u);
 });

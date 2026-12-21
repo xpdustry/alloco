@@ -2,6 +2,16 @@ import { ALLOWED, type Capability, useCapability } from "../api/capabilities.ts"
 import { PROJECT_TABS, type ProjectTab } from "../navigation/router.ts";
 import { shown } from "../org/tabs.ts";
 
+export const PROJECT_TAB_LABELS: Readonly<Record<ProjectTab, string>> = {
+  servers: "Servers",
+  builds: "Builds",
+  volumes: "Volumes",
+  variables: "Variables",
+  network: "Network",
+  access: "Access",
+  history: "Activity",
+};
+
 const OPEN: Capability = ALLOWED;
 
 const projectTabGates = (rights: {

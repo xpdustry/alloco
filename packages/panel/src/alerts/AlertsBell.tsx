@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { ROUND } from "../ui/ScreenHeader.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -74,10 +75,16 @@ function Count({ count, className }: { readonly count: number; readonly classNam
 }
 
 /**
- * The top bar's alerts button: an orange count of unacknowledged faults, pulsing while a halted
+ * The alerts button of the desktop's bar and of a phone's Fleet header (`round`): an orange count of unacknowledged faults, pulsing while a halted
  * server waits for someone, and their list.
  */
-export function AlertsBell({ org }: { readonly org: string }) {
+export function AlertsBell({
+  org,
+  round = false,
+}: {
+  readonly org: string;
+  readonly round?: boolean;
+}) {
   const read = useFaults(org);
   const [open, setOpen] = useState(false);
   const count = unseen(read.faults);
@@ -95,7 +102,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
                   size="icon-sm"
                   aria-label={label}
                   data-urgent={pulsing || undefined}
-                  className="relative aria-expanded:bg-accent"
+                  className={cn("relative aria-expanded:bg-accent", round && ROUND)}
                 />
               }
             />
@@ -103,7 +110,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
         >
           <Bell />
           {count > 0 ? (
-            <span aria-hidden className="absolute top-0 right-0 grid desk:-top-1 desk:-right-1.5">
+            <span aria-hidden className="absolute -top-1 -right-1.5 grid">
               {pulsing ? (
                 <span className="col-start-1 row-start-1 animate-ping rounded-full bg-attention/70 motion-reduce:hidden" />
               ) : null}

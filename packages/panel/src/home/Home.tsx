@@ -2,16 +2,17 @@ import { useQuery } from "@tanstack/react-query";
 import { FolderPlus, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
 import { orgQuery, orgsQuery } from "../api/catalog.ts";
 import { useSampleHistories } from "../api/events.ts";
 import { answered } from "../api/remote.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { useShell } from "../navigation/shell.ts";
+import { useShellDialog } from "../navigation/ShellDialogs.tsx";
 import { pinnedFirst, useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { lookOf } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
-import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { Card } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -86,20 +87,17 @@ const filter = (summaries: ReadonlyArray<Summary>, needle: string): ReadonlyArra
 /** With no project yet, New server starts by naming one, so a first server is one click away. */
 function FirstServer({ org, compact }: { readonly org: string; readonly compact: boolean }) {
   const gate = useCapability({ action: "project.create", targets: { org } });
-  const [naming, setNaming] = useState(false);
+  const openDialog = useShellDialog();
   if (!gate.allowed) return null;
   return (
-    <>
-      <Button
-        variant="brand"
-        size={compact ? "toolbar" : "default"}
-        onClick={() => setNaming(true)}
-      >
-        <Plus />
-        New server
-      </Button>
-      {naming ? <NewProjectDialog org={org} forServer onClose={() => setNaming(false)} /> : null}
-    </>
+    <Button
+      variant="brand"
+      size={compact ? "toolbar" : "default"}
+      onClick={() => openDialog({ kind: "new-project", org, forServer: true })}
+    >
+      <Plus />
+      New server
+    </Button>
   );
 }
 
@@ -363,12 +361,14 @@ function ViewControls({
 
 /** Fleet's frame: the organisation, and how its servers are doing once that is known. */
 function FleetPage({
+  org,
   name,
   read,
   revealed,
   all,
   children,
 }: {
+  readonly org: string;
   readonly name: string | undefined;
   readonly read: ReturnType<typeof useFleet>["projectsRead"]["state"];
   readonly revealed: boolean;
@@ -383,7 +383,10 @@ function FleetPage({
       title={name ?? (mobile ? undefined : "Fleet")}
       artwork="workspace"
       description={failed ? undefined : counts}
-      phone={{ meta: failed ? null : <FleetCounts summaries={revealed ? all : undefined} /> }}
+      phone={{
+        meta: failed ? null : <FleetCounts summaries={revealed ? all : undefined} />,
+        actions: <AlertsBell org={org} round />,
+      }}
     >
       {children}
     </Page>
@@ -423,7 +426,8 @@ export function Home({ org }: { readonly org: string }) {
   const togglePin = useTogglePin();
   const toggleProject = (project: string) => togglePin({ projectId: project });
   const { projects, projectsRead, rows, createProject, allowed, revealed } = useFleet(org);
-  const [addingProject, setAddingProject] = useState(false);
+  const openDialog = useShellDialog();
+  const addProject = () => openDialog({ kind: "new-project", org });
   const samples = useSampleHistories();
   const all = rows.map((row) => summarise(row.project, row.read, samples));
   const summaries = pinnedFirst(all, pins, (each) => each.project.id);
@@ -472,7 +476,7 @@ export function Home({ org }: { readonly org: string }) {
       pins={pins}
       onTogglePin={toggleProject}
       canCreateProject={createProject.allowed}
-      onCreateProject={() => setAddingProject(true)}
+      onCreateProject={addProject}
       newServer={<NewServer org={org} allowed={allowed} first={first} compact />}
     />
   ) : (
@@ -498,7 +502,7 @@ export function Home({ org }: { readonly org: string }) {
           ) : null}
         </div>
         {createProject.allowed && projectsRead.state !== "empty" ? (
-          <Button variant="outline" aria-label="New project" onClick={() => setAddingProject(true)}>
+          <Button variant="outline" aria-label="New project" onClick={addProject}>
             <FolderPlus />
             <span className="hidden @min-[22rem]:inline">New project</span>
           </Button>
@@ -518,7 +522,7 @@ export function Home({ org }: { readonly org: string }) {
             pins={pins}
             onTogglePin={toggleProject}
             canCreateProject={createProject.allowed}
-            onCreateProject={() => setAddingProject(true)}
+            onCreateProject={addProject}
             onClearFilters={clearFilters}
           />
         )}
@@ -526,11 +530,8 @@ export function Home({ org }: { readonly org: string }) {
     </section>
   );
   return (
-    <FleetPage name={orgName} read={projectsRead.state} revealed={revealed} all={all}>
+    <FleetPage org={org} name={orgName} read={projectsRead.state} revealed={revealed} all={all}>
       {content}
-      {addingProject ? (
-        <NewProjectDialog org={org} onClose={() => setAddingProject(false)} />
-      ) : null}
     </FleetPage>
   );
 }

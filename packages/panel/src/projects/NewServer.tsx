@@ -860,7 +860,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
         actions: resetForm(true),
       }}
     >
-      <Card className="@container/wizard relative phone:grow">
+      <Card data-dockless="" className="@container/wizard relative phone:grow">
         <StepBar
           {...navigation}
           reachable={create.isPending || editor.create.isPending ? -1 : navigation.reachable}

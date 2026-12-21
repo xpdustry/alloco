@@ -5,7 +5,15 @@ import { expect, it, vi } from "vitest";
 
 import { keys } from "../api/keys.ts";
 import { mindustry } from "../design/samples.ts";
-import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
+import { ServerJump, useServerJump } from "./ServerJump.tsx";
+
+function JumpButton() {
+  return (
+    <button type="button" onClick={useServerJump()}>
+      Jump
+    </button>
+  );
+}
 
 it("updates Jump badges in place, then prioritises incidents on the next open", async () => {
   const org = "org_1";
@@ -25,7 +33,7 @@ it("updates Jump badges in place, then prioritises incidents on the next open", 
       root.render(
         <QueryClientProvider client={client}>
           <ServerJump org={org} route={route} path="/">
-            <MobileNavigation org={org} route={route} />
+            <JumpButton />
           </ServerJump>
         </QueryClientProvider>,
       ),

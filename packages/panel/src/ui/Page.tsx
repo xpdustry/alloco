@@ -150,8 +150,6 @@ interface PageProps {
     readonly actions?: ReactNode;
     readonly artwork?: Artwork;
   };
-  /** Sticks to the foot of the phone's screen. */
-  readonly footer?: ReactNode;
   readonly children: ReactNode;
 }
 
@@ -188,12 +186,10 @@ function PhoneHeader({
  * their place whatever width a section asks for. Keep the same child tree across rotations, including
  * dialogs and drafts inside the active pane.
  */
-export function Page({ width = "content", footer, children, ...header }: PageProps) {
+export function Page({ width = "content", children, ...header }: PageProps) {
   const mobile = useShell() === "phone";
   const { nav } = header;
   const column = cn("mx-auto w-full min-w-0", WIDTHS[nav === undefined ? width : "content"]);
-  // The phone's console and files, and a screen with its own foot, run edge to edge.
-  const flush = width === "full" || footer !== undefined;
   return (
     <div
       data-panel-page=""
@@ -212,13 +208,13 @@ export function Page({ width = "content", footer, children, ...header }: PagePro
           className={cn(
             "@container/page flex w-full min-w-0 flex-1 flex-col desk:page-gap-6",
             width === "form" && WIDTHS.form,
-            !flush && "phone:gap-2 phone:pb-6",
+            // The phone's console and files run edge to edge.
+            width !== "full" && "phone:gap-2",
           )}
         >
           {children}
         </div>
       </div>
-      {mobile ? footer : null}
     </div>
   );
 }

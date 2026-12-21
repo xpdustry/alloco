@@ -1,27 +1,23 @@
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { orgQuery, projectsQuery, unitsQuery } from "../api/catalog.ts";
+import { orgQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
-import { membershipsQuery } from "../api/orgAdmin.ts";
 import { Gone } from "../navigation/Gone.tsx";
 import { paths, type OrgTab } from "../navigation/router.ts";
 import { metaOf } from "../navigation/routes.ts";
 import { ORG_SETTINGS_LABELS, ScopeLabel } from "../navigation/SettingsNav.tsx";
-import { useShell } from "../navigation/shell.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
-import { FactLine, PendingFor, PendingHeader } from "../ui/ScreenHeader.tsx";
-import { SectionNav } from "../ui/SectionNav.tsx";
+import { PendingFor, PendingHeader } from "../ui/ScreenHeader.tsx";
 import { BudgetTab } from "./BudgetTab.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 import { MembersTab } from "./MembersTab.tsx";
 import { RolesTab } from "./RolesTab.tsx";
 import { SettingsTab } from "./SettingsTab.tsx";
-import { factsOf } from "./summary.ts";
-import { ORG_TAB_LABELS, shown, useOrgTabGates, visibleTabs } from "./tabs.ts";
+import { shown, useOrgTabGates } from "./tabs.ts";
 
 interface TabProps {
   readonly organisation: Schemas["Organisation"];
@@ -39,33 +35,6 @@ const TABS: Readonly<Record<OrgTab, (props: TabProps) => ReactNode>> = {
   settings: ({ organisation }) => <SettingsTab organisation={organisation} />,
 };
 
-const sumOf = (counts: ReadonlyArray<number | undefined>) =>
-  counts.every((count) => count !== undefined)
-    ? counts.reduce<number>((sum, count) => sum + (count ?? 0), 0)
-    : undefined;
-
-function Summary({ org, members }: { readonly org: string; readonly members: boolean }) {
-  const projects = useQuery(projectsQuery(org)).data?.projects;
-  const servers = useQueries({
-    queries: (projects ?? []).map((project) => unitsQuery(project.id)),
-    combine: (results) => sumOf(results.map((result) => result.data?.units.length)),
-  });
-  const people = useQuery({ ...membershipsQuery(`org:${org}`), enabled: members }).data
-    ?.memberships;
-  const facts = factsOf({
-    projects: projects?.length,
-    servers,
-    members: members ? people && new Set(people.map((each) => each.person.id)).size : undefined,
-  });
-  return (
-    <FactLine>
-      {facts.map((fact) => (
-        <span key={fact}>{fact}</span>
-      ))}
-    </FactLine>
-  );
-}
-
 function OrgView({
   organisation,
   me,
@@ -75,23 +44,13 @@ function OrgView({
   readonly tab: OrgTab;
 }) {
   const gates = useOrgTabGates(organisation.id);
-  const mobile = useShell() === "phone";
-  const items = visibleTabs(gates).map((id) => ({
-    id,
-    label: ORG_TAB_LABELS[id],
-    to: paths.org(organisation.id, id),
-  }));
-  // The desktop sidebar lists the sections, so the page is named after the one it shows.
+  // The sidebar and the phone's hub list the sections, so the page is named after the one it shows.
   return (
     <Page
       eyebrow={<ScopeLabel scope="org" name={organisation.name} />}
       title={ORG_SETTINGS_LABELS[tab]}
       up={metaOf({ page: "org", org: organisation.id, tab, role }).parent}
-      nav={mobile ? <SectionNav label="Organisation sections" items={items} value={tab} /> : null}
-      phone={{
-        title: organisation.name,
-        meta: <Summary org={organisation.id} members={gates.members.allowed} />,
-      }}
+      nav={null}
     >
       {shown(gates[tab]) ? (
         TABS[tab]({ organisation, me, role })
@@ -117,9 +76,10 @@ export function OrgPage({
 }) {
   const client = useQueryClient();
   const snapshot = useQuery(orgQuery(org));
+  const { parent } = metaOf({ page: "org", org, tab, role });
   const gone = (
     <>
-      <PendingHeader label="Organisation" />
+      <PendingHeader label="Organisation" up={parent} />
       <Gone
         what="Organisation"
         name={snapshot.data?.organisation.name}
@@ -131,7 +91,7 @@ export function OrgPage({
   if (deleted(client, org)) return gone;
   return (
     <>
-      <PendingFor query={snapshot} label="Organisation" />
+      <PendingFor query={snapshot} label="Organisation" up={parent} />
       <Loaded query={snapshot} gone={gone} className="m-8 phone:m-4">
         {({ organisation }) => (
           <OrgView organisation={organisation} me={me} tab={tab} role={role} />

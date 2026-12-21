@@ -82,9 +82,6 @@ body {
     gap: 0.875rem;
     padding-top: 0.875rem;
   }
-  .toast-viewport {
-    bottom: max(1rem, env(safe-area-inset-bottom));
-  }
 }
 [data-examples] {
   display: grid;

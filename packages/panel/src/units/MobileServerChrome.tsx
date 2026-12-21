@@ -1,7 +1,6 @@
-import { ArrowLeftRight, ChevronDown, Power, Terminal } from "lucide-react";
+import { ChevronDown, Power } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
-import { consoleOf } from "../console/interactive.ts";
 import { useServerJump } from "../navigation/ServerJump.tsx";
 import { cn } from "../ui/cn.ts";
 import { ROUND } from "../ui/ScreenHeader.tsx";
@@ -28,85 +27,27 @@ export function ServerSwitch({ unit }: { readonly unit: Unit }) {
   );
 }
 
+/** Power in the phone's header, amber while a restart is due. */
 export function MobilePowerButton({
   unit,
-  header = false,
   onOpen,
 }: {
   readonly unit: Unit;
-  readonly header?: boolean;
   readonly onOpen: () => void;
 }) {
   const busy = usePowerLock(unit.id) !== undefined;
   const config = unit.config;
-  const notice =
-    header && config?.pendingRestart ? restartLabel(config.pendingRestartReasons) : null;
-  const label = header ? `Power actions, ${unit.name}` : "Power actions";
+  const notice = config?.pendingRestart ? restartLabel(config.pendingRestartReasons) : null;
+  const label = `Power actions, ${unit.name}`;
   return (
     <button
       type="button"
       onClick={onOpen}
       aria-label={notice ? `${label}, ${notice}` : label}
       aria-haspopup="dialog"
-      className={cn(
-        header
-          ? ROUND
-          : "inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground focus-ring hover:bg-accent active:bg-accent",
-        notice && "border-warning-border text-warning-foreground",
-      )}
+      className={cn(ROUND, notice && "border-warning-border text-warning-foreground")}
     >
-      {busy ? (
-        <Spinner className="size-4.5" />
-      ) : (
-        <Power className={header ? undefined : "size-5"} aria-hidden />
-      )}
+      {busy ? <Spinner className="size-4.5" /> : <Power aria-hidden />}
     </button>
-  );
-}
-
-export function MobileServerDock({
-  unit,
-  consoleAllowed,
-  onConsole,
-  onPower,
-}: {
-  readonly unit: Unit;
-  readonly consoleAllowed: boolean;
-  readonly onConsole: () => void;
-  readonly onPower: () => void;
-}) {
-  const jump = useServerJump();
-
-  const consoleLabel = consoleOf(unit).label;
-
-  return (
-    <div className="sticky bottom-0 z-20 shrink-0 bg-background in-data-keyboard:hidden">
-      <div
-        role="region"
-        aria-label="Server actions"
-        className="flex items-center gap-2 border-t border-border bg-card/95 px-3 mobile-dock backdrop-blur"
-      >
-        <button
-          type="button"
-          onClick={jump}
-          aria-haspopup="dialog"
-          className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-secondary px-2 text-sm font-medium text-foreground focus-ring hover:bg-accent active:bg-accent"
-        >
-          <ArrowLeftRight className="size-4.5 shrink-0" aria-hidden />
-          <span>Switch</span>
-        </button>
-        {consoleAllowed ? (
-          <button
-            type="button"
-            onClick={onConsole}
-            aria-label={consoleLabel}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground focus-ring hover:bg-accent active:bg-accent"
-          >
-            <Terminal className="size-5" aria-hidden />
-          </button>
-        ) : null}
-        <MobilePowerButton unit={unit} onOpen={onPower} />
-      </div>
-    </div>
   );
 }

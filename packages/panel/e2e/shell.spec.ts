@@ -93,3 +93,145 @@ test("keeps an open Rename and its draft when a tablet window turns into a phone
   await expect(name).toHaveValue("paper-draft");
   await context.close();
 });
+
+test("keeps a dialog opened from the sidebar, and its draft, when the shell changes", async ({
+  page,
+  node,
+}) => {
+  await page.goto(node.orgPath);
+  await page
+    .locator('[data-slot="sidebar"]')
+    .getByRole("button", { name: "New project", exact: true })
+    .click();
+  const name = page.getByRole("dialog", { name: "New project" }).getByLabel("Name");
+  await name.fill("kept-draft");
+  await page.setViewportSize({ width: 600, height: 900 });
+  await name.blur();
+  await expect(shell(page)).toHaveAttribute("data-shell", "phone");
+  await expect(name).toHaveValue("kept-draft");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(shell(page)).toHaveAttribute("data-shell", "desktop");
+  await expect(name).toHaveValue("kept-draft");
+});
+
+test("goes on from /settings to the first page on the desktop, and lists them all on a phone @mobile", async ({
+  page,
+  node,
+}) => {
+  await page.goto(node.orgPath);
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+  if (test.info().project.name === "desktop") {
+    await page.goto("/settings/");
+    await expect(page.getByRole("heading", { name: "General", level: 1 })).toBeVisible();
+    await expect(page).toHaveURL(/\/o\/[^/]+\/settings$/u);
+    // It took that place, so Back does not come back to it.
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+    return;
+  }
+  await page.goto("/settings");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("region")).toHaveCount(3);
+  await main.getByRole("link", { name: /^Members/u }).click();
+  await expect(page.getByRole("heading", { name: "Members", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  // Back to the list, not another one on top.
+  await expect.poll(() => page.evaluate(() => history.state.idx)).toBe(0);
+});
+
+test("sends /settings to an organisation the person is still in, not the one visited last", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const left = "org_01m83gn9e8ef7bz15dxksj99sv";
+  // The shell starts from the one visited last, and drops it once the list answers.
+  for (const path of [`/v1/orgs/${left}`, `/v1/orgs/${left}/projects`])
+    refusals.push({ method: "GET", path, status: 404 });
+  await page.goto(node.orgPath);
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+  await page.evaluate((org) => localStorage.setItem("alloco_last_org", org), left);
+  await page.goto("/settings");
+  await expect(page.getByRole("heading", { name: "General", level: 1 })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Fake Games");
+});
+
+test("keeps the dock on a recipe's outline, and gives its YAML the bottom edge @phone", async ({
+  page,
+  node,
+}) => {
+  await page.goto(`/node/recipes/${node.recipe}`);
+  const dock = page.getByRole("navigation", { name: "Main", exact: true });
+  const yaml = page.getByRole("button", { name: "YAML", exact: true });
+  await expect(yaml).toBeVisible();
+  await expect(dock).toBeVisible();
+  await yaml.click();
+  await expect(dock).toBeHidden();
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await expect(dock).toBeVisible();
+});
+
+test("goes Back past the hub once a phone's Settings is widened to the desktop", async ({
+  page,
+  node,
+}) => {
+  await page.setViewportSize({ width: 600, height: 900 });
+  await page.goto(node.orgPath);
+  await page
+    .getByRole("navigation", { name: "Main", exact: true })
+    .getByRole("link", { name: "Settings" })
+    .click();
+  await page.getByRole("main").getByRole("link", { name: "General" }).click();
+  await expect(page.getByRole("heading", { name: "General", level: 1 })).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(shell(page)).toHaveAttribute("data-shell", "desktop");
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => history.state.idx)).toBe(0);
+});
+
+test("opens an old ?more address on its section @phone", async ({ page, node }) => {
+  await page.goto(`${node.projectPath}/network?more`);
+  await expect(page.getByRole("list", { name: "Addresses" })).toBeVisible();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Project sections" })
+      .getByRole("link", { name: "Network" }),
+  ).toHaveAttribute("aria-current", "page");
+});
+
+test("lists in Settings only what a guest may open, and keeps every place in reach @phone", async ({
+  browser,
+  node,
+}) => {
+  const username = `guest-${Date.now().toString(36)}`;
+  const password = "just-looking-around";
+  const person = await node.call<{ id: string }>("POST", "/v1/people", { username, password });
+  await node.call("POST", "/v1/memberships", {
+    personId: person.id,
+    scope: `project:${node.project}`,
+    roleId: "rol_00000000000000000000000002",
+  });
+  const context = await browser.newContext({
+    viewport: { width: 320, height: 710 },
+    ...touch,
+    baseURL: node.url,
+    storageState: { cookies: [], origins: [] },
+  });
+  const page = await context.newPage();
+  await page.goto("/settings");
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const main = page.getByRole("main");
+  await expect(main.getByRole("region", { name: `You ${username}` })).toBeVisible();
+  await expect(main.getByRole("region", { name: /^Node/u })).toHaveCount(0);
+  await expect(main.getByRole("link", { name: /^(?:Members|Roles)/u })).toHaveCount(0);
+  await expect(main.getByRole("link", { name: "Account & tokens" })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Main", exact: true }).getByRole("link"),
+  ).toHaveText(["Fleet", "Activity", "Recipes", "Settings"]);
+  await context.close();
+});

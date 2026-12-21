@@ -1,18 +1,11 @@
-import { ChevronLeft, Search } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
-import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { isNotFound } from "../api/problem.ts";
 import { Link } from "../navigation/Link.tsx";
-import { useShownOrg } from "../navigation/me.ts";
-import { setPalette } from "../navigation/palette.ts";
-import { useRoute } from "../navigation/router.ts";
-import { metaOf, type Up } from "../navigation/routes.ts";
+import type { Up } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
-import { cn } from "./cn.ts";
 import { Imprime } from "./Imprime.tsx";
-import { Button } from "./shadcn/button.tsx";
-import { SidebarTrigger } from "./shadcn/sidebar.tsx";
 import { Skeleton } from "./shadcn/skeleton.tsx";
 
 import "./screenHeader.css";
@@ -29,43 +22,15 @@ export function FactLine({ children }: { readonly children: ReactNode }) {
   return <span data-facts="">{children}</span>;
 }
 
-/** What a screen with nowhere to go up to offers: the alerts, and the search unless the dock has it. */
-function TopActions({ search }: { readonly search: boolean }) {
-  const org = useShownOrg();
-  const docked = metaOf(useRoute()).root !== null;
-  return (
-    <>
-      {docked || !search ? null : (
-        <Button
-          variant="ghost"
-          size="icon"
-          className={ROUND}
-          aria-label="Search all organisations"
-          aria-haspopup="dialog"
-          data-search-trigger=""
-          onClick={() => setPalette(true)}
-        >
-          <Search />
-        </Button>
-      )}
-      {org === null ? null : (
-        <span className={cn(ROUND, "[&_button]:size-full!")}>
-          <AlertsBell org={org} />
-        </span>
-      )}
-    </>
-  );
-}
-
 export interface ScreenHeaderProps {
   /** `undefined` while it loads. */
   readonly title: ReactNode;
   /** One line under the title: whose it is, how it is doing. */
   readonly meta?: ReactNode;
   readonly artwork?: Artwork;
-  /** The screen above. Without one the menu takes its place. */
+  /** The screen above. A dock destination has none. */
   readonly up?: Up | null | undefined;
-  /** At most two round controls, or one where the alerts bell shows. */
+  /** At most two round controls. */
   readonly actions?: ReactNode;
   /** The screen's sections, as a `SectionNav`. */
   readonly nav?: ReactNode;
@@ -85,9 +50,7 @@ export function ScreenHeader({ title, meta, artwork, up, actions, nav }: ScreenH
             <Link to={up.to} up aria-label={`Back to ${up.label}`} className={ROUND}>
               <ChevronLeft aria-hidden />
             </Link>
-          ) : (
-            <SidebarTrigger className={ROUND} />
-          )}
+          ) : null}
           <div data-screen-title="">
             {title === undefined ? (
               <Skeleton className="my-1 h-5 w-32 max-w-full bg-foreground/15" />
@@ -100,11 +63,7 @@ export function ScreenHeader({ title, meta, artwork, up, actions, nav }: ScreenH
               </div>
             )}
           </div>
-          <div data-screen-actions="">
-            {actions}
-            {/* A header that is still loading gives way to the screen's own, mid-tap if need be. */}
-            {up || title === undefined ? null : <TopActions search={!actions} />}
-          </div>
+          {actions ? <div data-screen-actions="">{actions}</div> : null}
         </div>
       </Imprime>
       {nav}
@@ -112,7 +71,7 @@ export function ScreenHeader({ title, meta, artwork, up, actions, nav }: ScreenH
   );
 }
 
-/** Holds the header's place on a phone while a screen loads or fails, so there is always a way out. */
+/** Holds the header's place on a phone while a screen loads or fails, with its way back. */
 export function PendingHeader({
   label,
   ...header

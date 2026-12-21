@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Pin, Plus } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import { orgQuery, unitsQuery, useProject } from "../api/catalog.ts";
@@ -10,10 +10,10 @@ import { isNotFound } from "../api/problem.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { HistoryList } from "../history/HistoryList.tsx";
-import { MobileSectionList, useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
 import { metaOf } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
+import { useShellDialog } from "../navigation/ShellDialogs.tsx";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { useProjectPins, useTogglePin } from "../pins/pins.ts";
@@ -29,14 +29,12 @@ import { isRunning } from "../units/UnitState.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
 import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
-import { CustomizeProjectDialog } from "./CustomizeProjectDialog.tsx";
 import { Fleet } from "./Fleet.tsx";
 import { lookOf, type Look } from "./look.ts";
 import { MobileAddresses } from "./MobileAddresses.tsx";
-import { LABELS, SECONDARY, secondary } from "./ProjectDock.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { ProjectMenu } from "./ProjectMenu.tsx";
-import { useProjectTabGates, visibleProjectTabs } from "./tabs.ts";
+import { PROJECT_TAB_LABELS, useProjectTabGates, visibleProjectTabs } from "./tabs.ts";
 import { Volumes } from "./Volumes.tsx";
 
 type Project = Schemas["Project"];
@@ -214,7 +212,7 @@ function ProjectView({
   const look = lookOf(project);
   const pinned = pins.includes(project.id);
   const update = useCapability({ action: "project.update", targets: { project: project.id } });
-  const [customizing, setCustomizing] = useState(false);
+  const openDialog = useShellDialog();
   const gates = useProjectTabGates(project.id);
   const units = useQuery(unitsQuery(project.id));
   const volumes = useQuery({ ...volumesQuery(project.id), enabled: gates.volumes.allowed }).data
@@ -249,22 +247,12 @@ function ProjectView({
     history: withUnits((each) => <History org={org} project={project} units={each} />),
   };
   const visible = visibleProjectTabs(gates);
-  const { moreOpen, select } = useSectionNavigation(tab, mobile, (id) =>
-    paths.project(org, project.id, id),
-  );
-  const other = visible
-    .filter(secondary)
-    .map((id) => ({ id, label: LABELS[id], icon: SECONDARY[id] }));
-  const customization = customizing ? (
-    <CustomizeProjectDialog project={project} onClose={() => setCustomizing(false)} />
-  ) : null;
   const menu = (
     <ProjectMenu
       org={org}
       project={project}
       pinned={pinned}
       onTogglePin={() => togglePin({ projectId: project.id })}
-      onCustomize={() => setCustomizing(true)}
       includeNewServer={false}
       trigger={
         <Button
@@ -289,7 +277,9 @@ function ProjectView({
         <ProjectMark
           project={project}
           look={look}
-          onCustomize={update.allowed ? () => setCustomizing(true) : null}
+          onCustomize={
+            update.allowed ? () => openDialog({ kind: "customize-project", org, project }) : null
+          }
         />
       }
       title={
@@ -329,7 +319,7 @@ function ProjectView({
             id,
             label: (
               <>
-                {LABELS[id]}
+                {PROJECT_TAB_LABELS[id]}
                 {id in counts && !mobile ? <Count>{counts[id]}</Count> : null}
               </>
             ),
@@ -339,19 +329,9 @@ function ProjectView({
         />
       }
     >
-      <div key={moreOpen ? "more" : tab} className="flex min-w-0 flex-1 flex-col gap-3 phone:gap-2">
-        {moreOpen ? (
-          <MobileSectionList
-            label="More project sections"
-            items={other}
-            value={tab}
-            onChange={select}
-          />
-        ) : (
-          <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
-        )}
+      <div key={tab} className="flex min-w-0 flex-1 flex-col gap-3 phone:gap-2">
+        <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
       </div>
-      {customization}
     </Page>
   );
 }

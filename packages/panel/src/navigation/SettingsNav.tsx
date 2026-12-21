@@ -50,10 +50,10 @@ import {
   type Route,
 } from "./router.ts";
 
-type Scope = "org" | "node" | "you";
+export type Scope = "org" | "node" | "you";
 type ItemId = `org.${OrgTab | "shared"}` | `node.${NodeTab}` | "you.account";
 
-interface SettingsItem {
+export interface SettingsItem {
   readonly id: ItemId;
   readonly label: string;
   readonly icon: LucideIcon;
@@ -94,7 +94,7 @@ const NODE_ICONS: Readonly<Record<NodeTab, LucideIcon>> = {
 const SHARED_LABEL = "Shared servers";
 const ACCOUNT_LABEL = "Account & tokens";
 
-/** Every setting, grouped by whose it is. The desktop sidebar draws it; so can any other list of them. */
+/** Every setting, grouped by whose it is: the desktop draws it in the sidebar, a phone as the hub. */
 const settingsNav = (me: Schemas["Me"], org: string | null): ReadonlyArray<SettingsScope> => {
   const groups: ReadonlyArray<SettingsScope> = [
     { scope: "org", items: org === null ? [] : orgItems(org) },
@@ -148,7 +148,7 @@ const orgItems = (org: string): ReadonlyArray<SettingsItem> => {
  * What of `settingsNav` the person may open, or null until every permission is known, so no row
  * shows and then goes. A check that failed keeps its row: the page it opens says so and retries.
  */
-const useSettingsNav = (
+const usePermitted = (
   me: Schemas["Me"],
   org: string | null,
 ): ReadonlyArray<SettingsScope> | null => {
@@ -198,7 +198,10 @@ const labelOf = (route: SettingsRoute): string => {
   return route.page === "shared" ? SHARED_LABEL : ACCOUNT_LABEL;
 };
 
-const isSettings = (place: string) => inSettings(parseRoute(pathOf(place)));
+/** `/settings` itself: a phone's hub, and on the desktop a stop on the way to the first page. */
+export const isHub = (location: string) => parseRoute(pathOf(location)).page === "settings";
+
+const isSettings = (place: string) => inSettings(parseRoute(pathOf(place))) || isHub(place);
 
 const TYPED =
   "input:not([type=range],[type=checkbox],[type=radio]),textarea,[contenteditable=true]";
@@ -294,7 +297,7 @@ export function ScopeLabel({
   );
 }
 
-/** What stands beside some rows: how many there are, once it is known. Read only while Settings is open. */
+/** What stands beside some rows: how many there are, once it is known. */
 const useAsides = (
   groups: ReadonlyArray<SettingsScope> | null,
   org: string,
@@ -312,6 +315,23 @@ const useAsides = (
   if (shares) counts["org.shared"] = activeShares(shares.incoming).length;
   if (people) counts["node.people"] = people.people.length;
   return counts;
+};
+
+/**
+ * What the sidebar and the hub list: the groups, once every permission is known, how many some rows
+ * hold, and whose each group is. Counts and the node's name are read only while `open`.
+ */
+export const useSettingsNav = (me: Schemas["Me"], org: string | null, open: boolean) => {
+  const groups = usePermitted(me, org);
+  const counts = useAsides(groups, org ?? "", open);
+  const orgs = useQuery(orgsQuery).data?.organisations;
+  const node = useQuery({ ...nodeIdentityQuery, enabled: open }).data?.node.name;
+  const names: Readonly<Record<Scope, string | undefined>> = {
+    org: orgs?.find((each) => each.id === org)?.name,
+    node,
+    you: me.person.username,
+  };
+  return { groups, counts, names };
 };
 
 /** A short screen can open Settings with its page's row below the fold. */
@@ -357,16 +377,8 @@ export function SettingsNav({
   /** Whether the node has a checked release to install. */
   readonly update: boolean;
 }) {
-  const groups = useSettingsNav(me, org);
-  const counts = useAsides(groups, org ?? "", open);
-  const orgs = useQuery(orgsQuery).data?.organisations;
-  const node = useQuery({ ...nodeIdentityQuery, enabled: open }).data?.node.name;
+  const { groups, counts, names } = useSettingsNav(me, org, open);
   const list = useScrollEdges("y");
-  const names: Readonly<Record<Scope, string | undefined>> = {
-    org: orgs?.find((each) => each.id === org)?.name,
-    node,
-    you: me.person.username,
-  };
   // The row stays lit while Settings slides away.
   const [current, setCurrent] = useState(() => (inSettings(route) ? itemOf(me, route) : null));
   const here = inSettings(route) ? itemOf(me, route) : current;

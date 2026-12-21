@@ -64,7 +64,7 @@ import { AddressLine, addressStatus, primaryAddress, useAddressRead } from "./Ad
 import { ImageAction } from "./ImageCard.tsx";
 import { RANGES, type Range } from "./metrics.ts";
 import { MobilePowerSheet } from "./MobilePowerSheet.tsx";
-import { MobilePowerButton, MobileServerDock, ServerSwitch } from "./MobileServerChrome.tsx";
+import { MobilePowerButton, ServerSwitch } from "./MobileServerChrome.tsx";
 import { NetworkTab } from "./NetworkTab.tsx";
 import { Overview } from "./Overview.tsx";
 import { PowerControls, RestartReview } from "./PowerControls.tsx";
@@ -471,11 +471,9 @@ function ServerView({
   const tab =
     asked === "volumes" && !shown(gates.volumes) && shown(gates.backups) ? "backups" : asked;
   const project = useProject(org, unit.projectId).data?.project;
-  const consoleOpen = tab === "console" && shown(gates.console);
   const [powerPanel, setPowerPanel] = useState<PowerPanel>(null);
   const [renaming, setRenaming] = useState(false);
   const openPower = () => setPowerPanel(mobile ? "sheet" : "review");
-  const composer = consoleOpen && consoleOf(unit).canType;
   const items = SERVER_TABS.filter((id) => shown(gates[id])).map((id) => ({
     id,
     label: id === "console" ? consoleOf(unit).label : LABELS[id],
@@ -496,7 +494,7 @@ function ServerView({
         ),
         actions: (
           <>
-            <MobilePowerButton unit={unit} header onOpen={openPower} />
+            <MobilePowerButton unit={unit} onOpen={openPower} />
             <MoreMenu unit={unit} onRename={() => setRenaming(true)} round />
           </>
         ),
@@ -510,16 +508,6 @@ function ServerView({
             tab === "overview" && !mobile ? <TimeRange value={range} onChange={setRange} /> : null
           }
         />
-      }
-      footer={
-        composer ? null : (
-          <MobileServerDock
-            unit={unit}
-            consoleAllowed={!consoleOpen && shown(gates.console)}
-            onConsole={() => navigate(paths.server(org, unit.id, "console"), { replace: true })}
-            onPower={openPower}
-          />
-        )
       }
       headerClassName="gap-2.5 @max-[48rem]/page:flex-col @max-[48rem]/page:items-start"
       icon={<KindTile unit={unit} size="lg" />}

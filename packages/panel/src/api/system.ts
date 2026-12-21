@@ -53,6 +53,17 @@ export const offeredRelease = (status: UpdateStatus) =>
     ? status.available
     : null;
 
+/** The release this node could install, as its own last check found it. Reading this starts neither. */
+export const useOfferedRelease = (enabled: boolean) => {
+  const status = useQuery({
+    ...systemUpdateQuery,
+    staleTime: 60_000,
+    refetchInterval: 300_000,
+    enabled,
+  });
+  return !enabled || !status.data || status.isError ? null : offeredRelease(status.data);
+};
+
 /** Polled every 2 seconds while an update is under way, so a reloaded page follows it too. */
 export const systemUpdateQuery = queryOptions({
   queryKey: keys.systemUpdate,

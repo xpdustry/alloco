@@ -60,6 +60,10 @@ main:has([data-screen-header]) > [data-slot="scroll-area"] > [data-slot="scroll-
   gap: 0.75rem;
   padding: env(safe-area-inset-top) 0.75rem 0;
 }
+/* Without a back button the name lines up with the content below. */
+[data-screen-bar] > [data-screen-title]:first-child {
+  padding-left: 0.25rem;
+}
 [data-screen-actions] {
   flex-shrink: 0;
   gap: 0.5rem;
@@ -129,10 +133,10 @@ main:has([data-screen-header]) > [data-slot="scroll-area"] > [data-slot="scroll-
   [data-screen-header] > [data-slot="imprime"]::after {
     display: none;
   }
-  [data-screen-bar] > :first-child {
+  [data-screen-bar] > a:first-child {
     margin-inline: 0.75rem 0.25rem;
   }
-  [data-screen-bar] > :nth-child(n + 3) {
+  [data-screen-actions] {
     order: 2;
     margin-right: 0.75rem;
   }
@@ -147,6 +151,9 @@ main:has([data-screen-header]) > [data-slot="scroll-area"] > [data-slot="scroll-
   [data-screen-title] > :first-child {
     flex-shrink: 0;
     max-width: 100%;
+  }
+  [data-screen-bar] > [data-screen-title]:first-child {
+    padding-left: 1rem;
   }
   /* Beside the sections both keep to their own width, up to a third. */
   [data-screen-header]:has([data-section-nav]) [data-screen-title] {

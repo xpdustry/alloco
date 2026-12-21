@@ -50,8 +50,3 @@ export const nodeTabFor = (me: Parameters<typeof nodeTabsOf>[0], tab: NodeTab) =
 };
 
 export const useNodeTabs = (): ReadonlyArray<NodeTab> => nodeTabsOf(useMe());
-
-/** The organisation on screen: the address's own, else the one visited last. */
-export const ShownOrgContext = createContext<string | null>(null);
-
-export const useShownOrg = () => useContext(ShownOrgContext);

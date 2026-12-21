@@ -157,7 +157,7 @@ test("keeps the first project and server actions reachable with long names @mobi
   try {
     await page.goto(node.orgPath);
     const phone = isCompactViewport(page);
-    if (phone) await page.locator('[data-slot="sidebar-trigger"]').first().tap();
+    if (phone) await page.getByRole("link", { name: "Settings", exact: true }).tap();
     const switcher = page.getByRole("button", { name: /^Switch organisation,/u });
     await switcher.click();
     await page.getByRole("menuitemradio", { name, exact: true }).click();
@@ -293,7 +293,9 @@ test("pending settings keep one review row and stable server controls @mobile", 
   await page.setViewportSize(mobile ? { width: 320, height: 710 } : { width: 930, height: 840 });
   const usage = page.getByRole("region", { name: "Usage" });
   const review = page.getByRole("button", { name: "Restart needed Review", exact: true });
-  const actions = page.getByRole(mobile ? "region" : "group", { name: "Server actions" });
+  const actions = mobile
+    ? page.locator("[data-screen-actions]")
+    : page.getByRole("group", { name: "Server actions" });
   let requests = 0;
   page.on("request", (request) => {
     if (request.url().endsWith("/actions/restart")) requests++;
@@ -1024,8 +1026,6 @@ test("reaches every permitted section by its chip at 320px, in place @phone", as
   for (const [path, name] of [
     [node.paperPath, "Server sections"],
     [node.projectPath, "Project sections"],
-    [`${node.orgPath}/members`, "Organisation sections"],
-    ["/node", "Node sections"],
   ] as const) {
     await page.goto(path);
     const nav = page.getByRole("navigation", { name, exact: true });
@@ -1077,61 +1077,6 @@ test("node settings keep the section and current resource in view @phone", async
   });
   expect((await boxOf(memory)).y).toBeLessThan(top);
   expect((await boxOf(disk)).y).toBeCloseTo(field.y, 0);
-});
-
-test("the sidebar follows horizontal swipes and lets its list scroll vertically @phone", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 375, height: 600 });
-  await page.goto("/");
-  const trigger = page.locator('[data-slot="sidebar-trigger"]').first();
-  await expect(trigger).toBeVisible();
-  const sidebar = page.getByRole("dialog", { name: "Sidebar" });
-  const session = await page.context().newCDPSession(page);
-  const touch = touchOn(session);
-  try {
-    await trigger.tap();
-    await expect(sidebar).toBeVisible();
-    const list = sidebar.locator('[data-sidebar="content"]');
-    const scrolled = await list.evaluateHandle((el) => ({
-      done: new Promise<void>((resolve) =>
-        el.addEventListener("scrollend", () => resolve(), { once: true }),
-      ),
-    }));
-    await touch("touchStart", 140, 400);
-    for (const y of [370, 340, 310, 280, 250]) await touch("touchMove", 140, y);
-    await touch("touchEnd");
-    await scrolled.evaluate(({ done }) => done);
-    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-    await touch("touchStart", 240, 300);
-    for (const x of [220, 200, 180, 160]) await touch("touchMove", x, 300);
-    await expect.poll(async () => (await boxOf(sidebar)).x).toBeLessThan(-20);
-    for (const x of [120, 80, 40, 10]) await touch("touchMove", x, 300);
-    await touch("touchEnd");
-    await expect(sidebar).toBeHidden();
-    const menu = await boxOf(trigger);
-    const y = menu.y + menu.height / 2;
-    await touch("touchStart", menu.x + menu.width / 2, y);
-    for (const x of [70, 100, 140]) await touch("touchMove", x, y);
-    const opening = await boxOf(sidebar);
-    expect(opening.x).toBeLessThan(0);
-    expect(opening.x + opening.width).toBeGreaterThan(50);
-    for (const x of [180, 220, 260]) await touch("touchMove", x, y);
-    await touch("touchEnd");
-    await expect(sidebar).toBeVisible();
-    const close = sidebar.getByRole("button", { name: "Close sidebar" });
-    const button = await boxOf(close);
-    expect(button.x + button.width).toBeLessThanOrEqual((await boxOf(sidebar)).width);
-    // An icon button paints 36 px; touch.spec checks its 44 px hit area.
-    expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(36);
-    await close.tap();
-    await expect(sidebar).toBeHidden();
-    await trigger.tap();
-    await page.touchscreen.tap(350, 300);
-    await expect(sidebar).toBeHidden();
-  } finally {
-    await session.detach();
-  }
 });
 
 test("the panel offers a standalone install from a deep link @phone", async ({ page }) => {

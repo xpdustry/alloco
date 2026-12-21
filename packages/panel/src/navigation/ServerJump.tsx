@@ -1,4 +1,4 @@
-import { Activity, Check, Layers, Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import { createContext, useContext, useState, type ReactNode } from "react";
 
 import { failureOf } from "../api/remote.ts";
@@ -14,7 +14,6 @@ import { KindTile, needsAttention, StatePill } from "../units/UnitState.tsx";
 import { Link } from "./Link.tsx";
 import { setPalette } from "./palette.ts";
 import { navigate, paths, type Route } from "./router.ts";
-import { metaOf } from "./routes.ts";
 
 const JumpContext = createContext<() => void>(() => {});
 export const useServerJump = () => useContext(JumpContext);
@@ -172,66 +171,5 @@ export function ServerJump({
         </BottomSheet>
       )}
     </JumpContext>
-  );
-}
-
-export function MobileNavigation({
-  org,
-  route,
-}: Omit<Location, "org"> & {
-  /** `null` until the first visit finds an organisation: the bar shows, its links wait. */
-  readonly org: string | null;
-}) {
-  const { root } = metaOf(route);
-  return root === null ? null : <WorkspaceDock org={org} active={root} />;
-}
-
-export function WorkspaceDock({
-  org,
-  active,
-}: {
-  readonly org: string | null;
-  readonly active: ReturnType<typeof metaOf>["root"];
-}) {
-  return (
-    <nav aria-label="Main" inert={org === null} data-phone-dock="">
-      <div data-destinations="">
-        <Link
-          className="focus-ring-inset"
-          aria-current={active === "fleet" ? "page" : undefined}
-          to={org === null ? "/" : paths.home(org)}
-          root
-        >
-          <Layers />
-          Fleet
-        </Link>
-        <Link
-          className="focus-ring-inset"
-          aria-current={active === "activity" ? "page" : undefined}
-          to={org === null ? "/" : paths.history(org)}
-          root
-        >
-          <Activity />
-          Activity
-        </Link>
-      </div>
-      <JumpButton />
-    </nav>
-  );
-}
-
-export function JumpButton() {
-  const jump = useServerJump();
-  return (
-    <button
-      type="button"
-      className="focus-ring"
-      aria-label="Jump to server"
-      data-search-trigger=""
-      onClick={jump}
-      aria-haspopup="dialog"
-    >
-      <Search />
-    </button>
   );
 }

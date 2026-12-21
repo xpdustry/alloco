@@ -1,4 +1,5 @@
 import type { Schemas } from "../api/client.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
@@ -8,6 +9,7 @@ import { Page } from "../ui/Page.tsx";
 import { ROUND } from "../ui/ScreenHeader.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
+import { Appearance } from "./Appearance.tsx";
 import { IdRow } from "./IdRow.tsx";
 import { Sessions } from "./Sessions.tsx";
 import { Tokens } from "./Tokens.tsx";
@@ -61,12 +63,10 @@ export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org:
       title="Account & tokens"
       description={<CopyableId id={me.person.id} what="Person ID" />}
       actions={<NodeAccess held={me.node} />}
-      phone={{
-        title: me.person.username,
-        meta: "Account & tokens",
-        actions: <NodeAccess held={me.node} round />,
-      }}
+      up={metaOf({ page: "account" }).parent}
+      phone={{ meta: me.person.username, actions: <NodeAccess held={me.node} round /> }}
     >
+      <Appearance />
       {me.viewing ? (
         <EmptyState icon="lock" title="Only for them">
           {me.person.username}’s agent tokens and sessions are theirs alone to see.

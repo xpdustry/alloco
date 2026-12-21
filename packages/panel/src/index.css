@@ -653,13 +653,24 @@
   position: fixed;
   z-index: 50;
   right: 1rem;
-  bottom: calc(1rem + var(--kb, 0px));
+  /* Clear of whatever stands at the foot of the screen (dock.css). */
+  bottom: calc(
+    max(1rem, var(--frame) + var(--floor) + 0.75rem) + var(--kb, 0px) + var(--safe-bottom)
+  );
   width: min(22rem, calc(100vw - 2rem));
-  /* Keep the phone's navigation and command bar tappable. */
   @variant phone {
-    bottom: calc(5rem + var(--kb, 0px) + var(--safe-bottom));
+    right: calc(50% - min(11rem, 50vw - 1rem));
+    /* The foot is where one types while the keyboard is up, so stand over the header instead. */
+    [data-keyboard] & {
+      bottom: calc(100% - var(--vv-top, 0px) - 4.5rem);
+      transition: none;
+    }
+    /* A tight frame holds little more than the field. The toast waits for the keyboard to go. */
+    [data-keyboard="tight"] & {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
-  /* The unsaved changes pill lifts it out of the way (dock.css). */
   @media (prefers-reduced-motion: no-preference) {
     transition: bottom 200ms ease-out;
   }
@@ -816,20 +827,6 @@
   }
   @media (prefers-reduced-motion: reduce) {
     transition: none;
-  }
-}
-
-/* Rows a panel reveals settle one after another (`--follow`), leading the eye down the list. */
-@utility follow-in {
-  animation: follow-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--follow, 0) * 22ms) backwards;
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
-}
-@keyframes follow-in {
-  from {
-    opacity: 0;
-    translate: 0 -0.625rem;
   }
 }
 
@@ -1200,6 +1197,12 @@
 @utility wizard-fields {
   container: form / inline-size;
   @apply relative min-w-0 p-4 desk:p-3 desk:@md/wizard:p-5 phone:[&_:focus]:scroll-mb-28 phone:[&_textarea]:text-base;
+  /* Without a footer below, the last row clears the home indicator itself. */
+  @variant phone {
+    &:last-child {
+      padding-bottom: calc(1rem + var(--safe-bottom));
+    }
+  }
 }
 
 /* The sheet ends at the visual viewport, including when a phone keyboard pans it. */
@@ -1253,35 +1256,5 @@
   &[data-starting-style],
   &[data-ending-style] {
     transform: translateY(100%);
-  }
-}
-@utility phone-sidebar-backdrop {
-  opacity: calc(1 - var(--drawer-swipe-progress, 0));
-  &[data-starting-style],
-  &[data-ending-style] {
-    opacity: 0;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    &:not([data-swiping]) {
-      transition: opacity 180ms ease-out;
-    }
-  }
-}
-@utility phone-sidebar {
-  transform: translateX(var(--drawer-swipe-movement-x, 0px));
-  &[data-starting-style],
-  &[data-ending-style] {
-    transform: translateX(-100%);
-    &[data-side="right"] {
-      transform: translateX(100%);
-    }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    &:not([data-swiping]) {
-      transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-      &[data-ending-style] {
-        transition-duration: calc(240ms * var(--drawer-swipe-strength, 1));
-      }
-    }
   }
 }

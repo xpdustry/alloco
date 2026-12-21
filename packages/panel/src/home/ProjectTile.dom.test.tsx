@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
+import { ShellDialogs } from "../navigation/ShellDialogs.tsx";
 import { lookOf } from "../projects/look.ts";
 import { answerChecks, json, press, typed } from "../test/dom.ts";
 import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
-import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Home } from "./Home.tsx";
 import { ProjectTile, summarise } from "./ProjectTile.tsx";
@@ -80,7 +80,9 @@ const mount = async (
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <TooltipProvider>
-          <Tile pinned={pinned} look={look} onTogglePin={toggled} />
+          <ShellDialogs>
+            <Tile pinned={pinned} look={look} onTogglePin={toggled} />
+          </ShellDialogs>
         </TooltipProvider>
       </QueryClientProvider>,
     ),
@@ -320,9 +322,7 @@ const mountDesktopHome = async ({
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <MeContext value={ME}>
           <TooltipProvider>
-            <SidebarProvider>
-              <Home org={ORG} />
-            </SidebarProvider>
+            <Home org={ORG} />
           </TooltipProvider>
         </MeContext>
       </QueryClientProvider>,

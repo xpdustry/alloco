@@ -22,13 +22,15 @@ function targetIssues(elements: Element[]) {
       ? []
       : ["filter input height"];
   };
+  const centred = (el: Element) => {
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    return el.getBoundingClientRect();
+  };
   const onScreen = (el: Element) => {
     const rect = el.getBoundingClientRect();
     const inside =
       rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
-    if (inside) return rect;
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-    return el.getBoundingClientRect();
+    return inside ? rect : centred(el);
   };
   const edgesClear = (el: Element, rect: DOMRect) => {
     const x = rect.x + rect.width / 2;
@@ -43,7 +45,10 @@ function targetIssues(elements: Element[]) {
     const rect = onScreen(el);
     if (rect.height !== 32) return [`${name}: height ${rect.height} !== 32`];
     if (el.matches(":disabled, [aria-disabled=true]")) return [];
-    return edgesClear(el, rect) ? [] : [`${name}: target edges obstructed`];
+    // Under the floating dock, someone would scroll before tapping.
+    return edgesClear(el, rect) || edgesClear(el, centred(el))
+      ? []
+      : [`${name}: target edges obstructed`];
   };
 
   return elements.flatMap((el) =>
