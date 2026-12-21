@@ -399,7 +399,7 @@ function Unfolding(props: CopyValueProps) {
           <ChevronDown
             aria-hidden
             className={cn(
-              "size-3.5 motion-safe:transition-transform motion-safe:duration-300",
+              "size-3.5 duration-200 ease-panel motion-safe:transition-transform",
               open && "rotate-180",
             )}
           />

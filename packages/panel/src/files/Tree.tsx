@@ -139,7 +139,7 @@ function Chevron({
     >
       <ChevronRight
         className={cn(
-          "size-3.5 motion-safe:transition-transform",
+          "size-3.5 duration-200 ease-panel motion-safe:transition-transform",
           open && "rotate-90",
           busy && "animate-grace-out",
         )}

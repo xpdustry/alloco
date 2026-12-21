@@ -359,7 +359,7 @@ function ReviewBody({ onShow }: { readonly onShow: () => void }) {
         <Disclosure.Trigger className="touch-target flex min-h-9 items-center gap-1.5 self-start rounded-sm text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
           <Icon
             name="chevronRight"
-            className="size-3.5 in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+            className="size-3.5 duration-200 ease-panel in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
           />
           {counts === null
             ? "The YAML"
@@ -662,7 +662,7 @@ export function DraftNotice({
             <Disclosure.Trigger className="flex min-h-9 items-center gap-1.5 self-start rounded-sm text-left focus-ring pointer-coarse:min-h-11">
               <Icon
                 name="chevronRight"
-                className="size-4 shrink-0 in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+                className="size-4 shrink-0 duration-200 ease-panel in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
               />
               {plural(leftOut.length, "item", "items")} left out
             </Disclosure.Trigger>

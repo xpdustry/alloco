@@ -30,7 +30,7 @@ export function Advanced({
       <Disclosure.Trigger className="group touch-target flex min-h-8 w-full items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
         <Icon
           name="chevronRight"
-          className="size-3.5 shrink-0 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+          className="size-3.5 shrink-0 duration-200 ease-panel group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
         />
         <span className="font-medium">Advanced</span>
         <span className="min-w-0 truncate font-mono text-muted-foreground">{summary}</span>

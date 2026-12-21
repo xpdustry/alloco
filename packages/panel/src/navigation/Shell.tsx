@@ -28,6 +28,7 @@ import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { PANEL_EASE } from "../ui/motion.ts";
 import { focusPageHeading, Page } from "../ui/Page.tsx";
 import { PendingHeader } from "../ui/ScreenHeader.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
@@ -330,7 +331,7 @@ const moveIn = (screen: HTMLElement, from: Shown, to: Shown) => {
           opacity: [0, 1],
           ...(direction === 0 ? {} : { translate: [`${direction * 3}rem 0`, "0 0"] }),
         },
-        { duration: direction === 0 ? 180 : 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        { duration: direction === 0 ? 180 : 260, easing: PANEL_EASE },
       );
       latest.currentTime = reached;
       moving.set(part, latest);

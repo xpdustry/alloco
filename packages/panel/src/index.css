@@ -138,9 +138,15 @@
   /* Addresses, as the old prototype marked them: public by domain, public on a node port; inside is muted. */
   --addr-domain: var(--attention);
   --addr-port: #22d3ee;
+
+  /* Shared panel motion durations (paired with `--ease-panel` in @theme). */
+  --duration-panel: 250ms;
+  --duration-fold: 300ms;
 }
 
 @theme inline {
+  --ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
+
   /* Busy controls swap to a spinner only past this grace, so fast fetches and saves never blink. */
   --animate-grace-out: grace-out 0s 120ms forwards;
   --animate-grace-in: grace-in 0s 120ms forwards;
@@ -522,7 +528,7 @@
     overflow: hidden;
     visibility: visible;
     transition:
-      width 250ms ease-out,
+      width var(--duration-panel) var(--ease-panel),
       visibility 0s linear;
 
     & > [data-slot="explorer-inner"] {
@@ -534,8 +540,8 @@
       pointer-events: none;
       visibility: hidden;
       transition:
-        width 250ms ease-out,
-        visibility 0s linear 250ms;
+        width var(--duration-panel) var(--ease-panel),
+        visibility 0s linear var(--duration-panel);
     }
   }
 
@@ -743,7 +749,7 @@
     }
   }
   @media (prefers-reduced-motion: no-preference) {
-    transition: bottom 200ms ease-out;
+    transition: bottom 200ms var(--ease-panel);
   }
 }
 @utility toast-root {
@@ -780,7 +786,7 @@
     0 2px 6px rgb(0 0 0 / 0.35);
   user-select: none;
   transition:
-    transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.45s var(--ease-panel),
     opacity 0.45s,
     height 0.15s;
 
@@ -846,10 +852,10 @@
   /* The first line is the padding, so only the lines after it unfold. */
   padding-top: 1rem;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 0.3s ease;
+  transition: grid-template-rows var(--duration-fold) var(--ease-panel);
 
   > span {
-    transition: opacity 0.15s ease-out;
+    transition: opacity 0.15s var(--ease-panel);
   }
   > :last-child {
     margin-top: -1rem;
@@ -885,8 +891,8 @@
   align-items: start;
   overflow-y: clip;
   transition:
-    grid-template-rows 0.3s ease,
-    opacity 0.2s ease-out;
+    grid-template-rows var(--duration-fold) var(--ease-panel),
+    opacity 0.2s var(--ease-panel);
   &[data-starting-style],
   &[data-ending-style] {
     pointer-events: none;
@@ -923,8 +929,8 @@
     --logo-h: 1.5rem;
     /* The tail's slide: o2's right ink ends behind the A's slope at its own top. */
     --dx: -198.41;
-    --ease-open: cubic-bezier(0.22, 1, 0.36, 1);
-    --ease-width: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-open: var(--ease-panel);
+    --ease-width: var(--ease-panel);
     --ease-close: cubic-bezier(0.4, 0, 0.2, 1);
     position: relative;
     display: block;
@@ -1385,7 +1391,7 @@
 @utility phone-sheet {
   transform: translateY(var(--drawer-swipe-movement-y, 0px));
   @media (prefers-reduced-motion: no-preference) {
-    transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: transform var(--duration-panel) var(--ease-panel);
     @starting-style {
       transform: translateY(100%);
     }

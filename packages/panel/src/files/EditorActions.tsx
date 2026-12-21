@@ -235,7 +235,7 @@ function PhoneFoot({
       role="group"
       aria-label="Unsaved changes"
       data-slot="editor-foot"
-      className="flex shrink-0 gap-2 border-t bg-background px-3 pt-2 pb-safe-2 transition duration-200 ease-out motion-reduce:transition-none starting:translate-y-4 starting:opacity-0"
+      className="flex shrink-0 gap-2 border-t bg-background px-3 pt-2 pb-safe-2 transition duration-200 ease-panel motion-reduce:transition-none starting:translate-y-4 starting:opacity-0"
     >
       <GatedButton
         gate={canRestart}

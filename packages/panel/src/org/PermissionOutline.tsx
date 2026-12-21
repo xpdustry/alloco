@@ -478,7 +478,7 @@ function GroupRow({
         <ChevronRight
           aria-hidden
           className={cn(
-            "size-4 text-muted-foreground motion-safe:transition-transform",
+            "size-4 text-muted-foreground duration-200 ease-panel motion-safe:transition-transform",
             line.open && "rotate-90",
           )}
         />

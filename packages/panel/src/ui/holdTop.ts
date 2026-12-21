@@ -1,3 +1,5 @@
+import { FOLD_MS, PANEL_EASE } from "./motion.ts";
+
 /** Further than a fold carries it in a frame: what came in came in all at once. */
 const LEAP_PX = 48;
 
@@ -26,7 +28,7 @@ export const holdTop = (dialog: HTMLElement | null) => {
     const still = globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (smooth && held - margin > LEAP_PX && !still) {
       from = held;
-      rise = dialog.animate(risen(), { duration: 300, easing: "ease" });
+      rise = dialog.animate(risen(), { duration: FOLD_MS, easing: PANEL_EASE });
     } else if (rise?.effect instanceof KeyframeEffect && rise.playState !== "finished") {
       // The fold is still growing: end where it leaves the dialog, not where it was on the way.
       rise.effect.setKeyframes(risen());

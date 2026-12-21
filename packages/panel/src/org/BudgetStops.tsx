@@ -197,7 +197,7 @@ function FitLine({
       <Icon
         name="chevronDown"
         className={cn(
-          "mt-0.5 text-muted-foreground motion-safe:transition-transform motion-safe:duration-200",
+          "mt-0.5 text-muted-foreground duration-200 ease-panel motion-safe:transition-transform",
           open && "rotate-180",
           !foldable && "invisible",
         )}

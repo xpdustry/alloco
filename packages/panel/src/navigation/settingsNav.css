@@ -3,15 +3,15 @@
    transition, unlike a View Transition, turns around from wherever it is when someone changes their mind. */
 [data-sidebar-panel] {
   transition:
-    translate 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease-out 70ms;
+    translate 320ms var(--ease-panel),
+    opacity 180ms var(--ease-panel) 70ms;
 
   &:not([data-shown]) {
     opacity: 0;
     visibility: hidden;
     transition:
-      translate 320ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 90ms ease-out,
+      translate 320ms var(--ease-panel),
+      opacity 90ms var(--ease-panel),
       visibility 0s 90ms;
   }
   /* Half a rem keeps Settings' right edge inside the slot, which clips. */
