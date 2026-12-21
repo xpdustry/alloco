@@ -189,27 +189,26 @@ function CheckGroup({
             className="text-muted-foreground transition-transform duration-200 group-data-panel-open/ok:rotate-180 motion-reduce:transition-none"
           />
         </Disclosure.Trigger>
-        <Disclosure.Panel
-          render={<ul />}
-          className="divide-y divide-border/60 border-t border-border/60"
-        >
-          {checks.map((check) => (
-            <li
-              key={check.id}
-              className="grid grid-cols-label-value items-baseline gap-x-3 gap-y-0.5 py-2.5 pr-4 pl-11 text-xs wrap-anywhere lg:grid-cols-6"
-            >
-              <span className="font-medium lg:col-span-2">{check.title}</span>
-              <span className="min-w-0 text-muted-foreground max-lg:col-span-2 max-lg:row-start-2 lg:col-span-3">
-                {check.found}
-              </span>
-              <Observed check={check} />
-              {unknown && check.fix ? (
-                <div className="col-span-full">
-                  <Fix fix={check.fix} />
-                </div>
-              ) : null}
-            </li>
-          ))}
+        <Disclosure.Panel>
+          <ul className="divide-y divide-border/60 border-t border-border/60">
+            {checks.map((check) => (
+              <li
+                key={check.id}
+                className="grid grid-cols-label-value items-baseline gap-x-3 gap-y-0.5 py-2.5 pr-4 pl-11 text-xs wrap-anywhere lg:grid-cols-6"
+              >
+                <span className="font-medium lg:col-span-2">{check.title}</span>
+                <span className="min-w-0 text-muted-foreground max-lg:col-span-2 max-lg:row-start-2 lg:col-span-3">
+                  {check.found}
+                </span>
+                <Observed check={check} />
+                {unknown && check.fix ? (
+                  <div className="col-span-full">
+                    <Fix fix={check.fix} />
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
         </Disclosure.Panel>
       </Disclosure.Root>
     </li>

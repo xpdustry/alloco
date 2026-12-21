@@ -11,7 +11,7 @@ import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Group } from "../ui/Group.tsx";
+import { Group, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Button as MenuButton } from "../ui/shadcn/button.tsx";
@@ -95,7 +95,7 @@ function TokenRow({
       <Td className="min-w-0 @max-2xl:col-start-1 @max-2xl:row-start-2">
         <GrantChips directory={directory} grants={token.grants} followsOwner={token.followsOwner} />
       </Td>
-      <Td className="text-xs text-muted-foreground tabular-nums @max-2xl:col-span-2 @max-2xl:row-start-3">
+      <Td className="text-xs text-muted-foreground tabular-nums @max-2xl:col-start-1 @max-2xl:row-start-3">
         {token.lastUsedAt === null ? (
           "Never used"
         ) : (
@@ -124,7 +124,7 @@ function TokenRow({
           <time dateTime={token.expiresAt}>{formatRelative(token.expiresAt, now)}</time>
         )}
       </Td>
-      <Td className="pr-4 text-right @max-2xl:col-start-2 @max-2xl:row-span-2 @max-2xl:row-start-1 @max-2xl:pl-2">
+      <Td className="pr-4 text-right @max-2xl:col-start-2 @max-2xl:row-span-3 @max-2xl:row-start-1 @max-2xl:flex @max-2xl:items-center @max-2xl:self-center">
         {live ? (
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -132,7 +132,7 @@ function TokenRow({
                 <MenuButton
                   variant="ghost"
                   size="icon-sm"
-                  className="relative z-2"
+                  className="relative z-2 ends-row"
                   aria-label={`Actions for ${token.name}`}
                 />
               }
@@ -174,10 +174,12 @@ export function Tokens({ org }: { readonly org: string | null }) {
         actions={
           directory.places.length === 0 && directory.failure === null ? undefined : (
             <>
-              <Button onClick={() => navigate(paths.connect)}>Connect agent</Button>
+              <Button onClick={() => navigate(paths.connect)}>
+                <Words rest="agent">Connect</Words>
+              </Button>
               <Button variant="default" onClick={() => setMinting(true)}>
-                <Icon name="plus" />
-                New token
+                <Icon name="plus" className="@max-[21rem]/group:hidden" />
+                <Words rest="token">New</Words>
               </Button>
             </>
           )

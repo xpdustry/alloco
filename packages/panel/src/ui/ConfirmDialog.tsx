@@ -3,6 +3,7 @@ import { useId, useState, type ReactNode } from "react";
 import { Button } from "./Button.tsx";
 import { CopyValue } from "./CopyValue.tsx";
 import { Input } from "./Field.tsx";
+import { holdTop } from "./holdTop.ts";
 import { ProblemBanner } from "./ProblemBanner.tsx";
 import {
   AlertDialog,
@@ -47,7 +48,7 @@ export function ConfirmDialog({
         if (!open && !pending) onClose();
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent ref={holdTop} className="transition-none">
         <AlertDialogHeader>
           <AlertDialogTitle className="wrap-anywhere">{title}</AlertDialogTitle>
           <AlertDialogDescription render={<div />} className="flex flex-col gap-3 wrap-anywhere">

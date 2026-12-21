@@ -19,7 +19,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Group } from "../ui/Group.tsx";
+import { Group, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -256,7 +256,8 @@ function RangeRow({
         <span aria-hidden className="size-2 shrink-0 rounded-full bg-addr-port" />
         {rangeLabel(range)}
       </span>
-      <Bar part={used / size} className="hidden sm:block" />
+      {/* Ports are there to be used: a full range is no alarm. */}
+      <Bar fill="bg-addr-port" part={used / size} className="hidden sm:block" />
       <span className="text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">
         <span className="text-foreground">{boundOf(used, complete)}</span> of {size} used
       </span>
@@ -264,7 +265,7 @@ function RangeRow({
         gate={release}
         size="icon-sm"
         variant="ghost"
-        className="text-muted-foreground hover:text-destructive"
+        className="ends-row justify-self-end text-muted-foreground hover:text-destructive"
         aria-label={`Release ${rangeWords(range)}`}
         onClick={onRelease}
       >
@@ -438,11 +439,11 @@ export function PortRangesCard({ organisation }: { readonly organisation: Organi
           <>
             <GatedButton gate={add} onClick={() => setAdding(true)}>
               <Icon name="plus" />
-              Add ports
+              <Words rest="ports">Add</Words>
             </GatedButton>
             <GatedButton gate={edit} onClick={open}>
               <Icon name="edit" />
-              Edit ports
+              <Words rest="ports">Edit</Words>
             </GatedButton>
           </>
         ) : (

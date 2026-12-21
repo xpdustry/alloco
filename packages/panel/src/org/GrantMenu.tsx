@@ -133,7 +133,7 @@ export function GrantMenu({
       <Menu
         label={`Manage ${membership.person.username}'s access here`}
         align="end"
-        className="touch-target shrink-0"
+        className="touch-target shrink-0 ends-row"
         entries={[
           {
             key: "edit",

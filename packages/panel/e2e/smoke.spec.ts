@@ -1339,7 +1339,7 @@ test("keeps a variable draft when a phone rotates @phone", async ({ page, node }
     await page.setViewportSize(portrait);
     await expect(value).toHaveValue("keep me");
     await value.clear();
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
   }
 });
 

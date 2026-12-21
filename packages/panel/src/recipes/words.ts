@@ -1,4 +1,5 @@
 /** The words the editor uses for recipe parts: labels, short values and the node's problems. */
+import { exactLabel } from "../ui/options.ts";
 import {
   getIn,
   isList,
@@ -15,6 +16,7 @@ import {
 import {
   readinessOf,
   stepKindOf,
+  variableTypeOf,
   type ReadinessType,
   type StepKind,
   type VariableType,
@@ -88,7 +90,8 @@ export const variableSummaryOf = (variable: Json | undefined) => {
   if (getIn(variable, ["generate"]) !== undefined) return "A new random value for each server";
   if (getIn(variable, ["secret"]) === true) return "Entered when a server is created";
   const fallback = textAt(variable, ["default"]);
-  return fallback === "" ? "No default" : `Default ${fallback}`;
+  if (fallback === "") return "No default";
+  return `Default ${variableTypeOf(variable) === "choice" ? exactLabel(fallback) : fallback}`;
 };
 
 // ---------------------------------------------------------------------------------------------

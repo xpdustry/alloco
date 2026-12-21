@@ -208,7 +208,10 @@ const phrase = (shortfall: Shortfall, keep: (amount: number) => boolean, sign: 1
     .filter((each) => each !== null)
     .join(" and ");
 
-export const headroomWords = (shortfall: Shortfall): string =>
-  isOver(shortfall)
-    ? `Still ${phrase(shortfall, (amount) => amount > 0, 1)} over limit`
-    : `Fits with ${phrase(shortfall, () => true, -1)} free`;
+export const headroomWords = (shortfall: Shortfall): string => {
+  if (shortfall.cpuMillis === null && shortfall.memoryMiB === null)
+    return "CPU and memory are unlimited";
+  return isOver(shortfall)
+    ? `${phrase(shortfall, (amount) => amount > 0, 1)} over`
+    : `${phrase(shortfall, () => true, -1)} free`;
+};

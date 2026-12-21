@@ -483,9 +483,9 @@ describe("volume transfers", () => {
     const page = await mount();
     const upload = await startImport(page);
     await act(async () => upload.progress(500));
-    expect(page.button("Cancel")?.disabled).toBe(false);
+    expect(page.button("Cancel upload")?.disabled).toBe(false);
     await act(async () => upload.sent());
-    expect(page.button("Cancel")?.disabled).toBe(true);
+    expect(page.button("Cancel upload")?.disabled).toBe(true);
     expect(page.text()).toContain("it can no longer be cancelled");
     await page.unmount();
   });
@@ -495,7 +495,7 @@ describe("volume transfers", () => {
     const page = await mount();
     const upload = await startImport(page);
     await act(async () => upload.progress(200));
-    await act(async () => page.button("Cancel")?.click());
+    await act(async () => page.button("Cancel upload")?.click());
     expect(upload.aborted).toBe(true);
     await until(() => expect(page.button("Replace and import")?.disabled).toBe(false));
     expect(page.text()).toContain("Import into world?");

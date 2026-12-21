@@ -8,6 +8,7 @@ import { Button } from "../ui/Button.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
@@ -71,9 +72,7 @@ export function CustomizeProjectDialog({
           >
             Reset look
           </Button>
-          <Button variant="outline" disabled={save.isPending} onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel disabled={save.isPending} onClick={onClose} />
           <Button
             variant="default"
             form={formId}

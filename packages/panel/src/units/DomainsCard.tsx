@@ -9,6 +9,7 @@ import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Table } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -256,9 +257,7 @@ function ClaimFooter({
   }
   return (
     <>
-      <Button variant="ghost" onClick={onClose}>
-        Cancel
-      </Button>
+      <DialogCancel onClick={onClose} />
       <GatedButton
         gate={{ allowed: blocked === null, reason: blocked }}
         variant="default"
@@ -399,9 +398,7 @@ function EditFooter({
 }) {
   return (
     <>
-      <Button variant="ghost" onClick={onClose}>
-        Cancel
-      </Button>
+      <DialogCancel onClick={onClose} />
       <Button variant="default" disabled={!ready} loading={pending} onClick={onSave}>
         Save
       </Button>

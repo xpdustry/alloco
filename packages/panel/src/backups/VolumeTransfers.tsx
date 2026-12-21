@@ -19,6 +19,7 @@ import { announce } from "../ui/Announcer.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Checkbox } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
@@ -287,13 +288,13 @@ function ImportFooter({
   const busy = phase.kind !== "idle";
   return (
     <>
-      <Button
-        variant="ghost"
-        disabled={phase.kind === "awaiting"}
-        onClick={phase.kind === "uploading" ? onCancel : onClose}
-      >
-        Cancel
-      </Button>
+      {busy ? (
+        <Button variant="ghost" disabled={phase.kind === "awaiting"} onClick={onCancel}>
+          Cancel upload
+        </Button>
+      ) : (
+        <DialogCancel onClick={onClose} />
+      )}
       <Button
         variant="destructive"
         disabled={!ready || busy}

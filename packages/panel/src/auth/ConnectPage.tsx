@@ -76,7 +76,7 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
             {(id) => (
               <Input
                 id={id}
-                className="max-w-60 font-mono tracking-widest uppercase placeholder:normal-case"
+                className="max-w-60 font-mono tracking-widest uppercase placeholder:normal-case phone:max-w-none"
                 autoComplete="off"
                 autoCapitalize="characters"
                 autoCorrect="off"

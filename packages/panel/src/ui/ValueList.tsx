@@ -11,9 +11,9 @@ import { flushSync } from "react-dom";
 import { Button } from "./Button.tsx";
 import { Input } from "./Field.tsx";
 import { Icon } from "./Icons.tsx";
+import { insertedText, watchInserts } from "./insertedText.ts";
 import {
   BLANK_PAIR,
-  insertedIn,
   isBlankPair,
   limitText,
   type Pair,
@@ -54,6 +54,13 @@ const focusInput = (from: Element, index: number) => {
   }
 };
 
+/** Goes to a pair's value as Tab does, with what it holds selected. */
+const focusValue = (from: Element, index: number) => {
+  const input = partOf(from, index, "[data-pair-value] input");
+  if (input instanceof HTMLInputElement) input.select();
+  input?.focus();
+};
+
 const capitalised = (noun: string) => noun.charAt(0).toUpperCase() + noun.slice(1);
 
 interface ListProps {
@@ -87,6 +94,7 @@ function Rows<Row>({
   problems,
   max,
   split,
+  goesOn,
   onChange,
   children,
 }: ListProps & {
@@ -97,6 +105,8 @@ function Rows<Row>({
   readonly max?: number | undefined;
   /** The rows a paste makes of its row, or `null` to paste it as it is. */
   readonly split: (row: Row, pasted: Pasted) => ReadonlyArray<Row> | null;
+  /** Whether what was put in `row` made `last`, whose value is what comes next. */
+  readonly goesOn?: (row: Row, last: Row) => boolean;
   readonly onChange: (rows: ReadonlyArray<Row>) => void;
   readonly children: (
     row: Row,
@@ -109,8 +119,8 @@ function Rows<Row>({
       readonly note: ReactNode;
       readonly noteId: string | undefined;
       readonly set: (row: Row) => void;
-      /** Puts rows in this one's place, and the focus on the last. */
-      readonly put: (from: Element, rows: ReadonlyArray<Row>) => void;
+      /** Makes rows of what was inserted at once in the first input, which held `old`, or gives `null`. */
+      readonly inserted: (input: HTMLInputElement, old: string) => ReadonlyArray<Row> | null;
     },
   ) => ReactNode;
 }) {
@@ -130,7 +140,11 @@ function Rows<Row>({
       setHeld([...keys.slice(0, index), ...taken, ...keys.slice(index + 1)]);
       onChange(next);
     });
-    focusInput(from, index + pieces.length - 1);
+    const row = shown[index];
+    const last = pieces.at(-1);
+    const at = index + pieces.length - 1;
+    if (row !== undefined && last !== undefined && goesOn?.(row, last)) focusValue(from, at);
+    else focusInput(from, at);
   };
 
   const append = (from: Element) => {
@@ -148,7 +162,11 @@ function Rows<Row>({
 
   return (
     <div data-value-list="" className="flex min-w-0 flex-col items-start gap-2">
-      <ul aria-label={label} className="flex w-full min-w-0 flex-col gap-2 @max-md/pairs:gap-4">
+      <ul
+        ref={watchInserts}
+        aria-label={label}
+        className="flex w-full min-w-0 flex-col gap-2 @max-md/pairs:gap-4"
+      >
         {shown.map((row, index) => {
           const name = `${capitalised(noun)} ${index + 1}`;
           const problem = problems[index] ?? null;
@@ -191,14 +209,18 @@ function Rows<Row>({
                   ),
                 noteId: problemId,
                 set: (next) => onChange(shown.map((each, at) => (at === index ? next : each))),
-                put: (from, pieces) => put(from, index, pieces),
+                inserted: (input, old) => {
+                  const pieces = split(row, insertedText(input, old));
+                  if (pieces !== null) put(input, index, pieces);
+                  return pieces;
+                },
               })}
               <span className="flex h-8 shrink-0 items-center pointer-coarse:h-11">
                 <Button
                   data-row-remove=""
                   size="icon-sm"
                   variant="ghost"
-                  className="text-muted-foreground hover:text-destructive"
+                  className="ends-row text-muted-foreground hover:text-destructive"
                   aria-label={`Remove ${noun} ${index + 1}`}
                   disabled={disabled || (shown.length === 1 && isBlank(row))}
                   onClick={({ currentTarget }) => {
@@ -279,13 +301,14 @@ export function ValueList({
       problems={problems}
       max={max}
       split={(_, { before, text: pasted, after }) => {
+        if (pasted.length < 2) return null;
         const text = before + pasted + after;
         const pieces = exact ? splitLines(text) : splitValues(text);
         return pieces.length === 0 || pieces[0] === text ? null : pieces;
       }}
       onChange={onChange}
     >
-      {(value, { name, lead, note, noteId, set }) => (
+      {(value, { name, lead, note, noteId, set, inserted }) => (
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <Input
             {...PLAIN}
@@ -296,7 +319,9 @@ export function ValueList({
             disabled={list.disabled}
             placeholder={placeholder}
             value={value}
-            onChange={(event) => set(event.target.value)}
+            onChange={({ target }) => {
+              if (inserted(target, value) === null) set(target.value);
+            }}
           />
           {note}
         </div>
@@ -322,6 +347,7 @@ export function PairList({
   problems = [],
   name: nameField,
   value: valueField,
+  marks,
   split,
   onChange,
   children,
@@ -331,6 +357,8 @@ export function PairList({
   readonly problems?: ReadonlyArray<PairProblem | null>;
   readonly name: PairField;
   readonly value: PairField;
+  /** What stands between a name and its value, such as ":". Typed after a name, it goes on to the value. */
+  readonly marks: string;
   /** The pairs a text pasted as a name stands for, or `null` for a plain name: see `pastedPairs`. */
   readonly split: (text: string) => ReadonlyArray<Pair> | null;
   readonly onChange: (pairs: ReadonlyArray<Pair>) => void;
@@ -340,7 +368,7 @@ export function PairList({
   // A paste draws the values anew, so one that was revealed hides what replaced it.
   const [pastes, setPastes] = useState(0);
   const pasted = (row: Pair, text: Pasted) => {
-    const pieces = pastedPairs(row, text, split);
+    const pieces = pastedPairs(row, text, split, marks);
     if (pieces !== null) setPastes(pastes + 1);
     return pieces;
   };
@@ -353,9 +381,11 @@ export function PairList({
         isBlank={isBlankPair}
         problems={problems.map((problem) => problem?.message ?? null)}
         split={pasted}
+        // A name that ended without a value: what is typed or pasted next may be a secret.
+        goesOn={(row, last) => last.name !== "" && (last.value === "" || last.value === row.value)}
         onChange={onChange}
       >
-        {(pair, { index, name, lead, note, noteId, set, put }) => {
+        {(pair, { index, name, lead, note, noteId, set, inserted }) => {
           const wrong = problems[index]?.field;
           return (
             <div className="flex min-w-0 flex-1 flex-col gap-2 @md/pairs:flex-row">
@@ -370,16 +400,17 @@ export function PairList({
                   placeholder={nameField.placeholder}
                   value={pair.name}
                   onChange={({ target }) => {
-                    // A phone's keyboard and a drop insert a whole text without a paste.
-                    const typed = insertedIn(pair.name, target.value);
-                    const pieces = typed.text.length > 1 ? pasted(pair, typed) : null;
-                    if (pieces === null) set({ ...pair, name: target.value });
-                    else put(target, pieces);
+                    const typed = target.value;
+                    if (inserted(target, pair.name) === null) set({ ...pair, name: typed });
                   }}
                 />
                 {wrong === "name" ? note : null}
               </div>
-              <div key={pastes} className="flex min-w-0 flex-col gap-1 @md/pairs:flex-1">
+              <div
+                key={pastes}
+                data-pair-value=""
+                className="flex min-w-0 flex-col gap-1 @md/pairs:flex-1"
+              >
                 {children(
                   {
                     ...PLAIN,

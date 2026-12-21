@@ -915,42 +915,6 @@ test.describe("in motion", () => {
     }
   });
 
-  test("animates Advanced in both directions", async ({ page, node }) => {
-    await page.goto(`${node.projectPath}/builds`);
-    await page.getByRole("button", { name: "New build", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "New build" });
-    const trigger = dialog.getByRole("button", { name: /^Advanced/u });
-    // Observe real intermediate heights. Measuring just a duration would miss an
-    // unmounted closing panel or a jump from zero straight to the final size.
-    await dialog.evaluate((el) => {
-      el.addEventListener("transitionrun", (event) => {
-        if (!(event instanceof TransitionEvent) || event.propertyName !== "height") return;
-        const panel = event.target;
-        if (!(panel instanceof HTMLElement) || panel.dataset["slot"] !== "disclosure-panel") return;
-        const transition = panel
-          .getAnimations()
-          .find((a) => a instanceof CSSTransition && a.transitionProperty === "height");
-        if (!transition?.effect) return;
-        transition.currentTime = Number(transition.effect.getTiming().duration) / 2;
-        const h = panel.getBoundingClientRect().height;
-        if (h > 0 && h < panel.scrollHeight)
-          el.setAttribute(
-            panel.hasAttribute("data-ending-style") ? "data-collapsing" : "data-expanding",
-            "true",
-          );
-      });
-    });
-    await trigger.click();
-    await expect(dialog).toHaveAttribute("data-expanding", "true");
-    const panel = dialog.locator('[data-slot="disclosure-panel"]');
-    await panel.evaluate((el) =>
-      Promise.all(el.getAnimations().map((a) => a.finished)).then(() => undefined),
-    );
-    await trigger.click();
-    await expect(dialog).toHaveAttribute("data-collapsing", "true");
-    await expect(panel).toHaveCount(0);
-  });
-
   test("keeps a chart's reading where a finger left it @phone", async ({ page, node }) => {
     await page.goto(node.paperPath);
     const chart = page.getByRole("img", { name: /^CPU usage/u });
@@ -1135,6 +1099,24 @@ test("a cut value copies from its text, unfolds from its chevron and holds both 
   await copy.click({ position: { x: 20, y: 8 } });
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   await expect(expand).toHaveAttribute("aria-expanded", "false");
+
+  // Dragging over a part of it picks that part, and leaves the clipboard alone.
+  await page.evaluate(() => navigator.clipboard.writeText("before"));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await waitUntilSettled(page);
+  const text = await boxOf(copy.locator('[data-slot="copy-text"]'));
+  await page.mouse.move(text.x + 4, text.y + text.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(text.x + 60, text.y + text.height / 2, { steps: 4 });
+  await page.mouse.up();
+  const part = await page.evaluate(() => getSelection()?.toString() ?? "");
+  expect(part.length).toBeGreaterThan(2);
+  expect(value).toContain(part);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("before");
+  await copy.click({ position: { x: 20, y: 8 } });
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waitUntilSettled(page);
 
   const closed = { copy: await boxOf(copy), glyph: await boxOf(copy.locator("svg")) };
   const chevron = await boxOf(expand);

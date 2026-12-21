@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 
 import { BottomSheet, SheetBody, usePhoneSheet } from "./BottomSheet.tsx";
-import { Button } from "./Button.tsx";
 import { Dialog } from "./Dialog.tsx";
+import { DialogCancel } from "./DialogCancel.tsx";
 import { useFocusAfter } from "./frozen.ts";
 
 interface FormSurfaceProps {
@@ -63,9 +63,7 @@ export function FormSurface(props: FormSurfaceProps) {
       side={side}
       footer={
         <>
-          <Button variant="ghost" className="touch-target" disabled={pending} onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel disabled={pending} onClick={onClose} />
           {action}
         </>
       }

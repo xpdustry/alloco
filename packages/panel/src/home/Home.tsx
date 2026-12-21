@@ -118,7 +118,7 @@ function NewServer({
   const [only] = allowed;
   if (first) return <FirstServer org={org} />;
   if (only === undefined) return null;
-  const triggerProps = { variant: compact ? "outline" : "brand" } as const;
+  const triggerProps = { variant: compact ? "outline" : "default" } as const;
   if (allowed.length === 1) {
     return (
       <Button {...triggerProps} onClick={() => navigate(paths.newServer(org, only.project.id))}>

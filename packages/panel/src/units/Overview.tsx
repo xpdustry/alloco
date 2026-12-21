@@ -18,7 +18,7 @@ import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardBody } from "../ui/Card.tsx";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -784,17 +784,15 @@ function Activity({
         </GroupLink>
       }
     >
-      <CardBody className="py-1.5">
-        <Loaded query={history}>
-          {(data) => (
-            <RecentActivity
-              entries={summarize(data.pages.flatMap((page) => page.entries)).slice(0, limit)}
-              unit={unit}
-              org={org}
-            />
-          )}
-        </Loaded>
-      </CardBody>
+      <Loaded query={history} className="m-4">
+        {(data) => (
+          <RecentActivity
+            entries={summarize(data.pages.flatMap((page) => page.entries)).slice(0, limit)}
+            unit={unit}
+            org={org}
+          />
+        )}
+      </Loaded>
     </Group>
   );
 }

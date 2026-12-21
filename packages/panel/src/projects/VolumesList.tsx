@@ -195,7 +195,7 @@ function VolumeActions({
       </span>
       <Menu
         toolbar
-        className="@max-2xl:relative @max-2xl:z-2"
+        className="ends-row @max-2xl:relative @max-2xl:z-2"
         label={`Actions for ${volume.name}`}
         align="end"
         entries={entries}
@@ -284,19 +284,19 @@ function VolumeRow({
         <VolumeUsage volume={volume} query={usage} />
       </div>
       {compact ? (
-        <Disclosure.Panel className="pointer-events-none z-2 col-span-2 -mx-4 min-w-0 [&_[data-slot=tooltip-trigger]]:pointer-events-auto [&_button]:pointer-events-auto">
-          <div className="grid gap-2 px-4 pt-2 pb-1">
+        <div className="pointer-events-none z-2 col-span-2 -mx-4 min-w-0 [&_[data-slot=tooltip-trigger]]:pointer-events-auto [&_button]:pointer-events-auto">
+          <Disclosure.Panel className="grid gap-2 px-4 pt-2 pb-1">
             <div className="-mx-2 min-w-0">{mount}</div>
             {policy}
-          </div>
-        </Disclosure.Panel>
+          </Disclosure.Panel>
+        </div>
       ) : (
         <>
           <div className="min-w-0">{mount}</div>
           {policy}
         </>
       )}
-      <div className="flex justify-end @max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:-mr-2">
+      <div className="flex justify-end @max-2xl:col-start-2 @max-2xl:row-start-1">
         <VolumeActions org={org} compact={compact} {...props} />
       </div>
     </Disclosure.Root>

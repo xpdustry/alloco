@@ -19,6 +19,7 @@ import { BulletList } from "../ui/BulletList.tsx";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
@@ -62,9 +63,7 @@ export function RecipeRunDialog({
       footer={
         accepted === undefined ? (
           <>
-            <Button variant="ghost" disabled={run.isPending} onClick={onClose}>
-              Cancel
-            </Button>
+            <DialogCancel disabled={run.isPending} onClick={onClose} />
             <Button
               variant="destructive"
               disabled={!answered(volumes)}

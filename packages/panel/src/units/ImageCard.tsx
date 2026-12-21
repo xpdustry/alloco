@@ -18,6 +18,7 @@ import { Button } from "../ui/Button.tsx";
 import { CardBody } from "../ui/Card.tsx";
 import { CopyValue } from "../ui/CopyValue.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -29,7 +30,7 @@ type Unit = Schemas["Unit"];
 type Process = Schemas["UnitProcess"];
 type Build = Schemas["Build"];
 
-const shortDigest = (digest: string, prefix = 12) => {
+export const shortDigest = (digest: string, prefix = 12) => {
   const at = digest.lastIndexOf("@");
   const bare = at === -1 ? digest : digest.slice(at + 1);
   const [algorithm, hash = bare] = bare.split(":");
@@ -44,7 +45,7 @@ function Row({ label, children }: { readonly label: string; readonly children: R
       <dt className="text-xs text-muted-foreground @max-sm/image:w-20 @max-sm/image:shrink-0">
         {label}
       </dt>
-      <dd className="flex min-h-6 min-w-0 items-center gap-1 text-sm pointer-coarse:min-h-11">
+      <dd className="flex min-h-6 min-w-0 items-center gap-1 text-sm @max-sm/image:unfold-ends pointer-coarse:min-h-11">
         {children}
       </dd>
     </div>
@@ -173,13 +174,13 @@ export function RedeployDialog({
       title={current ? `${unit.name} is up to date` : `Redeploy ${unit.name}?`}
       footer={
         <>
-          <Button
-            variant={current && !running ? "outline" : "ghost"}
-            disabled={redeploy.isPending}
-            onClick={onClose}
-          >
-            {current ? "Close" : "Cancel"}
-          </Button>
+          {current && !running ? (
+            <Button onClick={onClose}>Close</Button>
+          ) : (
+            <DialogCancel disabled={redeploy.isPending} onClick={onClose}>
+              {current ? "Close" : "Cancel"}
+            </DialogCancel>
+          )}
           {current && !running ? null : (
             <Button
               variant={current ? "destructive" : "default"}

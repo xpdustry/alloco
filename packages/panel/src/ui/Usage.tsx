@@ -23,8 +23,11 @@ export function Bar({
   part,
   className,
   quiet = false,
+  fill,
 }: {
   readonly part: number;
+  /** One colour however full, where full is no alarm. */
+  readonly fill?: string;
   readonly className?: string;
   readonly quiet?: boolean;
 }) {
@@ -38,7 +41,7 @@ export function Bar({
       <span
         className={cn(
           "absolute inset-y-0 left-0 rounded-full transition-all duration-500 ease-out motion-reduce:transition-none",
-          usageBarTone(part, quiet),
+          fill ?? usageBarTone(part, quiet),
         )}
         style={{ width: `${Math.min(100, Math.max(0, part) * 100)}%` }}
       />

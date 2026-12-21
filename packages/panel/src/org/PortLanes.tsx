@@ -202,7 +202,7 @@ function LaneRow({
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-muted-foreground hover:text-destructive"
+            className="ends-row text-muted-foreground hover:text-destructive"
             aria-label={`Remove ${named}`}
             onClick={onRemove}
           >

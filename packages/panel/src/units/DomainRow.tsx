@@ -106,7 +106,13 @@ function DomainActions({
   });
   return (
     <>
-      <Menu toolbar label={`Actions for ${domain.hostname}`} entries={entries} align="end" />
+      <Menu
+        toolbar
+        className="ends-row"
+        label={`Actions for ${domain.hostname}`}
+        entries={entries}
+        align="end"
+      />
       {confirm ? (
         <ConfirmDialog
           title={`Release ${domain.hostname}?`}
@@ -244,13 +250,13 @@ export function DomainRow(props: RowProps) {
     <Disclosure.Root open={open} onOpenChange={setOpen} render={({ children }) => <>{children}</>}>
       <Tr
         className={cn(
-          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-1.5 @max-4xl:py-1.5 @max-4xl:pr-2 @max-4xl:pb-3 @max-4xl:pl-4 pointer-coarse:@max-4xl:gap-y-3 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0 @max-4xl:[&>td]:py-0",
+          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-1.5 @max-4xl:py-1.5 @max-4xl:pr-4 @max-4xl:pb-3 @max-4xl:pl-4 pointer-coarse:@max-4xl:gap-y-3 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0 @max-4xl:[&>td]:py-0",
           details && "border-b-0 @max-4xl:pb-1.5",
         )}
       >
         {/* Narrow, the name shares its line with the actions alone; the facts wrap below, each kept whole. */}
         <Td className="h-11 @max-4xl:order-1 @max-4xl:min-w-0 @max-4xl:flex-1 @max-4xl:basis-beside-actions">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2 @max-4xl:flex-wrap @max-4xl:gap-y-0">
             <AddressLine
               address={
                 hostPort === null || hostPort === undefined
@@ -314,7 +320,7 @@ export function DomainRow(props: RowProps) {
       <Disclosure.Panel
         render={(panel) => (
           <Tr className="hover:bg-transparent @max-4xl:block">
-            <Td colSpan={6} className="h-auto @max-4xl:block phone:px-4">
+            <Td colSpan={6} className="h-auto @max-4xl:block pointer-coarse:h-auto phone:px-4">
               <div {...panel} />
             </Td>
           </Tr>

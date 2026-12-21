@@ -45,7 +45,7 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
   const refused = gate === null ? null : { disabled: !gate.allowed, reason: gate.reason };
   // In two columns a lone last row still closes its grid: a rule beside it and under its neighbour.
   return (
-    <li className="relative grid min-w-0 grid-cols-label-value items-center gap-x-1.5 gap-y-2 border-t px-4 py-3 transition-colors first:border-t-0 focus-within:bg-muted/40 hover:bg-muted/40 @xs:gap-x-3 @4xl:row-span-3 @4xl:grid-rows-subgrid @4xl:p-5 @4xl:odd:last:rule-after-x @4xl:even:border-l @4xl:nth-2:border-t-0 @4xl:even:nth-last-2:rule-after-y">
+    <li className="relative grid min-w-0 grid-cols-label-value items-center gap-x-1.5 gap-y-2 border-t px-4 py-3 transition-colors first:border-t-0 focus-within:bg-muted/40 hover:bg-muted/40 @xs:gap-x-3 @4xl:row-span-3 @4xl:grid-rows-subgrid @4xl:px-4 @4xl:py-5 @4xl:odd:last:rule-after-x @4xl:even:border-l @4xl:nth-2:border-t-0 @4xl:even:nth-last-2:rule-after-y">
       <div className="flex min-w-0 items-center gap-2 @xs:gap-3">
         <RecipeIcon recipe={recipe} />
         <div className="min-w-0">
@@ -77,7 +77,7 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
           <Menu
             label={`Actions for ${recipe.name}`}
             align="end"
-            className="text-muted-foreground"
+            className="ends-row text-muted-foreground"
             entries={[
               {
                 key: "edit",

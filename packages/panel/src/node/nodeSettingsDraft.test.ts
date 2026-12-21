@@ -198,12 +198,25 @@ describe("node settings draft", () => {
     expect(splitHeaders("X-Org")).toBeNull();
   });
 
+  it("ends a name at a separator, and takes one before any name for a typo", () => {
+    const typed = (before: string, text: string, value = "") =>
+      pastedPairs({ name: before, value }, { before, text, after: "" }, splitHeaders, "=:");
+    expect(typed("Authorization", "=", "old")).toEqual([{ name: "Authorization", value: "old" }]);
+    expect(typed("bad name", ": x")).toEqual([{ name: "bad name", value: "x" }]);
+    expect(typed("Authorization", ": x\nX-Org: 7")).toEqual([
+      { name: "Authorization", value: "x" },
+      { name: "X-Org", value: "7" },
+    ]);
+    expect(typed("", "=")).toBeNull();
+    expect(typed("Auth", "o")).toBeNull();
+  });
+
   it("never puts what may be a secret in a header's name, nor drops it", () => {
     const named = { name: "Authorization", value: "" };
     const kept = { name: "Authorization", value: "old" };
     const at = (before: string, text: string) => ({ before, text, after: "" });
     const into = (row: typeof named, before: string, text: string) =>
-      pastedPairs(row, at(before, text), splitHeaders);
+      pastedPairs(row, at(before, text), splitHeaders, "=:");
     const token = `Bearer ${SECRET}`;
     expect(into(BLANK_PAIR, "", `Authorization=${token}\n${SECRET}`)).toEqual([
       { name: "Authorization", value: token },
@@ -219,5 +232,19 @@ describe("node settings draft", () => {
       { name: "Authorization", value: token },
     ]);
     expect(into(kept, "Authorization", token)).toEqual([kept, { name: "", value: token }]);
+    // Wherever the caret was in it, the name stays as it is.
+    for (const [before, after] of [
+      ["", "Authorization"],
+      ["Auth", "orization"],
+    ] as const) {
+      const text = `${SECRET}==`;
+      expect(pastedPairs(named, { before, text, after }, splitHeaders, "=:")).toEqual([
+        { name: "Authorization", value: text },
+      ]);
+    }
+    expect(into(named, "Authorization", "X-Org: 7")).toEqual([
+      named,
+      { name: "X-Org", value: "7" },
+    ]);
   });
 });

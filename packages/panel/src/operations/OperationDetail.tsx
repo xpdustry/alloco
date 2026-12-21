@@ -151,7 +151,16 @@ interface BodyProps {
 
 const hasIssue = (step: Step) => step.state === "failed" || step.state === "needs_attention";
 
-function StepLogButton({ step, expanded }: { readonly step: Step; readonly expanded: boolean }) {
+function StepLogButton({
+  step,
+  expanded,
+  last,
+}: {
+  readonly step: Step;
+  readonly expanded: boolean;
+  /** Ends the row: a timeline has the duration after it. */
+  readonly last: boolean;
+}) {
   const issue = hasIssue(step);
   const action = expanded ? "Hide log" : "View log";
   return (
@@ -168,6 +177,7 @@ function StepLogButton({ step, expanded }: { readonly step: Step; readonly expan
               issue
                 ? "-my-0.5 h-6 px-1.5 text-foreground pointer-coarse:my-0"
                 : "-my-1 pointer-coarse:my-0",
+              last && !issue && "ends-row",
             )}
           />
         }
@@ -187,7 +197,7 @@ function StepRow({
 }: BodyProps & { readonly step: Step; readonly error: string | null }) {
   const [open, setOpen] = useState(false);
   const issue = hasIssue(step);
-  const log = step.hasLogs ? <StepLogButton step={step} expanded={open} /> : null;
+  const log = step.hasLogs ? <StepLogButton step={step} expanded={open} last={!timeline} /> : null;
   return (
     <Disclosure.Root
       render={<li />}
@@ -413,12 +423,18 @@ function OperationBody({ operation, timeline }: BodyProps) {
 
 export function OperationDetail({
   operation,
+  known,
   timeline = false,
 }: {
   readonly operation: string;
+  /** What a list already read of it, so its steps are there at once. */
+  readonly known?: Operation;
   readonly timeline?: boolean;
 }) {
-  const snapshot = useQuery(operationQuery(operation));
+  const snapshot = useQuery({
+    ...operationQuery(operation),
+    ...(known === undefined ? {} : { placeholderData: { cursor: "", operation: known } }),
+  });
   return (
     <Loaded query={snapshot} className={timeline ? "ml-5" : undefined}>
       {(loaded) => <OperationBody operation={loaded.operation} timeline={timeline} />}

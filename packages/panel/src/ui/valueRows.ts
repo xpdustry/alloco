@@ -69,21 +69,30 @@ export const insertedIn = (old: string, next: string): Pasted => {
 };
 
 /**
- * The rows a paste into a pair's name makes of its row, or `null` when it is only a name to paste.
- * `split` gives a part it cannot name an empty name, and its text as the value: a name is in plain
- * sight and a value can be a secret, so what may be one goes to the value.
+ * The rows that text put into a pair's name makes of its row, or `null` when it is only a name. A
+ * name is in plain sight and a value can be a secret, so the text is read by itself, never joined to
+ * the name around it: `split` gives what cannot be a name as a value. One of the `marks` after a name
+ * ends it, and what follows is its value.
  */
 export const pastedPairs = (
   row: Pair,
   { before, text, after }: Pasted,
   split: (text: string) => ReadonlyArray<Pair> | null,
+  marks: string,
 ): ReadonlyArray<Pair> | null => {
-  const whole = split(before + text + after);
-  if (whole === null || whole[0]?.name !== "") return whole;
-  const pieces = split(text) ?? [{ name: "", value: text.trim() }];
-  const [first = BLANK_PAIR, ...rest] = pieces;
-  // The row keeps the value it has, and its name.
-  return row.value.trim() === ""
-    ? [{ ...first, name: first.name || before + after }, ...rest]
-    : [row, ...pieces];
+  const name = (before + after).trim();
+  const [mark = "", ...rest] = text.trimStart();
+  if (name !== "" && mark !== "" && marks.includes(mark)) {
+    const said = rest.join("");
+    if (said.trim() === "") return [{ ...row, name }];
+    // Read behind a name of one letter, then given its own back, which may not be a valid one.
+    const [first, ...more] = split(`x${mark}${said}`) ?? [];
+    return [{ name, value: first?.name === "x" ? first.value : said.trim() }, ...more];
+  }
+  const pieces = text.length > 1 ? split(text) : null;
+  if (pieces === null) return null;
+  const [first = BLANK_PAIR, ...more] = pieces;
+  if (first.name !== "") return name === "" ? pieces : [row, ...pieces];
+  // A value alone is this name's, unless it has one.
+  return row.value.trim() === "" ? [{ name, value: first.value }, ...more] : [row, ...pieces];
 };

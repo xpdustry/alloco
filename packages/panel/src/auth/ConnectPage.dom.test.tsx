@@ -138,9 +138,9 @@ describe("Connect an agent", () => {
       node: ["status.read", "node.read"],
     });
     await page.enter(CODE);
-    await until(() => expect(document.body.textContent).toContain("Connect mcp@laptop?"));
-    expect(page.button("Approve")).toBeUndefined();
+    expect(document.body.querySelector("[role=dialog]")).toBeNull();
     await act(async () => orgs.resolve());
+    await until(() => expect(document.body.textContent).toContain("Connect mcp@laptop?"));
     await until(() => expect(page.button("Approve")?.disabled).toBe(false));
     await act(async () => page.button("Approve")?.click());
     await until(() => expect(page.decided).toHaveLength(1));

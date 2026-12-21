@@ -5,6 +5,7 @@ import type { Schemas } from "../api/client.ts";
 import { filesQuery } from "../api/files.ts";
 import { Button } from "../ui/Button.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -52,9 +53,7 @@ export function MoveDialog({
       description="Open the folder to move to. Nothing there is replaced."
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} />
           <GatedButton
             gate={{
               allowed: running === null,

@@ -72,10 +72,10 @@ const ACTION =
 
 function ConsoleLink({ shortcut }: { readonly shortcut: ConsoleShortcut | undefined }) {
   if (shortcut === undefined) {
-    return <span aria-hidden className="w-11 shrink-0" />;
+    return <span aria-hidden className="w-12.5 shrink-0" />;
   }
   return (
-    <Link to={shortcut.to} aria-label={shortcut.label} className={cn(ACTION, "w-11")}>
+    <Link to={shortcut.to} aria-label={shortcut.label} className={cn(ACTION, "w-12.5")}>
       <SquareTerminal aria-hidden className="size-4.5" />
     </Link>
   );
@@ -123,7 +123,7 @@ function MobileServerRow({
             to={paths.server(org, unit.id)}
             className={cn(
               "truncate text-sm leading-tight font-semibold outline-none after:absolute after:inset-y-0 after:left-0 after:z-1 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring",
-              consoles ? "after:right-22" : "after:right-11",
+              consoles ? "after:right-23.5" : "after:right-11",
               off && "text-muted-foreground",
             )}
           >

@@ -10,7 +10,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Group } from "../ui/Group.tsx";
+import { Group, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { entryProblem } from "./approvedDomains.ts";
@@ -190,7 +190,7 @@ export function ApprovedDomainsCard({ org }: { readonly org: string }) {
         gate.state === "denied" ? undefined : (
           <GatedButton gate={gate} onClick={() => setApproving(true)}>
             <Icon name="plus" />
-            Approve a domain
+            <Words rest="a domain">Approve</Words>
           </GatedButton>
         )
       }

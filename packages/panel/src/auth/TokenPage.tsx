@@ -25,6 +25,7 @@ import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyValue } from "../ui/CopyValue.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
@@ -455,9 +456,7 @@ function ExtensionCard({
             Bounded by your own access.
           </span>
           <div className="flex items-center justify-end gap-2">
-            <Button variant="ghost" disabled={update.isPending} onClick={done}>
-              Cancel
-            </Button>
+            <DialogCancel disabled={update.isPending} onClick={done} />
             <Button
               variant="default"
               loading={update.isPending}

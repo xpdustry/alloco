@@ -58,7 +58,7 @@ function OperationRow({
       </Disclosure.Trigger>
       <Disclosure.Panel>
         <div className="border-t border-border/60 bg-background/40 px-4 py-3 pl-11">
-          <OperationDetail operation={operation.id} />
+          <OperationDetail operation={operation.id} known={operation} />
         </div>
       </Disclosure.Panel>
     </Disclosure.Root>

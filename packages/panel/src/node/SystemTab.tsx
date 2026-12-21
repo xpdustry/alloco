@@ -138,11 +138,14 @@ function BackupRow({
   return (
     <Tr>
       <Td className="py-2">
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Time at={backup.createdAt} />
           <Badge tone={kind.tone}>{kind.label}</Badge>
+          <span className="text-xs text-muted-foreground tabular-nums desk:hidden">
+            <DataSize bytes={backup.sizeBytes} />
+          </span>
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 text-xs text-muted-foreground copy-room">
+        <div className="flex flex-wrap items-center gap-x-4 text-xs wrap-anywhere text-muted-foreground copy-room">
           <CopyValue text={backup.id} what="Backup ID" />
           <span className="inline-flex min-w-0 items-center gap-1.5">
             SHA-256
@@ -154,7 +157,7 @@ function BackupRow({
           </span>
         </div>
       </Td>
-      <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+      <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums phone:hidden">
         <DataSize bytes={backup.sizeBytes} />
       </Td>
       <Td className="text-right">
@@ -162,6 +165,7 @@ function BackupRow({
           gate={gate}
           variant="ghost"
           size="icon-sm"
+          className="ends-row"
           aria-label="Delete backup"
           onClick={onDelete}
         >
@@ -196,7 +200,12 @@ function Backups() {
             <EmptyState icon="archive" title="No database backups yet" />
           ) : (
             <SortedTable
-              columns={["Created", "Size", { label: "Actions", hidden: true }]}
+              columns={[
+                "Created",
+                { label: "Size", className: "phone:hidden" },
+                { label: "Actions", hidden: true, className: "w-14 phone:w-16" },
+              ]}
+              className="phone:table-fixed"
               rows={list}
               sortBy={BACKUP_SORTS}
             >

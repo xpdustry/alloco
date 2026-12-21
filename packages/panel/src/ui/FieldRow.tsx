@@ -95,7 +95,7 @@ export function FieldRow({
     <div
       data-slot="field-row"
       data-invalid={failed || undefined}
-      className={cn("@container/row [[data-slot=field-row]+&]:border-t", className)}
+      className={cn("@container/row unfold-ends [[data-slot=field-row]+&]:border-t", className)}
     >
       <div
         className={cn(
@@ -131,13 +131,13 @@ export function FieldRow({
             "flex min-w-0 flex-col gap-1.5",
             column
               ? "w-72 max-w-1/2 @max-lg/row:w-full @max-lg/row:max-w-full"
-              : "max-w-full items-end",
+              : "max-w-full items-end @max-sm/row:has-[.pills-track>:nth-child(4)]:w-full",
           )}
         >
           {labelled ? (
             content(id, describedBy)
           ) : (
-            <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 wrap-anywhere">
+            <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 wrap-anywhere has-[.pills-track>:nth-child(4)]:@max-sm/row:w-full">
               {content}
             </div>
           )}

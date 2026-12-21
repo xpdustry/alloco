@@ -198,12 +198,3 @@ test("slides Settings away on Ctrl+B and brings the app's sidebar back as it was
   await expect(page).toHaveURL(/\/servers\//u);
   await expect.poll(async () => (await content.boundingBox())?.x).toBe(64);
 });
-
-test("names a project's health while its shortcuts cover the count", async ({ page, node }) => {
-  await page.goto(node.orgPath);
-  const link = page.locator("[data-sidebar-project] a").first();
-  await expect(link).toHaveAccessibleName(/, \d+ of \d+ running/u);
-  await link.focus();
-  await expect(page.locator("[data-project-count]").first()).toBeHidden();
-  await expect(link).toHaveAccessibleName(/, \d+ of \d+ running/u);
-});

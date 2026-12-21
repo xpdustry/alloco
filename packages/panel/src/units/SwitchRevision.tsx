@@ -19,6 +19,7 @@ import { BulletList } from "../ui/BulletList.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -408,9 +409,7 @@ export function SwitchRevisionDialog({
       title={`Switch ${unit.name} to another revision`}
       footer={
         <>
-          <Button variant="ghost" disabled={move.pending} onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel disabled={move.pending} onClick={onClose} />
           <Button
             disabled={!move.ready}
             loading={move.pending}

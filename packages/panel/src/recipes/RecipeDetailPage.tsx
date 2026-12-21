@@ -624,6 +624,7 @@ function DetailsDialog({
             noun="group"
             name={{ label: "Name", placeholder: "games" }}
             value={{ label: "GID", placeholder: "1000" }}
+            marks=":"
             split={splitShareGroups}
             pairs={groups}
             problems={problems}
@@ -706,7 +707,7 @@ function Actions({
         },
         {
           key: "copy",
-          icon: "copy",
+          icon: "duplicate",
           label: "Duplicate",
           onSelect: () => navigate(paths.newRecipe({ copy: recipe.id })),
           disabled: dirty || !gate.allowed,

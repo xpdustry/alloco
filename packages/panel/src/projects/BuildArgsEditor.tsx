@@ -80,7 +80,7 @@ function ArgLine({
             variant="ghost"
             size="icon-sm"
             aria-label={`Remove ${label}`}
-            className="text-muted-foreground hover:text-destructive"
+            className="ends-row text-muted-foreground hover:text-destructive"
             {...REMOVE_MARK}
             onClick={onRemove}
           >

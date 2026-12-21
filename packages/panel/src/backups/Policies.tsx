@@ -358,6 +358,7 @@ export function BackupPolicies({ org }: { readonly org: string }) {
                   <Menu
                     label={`Actions for ${policy.name}`}
                     align="end"
+                    className="ends-row"
                     entries={[
                       {
                         key: "edit",

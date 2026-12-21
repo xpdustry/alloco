@@ -28,6 +28,13 @@
 main:has([data-screen-header]) > [data-slot="scroll-area"] > [data-slot="scroll-area-viewport"] {
   scroll-padding-top: var(--screen-top);
 }
+/* The scrollbar runs beside what scrolls: below the header, down to the dock. */
+main:has([data-screen-header])
+  > [data-slot="scroll-area"]
+  > [data-slot="scroll-area-scrollbar"][data-orientation="vertical"] {
+  height: auto;
+  margin-block: var(--screen-top) calc(var(--floor) + env(safe-area-inset-bottom));
+}
 
 [data-screen-header] {
   position: sticky;

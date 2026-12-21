@@ -2,6 +2,8 @@ import { useRef, type ReactNode } from "react";
 
 import { autofocusIn } from "./autofocus.ts";
 import { BottomSheet, SheetBody, usePhoneSheet } from "./BottomSheet.tsx";
+import { InSheet } from "./DialogCancel.tsx";
+import { holdTop } from "./holdTop.ts";
 import { ScrollArea } from "./ScrollArea.tsx";
 import {
   Dialog as Root,
@@ -78,12 +80,18 @@ function Modal({
   side,
   finalFocus,
 }: DialogProps) {
+  const { ref: popupRef, initialFocus } = useInitialFocus();
+  const ref = (dialog: HTMLDivElement | null) => {
+    popupRef.current = dialog;
+    return holdTop(dialog);
+  };
   return (
     <DialogContent
-      {...useInitialFocus()}
+      ref={ref}
+      initialFocus={initialFocus}
       finalFocus={finalFocus}
       showCloseButton={dismissible !== false}
-      className={`flex flex-col overflow-y-auto overscroll-contain ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
+      className={`flex flex-col overflow-y-auto overscroll-contain transition-none ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >
       <DialogHeader className="pr-8">
         <DialogTitle className="leading-snug wrap-anywhere">{title}</DialogTitle>
@@ -117,8 +125,8 @@ export function Dialog(props: DialogProps) {
           {props.children}
         </SheetBody>
         {props.footer == null ? null : (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 pt-3 phone-sheet-bottom tight:not-focus-within:hidden [&_button]:min-h-11">
-            {props.footer}
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 pt-3 phone-sheet-bottom tight:not-focus-within:hidden [&_button]:min-h-11 [&_button]:grow [&>*]:grow">
+            <InSheet value>{props.footer}</InSheet>
           </div>
         )}
       </BottomSheet>

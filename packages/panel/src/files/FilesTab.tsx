@@ -14,7 +14,7 @@ import {
 } from "../api/storage.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { useFilePins, useTogglePin } from "../pins/pins.ts";
-import { Card, Pane } from "../ui/Card.tsx";
+import { Pane } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -428,9 +428,9 @@ function Screen({
   switch (screenOf(mounts.length, notable.kept, notable.notables.size)) {
     case "loading":
       return (
-        <Card className="grid place-items-center p-6">
+        <Pane className="grid place-items-center p-6">
           <Spinner />
-        </Card>
+        </Pane>
       );
     case "unread":
       return null;
@@ -499,9 +499,9 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
           onRetry={roots.retry}
         />
       ) : roots.state === "loading" ? (
-        <Card className="grid place-items-center p-6">
+        <Pane className="grid place-items-center p-6">
           <Spinner />
-        </Card>
+        </Pane>
       ) : (
         <Screen
           unit={unit}

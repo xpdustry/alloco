@@ -1,5 +1,5 @@
 import "./sidebarProjects.css";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ChevronsUpDown,
@@ -10,14 +10,13 @@ import {
   Plus,
   BookOpen,
   Settings,
-  TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useSignOut } from "../api/auth.ts";
 import { useCapability } from "../api/capabilities.ts";
-import { projectsQuery, unitsQuery } from "../api/catalog.ts";
+import { projectsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { answered, remoteOf } from "../api/remote.ts";
 import { useOfferedRelease } from "../api/system.ts";
@@ -53,8 +52,6 @@ import {
 } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { StatusDot } from "../ui/StatusDot.tsx";
-import { isRunning, needsAttention } from "../units/UnitState.tsx";
 import { Link } from "./Link.tsx";
 import { holdsOnNode } from "./me.ts";
 import { PresenceLine, Release } from "./NodeStatus.tsx";
@@ -92,56 +89,12 @@ function NavItem({
 const DIVIDED =
   "group-data-[collapsible=icon]:before:pointer-events-none group-data-[collapsible=icon]:before:absolute group-data-[collapsible=icon]:before:inset-x-2 group-data-[collapsible=icon]:before:top-0 group-data-[collapsible=icon]:before:h-px group-data-[collapsible=icon]:before:bg-sidebar-border/70";
 
-interface Health {
-  readonly running: number;
-  readonly down: number;
-  readonly total: number;
-}
-
-const healthOf = (units: ReadonlyArray<Schemas["Unit"]>): Health => ({
-  running: units.filter(isRunning).length,
-  down: units.filter(needsAttention).length,
-  total: units.length,
-});
-
-/** How many of a project's servers run. It warns when one went down by itself, not when it was stopped. */
-function ProjectHealth({ health: { running, down, total } }: { readonly health: Health }) {
-  const attention = down === 0 ? "" : `, ${down} ${down === 1 ? "needs" : "need"} attention`;
-  return (
-    <>
-      {/* Apart from the drawn count, which makes way for the row's shortcuts and for the rail. */}
-      <span className="sr-only">
-        {total === 0 ? ", no servers" : `, ${running} of ${total} running${attention}`}
-      </span>
-      <span
-        aria-hidden
-        data-project-count=""
-        className={cn(
-          "flex shrink-0 items-center gap-1 text-xs tabular-nums group-data-[collapsible=icon]:hidden",
-          down > 0 && "font-medium text-warning-foreground",
-        )}
-      >
-        {/* A fixed slot each, so the marks and counts line up down the list. */}
-        <span className="grid size-3 shrink-0 place-items-center">
-          {down > 0 ? (
-            <TriangleAlert className="size-3!" />
-          ) : total > 0 ? (
-            <StatusDot tone={running > 0 ? "ok" : "idle"} className="size-1.5" />
-          ) : null}
-        </span>
-        <span className="min-w-8">{total === 0 ? total : `${running}/${total}`}</span>
-      </span>
-    </>
-  );
-}
-
 const projectOf = (route: Route) =>
   route.page === "project" || route.page === "new-server" ? route.project : null;
 
 function ProjectItem({
   org,
   project,
-  health,
   active,
   look,
   pinned,
@@ -149,7 +102,6 @@ function ProjectItem({
 }: {
   readonly org: string;
   readonly project: Schemas["Project"];
-  readonly health: Health | undefined;
   readonly active: boolean;
   readonly look: Look;
   readonly pinned: boolean;
@@ -175,7 +127,6 @@ function ProjectItem({
             />
           ) : null}
         </span>
-        {health === undefined ? null : <ProjectHealth health={health} />}
       </SidebarMenuButton>
       <ProjectMenu
         org={org}
@@ -207,10 +158,6 @@ function OrganisationNav({ org, route }: { readonly org: string; readonly route:
   const pins = useProjectPins();
   const togglePin = useTogglePin();
   const projects = pinnedFirst(answered(read) ? read.data : [], pins, (project) => project.id);
-  const healths = useQueries({
-    queries: projects.map((project) => unitsQuery(project.id)),
-    combine: (results) => results.map((result) => result.data && healthOf(result.data.units)),
-  });
   const create = useCapability({ action: "project.create", targets: { org } });
   const openDialog = useShellDialog();
   const current = projectOf(route);
@@ -236,12 +183,11 @@ function OrganisationNav({ org, route }: { readonly org: string; readonly route:
       </SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
-          {projects.map((project, index) => (
+          {projects.map((project) => (
             <ProjectItem
               key={project.id}
               org={org}
               project={project}
-              health={healths[index]}
               active={current === project.id}
               look={lookOf(project)}
               pinned={pins.includes(project.id)}

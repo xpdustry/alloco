@@ -5,6 +5,7 @@ import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Group } from "../ui/Group.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { AddressLine, useAddressRead, type Address } from "../units/Addresses.tsx";
 import { KindTile } from "../units/UnitState.tsx";
@@ -25,7 +26,7 @@ function Endpoint({ address }: { readonly address: Address }) {
               {address.port}
             </>
           ) : null}
-          {address.protocol}
+          <span>{address.protocol}</span>
         </span>
       ) : null}
     </div>
@@ -68,14 +69,17 @@ export function MobileAddresses({
   readonly org: string;
   readonly units: ReadonlyArray<Schemas["Unit"]>;
 }) {
-  if (units.length === 0) {
-    return <EmptyState icon="globe" title="No addresses" className="px-4 py-10" />;
-  }
   return (
-    <ul aria-label="Addresses" className="divide-y border-b pb-8">
-      {units.map((unit) => (
-        <UnitAddressRows key={unit.id} org={org} unit={unit} />
-      ))}
-    </ul>
+    <Group icon="globe" title="Addresses">
+      {units.length === 0 ? (
+        <EmptyState icon="globe" title="No addresses" />
+      ) : (
+        <ul aria-label="Addresses" className="divide-y divide-border/60">
+          {units.map((unit) => (
+            <UnitAddressRows key={unit.id} org={org} unit={unit} />
+          ))}
+        </ul>
+      )}
+    </Group>
   );
 }

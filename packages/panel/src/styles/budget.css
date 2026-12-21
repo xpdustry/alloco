@@ -51,7 +51,8 @@
 
 [data-budget="rail"] {
   grid-area: rail;
-  padding-inline: 0.5rem;
+  /* The first stop is centred under the rail's start, and starts under the label. */
+  padding-inline: 0.75rem 0.5rem;
 }
 [data-budget="unlimited"] {
   grid-area: unlimited;
@@ -161,6 +162,7 @@
     --control: 2.75rem;
   }
   [data-budget="amount"] input {
+    width: 5rem;
     height: 2.75rem;
     font-size: 1rem;
   }

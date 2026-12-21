@@ -14,6 +14,7 @@ import { CodeArea } from "../ui/CodeArea.tsx";
 import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { Checkbox, Field, FormLabel, Input, Select, Textarea } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { exactLabel } from "../ui/options.ts";
 import { ValueList } from "../ui/ValueList.tsx";
 import {
   argsOf,
@@ -821,11 +822,11 @@ function DefaultField({ name }: { readonly name: string }) {
           { value: NO_DEFAULT, label: "No default" },
           ...options.map((each) => ({
             value: `=${each}`,
-            label: type === "boolean" ? (each === "true" ? "Yes" : "No") : each,
+            label: type === "boolean" ? (each === "true" ? "Yes" : "No") : exactLabel(each),
           })),
           ...(value === undefined || options.includes(current)
             ? []
-            : [{ value: `=${current}`, label: `${current}, not one of the options` }]),
+            : [{ value: `=${current}`, label: `${exactLabel(current)}, not one of the options` }]),
         ]}
         onChange={(next) =>
           editor.change(path, [set(path, next === NO_DEFAULT ? undefined : next.slice(1))])
@@ -860,7 +861,8 @@ function OptionRows({
   const editor = useEditor();
   const [typed, setTyped] = useState(saved);
   const kept = (rows: ReadonlyArray<string>) => rows.filter((row) => row !== "");
-  if (editor.readOnly) return <p className="font-mono text-sm">{saved.join(", ") || "None"}</p>;
+  if (editor.readOnly)
+    return <p className="font-mono text-sm">{saved.map(exactLabel).join(", ") || "None"}</p>;
   return (
     <ValueList
       id={id}

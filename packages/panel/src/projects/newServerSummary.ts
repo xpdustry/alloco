@@ -2,6 +2,7 @@ import { Bytes } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import type { BudgetDelta } from "../org/budgetPreview.ts";
+import { exactLabel } from "../ui/options.ts";
 import { filled } from "../ui/valueRows.ts";
 import { capabilitiesIn } from "../units/processText.ts";
 import { presetOf } from "./AppPresets.ts";
@@ -66,7 +67,7 @@ const optionalRow = (label: string, value: string, mono = true): ReadonlyArray<S
 const shownOf = (variable: RecipeVariable, value: string) => {
   if (variable.secret) return HIDDEN;
   if (variable.type === "boolean") return value === "true" ? "Yes" : "No";
-  return value;
+  return variable.type === "choice" ? exactLabel(value) : value;
 };
 
 const valueText = (variable: RecipeVariable, value: string) => {

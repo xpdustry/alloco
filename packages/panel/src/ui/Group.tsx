@@ -69,6 +69,16 @@ function GroupTitle({
   );
 }
 
+/** A button's words above a group: a phone draws the first and says them all, so it keeps its line. */
+export function Words({ rest, children }: { readonly rest: string; readonly children: string }) {
+  return (
+    <span>
+      {children}
+      <span className="@max-sm/group:sr-only"> {rest}</span>
+    </span>
+  );
+}
+
 /** What stands above a card, or above a grid of them. Its edges are theirs, so nothing in it is padded. */
 export function GroupHead({
   heading,
@@ -94,7 +104,7 @@ export function GroupHead({
           className={cn(
             "mr-auto flex min-w-0 flex-1 flex-col gap-0.5",
             // A title alone stays whole, and the actions take the next line when they must.
-            given(description) ? "basis-32 pr-2" : "basis-auto",
+            given(description) ? "basis-28 pr-2" : "basis-auto",
           )}
         >
           {given(title) ? <GroupTitle {...heading} title={title} count={count} /> : null}

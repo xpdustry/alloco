@@ -16,6 +16,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
+import { shortDigest } from "./ImageCard.tsx";
 import { Maintenance } from "./Maintenance.tsx";
 import { RestartNotes } from "./RestartNeeded.tsx";
 import { EditSetting } from "./Setting.tsx";
@@ -139,8 +140,7 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
         <CopyValue
           text={process.imageDigest}
           what="Image digest"
-          shown={process.imageDigest.slice(process.imageDigest.lastIndexOf("@") + 1)}
-          long="unfold"
+          shown={shortDigest(process.imageDigest)}
         />
       </FieldRow>
       <FieldRow label="Command">

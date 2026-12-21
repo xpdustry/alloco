@@ -114,6 +114,7 @@ function HeadersRow({
           noun="header"
           name={{ label: "Name", placeholder: "Authorization" }}
           value={{ label: "Value", placeholder: "Bearer …" }}
+          marks="=:"
           split={splitHeaders}
           pairs={draft.rows}
           problems={headerProblems(draft.rows)}

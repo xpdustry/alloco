@@ -23,6 +23,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { countOf } from "../ui/count.ts";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -145,9 +146,7 @@ function RestoreFooter({
   if (accepted) return <Button onClick={onClose}>Close</Button>;
   return (
     <>
-      <Button variant="ghost" onClick={onClose}>
-        Cancel
-      </Button>
+      <DialogCancel onClick={onClose} />
       <Button variant="destructive" loading={pending} onClick={onRestore}>
         {label}
       </Button>
@@ -352,7 +351,7 @@ function BackupActions({
         ];
   return (
     <Menu
-      className="touch-target"
+      className="touch-target ends-row"
       label={`Backup actions for ${backup.volume.name} (${backup.kind}, ${takenAt(backup)})`}
       align="end"
       entries={[

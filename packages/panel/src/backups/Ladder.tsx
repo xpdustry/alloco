@@ -381,7 +381,7 @@ function Lane({
         <Button
           variant="ghost"
           size="icon-sm"
-          className="touch-target text-muted-foreground"
+          className="touch-target ends-row text-muted-foreground"
           aria-label={`Remove ${view.label.toLowerCase()} tier`}
           onClick={onRemove}
         >

@@ -9,6 +9,7 @@ import { useOrgPorts } from "../projects/PortFields.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { portDomainNotes, type PortDomainNotes } from "./domains.ts";
@@ -142,9 +143,7 @@ function EditFooter({
           Make private
         </Button>
       ) : null}
-      <Button variant="ghost" disabled={busy} onClick={onCancel}>
-        Cancel
-      </Button>
+      <DialogCancel disabled={busy} onClick={onCancel} />
       <Button
         variant="default"
         disabled={!ready || busy || live}
