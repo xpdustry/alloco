@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { unreadable, type FileRead, type TextFile } from "../api/files.ts";
 import { isNotFound, ProblemError } from "../api/problem.ts";
+import { savingOf } from "./EditorActions.tsx";
 import {
   editDraft,
   editorView,
@@ -9,7 +10,7 @@ import {
   keptOf,
   saveBaseOf,
   savedDraft,
-  savingOf,
+  settledDraft,
   type Snapshot,
 } from "./FileEditor.tsx";
 
@@ -51,6 +52,16 @@ describe("FileEditor draft sync", () => {
     });
     // Typing back to what was saved settles clean.
     expect(editDraft(read("port=25570\n"), after, "port=25570\n")).toBeNull();
+  });
+
+  it("keeps an undo made while a save was in flight, and drops it if the save failed", () => {
+    const initial = read("port=25565\n");
+    const sent = editDraft(initial, null, "port=25570\n");
+    const undone = editDraft(initial, sent, "port=25565\n", true);
+    const saved = read("port=25570\n");
+    expect(settledDraft(savedDraft(undone, saved))).toEqual({ base: saved, text: "port=25565\n" });
+    expect(settledDraft(undone)).toBeNull();
+    expect(settledDraft(sent)).toBe(sent);
   });
 
   it("shows refetched disk content immediately when clean", () => {

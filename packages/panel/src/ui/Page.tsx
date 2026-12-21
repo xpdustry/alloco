@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 
 import type { Up } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
 import { cn } from "./cn.ts";
 import { Imprime } from "./Imprime.tsx";
-import { ScreenHeader, type Artwork } from "./ScreenHeader.tsx";
+import { PushedSlotContext, ScreenHeader, type Artwork } from "./ScreenHeader.tsx";
 
 let pendingFocus: { readonly from: Element | null } | null = null;
 
@@ -170,7 +170,8 @@ function PhoneHeader({
   up,
   nav,
   phone = {},
-}: Omit<PageProps, "children">) {
+  pushed,
+}: Omit<PageProps, "children"> & { readonly pushed: Ref<HTMLDivElement> }) {
   const print = "artwork" in phone ? phone.artwork : artwork === "workspace" ? undefined : artwork;
   return (
     <ScreenHeader
@@ -186,6 +187,7 @@ function PhoneHeader({
       up={up}
       actions={phone.actions}
       nav={nav}
+      pushed={pushed}
     />
   );
 }
@@ -204,6 +206,7 @@ export function Page({
   ...header
 }: PageProps) {
   const mobile = useShell() === "phone";
+  const [bar, setBar] = useState<HTMLElement | null>(null);
   const column = cn("mx-auto w-full min-w-0", WIDTHS[width]);
   return (
     <div
@@ -212,7 +215,7 @@ export function Page({
       className="flex w-full min-w-0 flex-1 flex-col desk:page-gap-7 desk:px-6 desk:pt-6 desk:pb-12"
     >
       {mobile ? (
-        <PhoneHeader {...header} />
+        <PhoneHeader {...header} pushed={setBar} />
       ) : (
         <div className={cn("@container/page", column)}>
           <DeskHeader {...header} description={about ?? header.description} />
@@ -229,7 +232,7 @@ export function Page({
         {mobile && about !== undefined ? (
           <p className="-mb-2 text-xs text-pretty text-muted-foreground">{about}</p>
         ) : null}
-        {children}
+        <PushedSlotContext value={{ bar, up: header.up }}>{children}</PushedSlotContext>
       </div>
     </div>
   );

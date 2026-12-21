@@ -2,9 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
+import { meQuery } from "../api/auth.ts";
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { fileRootsQuery, filesQuery } from "../api/files.ts";
+import { hasKept } from "../api/kept.ts";
 import { dataOf, remoteOf, type QueryResult, type RemoteData } from "../api/remote.ts";
 import {
   keyPatchesQuery,
@@ -13,12 +15,15 @@ import {
   volumesQuery,
 } from "../api/storage.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { useFilePins, useTogglePin } from "../pins/pins.ts";
 import { Pane } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { useFlag } from "../ui/useFlag.ts";
+import { FileBar } from "./FilePath.tsx";
+import { FileScreen } from "./fileScreen.ts";
 import { FolderViews } from "./FolderEntries.tsx";
 import { Asked, ManageMenu, NoVolumes } from "./Manage.tsx";
 import {
@@ -161,13 +166,15 @@ function VolumePane({
   );
 }
 
+/** A linked file as its folder lists it, or the path still `waiting` for that listing. */
 const useHydratedFile = (
   unitId: string,
   browsable: boolean,
   mounts: ReadonlyArray<Schemas["UnitMount"]>,
   linkedFile: string | null,
   listed: ReadonlyMap<string, SelectedEntry>,
-): SelectedEntry | null => {
+  extra: ReadonlyArray<string>,
+): { readonly entry: SelectedEntry | null; readonly waiting: string | null } => {
   const pendingFile =
     linkedFile !== null && rootOf(mounts, linkedFile) !== null && !listed.has(linkedFile)
       ? linkedFile
@@ -177,17 +184,29 @@ const useHydratedFile = (
     ...filesQuery(unitId, parent ?? "/"),
     enabled: browsable && parent !== null && rootOf(mounts, parent) !== null,
   });
-  if (pendingFile === null || parent === null) return null;
+  const person = useQuery(meQuery).data?.person.id;
+  if (pendingFile === null || parent === null) return { entry: null, waiting: null };
+  const unsaved = person !== undefined && hasKept(person, unitId, pendingFile);
   const prefix = parent === "/" ? "" : parent;
   const hit = listing.data?.entries.find(
     (entry) => entry.type !== "directory" && `${prefix}/${entry.name}` === pendingFile,
   );
-  if (hit === undefined) return null;
+  if (hit === undefined) {
+    // Gone from its folder, or never written there: unsaved text or a managed file still opens.
+    const known = listing.data !== undefined && (unsaved || extra.includes(pendingFile));
+    return {
+      entry: known ? { path: pendingFile, folder: false, size: 0 } : null,
+      waiting: listing.isLoading ? pendingFile : null,
+    };
+  }
   return {
-    path: pendingFile,
-    folder: false,
-    size: hit.size,
-    hidden: hit.managed === "hidden",
+    entry: {
+      path: pendingFile,
+      folder: false,
+      size: hit.size,
+      hidden: hit.managed === "hidden",
+    },
+    waiting: null,
   };
 };
 
@@ -209,7 +228,14 @@ const useWorkspaceNavigation = ({
   const here = useRoutePath();
   const [listed, setListed] = useState<ReadonlyMap<string, SelectedEntry>>(() => new Map());
   const linkedFile = linkedOf(mounts, link.file, extra);
-  const hydrated = useHydratedFile(unitId, browsable, mounts, linkedFile, listed);
+  const { entry: hydrated, waiting } = useHydratedFile(
+    unitId,
+    browsable,
+    mounts,
+    linkedFile,
+    listed,
+    extra,
+  );
   const knownListed = hydrated === null ? listed : new Map(listed).set(hydrated.path, hydrated);
   const linked = linkedEntryOf(mounts, link, knownListed, extra);
   const [shown, setShown] = useState<SelectedEntry>(linked);
@@ -245,6 +271,8 @@ const useWorkspaceNavigation = ({
   };
   return {
     shown,
+    /** The file a reloaded address asks for, until its folder's listing says how large it is. */
+    opening: shown.folder ? waiting : null,
     open,
     setOpen,
     paneRef,
@@ -268,6 +296,50 @@ const useWorkspaceNavigation = ({
       }),
   };
 };
+
+/** A phone's file on its way: its header at once, then the text. */
+function OpeningFile({ path }: { readonly path: string }) {
+  return (
+    <>
+      <FileBar path={path} />
+      <div className="grid flex-1 place-items-center p-6">
+        <Spinner />
+      </div>
+    </>
+  );
+}
+
+/**
+ * The tree beside the pane, or one of them at a time where there is no room for both. On a phone an
+ * open file is a screen of its own, however wide the phone lies.
+ */
+const useLayout = (
+  { shown, opening, paned }: ReturnType<typeof useWorkspaceNavigation>,
+  treeShown: boolean,
+) => {
+  const phone = useShell() === "phone";
+  const alone = phone && (!shown.folder || opening !== null);
+  const covered = alone ? "hidden" : "@max-xl/files:hidden";
+  return {
+    alone,
+    card: cn(
+      treeShown && !alone ? "@xl/files:grid-cols-files" : "grid-cols-1",
+      // A phone's keys lie right on its keyboard.
+      alone && "border-b-0!",
+    ),
+    tree: cn(paned && covered, !treeShown && !alone && "@xl/files:hidden"),
+    file: paned ? undefined : covered,
+  };
+};
+
+function LoadingPane({ file }: { readonly file: string | null }) {
+  return (
+    <Pane className="grid place-items-center p-6">
+      {file === null ? null : <FileBar path={file} />}
+      <Spinner />
+    </Pane>
+  );
+}
 
 function Workspace({
   unit,
@@ -313,6 +385,7 @@ function Workspace({
       ?.querySelector<HTMLElement>(`[data-explorer-toggle="${treeShown ? "show" : "hide"}"]`)
       ?.focus();
   };
+  const { alone, card: cardClass, tree, file } = useLayout(nav, treeShown);
   const pane: PaneProps = {
     unit,
     mounts,
@@ -335,16 +408,10 @@ function Workspace({
         ref={card}
         className={cn(
           "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden own-scroller desk:min-h-96",
-          treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
+          cardClass,
         )}
       >
-        <div
-          className={cn(
-            "flex min-h-0 min-w-0 flex-col @xl/files:border-r",
-            nav.paned && "@max-xl/files:hidden",
-            !treeShown && "@xl/files:hidden",
-          )}
-        >
+        <div className={cn("flex min-h-0 min-w-0 flex-col @xl/files:border-r", tree)}>
           <TreeHead
             onReturn={() => nav.setPaned(true)}
             needle={needle}
@@ -379,14 +446,17 @@ function Workspace({
         <div
           ref={nav.paneRef}
           // An open file edits down to the bottom edge.
-          data-dockless={nav.paned && !nav.shown.folder ? "" : undefined}
-          className={cn(
-            "flex min-h-0 min-w-0 flex-col overflow-y-auto",
-            !nav.paned && "@max-xl/files:hidden",
-          )}
+          data-dockless={nav.paned && !(nav.shown.folder && nav.opening === null) ? "" : undefined}
+          className={cn("flex min-h-0 min-w-0 flex-col overflow-y-auto", file)}
         >
           <FolderViews>
-            <VolumePane {...pane} />
+            <FileScreen value={alone && nav.paned ? { onTree: () => nav.setPaned(false) } : null}>
+              {alone && nav.opening !== null ? (
+                <OpeningFile path={nav.opening} />
+              ) : (
+                <VolumePane {...pane} />
+              )}
+            </FileScreen>
           </FolderViews>
         </div>
         <TransferStatus />
@@ -427,11 +497,7 @@ function Screen({
   const start = gateOf(config, notable.kept);
   switch (screenOf(mounts.length, notable.kept, notable.notables.size)) {
     case "loading":
-      return (
-        <Pane className="grid place-items-center p-6">
-          <Spinner />
-        </Pane>
-      );
+      return <LoadingPane file={link.file} />;
     case "unread":
       return null;
     case "empty":
@@ -499,9 +565,7 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
           onRetry={roots.retry}
         />
       ) : roots.state === "loading" ? (
-        <Pane className="grid place-items-center p-6">
-          <Spinner />
-        </Pane>
+        <LoadingPane file={link.file} />
       ) : (
         <Screen
           unit={unit}

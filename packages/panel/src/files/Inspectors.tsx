@@ -8,14 +8,16 @@ import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { PaneBar } from "../ui/Card.tsx";
-import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
+import { FoldGlyph } from "../ui/FoldGlyph.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { RemoveButton } from "../ui/RemoveButton.tsx";
+import { ROUND } from "../ui/ScreenHeader.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { FileCode } from "./FileCode.tsx";
@@ -37,12 +39,12 @@ function ManagedFacts({
 }) {
   return (
     <div className="shrink-0 text-xs">
-      <div className="flex h-9 items-center gap-1 border-b px-2 text-2xs @xs:gap-1.5 @xs:px-3 @xs:text-xs @sm:gap-2">
+      <div className="flex h-9 items-center gap-1 border-b px-2 text-2xs @xs:gap-1.5 @xs:px-3 @xs:text-xs @sm:gap-2 pointer-coarse:h-11">
         <Popover>
           <PopoverTrigger
             openOnHover
             delay={350}
-            className="flex h-7 items-center gap-1 rounded-md whitespace-nowrap focus-ring"
+            className="touch-target flex h-7 items-center gap-1 rounded-md whitespace-nowrap focus-ring"
           >
             <Icon name="filePen" className="mr-0.5 size-3.5 @max-sm:hidden" />
             <span>
@@ -195,7 +197,7 @@ export function ManagedInspector({
   const [asking, setAsking] = useState<Inspecting>(null);
   const view = useCodeView();
   const mobile = useShell() === "phone";
-  // A phone header has no room for another button beside the path.
+  // A phone's header holds two buttons.
   const remove: ReadonlyArray<MenuEntry> = mobile
     ? [
         {
@@ -220,19 +222,32 @@ export function ManagedInspector({
         <FileMenu
           pin={pin}
           text={file.large ? null : view}
-          entries={[...(file.large ? [] : view.entries), ...remove]}
+          first={
+            <GatedButton
+              gate={write}
+              size="icon"
+              className={ROUND}
+              aria-label="Edit"
+              onClick={() => setAsking("edit")}
+            >
+              <Icon name="edit" />
+            </GatedButton>
+          }
+          entries={remove}
         />
-        <GatedButton
-          gate={write}
-          size={mobile ? "toolbar-icon" : "toolbar"}
-          variant="ghost"
-          aria-label="Edit"
-          className={cn(!mobile && "@max-xs:w-8 @max-xs:px-0")}
-          onClick={() => setAsking("edit")}
-        >
-          <Icon name="edit" />
-          {mobile ? null : <span className="@max-xs:hidden">Edit</span>}
-        </GatedButton>
+        {mobile ? null : (
+          <GatedButton
+            gate={write}
+            size="toolbar"
+            variant="ghost"
+            aria-label="Edit"
+            className="@max-xs:w-8 @max-xs:px-0"
+            onClick={() => setAsking("edit")}
+          >
+            <Icon name="edit" />
+            <span className="@max-xs:hidden">Edit</span>
+          </GatedButton>
+        )}
         {mobile ? null : (
           <RemoveButton
             gate={write}
@@ -298,43 +313,70 @@ export function KeysAside({
   readonly write: Capability;
 }) {
   const [asking, setAsking] = useState<"edit" | "remove" | null>(null);
+  const mobile = useShell() === "phone";
+  const actions = (
+    <>
+      <GatedButton gate={write} size="toolbar" variant="ghost" onClick={() => setAsking("edit")}>
+        <Icon name="edit" />
+        Edit
+      </GatedButton>
+      <RemoveButton
+        gate={write}
+        size="toolbar-icon"
+        label="Stop managing these keys"
+        onClick={() => setAsking("remove")}
+      />
+    </>
+  );
+  const title = (
+    <>
+      <Icon name="key" className="text-muted-foreground" />
+      Managed keys
+      <Badge tone="neutral" className="tabular-nums">
+        {patch.entries.length}
+      </Badge>
+    </>
+  );
+  const applied = `Applied on each start (${patch.format}). Other keys are unchanged.`;
   return (
     <aside
       aria-label="Managed keys"
-      className="flex min-h-0 min-w-0 flex-col border-t xl:border-t-0 xl:border-l"
+      data-slot="managed-keys"
+      className="flex min-h-0 min-w-0 flex-col phone:order-first phone:border-b desk:border-t desk:xl:border-t-0 desk:xl:border-l"
     >
-      <PaneBar className="text-sm font-medium">
-        <Icon name="key" className="text-muted-foreground" />
-        Managed keys
-        <Badge tone="neutral" className="tabular-nums">
-          {patch.entries.length}
-        </Badge>
-        <div className="ml-auto flex shrink-0 toolbar-icons">
-          <GatedButton
-            gate={write}
-            size="toolbar"
-            variant="ghost"
-            onClick={() => setAsking("edit")}
-          >
-            <Icon name="edit" />
-            Edit
-          </GatedButton>
-          <RemoveButton
-            gate={write}
-            size="toolbar-icon"
-            label="Stop managing these keys"
-            onClick={() => setAsking("remove")}
-          />
-        </div>
-      </PaneBar>
-      <ScrollArea className="flex-1">
-        <div className="px-4">
-          <PatchEntries patch={patch} />
-        </div>
-      </ScrollArea>
-      <p className="mt-auto shrink-0 border-t px-4 py-2.5 text-xs text-muted-foreground">
-        Applied on each start ({patch.format}). Other keys are unchanged.
-      </p>
+      {mobile ? (
+        // The text is what the screen is for: what is managed in it waits folded above.
+        <Disclosure.Root>
+          <div className="flex items-center pr-1.5">
+            <Disclosure.Trigger className="group flex h-11 min-w-0 flex-1 items-center gap-2 pr-1 pl-4 text-sm font-medium focus-ring-inset">
+              {title}
+              <FoldGlyph className="ml-auto" />
+            </Disclosure.Trigger>
+            {actions}
+          </div>
+          <Disclosure.Panel>
+            <div className="max-h-64 overflow-y-auto border-t px-4">
+              <PatchEntries patch={patch} />
+              <p className="border-t py-2.5 text-xs text-muted-foreground">{applied}</p>
+            </div>
+          </Disclosure.Panel>
+        </Disclosure.Root>
+      ) : (
+        <>
+          <PaneBar className="text-sm font-medium">
+            {title}
+            <div className="ml-auto flex shrink-0 toolbar-icons">{actions}</div>
+          </PaneBar>
+          <ScrollArea className="flex-1">
+            <div className="px-4">
+              <PatchEntries patch={patch} />
+            </div>
+          </ScrollArea>
+          <p className="mt-auto shrink-0 border-t px-4 py-2.5 text-xs text-muted-foreground">
+            {applied}
+          </p>
+        </>
+      )}
       {asking === "edit" ? (
         <PatchDialog unit={unit} patch={patch} onClose={() => setAsking(null)} />
       ) : null}

@@ -27,7 +27,8 @@ export function Filters({
 }) {
   const counts = countsOf(notables);
   return (
-    <span className="ml-auto flex flex-wrap items-center gap-0.5">
+    // Alone on a row, they answer a finger without reaching into the bar above.
+    <span className="ml-auto flex flex-wrap items-center gap-0.5 pointer-coarse:min-h-11">
       {FILTERS.filter((each) => counts[each] > 0 || filter === each).map((each) => (
         <Tooltip key={each}>
           <TooltipTrigger

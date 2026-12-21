@@ -34,6 +34,7 @@ export function RestartNotice({
   return (
     <button
       type="button"
+      data-screen-notice=""
       aria-haspopup="dialog"
       onClick={onReview}
       className={cn(

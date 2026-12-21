@@ -14,6 +14,7 @@ import type { Schemas } from "../api/client.ts";
 import { replacedEntries, useExtractArchive } from "../api/files.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { cn } from "../ui/cn.ts";
 import { copy } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Table, Td, Tr, type Column } from "../ui/DataTable.tsx";
@@ -54,6 +55,57 @@ const SORTS: SortValues<Entry> = {
   Modified: (entry: Entry) => Date.parse(entry.modifiedAt),
 };
 
+/** What a phone's list can be sorted by. `null`: by name with the folders first, as it opens. */
+const ORDERS: ReadonlyArray<{ readonly label: string; readonly sort: Sort | null }> = [
+  { label: "Name, A to Z", sort: null },
+  { label: "Name, Z to A", sort: { by: "Name", descending: true } },
+  { label: "Newest first", sort: { by: "Modified", descending: true } },
+  { label: "Oldest first", sort: { by: "Modified", descending: false } },
+  { label: "Largest first", sort: { by: "Size", descending: true } },
+  { label: "Smallest first", sort: { by: "Size", descending: false } },
+];
+
+const orderOf = (sort: Sort | null) =>
+  ORDERS.find((each) => each.sort?.by === sort?.by && each.sort?.descending === sort?.descending) ??
+  ORDERS[0];
+
+/** A phone's rows have no columns to head: this says how they are sorted, and changes it. */
+function SortBar({
+  sort,
+  covered,
+  onSort,
+}: {
+  readonly sort: Sort | null;
+  /** By the selection bar, which leaves the keyboard nothing to land on here. */
+  readonly covered: boolean;
+  readonly onSort: (sort: Sort | null) => void;
+}) {
+  const current = orderOf(sort);
+  return (
+    <div
+      inert={covered}
+      className="hidden h-11.25 shrink-0 items-center border-b px-2 phone:@max-lg:flex"
+    >
+      <Menu
+        label={`Sort: ${current?.label}`}
+        className="touch-target inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground"
+        trigger={
+          <>
+            <Icon name="sort" className="size-3.5" />
+            {current?.label}
+          </>
+        }
+        entries={ORDERS.map((each) => ({
+          key: each.label,
+          label: each.label,
+          checked: each === current,
+          onSelect: () => onSort(each.sort),
+        }))}
+      />
+    </div>
+  );
+}
+
 interface FolderView {
   readonly top: number;
   readonly sort: Sort | null;
@@ -93,6 +145,7 @@ const useFolderView = (directory: string) => {
       sort: view.sort,
       toggle: (by: string) => setView({ ...view, top: 0, sort: nextSort(view.sort, by) }),
     },
+    order: (sort: Sort | null) => setView({ ...view, top: 0, sort }),
   };
 };
 
@@ -190,6 +243,12 @@ function Row({
           ) : null}
         </div>
       </Td>
+      {/* Beside the name, which alone gives it room: nothing else moves as it comes and goes. */}
+      {modes ? (
+        <Td className="text-xs text-muted-foreground @max-lg:order-1">
+          <EntryPermissions entry={entry} />
+        </Td>
+      ) : null}
       <Td className="text-xs text-muted-foreground @max-lg:empty:hidden pointer-coarse:pointer-events-none">
         {hasSize(entry) ? (
           <span className="relative">
@@ -197,14 +256,15 @@ function Row({
           </span>
         ) : null}
       </Td>
-      <Td className="text-xs whitespace-nowrap text-muted-foreground pointer-coarse:pointer-events-none">
+      <Td
+        className={cn(
+          "text-xs whitespace-nowrap text-muted-foreground pointer-coarse:pointer-events-none",
+          // A phone's line has no room for both, and a second line would push every row below.
+          modes && "@max-md:hidden",
+        )}
+      >
         <Time className="relative pointer-coarse:no-underline" at={entry.modifiedAt} />
       </Td>
-      {modes ? (
-        <Td className="text-xs text-muted-foreground">
-          <EntryPermissions entry={entry} />
-        </Td>
-      ) : null}
       <Td className="relative text-right @max-lg:absolute @max-lg:top-1/2 @max-lg:right-1.5 @max-lg:-translate-y-1/2">
         <Menu
           label={`Actions for ${entry.name}`}
@@ -450,7 +510,7 @@ export function FolderEntries({
   readonly onAct: (pending: Pending) => void;
 }) {
   const { entries, hidden, dotCount } = visibleOf(listing.entries, directory, dotted, kept);
-  const { viewport, modes, toggleModes, sorting } = useFolderView(directory);
+  const { viewport, modes, toggleModes, sorting, order } = useFolderView(directory);
   const initial = sorted(entries);
   const { sort } = sorting;
   const by = sort === null ? undefined : SORTS[sort.by];
@@ -461,7 +521,11 @@ export function FolderEntries({
   const clear = () => {
     selection.clear();
     // The bar leaves with the selection: keep the keyboard in the list.
-    const top = viewport.current?.querySelector("thead")?.getBoundingClientRect().bottom ?? 0;
+    // A phone's list has no head to stand below.
+    const top = Math.max(
+      viewport.current?.getBoundingClientRect().top ?? 0,
+      viewport.current?.querySelector("thead")?.getBoundingClientRect().bottom ?? 0,
+    );
     const boxes = viewport.current?.querySelectorAll<HTMLElement>("tbody [role=checkbox]") ?? [];
     [...boxes]
       .find((box) => box.getBoundingClientRect().top >= top)
@@ -490,6 +554,9 @@ export function FolderEntries({
             onDelete={() => onAct({ kind: "deleteMany", entries: picked })}
           />
         )}
+        {entries.length === 0 ? null : (
+          <SortBar sort={sort} covered={picked.length > 0} onSort={order} />
+        )}
         <ScrollArea viewportRef={viewport} className="flex-1" viewportClassName="*:flow-root">
           {entries.length === 0 ? (
             <EmptyState
@@ -500,13 +567,13 @@ export function FolderEntries({
             />
           ) : (
             <Table
-              className="table-fixed @max-lg:compact-sort"
+              className="table-fixed @max-lg:compact-sort phone:@max-lg:[&>thead]:hidden"
               columns={[
                 selectColumn(selection, rows.length),
                 "Name",
+                ...(modes ? [{ label: "Permissions", className: "w-36 @max-lg:sr-only" }] : []),
                 { label: "Size", className: "w-24" },
                 { label: "Modified", className: "w-25" },
-                ...(modes ? [{ label: "Permissions", className: "w-36 @max-lg:sr-only" }] : []),
                 {
                   label: "Actions",
                   hidden: true,

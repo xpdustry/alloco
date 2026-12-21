@@ -5,7 +5,14 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { Schemas } from "../src/api/client.ts";
-import { patchJson, type WorkerNode, withToken } from "./harness.ts";
+import {
+  manageKeys,
+  openChangedFile,
+  patchJson,
+  setSimulatedKeyboardHeight,
+  type WorkerNode,
+  withToken,
+} from "./harness.ts";
 import { headOf, probeLook, probeRhythm } from "./rhythm.ts";
 import { test, waitUntilSettled } from "./visualHelpers.ts";
 
@@ -86,6 +93,36 @@ for (const [area, screens] of Object.entries(AREAS)) {
     }
   });
 }
+
+test(
+  "keeps one rhythm on a folder and an open file, changed and typed in",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    await manageKeys(page);
+    const { width = 0, height = 0 } = page.viewportSize() ?? {};
+    const phone = width < 768;
+    const widths = phone ? [width, 360, 320] : [1920, 1024, 800];
+    const measure = async (what: string) => {
+      for (const each of widths) {
+        await page.setViewportSize({ width: each, height });
+        await waitUntilSettled(page);
+        expect.soft(await problemsOn(page), `${what} at ${each}px`).toEqual([]);
+      }
+    };
+    await page.goto(`${node.paperPath}/files?path=${encodeURIComponent("/data/logs")}`);
+    await expect(page.getByRole("button", { name: "latest.log", exact: true })).toBeVisible();
+    await measure("a folder");
+    await page.getByRole("button", { name: "latest.log", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: /^Contents of/u })).toBeVisible();
+    await measure("an open file");
+    await openChangedFile(page, node);
+    await measure("a changed file");
+    if (!phone) return;
+    await setSimulatedKeyboardHeight(page, 400);
+    await expect(page.getByRole("toolbar", { name: "Typing keys" })).toBeVisible();
+    await measure("a file being typed in");
+  },
+);
 
 test(
   "keeps one rhythm on runs, open operations and files without volumes",

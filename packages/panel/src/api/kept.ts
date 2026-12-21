@@ -44,6 +44,10 @@ const keptDrafts = sessionDrafts(keptFamily);
 
 export const forgetKept = () => keptDrafts.clear();
 
+/** Whether `person` has unsaved text for a file, wherever the file itself went. */
+export const hasKept = (person: string, unit: string, path: string) =>
+  keptDrafts.read(keyOf(person, unit, path)) !== null;
+
 export const useKeptDraft = (person: string | undefined, unit: string, path: string) => {
   return useSessionDraft(keptDrafts, person === undefined ? null : keyOf(person, unit, path), null);
 };

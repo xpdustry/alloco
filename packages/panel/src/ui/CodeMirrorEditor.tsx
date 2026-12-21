@@ -1,4 +1,15 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentLess,
+  indentMore,
+  indentWithTab,
+  redo,
+  redoDepth,
+  undo,
+  undoDepth,
+} from "@codemirror/commands";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import {
   closeSearchPanel,
@@ -47,7 +58,29 @@ export interface CodeHandle {
   readonly find: () => void;
   readonly focus: () => void;
   readonly insert: (text: string) => void;
+  /** Writes `text` as if a keyboard had. */
+  readonly type: (text: string) => void;
+  readonly undo: () => void;
+  readonly redo: () => void;
+  readonly indent: () => void;
+  readonly outdent: () => void;
 }
+
+/** Whether there is an edit to take back, or one to do again. */
+export interface EditSteps {
+  readonly undo: boolean;
+  readonly redo: boolean;
+}
+
+const stepsOf = (state: EditorState): EditSteps => ({
+  undo: undoDepth(state) > 0,
+  redo: redoDepth(state) > 0,
+});
+
+const changesSteps = ({ startState, state }: ViewUpdate) => {
+  const [before, after] = [stepsOf(startState), stepsOf(state)];
+  return before.undo !== after.undo || before.redo !== after.redo;
+};
 
 interface Props {
   readonly id?: string | undefined;
@@ -64,6 +97,7 @@ interface Props {
   readonly onChange: (text: string) => void;
   /** The editor showing a window of a larger file, once mounted; `null` once gone. */
   readonly onWindow: (window: CodeWindow | null) => void;
+  readonly onSteps?: ((steps: EditSteps) => void) | undefined;
 }
 
 /** A document this long is searched once typing pauses, not on every key. */
@@ -149,6 +183,28 @@ const reveal = (from: number, to = from) =>
       (window.visualViewport?.height ?? document.documentElement.clientHeight) < 480 ? 4 : 64,
   });
 
+const handleOf = (current: () => EditorView | null, find: () => void): CodeHandle => {
+  const run = (command: (editor: EditorView) => unknown) => () => {
+    const editor = current();
+    if (editor !== null) command(editor);
+  };
+  const put = (userEvent: string) => (text: string) =>
+    run((editor) => {
+      if (editor.state.readOnly) return;
+      editor.dispatch({ ...editor.state.replaceSelection(text), scrollIntoView: true, userEvent });
+    })();
+  return {
+    find,
+    focus: run((editor) => editor.focus()),
+    insert: put("input.insert"),
+    type: put("input.type"),
+    undo: run(undo),
+    redo: run(redo),
+    indent: run(indentMore),
+    outdent: run(indentLess),
+  };
+};
+
 /** The search a find bar opens on: the selected text, read as literal text, never a pattern. */
 const openedFind = (
   find: Find,
@@ -206,11 +262,14 @@ const recounts = (update: ViewUpdate) =>
 
 /**
  * Where the page scrolls the editor (phones), the screen's header and the find bar stick to the top
- * of the scroll area: reveal the caret and matches below them, not under them.
+ * of the scroll area: reveal the caret and matches below them, not under them. An editor that scrolls
+ * its own text has them above it, and may keep room at its foot for what the first change brings.
  */
-const belowStuckBars = EditorView.scrollMargins.of((view) => {
+const betweenBars = EditorView.scrollMargins.of((view) => {
   const host = view.dom.parentElement;
   if (host === null) return null;
+  if (view.scrollDOM.scrollHeight > view.scrollDOM.clientHeight + 1)
+    return { bottom: Number.parseFloat(getComputedStyle(host).scrollMarginBottom) || 0 };
   const bar = host.parentElement?.querySelector<HTMLElement>(":scope > [role=search]");
   const stuck = bar && getComputedStyle(bar).position === "sticky" ? bar.offsetHeight : 0;
   // The host's own margin resolves the header's height, a calc(), to pixels.
@@ -252,7 +311,7 @@ const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
     },
   }),
   codeTheme,
-  belowStuckBars,
+  betweenBars,
   EditorView.updateListener.of(hooks.updated),
 ];
 
@@ -282,6 +341,7 @@ export function CodeMirrorEditor(props: Props) {
     revision,
     onChange,
     onWindow,
+    onSteps,
   } = props;
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -320,19 +380,12 @@ export function CodeMirrorEditor(props: Props) {
     recount(next);
   };
 
-  useImperativeHandle(props.ref, () => ({
-    find: () => openFind(false),
-    focus: () => view.current?.focus(),
-    insert: (text) => {
-      const editor = view.current;
-      if (editor === null || editor.state.readOnly) return;
-      editor.dispatch({
-        ...editor.state.replaceSelection(text),
-        scrollIntoView: true,
-        userEvent: "input.insert",
-      });
-    },
-  }));
+  useImperativeHandle(props.ref, () =>
+    handleOf(
+      () => view.current,
+      () => openFind(false),
+    ),
+  );
 
   const closeFind = () => {
     clearTimeout(pause.current);
@@ -405,6 +458,7 @@ export function CodeMirrorEditor(props: Props) {
   });
 
   const updated = useEffectEvent((update: ViewUpdate) => {
+    if (changesSteps(update)) onSteps?.(stepsOf(update.state));
     if (update.docChanged) anchor.current = update.changes.mapPos(anchor.current);
     if (update.docChanged && !update.transactions.some((each) => each.annotation(external))) {
       const next = update.state.doc.toString();
@@ -480,6 +534,7 @@ export function CodeMirrorEditor(props: Props) {
     emitted.current = [];
     anchor.current = 0;
     editor.setState(stateOf(props, { command, updated }, editor.dom));
+    onSteps?.(stepsOf(editor.state));
     editor.scrollDOM.scrollTo({ top: 0, left: 0 });
     if (!open) return;
     openSearchPanel(editor);
@@ -523,7 +578,10 @@ export function CodeMirrorEditor(props: Props) {
 
   return (
     <>
-      <div ref={host} className="min-h-24 flex-1 scroll-mt-screen overflow-hidden" />
+      <div
+        ref={host}
+        className="min-h-24 flex-1 scroll-mt-screen scroll-mb-(--editor-foot,0px) overflow-hidden"
+      />
       {open ? (
         <CodeFindBar
           find={find}

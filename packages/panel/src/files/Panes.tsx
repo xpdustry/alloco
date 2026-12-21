@@ -30,7 +30,7 @@ function Unreadable({
   readonly onClose: () => void;
 }) {
   return (
-    <section aria-label={path} className="flex min-h-0 min-w-0 flex-col">
+    <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={onClose}>
         <FileMenu pin={pin} entries={entries} />
       </FileHeader>
@@ -73,8 +73,11 @@ function EditorWithKeys({
   return (
     <div
       className={cn(
-        "grid min-h-0 min-w-0 flex-1",
-        patch === null ? "grid-rows-1" : "grid-rows-keys xl:grid-cols-keys xl:grid-rows-1",
+        // On a phone they fold into a strip above the text.
+        "min-h-0 min-w-0 flex-1 phone:flex phone:flex-col desk:grid",
+        patch === null
+          ? "desk:grid-rows-1"
+          : "desk:grid-rows-keys desk:xl:grid-cols-keys desk:xl:grid-rows-1",
       )}
     >
       {browsable && shown.hidden !== true ? (

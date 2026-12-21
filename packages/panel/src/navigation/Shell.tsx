@@ -277,6 +277,8 @@ interface Shown extends Pick<ReturnType<typeof metaOf>, "depth" | "root"> {
   readonly section: string;
   /** The folder or file open in Files, empty at the top of the first volume. */
   readonly folder: string;
+  /** Whether that is a file, which has the header to itself. */
+  readonly file: boolean;
   readonly idx: number;
 }
 
@@ -305,13 +307,14 @@ const ALL_BUT_PRINT = `[data-screen-title], [data-screen-header] [data-section-n
 
 /**
  * Moves a phone's new place in under the header's print, which stays put like the dock. A section or
- * a folder changes only what is below the header. A page that loads meanwhile takes over from its
+ * a folder changes only what is below the header, a file its title too. A page that loads meanwhile takes over from its
  * placeholder midway. It takes taps from its first frame, which a view transition would swallow until
  * it ends. Returns what stops it.
  */
 const moveIn = (screen: HTMLElement, from: Shown, to: Shown) => {
   if (globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const direction = directionOf(from, to);
+  const titled = from.key !== to.key || from.file || to.file;
   const moving = new Map<Element, Animation>();
   let latest: Animation | undefined;
   const join = () => {
@@ -320,9 +323,7 @@ const moveIn = (screen: HTMLElement, from: Shown, to: Shown) => {
       return;
     }
     const reached = latest?.currentTime ?? 0;
-    for (const part of screen.querySelectorAll(
-      from.key === to.key ? BELOW_HEADER : ALL_BUT_PRINT,
-    )) {
+    for (const part of screen.querySelectorAll(titled ? ALL_BUT_PRINT : BELOW_HEADER)) {
       if (moving.has(part)) continue;
       latest = part.animate(
         {
@@ -608,6 +609,7 @@ const useScreen = (
   const search = useRouteSearch();
   const query = new URLSearchParams(search);
   const section = query.get("tab") ?? "";
+  const file = query.has("file");
   const folder = query.get("file") ?? query.get("path") ?? "";
   const screen = useRef<HTMLDivElement>(null);
   const focusedKey = useRef(shownKey);
@@ -653,13 +655,13 @@ const useScreen = (
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- animates the new place in once it commits, before it paints.
   useLayoutEffect(() => {
     if (!mobile) return;
-    return enter({ key: shownKey, path: shownPath, section, folder, depth, root });
-  }, [shownKey, shownPath, section, folder, depth, root, mobile]);
+    return enter({ key: shownKey, path: shownPath, section, folder, file, depth, root });
+  }, [shownKey, shownPath, section, folder, file, depth, root, mobile]);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- after the motion has read the last place, notes the one now on show and its history entry, which can change alone.
   useLayoutEffect(() => {
     if (pending) return;
     const { idx } = currentEntry();
-    last.current = { key: shownKey, path: shownPath, section, folder, depth, root, idx };
+    last.current = { key: shownKey, path: shownPath, section, folder, file, depth, root, idx };
   });
   return { screen, viewport };
 };
