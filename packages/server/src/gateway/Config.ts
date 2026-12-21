@@ -122,6 +122,12 @@ const ACCESS_ROLL = { roll_size_mb: 25, roll_keep: 5, roll_keep_days: 7 };
 const TLS_ROLL = { roll_size_mb: 1, roll_keep: 1 };
 /** Grace period before Caddy closes open WebSockets after a config reload. */
 const STREAM_CLOSE_DELAY = "24h";
+/**
+ * Caddy's own default is 16 KiB, which a few accounts' worth of cookies outgrow. Over HTTP/2 and
+ * HTTP/3 one connection can hold this much for each of its open streams, so it stays far below
+ * Go's 1 MiB.
+ */
+const MAX_HEADER_BYTES = 64 * 1024;
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -423,6 +429,7 @@ export const render = (desired: Desired): Rendered => {
       servers: {
         [SERVER]: {
           listen: [":443"],
+          max_header_bytes: MAX_HEADER_BYTES,
           routes: [
             stripForged(cloudflare),
             ...panelRoute,
