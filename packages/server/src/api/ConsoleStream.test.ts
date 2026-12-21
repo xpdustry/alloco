@@ -3,6 +3,7 @@ import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -375,6 +376,53 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
 
         yield* printLine(scene, "still here");
         yield* expectNext(client, { type: "line", text: "still here" });
+      }),
+    );
+
+    it.effect(
+      "refuses a command queued behind a stalled write once console.send is taken away",
+      withConsole(function* (scene, world) {
+        const membership = yield* inviteBob(
+          scene.send,
+          scene.cookie,
+          Access.orgScope(world.org),
+          Access.OPERATOR_ROLE_ID,
+        );
+        const bob = yield* signIn(scene.send, "bob");
+        const path = `/v1/units/${scene.unit.id}/console`;
+        const client = yield* open(scene, path, { cookie: bob });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+
+        // The server stops reading its stdin with a line half written.
+        const stalled = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const first = yield* scene.broker
+          .write(
+            scene.unit.id,
+            "save-all",
+            Deferred.succeed(stalled, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(Effect.void),
+            ),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(stalled);
+        yield* client.say({ type: "command", line: "op bob" });
+        const posted = yield* scene.send
+          .post(`${path}/commands`, bob, { command: "deop admin" })
+          .pipe(Effect.forkScoped);
+        yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
+
+        yield* scene.send.patch(`/v1/memberships/${membership.id}`, scene.cookie, {
+          roleId: Access.VIEWER_ROLE_ID,
+        });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(first);
+        yield* expectNext(client, { type: "line", text: "save-all" });
+        yield* expectNext(client, { type: "error", code: "forbidden" });
+        assert.strictEqual((yield* Fiber.join(posted)).status, 403);
+        yield* expectStdin(scene, "save-all\n");
+        assert.isEmpty(yield* senders(scene));
       }),
     );
 

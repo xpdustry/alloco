@@ -57,6 +57,8 @@ type Ending = typeof Ending.Type;
 
 class Stopped extends Schema.TaggedError<Stopped>()("Stopped", { ending: Ending }) {}
 
+class Refused extends Schema.TaggedError<Refused>()("Refused", {}) {}
+
 const CLOSES: Readonly<Record<Exclude<Ending, "left">, Socket.CloseEvent>> = {
   revoked: new Socket.CloseEvent(1008, "forbidden"),
   expired: new Socket.CloseEvent(1008, "expired"),
@@ -217,26 +219,30 @@ export const serve = Effect.fnUntraced(function* (
     const frame = decodeCommand(text);
     if (Option.isNone(frame)) return yield* send(refusal("invalid_frame"));
     if ((yield* mayWrite) === null) return yield* send(refusal("forbidden"));
-    const file = yield* admit;
-    if (file === null) return yield* send(refusal("forbidden"));
-    const sendWrite = (filing: NonNullable<Sending["file"]>) =>
-      Effect.map(
-        broker.write(session.unitId, frame.value.line, filing(frame.value.line)),
-        (seq): Console.ConsoleServerFrame => ({ type: "sent", seq }),
-      );
-    const sent = yield* sendWrite(file).pipe(
+    if ((yield* admit) === null) return yield* send(refusal("forbidden"));
+    const { line } = frame.value;
+    // Weighed again once the line's turn at stdin comes: its sender may lose the right while queued.
+    const stillMay = Effect.flatMap(mayWrite, (filing) =>
+      filing === null ? Refused.make() : Effect.succeed(filing(line)),
+    );
+    const sendWrite = Effect.map(
+      broker.write(session.unitId, line, stillMay),
+      (seq): Console.ConsoleServerFrame => ({ type: "sent", seq }),
+    );
+    const sent = yield* sendWrite.pipe(
       Effect.catchTags({
         ConsoleNotAttached: () =>
           Effect.flatMap(broker.awaitAttached(session.unitId, ATTACH_WAIT_MS), (attached) => {
             if (!attached) return Effect.succeed(refusal("not_attached"));
             return Effect.flatMap(admit, (allowed) =>
-              allowed === null ? Effect.succeed(refusal("forbidden")) : sendWrite(allowed),
+              allowed === null ? Effect.succeed(refusal("forbidden")) : sendWrite,
             );
           }),
       }),
       Effect.catchTags({
         ConsoleNotAttached: () => Effect.succeed(refusal("not_attached")),
         ConsoleWriteFailed: () => Effect.succeed(refusal("write_failed")),
+        Refused: () => Effect.succeed(refusal("forbidden")),
       }),
     );
     yield* send(sent);

@@ -67,14 +67,17 @@ interface Shape {
   readonly subscribers: (unitId: string) => Effect.Effect<number>;
   /**
    * Appends a trailing newline if absent, records the stdin echo, writes to the container, and
-   * returns its `seq`. `onSend` runs just before the write, whatever then becomes of it, and not
-   * for a caller gone before that: their line never reaches the server. It must not wait.
+   * returns its `seq`. `onSend` is weighed once the line's turn at stdin comes, against the run
+   * attached then: its failure keeps the line from stdin, as a sender may lose the right while
+   * queued. It holds up every line after, so it must not wait on more than a read. What it answers
+   * runs just before the write, whatever then becomes of it, and not for a caller gone before
+   * that: their line never reaches the server. It must not wait.
    */
-  readonly write: (
+  readonly write: <E = never>(
     unitId: string,
     line: string,
-    onSend?: Effect.Effect<void>,
-  ) => Effect.Effect<number, ConsoleNotAttached | ConsoleWriteFailed>;
+    onSend?: Effect.Effect<Effect.Effect<void>, E>,
+  ) => Effect.Effect<number, ConsoleNotAttached | ConsoleWriteFailed | E>;
   /** Resolves with the first stdout/stderr line containing `text`, scanning ring history after `afterSeq` before watching live output. */
   readonly waitForLine: (
     unitId: string,
@@ -413,17 +416,23 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     Effect.sync(() => units.get(unitId)?.subscribers ?? 0);
 
   // Reads `state.run` without taking `state.lock` so a blocked stdin write cannot stall attach or detach.
-  const write: Shape["write"] = (unitId, line, onSend = Effect.void) =>
+  const write: Shape["write"] = <E>(
+    unitId: string,
+    line: string,
+    onSend: Effect.Effect<Effect.Effect<void>, E> = Effect.succeed(Effect.void),
+  ) =>
     Effect.suspend(() => {
       const state = units.get(unitId);
       if (state === undefined) return Effect.fail(ConsoleNotAttached.make({ unitId }));
       return state.stdin.withPermit(
         Effect.gen(function* () {
+          const sent = yield* onSend;
+          // Read after `onSend`: the server may restart while it is weighed.
           const run = state.run;
           if (run === undefined || run.ended) return yield* ConsoleNotAttached.make({ unitId });
           const text = Str.endsWith("\n")(line) ? line.slice(0, -1) : line;
           const [echo] = yield* record(unitId, state, run, [{ stream: "stdin", text }]);
-          yield* onSend;
+          yield* sent;
           yield* run.session.write(encoder.encode(`${text}\n`)).pipe(
             Effect.mapError((error) => ConsoleWriteFailed.make({ unitId, detail: error.message })),
             Effect.timeoutOrElse({
