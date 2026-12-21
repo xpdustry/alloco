@@ -249,16 +249,28 @@ export const boxOf = async (locator: Locator) => {
   return box!;
 };
 
-/** Simulates a mobile soft keyboard shrinking `window.visualViewport.height`, or restores it when `null`. */
-export const setSimulatedKeyboardHeight = async (page: Page, height: number | null) => {
-  await page.evaluate((nextHeight) => {
+/** Simulates a soft keyboard shrinking and panning only the visual viewport, or closes it with `null`. */
+export const setSimulatedKeyboard = async (
+  page: Page,
+  visible: { readonly height: number; readonly top?: number } | null,
+) => {
+  await page.evaluate((next) => {
     const view = window.visualViewport;
     if (view === null) return;
-    if (nextHeight === null) Reflect.deleteProperty(view, "height");
-    else Object.defineProperty(view, "height", { value: nextHeight, configurable: true });
+    if (next === null) {
+      Reflect.deleteProperty(view, "height");
+      Reflect.deleteProperty(view, "offsetTop");
+    } else {
+      Object.defineProperty(view, "height", { value: next.height, configurable: true });
+      Object.defineProperty(view, "offsetTop", { value: next.top ?? 0, configurable: true });
+    }
     view.dispatchEvent(new Event("resize"));
-  }, height);
+  }, visible);
 };
+
+/** Only the visible height, with the page not panned. */
+export const setSimulatedKeyboardHeight = (page: Page, height: number | null) =>
+  setSimulatedKeyboard(page, height === null ? null : { height });
 
 /** Intercepts matching GET replies, mutates the parsed JSON payload in place, and fulfills. */
 export const patchJson = <T>(

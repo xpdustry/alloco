@@ -557,7 +557,7 @@ export function RecipeEditorView({
   return (
     <EditorContext value={editor}>
       <div
-        className="flex min-w-0 flex-col gap-4 phone:grow phone:pt-3 desk:gap-6"
+        className="flex min-w-0 flex-col gap-4 phone:grow phone:pt-safe-3 desk:gap-6"
         onKeyDown={(event) => {
           if (!isSaveShortcut(event) || editor.readOnly) return;
           event.preventDefault();

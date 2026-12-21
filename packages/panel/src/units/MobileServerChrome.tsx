@@ -96,7 +96,7 @@ export function MobileServerHeader({
   const activePrimary: PrimaryMobileTab = moreOpen || isSecondaryServerTab(tab) ? "more" : tab;
 
   return (
-    <header className="@container/header sticky top-0 z-20 shrink-0 bg-background/95 backdrop-blur">
+    <header className="@container/header sticky top-0 z-20 shrink-0 bg-background/95 pt-safe backdrop-blur tight:hidden">
       <div className="flex min-h-13 items-center gap-1 pt-1 pr-3.5 pl-1.5">
         <Link
           to={paths.project(org, unit.projectId)}
@@ -261,7 +261,7 @@ export function MobileServerDock({
   const consoleLabel = consoleOf(unit).label;
 
   return (
-    <div className="sticky bottom-0 z-20 shrink-0 bg-background">
+    <div className="sticky bottom-0 z-20 shrink-0 bg-background in-data-keyboard:hidden">
       <RestartNotice unit={unit} mobile onReview={onPower} />
       <div
         role="region"

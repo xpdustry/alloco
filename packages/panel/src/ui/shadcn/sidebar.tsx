@@ -173,7 +173,7 @@ function Sidebar({
           )}
         <Drawer.Portal>
           <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 phone-sidebar-backdrop" />
-          <Drawer.Viewport className="fixed inset-0 z-50 flex">
+          <Drawer.Viewport className="fixed inset-0 z-50 flex px-safe">
             <Drawer.Popup
               {...props}
               dir={dir}
@@ -223,7 +223,7 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-250 ease-out group-data-[state=collapsed]:delay-35 data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] motion-reduce:transition-none motion-reduce:delay-0 desk:flex",
+          "absolute inset-y-0 z-10 hidden w-(--sidebar-width) transition-[left,right,width] duration-250 ease-out group-data-[state=collapsed]:delay-35 data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] motion-reduce:transition-none motion-reduce:delay-0 desk:flex",
           variant === "inset"
             ? "overflow-clip p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))] group-data-[collapsible=icon]:px-0"
             : variant === "floating"

@@ -377,7 +377,7 @@ function MobileTopBar({
     <>
       <header
         data-chrome-bar=""
-        className="relative z-20 flex h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pointer-coarse:gap-2"
+        className="relative z-20 flex min-h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pt-safe pointer-coarse:gap-2 tight:hidden"
       >
         <title>{`${current} - alloco`}</title>
         <SidebarTrigger />
@@ -634,7 +634,10 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const { screen, viewport } = useScreen(me, shown, shownPath, leaving, mobile);
   return (
     <MeContext value={me}>
-      <SidebarProvider drilled={inSettings(route)} className="h-dvh overflow-hidden">
+      <SidebarProvider
+        drilled={inSettings(route)}
+        className="visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe"
+      >
         <SkipLink />
         <Stream key="me" scope="me" cursor={me.cursor} />
         {org === null ? null : <OrgStream key={org} org={org} />}

@@ -12,9 +12,7 @@ import {
   useReadsMounts,
   volumesQuery,
 } from "../api/storage.ts";
-import { useMobileKeyboard } from "../console/mobileKeyboard.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
-import { useShell } from "../navigation/shell.ts";
 import { useFilePins, useTogglePin } from "../pins/pins.ts";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
@@ -473,10 +471,6 @@ const mountsOf = (
     : { state: "loaded", data: [] };
 
 export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
-  const mobile = useShell() === "phone";
-  const workspace = useRef<HTMLDivElement>(null);
-  const [focused, setFocused] = useState(false);
-  const { inset } = useMobileKeyboard(mobile, workspace, focused);
   const files = useCapability({ action: "files.read", targets: { unit: unit.id } });
   const browsable = asksFor(files);
   const roots = mountsOf(useQuery({ ...fileRootsQuery(unit.id), enabled: browsable }), browsable);
@@ -494,15 +488,7 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const [asking, setAsking] = useState<ManagePrompt>(null);
   const link: FileLink = { path: useSearchParam("path"), file: useSearchParam("file") };
   return (
-    <div
-      ref={workspace}
-      className="@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7"
-      style={inset ? { paddingBottom: inset } : undefined}
-      onFocus={(event) =>
-        setFocused(event.target.isContentEditable || event.target instanceof HTMLInputElement)
-      }
-      onBlur={() => setFocused(false)}
-    >
+    <div className="@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7">
       <Unread kept={notable.kept} />
       {roots.state === "failed" ? (
         <ProblemBanner

@@ -73,7 +73,7 @@ export function FileHeader({
     </Button>
   );
   return (
-    <HeaderBar className="@container gap-1 px-2 phone:gap-0 phone:px-1">
+    <HeaderBar className="@container gap-1 px-2 phone:gap-0 phone:px-1 tight:not-focus-within:hidden">
       {mobile ? close : back}
       <FilePath path={path} />
       <div className="flex shrink-0 toolbar-icons">

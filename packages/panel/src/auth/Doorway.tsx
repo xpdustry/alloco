@@ -16,8 +16,8 @@ export function Doorway({
   readonly wide?: boolean;
 }) {
   return (
-    <ScrollArea className="h-dvh">
-      <main className="grid min-h-dvh place-items-center sm:px-4 sm:py-8">
+    <ScrollArea className="visible-frame inset-x-0 px-safe">
+      <main className="grid min-h-full place-items-center sm:px-4 sm:py-8">
         <div
           className={cn(
             "w-full min-w-0 overflow-clip text-sm max-sm:self-start sm:rounded-xl sm:bg-card sm:ring-1 sm:ring-foreground/10",

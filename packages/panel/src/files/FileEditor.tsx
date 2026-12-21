@@ -296,7 +296,7 @@ function EditorActions({
 }) {
   const saving = savingOf(action);
   return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 border-t px-2">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 border-t px-2 tight:not-focus-within:hidden">
       {dirty ? (
         <div className="flex items-center gap-1">
           <span

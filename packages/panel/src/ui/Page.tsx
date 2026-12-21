@@ -127,7 +127,7 @@ export function Page({
       {compactHeader || (
         <header
           className={cn(
-            "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between phone:gap-2 phone:px-4 phone:pt-3 phone:pb-1",
+            "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between phone:gap-2 phone:px-4 phone:pt-safe-3 phone:pb-1",
             headerClassName,
           )}
         >

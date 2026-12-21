@@ -136,7 +136,7 @@ export function BottomSheet({
           >
             <header
               data-base-ui-swipe-ignore={dismissible ? undefined : ""}
-              className="shrink-0 touch-none px-4 pt-2 select-none"
+              className="shrink-0 touch-none px-4 pt-2 select-none tight:not-focus-within:hidden"
             >
               <div
                 aria-hidden
@@ -164,7 +164,10 @@ export function BottomSheet({
             </header>
             <Drawer.Content
               data-base-ui-swipe-ignore=""
-              className="flex min-h-0 flex-auto flex-col"
+              className={cn(
+                "flex min-h-0 flex-auto",
+                size === "search" ? "search-body" : "flex-col",
+              )}
             >
               {children}
             </Drawer.Content>

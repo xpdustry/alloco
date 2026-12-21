@@ -72,7 +72,10 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
           size="lg"
         />
       </div>
-      <ScrollArea className="min-h-0 flex-1 border-t" viewportClassName="overscroll-contain">
+      <ScrollArea
+        className="min-h-0 flex-1 border-t tight:border-t-0"
+        viewportClassName="overscroll-contain"
+      >
         {failure ? (
           <ProblemBanner
             className="m-3"
@@ -120,7 +123,7 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
       </ScrollArea>
       <Button
         variant="ghost"
-        className="h-auto min-h-12 shrink-0 justify-start rounded-none border-t px-4 pt-3 phone-sheet-bottom text-muted-foreground"
+        className="h-auto min-h-12 shrink-0 justify-start rounded-none border-t px-4 pt-3 phone-sheet-bottom text-muted-foreground tight:hidden"
         onClick={() => {
           close();
           setPalette(true);

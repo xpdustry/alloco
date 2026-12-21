@@ -38,7 +38,7 @@ function FormSheet({
       <SheetBody description={description}>{children}</SheetBody>
       <div
         data-slot="form-actions"
-        className="shrink-0 border-t px-4 pt-3 phone-sheet-bottom [&_button]:min-h-11 [&_button]:w-full [&>[data-slot=tooltip-trigger]]:w-full"
+        className="shrink-0 border-t px-4 pt-3 phone-sheet-bottom tight:not-focus-within:hidden [&_button]:min-h-11 [&_button]:w-full [&>[data-slot=tooltip-trigger]]:w-full"
       >
         {action}
       </div>
