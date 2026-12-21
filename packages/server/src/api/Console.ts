@@ -47,17 +47,19 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle("sendConsoleCommand", ({ params, payload }) =>
-        call((principal) =>
+        call((principal) => {
           // Decided without a commit: someone may be stopping a server because the disk is full.
-          Effect.flatMap(
-            authorizer.vouch(principal, "console.write", { unit: params.unitId }),
-            (proof) =>
-              Effect.map(
-                broker.write(params.unitId, payload.command, sends.file(proof, payload.command)),
-                (seq): Console.ConsoleCommandSent => ({ seq }),
-              ),
-          ),
-        ).pipe(concealed(params.unitId)),
+          const vouched = authorizer.vouch(principal, "console.write", { unit: params.unitId });
+          // Weighed again once the line's turn at stdin comes: its sender may lose the right while queued.
+          const stillMay = Effect.map(vouched, (proof) => sends.file(proof, payload.command));
+          return Effect.andThen(
+            vouched,
+            Effect.map(
+              broker.write(params.unitId, payload.command, stillMay),
+              (seq): Console.ConsoleCommandSent => ({ seq }),
+            ),
+          );
+        }).pipe(concealed(params.unitId)),
       )
       .handle("readConsoleOutput", ({ params, query }) =>
         call((principal) =>

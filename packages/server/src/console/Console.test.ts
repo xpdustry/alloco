@@ -549,6 +549,41 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("console/ConsoleBroker", (it
     ),
   );
 
+  it.effect("sends nothing to a run that ended while its sender was weighed", () =>
+    withBroker(
+      Effect.gen(function* () {
+        const broker = yield* ConsoleBroker.ConsoleBroker;
+        const control = yield* FakeEngine.FakeEngineControl;
+        const id = yield* container("game");
+        yield* broker.attach(UNIT, id, 1);
+        const weighing = yield* Deferred.make<void>();
+        const weighed = yield* Deferred.make<void>();
+        const filed = yield* Ref.make(false);
+        const writing = yield* broker
+          .write(
+            UNIT,
+            "stop",
+            Deferred.succeed(weighing, undefined).pipe(
+              Effect.andThen(Deferred.await(weighed)),
+              Effect.as(Ref.set(filed, true)),
+            ),
+          )
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(weighing);
+        yield* broker.detach(UNIT);
+        yield* Deferred.succeed(weighed, undefined);
+        const refused = yield* Fiber.join(writing);
+        const stdin = yield* control.stdinOf(id);
+        const ring = yield* broker.readAfter(UNIT, 0);
+        assert.strictEqual(refused._tag, "ConsoleNotAttached");
+        assert.isEmpty(stdin);
+        const wasFiled = yield* Ref.get(filed);
+        assert.isEmpty(ring.lines);
+        assert.isFalse(wasFiled);
+      }),
+    ),
+  );
+
   it.effect("waits for a done line in history or live, ignoring its own commands", () =>
     withBroker(
       Effect.gen(function* () {
