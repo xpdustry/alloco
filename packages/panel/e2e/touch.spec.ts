@@ -83,8 +83,12 @@ test("gives Fleet and Activity 44px targets", { tag: "@touch" }, async ({ page, 
   ]);
 });
 
-test("gives a project's tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
-  await checkScreens(page, projectScreens(node));
+test("gives a project's first tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(page, projectScreens(node).slice(0, 4));
+});
+
+test("gives a project's other tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(page, projectScreens(node).slice(4));
 });
 
 test("gives a server's first tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
@@ -99,21 +103,47 @@ test("gives a server's other tabs 44px targets", { tag: "@touch" }, async ({ pag
   await checkScreens(page, serverScreens(node).slice(5));
 });
 
-test("gives organisation settings 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+test(
+  "gives organisation settings' first tabs 44px targets",
+  { tag: "@touch" },
+  async ({ page, node }) => {
+    await checkScreens(
+      page,
+      ["members", "roles", "budget"].map(
+        (tab) => [`organisation ${tab}`, `${node.orgPath}/${tab}`] as const,
+      ),
+    );
+  },
+);
+
+test(
+  "gives organisation settings' other tabs 44px targets",
+  { tag: "@touch" },
+  async ({ page, node }) => {
+    await checkScreens(
+      page,
+      ["integrations", "settings"].map(
+        (tab) => [`organisation ${tab}`, `${node.orgPath}/${tab}`] as const,
+      ),
+    );
+  },
+);
+
+test("gives the node's first tabs 44px targets", { tag: "@touch" }, async ({ page }) => {
   await checkScreens(
     page,
-    ["members", "roles", "budget", "integrations", "settings"].map(
-      (tab) => [`organisation ${tab}`, `${node.orgPath}/${tab}`] as const,
-    ),
+    ["health", "people", "roles", "system"].map((tab) => [`node ${tab}`, `/node/${tab}`] as const),
   );
 });
 
-test("gives the node, recipes and account 44px targets", { tag: "@touch" }, async ({ page }) => {
-  await checkScreens(page, [
-    ...["health", "people", "roles", "system", "logs", "history"].map(
-      (tab) => [`node ${tab}`, `/node/${tab}`] as const,
-    ),
-    ["recipes", "/node/recipes"],
-    ["account", "/account"],
-  ]);
-});
+test(
+  "gives the node's other tabs, recipes and account 44px targets",
+  { tag: "@touch" },
+  async ({ page }) => {
+    await checkScreens(page, [
+      ...["logs", "history"].map((tab) => [`node ${tab}`, `/node/${tab}`] as const),
+      ["recipes", "/node/recipes"],
+      ["account", "/account"],
+    ]);
+  },
+);
