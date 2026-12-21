@@ -3,6 +3,7 @@
 # reached by a dump and restore into a new server.
 slug: postgresql
 name: PostgreSQL
+icon: postgresql
 description: PostgreSQL 18, a database for servers in the same project.
 kind: app
 runtime:

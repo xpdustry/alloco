@@ -1,39 +1,38 @@
-import {
-  Anvil,
-  Factory,
-  Network,
-  Trees,
-  Box,
-  Database,
-  Gamepad2,
-  Globe,
-  Hexagon,
-  Layers,
-  Shield,
-} from "lucide-react";
-
 import type { Schemas } from "../api/client.ts";
+import { BrandIcon } from "../ui/BrandIcons.tsx";
 import { cn } from "../ui/cn.ts";
-import { categoryOf, recipeTerms } from "./categories.ts";
+import { profileOf } from "./catalogue.ts";
+import { artOf, toneOf, type RecipeArt } from "./icons.ts";
 
-const ICONS = {
-  game: [Gamepad2, "bg-tone-game/12 text-tone-game"],
-  web: [Globe, "bg-tone-web/12 text-tone-web"],
-  database: [Database, "bg-tone-database/12 text-tone-database"],
-  auth: [Shield, "bg-tone-service/12 text-tone-service"],
-  tooling: [Layers, "bg-tone-service/12 text-tone-service"],
-} as const;
-
-const GAMES = {
-  claj: Network,
-  forge: Anvil,
-  paper: Box,
-  minecraft: Box,
-  mindustry: Hexagon,
-  satisfactory: Factory,
-  terraria: Trees,
-  velocity: Network,
-} as const;
+/** A recipe's mark on its tile, `size-9` unless `className` says otherwise. */
+export function RecipeArtTile({
+  art,
+  className,
+}: {
+  readonly art: RecipeArt;
+  readonly className?: string | undefined;
+}) {
+  const { mark } = art;
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "inline-flex size-9 shrink-0 items-center justify-center rounded-lg [&_img]:size-6 [&_svg]:size-4.5",
+        toneOf(art),
+        className,
+      )}
+    >
+      {"glyph" in mark ? (
+        <mark.glyph />
+      ) : "brand" in mark ? (
+        <BrandIcon brand={mark.brand} />
+      ) : (
+        // Detailed logos in their own colours: they need more of the tile than a flat mark.
+        <img src={mark.image} alt="" className="object-contain" />
+      )}
+    </span>
+  );
+}
 
 export function RecipeIcon({
   recipe,
@@ -42,23 +41,10 @@ export function RecipeIcon({
   readonly recipe: Schemas["Recipe"];
   readonly large?: boolean;
 }) {
-  const key = categoryOf(recipe);
-  const terms = recipeTerms(recipe);
-  const [Default, tone] = ICONS[key];
-  const Glyph =
-    key === "game"
-      ? (Object.entries(GAMES).find(([word]) => terms.has(word))?.[1] ?? Default)
-      : Default;
   return (
-    <span
-      aria-hidden
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-lg",
-        large ? "size-10" : "size-9",
-        tone,
-      )}
-    >
-      <Glyph className={large ? "size-5" : "size-4.5"} />
-    </span>
+    <RecipeArtTile
+      art={artOf(profileOf(recipe.latestRevision).icon, recipe)}
+      className={large ? "size-10 [&_img]:size-7 [&_svg]:size-5" : undefined}
+    />
   );
 }

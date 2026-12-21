@@ -1,0 +1,127 @@
+/**
+ * The icons a recipe can name in its YAML (`icon: paper`). The list is the panel's own: the node
+ * only checks the shape of the name, so adding one here is all it takes, and a name missing here
+ * falls back to the suggestion.
+ */
+import {
+  Anvil,
+  Blocks,
+  Bolt,
+  Bot,
+  Box,
+  ChartLine,
+  Database,
+  Factory,
+  Gamepad2,
+  Globe,
+  HardDrive,
+  Hexagon,
+  KeyRound,
+  Layers,
+  MessageSquare,
+  Music,
+  Network,
+  Package,
+  Shield,
+  Swords,
+  Terminal,
+  Trees,
+  type LucideIcon,
+} from "lucide-react";
+
+import type { Brand } from "../ui/BrandIcons.tsx";
+import { type Category, categoryOf, recipeTerms } from "./categories.ts";
+import papermc from "./marks/papermc.svg?no-inline";
+import velocity from "./marks/velocity.svg?no-inline";
+
+const TONES = {
+  game: "bg-tone-game/12 text-tone-game",
+  web: "bg-tone-web/12 text-tone-web",
+  database: "bg-tone-database/12 text-tone-database",
+  service: "bg-tone-service/12 text-tone-service",
+  /** Under a mark that keeps its own colours. */
+  plain: "bg-muted",
+} as const;
+
+export interface RecipeArt {
+  readonly tone: keyof typeof TONES;
+  readonly mark:
+    | { readonly glyph: LucideIcon }
+    | { readonly brand: Brand }
+    | { readonly image: string };
+}
+
+export const toneOf = (art: RecipeArt) => TONES[art.tone];
+
+interface Named extends RecipeArt {
+  /** What a recipe writes. */
+  readonly id: string;
+  readonly label: string;
+}
+
+/**
+ * Real marks only where their terms allow shipping them (THIRD_PARTY.md). Mindustry's icon is
+ * GPL-3.0, and Satisfactory's and Terraria's belong to their studios: those get a fitting glyph.
+ */
+export const RECIPE_ICONS: ReadonlyArray<Named> = [
+  { id: "mariadb", label: "MariaDB", tone: "database", mark: { brand: "mariadb" } },
+  { id: "mindustry", label: "Mindustry", tone: "game", mark: { glyph: Bolt } },
+  // PaperMC's terms for both of its logos: no recolouring, so they are files, not `BrandIcons`.
+  { id: "paper", label: "Paper", tone: "plain", mark: { image: papermc } },
+  { id: "postgresql", label: "PostgreSQL", tone: "database", mark: { brand: "postgresql" } },
+  { id: "satisfactory", label: "Satisfactory", tone: "game", mark: { glyph: Factory } },
+  { id: "terraria", label: "Terraria", tone: "game", mark: { glyph: Trees } },
+  { id: "uptime-kuma", label: "Uptime Kuma", tone: "service", mark: { brand: "uptime-kuma" } },
+  { id: "valkey", label: "Valkey", tone: "database", mark: { brand: "valkey" } },
+  { id: "velocity", label: "Velocity", tone: "plain", mark: { image: velocity } },
+  { id: "gamepad", label: "Gamepad", tone: "game", mark: { glyph: Gamepad2 } },
+  { id: "blocks", label: "Blocks", tone: "game", mark: { glyph: Blocks } },
+  { id: "swords", label: "Swords", tone: "game", mark: { glyph: Swords } },
+  { id: "globe", label: "Globe", tone: "web", mark: { glyph: Globe } },
+  { id: "database", label: "Database", tone: "database", mark: { glyph: Database } },
+  { id: "key", label: "Key", tone: "service", mark: { glyph: KeyRound } },
+  { id: "chart", label: "Chart", tone: "service", mark: { glyph: ChartLine } },
+  { id: "network", label: "Network", tone: "service", mark: { glyph: Network } },
+  { id: "bot", label: "Bot", tone: "service", mark: { glyph: Bot } },
+  { id: "chat", label: "Chat", tone: "service", mark: { glyph: MessageSquare } },
+  { id: "music", label: "Music", tone: "service", mark: { glyph: Music } },
+  { id: "storage", label: "Storage", tone: "service", mark: { glyph: HardDrive } },
+  { id: "package", label: "Package", tone: "service", mark: { glyph: Package } },
+  { id: "terminal", label: "Terminal", tone: "service", mark: { glyph: Terminal } },
+];
+
+const CATEGORY_ART: Readonly<Record<Category, RecipeArt>> = {
+  game: { tone: "game", mark: { glyph: Gamepad2 } },
+  web: { tone: "web", mark: { glyph: Globe } },
+  database: { tone: "database", mark: { glyph: Database } },
+  auth: { tone: "service", mark: { glyph: Shield } },
+  tooling: { tone: "service", mark: { glyph: Layers } },
+};
+
+const GAMES: ReadonlyArray<readonly [string, LucideIcon]> = [
+  ["claj", Network],
+  ["forge", Anvil],
+  ["paper", Box],
+  ["minecraft", Box],
+  ["mindustry", Hexagon],
+  ["satisfactory", Factory],
+  ["terraria", Trees],
+  ["velocity", Network],
+];
+
+interface Words {
+  readonly slug: string;
+  readonly name: string;
+}
+
+/** The guess from a recipe's words, for one that names no icon. */
+export const suggestedArt = (recipe: Words): RecipeArt => {
+  const category = categoryOf(recipe);
+  const terms = recipeTerms(recipe);
+  const game = category === "game" ? GAMES.find(([word]) => terms.has(word)) : undefined;
+  return game === undefined ? CATEGORY_ART[category] : { tone: "game", mark: { glyph: game[1] } };
+};
+
+/** The icon a recipe names, or the guess: its YAML may name one from a newer panel. */
+export const artOf = (icon: string | null, recipe: Words): RecipeArt =>
+  RECIPE_ICONS.find((each) => each.id === icon) ?? suggestedArt(recipe);

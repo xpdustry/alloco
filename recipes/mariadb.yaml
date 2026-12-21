@@ -6,6 +6,7 @@
 # things up, and only the real one listens.
 slug: mariadb
 name: MariaDB
+icon: mariadb
 description: MariaDB 12.3, a MySQL-compatible database for servers in the same project.
 kind: app
 runtime:

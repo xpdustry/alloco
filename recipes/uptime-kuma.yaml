@@ -2,6 +2,7 @@
 # pulls the newest 2.x, which moves its database forward on start.
 slug: uptime-kuma
 name: Uptime Kuma
+icon: uptime-kuma
 description: Uptime Kuma 2, a monitor for HTTP and TCP services. Ping is unavailable. The first visitor creates the admin account, so do it through alloco unit forward before adding a domain.
 kind: app
 runtime:

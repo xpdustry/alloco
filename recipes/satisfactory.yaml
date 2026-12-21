@@ -15,6 +15,7 @@
 # game.
 slug: satisfactory
 name: Satisfactory
+icon: satisfactory
 description: Satisfactory's official dedicated server. Claim it in the game's Server Manager right after it starts, because the first person to connect can. Needs 8 GiB of memory, or 12 GiB for large factories. Stopping it with players online can lose up to 5 minutes of progress.
 architectures: [ amd64 ]
 runtime:

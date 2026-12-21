@@ -4,6 +4,7 @@
 # The server runs its arguments as console commands, comma-separated.
 slug: mindustry
 name: Mindustry
+icon: mindustry
 description: Mindustry dedicated server, from the official GitHub releases.
 runtime:
   image: eclipse-temurin:21-jre

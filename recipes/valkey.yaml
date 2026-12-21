@@ -6,6 +6,7 @@
 # would let anyone in, so it stops the start.
 slug: valkey
 name: Valkey
+icon: valkey
 description: Valkey 9, a Redis-compatible key-value store for servers in the same project.
 kind: app
 runtime:

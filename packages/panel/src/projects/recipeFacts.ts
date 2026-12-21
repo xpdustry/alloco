@@ -207,6 +207,7 @@ export const recipeProfileOf = (yaml: string) => {
   return {
     ...facts,
     description: textOf(root["description"])?.trim() ?? "",
+    icon: textOf(root["icon"]),
     version: textOf(root["version"]),
     image: textOf(runtime["image"]),
     console: runtime["console"] === true,

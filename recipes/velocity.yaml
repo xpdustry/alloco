@@ -5,6 +5,7 @@
 # the proxy (paper-global.yml, proxies.velocity.secret). An update fetches the latest 4.x build.
 slug: velocity
 name: Velocity
+icon: velocity
 description: Velocity 4, a Minecraft proxy that joins several Paper servers behind one address. Publish only the proxy and list the servers in velocity.toml. On each Paper server, set the forwarding secret in paper-global.yml and online-mode=false in server.properties.
 runtime:
   image: eclipse-temurin:25-jre
