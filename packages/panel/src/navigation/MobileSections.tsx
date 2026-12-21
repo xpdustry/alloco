@@ -1,7 +1,6 @@
-import { Check, ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
+import { Check, ChevronRight, type LucideIcon } from "lucide-react";
 import { useDeferredValue, useEffect } from "react";
 
-import { cn } from "../ui/cn.ts";
 import { navigate, replaceView, useSearchParam } from "./router.ts";
 import { useShell } from "./shell.ts";
 
@@ -28,55 +27,15 @@ export const useSectionNavigation = <Id extends string>(
   return { moreOpen, select };
 };
 
-interface Sections<Id extends string> {
-  readonly label: string;
-  readonly items: ReadonlyArray<{ readonly id: Id; readonly label: string }>;
-  readonly value: string;
-  readonly onChange: (id: Id) => void;
-}
-
-export function MobileSections<Id extends string>({
-  label,
-  items,
-  value,
-  onChange,
-  section,
-}: Sections<Id> & { readonly section?: string | undefined }) {
-  return (
-    <nav aria-label={label} className="flex gap-1 border-b border-border px-2.5">
-      {items.map((item) => {
-        const active = value === item.id;
-        const current = item.id === "more" ? section : undefined;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            aria-label={current ? `${current}, more sections` : undefined}
-            aria-current={active ? "page" : undefined}
-            onClick={() => onChange(item.id)}
-            className={cn(
-              "relative flex min-h-11 min-w-0 flex-1 items-center justify-center gap-0.5 text-xs font-medium whitespace-nowrap focus-ring-inset transition-colors after:absolute after:inset-x-1.5 after:-bottom-px after:h-0.5 after:bg-brand after:transition-transform after:duration-200 after:ease-out motion-reduce:after:transition-none @[340px]/header:text-sm",
-              current && "min-w-fit",
-              active
-                ? "text-foreground"
-                : "text-muted-foreground after:scale-x-0 hover:text-foreground",
-            )}
-          >
-            <span className="truncate">{current ?? item.label}</span>
-            {current ? <ChevronDown aria-hidden className="size-3 shrink-0" /> : null}
-          </button>
-        );
-      })}
-    </nav>
-  );
-}
-
 export function MobileSectionList<Id extends string>({
   label,
   items,
   value,
   onChange,
-}: Omit<Sections<Id>, "items"> & {
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (id: Id) => void;
   readonly items: ReadonlyArray<{
     readonly id: Id;
     readonly label: string;

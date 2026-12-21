@@ -1,26 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
-import { Command, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useState } from "react";
 
-import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { recipesQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
-import { setPalette } from "../navigation/palette.ts";
 import { navigate, paths } from "../navigation/router.ts";
-import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card, HeaderBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { Page, ScreenHeading } from "../ui/Page.tsx";
+import { Page } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
-import { SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
+import { ROUND } from "../ui/ScreenHeader.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { profileOf } from "./catalogue.ts";
 import { categoryOf, type Filter, FILTERS, filterRecipes } from "./categories.ts";
@@ -178,7 +175,6 @@ export function RecipesPage({
   readonly me: Schemas["Me"];
   readonly org: string | null;
 }) {
-  const mobile = useShell() === "phone";
   const recipes = useQuery(recipesQuery);
   const write = useCapability(RECIPE_WRITE);
   const gate = holdsOnNode(me, "node.recipes") ? write : null;
@@ -188,9 +184,7 @@ export function RecipesPage({
     gate === null ? null : (
       <GatedButton gate={gate} onClick={() => navigate(paths.newRecipe())}>
         <Plus />
-        <span>
-          New<span className="max-[380px]:sr-only"> recipe</span>
-        </span>
+        New recipe
       </GatedButton>
     );
   return (
@@ -198,31 +192,20 @@ export function RecipesPage({
       title="Recipes"
       headerClassName="flex-row flex-wrap items-center justify-between gap-2"
       actions={create}
-      compactHeader={
-        mobile && (
-          <header
-            data-chrome-bar=""
-            className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1 pointer-coarse:gap-2"
-          >
-            <SidebarTrigger />
-            <ScreenHeading className="min-w-0 flex-1 text-base leading-5 font-semibold">
-              Recipes
-            </ScreenHeading>
-            {create}
-            <Button
+      phone={{
+        actions:
+          gate === null ? null : (
+            <GatedButton
+              gate={gate}
               size="icon"
-              variant="ghost"
-              aria-label="Search all organisations"
-              aria-haspopup="dialog"
-              data-search-trigger=""
-              onClick={() => setPalette(true)}
+              aria-label="New recipe"
+              className={ROUND}
+              onClick={() => navigate(paths.newRecipe())}
             >
-              <Command />
-            </Button>
-            {org ? <AlertsBell org={org} /> : null}
-          </header>
-        )
-      }
+              <Plus />
+            </GatedButton>
+          ),
+      }}
     >
       <NodeStream me={me} cursor={recipes.data?.cursor} />
       <DeployNotice deploy={deploy} />

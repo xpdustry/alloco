@@ -281,7 +281,7 @@ describe("ServerPage mobile Switchboard", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders compact mobile header, top tabs, flat overview, and bottom dock", async () => {
+  it("renders the phone's header, section chips, flat overview, and bottom dock", async () => {
     const { host } = await mountServer({ mobile: true, tab: "overview" });
     // Up goes to the server's project, not past it to Fleet.
     const back = host.querySelector<HTMLAnchorElement>('a[aria-label="Back to mindustry"]');
@@ -291,7 +291,9 @@ describe("ServerPage mobile Switchboard", () => {
     expect(host.textContent).toContain("Running");
 
     const nav = host.querySelector('nav[aria-label="Server sections"]');
-    expect(nav?.textContent).toBe("OverviewConsoleFilesMore");
+    expect(nav?.textContent).toBe(
+      "OverviewConsoleFilesBackupsVariablesVolumesSettingsNetworkAccessActivity",
+    );
 
     const dock = host.querySelector('[role="region"][aria-label="Server actions"]');
     expect(dock).not.toBeNull();
@@ -385,7 +387,7 @@ describe("ServerPage mobile Switchboard", () => {
     expect(host.querySelector('[role="region"][aria-label="Server actions"]')).toBeNull();
   });
 
-  it("keeps Switch and Power below read-only logs without duplicating them in the header", async () => {
+  it("keeps Switch and Power below read-only logs", async () => {
     const { host } = await mountServer({
       unit: makeUnit({ kind: "app" }),
       mobile: true,
@@ -395,7 +397,6 @@ describe("ServerPage mobile Switchboard", () => {
     expect(dock?.textContent).toContain("Switch");
     expect(dock?.querySelector('button[aria-label="Power actions"]')).not.toBeNull();
     expect(dock?.querySelector('button[aria-label="Logs"]')).toBeNull();
-    expect(host.querySelector('header button[aria-label^="Power actions"]')).toBeNull();
   });
 
   it.each([true, false])(
@@ -461,7 +462,7 @@ describe("ServerPage mobile Switchboard", () => {
     expect(powerCalls[0]).toContain("/stop");
   });
 
-  it("opens real More pane with only permitted sections and respects denied permissions", async () => {
+  it("offers only permitted sections", async () => {
     const { host } = await mountServer({
       mobile: true,
       tab: "overview",
@@ -474,19 +475,10 @@ describe("ServerPage mobile Switchboard", () => {
       "Backups",
     );
 
-    const moreButton = [...(nav?.querySelectorAll("button") ?? [])].find(
-      (btn) => btn.textContent === "More",
-    );
-    expect(moreButton).not.toBeUndefined();
-    await act(async () => {
-      moreButton?.click();
-    });
-    const moreList = host.querySelector('ul[aria-label="More server sections"]');
-    expect(moreList).not.toBeNull();
-    expect(moreList?.textContent).not.toContain("Backups");
-    expect(moreList?.textContent).toContain("Settings");
-    expect(moreList?.textContent).toContain("Activity");
-    expect(host.textContent).toContain("Rename server");
+    expect(nav?.textContent).not.toContain("Backups");
+    expect(nav?.textContent).toContain("Settings");
+    expect(nav?.textContent).toContain("Activity");
+    expect(host.querySelector('header button[aria-label="More actions"]')).not.toBeNull();
   });
 
   it("shows a server's volumes and backups to whoever holds nothing on its project", async () => {

@@ -67,18 +67,20 @@ export function FileHeader({
   readonly children: ReactNode;
 }) {
   const mobile = useShell() === "phone";
-  const close = (
-    <Button size="toolbar-icon" variant="ghost" aria-label="Close file" onClick={onClose}>
-      <Icon name={mobile ? "chevronLeft" : "close"} />
-    </Button>
-  );
   return (
     <HeaderBar className="@container gap-1 px-2 phone:gap-0 phone:px-1 tight:not-focus-within:hidden">
-      {mobile ? close : back}
+      {mobile ? null : back}
       <FilePath path={path} />
       <div className="flex shrink-0 toolbar-icons">
         {children}
-        {mobile ? back : close}
+        {/* The phone's header goes back to the folder. */}
+        {mobile ? (
+          back
+        ) : (
+          <Button size="toolbar-icon" variant="ghost" aria-label="Close file" onClick={onClose}>
+            <Icon name="close" />
+          </Button>
+        )}
       </div>
     </HeaderBar>
   );
@@ -105,14 +107,6 @@ export function FolderPath({
   if (mobile && current) {
     return (
       <nav aria-label="Folder path" className="flex min-w-0 flex-1 items-center">
-        <Button
-          size="toolbar-icon"
-          variant="ghost"
-          aria-label={`Back to ${parent.to}`}
-          onClick={() => onOpen(parent.to)}
-        >
-          <Icon name="chevronLeft" />
-        </Button>
         <div className="min-w-0 flex-1">
           <CopyableValue
             text={path}

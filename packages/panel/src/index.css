@@ -480,7 +480,7 @@
     display: block;
   }
   & > thead {
-    @apply sticky top-0 z-10 block;
+    @apply sticky top-screen z-10 block;
   }
   & > thead > tr {
     /* Same height as an uncompacted header, rule included, so it lines up with a pane beside it. */
@@ -987,13 +987,17 @@
 }
 @utility node-settings {
   & [data-slot="card-header"] {
-    @apply sticky top-0 z-20 rounded-none bg-background;
+    @apply sticky top-screen z-10 rounded-none bg-background;
+  }
+  /* One heading sticks there: a table's scrolls away under its card's. */
+  & th {
+    @apply relative top-auto z-0;
   }
 }
 /* Keep the field and its value together just under the Builds or Starts heading. */
 @utility sticky-resource {
   & > :first-child {
-    @apply sticky top-(--header-bar) z-10 -my-2 bg-background py-2;
+    @apply sticky top-screen-bar z-9 -my-2 bg-background py-2;
   }
 }
 /* Opaque as what it sits on: a sticky column that rows scroll under, on a card or on the page. */
@@ -1114,6 +1118,54 @@
   --page-gap: --spacing(--value(integer));
   --page-tab-margin: calc(1rem - var(--page-gap));
   gap: var(--page-gap);
+}
+/* What sticks inside a screen stops below its header (ui/screenHeader.css), or below a card's own bar. */
+@utility top-screen {
+  top: var(--screen-top, 0px);
+}
+@utility scroll-mt-screen {
+  scroll-margin-top: var(--screen-top, 0px);
+}
+/* A pane that scrolls on its own: the screen's header never reaches into it. */
+@utility own-scroller {
+  --screen-top: 0px;
+}
+@utility top-screen-bar {
+  top: calc(var(--screen-top, 0px) + var(--header-bar));
+}
+/* The node's log toolbar, which takes two rows on a phone. Its day headings stop right below it. */
+@utility log-bar {
+  @variant phone {
+    height: 6.25rem;
+    align-content: center;
+  }
+  @variant tight {
+    height: var(--header-bar);
+    & > :not(form) {
+      display: none;
+    }
+  }
+}
+@utility top-log-bar {
+  top: calc(var(--screen-top, 0px) + var(--header-bar));
+  @variant phone {
+    top: calc(var(--screen-top, 0px) + 6.25rem);
+  }
+  @variant tight {
+    top: calc(var(--screen-top, 0px) + var(--header-bar));
+  }
+}
+/* A section's link: a chip in the phone's header bar, a tab on the desktop. */
+@utility section-link {
+  @variant phone {
+    height: 2.25rem;
+  }
+  @variant desk {
+    height: 2rem;
+    @media (pointer: coarse) {
+      height: 2.75rem;
+    }
+  }
 }
 /* The section tabs sit 16px from what is above and below them, whatever the page's gap. */
 @utility page-tabs {

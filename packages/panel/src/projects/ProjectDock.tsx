@@ -58,7 +58,7 @@ export function ProjectDock({
     },
   ] as const;
   return (
-    <nav aria-label="Project sections" data-phone-dock="">
+    <nav aria-label="Project dock" data-phone-dock="">
       <div data-destinations="">
         {items.map(({ id, label, icon: Glyph }) => (
           <button

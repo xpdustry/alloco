@@ -334,7 +334,7 @@ function Workspace({
       <Card
         ref={card}
         className={cn(
-          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden desk:min-h-96",
+          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden own-scroller desk:min-h-96",
           treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
         )}
       >

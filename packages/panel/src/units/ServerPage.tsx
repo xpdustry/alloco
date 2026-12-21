@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookPlus, Clock3, MoreHorizontal, Pencil } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -9,20 +9,29 @@ import {
   deniedBecause,
   useCapability,
 } from "../api/capabilities.ts";
-import { useUnit } from "../api/catalog.ts";
+import { useProject, useUnit } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { fileRootsQuery } from "../api/files.ts";
 import { deleted } from "../api/gone.ts";
 import { ServerBackups } from "../backups/ServerBackups.tsx";
 import { ConsoleTab } from "../console/ConsoleTab.tsx";
 import { consoleOf } from "../console/interactive.ts";
 import { FilesTab } from "../files/FilesTab.tsx";
+import { folderAbove, linkSearchOf } from "../files/workspace.ts";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Gone } from "../navigation/Gone.tsx";
-import { Link } from "../navigation/Link.tsx";
-import { useSectionNavigation } from "../navigation/MobileSections.tsx";
-import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/router.ts";
+import {
+  isBeneath,
+  navigate,
+  paths,
+  SERVER_TABS,
+  type ServerTab,
+  useSearchParam,
+} from "../navigation/router.ts";
+import { metaOf, type Up } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
 import { AccessTab } from "../org/AccessTab.tsx";
+import { lookOf } from "../projects/look.ts";
 import { Volumes } from "../projects/Volumes.tsx";
 import { useSaveAsRecipe } from "../recipes/saveAsRecipe.ts";
 import { cn } from "../ui/cn.ts";
@@ -31,6 +40,8 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { PendingFor, PendingHeader, ROUND } from "../ui/ScreenHeader.tsx";
+import { SectionNav } from "../ui/SectionNav.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import {
   DropdownMenu,
@@ -46,7 +57,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/shadcn/select.tsx";
-import { PageTabs, type TabItem } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Toolbar } from "../ui/Toolbar.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
@@ -54,7 +64,7 @@ import { AddressLine, addressStatus, primaryAddress, useAddressRead } from "./Ad
 import { ImageAction } from "./ImageCard.tsx";
 import { RANGES, type Range } from "./metrics.ts";
 import { MobilePowerSheet } from "./MobilePowerSheet.tsx";
-import { MobileMorePane, MobileServerDock, MobileServerHeader } from "./MobileServerChrome.tsx";
+import { MobilePowerButton, MobileServerDock, ServerSwitch } from "./MobileServerChrome.tsx";
 import { NetworkTab } from "./NetworkTab.tsx";
 import { Overview } from "./Overview.tsx";
 import { PowerControls, RestartReview } from "./PowerControls.tsx";
@@ -63,7 +73,7 @@ import { RestartNotice } from "./RestartNeeded.tsx";
 import { RunsCard } from "./RunsCard.tsx";
 import { RunsWhat } from "./RunsWhat.tsx";
 import { SettingsTab } from "./SettingsTab.tsx";
-import { isRunning, KindTile, StateBadge } from "./UnitState.tsx";
+import { isRunning, KindTile, StateBadge, StatePill } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
@@ -288,7 +298,16 @@ function RangeSelect({
   );
 }
 
-function MoreMenu({ unit, onRename }: { readonly unit: Unit; readonly onRename: () => void }) {
+function MoreMenu({
+  unit,
+  onRename,
+  round = false,
+}: {
+  readonly unit: Unit;
+  readonly onRename: () => void;
+  /** In a phone's header. */
+  readonly round?: boolean;
+}) {
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
   const saveAsRecipe = useSaveAsRecipe(unit.id);
   if (!rename.allowed && !saveAsRecipe.allowed) return null;
@@ -298,8 +317,8 @@ function MoreMenu({ unit, onRename }: { readonly unit: Unit; readonly onRename: 
         render={
           <Button
             variant="outline"
-            size="toolbar-icon"
-            className="mx-0"
+            size={round ? "icon" : "toolbar-icon"}
+            className={round ? ROUND : "mx-0"}
             aria-label="More actions"
           />
         }
@@ -332,30 +351,13 @@ function ServerPane({
   range,
   setRange,
   mobile,
-  moreOpen,
-  select,
-  onRename,
 }: TabProps & {
   readonly tab: ServerTab;
   readonly gates: ReturnType<typeof useTabGates>;
   readonly range: Range;
   readonly setRange: (range: Range) => void;
   readonly mobile: boolean;
-  readonly moreOpen: boolean;
-  readonly select: (next: ServerTab) => void;
-  readonly onRename: () => void;
 }) {
-  if (moreOpen)
-    return (
-      <MobileMorePane
-        org={org}
-        unit={unit}
-        currentTab={tab}
-        gates={gates}
-        onSelectTab={select}
-        onRename={onRename}
-      />
-    );
   if (tab === "overview")
     return (
       <div
@@ -438,6 +440,21 @@ function ServerDialogs({
   );
 }
 
+/** The project, or the folder that holds what Files shows. */
+const useUp = (org: string, unit: Unit, tab: ServerTab, project: string | undefined): Up => {
+  // Files reads the volumes itself, and says so when it can't. Until then Up leads to the project.
+  const roots = useQuery({ ...fileRootsQuery(unit.id), enabled: false }).data;
+  const link = { path: useSearchParam("path"), file: useSearchParam("file") };
+  const folder = tab === "files" && roots ? folderAbove(roots.mounts, link) : null;
+  if (folder === null)
+    return { to: paths.project(org, unit.projectId), label: project ?? "project" };
+  const files = paths.server(org, unit.id, "files");
+  const to = `${files}${linkSearchOf({ path: folder, folder: true })}`;
+  // The first volume has a short address too. Go back to the one that was used.
+  const short = folder === roots?.mounts[0]?.target && !isBeneath(to);
+  return { to: short ? files : to, label: folder };
+};
+
 function ServerView({
   org,
   unit,
@@ -453,31 +470,56 @@ function ServerView({
   // Backups used to live under Volumes: links there from people who only see backups land on them.
   const tab =
     asked === "volumes" && !shown(gates.volumes) && shown(gates.backups) ? "backups" : asked;
-  const { moreOpen, select } = useSectionNavigation(tab, mobile, (id) =>
-    paths.server(org, unit.id, id),
-  );
-  const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
+  const project = useProject(org, unit.projectId).data?.project;
+  const consoleOpen = tab === "console" && shown(gates.console);
   const [powerPanel, setPowerPanel] = useState<PowerPanel>(null);
   const [renaming, setRenaming] = useState(false);
   const openPower = () => setPowerPanel(mobile ? "sheet" : "review");
   const composer = consoleOpen && consoleOf(unit).canType;
-  const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
-    (id) => ({ id, label: id === "console" ? consoleOf(unit).label : LABELS[id] }),
-  );
+  const items = SERVER_TABS.filter((id) => shown(gates[id])).map((id) => ({
+    id,
+    label: id === "console" ? consoleOf(unit).label : LABELS[id],
+    to: paths.server(org, unit.id, id),
+  }));
   return (
     <Page
-      compactHeader={
-        mobile ? (
-          <MobileServerHeader
-            org={org}
+      up={useUp(org, unit, tab, project?.name)}
+      width={tab === "console" || tab === "files" ? "full" : "content"}
+      phone={{
+        title: <ServerSwitch unit={unit} />,
+        artwork: project === undefined ? null : { id: project.id, look: lookOf(project) },
+        meta: (
+          <>
+            <StatePill unit={unit} size="row" />
+            <span className="truncate">{project?.name}</span>
+          </>
+        ),
+        actions: (
+          <>
+            <MobilePowerButton unit={unit} header onOpen={openPower} />
+            <MoreMenu unit={unit} onRename={() => setRenaming(true)} round />
+          </>
+        ),
+      }}
+      nav={
+        <SectionNav
+          label="Server sections"
+          items={items}
+          value={tab}
+          aside={
+            tab === "overview" && !mobile ? <TimeRange value={range} onChange={setRange} /> : null
+          }
+        />
+      }
+      footer={
+        composer ? null : (
+          <MobileServerDock
             unit={unit}
-            tab={tab}
-            moreOpen={moreOpen}
-            gates={gates}
-            onPower={composer ? openPower : undefined}
-            onSelectPrimary={select}
+            consoleAllowed={!consoleOpen && shown(gates.console)}
+            onConsole={() => navigate(paths.server(org, unit.id, "console"), { replace: true })}
+            onPower={openPower}
           />
-        ) : null
+        )
       }
       headerClassName="gap-2.5 @max-[48rem]/page:flex-col @max-[48rem]/page:items-start"
       icon={<KindTile unit={unit} size="lg" />}
@@ -499,20 +541,9 @@ function ServerView({
         </div>
       }
     >
-      {!mobile ? (
-        <>
-          <PageTabs
-            label="Server sections"
-            items={items}
-            value={tab}
-            onChange={(next) => navigate(paths.server(org, unit.id, next), { replace: true })}
-            aside={tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
-          />
-          <RestartNotice unit={unit} mobile={false} onReview={openPower} />
-        </>
-      ) : null}
+      <RestartNotice unit={unit} mobile={mobile} onReview={openPower} />
       <ServerPane
-        key={moreOpen ? "more" : tab}
+        key={tab}
         org={org}
         unit={unit}
         tab={tab}
@@ -520,18 +551,7 @@ function ServerView({
         range={range}
         setRange={setRange}
         mobile={mobile}
-        moreOpen={moreOpen}
-        select={select}
-        onRename={() => setRenaming(true)}
       />
-      {mobile && !composer ? (
-        <MobileServerDock
-          unit={unit}
-          consoleAllowed={!consoleOpen && shown(gates.console)}
-          onConsole={() => select("console")}
-          onPower={openPower}
-        />
-      ) : null}
       <ServerDialogs
         unit={unit}
         mobile={mobile}
@@ -555,33 +575,28 @@ export function ServerPage({
 }) {
   const client = useQueryClient();
   const snapshot = useUnit(unit);
-  const mobile = useShell() === "phone";
   const last = snapshot.data?.unit;
+  const { parent } = metaOf({ page: "server", org, unit, tab });
   const gone = (
-    <Gone
-      what="Server"
-      name={last?.name}
-      back={
-        last === undefined
-          ? { to: paths.home(org), label: "Go home" }
-          : { to: paths.project(org, last.projectId), label: "Go to project" }
-      }
-    />
+    <>
+      <PendingHeader label="Server" up={parent} />
+      <Gone
+        what="Server"
+        name={last?.name}
+        back={
+          last === undefined
+            ? { to: paths.home(org), label: "Go home" }
+            : { to: paths.project(org, last.projectId), label: "Go to project" }
+        }
+      />
+    </>
   );
   // Short-circuit when this client deleted the server so the page renders Gone instead of loading forever.
   if (deleted(client, unit)) return gone;
   return (
     <>
-      {mobile && !last ? (
-        <Link
-          to={paths.home(org)}
-          up
-          className="flex h-12 items-center px-4 text-sm focus-ring-inset"
-        >
-          ← Back to Fleet
-        </Link>
-      ) : null}
-      <Loaded query={snapshot} gone={gone} className="m-8">
+      <PendingFor query={snapshot} label="Server" up={parent} />
+      <Loaded query={snapshot} gone={gone} className="m-8 phone:m-4">
         {({ unit: loaded }) => <ServerView org={org} unit={loaded} tab={tab} />}
       </Loaded>
     </>

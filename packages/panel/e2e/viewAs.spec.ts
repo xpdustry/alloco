@@ -52,7 +52,7 @@ test("views the node as an operator, changes nothing and exits @mobile", async (
   await page.goto(node.paperPath);
   await expect(banner).toBeVisible();
   if (isCompactViewport(page)) {
-    await page.getByRole("button", { name: "Power actions" }).click();
+    await page.getByRole("button", { name: "Power actions", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Stop", exact: true }).click();
     await page.getByRole("button", { name: "Stop server" }).click();
   } else {

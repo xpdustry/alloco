@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
-import { MeContext } from "../navigation/me.ts";
+import { MeContext, ShownOrgContext } from "../navigation/me.ts";
 import {
   answerChecks,
   json,
@@ -118,11 +118,13 @@ const mount = async ({
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <MeContext value={ME}>
-          <TooltipProvider>
-            <SidebarProvider>
-              <Home org={ORG} />
-            </SidebarProvider>
-          </TooltipProvider>
+          <ShownOrgContext value={ORG}>
+            <TooltipProvider>
+              <SidebarProvider>
+                <Home org={ORG} />
+              </SidebarProvider>
+            </TooltipProvider>
+          </ShownOrgContext>
         </MeContext>
       </QueryClientProvider>,
     ),

@@ -93,33 +93,3 @@ test("keeps an open Rename and its draft when a tablet window turns into a phone
   await expect(name).toHaveValue("paper-draft");
   await context.close();
 });
-
-test("forgets a phone's More on the desktop, so turning back keeps what was started there", async ({
-  browser,
-  node,
-}) => {
-  const context = await browser.newContext({
-    viewport: { width: 915, height: 412 },
-    ...touch,
-    baseURL: node.url,
-    storageState: node.session,
-  });
-  const page = await context.newPage();
-  await page.goto(`${node.paperPath}/files`);
-  await page
-    .getByRole("button", { name: /\bmore\b/iu })
-    .first()
-    .click();
-  await expect(page).toHaveURL(/\?more/u);
-  await page.setViewportSize({ width: 915, height: 720 });
-  await expect(shell(page)).toHaveAttribute("data-shell", "desktop");
-  await page.getByRole("button", { name: "New", exact: true }).click();
-  await page.getByRole("menuitem", { name: /New managed file/u }).click();
-  const target = page.getByRole("dialog", { name: "New managed file" }).getByLabel("File path");
-  await target.fill("/data/kept.properties");
-  await page.setViewportSize({ width: 915, height: 412 });
-  await target.blur();
-  await expect(shell(page)).toHaveAttribute("data-shell", "phone");
-  await expect(target).toHaveValue("/data/kept.properties");
-  await context.close();
-});

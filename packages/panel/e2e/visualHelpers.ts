@@ -34,7 +34,7 @@ export const assertCleanLayout = async (page: Page, label: string) => {
       readonly overflow: number;
     }> = [];
     for (const element of document.querySelectorAll<HTMLElement>(
-      'main [data-slot="card"], main h1, main h2, main [role="tab"], main nav button span',
+      'main [data-slot="card"], main h1, main h2, main nav a, main nav button span',
     )) {
       if (element.clientWidth <= 0 || element.clientHeight <= 0) continue;
       const style = getComputedStyle(element);

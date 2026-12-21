@@ -616,11 +616,15 @@ export const createHistoryRouter = (host: RouterHost) => {
       returning?.splice(0);
       go(to, options);
     },
+    isBeneath: (place: string) => currentTrail.includes(place),
     /** Up to `parent`: back to it if it is beneath this place, else in its place, so Back never returns here. */
     up: (parent: string) =>
       guarded(() =>
         whenHere(() => {
-          if (!popTo(sameScreen(parent))) goNow(parent, { replace: true, kind: "pop" });
+          // Folders share a screen, so among them only the address tells one from another.
+          const within = sameScreen(parent)(currentLocation);
+          const isParent = within ? (place: string) => place === parent : sameScreen(parent);
+          if (!popTo(isParent)) goNow(parent, { replace: true, kind: "pop" });
         }),
       ),
     /** Back to the nearest place beneath that isn't `within`, or `home` instead of a history that all is. */
@@ -754,6 +758,9 @@ export const dropHash = () => browser?.dropHash();
 
 export const navigate = (to: string, options: NavigateOptions = {}) =>
   browser?.navigate(to, options);
+
+/** Whether `place`, address and all, is among those Back leads to. */
+export const isBeneath = (place: string) => browser?.isBeneath(place) ?? false;
 
 export const up = (parent: string) => browser?.up(parent);
 

@@ -14,6 +14,7 @@ import { KindTile, needsAttention, StatePill } from "../units/UnitState.tsx";
 import { Link } from "./Link.tsx";
 import { setPalette } from "./palette.ts";
 import { navigate, paths, type Route } from "./router.ts";
+import { metaOf } from "./routes.ts";
 
 const JumpContext = createContext<() => void>(() => {});
 export const useServerJump = () => useContext(JumpContext);
@@ -181,11 +182,8 @@ export function MobileNavigation({
   /** `null` until the first visit finds an organisation: the bar shows, its links wait. */
   readonly org: string | null;
 }) {
-  const home = route.page === "root" || route.page === "home";
-  if (!home && route.page !== "history" && route.page !== "recipes") return null;
-  return (
-    <WorkspaceDock org={org} active={home ? "home" : route.page === "history" ? "history" : null} />
-  );
+  const { root } = metaOf(route);
+  return root === null ? null : <WorkspaceDock org={org} active={root} />;
 }
 
 export function WorkspaceDock({
@@ -193,14 +191,14 @@ export function WorkspaceDock({
   active,
 }: {
   readonly org: string | null;
-  readonly active: "home" | "history" | null;
+  readonly active: ReturnType<typeof metaOf>["root"];
 }) {
   return (
     <nav aria-label="Main" inert={org === null} data-phone-dock="">
       <div data-destinations="">
         <Link
           className="focus-ring-inset"
-          aria-current={active === "home" ? "page" : undefined}
+          aria-current={active === "fleet" ? "page" : undefined}
           to={org === null ? "/" : paths.home(org)}
           root
         >
@@ -209,7 +207,7 @@ export function WorkspaceDock({
         </Link>
         <Link
           className="focus-ring-inset"
-          aria-current={active === "history" ? "page" : undefined}
+          aria-current={active === "activity" ? "page" : undefined}
           to={org === null ? "/" : paths.history(org)}
           root
         >

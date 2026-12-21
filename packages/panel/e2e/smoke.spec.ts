@@ -67,27 +67,13 @@ const properties = (page: Page) =>
     .or(page.getByRole("button", { name: "server.properties", exact: true }))
     .first();
 
+/** One of a server's sections: the same links on both shells, scrolled into reach on a phone. */
 const section = (page: Page, name: string) =>
-  isCompactViewport(page)
-    ? page
-        .getByRole("navigation", { name: "Server sections" })
-        .getByRole("button", { name, exact: true })
-    : page.getByRole("tab", { name, exact: true });
+  page
+    .getByRole("navigation", { name: "Server sections" })
+    .getByRole("link", { name, exact: true });
 
-const tab = async (page: Page, name: string) => {
-  if (isCompactViewport(page) && !["Overview", "Console", "Logs", "Files"].includes(name)) {
-    await page
-      .getByRole("navigation", { name: "Server sections" })
-      .getByRole("button", { name: /(?:^More|, more sections)$/u })
-      .click();
-    await page
-      .getByRole("list", { name: "More server sections" })
-      .getByRole("button", { name, exact: true })
-      .click();
-    return;
-  }
-  await section(page, name).click();
-};
+const tab = (page: Page, name: string) => section(page, name).click();
 
 const signInAt = async (page: Page, path: string) => {
   // Leave the previous screen before clearing cookies so its pending reads can finish or cancel.
@@ -146,7 +132,7 @@ test("keeps Fleet gutters and swaps the project dock for server actions @phone",
   const search = await jump.boundingBox();
   expect(search?.x).toBeGreaterThan((last?.x ?? 0) + (last?.width ?? 0));
   await openSurvival(page);
-  const tabs = main.getByRole("navigation", { name: "Project sections" });
+  const tabs = main.getByRole("navigation", { name: "Project dock" });
   await atRest(page);
   await expect(tabs).toBeInViewport({ ratio: 1 });
   await expect(tabs.getByRole("button", { name: "Jump to server" })).toBeVisible();
@@ -412,7 +398,7 @@ test(
       .getByText(/^(Running|Stopped|Starting|Stopping)$/u)
       .first();
     await expect(state).toHaveText("Running");
-    const power = page.getByRole("button", { name: "Power actions" });
+    const power = page.getByRole("button", { name: "Power actions", exact: true });
     if (isCompactViewport(page)) await power.click();
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     if (isCompactViewport(page))
@@ -542,7 +528,7 @@ test("sends console commands, finds live output, and visits a saved run without 
   await expect(command).toBeEnabled({ timeout: 20_000 });
   await expect(page.getByRole("main").getByText("Live", { exact: true })).toHaveCount(0);
   if (isCompactViewport(page)) {
-    await expectCompactTarget(page.getByRole("button", { name: "Power actions, paper" }));
+    await expect(page.getByRole("button", { name: "Power actions, paper" })).toBeVisible();
     await expect(page.getByRole("region", { name: "Server actions" })).toHaveCount(0);
   }
   const word = `pear-${Date.now()}`;
@@ -680,13 +666,8 @@ test("opens Search directly, as a sheet on a phone and a dialog on desktop @mobi
 }) => {
   await openHome(page);
   const phone = isCompactViewport(page);
-  // Fleet folds the phone header away; Activity keeps its search button.
-  if (phone) {
-    await page
-      .getByRole("navigation", { name: "Main", exact: true })
-      .getByRole("link", { name: "Activity" })
-      .click();
-  }
+  // Where the dock's Jump is out of reach, the phone's header has the search.
+  if (phone) await page.goto("/node");
   const trigger = phone
     ? page.getByRole("button", { name: "Search all organisations" })
     : page.locator("header").getByRole("button", { name: /^Search/u });
@@ -808,7 +789,10 @@ test(
     await page.keyboard.insertText("\ndiscarded=yes");
     const unsaved = page.getByText("Unsaved changes");
     await expect(unsaved).toBeVisible();
-    await page.getByRole("button", { name: "Close file" }).click();
+    const close = isCompactViewport(page)
+      ? page.getByRole("link", { name: "Back to /data", exact: true })
+      : page.getByRole("button", { name: "Close file" });
+    await close.click();
     await page.getByRole("button", { name: "Discard changes" }).click();
     await expect(table.getByRole("columnheader", { name: "Size" })).toHaveAttribute(
       "aria-sort",
@@ -1675,10 +1659,13 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
     await expect(main.getByRole("button", { name: "Form", exact: true })).toBeDisabled();
     await editor.press("Backspace");
     await page.keyboard.insertText(" # stable");
-    await main.getByRole("tab", { name: "Revisions" }).click();
+    await main.getByRole("link", { name: "Revisions" }).click();
     await expect(page).toHaveURL(/\?tab=revisions$/u);
     await expect(main.getByRole("button", { name: `Deploy ${name}` })).toBeDisabled();
-    await main.getByRole("tab", { name: /Recipe/u }).click();
+    await main
+      .getByRole("navigation", { name: "Recipe sections" })
+      .getByRole("link", { name: /Recipe/u })
+      .click();
     await main.getByRole("button", { name: "YAML", exact: true }).click();
     await expect(editor).toContainText("stable");
     await main.getByRole("button", { name: "Review and save" }).click();
@@ -1686,7 +1673,7 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
     await expect(review).toContainText("Only comments or formatting changed.");
     await review.getByRole("button", { name: "Save revision 2" }).click();
     await expect(main.getByText("Revision 2", { exact: true })).toBeVisible();
-    await main.getByRole("tab", { name: "Revisions" }).click();
+    await main.getByRole("link", { name: "Revisions" }).click();
     await main.getByRole("button", { name: /#1/u }).click();
     await expect(main.getByText("Revision #1 to #2")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -3008,6 +2995,31 @@ test("goes Up from a server's console to its project, and Back from there to Fle
   await page.getByRole("link", { name: "Back to survival", exact: true }).click();
   await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
   await page.goBack();
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+});
+
+test("goes Up from a linked file through its folder to the project @phone", async ({
+  page,
+  node,
+}) => {
+  const file = encodeURIComponent("/data/logs/latest.log");
+  await page.goto(`${node.paperPath}/files?file=${file}`);
+  await page.getByRole("link", { name: "Back to /data/logs", exact: true }).click();
+  await expect(page.getByRole("button", { name: "latest.log", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to /data", exact: true }).click();
+  await expect(page.getByRole("button", { name: "server.properties", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to survival", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+});
+
+test("says so when a short link's server is gone, with a way home @mobile", async ({
+  page,
+  refusals,
+}) => {
+  refusals.push({ method: "GET", path: "/v1/links/unit/zzzzzz", status: 404 });
+  await page.goto("/servers/zzzzzz");
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await page.getByRole("link", { name: "Go home" }).click();
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
 });
 

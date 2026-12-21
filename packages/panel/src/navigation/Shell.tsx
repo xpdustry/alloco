@@ -24,13 +24,13 @@ import { FleetLanding } from "../home/MobileFleet.tsx";
 import { ORG_TAB_LABELS } from "../org/tabs.ts";
 import { ProjectDock } from "../projects/ProjectDock.tsx";
 import { ProjectPage } from "../projects/ProjectPage.tsx";
-import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Announcer } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { focusPageHeading } from "../ui/Page.tsx";
+import { PendingHeader } from "../ui/ScreenHeader.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import {
   Breadcrumb,
@@ -55,7 +55,7 @@ import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
 import { expandLink, shortLink, type ShortLink } from "./links.ts";
-import { MeContext, nodeTabsOf } from "./me.ts";
+import { MeContext, nodeTabsOf, ShownOrgContext } from "./me.ts";
 import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
 import {
@@ -68,6 +68,7 @@ import {
   useRoutePath,
   type Route,
 } from "./router.ts";
+import { metaOf } from "./routes.ts";
 import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
 import { inSettings, settingsScopeLabel } from "./SettingsNav.tsx";
 import { useShell } from "./shell.ts";
@@ -151,23 +152,29 @@ function Root({ org }: { readonly org: string | null }) {
     return <Home key={org} org={org} />;
   if (mobile && orgs.isPending) return <FleetLanding />;
   return (
-    <Loaded query={orgs} className="m-6">
-      {() => (
-        <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
-          Ask an organisation owner for an invite link to get started.
-        </EmptyState>
-      )}
-    </Loaded>
+    <>
+      <PendingHeader label="Fleet" />
+      <Loaded query={orgs} className="m-6">
+        {() => (
+          <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
+            Ask an organisation owner for an invite link to get started.
+          </EmptyState>
+        )}
+      </Loaded>
+    </>
   );
 }
 
 function NotFound({ org }: { readonly org: string | null }) {
   return (
-    <Gone
-      what="Page"
-      name={undefined}
-      back={{ to: org === null ? "/" : paths.home(org), label: "Go home" }}
-    />
+    <>
+      <PendingHeader label="Not found" />
+      <Gone
+        what="Page"
+        name={undefined}
+        back={{ to: org === null ? "/" : paths.home(org), label: "Go home" }}
+      />
+    </>
   );
 }
 
@@ -210,8 +217,18 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
     ) : (
       <NotFound org={org} />
     ),
-  bootstrap: (_route, { org }) => <AlreadySetUp org={org} />,
-  invite: () => <AcceptInvite />,
+  bootstrap: (_route, { org }) => (
+    <>
+      <PendingHeader label="Setup" />
+      <AlreadySetUp org={org} />
+    </>
+  ),
+  invite: () => (
+    <>
+      <PendingHeader label="Invite" />
+      <AcceptInvite />
+    </>
+  ),
   "not-found": (_route, { org }) => <NotFound org={org} />,
 };
 
@@ -241,9 +258,6 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
 };
 
 const sectionOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P]) => SECTIONS[page](route);
-
-/** How far down Fleet, project, server a screen sits. */
-const depthOf = (page: Route["page"]) => (page === "server" ? 2 : page === "project" ? 1 : 0);
 
 /** Going deeper slides a phone's new screen in from the right, coming back from the left. */
 const enterScreen = (screen: HTMLElement, direction: number) => {
@@ -339,73 +353,19 @@ function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boo
   );
 }
 
+/** The phone's screens draw their own header. What the shell says goes above it. */
 function MobileTopBar({
-  route,
-  org,
-  locating,
-  name,
   current,
   pending,
 }: {
-  readonly route: Route;
-  readonly org: string | null;
-  /** Whether the list of organisations is still out, so `org` may yet be found. */
-  readonly locating: boolean;
-  readonly name: string | undefined;
   readonly current: string;
   readonly pending: boolean;
 }) {
-  if (
-    route.page === "recipes" ||
-    route.page === "recipe" ||
-    route.page === "new-recipe" ||
-    route.page === "new-server" ||
-    route.page === "home" ||
-    (route.page === "root" && (org !== null || locating)) ||
-    route.page === "project" ||
-    route.page === "server"
-  ) {
-    return (
-      <>
-        <title>{`${current} - alloco`}</title>
-        <MobileLiveNotice />
-        {pending ? <div className="relative">{PENDING_LINE}</div> : null}
-      </>
-    );
-  }
   return (
     <>
-      <header
-        data-chrome-bar=""
-        className="relative z-20 flex min-h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pt-safe pointer-coarse:gap-2 tight:hidden"
-      >
-        <title>{`${current} - alloco`}</title>
-        <SidebarTrigger />
-        <Link
-          to={org === null ? "/" : paths.home(org)}
-          aria-label="Fleet"
-          className="mr-auto flex min-h-11 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
-        >
-          {name && (route.page === "history" || route.page === "shared") ? (
-            <span className="truncate">{name}</span>
-          ) : (
-            <AllocoLogo open />
-          )}
-        </Link>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Search all organisations"
-          aria-haspopup="dialog"
-          data-search-trigger=""
-          onClick={() => setPalette(true)}
-        >
-          <Command />
-        </Button>
-        {org === null ? null : <AlertsBell org={org} />}
-        {pending ? PENDING_LINE : null}
-      </header>
+      <title>{`${current} - alloco`}</title>
       <MobileLiveNotice />
+      {pending ? <div className="relative">{PENDING_LINE}</div> : null}
     </>
   );
 }
@@ -425,17 +385,7 @@ function TopBar({
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
   const label = place.at(-1)?.label ?? sectionOf(route.page, route);
   const current = inSettings(route) ? `${label} - ${settingsScopeLabel(route)}` : label;
-  if (mobile)
-    return (
-      <MobileTopBar
-        route={route}
-        org={org}
-        locating={orgs.isPending}
-        name={name}
-        current={current}
-        pending={pending}
-      />
-    );
+  if (mobile) return <MobileTopBar current={current} pending={pending} />;
   return (
     <header
       data-chrome-bar=""
@@ -517,6 +467,9 @@ function SkipLink() {
   );
 }
 
+/** Outside the shell, so without the header its other missing pages keep: it has no menu to offer. */
+const LINK_GONE = <Gone what="Page" name={undefined} back={{ to: "/", label: "Go home" }} />;
+
 function ResolveLink({ path, link }: { readonly path: string; readonly link: ShortLink }) {
   const query = useQuery({ ...linkQuery(link.kind, link.code), refetchInterval: whileFailing });
   const expanded = query.data === undefined ? null : expandLink(link, query.data);
@@ -525,7 +478,7 @@ function ResolveLink({ path, link }: { readonly path: string; readonly link: Sho
     if (expanded !== null) resolvePath(path, expanded);
   }, [path, expanded]);
   return (
-    <Loaded query={query} className="mx-6 py-6" gone={<NotFound org={null} />}>
+    <Loaded query={query} className="mx-6 py-6" gone={LINK_GONE}>
       {() => LOADING_SCREEN}
     </Loaded>
   );
@@ -570,7 +523,8 @@ const useScreen = (
   const shownKey = screenKey(shown);
   const screen = useRef<HTMLDivElement>(null);
   const focusedKey = useRef(shownKey);
-  const entered = useRef(shown.page);
+  const depth = metaOf(shown).depth;
+  const entered = useRef(depth);
   const viewport = useRef<HTMLDivElement>(null);
   const readScroll = useEffectEvent((id: string) => readEntry(me, id, "scroll"));
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- drops focus from the outgoing screen as it turns inert, before it paints.
@@ -598,14 +552,14 @@ const useScreen = (
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
   useLayoutEffect(() => {
     if (focusedKey.current === shownKey || screen.current === null) return;
-    const deeper = depthOf(shown.page) - depthOf(entered.current);
+    const deeper = depth - entered.current;
     focusedKey.current = shownKey;
-    entered.current = shown.page;
+    entered.current = depth;
     focusPageHeading(screen.current);
     // Safari already slid an edge swipe's screen in: a second slide would replay it.
     if (mobile && deeper !== 0 && !currentEntry().animated)
       enterScreen(screen.current, Math.sign(deeper));
-  }, [shownKey, focusedKey, shown.page, mobile]);
+  }, [shownKey, focusedKey, depth, mobile]);
   return { screen, viewport };
 };
 
@@ -634,52 +588,61 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const { screen, viewport } = useScreen(me, shown, shownPath, leaving, mobile);
   return (
     <MeContext value={me}>
-      <SidebarProvider
-        drilled={inSettings(route)}
-        className="visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe"
-      >
-        <SkipLink />
-        <Stream key="me" scope="me" cursor={me.cursor} />
-        {org === null ? null : <OrgStream key={org} org={org} />}
-        <Sidebar me={me} org={org} route={route} />
-        <ServerJump org={shownOrg} route={shown} path={shownPath}>
-          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-            <ViewingBanner />
-            <TopBar route={shown} org={shownOrg} pending={pending} />
-            <main
-              id="main"
-              tabIndex={-1}
-              className="relative flex min-h-0 flex-1 flex-col outline-none"
-            >
-              <ScrollArea
-                className="flex-1"
-                viewportClassName="*:flex *:flex-col"
-                viewportRef={viewport}
+      <ShownOrgContext value={shownOrg}>
+        <SidebarProvider
+          drilled={inSettings(route)}
+          className="visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe"
+        >
+          <SkipLink />
+          <Stream key="me" scope="me" cursor={me.cursor} />
+          {org === null ? null : <OrgStream key={org} org={org} />}
+          <Sidebar me={me} org={org} route={route} />
+          <ServerJump org={shownOrg} route={shown} path={shownPath}>
+            <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+              <ViewingBanner />
+              <TopBar route={shown} org={shownOrg} pending={pending} />
+              <main
+                id="main"
+                tabIndex={-1}
+                className="relative flex min-h-0 flex-1 flex-col outline-none"
               >
-                <div
-                  ref={screen}
-                  data-screen=""
-                  inert={leaving}
-                  className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
+                <ScrollArea
+                  className="flex-1"
+                  viewportClassName="*:flex *:flex-col"
+                  viewportRef={viewport}
                 >
-                  <Suspense fallback={LOADING_SCREEN}>
-                    {screenOf(shown.page, shown, { me, org: shownOrg })}
-                  </Suspense>
-                </div>
-              </ScrollArea>
-              {mobile && shown.page === "project" ? (
-                <ProjectDock org={shown.org} project={shown.project} tab={shown.tab} />
+                  <div
+                    ref={screen}
+                    data-screen=""
+                    inert={leaving}
+                    className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
+                  >
+                    <Suspense
+                      fallback={
+                        <>
+                          <PendingHeader up={metaOf(shown).parent} />
+                          {LOADING_SCREEN}
+                        </>
+                      }
+                    >
+                      {screenOf(shown.page, shown, { me, org: shownOrg })}
+                    </Suspense>
+                  </div>
+                </ScrollArea>
+                {mobile && shown.page === "project" ? (
+                  <ProjectDock org={shown.org} project={shown.project} tab={shown.tab} />
+                ) : null}
+                <UnsavedPill />
+              </main>
+              {mobile && (shownOrg !== null || (orgs.isPending && shown.page === "root")) ? (
+                <MobileNavigation route={shown} org={shownOrg} />
               ) : null}
-              <UnsavedPill />
-            </main>
-            {mobile && (shownOrg !== null || (orgs.isPending && shown.page === "root")) ? (
-              <MobileNavigation route={shown} org={shownOrg} />
-            ) : null}
-          </SidebarInset>
-        </ServerJump>
-        <Palette org={org} />
-        <Announcer />
-      </SidebarProvider>
+            </SidebarInset>
+          </ServerJump>
+          <Palette org={org} />
+          <Announcer />
+        </SidebarProvider>
+      </ShownOrgContext>
     </MeContext>
   );
 }

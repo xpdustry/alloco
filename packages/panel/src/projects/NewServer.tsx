@@ -22,9 +22,9 @@ import { ProblemError, withheld } from "../api/problem.ts";
 import { allOf, answered, dataOf, remoteOf, type Failure, type RemoteData } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { useSessionDraft } from "../drafts/sessionDraft.ts";
-import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { navigate, paths, useSearchParam } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { allOf as allGates } from "../org/gates.ts";
@@ -36,8 +36,9 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { denialOf } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Page, ScreenHeading } from "../ui/Page.tsx";
+import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { ROUND } from "../ui/ScreenHeader.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { presetOf } from "./AppPresets.ts";
@@ -160,18 +161,25 @@ function StepBar({
   );
 }
 
-function ResetForm({ onReset }: { readonly onReset: () => void }) {
+function ResetForm({
+  onReset,
+  round = false,
+}: {
+  readonly onReset: () => void;
+  /** Just the arrow, in a phone's header. */
+  readonly round?: boolean;
+}) {
   const [resetting, setResetting] = useState(false);
   return (
     <>
       <Button
         size="sm"
         variant="ghost"
-        className="text-muted-foreground"
+        className={round ? ROUND : "text-muted-foreground"}
         aria-label="Reset form"
         onClick={() => setResetting(true)}
       >
-        <Icon name="restart" className="phone:hidden" /> Reset
+        <Icon name="restart" /> {round ? null : "Reset"}
       </Button>
       {resetting ? (
         <ConfirmDialog
@@ -648,46 +656,6 @@ function Creating({
   );
 }
 
-function MobileWizardHeader({
-  org,
-  project,
-  source,
-  actions,
-}: {
-  readonly org: string;
-  readonly project: string;
-  readonly source?: string | undefined;
-  readonly actions?: ReactNode;
-}) {
-  return (
-    <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
-      <Link
-        to={paths.project(org, project)}
-        up
-        aria-label="Back to project"
-        className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent"
-      >
-        <Icon name="chevronLeft" className="size-5" />
-      </Link>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-          <span className="truncate">
-            <ProjectCrumb org={org} project={project} />
-          </span>
-          {source ? (
-            <>
-              <span aria-hidden>/</span>
-              <span className="truncate">{source}</span>
-            </>
-          ) : null}
-        </div>
-        <ScreenHeading className="text-base leading-5 font-semibold">New server</ScreenHeading>
-      </div>
-      {actions}
-    </header>
-  );
-}
-
 function LoadingSource({
   wizard,
   org,
@@ -702,7 +670,7 @@ function LoadingSource({
     <Page
       title="New server"
       eyebrow={<ProjectCrumb org={org} project={project} />}
-      compactHeader={useShell() === "phone" && <MobileWizardHeader org={org} project={project} />}
+      up={metaOf({ page: "new-server", org, project }).parent}
     >
       {wizard.missing ? (
         <div className="flex flex-col items-start gap-3 phone:p-4">
@@ -792,25 +760,21 @@ const navigationOf = (wizard: Wizard, started: string | undefined) => {
   };
 };
 
-function WizardProgress({
-  wizard,
-  navigation,
-  resettable,
-  onReset,
+function StepCount({
+  current,
+  steps,
+  source,
 }: {
-  readonly wizard: Wizard;
-  readonly resettable: boolean;
-  readonly navigation: ReturnType<typeof navigationOf>;
-  readonly onReset: () => void;
+  readonly current: number;
+  readonly steps: ReadonlyArray<unknown>;
+  readonly source?: string | undefined;
 }) {
   return (
     <>
-      <span className="text-xs text-muted-foreground tabular-nums phone:last:pr-2">
-        Step {navigation.current + 1} of {navigation.steps.length}
+      <span className="text-xs tabular-nums desk:text-muted-foreground">
+        Step {current + 1} of {steps.length}
       </span>
-      {!wizard.git && isModified(wizard.draft) && resettable ? (
-        <ResetForm onReset={onReset} />
-      ) : null}
+      {source ? <span className="truncate text-muted-foreground">{source}</span> : null}
     </>
   );
 }
@@ -841,7 +805,6 @@ const submitGateOf = (
 ) => (sendsSecrets(draft, facts) ? allGates([gate, secrets]) : gate);
 
 export function NewServer({ org, project }: { readonly org: string; readonly project: string }) {
-  const mobile = useShell() === "phone";
   const gate = useCapability({ action: "unit.create", targets: { project } });
   const custom = useCapability({ action: "unit.custom", targets: { project } });
   const secrets = useCapability({
@@ -867,33 +830,35 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
   if (wizard.loading) return <LoadingSource wizard={wizard} org={org} project={project} />;
   const source = wizard.git ? "Git repository" : sourceOf(wizard, custom);
   const names = namesOf(wizard.catalog, orgUnits.rows);
-  const actions = (
-    <WizardProgress
-      wizard={wizard}
-      navigation={navigation}
-      resettable={!create.isPending}
-      onReset={() => {
-        if (step === 0) heading.current?.focus();
-        wizard.filter.setQuery("");
-        change(() => EMPTY);
-        editor.reset();
-        wizard.setPicked(false);
-        setStep(0);
-      }}
-    />
-  );
+  const reset = () => {
+    if (step === 0) heading.current?.focus();
+    wizard.filter.setQuery("");
+    change(() => EMPTY);
+    editor.reset();
+    wizard.setPicked(false);
+    setStep(0);
+  };
+  const resetForm = (round: boolean) =>
+    !wizard.git && isModified(draft) && !create.isPending ? (
+      <ResetForm round={round} onReset={reset} />
+    ) : null;
   return (
     <Page
       eyebrow={<ProjectCrumb org={org} project={project} />}
       title="New server"
       headerClassName="flex-row flex-wrap items-center justify-between gap-2"
       description={!wizard.git && step === 1 && draft.source === "build" ? undefined : source}
-      actions={actions}
-      compactHeader={
-        mobile && (
-          <MobileWizardHeader org={org} project={project} source={source} actions={actions} />
-        )
+      actions={
+        <>
+          <StepCount {...navigation} />
+          {resetForm(false)}
+        </>
       }
+      up={metaOf({ page: "new-server", org, project }).parent}
+      phone={{
+        meta: <StepCount {...navigation} source={source} />,
+        actions: resetForm(true),
+      }}
     >
       <Card className="@container/wizard relative phone:grow">
         <StepBar

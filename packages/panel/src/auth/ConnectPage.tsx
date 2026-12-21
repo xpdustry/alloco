@@ -6,15 +6,14 @@ import { isNotFound } from "../api/problem.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
-import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
 import { CopyField } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
-import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -147,26 +146,16 @@ function ApproveDialog({
  * a link alone cannot lead someone into approving another's agent.
  */
 export function ConnectPage({ org }: { readonly org: string | null }) {
-  const mobile = useShell() === "phone";
   const { username } = useMe().person;
   const [request, setRequest] = useState<Request | null>(null);
   const [connected, setConnected] = useState<Schemas["AgentToken"] | null>(null);
   return (
     <Page
       title="Connect an agent"
-      eyebrow={
-        mobile ? (
-          <Link
-            to={paths.account}
-            className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
-          >
-            <Icon name="chevronLeft" />
-            Account
-          </Link>
-        ) : (
-          <ScopeLabel scope="you" name={username} />
-        )
-      }
+      eyebrow={<ScopeLabel scope="you" name={username} />}
+      up={metaOf({ page: "connect" }).parent}
+      width="form"
+      phone={{ meta: "Account" }}
     >
       {connected === null ? (
         <CodeForm onFound={setRequest} />

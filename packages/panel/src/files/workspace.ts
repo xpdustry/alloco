@@ -72,6 +72,14 @@ export interface FileLink {
 export const linkSearchOf = (shown: Pick<SelectedEntry, "path" | "folder">) =>
   `?${new URLSearchParams({ [shown.folder ? "path" : "file"]: shown.path }).toString()}`;
 
+/** The folder that holds what an address shows, or `null` at the top of a volume. */
+export const folderAbove = (mounts: Mounts, link: FileLink): string | null => {
+  const shown = linkedOf(mounts, link.file) ?? linkedOf(mounts, link.path);
+  // A managed file kept off the volumes is listed beside them.
+  if (shown === null) return link.file === null ? null : (mounts[0]?.target ?? null);
+  return shown === rootOf(mounts, shown) ? null : parentOf(shown);
+};
+
 /**
  * The entry an address shows. Off-volume managed files open immediately; volume files open once
  * their parent listing supplies their size (a reload or deep link opens the parent folder first).

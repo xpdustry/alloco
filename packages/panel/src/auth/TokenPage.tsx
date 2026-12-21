@@ -10,6 +10,7 @@ import { failureOf } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
@@ -42,6 +43,7 @@ import {
 } from "./extension.ts";
 import { GrantChips, permissionLabel } from "./GrantChips.tsx";
 import { placeLabel, sortGrants } from "./grants.ts";
+import { IdRow } from "./IdRow.tsx";
 import { EditTokenDialog } from "./TokenDialog.tsx";
 import { isLive, RevokeDialog, TokenState } from "./Tokens.tsx";
 import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
@@ -533,7 +535,6 @@ function TokenCard({
  * nothing is granted until the owner confirms here.
  */
 export function TokenPage({ token: tokenId }: { readonly token: string }) {
-  const mobile = useShell() === "phone";
   const { username } = useMe().person;
   const tokens = useQuery(tokensQuery);
   const path = useRoutePath();
@@ -548,19 +549,10 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
     <Page
       title={token?.name ?? "Agent token"}
       description={token ? <CopyableId id={token.id} what="Token ID" /> : undefined}
-      eyebrow={
-        mobile ? (
-          <Link
-            to={paths.account}
-            className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
-          >
-            <Icon name="chevronLeft" />
-            Account
-          </Link>
-        ) : (
-          <ScopeLabel scope="you" name={username} />
-        )
-      }
+      eyebrow={<ScopeLabel scope="you" name={username} />}
+      up={metaOf({ page: "token", token: tokenId }).parent}
+      width="form"
+      phone={{ meta: "Agent token" }}
     >
       <Loaded query={tokens}>
         {({ tokens: list }) => {
@@ -599,6 +591,7 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
           return <TokenCard token={found} directory={directory} />;
         }}
       </Loaded>
+      {token ? <IdRow id={token.id} what="Token ID" /> : null}
     </Page>
   );
 }

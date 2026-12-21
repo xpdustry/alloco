@@ -707,7 +707,8 @@ function PeopleTable({
         { label: "Actions", hidden: true, className: "w-16" },
       ]}
       rows={people}
-      className="phone:[&_td]:px-2 phone:[&_td:first-child]:pl-4 phone:[&_th]:px-2 phone:[&_th:first-child]:pl-4"
+      // The fold clips its rows, so a heading sticks to the fold and not under the screen's header.
+      className="phone:[&_td]:px-2 phone:[&_td:first-child]:pl-4 [&_th]:top-0 phone:[&_th]:px-2 phone:[&_th:first-child]:pl-4"
       sortBy={PEOPLE_SORTS}
     >
       {(person) => (

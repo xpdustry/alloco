@@ -1,26 +1,39 @@
 import type { Schemas } from "../api/client.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
-import { useShell } from "../navigation/shell.ts";
 import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
-import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
+import { ROUND } from "../ui/ScreenHeader.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
+import { IdRow } from "./IdRow.tsx";
 import { Sessions } from "./Sessions.tsx";
 import { Tokens } from "./Tokens.tsx";
 
-function NodeAccess({ held }: { readonly held: Schemas["Me"]["node"] }) {
+function NodeAccess({
+  held,
+  round = false,
+}: {
+  readonly held: Schemas["Me"]["node"];
+  /** Just the shield, in a phone's header. */
+  readonly round?: boolean;
+}) {
   const permissions = new Set(held);
   return (
     <Popover>
-      <PopoverTrigger render={<Button variant="outline" aria-label="Node access" />}>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="outline"
+            aria-label="Node access"
+            className={round ? ROUND : undefined}
+          />
+        }
+      >
         <Icon name="shield" />
-        <span>
-          <span className="phone:hidden">Node </span>Access
-        </span>
+        {round ? null : "Node access"}
       </PopoverTrigger>
       <PopoverContent align="end" className="overflow-y-auto px-3 py-1">
         <PopoverTitle className="border-b py-2">Node-wide permissions</PopoverTitle>
@@ -40,28 +53,19 @@ function NodeAccess({ held }: { readonly held: Schemas["Me"]["node"] }) {
 }
 
 export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | null }) {
-  const heading =
-    useShell() === "phone"
-      ? {
-          title: me.person.username,
-          icon: (
-            <Avatar aria-hidden size="lg">
-              <AvatarFallback className="text-base font-semibold">
-                {me.person.username.charAt(0).toUpperCase()}
-              </AvatarFallback>
-            </Avatar>
-          ),
-        }
-      : {
-          eyebrow: <ScopeLabel scope="you" name={me.person.username} />,
-          title: "Account & tokens",
-        };
   return (
     <Page
       headerClassName="flex-row items-center justify-between"
-      {...heading}
+      width="form"
+      eyebrow={<ScopeLabel scope="you" name={me.person.username} />}
+      title="Account & tokens"
       description={<CopyableId id={me.person.id} what="Person ID" />}
       actions={<NodeAccess held={me.node} />}
+      phone={{
+        title: me.person.username,
+        meta: "Account & tokens",
+        actions: <NodeAccess held={me.node} round />,
+      }}
     >
       {me.viewing ? (
         <EmptyState icon="lock" title="Only for them">
@@ -73,6 +77,7 @@ export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org:
           <Sessions />
         </>
       )}
+      <IdRow id={me.person.id} what="Person ID" />
     </Page>
   );
 }

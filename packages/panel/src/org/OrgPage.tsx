@@ -1,5 +1,4 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plug, Settings } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { orgQuery, projectsQuery, unitsQuery } from "../api/catalog.ts";
@@ -7,18 +6,15 @@ import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
 import { membershipsQuery } from "../api/orgAdmin.ts";
 import { Gone } from "../navigation/Gone.tsx";
-import {
-  MobileSectionList,
-  MobileSections,
-  useSectionNavigation,
-} from "../navigation/MobileSections.tsx";
-import { OrgMark } from "../navigation/OrgMark.tsx";
 import { paths, type OrgTab } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ORG_SETTINGS_LABELS, ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { useShell } from "../navigation/shell.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
+import { FactLine, PendingFor, PendingHeader } from "../ui/ScreenHeader.tsx";
+import { SectionNav } from "../ui/SectionNav.tsx";
 import { BudgetTab } from "./BudgetTab.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 import { MembersTab } from "./MembersTab.tsx";
@@ -61,7 +57,13 @@ function Summary({ org, members }: { readonly org: string; readonly members: boo
     servers,
     members: members ? people && new Set(people.map((each) => each.person.id)).size : undefined,
   });
-  return facts.map((fact) => <span key={fact}>{fact}</span>);
+  return (
+    <FactLine>
+      {facts.map((fact) => (
+        <span key={fact}>{fact}</span>
+      ))}
+    </FactLine>
+  );
 }
 
 function OrgView({
@@ -74,51 +76,24 @@ function OrgView({
 }) {
   const gates = useOrgTabGates(organisation.id);
   const mobile = useShell() === "phone";
-  const path = (next: OrgTab) => paths.org(organisation.id, next, next === "members" ? role : null);
-
-  const tabs = visibleTabs(gates).map((id) => ({ id, label: ORG_TAB_LABELS[id] }));
-  const secondary = tabs.flatMap(({ id, label }) =>
-    id === "settings" || id === "integrations"
-      ? [{ id, label, icon: id === "settings" ? Settings : Plug }]
-      : [],
-  );
-  const secondaryMenu = secondary.length > 1;
-  const { moreOpen, select } = useSectionNavigation(tab, mobile && secondaryMenu, path);
-  const primary = tabs.filter(({ id }) => !secondary.some((item) => item.id === id));
-  const sub = secondary.find(({ id }) => id === tab);
+  const items = visibleTabs(gates).map((id) => ({
+    id,
+    label: ORG_TAB_LABELS[id],
+    to: paths.org(organisation.id, id),
+  }));
   // The desktop sidebar lists the sections, so the page is named after the one it shows.
-  const heading = mobile
-    ? {
-        icon: <OrgMark id={organisation.id} name={organisation.name} size="lg" />,
-        title: organisation.name,
-        description: <Summary org={organisation.id} members={gates.members.allowed} />,
-      }
-    : {
-        eyebrow: <ScopeLabel scope="org" name={organisation.name} />,
-        title: ORG_SETTINGS_LABELS[tab],
-      };
   return (
-    <Page {...heading}>
-      {mobile ? (
-        <div className="@container/header">
-          <MobileSections
-            label="Organisation sections"
-            items={secondaryMenu ? [...primary, { id: "more" as const, label: "More" }] : tabs}
-            section={moreOpen || !secondaryMenu ? undefined : sub?.label}
-            value={moreOpen || (secondaryMenu && sub) ? "more" : tab}
-            onChange={select}
-          />
-          {moreOpen ? (
-            <MobileSectionList
-              label="More organisation sections"
-              items={secondary}
-              value={tab}
-              onChange={select}
-            />
-          ) : null}
-        </div>
-      ) : null}
-      {moreOpen ? null : shown(gates[tab]) ? (
+    <Page
+      eyebrow={<ScopeLabel scope="org" name={organisation.name} />}
+      title={ORG_SETTINGS_LABELS[tab]}
+      up={metaOf({ page: "org", org: organisation.id, tab, role }).parent}
+      nav={mobile ? <SectionNav label="Organisation sections" items={items} value={tab} /> : null}
+      phone={{
+        title: organisation.name,
+        meta: <Summary org={organisation.id} members={gates.members.allowed} />,
+      }}
+    >
+      {shown(gates[tab]) ? (
         TABS[tab]({ organisation, me, role })
       ) : (
         <EmptyState icon="lock" title="You don't have access to this section">
@@ -143,17 +118,25 @@ export function OrgPage({
   const client = useQueryClient();
   const snapshot = useQuery(orgQuery(org));
   const gone = (
-    <Gone
-      what="Organisation"
-      name={snapshot.data?.organisation.name}
-      back={{ to: paths.orgs, label: "Go to organisations" }}
-    />
+    <>
+      <PendingHeader label="Organisation" />
+      <Gone
+        what="Organisation"
+        name={snapshot.data?.organisation.name}
+        back={{ to: paths.orgs, label: "Go to organisations" }}
+      />
+    </>
   );
   // Short-circuit when this client deleted the org so the page renders Gone instead of loading forever.
   if (deleted(client, org)) return gone;
   return (
-    <Loaded query={snapshot} gone={gone} className="m-8">
-      {({ organisation }) => <OrgView organisation={organisation} me={me} tab={tab} role={role} />}
-    </Loaded>
+    <>
+      <PendingFor query={snapshot} label="Organisation" />
+      <Loaded query={snapshot} gone={gone} className="m-8 phone:m-4">
+        {({ organisation }) => (
+          <OrgView organisation={organisation} me={me} tab={tab} role={role} />
+        )}
+      </Loaded>
+    </>
   );
 }

@@ -446,6 +446,25 @@ describe("places in history", () => {
     expect(router.entry()).toMatchObject({ idx: 0, kind: "pop", animated: false });
   });
 
+  it("goes Up a folder by its address, since a server's folders are all one screen", () => {
+    const files = `${SERVER}/files`;
+    const fake = makeFakeHost(PROJECT);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(files);
+    router.navigate(`${files}?path=%2Fdata%2Fmods`);
+    router.navigate(`${files}?file=%2Fdata%2Fmods%2Fa.json`);
+    router.up(`${files}?path=%2Fdata%2Fmods`);
+    expect(router.getSnapshot()).toBe(`${files}?path=%2Fdata%2Fmods`);
+    expect(router.entry().idx).toBe(2);
+    // Opened from the tree, a file's folder is not beneath it: it takes the file's place.
+    router.navigate(`${files}?file=%2Fdata%2Flogs%2Flatest.log`);
+    router.up(`${files}?path=%2Fdata%2Flogs`);
+    expect(router.getSnapshot()).toBe(`${files}?path=%2Fdata%2Flogs`);
+    expect(router.entry().idx).toBe(3);
+    router.up(PROJECT);
+    expect(router.getSnapshot()).toBe(PROJECT);
+  });
+
   it("remembers the places beneath an entry through a reload, twenty at most", () => {
     const fake = makeFakeHost(ORG);
     const first = createHistoryRouter(fake.host);

@@ -322,7 +322,7 @@ test("pending settings keep one review row and stable server controls @mobile", 
     const buttons = await actions.getByRole("button").all();
     const positions = await Promise.all(buttons.map(boxOf));
     expect(positions.length).toBeGreaterThan(1);
-    return { buttons, positions, y: (await boxOf(usage)).y };
+    return { buttons, positions };
   };
   const initial = await measure();
   await expect(review).toHaveCount(0);
@@ -335,17 +335,18 @@ test("pending settings keep one review row and stable server controls @mobile", 
     }
   }
   count = reasons.length;
-  const { positions, y } = await measure();
+  const { positions } = await measure();
   expect(positions).toEqual(initial.positions);
-  if (mobile) expect(y).toBe(initial.y);
   await expect(review).toBeInViewport({ ratio: 1 });
   const row = await boxOf(review);
   expect(row.height).toBe(mobile ? 44 : 42);
-  if (mobile) expect(row.y + row.height).toBeCloseTo((await boxOf(actions)).y);
-  else {
-    const tabs = await boxOf(page.locator('main [data-slot="page-tabs"]'));
+  if (mobile) {
+    const header = await boxOf(page.locator("[data-screen-header]"));
+    expect(row.y).toBeCloseTo(header.y + header.height, 0);
+  } else {
+    const tabs = await boxOf(page.locator("main [data-section-nav]"));
     expect(row.y - tabs.y - tabs.height).toBeCloseTo(16);
-    expect(y - row.y - row.height).toBeCloseTo(16);
+    expect((await boxOf(usage)).y - row.y - row.height).toBeCloseTo(16);
   }
   await assertCleanLayout(page, "pending restart");
   await review.click();
@@ -1015,34 +1016,33 @@ test.describe("in motion", () => {
   });
 });
 
-test("More opens the next node section without flashing the previous one @phone", async ({
+test("reaches every permitted section by its chip at 320px, in place @phone", async ({
   page,
+  node,
 }) => {
-  await page.goto("/node/system");
-  const main = page.getByRole("main");
-  await expect(main.getByRole("heading", { name: "Builds" })).toBeVisible();
-  await main.getByRole("button", { name: "More", exact: true }).click();
-  const people = main
-    .getByRole("list", { name: "More node sections" })
-    .getByRole("button", { name: "People" });
-  await expect(people).toBeVisible();
-  // A normal assertion after the click misses a pane that only mounted for one frame.
-  const flashed = await main.evaluateHandle((root) => {
-    const state = { system: false };
-    const observer = new MutationObserver(() => {
-      if (root.querySelector("h2")?.textContent === "Updates") state.system = true;
-    });
-    observer.observe(root, { subtree: true, childList: true });
-    return { state, observer };
-  });
-  await people.click();
-  await expect(main.getByRole("heading", { name: /^People/u })).toBeVisible();
-  expect(
-    await flashed.evaluate(({ state, observer }) => {
-      observer.disconnect();
-      return state.system;
-    }),
-  ).toBe(false);
+  await page.setViewportSize({ width: 320, height: 710 });
+  for (const [path, name] of [
+    [node.paperPath, "Server sections"],
+    [node.projectPath, "Project sections"],
+    [`${node.orgPath}/members`, "Organisation sections"],
+    ["/node", "Node sections"],
+  ] as const) {
+    await page.goto(path);
+    const nav = page.getByRole("navigation", { name, exact: true });
+    const chips = nav.getByRole("link");
+    await expect(chips.first()).toBeVisible();
+    await waitUntilSettled(page);
+    const depth = await page.evaluate(() => history.length);
+    const top = (await boxOf(nav)).y;
+    for (const chip of await chips.all()) {
+      await chip.click();
+      await expect(chip).toHaveAttribute("aria-current", "page");
+      // The strip brings the section chosen into view, and nothing above the content moves.
+      await expect(chip).toBeInViewport({ ratio: 1 });
+      expect((await boxOf(nav)).y).toBe(top);
+    }
+    expect(await page.evaluate(() => history.length)).toBe(depth);
+  }
 });
 
 test("node settings keep the section and current resource in view @phone", async ({ page }) => {
@@ -1054,7 +1054,9 @@ test("node settings keep the section and current resource in view @phone", async
   const disk = main.getByText("Disk", { exact: true });
   await expect(memory).toBeVisible();
   await waitUntilSettled(page);
-  const top = (await boxOf(viewport)).y;
+  // The sections stick below the screen's own header.
+  const header = await boxOf(main.locator("[data-screen-header]"));
+  const top = header.y + header.height;
   await viewport.evaluate(
     (el, y) => {
       el.scrollTop = y;
