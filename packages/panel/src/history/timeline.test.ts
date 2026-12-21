@@ -193,14 +193,15 @@ describe("Agent groups", () => {
     const person = { actor: "person:alice", actorName: { name: "alice", ownerName: null } };
     const sent = (minute: number, over = {}) =>
       command(minute, { ...person, verb: "unit.console.sent", detail: {}, ...over });
-    const visit = [sent(50), sent(44), sent(30), sent(10)];
+    const said = (minute: number, word: string) => sent(minute, { detail: { command: word } });
+    const visit = [said(50, "stop"), said(44, "list"), sent(30), sent(10)];
     expect(sizes(collapse(visit, null))).toEqual([3, 1]);
     const [group] = collapse(visit, null);
     if (group === undefined || !isGroup(group)) throw new Error("no group");
     expect(groupReading(group)).toMatchObject({ before: "Sent console commands to", after: "" });
     expect(sizes(collapse([sent(9), sent(4, { actor: "person:bob" })], null))).toEqual([1, 1]);
     // On a short list the visit is one row, while an agent's commands stay one each.
-    const listed = digest([sent(50), sent(44), command(30), command(29)]);
+    const listed = digest([said(50, "stop"), said(44, "list"), command(30), command(29)]);
     expect(listed.map((row) => row.verb)).toEqual(["unit.console.sent", "unit.exec", "unit.exec"]);
   });
 

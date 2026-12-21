@@ -53,7 +53,7 @@ export const layer = HttpApiBuilder.group(
             authorizer.authorize(principal, "console.write", { unit: params.unitId }),
             (proof) =>
               Effect.map(
-                broker.write(params.unitId, payload.command, sends.file(proof)),
+                broker.write(params.unitId, payload.command, sends.file(proof, payload.command)),
                 (seq): Console.ConsoleCommandSent => ({ seq }),
               ),
           ),

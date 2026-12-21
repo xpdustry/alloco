@@ -34,8 +34,8 @@ export interface Standing {
 }
 
 export interface Sending extends Standing {
-  /** Files who sent a command, as the console takes it; `null` without `console.write`. */
-  readonly file: Effect.Effect<void> | null;
+  /** Files who sent a line, as the console takes it; `null` without `console.write`. */
+  readonly file: ((line: string) => Effect.Effect<void>) | null;
 }
 
 export interface Session {
@@ -219,9 +219,9 @@ export const serve = Effect.fnUntraced(function* (
     if ((yield* mayWrite) === null) return yield* send(refusal("forbidden"));
     const file = yield* admit;
     if (file === null) return yield* send(refusal("forbidden"));
-    const sendWrite = (filing: Effect.Effect<void>) =>
+    const sendWrite = (filing: NonNullable<Sending["file"]>) =>
       Effect.map(
-        broker.write(session.unitId, frame.value.line, filing),
+        broker.write(session.unitId, frame.value.line, filing(frame.value.line)),
         (seq): Console.ConsoleServerFrame => ({ type: "sent", seq }),
       );
     const sent = yield* sendWrite(file).pipe(

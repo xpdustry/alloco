@@ -57,7 +57,9 @@ export const layer = HttpRouter.use(
           ),
         ),
         ({ expiresAt, value }): ConsoleSession.Sending => ({
-          file: Option.getOrNull(Option.map(value, sends.file)),
+          file: Option.getOrNull(
+            Option.map(value, (proof) => (line: string) => sends.file(proof, line)),
+          ),
           expiresAt,
         }),
       );

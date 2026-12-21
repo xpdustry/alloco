@@ -1,9 +1,10 @@
 /**
- * Files in history who sent commands to a server's console, and when. Never what they sent, nor how
- * long it was: a command may hold a secret, and Activity's search reads an entry's detail.
+ * Files in history who sent which commands to a server's console, and when. Only a command's first
+ * word: what follows may hold a secret, and Activity's search reads an entry's detail. A server
+ * whose console is off never reads what it is sent, so its entries hold no word at all.
  *
- * An entry stands for whatever its actor sends that server over the next `WINDOW`, so typing a
- * hundred commands files a handful, and the ones between cost no write at all.
+ * An entry stands for each time its actor sends that server the same command over the next `WINDOW`,
+ * so repeating one a hundred times files a handful, and the ones between cost no write at all.
  *
  * The console never waits for it: someone may be stopping a server because the disk is full, when
  * nothing can be filed. An entry that fails is logged by the node, and the next command tries again.
@@ -14,6 +15,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { SqlClient } from "effect/sql";
 
 import { type Authorized, Authorizer } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
@@ -25,7 +27,10 @@ import { appendHistory } from "./reconciler/ReconcileRows.ts";
 /** The panel's Activity joins entries further apart than this into one visit (`history/verbs.ts`). */
 const WINDOW = Duration.toMillis(Duration.minutes(5));
 
-/** Actors on servers remembered; past it the oldest is forgotten, and files again. */
+/** What a first word keeps: a line without spaces may run to thousands of characters. */
+const WORD_MAX = 64;
+
+/** Commands of actors on servers remembered; past it the oldest is forgotten, and files again. */
 const KEPT = 4096;
 
 type SendProof = Authorized<
@@ -35,32 +40,63 @@ type SendProof = Authorized<
 >;
 
 interface Shape {
-  /** Files that the proof's actor sent the proof's server a command now, in the background. */
-  readonly file: (proof: SendProof) => Effect.Effect<void>;
+  /** Files that the proof's actor sent the proof's server `line` now, in the background. */
+  readonly file: (proof: SendProof, line: string) => Effect.Effect<void>;
 }
 
 export class ConsoleSends extends Context.Service<ConsoleSends, Shape>()(
   "alloco/lifecycle/ConsoleSends",
 ) {}
 
+/** `null` for a blank line. */
+const firstWord = (line: string) => {
+  const word = line.trim().split(/\s/u, 1)[0] ?? "";
+  return word === "" ? null : Array.from(word).slice(0, WORD_MAX).join("");
+};
+
+/** Whether the server runs with its console on: only then does a command reach it. */
+const consoleOn = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql`
+    SELECT 1 FROM unit u JOIN effective_spec s ON s.id = coalesce(u.applied_spec_id, u.desired_spec_id)
+    WHERE u.id = ${unitId} AND json_extract(s.spec_json, '$.console') = 1
+  `;
+  return rows.length > 0;
+});
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const scope = yield* Effect.scope;
   const filed = new Map<string, number>();
 
-  const record = (proof: SendProof, unitId: Ids.UnitId, actor: string, at: number) =>
-    authorizer.record(proof, () =>
-      Effect.map(
-        appendHistory({ unitId, actor, verb: "unit.console.sent", detail: {}, at }),
-        (event) => ({ result: undefined, events: [event] }),
-      ),
+  const record = (
+    proof: SendProof,
+    unitId: Ids.UnitId,
+    actor: string,
+    command: string | null,
+    at: number,
+  ) =>
+    authorizer.record(
+      proof,
+      Effect.fnUntraced(function* () {
+        const detail = command !== null && (yield* consoleOn(unitId)) ? { command } : {};
+        const event = yield* appendHistory({
+          unitId,
+          actor,
+          verb: "unit.console.sent",
+          detail,
+          at,
+        });
+        return { result: undefined, events: [event] };
+      }),
     );
 
-  const file: Shape["file"] = Effect.fnUntraced(function* (proof) {
+  const file: Shape["file"] = Effect.fnUntraced(function* (proof, line) {
     const at = yield* Clock.currentTimeMillis;
     const { unit } = proof.targets;
     const actor = PrincipalLoader.actorKey(proof.actor);
-    const key = `${unit} ${actor}`;
+    const command = firstWord(line);
+    const key = `${unit} ${actor} ${command ?? ""}`;
     const last = filed.get(key);
     // A clock set back must not silence an actor until it catches up.
     if (last !== undefined && at >= last && at - last < WINDOW) return;
@@ -68,7 +104,7 @@ const make = Effect.gen(function* () {
     filed.set(key, at);
     const oldest = filed.keys().next().value;
     if (filed.size > KEPT && oldest !== undefined) filed.delete(oldest);
-    yield* record(proof, unit, actor, at).pipe(
+    yield* record(proof, unit, actor, command, at).pipe(
       Effect.catchCause((cause) => {
         if (filed.get(key) === at) filed.delete(key);
         return Effect.logWarning(

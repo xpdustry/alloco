@@ -265,12 +265,12 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   },
   "unit.stopped.diskLimit": (detail) =>
     said("Stopped", "(disk limit exceeded)", "disk", "self", text(detail["volumes"])),
-  // One entry stands for every command its actor sent in the next few minutes, so it never says one.
-  "unit.console.sent": () => ({
+  // The node keeps a command's first word, and none for a server whose console is off.
+  "unit.console.sent": (detail) => ({
     ...CONSOLE_SENT,
     glyph: "console",
     tone: "plain",
-    note: null,
+    note: text(detail["command"]),
   }),
   "unit.exec": (detail) => ({
     before: "Ran a command in",
@@ -518,7 +518,8 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
   "unit.stopped.diskLimit": null,
   "unit.console.sent": {
     wording: () => CONSOLE_SENT,
-    // The node files the next entry five minutes on at the earliest (`ConsoleSends.ts`).
+    varies: ["command"],
+    // The node files the same command again five minutes on at the earliest (`ConsoleSends.ts`).
     stretch: { gapMs: 15 * 60_000 },
   },
   "unit.exec": {
