@@ -10,7 +10,7 @@ export function FoldGlyph({ className }: { readonly className?: string }) {
     <Icon
       name="chevronDown"
       className={cn(
-        "shrink-0 text-muted-foreground group-data-[panel-open]:rotate-180 motion-safe:transition-transform",
+        "shrink-0 text-muted-foreground duration-200 ease-panel group-data-[panel-open]:rotate-180 motion-safe:transition-transform",
         className,
       )}
     />

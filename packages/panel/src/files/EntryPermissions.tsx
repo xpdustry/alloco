@@ -40,7 +40,7 @@ export function EntryPermissions({ entry }: { readonly entry: Entry }) {
     <Popover>
       <PopoverTrigger
         aria-label={`Permissions for ${entry.name}, ${label}`}
-        className="relative -ml-1.5 inline-flex h-8 items-center gap-1 rounded-md px-1.5 whitespace-nowrap focus-ring after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground @max-lg:after:-inset-y-1.5"
+        className="relative -ml-1.5 inline-flex h-8 items-center gap-1 rounded-md px-1.5 whitespace-nowrap focus-ring after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground @max-lg:-my-1.5 @max-lg:h-7 @max-lg:after:top-0 @max-lg:after:-bottom-0.5"
       >
         {label} <Info aria-hidden className="size-3.5" />
       </PopoverTrigger>

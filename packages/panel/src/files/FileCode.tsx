@@ -1,5 +1,6 @@
 import { cn } from "../ui/cn.ts";
 import { CodeArea } from "../ui/CodeArea.tsx";
+import type { EditSteps } from "../ui/CodeMirrorEditor.tsx";
 import type { CodeView } from "./FileMenu.tsx";
 
 export function FileCode({
@@ -7,13 +8,18 @@ export function FileCode({
   text,
   view,
   templated = false,
+  checking = false,
   onChange,
+  onSteps,
 }: {
   readonly path: string;
   readonly text: string;
   readonly view: CodeView;
   readonly templated?: boolean;
+  /** Whether it may be changed is not known yet: the text already has the size it is typed in. */
+  readonly checking?: boolean;
   readonly onChange?: ((text: string) => void) | undefined;
+  readonly onSteps?: ((steps: EditSteps) => void) | undefined;
 }) {
   return (
     <CodeArea
@@ -25,14 +31,13 @@ export function FileCode({
       flush
       ref={view.ref}
       className={cn(
-        "h-auto flex-1 resize-none phone:min-h-fit",
-        onChange === undefined
-          ? "phone:[&_.cm-editor]:text-sm! phone:[&_.cm-scroller]:leading-5!"
-          : "phone:[&_.cm-editor]:text-base! phone:[&_.cm-scroller]:leading-6!",
+        "file-text h-auto flex-1 resize-none",
+        onChange === undefined && !checking && "file-text-read",
       )}
       text={text}
       readOnly={onChange === undefined}
       onChange={onChange ?? (() => undefined)}
+      onSteps={onSteps}
     />
   );
 }

@@ -5,7 +5,13 @@
 import { expect, type Page } from "@playwright/test";
 
 import { checkCompactControls } from "./compact.ts";
-import type { WorkerNode } from "./harness.ts";
+import {
+  manageKeys,
+  openChangedFile,
+  setSimulatedKeyboardHeight,
+  type WorkerNode,
+  patchJson,
+} from "./harness.ts";
 import { probeTouch } from "./touch.ts";
 import { test, waitUntilSettled } from "./visualHelpers.ts";
 
@@ -103,6 +109,26 @@ test("gives a server's middle tabs 44px targets", { tag: "@touch" }, async ({ pa
 test("gives a server's other tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
   await checkScreens(page, serverScreens(node).slice(5));
 });
+
+test(
+  "gives a folder and a file being changed 44px targets",
+  { tag: "@touch" },
+  async ({ page, node }) => {
+    await manageKeys(page);
+    // A pin too, so the explorer's filters take a row of their own.
+    await patchJson<{ files: Array<unknown> }>(page, "**/v1/me/pins", (json) => {
+      json.files = [{ unitId: node.paper, path: "/data/eula.txt" }];
+    });
+    await checkScreens(page, [["folder", `${node.paperPath}/files?path=%2Fdata%2Flogs`]]);
+    await openChangedFile(page, node);
+    await waitUntilSettled(page);
+    await expectNoMisses(page, "changed file");
+    if ((page.viewportSize()?.width ?? 0) >= 768) return;
+    await setSimulatedKeyboardHeight(page, 400);
+    await expect(page.getByRole("toolbar", { name: "Typing keys" })).toBeVisible();
+    await expectNoMisses(page, "file being typed in");
+  },
+);
 
 test(
   "gives organisation settings' first tabs 44px targets",

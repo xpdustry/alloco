@@ -108,7 +108,7 @@ test("keeps a small file editable as before", async ({ page, node }) => {
 
 test("fits the read-only viewer and its search on a phone @phone", async ({ page, node }) => {
   await open(page, node.paperPath, LOG);
-  // The badge folds to its lock on a phone, still named.
+  // A phone says so with a lock before the folder, still named.
   await expect(page.getByText("Read-only", { exact: true })).toBeAttached();
   await expect(page.getByRole("note")).toContainText("View-only over 8 MiB.");
   await expect(editor(page)).toContainText(lineOf(LINES));

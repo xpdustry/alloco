@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 
 import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
@@ -6,10 +6,14 @@ import { PaneBar } from "../ui/Card.tsx";
 import { CopyValue } from "../ui/CopyValue.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
+import { ScreenHeading } from "../ui/Page.tsx";
+import { PushedBar } from "../ui/ScreenHeader.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { nameOf } from "./download.ts";
+import { FileScreen } from "./fileScreen.ts";
 import { crumbsOf } from "./listing.ts";
 import { useDropZone } from "./Transfers.tsx";
+import { parentOf } from "./workspace.ts";
 
 /** Long names should still identify the file type, especially on phones. */
 export function EntryName({ name, file }: { readonly name: string; readonly file: boolean }) {
@@ -52,32 +56,83 @@ export function FilePath({ path }: { readonly path: string }) {
   );
 }
 
-export function FileHeader({
+interface FileFacts {
+  readonly path: string;
+  readonly unsaved?: boolean | undefined;
+  readonly readOnly?: boolean | undefined;
+}
+
+/** An open file's name over its folder, in a phone's header. A press on either copies the path. */
+export function FileBar({
   path,
+  unsaved = false,
+  readOnly = false,
+  children,
+}: FileFacts & { readonly children?: ReactNode }) {
+  return (
+    <PushedBar
+      title={
+        <div className="flex min-w-0 items-center gap-2">
+          <ScreenHeading className="min-w-0 text-xl leading-6 [@media(height<31.25rem)]:text-base">
+            <EntryName name={nameOf(path) || path} file />
+          </ScreenHeading>
+          <span role="status" className="shrink-0 empty:hidden">
+            {unsaved ? (
+              <>
+                <span aria-hidden className="block size-2 rounded-full bg-warning-foreground" />
+                <span className="sr-only">Unsaved changes</span>
+              </>
+            ) : null}
+          </span>
+        </div>
+      }
+      meta={
+        <>
+          {readOnly ? (
+            <>
+              <Icon name="lock" className="size-3" />
+              <span className="sr-only">Read-only</span>
+            </>
+          ) : null}
+          <CopyValue
+            text={path}
+            what="File path"
+            // Cut at its start: the folder it is in says more than the volume.
+            shown={
+              <span className="block truncate-start">
+                <bdi>{parentOf(path)}</bdi>
+              </span>
+            }
+          />
+        </>
+      }
+      actions={children}
+    />
+  );
+}
+
+export function FileHeader({
   back,
   onClose,
   children,
-}: {
-  readonly path: string;
+  ...file
+}: FileFacts & {
   readonly back: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
-  const mobile = useShell() === "phone";
+  const screen = use(FileScreen);
+  if (useShell() === "phone")
+    return screen === null ? null : <FileBar {...file}>{children}</FileBar>;
   return (
-    <PaneBar className="@container gap-1 phone:gap-0 tight:not-focus-within:hidden">
-      {mobile ? null : back}
-      <FilePath path={path} />
+    <PaneBar className="@container gap-1">
+      {back}
+      <FilePath path={file.path} />
       <div className="flex shrink-0 toolbar-icons">
         {children}
-        {/* The phone's header goes back to the folder. */}
-        {mobile ? (
-          back
-        ) : (
-          <Button size="toolbar-icon" variant="ghost" aria-label="Close file" onClick={onClose}>
-            <Icon name="close" />
-          </Button>
-        )}
+        <Button size="toolbar-icon" variant="ghost" aria-label="Close file" onClick={onClose}>
+          <Icon name="close" />
+        </Button>
       </div>
     </PaneBar>
   );
@@ -150,7 +205,7 @@ export function FolderPath({
               type="button"
               {...zone.target}
               data-over={zone.over || undefined}
-              className="truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground data-over:bg-primary/15 data-over:text-foreground data-over:outline-2 data-over:outline-primary"
+              className="touch-pad truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground data-over:bg-primary/15 data-over:text-foreground data-over:outline-2 data-over:outline-primary"
               onClick={() => onOpen(parent.to)}
             >
               <span className="@max-md:sr-only">{parent.part}</span>

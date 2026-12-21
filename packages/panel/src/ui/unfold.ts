@@ -1,3 +1,5 @@
+import { FOLD_MS, PANEL_EASE } from "./motion.ts";
+
 /**
  * Keeps what arrives in an open fold calm. The steps an operation loads, one more fact or a refusal
  * would push everything below at once; here the fold grows, or shrinks, from the height it had.
@@ -26,7 +28,7 @@ export const unfoldArrivals = (content: HTMLElement | null) => {
     // As a fold opens in index.css.
     growing = clip.animate(
       { height: [`${from}px`, `${height}px`] },
-      { duration: 300, easing: "ease" },
+      { duration: FOLD_MS, easing: PANEL_EASE },
     );
   });
   size.observe(content);

@@ -1,5 +1,6 @@
 import { ChevronLeft } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { createContext, use, type ComponentProps, type ReactNode, type Ref } from "react";
+import { createPortal } from "react-dom";
 
 import { isNotFound } from "../api/problem.ts";
 import { Link } from "../navigation/Link.tsx";
@@ -34,6 +35,52 @@ export interface ScreenHeaderProps {
   readonly actions?: ReactNode;
   /** The screen's sections, as a `SectionNav`. */
   readonly nav?: ReactNode;
+  /** Where a `PushedBar` lands. */
+  readonly pushed?: Ref<HTMLDivElement>;
+}
+
+/** The header's one row: back, title, up to two round actions. */
+function ScreenBar({ title, meta, up, actions }: Omit<ScreenHeaderProps, "artwork" | "nav">) {
+  return (
+    <div data-screen-bar="">
+      {up ? (
+        <Link to={up.to} up aria-label={`Back to ${up.label}`} className={ROUND}>
+          <ChevronLeft aria-hidden />
+        </Link>
+      ) : null}
+      <div data-screen-title="">
+        {title === undefined ? (
+          <Skeleton className="my-1 h-5 w-32 max-w-full bg-foreground/15" />
+        ) : (
+          title
+        )}
+        {meta === undefined || meta === null ? null : (
+          <div className="flex h-4 min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap text-foreground/85 tabular-nums">
+            {meta}
+          </div>
+        )}
+      </div>
+      {actions ? <div data-screen-actions="">{actions}</div> : null}
+    </div>
+  );
+}
+
+interface PushedSlot {
+  /** `null` on the desktop, and before the header has mounted. */
+  readonly bar: HTMLElement | null;
+  readonly up: Up | null | undefined;
+}
+
+export const PushedSlotContext = createContext<PushedSlot>({ bar: null, up: null });
+
+/**
+ * The header's row for a screen pushed within a page, such as an open file: while it is on show the
+ * page's own title, actions and sections make way for it (screenHeader.css). The print and Back stay,
+ * and Back leads where the page's `up` does.
+ */
+export function PushedBar(bar: Pick<ScreenHeaderProps, "title" | "meta" | "actions">) {
+  const slot = use(PushedSlotContext);
+  return slot.bar === null ? null : createPortal(<ScreenBar up={slot.up} {...bar} />, slot.bar);
 }
 
 /**
@@ -41,30 +88,12 @@ export interface ScreenHeaderProps {
  * It sticks to the top of the screen's scroller. `--screen-top` tells what sticks below it where to
  * stop. A phone on its side has no height to spare, so the print goes and all of it shares one row.
  */
-export function ScreenHeader({ title, meta, artwork, up, actions, nav }: ScreenHeaderProps) {
+export function ScreenHeader({ artwork, nav, pushed, ...bar }: ScreenHeaderProps) {
   return (
     <header data-screen-header="" data-chrome-bar="">
       <Imprime project={artwork}>
-        <div data-screen-bar="">
-          {up ? (
-            <Link to={up.to} up aria-label={`Back to ${up.label}`} className={ROUND}>
-              <ChevronLeft aria-hidden />
-            </Link>
-          ) : null}
-          <div data-screen-title="">
-            {title === undefined ? (
-              <Skeleton className="my-1 h-5 w-32 max-w-full bg-foreground/15" />
-            ) : (
-              title
-            )}
-            {meta === undefined || meta === null ? null : (
-              <div className="flex h-4 min-w-0 items-center gap-1.5 overflow-hidden text-xs whitespace-nowrap text-foreground/85 tabular-nums">
-                {meta}
-              </div>
-            )}
-          </div>
-          {actions ? <div data-screen-actions="">{actions}</div> : null}
-        </div>
+        <ScreenBar {...bar} />
+        <div ref={pushed} data-screen-pushed="" />
       </Imprime>
       {nav}
     </header>

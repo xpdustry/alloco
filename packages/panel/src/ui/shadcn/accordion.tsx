@@ -41,7 +41,7 @@ function AccordionTrigger({ className, children, ...props }: AccordionPrimitive.
         <ChevronDownIcon
           data-slot="accordion-trigger-icon"
           aria-hidden
-          className="size-4 shrink-0 text-muted-foreground/70 transition-transform duration-200 group-hover/accordion-trigger:text-foreground/80 group-aria-expanded/accordion-trigger:rotate-180 group-aria-expanded/accordion-trigger:text-foreground/80 motion-reduce:transition-none"
+          className="size-4 shrink-0 text-muted-foreground/70 transition-transform duration-200 ease-panel group-hover/accordion-trigger:text-foreground/80 group-aria-expanded/accordion-trigger:rotate-180 group-aria-expanded/accordion-trigger:text-foreground/80 motion-reduce:transition-none"
         />
       </AccordionPrimitive.Trigger>
     </AccordionPrimitive.Header>

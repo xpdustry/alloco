@@ -123,7 +123,7 @@ function BuildDetails({ build }: { readonly build: Build }) {
       <Disclosure.Trigger className="group flex w-full items-center gap-1 rounded py-1 font-medium text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
         <Icon
           name="chevronRight"
-          className="size-3.5 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+          className="size-3.5 duration-200 ease-panel group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
         />
         <span className="shrink-0">Build details</span>
         <span className="ml-1 truncate font-normal">{summary}</span>
@@ -196,7 +196,7 @@ function ErrorDetail({ error, failed }: { readonly error: string; readonly faile
             <span className="line-clamp-2 flex-1">{summary}</span>
             <Icon
               name="chevronDown"
-              className="size-4 group-data-[panel-open]:rotate-180 motion-safe:transition-transform"
+              className="size-4 duration-200 ease-panel group-data-[panel-open]:rotate-180 motion-safe:transition-transform"
             />
           </Disclosure.Trigger>
           <Disclosure.Panel>

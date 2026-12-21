@@ -44,7 +44,9 @@ Reuse or extend `src/ui/` wrappers instead of writing screen-local variants. Kee
 
 - **Settings & editing:** in-place edits go in `SettingsForm` (no local Save button; saved through `useUnsaved` pill). Creating/editing a single list item uses a dialog with its own submit. Show read-only settings as plain values, never disabled controls; hide unauthorised add/invite buttons via `AddButton`.
 - **Overlays & folds:** `Dialog` is always a sheet on phones (closes only via header `×`; use `DialogCancel` so Cancel hides on sheets). Put fold padding/borders inside `Disclosure` panels so header rows never jump; use `holdTop` when dialog content changes height.
+- **Motion:** share `ease-panel` / `var(--ease-panel)` (`PANEL_EASE` in `src/ui/motion.ts`): `250ms` for sidebars and sheets, `300ms` for folds, `200ms` for fold chevrons and floating footers.
 - **Copy & remove:** `CopyValue` is the only copyable-value affordance (`long="unfold" | "wrap" | "frame"`). Use `RemoveButton` / trash icon for destructive removal; reserve `×` for closing, clearing, or unchecking.
+- **Phone open file:** opens as its own screen via `FileBar` / `PushedBar` (`src/files/FilePath.tsx`) with independent text scroll, `EditorActions` foot after first edit, and single-row `typingKeys` bar above the soft keyboard.
 - **Server state & Imprimé:** read status once via `UnitState` and highlight rows with `cardOf`. Keep Imprimé print off tables, logs, and form fields; keep state/project colours independent of `data-imprime` palettes.
 
 ## Automated enforcement

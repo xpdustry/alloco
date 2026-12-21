@@ -60,7 +60,7 @@ function Fix({ fix }: { readonly fix: string | null }) {
       <Disclosure.Trigger className="group/fix touch-target -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-11">
         <Icon
           name="chevronRight"
-          className="size-3.5 transition-transform duration-200 group-data-panel-open/fix:rotate-90 motion-reduce:transition-none"
+          className="size-3.5 transition-transform duration-200 ease-panel group-data-panel-open/fix:rotate-90 motion-reduce:transition-none"
         />
         How to fix
       </Disclosure.Trigger>
@@ -186,7 +186,7 @@ function CheckGroup({
           <span className="mr-auto tabular-nums">{label}</span>
           <Icon
             name="chevronDown"
-            className="text-muted-foreground transition-transform duration-200 group-data-panel-open/ok:rotate-180 motion-reduce:transition-none"
+            className="text-muted-foreground transition-transform duration-200 ease-panel group-data-panel-open/ok:rotate-180 motion-reduce:transition-none"
           />
         </Disclosure.Trigger>
         <Disclosure.Panel>

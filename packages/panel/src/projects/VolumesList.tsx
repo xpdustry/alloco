@@ -226,7 +226,7 @@ function VolumeTrigger({ volume }: { readonly volume: Volume }) {
       ) : null}
       <Icon
         name="chevronDown"
-        className="ml-auto text-muted-foreground transition-transform duration-200 group-data-[panel-open]:rotate-180 motion-reduce:transition-none"
+        className="ml-auto text-muted-foreground transition-transform duration-200 ease-panel group-data-[panel-open]:rotate-180 motion-reduce:transition-none"
       />
     </Disclosure.Trigger>
   );

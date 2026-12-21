@@ -1,0 +1,61 @@
+/* An open file on a phone, a screen of its own (files/FileEditor.tsx): the text runs from the header
+   to the foot and scrolls by itself, so Save never lies under the last line. */
+[data-shell="phone"] {
+  /* The text's own height decides what still fits under it. */
+  & [data-slot="file-editor"] {
+    container: file-editor / size;
+  }
+  &[data-keyboard] [data-slot="managed-keys"] {
+    display: none;
+  }
+  /* The keys write in the text: they go while the find bar is typed in. */
+  & [data-slot="file-editor"]:has([role="search"]:focus-within) [data-typing-bar] {
+    display: none;
+  }
+}
+/* The foot that comes with the first change must not land on the line it was typed in: until then the
+   editor keeps that much clear below its caret. */
+[data-shell="phone"]:not([data-keyboard])
+  [data-slot="file-editor"]:not(:has(> [data-slot="editor-foot"])) {
+  --editor-foot: 4rem;
+}
+/* On its side, a phone's keyboard can leave three lines. They go to the text. */
+@container file-editor (height < 8rem) {
+  [data-typing-bar] {
+    display: none;
+  }
+}
+/* A file's text: a size iOS does not zoom into where it is typed in, a step smaller where it is read. */
+@utility file-text {
+  @variant phone {
+    @apply h-auto min-h-32 flex-1 editor-plain;
+    & .cm-editor {
+      font-size: var(--file-size, 1rem) !important;
+    }
+    & .cm-scroller {
+      line-height: var(--file-line, 1.5rem) !important;
+      overscroll-behavior: contain;
+    }
+    /* The last line scrolls clear of the home indicator, and of the foot before there is one. */
+    & .cm-content {
+      padding-bottom: calc(var(--file-end, 5rem) + var(--safe-bottom)) !important;
+    }
+    & .cm-line {
+      padding-inline: 0.5rem 0.75rem !important;
+    }
+    & .cm-lineNumbers .cm-gutterElement {
+      padding-inline: 0.5rem 0.375rem !important;
+      font-size: 0.6875rem;
+    }
+  }
+}
+@utility file-text-read {
+  --file-size: 0.875rem;
+  --file-line: 1.25rem;
+  --file-end: 1rem;
+}
+/* Cut at its start, for a path whose end says more. What it holds is a `bdi`, which keeps its order. */
+@utility truncate-start {
+  @apply truncate text-left;
+  direction: rtl;
+}

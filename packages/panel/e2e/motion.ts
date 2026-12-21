@@ -87,8 +87,8 @@ const sample = async (trigger: Element, watch: Watch) => {
   };
 };
 
-/** The largest share of its way it covers in one frame: `ease` peaks at 12.5 %, the sidebar at 20 %. */
-const SHARE = { follow: 0.14, dialog: 0.14, page: 0.22 } as const;
+/** The largest share of its way it covers in one frame: `--ease-panel` peaks at 23.7% @ 300ms and 28.1% @ 250ms. */
+const SHARE = { follow: 0.25, dialog: 0.25, page: 0.3 } as const;
 
 /** Presses `trigger`, and says what moved badly, along which path and how far. */
 export const motionOf = async (trigger: Locator, watch: Watch = "follow") => {

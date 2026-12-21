@@ -781,7 +781,14 @@ test(
     await expect(mode).toHaveCount(0);
 
     const table = page.getByRole("table");
-    await table.getByRole("button", { name: "Size" }).click();
+    // A phone's rows have no columns, so one control sorts them.
+    const phone = isCompactViewport(page);
+    if (phone) {
+      await page.getByRole("button", { name: /^Sort:/u }).click();
+      await page.getByRole("menuitemcheckbox", { name: "Smallest first" }).click();
+    } else {
+      await table.getByRole("button", { name: "Size" }).click();
+    }
     await table.getByRole("button", { name: "server.properties", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "Contents of /data/server.properties" });
     await editor.focus();
@@ -789,15 +796,17 @@ test(
     await page.keyboard.insertText("\ndiscarded=yes");
     const unsaved = page.getByText("Unsaved changes");
     await expect(unsaved).toBeVisible();
-    const close = isCompactViewport(page)
+    const close = phone
       ? page.getByRole("link", { name: "Back to /data", exact: true })
       : page.getByRole("button", { name: "Close file" });
     await close.click();
     await page.getByRole("button", { name: "Discard changes" }).click();
-    await expect(table.getByRole("columnheader", { name: "Size" })).toHaveAttribute(
-      "aria-sort",
-      "ascending",
-    );
+    await (phone
+      ? expect(page.getByRole("button", { name: "Sort: Smallest first" })).toBeVisible()
+      : expect(table.getByRole("columnheader", { name: "Size" })).toHaveAttribute(
+          "aria-sort",
+          "ascending",
+        ));
 
     await properties(page).click();
     await expect(editor).toBeVisible();
@@ -812,7 +821,8 @@ test(
     await page.getByRole("button", { name: "Save", exact: true }).click();
     // Save is disabled while it writes too: the write has landed once nothing is unsaved.
     await expect(unsaved).toBeHidden();
-    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await (phone ? expect(save).toHaveCount(0) : expect(save).toBeDisabled());
     // Read back from the node, not from the editor's own state: `?file=` reopens the file on reload.
     await page.reload();
     await expect(page.getByText(line)).toBeVisible();
@@ -1125,19 +1135,13 @@ test("sorts files by size and copies a complete path from a long row @phone", as
     await mockClipboard(page);
     await page.goto(`${node.paperPath}/files`);
     const table = page.getByRole("table");
-    const size = table.getByRole("button", { name: "Size" });
-    const folderPath = page.getByRole("button", { name: "Copy folder path" });
-    await expect(folderPath).toBeVisible();
-    await expect(size).toHaveCSS("height", "32px");
-    const box = await size.boundingBox();
-    if (!box) throw new Error("Missing file sort control");
-    await page.touchscreen.tap(box.x + box.width / 2, box.y - 4);
-
-    await size.click();
-    await expect(table.getByRole("columnheader", { name: "Size" })).toHaveAttribute(
-      "aria-sort",
-      "descending",
-    );
+    await expect(page.getByRole("button", { name: "Copy folder path" })).toBeVisible();
+    // A phone's rows have no columns: one control says how they are sorted.
+    await expect(table.getByRole("columnheader")).toHaveCount(0);
+    await page.getByRole("button", { name: "Sort: Name, A to Z" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Largest first" }).click();
+    const sorted = page.getByRole("button", { name: "Sort: Largest first" });
+    await expect(sorted).toBeVisible();
     const action = table.getByRole("button", { name: `Actions for ${name}` });
     await expect(action).toBeInViewport();
     const names = await table.locator("tbody tr").allTextContents();
@@ -1151,6 +1155,9 @@ test("sorts files by size and copies a complete path from a long row @phone", as
     await table.getByRole("button", { name, exact: true }).click();
     await page.getByRole("button", { name: "Copy file path" }).click();
     await expect(page.locator("body")).toHaveAttribute("data-copied", path);
+    // Back finds the folder sorted as it was left.
+    await page.getByRole("link", { name: "Back to /data", exact: true }).click();
+    await expect(sorted).toBeVisible();
   } finally {
     // Leaves first: the page would read again what is removed under it.
     await page.goto("about:blank");

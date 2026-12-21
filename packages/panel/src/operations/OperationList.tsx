@@ -43,7 +43,7 @@ function OperationRow({
         <Icon
           name="chevronRight"
           className={cn(
-            "text-muted-foreground motion-safe:transition-transform",
+            "text-muted-foreground duration-200 ease-panel motion-safe:transition-transform",
             open && "rotate-90",
           )}
         />

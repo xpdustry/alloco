@@ -103,7 +103,8 @@ function ViewOnlyNotice({
         </span>
         <span className="@md:hidden">View-only over {Bytes.format(limit)}.</span>
       </span>
-      <span className="flex gap-1">
+      {/* A phone has both in the file's menu, and Download at its foot. */}
+      <span className="flex gap-1 phone:hidden">
         <Button size="xs" variant="ghost" onClick={onDownload}>
           Download
         </Button>
@@ -232,7 +233,11 @@ function SearchBar({
         className="flex flex-wrap items-center gap-1 p-1.5"
       >
         <form
-          className="relative flex min-w-0 flex-1 basis-56 items-center"
+          className={cn(
+            "relative flex min-w-0 flex-1 items-center",
+            // Until there is a count to step through, the edges fit beside it on any phone.
+            searched === null ? "basis-40" : "basis-56",
+          )}
           onSubmit={(event) => {
             event.preventDefault();
             submit();
@@ -245,11 +250,11 @@ function SearchBar({
           <Input
             type="search"
             aria-label="Search the whole file"
-            placeholder="Search the whole file"
+            placeholder="Search whole file"
             spellCheck={false}
             autoComplete="off"
             maxLength={1024}
-            className="h-8 pr-9 pl-7 font-mono text-base placeholder:font-sans pointer-coarse:pr-11 desk:text-xs"
+            className="h-8 pr-9 pl-7 font-mono text-base placeholder:font-sans pointer-coarse:pr-11 desk:text-xs [&::-webkit-search-cancel-button]:hidden"
             value={text}
             onChange={(event) => setText(event.target.value.replaceAll(/[\r\n]/gu, ""))}
             onKeyDown={keyDown}
@@ -409,7 +414,7 @@ function PositionBar({
     move();
   };
   return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-1.5">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-1.5 phone:pb-safe-2">
       <div
         role="slider"
         tabIndex={0}
@@ -592,10 +597,7 @@ function LargeFileTextBody({
           wrap={code.wrap}
           flush
           ref={code.ref}
-          className={cn(
-            "h-auto flex-1 resize-none phone:min-h-96",
-            "phone:[&_.cm-editor]:text-sm! phone:[&_.cm-scroller]:leading-5!",
-          )}
+          className="file-text h-auto flex-1 resize-none file-text-read"
           text=""
           readOnly
           onChange={() => undefined}
@@ -642,6 +644,7 @@ export function LargeFileViewer({
   const { file, state } = useLargeFile(unit, path, size);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
   const picker = useRef<HTMLInputElement>(null);
+  const mobile = useShell() === "phone";
   const [replacing, setReplacing] = useState<File | null>(null);
   const [searchKey, setSearchKey] = useState(0);
   const reported = useEffectEvent((bytes: number) => {
@@ -653,11 +656,7 @@ export function LargeFileViewer({
   }, [state.phase, state.size]);
   const download = () => downloadAs(unit, path, nameOf(path));
   const replace = () => picker.current?.click();
-  const [find, ...view] = code.entries;
   const menu: ReadonlyArray<MenuEntry> = [
-    ...(state.phase === "text" && find !== undefined
-      ? [{ ...find, label: "Find in loaded text" }, ...view]
-      : []),
     { key: "download", label: "Download", icon: "download", group: "file", onSelect: download },
     {
       key: "replace",
@@ -672,12 +671,21 @@ export function LargeFileViewer({
   ];
   return (
     <section aria-label={path} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
-      <FileHeader path={path} back={back} onClose={onClose}>
-        <span className="mr-2 flex items-center gap-2 text-xs text-muted-foreground">
-          <DataSize bytes={state.size} className="hidden desk:@sm:inline" />
-          <ReadOnlyBadge limit={limit} />
-        </span>
-        <FileMenu pin={pin} text={state.phase === "text" ? code : null} entries={menu} />
+      <FileHeader path={path} readOnly back={back} onClose={onClose}>
+        {mobile ? null : (
+          <span className="mr-2 flex items-center gap-2 text-xs text-muted-foreground">
+            <DataSize bytes={state.size} className="hidden @sm:inline" />
+            <ReadOnlyBadge limit={limit} />
+          </span>
+        )}
+        <FileMenu
+          pin={pin}
+          text={state.phase === "text" ? code : null}
+          find="Find in loaded text"
+          // The whole file is searched from the bar below.
+          first={null}
+          entries={menu}
+        />
       </FileHeader>
       <input
         ref={picker}

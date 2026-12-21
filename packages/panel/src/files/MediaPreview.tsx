@@ -191,7 +191,7 @@ export function MediaPreview({
   }
   const onFailed = () => setFailed(true);
   return (
-    <div className="flex min-h-0 flex-1 flex-col phone:min-h-96">
+    <div className="flex min-h-0 flex-1 flex-col phone:min-h-60">
       {media.kind === "image" ? (
         <Picture src={src} name={name} onMeasured={setMeasured} onFailed={onFailed} />
       ) : (
@@ -203,7 +203,7 @@ export function MediaPreview({
           onFailed={onFailed}
         />
       )}
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t px-3 py-1.5">
+      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t px-3 py-1.5 phone:pb-safe-2">
         <Facts path={path} size={size} measured={measured} />
         <Button size="toolbar" className="ml-auto" onClick={() => downloadAs(unit, path, name)}>
           <Icon name="download" />

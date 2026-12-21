@@ -364,7 +364,7 @@ export function DomainRoutingFields({
       <Disclosure.Trigger className="group/routing flex w-fit max-w-full items-center gap-2 rounded-md text-left text-sm text-muted-foreground focus-ring hover:text-foreground">
         <Icon
           name="chevronRight"
-          className="size-4 shrink-0 group-data-[panel-open]/routing:rotate-90 motion-safe:transition-transform"
+          className="size-4 shrink-0 duration-200 ease-panel group-data-[panel-open]/routing:rotate-90 motion-safe:transition-transform"
         />
         <span className="font-medium text-foreground">Redirect and path routing</span>
         <span className="truncate text-xs">{routingSummary(draft)}</span>

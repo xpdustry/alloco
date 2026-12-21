@@ -1,7 +1,7 @@
 import { lazy, Suspense, type Ref } from "react";
 
 import { cn } from "./cn.ts";
-import type { CodeHandle } from "./CodeMirrorEditor.tsx";
+import type { CodeHandle, EditSteps } from "./CodeMirrorEditor.tsx";
 import type { CodeWindow } from "./codeWindow.ts";
 
 const CodeMirrorEditor = lazy(() =>
@@ -73,6 +73,7 @@ export function CodeArea({
   revision,
   onChange,
   onWindow,
+  onSteps,
 }: {
   readonly id?: string;
   readonly describedBy?: string | undefined;
@@ -83,7 +84,7 @@ export function CodeArea({
   /** Marks the `{{NAME}}` variables of a managed file. Any other text is literal. */
   readonly templated?: boolean;
   readonly wrap?: boolean;
-  /** Borderless editor filling a card pane: draws an inset focus ring above the opaque gutter. */
+  /** Borderless editor filling a card pane: draws an inset focus ring above the opaque gutter, but on a phone, where it fills the screen and the caret says enough. */
   readonly flush?: boolean;
   readonly ref?: Ref<CodeHandle> | undefined;
   readonly className?: string;
@@ -92,6 +93,7 @@ export function CodeArea({
   readonly onChange: (text: string) => void;
   /** For a viewer paging a larger file through the editor: see `codeWindow.ts`. */
   readonly onWindow?: ((window: CodeWindow | null) => void) | undefined;
+  readonly onSteps?: ((steps: EditSteps) => void) | undefined;
 }) {
   return (
     <div
@@ -99,7 +101,7 @@ export function CodeArea({
         // Clipped, not hidden: a find bar sticks to the page that scrolls the editor on phones.
         "@container relative flex h-128 min-h-24 flex-col overflow-hidden editor-paper font-mono text-xs leading-4 phone:overflow-clip",
         flush
-          ? "rounded-none border-0 after:pointer-events-none after:absolute after:inset-0 after:z-10 after:ring-ring/35 after:ring-inset focus-within:after:ring-1 forced-colors:focus-within:after:outline-2 forced-colors:focus-within:after:-outline-offset-2 forced-colors:focus-within:after:outline-ring"
+          ? "rounded-none border-0 after:pointer-events-none after:absolute after:inset-0 after:z-10 after:ring-ring/35 after:ring-inset forced-colors:focus-within:after:outline-2 forced-colors:focus-within:after:-outline-offset-2 forced-colors:focus-within:after:outline-ring desk:focus-within:after:ring-1"
           : "rounded-lg border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/35 forced-colors:focus-within:outline-2 forced-colors:focus-within:outline-ring",
         className,
       )}
@@ -118,6 +120,7 @@ export function CodeArea({
           revision={revision}
           onChange={onChange}
           onWindow={onWindow ?? ignoreWindow}
+          onSteps={onSteps}
         />
       </Suspense>
     </div>

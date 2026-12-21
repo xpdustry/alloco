@@ -1,6 +1,7 @@
 import { Bytes, Media } from "@alloco/contract/pure";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { meQuery } from "../api/auth.ts";
 import { useCapability, type Capability } from "../api/capabilities.ts";
@@ -19,14 +20,14 @@ import { useKeptDraft } from "../api/kept.ts";
 import { keys } from "../api/keys.ts";
 import { isNotFound, isStale, ProblemError } from "../api/problem.ts";
 import { guarded, useLeaveGuard } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { isSaveShortcut } from "../ui/CodeArea.tsx";
+import type { EditSteps } from "../ui/CodeMirrorEditor.tsx";
 import { copy } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -34,6 +35,7 @@ import { holdPower, usePowerLock } from "../units/PowerControls.tsx";
 import { SaveAsDialog } from "./BrowserDialogs.tsx";
 import { DiscardDialog } from "./DiscardDialog.tsx";
 import { downloadAs, nameOf } from "./download.ts";
+import { EditorActions, type SaveAction, type SaveMode } from "./EditorActions.tsx";
 import { FileCode } from "./FileCode.tsx";
 import { FileMenu, useCodeView, type CodeView, type Pin } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
@@ -62,14 +64,21 @@ export const editorView = (latest: Snapshot, draft: EditorDraft | null) => {
   return { text, changedOnDisk, dirty, encoding: draft?.base.file ?? latest.file };
 };
 
+/** Text taken back while a save is on its way stays a draft: what is saved will differ from it. */
 export const editDraft = (
   latest: Snapshot,
   draft: EditorDraft | null,
   next: string,
+  saving = false,
 ): EditorDraft | null => {
   const base = draft?.base ?? latest;
-  return next === latest.file.text && base.version === latest.version ? null : { base, text: next };
+  const unchanged = next === latest.file.text && base.version === latest.version;
+  return unchanged && !saving ? null : { base, text: next };
 };
+
+/** Once a save is over, a draft that says what its base says has nothing to keep. */
+export const settledDraft = (draft: EditorDraft | null): EditorDraft | null =>
+  draft?.text === draft?.base.file.text ? null : draft;
 
 /** Clears the draft when nothing was typed during the save; otherwise rebases newer edits against the saved version. */
 export const savedDraft = (current: EditorDraft | null, saved: Snapshot): EditorDraft | null =>
@@ -108,7 +117,8 @@ const strandedOf = (draft: EditorDraft | null) =>
 
 /**
  * What the editor opens on: the file read as text, a draft over it, or nothing yet. A file the
- * node refuses to read whole (it grew past the limit since it was listed) strands its draft too.
+ * node refuses to read whole (it grew past the limit since it was listed), or no longer has,
+ * strands its draft too.
  */
 const shownOf = (
   editable: boolean,
@@ -116,7 +126,8 @@ const shownOf = (
   draft: EditorDraft | null,
   error: unknown,
 ) => {
-  if (!editable || (loaded === undefined && unreadable(error))) return strandedOf(draft);
+  if (!editable || (loaded === undefined && (unreadable(error) || isNotFound(error))))
+    return strandedOf(draft);
   return loaded === undefined ? null : keptOf(loaded, draft);
 };
 
@@ -166,7 +177,7 @@ function ChangedBanner({
             Save as…
           </Button>
           <Button size="sm" variant="ghost" onClick={onReload}>
-            Reload from disk
+            Reload<span className="phone:@max-sm:sr-only"> from disk</span>
           </Button>
         </>
       }
@@ -251,96 +262,6 @@ function CompareDialog({
   );
 }
 
-export type SaveAction = "save" | "saveAndRestart";
-
-export const savingOf = (action: SaveAction | null) => ({
-  busy: action !== null,
-  save: action === "save",
-  saveAndRestart: action === "saveAndRestart",
-});
-
-type SaveMode = "save" | "overwrite" | "recreate";
-
-const SAVE_LABELS: Readonly<Record<SaveMode, string>> = {
-  save: "Save",
-  overwrite: "Overwrite",
-  recreate: "Save as new file",
-};
-
-const RESTART_LABELS: Readonly<Record<SaveMode, string>> = {
-  save: "Save and restart",
-  overwrite: "Overwrite and restart",
-  recreate: "Save as new and restart",
-};
-
-function EditorActions({
-  dirty,
-  mode,
-  canWrite,
-  canRestart,
-  action,
-  powerLocked,
-  onDiscard,
-  onSave,
-  onSaveAndRestart,
-}: {
-  readonly dirty: boolean;
-  readonly mode: SaveMode;
-  readonly canWrite: Capability;
-  readonly canRestart: Capability;
-  readonly action: SaveAction | null;
-  readonly powerLocked: boolean;
-  readonly onDiscard: () => void;
-  readonly onSave: () => void;
-  readonly onSaveAndRestart: () => void;
-}) {
-  const saving = savingOf(action);
-  return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 border-t px-2 tight:not-focus-within:hidden">
-      {dirty ? (
-        <div className="flex items-center gap-1">
-          <span
-            role="status"
-            className="flex items-center gap-1.5 pl-1 text-xs text-warning-foreground"
-          >
-            <span aria-hidden className="size-1.5 rounded-full bg-current" />
-            <span>
-              Unsaved<span className="@max-md:sr-only"> changes</span>
-            </span>
-          </span>
-          <Button size="toolbar" variant="ghost" disabled={saving.busy} onClick={onDiscard}>
-            Discard
-          </Button>
-        </div>
-      ) : null}
-      {/* Moves to a row of its own, as a pair, when both groups do not fit. */}
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5">
-        <GatedButton
-          gate={canRestart}
-          size="toolbar"
-          disabled={!dirty || saving.busy || powerLocked}
-          loading={saving.saveAndRestart}
-          onClick={onSaveAndRestart}
-        >
-          <Icon name="restart" />
-          {RESTART_LABELS[mode]}
-        </GatedButton>
-        <GatedButton
-          gate={canWrite}
-          size="toolbar"
-          variant="brand"
-          aria-keyshortcuts={mode === "save" ? "Control+s Meta+s" : undefined}
-          disabled={!dirty || saving.busy}
-          loading={saving.save}
-          onClick={onSave}
-        >
-          {SAVE_LABELS[mode]}
-        </GatedButton>
-      </div>
-    </div>
-  );
-}
-
 /** Only a version mismatch is another editor's change; other 409s, such as a full volume, are errors to show. */
 export const isSaveConflict = (error: unknown) => isStale(error) || alreadyExists(error);
 
@@ -356,6 +277,8 @@ const useSave = ({
   view,
   setDraft,
   onSaved,
+  action,
+  setAction,
 }: {
   readonly unit: string;
   readonly path: string;
@@ -365,8 +288,9 @@ const useSave = ({
   readonly view: ReturnType<typeof editorView>;
   readonly setDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
   readonly onSaved: (bytes: number) => void;
+  readonly action: SaveAction | null;
+  readonly setAction: (action: SaveAction | null) => void;
 }) => {
-  const [action, setAction] = useState<SaveAction | null>(null);
   const client = useQueryClient();
   const write = useWriteFile(unit);
   const restart = usePower(unit, "restart");
@@ -397,10 +321,15 @@ const useSave = ({
           });
     if (running === undefined) return;
     setAction(next);
-    void running.catch(() => undefined).finally(() => setAction(null));
+    void running
+      .catch(() => undefined)
+      .finally(() => {
+        setAction(null);
+        // An unread version leaves the draft as the only copy, changed or not.
+        if (unshown === null) setDraft(settledDraft);
+      });
   };
   return {
-    action,
     save,
     reset: write.reset,
     error: isSaveConflict(write.error) ? null : write.error,
@@ -450,16 +379,20 @@ const editorStateOf = (
   read: NonTextVersion | null,
   draft: EditorDraft | null,
   recheck: { readonly error: unknown } | null,
+  saving: boolean,
 ) => {
   const gone = recheck !== null && isNotFound(recheck.error);
   const unshown = read ?? (recheck !== null && unreadable(recheck.error) ? { version: "*" } : null);
   // Keep the last read visible when deleted (saving only if modified); for non-text disk content, any draft is the only editable copy.
   const shown = editorView(latest, draft);
-  const view = { ...shown, dirty: shown.dirty || (read !== null && draft !== null) };
+  const view = { ...shown, dirty: shown.dirty || ((saving || read !== null) && draft !== null) };
   const changed = view.changedOnDisk || unshown !== null;
   const mode: SaveMode = gone ? "recreate" : changed ? "overwrite" : "save";
   return { gone, unshown, view, mode };
 };
+
+/** What the file's menu or its foot asked for, open over the editor. */
+type Asking = "compare" | "saveAs" | "discard" | null;
 
 function EditorDialogs({
   unit,
@@ -526,16 +459,26 @@ function EditorDialogs({
   );
 }
 
+const onSaveShortcut = (save: () => void) => (event: KeyboardEvent<HTMLElement>) => {
+  if (!isSaveShortcut(event)) return;
+  // Ignore Ctrl+S bubbling from portalled dialogs (Save as, Discard, Compare).
+  if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
+  event.preventDefault();
+  save();
+};
+
 function Editor({
   unit,
   path,
   latest,
   unshown: read,
-  draft,
+  state,
   recheck,
   code,
-  savingAs,
-  onSaveAs,
+  asking,
+  onAsk,
+  action,
+  setAction,
   onDraft,
   clearDraft,
   onSaved,
@@ -546,30 +489,36 @@ function Editor({
   readonly path: string;
   readonly latest: Snapshot;
   readonly unshown: NonTextVersion | null;
-  readonly draft: EditorDraft | null;
+  readonly state: ReturnType<typeof editorStateOf>;
   readonly recheck: { readonly error: unknown; readonly retry: () => void } | null;
   readonly code: CodeView;
-  readonly savingAs: boolean;
-  readonly onSaveAs: (asking: boolean) => void;
+  readonly asking: Asking;
+  readonly onAsk: (asking: Asking) => void;
+  readonly action: SaveAction | null;
+  readonly setAction: (action: SaveAction | null) => void;
   readonly clearDraft: () => void;
   readonly onDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
   readonly onSaved: (bytes: number) => void;
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
 }) {
-  const [comparing, setComparing] = useState(false);
-  const [discarding, setDiscarding] = useState(false);
-  const power = usePowerLock(unit);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
+  const [steps, setSteps] = useState<EditSteps>({ undo: false, redo: false });
+  const power = usePowerLock(unit);
   const canRestart = useCapability({ action: "files.saveAndRestart", targets: { unit } });
-  const { gone, unshown, view, mode } = editorStateOf(latest, read, draft, recheck);
+  const { gone, unshown, view, mode } = state;
   const leave = useLeaveGuard(view.dirty);
   const setDraft = onDraft;
+  // At once: a Back right behind the key must find the leave guard standing.
   const changeText = (next: string) =>
-    setDraft((current) =>
-      read === null ? editDraft(latest, current, next) : { base: latest, text: next },
+    flushSync(() =>
+      setDraft((current) =>
+        read === null
+          ? editDraft(latest, current, next, action !== null)
+          : { base: latest, text: next },
+      ),
     );
-  const { action, save, reset, error } = useSave({
+  const { save, reset, error } = useSave({
     unit,
     path,
     latest,
@@ -578,58 +527,66 @@ function Editor({
     view,
     setDraft,
     onSaved,
+    action,
+    setAction,
   });
   return (
     <div
-      className="@container flex min-h-0 flex-1 flex-col phone:overflow-y-auto [&>[role=alert]]:m-2"
-      onKeyDown={(event) => {
-        if (!isSaveShortcut(event)) return;
-        // Ignore Ctrl+S bubbling from portalled dialogs (Save as, Discard, Compare).
-        if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
-        event.preventDefault();
-        // Require an explicit button click (never Ctrl+S) to overwrite a remote conflict.
+      data-slot="file-editor"
+      className="@container flex min-h-0 flex-1 flex-col [&>[role=alert]]:m-2"
+      // Require an explicit button click (never Ctrl+S) to overwrite a remote conflict.
+      onKeyDown={onSaveShortcut(() => {
         if (canWrite.allowed && mode === "save") save("save");
-      }}
+      })}
     >
-      <Notices
-        gone={gone}
-        unshown={read !== null}
-        changed={view.changedOnDisk}
-        dirty={view.dirty}
-        recheck={recheck}
-        onClose={() => guarded(onClose)}
-        onCompare={() => setComparing(true)}
-        onCopy={() => void copy(view.text, "Text")}
-        onSaveAs={() => onSaveAs(true)}
-        onDownload={() => downloadAs(unit, path, nameOf(path))}
-        onReload={() => {
-          reset();
-          setDraft(() => null);
-        }}
-      />
-      <FileCode
-        path={path}
-        text={view.text}
-        view={code}
-        onChange={canWrite.allowed ? changeText : undefined}
-      />
-      {isDiskFull(error) ? (
-        <ProblemBanner
-          error={error}
-          title="Not saved: the volume is full"
-          hint="Your changes are still here. Free up space on the volume or raise its disk limit, then save again."
+      {/* A long notice over a phone's keyboard scrolls away from the text; the foot stays. */}
+      <div className="flex min-h-0 flex-1 flex-col phone:overflow-y-auto [&>[role=alert]]:m-2">
+        <Notices
+          gone={gone}
+          unshown={read !== null}
+          changed={view.changedOnDisk}
+          dirty={view.dirty}
+          recheck={recheck}
+          onClose={() => guarded(onClose)}
+          onCompare={() => onAsk("compare")}
+          onCopy={() => void copy(view.text, "Text")}
+          onSaveAs={() => onAsk("saveAs")}
+          onDownload={() => downloadAs(unit, path, nameOf(path))}
+          onReload={() => {
+            reset();
+            setDraft(() => null);
+          }}
         />
-      ) : (
-        <ProblemBanner error={error} />
-      )}
+        <FileCode
+          path={path}
+          text={view.text}
+          view={code}
+          checking={canWrite.state === "checking"}
+          onChange={canWrite.allowed ? changeText : undefined}
+          onSteps={setSteps}
+        />
+        {isDiskFull(error) ? (
+          <ProblemBanner
+            className="phone:order-first"
+            error={error}
+            title="Not saved: the volume is full"
+            hint="Your changes are still here. Free up space on the volume or raise its disk limit, then save again."
+          />
+        ) : (
+          <ProblemBanner className="phone:order-first" error={error} />
+        )}
+      </div>
       <EditorActions
+        path={path}
+        code={code.ref}
+        steps={steps}
         dirty={view.dirty}
         mode={mode}
         canWrite={canWrite}
         canRestart={canRestart}
         action={action}
         powerLocked={power !== undefined && action !== "saveAndRestart"}
-        onDiscard={() => setDiscarding(true)}
+        onDiscard={() => onAsk("discard")}
         onSave={() => save("save")}
         onSaveAndRestart={() => save("saveAndRestart")}
       />
@@ -638,18 +595,18 @@ function Editor({
         path={path}
         disk={latest.file.text}
         view={view}
-        comparing={comparing}
-        savingAs={savingAs}
-        discarding={discarding}
+        comparing={asking === "compare"}
+        savingAs={asking === "saveAs"}
+        discarding={asking === "discard"}
         leave={leave}
         clearDraft={clearDraft}
-        onCompared={() => setComparing(false)}
-        onSavedAs={() => onSaveAs(false)}
-        onKeepDiscard={() => setDiscarding(false)}
+        onCompared={() => onAsk(null)}
+        onSavedAs={() => onAsk(null)}
+        onKeepDiscard={() => onAsk(null)}
         onConfirmDiscard={() => {
           clearDraft();
           reset();
-          setDiscarding(false);
+          onAsk(null);
           // Discard unmounts its trigger button; return focus into the editor rather than <body>.
           requestAnimationFrame(() => code.ref.current?.focus());
         }}
@@ -753,7 +710,7 @@ const fileEntries = ({
   onDownload,
   onSaveAs,
 }: {
-  readonly text: CodeView | null;
+  readonly text: boolean;
   readonly gone: boolean;
   readonly write: Capability;
   readonly onDownload: () => void;
@@ -768,9 +725,8 @@ const fileEntries = ({
     reason: "This file was deleted or moved.",
     onSelect: onDownload,
   };
-  if (text === null) return [download];
+  if (!text) return [download];
   return [
-    ...text.entries,
     download,
     {
       key: "saveAs",
@@ -783,6 +739,79 @@ const fileEntries = ({
     },
   ];
 };
+
+/** The desktop offers it beside Save, where a phone has no room for three. */
+const discardEntries = (
+  offered: boolean,
+  saving: boolean,
+  onSelect: () => void,
+): ReadonlyArray<MenuEntry> =>
+  offered
+    ? [
+        {
+          key: "discard",
+          label: "Discard changes…",
+          icon: "undo",
+          group: "file",
+          danger: true,
+          disabled: saving,
+          onSelect,
+        },
+      ]
+    : [];
+
+function OpenFileMenu({
+  unit,
+  path,
+  pin,
+  code,
+  gone,
+  dirty,
+  saving,
+  entries,
+  onAsk,
+}: {
+  readonly unit: string;
+  readonly path: string;
+  readonly pin: Pin | null | undefined;
+  /** `null` while no text is on screen. */
+  readonly code: CodeView | null;
+  readonly gone: boolean;
+  readonly dirty: boolean;
+  readonly saving: boolean;
+  readonly entries: ReadonlyArray<MenuEntry>;
+  readonly onAsk: (asking: Asking) => void;
+}) {
+  const write = useCapability({ action: "files.write", targets: { unit } });
+  const phone = useShell() === "phone";
+  return (
+    <FileMenu
+      pin={pin}
+      text={code}
+      entries={[
+        ...fileEntries({
+          text: code !== null,
+          gone,
+          write,
+          onDownload: () => downloadAs(unit, path, nameOf(path)),
+          onSaveAs: () => onAsk("saveAs"),
+        }),
+        ...discardEntries(phone && dirty, saving, () => onAsk("discard")),
+        ...entries,
+      ]}
+    />
+  );
+}
+
+const openOf = (
+  kept: ReturnType<typeof shownOf>,
+  draft: EditorDraft | null,
+  recheck: ReturnType<typeof recheckOf>,
+  saving: boolean,
+) =>
+  kept === null
+    ? null
+    : { ...kept, state: editorStateOf(kept.latest, kept.unshown, draft, recheck, saving) };
 
 export function FileEditor({
   unit,
@@ -815,9 +844,11 @@ export function FileEditor({
   const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable && !previewing });
   const loaded = content.data;
   const kept = previewing ? null : shownOf(editable, loaded, draft, content.error);
+  const recheck = recheckOf(content);
+  const [action, setAction] = useState<SaveAction | null>(null);
+  const open = openOf(kept, draft, recheck, action !== null);
   const code = useCodeView();
-  const [savingAs, setSavingAs] = useState(false);
-  const canWrite = useCapability({ action: "files.write", targets: { unit } });
+  const [asking, setAsking] = useState<Asking>(null);
   if (pagedOf({ previewing, drafted: draft !== null, editable, error: content.error })) {
     return (
       <LargeFileViewer
@@ -837,31 +868,32 @@ export function FileEditor({
   }
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
+      <FileHeader
+        path={path}
+        unsaved={open?.state.view.dirty}
+        back={back}
+        onClose={() => guarded(onClose)}
+      >
         {previewing ? null : (
           <span className="mr-2 hidden text-xs text-muted-foreground desk:@sm:inline-flex">
             <DataSize bytes={bytes} />
           </span>
         )}
-        <FileMenu
+        <OpenFileMenu
+          unit={unit}
+          path={path}
           pin={pin}
-          text={kept === null ? null : code}
-          entries={[
-            ...fileEntries({
-              text: kept === null ? null : code,
-              gone: isNotFound(content.error),
-              write: canWrite,
-              onDownload: () => downloadAs(unit, path, nameOf(path)),
-              onSaveAs: () => setSavingAs(true),
-            }),
-            ...sourceMenu,
-            ...entries,
-          ]}
+          code={open === null ? null : code}
+          gone={isNotFound(content.error)}
+          dirty={open?.state.view.dirty === true}
+          saving={action !== null}
+          entries={[...sourceMenu, ...entries]}
+          onAsk={setAsking}
         />
       </FileHeader>
       {previewing ? (
         <MediaPreview unit={unit} path={path} size={bytes} media={preview} />
-      ) : kept === null ? (
+      ) : open === null ? (
         <NoText
           unit={unit}
           path={path}
@@ -876,13 +908,13 @@ export function FileEditor({
         <Editor
           unit={unit}
           path={path}
-          latest={kept.latest}
-          unshown={kept.unshown}
-          draft={draft}
-          recheck={recheckOf(content)}
+          {...open}
+          recheck={recheck}
           code={code}
-          savingAs={savingAs}
-          onSaveAs={setSavingAs}
+          asking={asking}
+          onAsk={setAsking}
+          action={action}
+          setAction={setAction}
           onDraft={setDraft}
           clearDraft={clearDraft}
           onSaved={setSaved}

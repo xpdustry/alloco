@@ -273,6 +273,31 @@ export const setSimulatedKeyboard = async (
 export const setSimulatedKeyboardHeight = (page: Page, height: number | null) =>
   setSimulatedKeyboard(page, height === null ? null : { height });
 
+const PROPERTIES = "/data/server.properties";
+
+/** Keys alloco keeps in the seeded properties file, which show beside its text. */
+export const manageKeys = (page: Page) =>
+  patchJson<{ patches: Array<unknown> }>(page, "**/v1/units/*/key-patches", (json) => {
+    json.patches = [
+      {
+        target: PROPERTIES,
+        format: "properties",
+        entries: [{ key: "motd", value: "Hello" }],
+        revision: 1,
+      },
+    ];
+  });
+
+/** The seeded properties file, open with a change that is never saved. */
+export const openChangedFile = async (page: Page, node: WorkerNode) => {
+  await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(PROPERTIES)}`);
+  const editor = page.getByRole("textbox", { name: `Contents of ${PROPERTIES}` });
+  await expect(editor).toBeVisible();
+  await editor.focus();
+  await page.keyboard.type("#");
+  await expect(page.getByText("Unsaved changes")).toBeAttached();
+};
+
 /** Intercepts matching GET replies, mutates the parsed JSON payload in place, and fulfills. */
 export const patchJson = <T>(
   page: Page,

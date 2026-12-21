@@ -5,7 +5,15 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Schemas } from "../src/api/client.ts";
-import { isCompactViewport, patchJson, test, type WorkerNode, withToken } from "./harness.ts";
+import {
+  isCompactViewport,
+  manageKeys,
+  openChangedFile,
+  patchJson,
+  test,
+  type WorkerNode,
+  withToken,
+} from "./harness.ts";
 import { motionOf, shiftsOf } from "./motion.ts";
 import { waitUntilSettled } from "./visualHelpers.ts";
 
@@ -188,6 +196,12 @@ for (const motion of ["no-preference", "reduce"] as const) {
         .click();
       await shown(page.getByRole("dialog"));
       await checkFolds(page.getByRole("dialog"), "alerts", seen);
+    });
+
+    test("folds an open file's managed keys calmly @phone", async ({ page, node }) => {
+      await manageKeys(page);
+      await openChangedFile(page, node);
+      await checkFolds(page.getByRole("main"), "managed keys", new Set());
     });
 
     test("folds a domain calmly", { tag: "@mobile" }, async ({ page, node }) => {

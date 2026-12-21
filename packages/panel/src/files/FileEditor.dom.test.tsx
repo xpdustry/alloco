@@ -1,11 +1,13 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "../api/queryClient.ts";
 import { json, setMobile } from "../test/dom.ts";
+import { PushedSlotContext } from "../ui/ScreenHeader.tsx";
 import { FileEditor } from "./FileEditor.tsx";
+import { FileScreen } from "./fileScreen.ts";
 
 const PATH = "/data/server.properties";
 const TEXT = "motd=Hello\nport=25565\n";
@@ -67,23 +69,29 @@ const keepDraft = async (text: string) => {
   });
 };
 
-const render = async (pin: { pinned: boolean; onToggle: () => void } | null = null) => {
+const render = async (
+  pin: { pinned: boolean; onToggle: () => void } | null = null,
+  within: (editor: ReactNode) => ReactNode = (editor) => editor,
+) => {
   const onOpen = vi.fn();
-  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
   const client = createQueryClient({ retryDelay: 0 });
   // The draft's owner is known by the time a person can open a file.
   client.setQueryData(["me"], { person: { id: "usr_1" } });
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
-        <FileEditor
-          unit="unt_1"
-          path={PATH}
-          size={21}
-          pin={pin}
-          onClose={() => {}}
-          onOpen={onOpen}
-        />
+        {within(
+          <FileEditor
+            unit="unt_1"
+            path={PATH}
+            size={21}
+            pin={pin}
+            onClose={() => {}}
+            onOpen={onOpen}
+          />,
+        )}
       </QueryClientProvider>,
     ),
   );
@@ -92,7 +100,20 @@ const render = async (pin: { pinned: boolean; onToggle: () => void } | null = nu
     await import("../ui/CodeMirrorEditor.tsx");
   });
   await settle();
-  return { onOpen, unmount: () => act(async () => root.unmount()) };
+  return { host, onOpen, unmount: () => act(async () => root.unmount()) };
+};
+
+/** The editor as a phone shows it: its actions in the screen's header, over the tree it came from. */
+const renderPhone = async (pin: { pinned: boolean; onToggle: () => void } | null = null) => {
+  setMobile(true);
+  const bar = document.body.appendChild(document.createElement("header"));
+  const onTree = vi.fn();
+  const rendered = await render(pin, (editor) => (
+    <PushedSlotContext value={{ bar, up: { to: "/files", label: "/data" } }}>
+      <FileScreen value={{ onTree }}>{editor}</FileScreen>
+    </PushedSlotContext>
+  ));
+  return { ...rendered, bar, onTree };
 };
 
 const text = () => [...document.querySelectorAll(".cm-line")].map((line) => line.textContent);
@@ -233,23 +254,58 @@ describe("an open file", () => {
     await unmount();
   });
 
-  it("pins beside the wrap toggle, or from the menu on a phone where the name needs the room", async () => {
+  it("pins beside the wrap toggle on the desktop", async () => {
     serve();
-    const onToggle = vi.fn();
-    const desktop = await render({ pinned: false, onToggle });
+    const { unmount } = await render({ pinned: false, onToggle: vi.fn() });
     expect(button("Pin file").nextElementSibling).toBe(button("Wrap long lines"));
     expect(await entries()).not.toContain("Pin file");
-    await desktop.unmount();
-    document.body.innerHTML = "";
+    await unmount();
+  });
 
-    setMobile(true);
-    const phone = await render({ pinned: true, onToggle });
-    expect(() => button("Unpin file")).toThrow();
-    // The wrap toggle stays in sight on a phone.
-    expect(button("Wrap long lines").nextElementSibling).toBe(button("More file actions"));
-    expect((await entries())[0]).toBe("Unpin file");
-    await press(named("[role^=menuitem]", "Unpin file"));
+  it("gives a phone's header the name, Find and a menu of the rest", async () => {
+    serve();
+    const onToggle = vi.fn();
+    const { bar, onTree, unmount } = await renderPhone({ pinned: true, onToggle });
+    expect(bar.querySelector("h1")?.textContent).toBe("server.properties");
+    expect(bar.querySelector("a")?.getAttribute("aria-label")).toBe("Back to /data");
+    expect(bar.contains(button("Find in file"))).toBe(true);
+    // Lines wrap on a phone until someone chooses otherwise.
+    expect(document.querySelector(".cm-lineWrapping")).not.toBeNull();
+    await press(await entry("Wrap long lines"));
+    expect(document.querySelector(".cm-lineWrapping")).toBeNull();
+    expect(localStorage.getItem("alloco_files_wrap")).toBe("off");
+    await press(await entry("Unpin file"));
     expect(onToggle).toHaveBeenCalledOnce();
-    await phone.unmount();
+    await press(await entry("Show file tree"));
+    expect(onTree).toHaveBeenCalledOnce();
+    // Nothing to save yet, so nothing offers to.
+    expect(() => button("Save")).toThrow();
+    await unmount();
+  });
+
+  it("offers a phone Save once there is something to save, and Discard from the menu", async () => {
+    serve();
+    await keepDraft("motd=Changed\n");
+    const { bar, unmount } = await renderPhone();
+    expect(bar.textContent).toContain("Unsaved changes");
+    expect(button("Save")).toBeDefined();
+    expect(button("Save and restart")).toBeDefined();
+    await press(await entry("Discard changes…"));
+    await press(button("Keep editing"));
+    expect(text()[0]).toBe("motd=Changed");
+    await press(await entry("Discard changes…"));
+    await press(button("Discard changes"));
+    expect(text()[0]).toBe("motd=Hello");
+    expect(() => button("Save")).toThrow();
+    expect(bar.textContent).not.toContain("Unsaved changes");
+    await unmount();
+  });
+
+  it("tells a phone's reader why the file cannot be changed", async () => {
+    serve("deny");
+    const { host, unmount } = await renderPhone();
+    expect(host.textContent).toContain("Read only.");
+    expect(() => button("Save")).toThrow();
+    await unmount();
   });
 });

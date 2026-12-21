@@ -360,7 +360,7 @@ function Line({
         <ChevronRight
           aria-hidden
           className={cn(
-            "col-start-3 row-start-1 mt-1 size-4 text-muted-foreground transition-transform duration-200 group-hover/row:text-foreground motion-reduce:transition-none @xl:col-start-5 @xl:mt-1.5",
+            "col-start-3 row-start-1 mt-1 size-4 text-muted-foreground transition-transform duration-200 ease-panel group-hover/row:text-foreground motion-reduce:transition-none @xl:col-start-5 @xl:mt-1.5",
             cue === "open" && "rotate-90",
           )}
         />

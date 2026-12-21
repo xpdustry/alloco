@@ -4,7 +4,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { checkCompactControls } from "./compact.ts";
-import { boxOf, setSimulatedKeyboardHeight } from "./harness.ts";
+import { boxOf, setSimulatedKeyboardHeight, type WorkerNode } from "./harness.ts";
 import { assertCleanLayout, test, waitUntilSettled } from "./visualHelpers.ts";
 
 const FOLDER = "/data/config/distributor";
@@ -17,18 +17,15 @@ test.beforeAll(async ({ node }) => {
   await node.write(FILE, TEXT);
 });
 
+/** How the file's name and folder fit the pane's header, whole or cut. */
 const measurePath = (page: Page) =>
   page.getByRole("button", { name: "Copy file path" }).evaluate((button) => {
     const cut = (element: Element | null | undefined) =>
       element === null || element === undefined || element.scrollWidth > element.clientWidth;
     const name = button.querySelector('[data-slot="file-name"]');
-    const directory = name?.previousElementSibling;
     return {
-      directory: cut(directory),
+      directory: cut(name?.previousElementSibling),
       name: [...(name?.querySelectorAll(".truncate") ?? [])].some(cut),
-      stacked:
-        (name?.getBoundingClientRect().top ?? 0) >=
-        (directory?.getBoundingClientRect().bottom ?? Number.POSITIVE_INFINITY),
     };
   });
 
@@ -48,7 +45,9 @@ const exerciseEditor = async (
   const sideways = () => scroller.evaluate((el) => el.scrollWidth - el.clientWidth);
   const phone = width < 768;
 
-  await pick(page, "Find in file");
+  // A phone has Find beside its menu, and the wrap toggle in it.
+  if (phone) await page.getByRole("button", { name: "Find in file" }).click();
+  else await pick(page, "Find in file");
   const bar = page.getByRole("search", { name: "Find in text" });
   await expect(bar.getByRole("textbox", { name: "Find" })).toBeFocused();
   await page.keyboard.insertText("server");
@@ -81,14 +80,17 @@ const exerciseEditor = async (
   await bar.getByRole("button", { name: "Close", exact: true }).click();
   await expect(bar).toHaveCount(0);
 
-  // Long lines stay unwrapped until this browser turns wrapping on, from beside the file's menu
-  // even on a phone, where Pin moves into the menu to leave the name its room.
+  // Lines wrap on a phone and not on the desktop, until this browser chooses.
   const wrap = page.getByRole("button", { name: "Wrap long lines" });
-  const wrapped = (on: boolean) => expect(wrap).toHaveAttribute("aria-pressed", String(on));
-  await wrapped(false);
-  await expect.poll(sideways).toBeGreaterThan(0);
-  await wrap.click();
-  await wrapped(true);
+  const wrapped = (on: boolean) =>
+    phone
+      ? expect.poll(sideways)[on ? "toBe" : "toBeGreaterThan"](0)
+      : expect(wrap).toHaveAttribute("aria-pressed", String(on));
+  await wrapped(phone);
+  if (phone) await pick(page, "Wrap long lines");
+  else await wrap.click();
+  await wrapped(!phone);
+  if (phone) await pick(page, "Wrap long lines");
   await expect.poll(sideways).toBe(0);
   if (options.checkReload) {
     await page.reload();
@@ -100,24 +102,28 @@ const exerciseEditor = async (
   await editor.focus();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.insertText("unwanted: yes");
-  const discard = page.getByRole("button", { name: "Discard", exact: true });
-  await expect(discard).toBeVisible();
-  for (const name of ["Discard", "Save and restart", "Save"]) {
+  const offered = page.getByRole("button", { name: "Discard", exact: true });
+  const discard = () => (phone ? pick(page, "Discard changes…") : offered.click());
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  for (const name of [...(phone ? [] : ["Discard"]), "Save and restart", "Save"]) {
     const action = await boxOf(page.getByRole("button", { name, exact: true }));
     expect(action.x, name).toBeGreaterThanOrEqual(0);
     expect(action.x + action.width, name).toBeLessThanOrEqual(width);
   }
   await assertCleanLayout(page, `dirty file at ${width}`);
   await checkCompactControls(page);
-  await discard.click();
+  await discard();
   const dialog = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
   await dialog.getByRole("button", { name: "Keep editing" }).click();
   await expect(editor).toContainText("unwanted: yes");
-  await discard.click();
+  await discard();
   await dialog.getByRole("button", { name: "Discard changes" }).click();
   await expect(editor).not.toContainText("unwanted: yes");
-  await expect(discard).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(offered).toHaveCount(0);
+  // A phone's foot goes with the changes; the desktop's bar stays.
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  if (phone) await expect(save).toHaveCount(0);
+  else await expect(save).toBeDisabled();
 };
 
 test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps and discards", async ({
@@ -163,7 +169,7 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
 
   await expect
     .poll(() => measurePath(page), { message: "930" })
-    .toMatchObject({ directory: true, name: false, stacked: false });
+    .toMatchObject({ directory: true, name: false });
   // Unwrapped, the gutter must cover text scrolled underneath it.
   await expect(page.getByRole("button", { name: "Wrap long lines" })).toHaveAttribute(
     "aria-pressed",
@@ -198,7 +204,7 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect
     .poll(() => measurePath(page), { message: "1440" })
-    .toMatchObject({ directory: false, name: false, stacked: false });
+    .toMatchObject({ directory: false, name: false });
   await page.setViewportSize({ width: 930, height: 840 });
   await waitUntilSettled(page);
 
@@ -224,7 +230,7 @@ test("opens replace with Ctrl+R instead of reloading the page", async ({ page, n
   await expect(page.locator("html")).toHaveAttribute("data-same-page", "");
 });
 
-test("stacks the file path, clears the keyboard for Find, wraps, and discards @phone", async ({
+test("gives an open file the screen, clears the keyboard for Find, wraps, and discards @phone", async ({
   page,
   node,
 }) => {
@@ -232,18 +238,244 @@ test("stacks the file path, clears the keyboard for Find, wraps, and discards @p
   await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
   await expect(page.getByRole("textbox", { name: `Contents of ${FILE}` })).toBeVisible();
   await waitUntilSettled(page);
-  await expect
-    .poll(() => measurePath(page), { message: "320" })
-    .toMatchObject({ name: false, stacked: true });
-  // One pane at a time: the file's header leads back to the tree, which has nothing to hide.
+  // The header is the file's: its name, its folder and the way back. The server's sections wait there.
+  await expect(page.getByRole("heading", { name: "config.yaml", level: 1 })).toBeVisible();
+  await expect(page.getByRole("link", { name: `Back to ${FOLDER}` })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Server sections" })).toBeHidden();
   await expect(page.getByRole("button", { name: "Hide explorer" })).toBeHidden();
-  await expect(page.getByRole("button", { name: "Show file tree" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Pin file" })).toHaveCount(0);
-  await page.getByRole("button", { name: "More file actions" }).click();
-  await expect(page.getByRole("menuitem", { name: "Pin file" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu")).toHaveCount(0);
   await exerciseEditor(page, 320, { checkReload: false, checkKeyboard: true });
+
+  await pick(page, "Show file tree");
+  await expect(page.getByRole("tree")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Server sections" })).toBeVisible();
+  await page.getByRole("treeitem", { name: "config.yaml" }).click();
+  await expect(page.getByRole("heading", { name: "config.yaml", level: 1 })).toBeVisible();
+});
+
+/** A phone's keyboard, open over the lower half. */
+const KEYBOARD_LEAVES = 400;
+
+const TALL = `${FOLDER}/tall.yaml`;
+const tallText = Array.from({ length: 5000 }, (_, at) => `key-${at}: ${at}`).join("\n");
+
+const openTall = async (page: Page, node: WorkerNode) => {
+  await node.write(TALL, tallText);
+  // Folder by folder, as a person gets there, for Back to have somewhere to go.
+  await page.goto(`${node.paperPath}/files`);
+  for (const name of ["config", "distributor", "tall.yaml"])
+    await page.getByRole("button", { name, exact: true }).click();
+  const editor = page.getByRole("textbox", { name: `Contents of ${TALL}` });
+  await expect(editor).toBeVisible();
+  await expect(editor).not.toHaveAttribute("aria-readonly", "true");
+  await waitUntilSettled(page);
+  return editor;
+};
+
+test("types above a phone's keyboard with nothing moving, and saves from there @touch", async ({
+  page,
+  node,
+}) => {
+  test.skip((page.viewportSize()?.width ?? 0) >= 768, "a tablet keeps the desktop's editor");
+  const editor = await openTall(page, node);
+  const line = page.locator(".cm-line").filter({ hasText: /^\s*key-6: 6/u });
+  await line.click();
+  await expect(page.getByRole("toolbar", { name: "Typing keys" })).toHaveCount(0);
+  await setSimulatedKeyboardHeight(page, KEYBOARD_LEAVES);
+  const keys = page.getByRole("toolbar", { name: "Typing keys" });
+  await expect(keys).toBeVisible();
+  const bar = await boxOf(keys);
+  expect(Math.round(bar.y + bar.height), "on the keyboard").toBe(KEYBOARD_LEAVES);
+  await expect(keys.getByRole("button", { name: "Undo" })).toBeDisabled();
+  await expect(keys.getByRole("button", { name: "Save" })).toHaveCount(0);
+
+  await page.keyboard.press("End");
+  const [before, height] = [(await boxOf(line)).y, (await boxOf(keys)).height];
+  await keys.getByRole("button", { name: "Insert #" }).click();
+  await expect(line).toHaveText("key-6: 6#");
+  await expect(editor).toBeFocused();
+  const save = keys.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeVisible();
+  expect((await boxOf(line)).y, "the line typed in").toBe(before);
+  expect((await boxOf(keys)).height, "the keys").toBe(height);
+
+  await keys.getByRole("button", { name: "Undo" }).click();
+  await expect(line).toHaveText("key-6: 6");
+  await expect(save).toHaveCount(0);
+  // Nothing left to take back: a press on it must not shut the keyboard either.
+  const undo = await boxOf(keys.getByRole("button", { name: "Undo" }));
+  await page.touchscreen.tap(undo.x + undo.width / 2, undo.y + undo.height / 2);
+  await expect(editor).toBeFocused();
+  await keys.getByRole("button", { name: "Redo" }).click();
+  await keys.getByRole("button", { name: "Indent", exact: true }).click();
+  await expect(line).toHaveText("  key-6: 6#");
+  await save.click();
+  await expect(save).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  expect((await node.read(TALL)).split("\n")[6]).toBe("  key-6: 6#");
+});
+
+test("keeps an undo made while a slow save is on its way @phone", async ({ page, node }) => {
+  await node.write(FILE, TEXT);
+  await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
+  const editor = page.getByRole("textbox", { name: `Contents of ${FILE}` });
+  await expect(editor).toBeVisible();
+  const answered = Promise.withResolvers<void>();
+  await page.route(/\/files\/content\?/u, async (route) => {
+    if (route.request().method() === "PUT") await answered.promise;
+    await route.continue();
+  });
+  await editor.focus();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("unwanted: yes");
+  const saved = page.waitForResponse((response) => response.request().method() === "PUT");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await editor.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(editor).not.toContainText("unwanted: yes");
+  answered.resolve();
+  await saved;
+  // What was saved has the line, so its undoing is a change left to save.
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeEnabled();
+  await expect(editor).not.toContainText("unwanted: yes");
+  await save.click();
+  await expect.poll(() => node.read(FILE)).toBe(TEXT);
+});
+
+test("opens unsaved text again after its file was deleted and the page reloaded @phone", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const doomed = `${FOLDER}/doomed.yaml`;
+  await node.write(doomed, TEXT);
+  await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(doomed)}`);
+  const editor = page.getByRole("textbox", { name: `Contents of ${doomed}` });
+  await expect(editor).toBeVisible();
+  await editor.focus();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("rescued: yes");
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  refusals.push({
+    method: "GET",
+    path: `/v1/units/${node.paper}/files/content`,
+    status: 404,
+  });
+  await node.call("POST", `/v1/units/${node.paper}/files/delete`, { path: doomed });
+  await page.reload();
+  await expect(editor).toContainText("rescued: yes");
+  await page.getByRole("button", { name: "Save as new file" }).click();
+  await expect.poll(() => node.read(doomed)).toContain("rescued: yes");
+  await expect(editor).toContainText("rescued: yes");
+});
+
+test("keeps Save in reach in a long file, and the last line clear of it @phone", async ({
+  page,
+  node,
+}) => {
+  const editor = await openTall(page, node);
+  await editor.focus();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type("#");
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  const foot = await boxOf(page.getByRole("group", { name: "Unsaved changes" }));
+  const last = page.locator(".cm-line").filter({ hasText: "key-4999: 4999#" });
+  await expect
+    .poll(async () => {
+      const box = await boxOf(last);
+      return box.y + box.height <= foot.y;
+    })
+    .toBe(true);
+  await save.click();
+  await expect(save).toHaveCount(0);
+  expect(await node.read(TALL)).toBe(`${tallText}#`);
+});
+
+test("asks before a phone leaves a changed file, by Back twice or its button, and keeps it through a turn @phone", async ({
+  page,
+  node,
+}) => {
+  const editor = await openTall(page, node);
+  await editor.focus();
+  const kept = page.getByText("#key-0: 0");
+  const discard = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+  const keep = discard.getByRole("button", { name: "Keep editing" });
+  // Back on the very key, twice: neither may slip out before the change is guarded.
+  await page.evaluate(() =>
+    addEventListener(
+      "beforeinput",
+      () => {
+        history.back();
+        history.back();
+      },
+      { once: true, capture: true },
+    ),
+  );
+  // One key: more would land on the question.
+  await page.keyboard.type("#");
+  await keep.click();
+  await expect(discard).toBeHidden();
+  await editor.focus();
+  await expect(kept).toBeVisible();
+  await expect(page).toHaveURL(/[?&]file=/u);
+
+  await page.getByRole("link", { name: `Back to ${FOLDER}` }).click();
+  await keep.click();
+  await expect(kept).toBeVisible();
+
+  const upright = page.viewportSize() ?? { width: 412, height: 839 };
+  await page.setViewportSize({ width: upright.height, height: upright.width });
+  await expect(kept).toBeVisible();
+  await expect(page.getByRole("tree")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeInViewport();
+  await page.setViewportSize(upright);
+  await expect(kept).toBeVisible();
+
+  await page.getByRole("link", { name: `Back to ${FOLDER}` }).click();
+  await discard.getByRole("button", { name: "Discard changes" }).click();
+  await expect(page.getByRole("button", { name: "tall.yaml", exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Server sections" })).toBeVisible();
+});
+
+test("shows permissions without moving anything else @mobile", async ({ page, node }) => {
+  await node.write(`${FOLDER}/a-name-long-enough-to-be-cut-on-a-phone.properties`, TEXT);
+  await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(FOLDER)}`);
+  const toggle = page.getByRole("button", { name: "Show permissions" });
+  const { width = 0, height = 0 } = page.viewportSize() ?? {};
+  // Rows, sizes, dates and menus, wherever they show both times.
+  const places = () =>
+    page.locator("tbody tr").evaluateAll((rows) =>
+      rows.map((row) => {
+        const cells = [...row.children].filter(
+          (cell) => cell.querySelector('[aria-label^="Permissions for"]') === null,
+        );
+        const at = (element: Element) => {
+          const { x, y, width: wide, height: tall } = element.getBoundingClientRect();
+          return [x, y, wide, tall].map(Math.round);
+        };
+        const [pick, , size, date, menu] = cells;
+        return { row: at(row), pick: at(pick!), size: at(size!), date: at(date!), menu: at(menu!) };
+      }),
+    );
+  for (const each of width < 768 ? [width, 360, 320] : [1440, 1024, 800]) {
+    await page.setViewportSize({ width: each, height });
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await waitUntilSettled(page);
+    const before = await places();
+    expect(before.length).toBeGreaterThan(1);
+    await toggle.click();
+    await expect(
+      page.getByRole("button", { name: /^Permissions for config\.yaml/u }),
+    ).toBeVisible();
+    await waitUntilSettled(page);
+    // On a phone the date makes room.
+    const after = (await places()).map((row, index) =>
+      row.date[2] === 0 ? { ...row, date: before[index]!.date } : row,
+    );
+    expect.soft(after, `at ${each}px`).toEqual(before);
+    await toggle.click();
+  }
 });
 
 test("keeps Hide explorer reachable with all three filters in a narrow split view", async ({
@@ -262,8 +494,9 @@ test("keeps Hide explorer reachable with all three filters in a narrow split vie
     }),
   );
   await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
-  // Below 768 px the file's header leaves Pin in its menu.
+  // Below 768 px the file has the screen, with Pin in its menu. Its folder shares it with the tree.
   await pick(page, "Pin file");
+  await page.getByRole("link", { name: `Back to ${FOLDER}` }).click();
   await expect(page.getByRole("button", { name: /^Show only /u })).toHaveCount(3);
   await waitUntilSettled(page);
   await page.getByRole("button", { name: "Hide explorer" }).click();

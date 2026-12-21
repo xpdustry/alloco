@@ -147,7 +147,10 @@ export function CodeFindBar({
               render={<Disclosure.Trigger />}
             >
               <ChevronRight
-                className={cn("motion-safe:transition-transform", replacing && "rotate-90")}
+                className={cn(
+                  "duration-200 ease-panel motion-safe:transition-transform",
+                  replacing && "rotate-90",
+                )}
               />
             </BarButton>
           )}

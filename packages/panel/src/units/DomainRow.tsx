@@ -289,7 +289,7 @@ export function DomainRow(props: RowProps) {
               <Icon
                 name="chevronDown"
                 className={cn(
-                  "size-4 transition-transform duration-200 motion-reduce:transition-none",
+                  "size-4 transition-transform duration-200 ease-panel motion-reduce:transition-none",
                   open && "rotate-180",
                 )}
               />

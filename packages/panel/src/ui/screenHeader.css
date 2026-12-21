@@ -11,7 +11,8 @@
 [data-shell="phone"] main:has([data-screen-header]) {
   --screen-top: calc(var(--screen-bar) + env(safe-area-inset-top));
 }
-[data-shell="phone"]:not([data-keyboard]) main:has([data-screen-header] [data-section-nav]) {
+[data-shell="phone"]:not([data-keyboard])
+  main:has([data-screen-header] [data-section-nav]):not(:has([data-screen-pushed] > *)) {
   --screen-top: calc(var(--screen-bar) + var(--screen-nav) + env(safe-area-inset-top));
   @media (height < 31.25rem) {
     --screen-top: calc(var(--screen-bar) + env(safe-area-inset-top));
@@ -128,6 +129,20 @@ main:has([data-screen-header])
   display: none;
 }
 
+/* A screen pushed within the page, such as an open file, has the header to itself. */
+[data-screen-pushed] {
+  display: contents;
+}
+[data-screen-header]:has([data-screen-pushed] > *)
+  :is([data-slot="imprime"] > [data-screen-bar], [data-section-nav]),
+[data-panel-page]:has([data-screen-pushed] > *) [data-screen-notice] {
+  display: none;
+}
+/* The name is cut by its line, which would clip the hit area of what copies: it takes the whole block. */
+[data-screen-title] [data-slot="copy-value"] {
+  position: static;
+}
+
 /* A phone on its side: no print, and the sections share the bar's row. */
 @media (height < 31.25rem) {
   [data-screen-header] {
@@ -164,11 +179,16 @@ main:has([data-screen-header])
     flex-shrink: 0;
     max-width: 100%;
   }
+  /* A file's folder tells two files of one name apart: a long name leaves it a third. */
+  [data-screen-pushed] [data-screen-title] > :first-child:not(:last-child) {
+    max-width: 66%;
+  }
   [data-screen-bar] > [data-screen-title]:first-child {
     padding-left: 1rem;
   }
   /* Beside the sections both keep to their own width, up to a third. */
-  [data-screen-header]:has([data-section-nav]) [data-screen-title] {
+  [data-screen-header]:has([data-section-nav]):not(:has([data-screen-pushed] > *))
+    [data-screen-title] {
     flex: 0 1 auto;
     max-width: 34%;
   }
