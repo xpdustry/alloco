@@ -75,7 +75,8 @@ const failureKindOf = (cause: Cause.Cause<unknown>): Metrics.CommitFailureKind |
   if (isFull(error)) return "full";
   if (isStoreError(error)) return "store_error";
   if (isFailpoint(error)) return "failpoint";
-  return "refused";
+  // A domain error (not found, conflict, denied) rolling back its own transaction is the store working.
+  return undefined;
 };
 
 const countFailure = (cause: Cause.Cause<unknown>) => {

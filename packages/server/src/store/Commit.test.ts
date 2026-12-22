@@ -6,6 +6,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Metric from "effect/Metric";
 import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
@@ -289,11 +290,19 @@ layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
         );
         const state = yield* durable;
         const events = yield* published;
+        const failures = (yield* Metric.snapshot).filter(
+          (metric) => metric.id === "alloco_commit_failures_total",
+        );
         assert.strictEqual(refused, "refused");
         assert.strictEqual(broken._tag, "StoreError");
         assert.deepStrictEqual(state, { organisations: 0, eventSeq: 0 });
         assert.deepStrictEqual(events, []);
-      }).pipe(boot);
+        // Only the store's own trouble counts; a body's domain error is the store working.
+        assert.deepStrictEqual(
+          failures.map((metric) => metric.attributes),
+          [{ kind: "store_error" }],
+        );
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()), boot);
     }),
   );
 
