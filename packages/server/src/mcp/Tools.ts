@@ -558,6 +558,7 @@ export const definitions = [
         }),
       ),
       status: Schema.optionalKey(Gateway.AccessLogStatus),
+      host: Schema.optionalKey(Gateway.AccessLogHost),
       method: Schema.optionalKey(
         Schema.String.check(Schema.isPattern(/^[A-Za-z]{1,16}$/u)).annotate({
           description: "HTTP method, e.g. `POST`.",

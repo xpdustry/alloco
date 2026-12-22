@@ -51,6 +51,7 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
           description: "Only requests answered at or before this time.",
         }),
         status: Schema.optional(Gateway.AccessLogStatus),
+        host: Schema.optional(Gateway.AccessLogHost),
         method: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z]{1,16}$/u))),
         path: Schema.optional(
           Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),

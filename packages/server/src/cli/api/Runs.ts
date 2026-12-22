@@ -207,6 +207,9 @@ export const accessLogCommand = Command.make(
     status: Args.flag("status", Gateway.AccessLogStatus, "One status (404) or a class (5xx)").pipe(
       Flag.optional,
     ),
+    host: Args.flag("host", Gateway.AccessLogHost, "Only requests to this domain").pipe(
+      Flag.optional,
+    ),
     method: Flag.String("method").pipe(
       Flag.withDescription("HTTP method, e.g. POST"),
       Flag.optional,
@@ -229,7 +232,7 @@ export const accessLogCommand = Command.make(
       Flag.optional,
     ),
   },
-  ({ unit, since, until, status, method, path, limit, cursor }) =>
+  ({ unit, since, until, status, host, method, path, limit, cursor }) =>
     Calls.read(
       (api) =>
         api.gateway.readAccessLog({
@@ -238,6 +241,7 @@ export const accessLogCommand = Command.make(
             ...Args.some("since", since),
             ...Args.some("until", until),
             ...Args.some("status", status),
+            ...Args.some("host", host),
             ...Args.some("method", method),
             ...Args.some("path", path),
             ...Args.some("limit", limit),

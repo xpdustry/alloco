@@ -616,6 +616,16 @@ export const AccessLogStatus = Schema.String.check(
   description: "One status (`404`) or a class of them (`5xx`).",
 });
 
+export const AccessLogHost = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(253),
+  Schema.isPattern(/^[A-Za-z0-9.*-]+$/u),
+).annotate({
+  identifier: "AccessLogHost",
+  description:
+    "Only requests to this domain, ignoring case and any port; `*.example.com` takes its subdomains.",
+});
+
 export const AccessLogCursor = Schema.String.check(
   Schema.isMaxLength(64),
   Schema.isPattern(/^[LR]\d{1,15}\.\d{1,15}$/u),

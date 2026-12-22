@@ -20,6 +20,7 @@ interface Line {
   readonly uri?: string;
   readonly status?: number;
   readonly method?: string;
+  readonly host?: string;
   /** Seconds after `T0` it was logged at, when not its place in the file. */
   readonly at?: number;
   /** What else the line holds, as a forged field would. */
@@ -41,7 +42,7 @@ const lineAt = (ts: number, line: Line) =>
         client_ip: "203.0.113.9",
         proto: "HTTP/2.0",
         method: line.method ?? "GET",
-        host: "app.example.com",
+        host: line.host ?? "app.example.com",
         uri: line.uri ?? `/page/${ts - T0}`,
         headers: { "User-Agent": ["curl/8"] },
       },
@@ -142,7 +143,7 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/AccessLog", (it) =>
     }),
   );
 
-  it.effect("filters by time, status, method and path, and hides query credentials", () =>
+  it.effect("filters by time, status, method, domain and path, and hides query credentials", () =>
     Effect.gen(function* () {
       const log = yield* scene({
         live: linesFrom(0, [
@@ -150,18 +151,21 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/AccessLog", (it) =>
           { unit: "unit_a", uri: "/missing", status: 404 },
           { unit: "unit_a", uri: "/API/users?api_key=k&page=2", status: 502 },
           { unit: "unit_a", uri: "/healthz" },
+          { unit: "unit_a", uri: "/docs", host: "Docs.Example.com:8443" },
           { uri: "/untagged" },
         ]),
       });
       const read = (query: Omit<AccessLog.Query, "limit">) =>
         Effect.map(log.read("unit_a", { limit: 50, ...query }), uris);
-      const [failing, missing, posted, api, window] = yield* Effect.all(
+      const [failing, missing, posted, api, window, docs, wild] = yield* Effect.all(
         [
           read({ status: AccessLog.statusFilterOf("5xx") }),
           read({ status: AccessLog.statusFilterOf("404") }),
           read({ method: "post" }),
           read({ path: "/api" }),
           read({ since: (T0 + 1) * 1000, until: (T0 + 2) * 1000 }),
+          read({ host: "docs.example.com" }),
+          read({ host: "*.example.com" }),
         ],
         { concurrency: 1 },
       );
@@ -173,6 +177,8 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/AccessLog", (it) =>
         "/api/login?token=REDACTED&next=/home",
       ]);
       assert.deepStrictEqual(window, ["/API/users?api_key=REDACTED&page=2", "/missing"]);
+      assert.deepStrictEqual(docs, ["/docs"]);
+      assert.strictEqual(wild.length, 5);
       assert.isUndefined(AccessLog.statusFilterOf("600"));
     }),
   );

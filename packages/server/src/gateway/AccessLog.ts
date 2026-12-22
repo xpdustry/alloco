@@ -46,6 +46,8 @@ export interface Query {
   readonly status?: StatusFilter | undefined;
   /** Matched anywhere in the path and query, ignoring case. */
   readonly path?: string | undefined;
+  /** The domain asked for, ignoring case and any port. */
+  readonly host?: string | undefined;
   readonly method?: string | undefined;
   readonly limit: number;
   /** Where the previous page stopped, from its `next`. */
@@ -192,13 +194,24 @@ const requestOf = (line: string, unitId: string): Request | undefined =>
     }),
   );
 
+/** `Example.com:8443` reads `example.com`; a bracketed IPv6 address keeps its brackets. */
+const hostnameOf = (host: string) => host.replace(/:\d+$/u, "").toLowerCase();
+
+/** `*.example.com` names every subdomain of it, as the gateway routes a wildcard domain. */
+const isHost = (asked: string, wanted: string) => {
+  const hostname = hostnameOf(asked);
+  const name = wanted.toLowerCase();
+  return name.startsWith("*.") ? hostname.endsWith(name.slice(1)) : hostname === name;
+};
+
 const matches = (request: Request, query: Query) => {
-  const { status, method, path } = query;
+  const { status, method, path, host } = query;
   if (status?.kind === "exact" && request.status !== status.status) return false;
   if (status?.kind === "class" && Math.floor(request.status / 100) !== status.hundreds) {
     return false;
   }
   if (method !== undefined && request.method.toUpperCase() !== method.toUpperCase()) return false;
+  if (host !== undefined && !isHost(request.host, host)) return false;
   return path === undefined || request.uri.toLowerCase().includes(path.toLowerCase());
 };
 

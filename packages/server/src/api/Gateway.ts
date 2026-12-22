@@ -124,6 +124,7 @@ export const layer = HttpApiBuilder.group(
               until: query.until === undefined ? undefined : DateTime.toEpochMillis(query.until),
               status: query.status === undefined ? undefined : statusFilterOf(query.status),
               method: query.method,
+              host: query.host,
               path: query.path,
               limit: query.limit ?? ACCESS_LOG_PAGE,
               cursor: query.cursor,
