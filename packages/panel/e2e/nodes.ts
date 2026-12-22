@@ -11,3 +11,9 @@ export const nodeOf = (index: number) => ({
   port: PORT + index,
   url: `http://127.0.0.1:${PORT + index}`,
 });
+
+/**
+ * A node as full as a real one, which no flow changes: thirty running servers, each with a reading
+ * every two seconds. What the panel does per server shows here and nowhere else.
+ */
+export const BUSY = nodeOf(WORKERS);
