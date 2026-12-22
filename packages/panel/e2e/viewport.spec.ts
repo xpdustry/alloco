@@ -1,10 +1,11 @@
 /**
- * The phone's frame against a soft keyboard, which shrinks and pans only the visual viewport: the
- * header stays on top, the composer and the unsaved pill sit on the keyboard, and nothing hides under it.
+ * The phone's frame against a soft keyboard, which shrinks and pans only the visual viewport, or which
+ * Chromium lays over the page without panning it: the header stays on top, the composer and the
+ * unsaved pill sit on the keyboard, and nothing hides under it.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, setSimulatedKeyboard, test } from "./harness.ts";
+import { boxOf, followsKeyboard, setSimulatedKeyboard, test } from "./harness.ts";
 
 const KEYBOARD = { height: 420, top: 90 };
 
@@ -18,6 +19,10 @@ const settlesAt = (locator: Locator, edge: "top" | "bottom", at: number) =>
 
 const frame = (page: Page) => page.locator('[data-slot="sidebar-wrapper"]');
 
+/** Where what shows of the page starts: a keyboard laid over the page never pans it. */
+const topOf = async (page: Page, visible: { readonly top: number }) =>
+  (await followsKeyboard(page)) ? 0 : visible.top;
+
 test("keeps the console's header and composer in view with the keyboard open @touch", async ({
   page,
   node,
@@ -29,9 +34,10 @@ test("keeps the console's header and composer in view with the keyboard open @to
   await setSimulatedKeyboard(page, KEYBOARD);
   // The desktop's bar sits above the scroller, the phone's header sticks to the top of it.
   const header = page.locator("[data-chrome-bar], main header.sticky").first();
-  await settlesAt(frame(page), "top", KEYBOARD.top);
+  const top = await topOf(page, KEYBOARD);
+  await settlesAt(frame(page), "top", top);
   await settlesAt(frame(page), "bottom", KEYBOARD.top + KEYBOARD.height);
-  expect((await boxOf(header)).y).toBeGreaterThanOrEqual(KEYBOARD.top);
+  expect((await boxOf(header)).y).toBeGreaterThanOrEqual(top);
   const field = await boxOf(command);
   expect(field.y + field.height).toBeLessThanOrEqual(KEYBOARD.top + KEYBOARD.height);
   expect(field.y + field.height).toBeGreaterThan(KEYBOARD.top + KEYBOARD.height - 64);
@@ -39,6 +45,25 @@ test("keeps the console's header and composer in view with the keyboard open @to
   await setSimulatedKeyboard(page, null);
   await settlesAt(frame(page), "top", 0);
   await settlesAt(frame(page), "bottom", page.viewportSize()?.height ?? 0);
+});
+
+test("makes room for the keyboard as soon as a field is tapped, and gives it back if none comes @phone", async ({
+  page,
+  node,
+}) => {
+  await page.goto(`${node.paperPath}/console`);
+  test.skip(!(await followsKeyboard(page)), "only Chromium says how tall its keyboard is");
+  const command = page.getByRole("textbox", { name: "Command" });
+  await expect(command).toBeEnabled();
+  const full = await page.evaluate(() => document.documentElement.clientHeight);
+  await page.evaluate(() => localStorage.setItem("alloco_keyboard_tall", "300"));
+  await command.tap();
+  // Before Android says anything, the composer already stands where the last keyboard left it.
+  await settlesAt(frame(page), "bottom", full - 300);
+  const field = await boxOf(command);
+  expect(field.y + field.height).toBeLessThanOrEqual(full - 300);
+  // A hardware keyboard never sends one.
+  await settlesAt(frame(page), "bottom", full);
 });
 
 test("lifts the unsaved pill and the edited field above the keyboard @touch", async ({
@@ -54,6 +79,7 @@ test("lifts the unsaved pill and the edited field above the keyboard @touch", as
   await name.pressSequentially("!");
   const pill = page.getByRole("region", { name: "Unsaved changes" });
   await expect(pill).toBeVisible();
+  const top = await topOf(page, KEYBOARD);
   const bottom = KEYBOARD.top + KEYBOARD.height;
   await expect
     .poll(async () => {
@@ -65,7 +91,7 @@ test("lifts the unsaved pill and the edited field above the keyboard @touch", as
   await expect
     .poll(async () => {
       const field = await boxOf(name);
-      return field.y >= KEYBOARD.top && field.y + field.height <= (await boxOf(pill)).y;
+      return field.y >= top && field.y + field.height <= (await boxOf(pill)).y;
     })
     .toBe(true);
   await pill.getByRole("button", { name: "Discard" }).click();
@@ -81,7 +107,8 @@ test("leaves a phone on its side the field being typed in, whole @touch", async 
   const tight = { top: 24, height: 67 };
   const inside = async (locator: Locator) => {
     const box = await boxOf(locator);
-    return box.y >= tight.top && box.y + box.height <= tight.top + tight.height;
+    const top = await topOf(page, tight);
+    return box.y >= top && box.y + box.height <= tight.top + tight.height;
   };
   await page.goto(`${node.paperPath}/console`);
   const command = page.getByRole("textbox", { name: "Command" });
