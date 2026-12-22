@@ -36,16 +36,28 @@ export const recordSample = (samples: Array<Sample>, y: number, t: number): void
   while (samples.length > 2 && t - (samples[0]?.t ?? t) > VELOCITY_WINDOW_MS) samples.shift();
 };
 
-/** Release velocity in px/ms (positive downward), or 0 after a pause. */
-export const releaseVelocity = (samples: ReadonlyArray<Sample>, endTime: number): number => {
+/** The last sample and the oldest one still inside the window (or the one before the last). */
+const releaseWindow = (samples: ReadonlyArray<Sample>) => {
   const last = samples.at(-1);
   const before = samples.at(-2);
-  if (last === undefined || before === undefined || endTime - last.t > VELOCITY_WINDOW_MS) return 0;
-  // The oldest sample still inside the window, or the one before the last.
+  if (last === undefined || before === undefined) return null;
   const first =
     samples.find((sample) => sample !== last && last.t - sample.t <= VELOCITY_WINDOW_MS) ?? before;
-  const dt = last.t - first.t;
-  return dt > 0 ? (last.y - first.y) / dt : 0;
+  return { first, last };
+};
+
+/** Release velocity in px/ms (positive downward), or 0 after a pause. */
+export const releaseVelocity = (samples: ReadonlyArray<Sample>, endTime: number): number => {
+  const window = releaseWindow(samples);
+  if (window === null || endTime - window.last.t > VELOCITY_WINDOW_MS) return 0;
+  const dt = window.last.t - window.first.t;
+  return dt > 0 ? (window.last.y - window.first.y) / dt : 0;
+};
+
+/** How far the finger went over the same window, downward positive: a flick's own reach, not the whole drag's. */
+export const releaseTravel = (samples: ReadonlyArray<Sample>): number => {
+  const window = releaseWindow(samples);
+  return window === null ? 0 : window.last.y - window.first.y;
 };
 
 /** Whether a released sheet goes: a quick flick overrides how far it was pulled. */
@@ -53,7 +65,7 @@ export const shouldDismiss = (input: {
   readonly offset: number;
   readonly span: number;
   readonly velocity: number;
-  /** How far the finger went, downward positive. */
+  /** How far the finger went as it was let go (`releaseTravel`), downward positive. */
   readonly travel: number;
 }): boolean => {
   if (input.span <= 0) return false;

@@ -4,6 +4,7 @@ import {
   clampOffset,
   damp,
   recordSample,
+  releaseTravel,
   releaseVelocity,
   type Sample,
   settleDuration,
@@ -39,6 +40,8 @@ describe("phone sheet physics", () => {
     recordSample(samples, 150, 230);
     recordSample(samples, 200, 260);
     expect(releaseVelocity(samples, 265)).toBeCloseTo((200 - 110) / 60, 4);
+    // A flick reaches as far as the window, not the whole drag.
+    expect(releaseTravel(samples)).toBe(90);
     // Holding still before lifting cancels the flick.
     expect(releaseVelocity(samples, 400)).toBe(0);
     // A browser that delivers the whole move at once still reads one.

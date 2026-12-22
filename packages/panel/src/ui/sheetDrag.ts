@@ -1,6 +1,7 @@
 import {
   clampOffset,
   recordSample,
+  releaseTravel,
   releaseVelocity,
   type Sample,
   settleDuration,
@@ -20,7 +21,7 @@ const DRAG_SLOP = 2;
 const TAP_SLOP = 8;
 /** What keeps its own drag: sliders, editors, and anything marked to. */
 const OWN_GESTURE =
-  'input[type="range"], [contenteditable="true"], [contenteditable=""], [role="slider"], [data-sheet-keep-drag]';
+  'input[type="range"], [data-slot="slider-gesture"], [contenteditable="true"], [contenteditable=""], [role="slider"], [data-sheet-keep-drag]';
 /** Where a mouse or pen selects text instead. */
 const SELECTS_TEXT = "input, textarea, select";
 /** What a tap acts on, so a wobble while tapping it is not yet a drag. */
@@ -171,6 +172,21 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     settling = null;
   };
 
+  /** Closes a sheet that is off screen, and brings it back if its owner keeps it open (a draft to keep). */
+  const leave = () => {
+    options.dismiss();
+    // A close goes through within a frame (Base UI then marks it ending); a kept one stays open.
+    let check = requestAnimationFrame(() => {
+      check = requestAnimationFrame(() => {
+        settling = null;
+        if (sheet.hasAttribute("data-ending-style") || !sheet.hasAttribute("data-open")) return;
+        leaving = false;
+        settle(false, span, 0);
+      });
+    });
+    settling = () => cancelAnimationFrame(check);
+  };
+
   const settle = (dismiss: boolean, from: number, velocity: number) => {
     cancelSettle();
     cancelFrame();
@@ -182,7 +198,7 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
       leaving = true;
       if (duration === 0) {
         place(target);
-        options.dismiss();
+        leave();
         return;
       }
     } else if (duration === 0) {
@@ -197,7 +213,7 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     // up the main thread long enough to stall a slide started alongside it. Its stylesheet then holds it there.
     const done = () => {
       cancelSettle();
-      if (dismiss) options.dismiss();
+      if (dismiss) leave();
       else release();
     };
     const onEnd = (event: TransitionEvent) => {
@@ -307,7 +323,7 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     cancelFrame();
     place(g.offset);
     const velocity = releaseVelocity(g.samples, time);
-    const travel = g.currentY - g.startY;
+    const travel = releaseTravel(g.samples);
     const dismiss =
       options.dismissible() && shouldDismiss({ offset: g.offset, span: g.span, velocity, travel });
     settle(dismiss, g.offset, velocity);
@@ -444,9 +460,14 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     event.stopImmediatePropagation();
     suppressClick = false;
   };
-  // A touch's own implicit capture ends at its pointerup, before its touchend: only a mouse or pen's counts.
+  // A touch's own implicit capture ends at its pointerup, before its touchend: only a mouse or pen's counts,
+  // and only the sheet's: a pen's implicit capture on what it pressed is let go when the sheet takes it.
   const onLostCapture = (event: PointerEvent) => {
-    if (gesture?.input.kind === "pointer" && event.pointerId === gesture.input.id) {
+    if (
+      event.target === sheet &&
+      gesture?.input.kind === "pointer" &&
+      event.pointerId === gesture.input.id
+    ) {
       if (gesture.mode === "drag") cancel();
     }
   };
