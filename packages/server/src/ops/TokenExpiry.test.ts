@@ -123,6 +123,28 @@ layer(TestStore.platform, { buildPerTest: true })("ops/TokenExpiry", (it) => {
           "only its owner, signed in, changes it",
         );
 
+        // A new expiry still within the warning warns afresh, however the old one was read.
+        const { value: beforeMove } = yield* queries.list(asAda, { state: "open", limit: 50 });
+        const backupWarned = Arr.filter(beforeMove.items, (a) => a.detail["token"] === "backup");
+        yield* Effect.forEach(backupWarned, (a) => queries.acknowledge(asAda, a.id), {
+          concurrency: 1,
+        });
+        const { value: owned } = yield* tokens.list(asAda);
+        const backupId = Arr.findFirst(owned, (token) => token.name === "backup");
+        assert.isTrue(backupId._tag === "Some");
+        if (backupId._tag !== "Some") return;
+        yield* tokens.update(asAda, backupId.value.id, {
+          expiresAt: DateTime.makeUnsafe(minted + 29 * DAY),
+        });
+        yield* watch.settleToken(backupId.value.id);
+        const { value: moved } = yield* queries.list(asAda, { state: "open", limit: 50 });
+        const fresh = Arr.filter(moved.items, (a) => a.detail["token"] === "backup");
+        assert.deepStrictEqual(
+          Arr.map(fresh, (a) => [a.acknowledgedAt, a.detail["expiresAt"]]),
+          [[null, DateTime.formatIso(DateTime.makeUnsafe(minted + 29 * DAY))]],
+          "a new date, a new warning to read",
+        );
+
         // Extended, revoked, or resolved by hand: each ends its warning for good.
         const before = yield* published;
         // As the API does once the new expiry is saved.

@@ -111,22 +111,38 @@ describe("TokenPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("extends a live token from its page, sending only the new expiry", async () => {
-    const expiring = { ...DEPLOY, expiresAt: "2099-01-01T00:00:00.000Z" };
+  it("extends a live token only to a later date, sending only the new expiry", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2030, 0, 1));
+    // 59 days left: a week or a month from now would shorten it.
+    const expiring = { ...DEPLOY, expiresAt: "2030-03-01T00:00:00.000Z" };
     const page = await open(`/account/tokens/${TOKEN}`, () => json(expiring), expiring);
     await until(() => expect(page.button("Extend")).toBeDefined());
     await act(async () => page.button("Extend")?.click());
-    const confirm = () =>
-      [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
-        (each) => each.textContent?.trim() === "Extend",
-      );
+    const inDialog = () => [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ];
+    const confirm = () => inDialog().find((each) => each.textContent?.trim() === "Extend");
     await until(() => expect(confirm()).toBeDefined());
-    expect(document.body.textContent).toContain("counted from now");
+    const choices = [...document.body.querySelectorAll('[role="dialog"] [aria-pressed]')].map(
+      (each) => each.textContent?.trim(),
+    );
+    expect(choices).toEqual(["90d", "Never"]);
     await act(async () => confirm()?.click());
     await until(() => expect(page.sent).toHaveLength(1));
-    expect(page.sent).toEqual([{ expiresAt: expect.any(String) }]);
+    expect(page.sent).toEqual([{ expiresAt: "2030-04-01T00:00:00.000Z" }]);
     await page.unmount();
     document.body.innerHTML = "";
+    vi.useRealTimers();
+  });
+
+  it("revokes an expired token from its page, which it lists until then", async () => {
+    const lapsed = { ...DEPLOY, expiresAt: "2020-01-01T00:00:00.000Z" };
+    const page = await open(`/account/tokens/${TOKEN}`, undefined, lapsed);
+    await until(() => expect(page.host.textContent).toContain("Expired"));
+    expect(page.button("Extend")).toBeUndefined();
+    expect(page.button("Revoke")).toBeDefined();
+    await page.unmount();
   });
 
   it("offers no Extend for a token that never expires", async () => {

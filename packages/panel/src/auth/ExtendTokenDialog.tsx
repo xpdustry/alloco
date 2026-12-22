@@ -11,9 +11,16 @@ import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { EXPIRIES, type Expiry, expiresAtOf } from "./tokenDraft.ts";
 
+/** The choices that end later than `expiresAt`, counted from `now`: never one that shortens it. */
+const laterThan = (expiresAt: string, now: number) =>
+  EXPIRIES.filter((choice) => {
+    const until = expiresAtOf(choice.value, now);
+    return until === null || Date.parse(until) > Date.parse(expiresAt);
+  });
+
 /**
- * Moves a live token's expiry to a new date counted from now, or to never: what its expiry warning
- * asks for. Its grants stay as they are.
+ * Moves a live token's expiry to a later date counted from now, or to never: what its expiry
+ * warning asks for. Its grants stay as they are.
  */
 export function ExtendTokenDialog({
   token,
@@ -24,7 +31,10 @@ export function ExtendTokenDialog({
 }) {
   const update = useUpdateToken();
   const now = useNow();
-  const [expiry, setExpiry] = useState<Expiry>("30");
+  const current = token.expiresAt ?? "";
+  // Counted from when it opened, so a choice does not slip under the current date as time passes.
+  const [choices] = useState(() => laterThan(current, now));
+  const [expiry, setExpiry] = useState<Expiry>(choices[0]?.value ?? "never");
   const expiresAt = expiresAtOf(expiry, now);
   return (
     <Dialog
@@ -56,13 +66,14 @@ export function ExtendTokenDialog({
       }
     >
       <div className="flex flex-col gap-3">
-        <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={setExpiry} />
+        <Pills label="Expires" value={expiry} choices={choices} onChange={setExpiry} />
         <p className="text-sm text-muted-foreground">
+          Now it expires <Time at={current} className="text-foreground" />.{" "}
           {expiresAt === null ? (
-            "It stays active until you revoke it."
+            "Extended, it stays active until you revoke it."
           ) : (
             <>
-              It expires <Time at={expiresAt} className="text-foreground" />, counted from now.
+              Extended, it expires <Time at={expiresAt} className="text-foreground" />.
             </>
           )}
         </p>

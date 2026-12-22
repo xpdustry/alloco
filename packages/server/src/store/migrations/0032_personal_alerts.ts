@@ -6,7 +6,7 @@ import * as Rows from "../Rows.ts";
 
 /**
  * An alert may be filed on a person's own account, for what is theirs alone: their API tokens,
- * which warn before they expire and once they have.
+ * which warn before they expire and once they have, each once per expiry.
  *
  * SQLite cannot change a CHECK in place, so `alert` is rebuilt with every row it held. Dropping it
  * would delete what Discord last showed of each alert with it, and the triggers that end alerts
@@ -57,9 +57,19 @@ const TOKEN_RETIRES = `CREATE TRIGGER token_retire_alerts AFTER UPDATE OF revoke
 
 const SchemaRow = Schema.Struct({ name: Schema.String, sql: Schema.String });
 
+/**
+ * The expiry its owner was last warned of, and told had passed: each alert is raised once per
+ * expiry, which the token keeps since retention trims resolved alerts.
+ */
+const TOKEN_TOLD: ReadonlyArray<string> = [
+  `ALTER TABLE token ADD COLUMN expiry_warned_for INTEGER`,
+  `ALTER TABLE token ADD COLUMN expiry_lapsed_for INTEGER`,
+];
+
 export const migration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const run = (statement: string) => sql.unsafe(statement).pipe(Effect.asVoid);
+  for (const statement of TOKEN_TOLD) yield* run(statement);
   const triggers = yield* sql`
     SELECT name, sql FROM sqlite_master
     WHERE type = 'trigger' AND sql LIKE '%alert%' ORDER BY name

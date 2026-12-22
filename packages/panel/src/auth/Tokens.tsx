@@ -125,7 +125,9 @@ function TokenRow({
         )}
       </Td>
       <Td className="pr-4 text-right @max-2xl:col-start-2 @max-2xl:row-span-3 @max-2xl:row-start-1 @max-2xl:flex @max-2xl:items-center @max-2xl:self-center">
-        {live ? (
+        {live ? null : <TokenState token={token} />}
+        {/* Expired, it lets nobody in, but stays listed until it is revoked. */}
+        {token.revokedAt === null ? (
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -140,19 +142,19 @@ function TokenRow({
               <Icon name="more" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={onEdit}>
-                <Icon name="edit" />
-                Edit
-              </DropdownMenuItem>
+              {live ? (
+                <DropdownMenuItem onClick={onEdit}>
+                  <Icon name="edit" />
+                  Edit
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem variant="destructive" onClick={onRevoke}>
                 <Icon name="trash" />
                 Revoke…
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        ) : (
-          <TokenState token={token} />
-        )}
+        ) : null}
       </Td>
     </Tr>
   );

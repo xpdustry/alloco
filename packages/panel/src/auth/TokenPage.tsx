@@ -518,7 +518,16 @@ function TokenCard({
             </Button>
           </>
         ) : (
-          <TokenState token={token} />
+          <>
+            <TokenState token={token} />
+            {/* Expired, it lets nobody in, but stays listed until it is revoked. */}
+            {token.revokedAt === null ? (
+              <Button variant="destructive" onClick={() => setAsking("revoke")}>
+                <Icon name="trash" />
+                Revoke
+              </Button>
+            ) : null}
+          </>
         )
       }
     >

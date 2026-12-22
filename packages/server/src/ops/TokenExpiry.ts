@@ -6,7 +6,8 @@
  *   extended past that, revoked, or expired.
  * - `token_expired` is raised as the token expires, and stays until its owner resolves it or
  *   revokes the token.
- * - Either is raised once: one resolved by hand comes back only for a new expiry. A token that expired before this was first checked, longer ago than
+ * - Either is raised once per expiry, as the token row records: one resolved by hand comes back
+ *   only for a new expiry, and a new expiry ends the old warning and warns afresh. A token that expired before this was first checked, longer ago than
  *   `WARN_WITHIN`, is left alone: whatever used it has long been told.
  * - A token minted to live no longer than `WARN_WITHIN` warns of nothing: whoever minted it knew.
  *
@@ -44,12 +45,11 @@ const WatchedRow = Schema.Struct({
   name: Schema.String,
   expires_at: Schema.Int,
   /**
-   * The expiry the latest `token_expiring` alert named, open or not: one resolved by hand is not
-   * raised again until the expiry changes.
+   * The expiry its owner was last warned of, and told had passed, whatever became of those alerts:
+   * each is raised once per expiry, kept on the token so retention cannot bring one back.
    */
-  warned_until: Schema.NullOr(Schema.String),
-  /** Whether its owner was told it expired, whether or not they resolved that since. */
-  expired: Schema.Int,
+  expiry_warned_for: Schema.NullOr(Schema.Int),
+  expiry_lapsed_for: Schema.NullOr(Schema.Int),
 });
 type Watched = typeof WatchedRow.Type;
 
@@ -65,7 +65,7 @@ const detailOf = (token: Watched) => ({
 const summaryOf = (token: Watched, now: number) =>
   token.expires_at > now
     ? `Your API token ${token.name} expires on ${day(token.expires_at)}. Extend it, or mint another and revoke it.`
-    : `Your API token ${token.name} expired on ${day(token.expires_at)}. Whatever used it can no longer sign in.`;
+    : `Your API token ${token.name} expired on ${day(token.expires_at)}. Whatever used it can no longer sign in: mint another, and revoke this one to clear this.`;
 
 /**
  * Live tokens of active people that expire within the warning, or expired within as long, and
@@ -74,18 +74,10 @@ const summaryOf = (token: Watched, now: number) =>
 const watched = (now: number, which: Statement.Fragment) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT t.id, t.person_id, t.name, t.expires_at,
-        w.detail_json ->> '$.expiresAt' AS warned_until,
-        EXISTS (SELECT 1 FROM alert a
-          WHERE a.kind = ${EXPIRED} AND a.subject = 'token:' || t.id) AS expired
+      SELECT t.id, t.person_id, t.name, t.expires_at, t.expiry_warned_for, t.expiry_lapsed_for
       FROM token t
       JOIN person p ON p.id = t.person_id
         AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
-      LEFT JOIN alert w ON w.id = (
-        SELECT id FROM alert
-        WHERE kind = ${EXPIRING} AND subject = 'token:' || t.id
-        ORDER BY raised_at DESC, id DESC LIMIT 1
-      )
       WHERE ${which} AND t.revoked_at IS NULL AND t.expires_at IS NOT NULL
         AND t.expires_at - t.created_at > ${WARN_WITHIN}
         AND t.expires_at > ${now - WARN_WITHIN} AND t.expires_at <= ${now + WARN_WITHIN}
@@ -93,13 +85,19 @@ const watched = (now: number, which: Statement.Fragment) =>
     `,
   ).pipe(Rows.all(WatchedRow));
 
-/** Raises what `token` is due, once: an expiry warning again only for a new expiry. */
+/**
+ * Raises what `token` is due, once per expiry. A new expiry ends the warning of the old one, read
+ * or not, and warns afresh: its owner is told of the date that now stands.
+ */
 const raiseFor = Effect.fn("TokenExpiry.raiseFor")(function* (token: Watched, now: number) {
+  const sql = yield* SqlClient.SqlClient;
   const scope = `person:${token.person_id}` as const;
   const subject = `token:${token.id}`;
   const detail = detailOf(token);
   if (token.expires_at > now) {
-    if (token.warned_until === detail.expiresAt) return [];
+    if (token.expiry_warned_for === token.expires_at) return [];
+    const ended = yield* Alerts.resolve(EXPIRING, subject, now);
+    yield* sql`UPDATE token SET expiry_warned_for = expires_at WHERE id = ${token.id}`;
     const raised = yield* Alerts.raise({
       kind: EXPIRING,
       severity: "warning",
@@ -109,10 +107,11 @@ const raiseFor = Effect.fn("TokenExpiry.raiseFor")(function* (token: Watched, no
       detail,
       at: now,
     });
-    return [raised];
+    return [...ended, raised];
   }
   const ended = yield* Alerts.resolve(EXPIRING, subject, now);
-  if (token.expired === 1) return ended;
+  if (token.expiry_lapsed_for === token.expires_at) return ended;
+  yield* sql`UPDATE token SET expiry_lapsed_for = expires_at WHERE id = ${token.id}`;
   const raised = yield* Alerts.raise({
     kind: EXPIRED,
     severity: "critical",
