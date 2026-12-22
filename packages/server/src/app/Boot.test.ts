@@ -305,11 +305,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
         assert.strictEqual(initial.state, "missing");
 
         yield* control.addImage("alloco/gateway@sha256:9999");
-        for (let tick = 0; tick < 20; tick++) {
-          yield* TestClock.adjust("30 seconds");
-          const current = yield* caddyContainer.status;
-          if (current.state === "running") break;
-        }
+        yield* TestClock.adjust("10 minutes");
         const recovered = yield* caddyContainer.status;
         assert.strictEqual(recovered.state, "running");
         assert.strictEqual(recovered.image, "alloco/gateway@sha256:9999");
