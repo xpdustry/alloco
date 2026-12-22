@@ -1,6 +1,7 @@
 import {
   CircleDashed,
   CircleX,
+  Clock3,
   Globe,
   LoaderCircle,
   OctagonX,
@@ -112,7 +113,7 @@ const STATE_VARIANT = {
 
 const STATE_ICON: Readonly<Record<UnitState, LucideIcon>> = {
   new: CircleDashed,
-  waiting: LoaderCircle,
+  waiting: Clock3,
   installing: LoaderCircle,
   building: LoaderCircle,
   updating: LoaderCircle,
@@ -218,7 +219,9 @@ export function StateBadge({
         aria-hidden
         className={cn(
           "size-3",
-          view.tone === "busy" && "animate-spin motion-reduce:animate-none",
+          view.tone === "busy" &&
+            Glyph === LoaderCircle &&
+            "animate-busy-spin motion-reduce:animate-none",
           unit.observedState === "running" && "fill-current",
         )}
       />

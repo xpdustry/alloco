@@ -10,7 +10,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/sha
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { AlertList } from "./AlertList.tsx";
-import { unseen, urgent } from "./faults.ts";
+import { unseen, urgent, urgentKey } from "./faults.ts";
 import { type FaultsRead, useFaults } from "./useFaults.ts";
 
 function AllClear() {
@@ -90,6 +90,7 @@ export function AlertsBell({
   const [open, setOpen] = useState(false);
   const count = unseen(read.faults);
   const pulsing = urgent(read.faults);
+  const pingKey = urgentKey(read.faults);
   const label = count === 0 ? "Alerts" : `${count} active alert${count === 1 ? "" : "s"}`;
   const { phone } = usePhoneSheet(open);
   const list = <Body org={org} read={read} onNavigate={() => setOpen(false)} />;
@@ -106,7 +107,10 @@ export function AlertsBell({
       {count > 0 ? (
         <span aria-hidden className="absolute -top-1 -right-1.5 grid">
           {pulsing ? (
-            <span className="col-start-1 row-start-1 animate-ping rounded-full bg-attention/70 motion-reduce:hidden" />
+            <span
+              key={pingKey}
+              className="col-start-1 row-start-1 animate-alert-ping rounded-full bg-attention/70 motion-reduce:hidden"
+            />
           ) : null}
           <Count count={count} className="col-start-1 row-start-1 ring-2 ring-background" />
         </span>

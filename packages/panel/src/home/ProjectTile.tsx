@@ -1,6 +1,7 @@
 import { Pin } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
+import { useUnitsSampleHistories } from "../api/events.ts";
 import { answered, type Failure, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
@@ -15,17 +16,10 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import type { DotTone } from "../ui/StatusDot.tsx";
 import { cpuFigure, cores, Total, usageValueTone } from "../ui/Usage.tsx";
-import {
-  formatMemory,
-  formatPair,
-  pulseOf,
-  shareOf,
-  type ProjectPulse,
-} from "../units/telemetry.ts";
+import { formatMemory, formatPair, pulseOf, shareOf } from "../units/telemetry.ts";
 import { isRunning, needsAttention, unitView } from "../units/UnitState.tsx";
 
 type Unit = Schemas["Unit"];
-type Sample = Schemas["MetricSample"];
 
 export interface Summary {
   readonly project: Schemas["Project"];
@@ -33,13 +27,11 @@ export interface Summary {
   readonly read: RemoteData<ReadonlyArray<Unit>>["state"];
   readonly failure: Failure | null;
   readonly running: number;
-  readonly pulse: ProjectPulse;
 }
 
 export const summarise = (
   project: Schemas["Project"],
   read: RemoteData<ReadonlyArray<Unit>>,
-  samples: ReadonlyMap<string, ReadonlyArray<Sample>>,
 ): Summary => {
   const units = answered(read) ? read.data : [];
   return {
@@ -48,9 +40,11 @@ export const summarise = (
     read: read.state,
     failure: read.state === "failed" ? { error: read.error, retry: read.retry } : null,
     running: units.filter(isRunning).length,
-    pulse: pulseOf(units, samples),
   };
 };
+
+export const useProjectPulse = (units: ReadonlyArray<Unit>) =>
+  pulseOf(units, useUnitsSampleHistories(units.map((unit) => unit.id)));
 
 export function Highlight({ text, needle }: { readonly text: string; readonly needle: string }) {
   const at = needle === "" ? -1 : text.toLowerCase().indexOf(needle);
@@ -68,7 +62,7 @@ export function Highlight({ text, needle }: { readonly text: string; readonly ne
 
 export const SEGMENT: Readonly<Record<DotTone, string>> = {
   ok: "bg-success-foreground/75",
-  busy: "animate-pulse bg-info motion-reduce:animate-none",
+  busy: "animate-busy-pulse bg-info motion-reduce:animate-none",
   idle: "bg-muted-foreground/35",
   danger: "bg-destructive",
   warn: "bg-warning",
@@ -122,6 +116,29 @@ function HealthBar({
   );
 }
 
+function TileReadings({ units }: { readonly units: ReadonlyArray<Unit> }) {
+  const { cpu, memory, active, reporting } = useProjectPulse(units);
+  if (active > 0 && reporting === 0) {
+    return <p className="mt-2 text-xs text-muted-foreground">Waiting for metrics…</p>;
+  }
+  return (
+    <div className="mt-auto grid grid-cols-2 gap-4 pt-1">
+      <Total
+        label="CPU"
+        used={cpu.used}
+        held={cpu.held}
+        detail={`${cpuFigure(cpu.used)} / ${cores(cpu.held)}`}
+      />
+      <Total
+        label="Memory"
+        used={memory.used}
+        held={memory.held}
+        detail={formatPair(formatMemory(memory.used), formatMemory(memory.held))}
+      />
+    </div>
+  );
+}
+
 function TileBody({
   org,
   summary,
@@ -131,7 +148,6 @@ function TileBody({
   readonly summary: Summary;
   readonly only: ReadonlySet<string> | undefined;
 }) {
-  const { cpu, memory, active, reporting } = summary.pulse;
   if (summary.failure !== null) {
     return (
       <ProblemBanner
@@ -149,24 +165,7 @@ function TileBody({
   return (
     <>
       <HealthBar org={org} units={summary.units} only={only} />
-      {active > 0 && reporting === 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">Waiting for metrics…</p>
-      ) : (
-        <div className="mt-auto grid grid-cols-2 gap-4 pt-1">
-          <Total
-            label="CPU"
-            used={cpu.used}
-            held={cpu.held}
-            detail={`${cpuFigure(cpu.used)} / ${cores(cpu.held)}`}
-          />
-          <Total
-            label="Memory"
-            used={memory.used}
-            held={memory.held}
-            detail={formatPair(formatMemory(memory.used), formatMemory(memory.held))}
-          />
-        </div>
-      )}
+      <TileReadings units={summary.units} />
     </>
   );
 }
@@ -190,7 +189,8 @@ function CountLabel({
   readonly summary: Summary;
   readonly tone: "danger" | "warn" | null;
 }) {
-  const { units, pulse } = summary;
+  const { units } = summary;
+  const pulse = useProjectPulse(units);
   if (pulse.reporting > 0 && pulse.reporting < pulse.active) {
     return (
       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
@@ -289,7 +289,8 @@ export function ProjectTile({
 }
 
 function RowReadings({ summary }: { readonly summary: Summary }) {
-  const { pulse, units } = summary;
+  const { units } = summary;
+  const pulse = useProjectPulse(units);
   if (summary.failure !== null || summary.read === "loading" || units.length === 0)
     return <span className="col-span-2 text-muted-foreground">–</span>;
   if (pulse.active > 0 && pulse.reporting === 0)

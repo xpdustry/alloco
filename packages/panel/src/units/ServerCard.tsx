@@ -225,10 +225,24 @@ export function ServerNote({ note }: { readonly note: string }) {
   return <p className="line-clamp-3 text-xs wrap-anywhere text-muted-foreground">{note}</p>;
 }
 
+function CardMeters({ unit }: { readonly unit: Unit }) {
+  const live = liveOf(unit, useSampleHistory(unit.id));
+  return (
+    <div className="grid grid-cols-2 gap-4 tabular-nums">
+      <Meter metric="cpu" unit={unit} live={live} />
+      <Meter metric="memory" unit={unit} live={live} />
+    </div>
+  );
+}
+
+function CardNetwork({ unit }: { readonly unit: Unit }) {
+  const live = liveOf(unit, useSampleHistory(unit.id));
+  return live.rate === null ? null : <NetworkRate name={unit.name} rate={live.rate} />;
+}
+
 export function ServerCard({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const view = cardOf(unit);
   const off = view.tone === "idle";
-  const live = liveOf(unit, useSampleHistory(unit.id));
   const restart = unit.config?.pendingRestart === true;
   return (
     <Card
@@ -243,20 +257,13 @@ export function ServerCard({ org, unit }: { readonly org: string; readonly unit:
         <ServerName org={org} unit={unit} />
         <ServerStatus unit={unit} />
       </div>
-      {view.note === null ? (
-        <div className="grid grid-cols-2 gap-4 tabular-nums">
-          <Meter metric="cpu" unit={unit} live={live} />
-          <Meter metric="memory" unit={unit} live={live} />
-        </div>
-      ) : (
-        <ServerNote note={view.note} />
-      )}
+      {view.note === null ? <CardMeters unit={unit} /> : <ServerNote note={view.note} />}
       <div className="mt-auto flex min-h-6 min-w-0 items-center justify-between gap-3">
         <ServerAddress org={org} unit={unit} />
         {restart ? (
           <RestartBadge unit={unit} className="pointer-events-none" />
-        ) : isRunning(unit) && live.rate !== null ? (
-          <NetworkRate name={unit.name} rate={live.rate} />
+        ) : isRunning(unit) ? (
+          <CardNetwork unit={unit} />
         ) : null}
       </div>
     </Card>

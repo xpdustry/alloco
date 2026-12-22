@@ -31,6 +31,10 @@ export function Bar({
   readonly className?: string;
   readonly quiet?: boolean;
 }) {
+  // Avoid animating bar fill every 2 s across dozens of rows; snapping keeps the bar in sync with
+  // its numeric label and avoids continuous compositor/layout churn in Firefox.
+  const clamped = Number.isFinite(part) ? Math.min(1, Math.max(0, part)) : 0;
+  const fillPercent = Math.round(clamped * 200) / 2;
   return (
     <span
       className={cn("relative block h-1.5 overflow-hidden rounded-full bg-muted/40", className)}
@@ -40,10 +44,10 @@ export function Bar({
     >
       <span
         className={cn(
-          "absolute inset-y-0 left-0 rounded-full transition-all duration-500 ease-out motion-reduce:transition-none",
+          "absolute inset-0 rounded-full transition-colors",
           fill ?? usageBarTone(part, quiet),
         )}
-        style={{ width: `${Math.min(100, Math.max(0, part) * 100)}%` }}
+        style={{ transform: `translateX(${fillPercent - 100}%)` }}
       />
     </span>
   );

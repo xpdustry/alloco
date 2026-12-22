@@ -3,7 +3,7 @@ import { ChevronRight, Folder, Pin, Plus, TriangleAlert } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
-import { useSampleHistories } from "../api/events.ts";
+import { useSampleHistory } from "../api/events.ts";
 import { type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
@@ -25,7 +25,7 @@ import { Skeleton } from "../ui/shadcn/skeleton.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { cardOf } from "../units/card.ts";
 import { MobileReadings, type Load } from "../units/MobileReadings.tsx";
-import { liveOf, shareOf } from "../units/telemetry.ts";
+import { liveOf, shareOf, type ProjectPulse } from "../units/telemetry.ts";
 import {
   isActive,
   isRunning,
@@ -35,7 +35,7 @@ import {
   unitView,
 } from "../units/UnitState.tsx";
 import { type ShownProject, type StateFilter, stoppedOnPurpose } from "./fleetFilter.ts";
-import { Highlight, SEGMENT, type Summary } from "./ProjectTile.tsx";
+import { Highlight, SEGMENT, useProjectPulse, type Summary } from "./ProjectTile.tsx";
 import { StateMenu } from "./StateMenu.tsx";
 
 type Unit = Schemas["Unit"];
@@ -180,21 +180,44 @@ function IncidentRow({ org, incident }: { readonly org: string; readonly inciden
   );
 }
 
-const loadOf = ({ pulse }: Summary): Load => ({
+const loadOf = (pulse: ProjectPulse): Load => ({
   active: pulse.active > 0,
   cpu: pulse.reporting > 0 ? shareOf(pulse.cpu) : undefined,
   memory: pulse.reporting > 0 ? shareOf(pulse.memory) : undefined,
 });
 
 function ProjectReadings({ summary }: { readonly summary: Summary }) {
+  const pulse = useProjectPulse(summary.units);
   if (summary.read === "loading") return <Skeleton className="h-8 w-20 shrink-0" />;
   if (summary.units.length === 0) return null;
-  return <MobileReadings {...loadOf(summary)} />;
+  return <MobileReadings {...loadOf(pulse)} />;
+}
+
+function ProjectReportingCount({
+  summary,
+  issues,
+}: {
+  readonly summary: Summary;
+  readonly issues: number;
+}) {
+  const pulse = useProjectPulse(summary.units);
+  return (
+    <span className={cn("shrink-0 whitespace-nowrap", issues > 0 && "text-attention")}>
+      {pulse.reporting > 0 && pulse.reporting < pulse.active ? (
+        `${pulse.reporting}/${pulse.active} reporting`
+      ) : (
+        <>
+          <span className="sr-only">Running </span>
+          {summary.running} / {summary.units.length}
+        </>
+      )}
+    </span>
+  );
 }
 
 /** The line under a project's name: one segment per server, then how many run. */
 function ProjectHealth({ summary, only }: ShownProject) {
-  const { units, pulse } = summary;
+  const { units } = summary;
   if (summary.read === "loading") {
     return (
       <div className="flex h-4 items-center">
@@ -225,16 +248,7 @@ function ProjectHealth({ summary, only }: ShownProject) {
           );
         })}
       </div>
-      <span className={cn("shrink-0 whitespace-nowrap", issues > 0 && "text-attention")}>
-        {pulse.reporting > 0 && pulse.reporting < pulse.active ? (
-          `${pulse.reporting}/${pulse.active} reporting`
-        ) : (
-          <>
-            <span className="sr-only">Running </span>
-            {summary.running} / {units.length}
-          </>
-        )}
-      </span>
+      <ProjectReportingCount summary={summary} issues={issues} />
       {issues > 0 ? (
         <span className="sr-only">
           {issues} {issues === 1 ? "issue" : "issues"}
@@ -270,14 +284,14 @@ const PROJECT_ICON = "size-9 rounded-xl ring-1 ring-current/15 ring-inset [&_svg
 function FleetServer({
   org,
   unit,
-  load,
   needle,
 }: {
   readonly org: string;
   readonly unit: Unit;
-  readonly load: Load;
   readonly needle: string;
 }) {
+  const { cpu, memory } = liveOf(unit, useSampleHistory(unit.id));
+  const load: Load = { cpu, memory, active: isActive(unit.observedState) };
   const { tone, highlight } = cardOf(unit);
   const cause = needsAttention(unit) || tone === "busy" ? unit.runtime.cause?.trim() : undefined;
   return (
@@ -362,7 +376,6 @@ function ProjectFailure({
 function ProjectRow(props: ProjectProps) {
   const { org, summary, needle, only, look, pinned } = props;
   const { project } = summary;
-  const histories = useSampleHistories();
   const matches = matchesOf(props, needle);
   return (
     <li className="min-w-0">
@@ -386,19 +399,11 @@ function ProjectRow(props: ProjectProps) {
           aria-label={`Matches in ${project.name}`}
           className="divide-y divide-border/64 border-t border-border/64"
         >
-          {matches.map((unit) => {
-            const { cpu, memory } = liveOf(unit, histories.get(unit.id));
-            return (
-              <li key={unit.id}>
-                <FleetServer
-                  org={org}
-                  unit={unit}
-                  load={{ cpu, memory, active: isActive(unit.observedState) }}
-                  needle={needle}
-                />
-              </li>
-            );
-          })}
+          {matches.map((unit) => (
+            <li key={unit.id}>
+              <FleetServer org={org} unit={unit} needle={needle} />
+            </li>
+          ))}
         </ul>
       )}
     </li>

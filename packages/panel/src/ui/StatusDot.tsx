@@ -6,7 +6,7 @@ const dot = cva("inline-block size-2 shrink-0 rounded-full", {
   variants: {
     tone: {
       ok: "bg-success",
-      busy: "animate-pulse bg-info motion-reduce:animate-none",
+      busy: "animate-busy-pulse bg-info motion-reduce:animate-none",
       warn: "bg-warning",
       danger: "bg-destructive",
       idle: "bg-muted-foreground/50",

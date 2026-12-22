@@ -1,10 +1,9 @@
 /**
- * A small area chart over a window of time. Live, its x axis is a clock: the drawn paths move
- * left at a constant rate on the compositor (one transform per frame, no React render), trailing
- * the newest sample by one interval so each new point slides in from the right edge instead of
- * popping. The clock never runs past the newest sample: when samples stop it waits there, and
- * when they resume it speeds up for a moment to catch up. Reduced motion, or not live, it redraws
- * in place.
+ * A small area chart over a window of time. Live, its x axis is a clock: each 2 s sample starts a
+ * single compositor-driven WAAPI glide (native refresh rate, zero JS frames between samples),
+ * trailing the newest sample by one interval so each new point slides in from the right edge
+ * instead of popping. The glide stops automatically at the newest sample when samples pause, and
+ * catches up smoothly when they resume. Reduced motion, or not live, it redraws in place.
  */
 import {
   useEffect,
@@ -105,30 +104,42 @@ const useReducedMotion = () =>
     () => false,
   );
 
-/** The line moves a few pixels a second: about 30 frames a second is as smooth and costs less. */
-const FRAME_MS = 30;
+/** How often a hovered/pinned live readout refreshes while the chart glides underneath it. */
+const READOUT_MS = 100;
 
-const ticks = new Set<(time: number) => void>();
-let frame = 0;
-let lastFrame = 0;
-
-const loop = (time: number) => {
-  frame = requestAnimationFrame(loop);
-  if (time - lastFrame < FRAME_MS) return;
-  lastFrame = time;
-  for (const tick of ticks) tick(time);
+const startGlide = (
+  element: HTMLElement,
+  clock: Clock,
+  geometry: Geometry,
+  time: number,
+): Animation | null => {
+  const { fromX, toX, catchUp, durationMs } = clock.glide(geometry, time);
+  const to = `translate3d(${toX.toFixed(4)}%,0,0)`;
+  element.style.transform = to;
+  if (durationMs <= 0 || typeof element.animate !== "function") return null;
+  const keyframes: Array<Keyframe> =
+    catchUp === null
+      ? [{ transform: `translate3d(${fromX.toFixed(4)}%,0,0)` }, { transform: to }]
+      : [
+          { transform: `translate3d(${fromX.toFixed(4)}%,0,0)`, offset: 0 },
+          { transform: `translate3d(${catchUp.x.toFixed(4)}%,0,0)`, offset: catchUp.offset },
+          { transform: to, offset: 1 },
+        ];
+  return element.animate(keyframes, { duration: durationMs, easing: "linear" });
 };
 
-/** One frame loop for every mounted chart, running only while one of them is moving. */
-const onFrame = (tick: (time: number) => void) => {
-  ticks.add(tick);
-  if (frame === 0) frame = requestAnimationFrame(loop);
-  return () => {
-    ticks.delete(tick);
-    if (ticks.size > 0) return;
-    cancelAnimationFrame(frame);
-    frame = 0;
-  };
+const startRescale = (
+  element: HTMLElement,
+  clock: Clock,
+  geometry: Geometry,
+  time: number,
+): Animation | null => {
+  const plan = clock.rescalePlan(geometry, time);
+  if (plan === null || typeof element.animate !== "function") return null;
+  return element.animate(
+    plan.scales.map((scaleY) => ({ scale: `1 ${scaleY.toFixed(4)}` })),
+    { duration: plan.durationMs, easing: "linear" },
+  );
 };
 
 interface Geometry extends ClockGeometry {
@@ -286,43 +297,42 @@ function Tip({ hover, stamp }: { readonly hover: Hover; readonly stamp: (at: num
   );
 }
 
-/**
- * Runs `tick` on the shared frame loop while `on` and `target` is on screen; `shown` runs first
- * whenever it comes back into view.
- */
-const useFrames = (
+/** Tracks whether `target` is on screen so off-screen live charts pause their compositor animations. */
+const useOnScreen = (
   target: RefObject<HTMLElement | null>,
   on: boolean,
-  tick: (time: number) => void,
-  shown: () => void,
+  onChange: (visible: boolean) => void,
 ) => {
-  const latest = useRef({ tick, shown });
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands the frame loop this render's callbacks, which read the newest geometry.
+  const latest = useRef(onChange);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands the observer this render's callback.
   useLayoutEffect(() => {
-    latest.current = { tick, shown };
+    latest.current = onChange;
   });
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keeps this chart on the shared frame loop while it moves and is on screen.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- pauses compositor animations while scrolled out of view and jumps back when visible again.
   useEffect(() => {
     const element = target.current;
     if (element === null || !on) return;
-    const run = (time: number) => latest.current.tick(time);
-    let stop: (() => void) | null = onFrame(run);
     const seen = new IntersectionObserver(([entry]) => {
-      const visible = entry?.isIntersecting ?? true;
-      if (visible && stop === null) {
-        latest.current.shown();
-        stop = onFrame(run);
-      } else if (!visible && stop !== null) {
-        stop();
-        stop = null;
-      }
+      latest.current(entry?.isIntersecting ?? true);
     });
     seen.observe(element);
-    return () => {
-      seen.disconnect();
-      stop?.();
-    };
+    return () => seen.disconnect();
   }, [target, on]);
+};
+
+/** Refreshes a hovered or pinned readout while a live chart glides underneath it. */
+const useReadoutTick = (on: boolean, tick: () => void) => {
+  const latest = useRef(tick);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands the interval this render's callback.
+  useLayoutEffect(() => {
+    latest.current = tick;
+  });
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keeps a visible hover readout in sync with a live gliding chart without waking JS when unhovered.
+  useEffect(() => {
+    if (!on) return;
+    const timer = setInterval(() => latest.current(), READOUT_MS);
+    return () => clearInterval(timer);
+  }, [on]);
 };
 
 /** Calls `moved` whenever `target` may have moved on screen (a scroll or a resize) while `on`. */
@@ -527,6 +537,108 @@ const useReadout = (
   };
 };
 
+const sameClockGeometry = (a: ClockGeometry, b: ClockGeometry) =>
+  a.moving === b.moving &&
+  a.end === b.end &&
+  a.origin === b.origin &&
+  a.span === b.span &&
+  a.windowMs === b.windowMs &&
+  a.lagMs === b.lagMs &&
+  a.max === b.max;
+
+/** Drives the chart layer's compositor WAAPI glide and y-axis rescale, pausing while off-screen. */
+const useGlide = (
+  rootRef: RefObject<HTMLElement | null>,
+  layerRef: RefObject<HTMLElement | null>,
+  clock: Clock,
+  geometry: Geometry,
+  propsRef: RefObject<Geometry>,
+  onUpdate: () => void,
+) => {
+  const glideAnim = useRef<Animation | null>(null);
+  const rescaleAnim = useRef<Animation | null>(null);
+  const visible = useRef(true);
+  const synced = useRef(false);
+
+  const stopGlide = () => {
+    glideAnim.current?.cancel();
+    glideAnim.current = null;
+  };
+
+  const stopRescale = () => {
+    rescaleAnim.current?.cancel();
+    rescaleAnim.current = null;
+  };
+
+  const sync = (time: number, rescaled: boolean) => {
+    const element = layerRef.current;
+    if (element === null) return;
+    stopGlide();
+    const now = propsRef.current;
+    clock.advance(now, time);
+    if (!now.moving || typeof element.animate !== "function") {
+      visible.current = true;
+      stopRescale();
+      element.style.transform = clock.transform(now, time);
+      return;
+    }
+    if (!visible.current) {
+      stopRescale();
+      return;
+    }
+    glideAnim.current = startGlide(element, clock, now, time);
+    if (rescaled) {
+      stopRescale();
+      rescaleAnim.current = startRescale(element, clock, now, time);
+    }
+  };
+
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- cancels WAAPI animations on unmount and resets `synced` so React StrictMode remounts restart the glide.
+  useEffect(
+    () => () => {
+      glideAnim.current?.cancel();
+      glideAnim.current = null;
+      rescaleAnim.current?.cancel();
+      rescaleAnim.current = null;
+      synced.current = false;
+    },
+    [],
+  );
+
+  // Start or replace the compositor glide before paint on each geometry commit. Ignore hover-only
+  // re-renders so pointer moves do not restart running animations.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- updates compositor animations and notes when each newest sample arrived, which no render can know.
+  useLayoutEffect(() => {
+    const prev = propsRef.current;
+    if (synced.current && sameClockGeometry(prev, geometry)) {
+      propsRef.current = geometry;
+      if (prev.lines !== geometry.lines) onUpdate();
+      return;
+    }
+    const time = performance.now();
+    clock.advance(prev, time);
+    clock.sample(geometry.moving, geometry.end);
+    const rescaled = synced.current && geometry.max !== prev.max && geometry.moving;
+    if (rescaled) clock.rescale(prev.max, time);
+    propsRef.current = geometry;
+    synced.current = true;
+    sync(time, rescaled);
+    if (!geometry.moving) onUpdate();
+  });
+
+  useOnScreen(rootRef, geometry.moving, (seen) => {
+    if (seen === visible.current) return;
+    visible.current = seen;
+    if (!seen) {
+      stopGlide();
+      stopRescale();
+      return;
+    }
+    clock.jump();
+    sync(performance.now(), true);
+  });
+};
+
 export function Sparkline({
   lines,
   max,
@@ -565,40 +677,13 @@ export function Sparkline({
   const [clock] = useState(() => new Clock());
   const geometry: Geometry = { moving, end, origin, span, windowMs, lagMs, stepMs, max, lines };
   const props = useRef(geometry);
-  const { hover, refresh, handlers } = useReadout(root, (element, aim) =>
-    hoverOf(element, props.current, clock.edge(props.current), aim),
-  );
-
-  const place = (time: number) => {
-    const element = layer.current;
-    if (element === null) return;
-    clock.advance(props.current, time);
-    element.style.transform = clock.transform(props.current, time);
-  };
-
-  // The transform is only ever written here and by the frame loop, never by a render, so a redraw
-  // cannot fight the clock. Each commit hands the loop the newest props before the browser paints.
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- feeds the frame loop the drawn geometry and notes when each newest sample arrived, which no render can know.
-  useLayoutEffect(() => {
-    const time = performance.now();
-    clock.sample(moving, end);
-    if (max !== props.current.max && moving) clock.rescale(props.current.max, time);
-    props.current = geometry;
-    place(time);
-    // A moving chart's readout follows the frame loop: its clock differs on every commit, so
-    // refreshing it here would commit again without end.
-    if (!moving) refresh();
+  const { hover, refresh, handlers } = useReadout(root, (element, aim) => {
+    clock.advance(props.current, performance.now());
+    return hoverOf(element, props.current, clock.edge(props.current), aim);
   });
 
-  useFrames(
-    root,
-    moving,
-    (time) => {
-      place(time);
-      refresh();
-    },
-    () => clock.jump(),
-  );
+  useGlide(root, layer, clock, geometry, props, refresh);
+  useReadoutTick(moving && hover !== null, refresh);
 
   return (
     <div
