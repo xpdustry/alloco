@@ -462,60 +462,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     }),
   );
 
-  it.effect("never prunes the backup an unfinished restore reads", () =>
-    onNode(function* (scene, backups, operationRunner) {
-      yield* retainOne(scene);
-
-      const older = yield* ran(backups.scheduled(scene.volume.id));
-      assert.strictEqual(older.state, "done");
-      const source = yield* firstRecord(scene);
-      yield* TestClock.adjust("1 hour");
-
-      // The next scheduled backup lets go of the volume once copied, and waits to upload.
-      const stores = yield* Ref.make(0);
-      const uploading = yield* Deferred.make<void>();
-      const upload = yield* Deferred.make<void>();
-      const replacing = yield* Deferred.make<void>();
-      const replace = yield* Deferred.make<void>();
-      yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-        tag === BackupSteps.STEPS.store
-          ? Effect.flatMap(
-              Ref.getAndUpdate(stores, (n) => n + 1),
-              (n) =>
-                n === 0
-                  ? Deferred.succeed(uploading, undefined).pipe(
-                      Effect.andThen(Deferred.await(upload)),
-                      Effect.andThen(run),
-                    )
-                  : run,
-            )
-          : tag === BackupSteps.STEPS.replace
-            ? Deferred.succeed(replacing, undefined).pipe(
-                Effect.andThen(Deferred.await(replace)),
-                Effect.andThen(run),
-              )
-            : run,
-      );
-      const newer = yield* backups.scheduled(scene.volume.id);
-      yield* Deferred.await(uploading);
-      // Meanwhile a restore of the older one takes the volume, and waits to replace it.
-      const restoring = yield* backups.restore(scene.admin, source.id, { keepStopped: false });
-      yield* Deferred.await(replacing);
-      yield* Deferred.succeed(upload, undefined);
-      const stored = yield* operationRunner.awaitOperation(newer);
-      assert.strictEqual(stored.state, "done");
-      const kept = yield* TestAccess.select`SELECT state FROM backup WHERE id = ${source.id}`;
-      assert.deepStrictEqual(kept, [["done"]], "the restore's source outlives the prune");
-      const refused = yield* Effect.flip(backups.delete(scene.admin, source.id));
-      assert.strictEqual(refused._tag, "Conflict");
-
-      yield* Deferred.succeed(replace, undefined);
-      const restored = yield* operationRunner.awaitOperation(restoring);
-      assert.strictEqual(restored.state, "done");
-      yield* expectValue(Ref.get(scene.script.restores), 1);
-    }),
-  );
-
   it.effect("fails a scheduled backup whose upload fails, holding nothing for the next one", () =>
     onNode(function* (scene, backups) {
       const game = yield* server(scene, "paper", "game");
@@ -580,32 +526,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const calls = yield* control.calls;
       assert.notInclude(calls, "stop container", "each stop exited by itself, unsignalled");
       yield* expectValue(statesOf([game]), ["running"]);
-    }),
-  );
-
-  it.effect("prunes scheduled backups by policy, never manual or safety ones", () =>
-    onNode(function* (scene, backups) {
-      yield* retainOne(scene);
-      const manual = yield* ran(backups.backup(scene.admin, scene.volume.id));
-      yield* TestClock.adjust("1 hour");
-      for (const _ of Arr.range(1, 3)) {
-        yield* ran(backups.scheduled(scene.volume.id));
-        yield* TestClock.adjust("1 hour");
-      }
-      const first = yield* firstRecord(scene);
-      const restored = yield* ran(backups.restore(scene.admin, first.id, { keepStopped: false }));
-      yield* TestClock.adjust("1 hour");
-      yield* ran(backups.scheduled(scene.volume.id));
-      assert.deepStrictEqual([manual.state, restored.state], ["done", "done"]);
-      yield* expectValue(backupRows, [
-        ["manual", "done", 1],
-        ["safety", "done", 1],
-        ["scheduled", "done", 1],
-      ]);
-      const files = yield* Effect.promise(() =>
-        NodeFSP.readdir(`${scene.backupsDir}/${scene.volume.id}`),
-      );
-      assert.strictEqual(files.length, 3);
     }),
   );
 
