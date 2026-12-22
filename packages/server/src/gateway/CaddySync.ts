@@ -155,6 +155,7 @@ const ClaimRow = Schema.Struct({
   hostname: Schema.String,
   acme_state: Schema.Literals(["waiting_for_dns", "active"]),
   origin_lock: Schema.Literals([0, 1]),
+  unit_id: Schema.String,
   bridge_ip: Schema.String,
   container_port: Schema.Int,
   credential: Schema.NullOr(Ids.SecretVersionId),
@@ -167,6 +168,7 @@ const PathRow = Schema.Struct({
   claim_id: Ids.DomainClaimId,
   path: Schema.String,
   strip_prefix: Schema.Literals([0, 1]),
+  unit_id: Schema.String,
   bridge_ip: Schema.String,
   container_port: Schema.Int,
 });
@@ -193,7 +195,7 @@ interface Snapshot {
 /** Selects only `active` claims so `waiting_for_dns` domains never decrypt DNS credentials. */
 const selectClaims = SqlClient.SqlClient.use(
   (sql) => sql`
-    SELECT d.id, d.hostname, d.acme_state, d.origin_lock, u.bridge_ip,
+    SELECT d.id, d.hostname, d.acme_state, d.origin_lock, u.id AS unit_id, u.bridge_ip,
       p.container_port, i.credential_secret_version_id AS credential,
       d.redirect_to, d.redirect_status, d.redirect_preserve_path
     FROM domain_claim d
@@ -211,7 +213,7 @@ const selectClaims = SqlClient.SqlClient.use(
  */
 const selectPaths = SqlClient.SqlClient.use(
   (sql) => sql`
-    SELECT r.claim_id, r.path, r.strip_prefix, tu.bridge_ip, tp.container_port
+    SELECT r.claim_id, r.path, r.strip_prefix, tu.id AS unit_id, tu.bridge_ip, tp.container_port
     FROM domain_route r
     JOIN domain_claim d ON d.id = r.claim_id AND d.kind = 'http' AND d.acme_state = 'active'
       AND d.redirect_to IS NULL
@@ -491,7 +493,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     const tokens = new Map(opened);
     const domains = Arr.map(snapshot.routes, (row): GatewayConfig.DomainRoute => ({
       hostname: row.hostname,
-      upstream: { ip: row.bridge_ip, port: row.container_port },
+      upstream: { ip: row.bridge_ip, port: row.container_port, unit: row.unit_id },
       acmeState: row.acme_state,
       dnsToken: row.credential === null ? null : (tokens.get(row.credential) ?? null),
       originLock: row.origin_lock === 1,
@@ -505,7 +507,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
             },
       paths: Arr.map(row.paths, (path) => ({
         path: path.path,
-        upstream: { ip: path.bridge_ip, port: path.container_port },
+        upstream: { ip: path.bridge_ip, port: path.container_port, unit: path.unit_id },
         stripPrefix: path.strip_prefix === 1,
       })),
     }));

@@ -7,7 +7,7 @@ import {
   type Backups,
   type Catalog,
   Files,
-  type Gateway,
+  Gateway,
   Ids,
   Refusals,
   Runtime,
@@ -569,6 +569,14 @@ const runLogsOf = Effect.fn("Handlers.runLogsOf")(function* (
     : { ...logs, lines: Arr.reverse(Arr.take(newest, kept)), truncated: true };
 });
 
+const accessLogOf = Effect.fn("Handlers.accessLogOf")(function* (
+  api: V1,
+  { unitId, ...query }: Params<"alloco_access_log">,
+) {
+  const page = yield* api.gateway.readAccessLog({ params: { unitId }, query });
+  return { requests: Arr.map(page.requests, Gateway.accessLogLine), next: page.next };
+});
+
 const consoleOf = Effect.fn("Handlers.consoleOf")(function* (
   api: V1,
   { unitId, raw, ...query }: Params<"alloco_console_output">,
@@ -1041,6 +1049,7 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
     alloco_unit_runs: ({ unitId, ...query }) =>
       call(api.runtime.listUnitRuns({ params: { unitId }, query })),
     alloco_run_logs: (params) => call(runLogsOf(api, params)),
+    alloco_access_log: (params) => call(accessLogOf(api, params)),
     alloco_unit_metrics: (params) => call(metricsOf(api, params)),
     alloco_files_list: ({ unitId, path }) =>
       call(api.files.listFiles({ params: { unitId }, query: { path } })),

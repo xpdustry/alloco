@@ -19,6 +19,8 @@ export type AcmeState = "waiting_for_dns" | "active";
 export interface Upstream {
   readonly ip: string;
   readonly port: number;
+  /** The unit serving it: each access log line it answers names it as `UNIT_FIELD`. */
+  readonly unit?: string | undefined;
 }
 
 export interface Redirect {
@@ -88,6 +90,8 @@ export interface Rendered {
 export const LOG_DIR = "/var/log/alloco/gateway";
 export const ACCESS_LOG = `${LOG_DIR}/access.log`;
 export const TLS_LOG = `${LOG_DIR}/tls.log`;
+/** The access log field naming the unit a request went to; `AccessLog` reads it back. */
+export const UNIT_FIELD = "alloco_unit";
 export const PROXY_TOKEN_HEADER = "X-Alloco-Proxy";
 export const CLIENT_IP_HEADER = "X-Alloco-Client-Ip";
 
@@ -293,18 +297,28 @@ const proxyTo = (
 });
 
 /** Fails closed (403) when Cloudflare CIDRs are empty so origin-locked hosts never open up. */
-const originLock = (hostname: string, cloudflare: ReadonlyArray<string>): Json => ({
+const originLock = (
+  hostname: string,
+  cloudflare: ReadonlyArray<string>,
+  upstream: Upstream = { ip: "", port: 0 },
+): Json => ({
   match: [
     {
       host: [hostname],
       ...(cloudflare.length === 0 ? {} : { not: [{ remote_ip: { ranges: cloudflare } }] }),
     },
   ],
-  handle: [{ handler: "static_response", status_code: 403, close: true }],
+  handle: taggedFor(upstream, { handler: "static_response", status_code: 403, close: true }),
   terminal: true,
 });
 
 const dialOf = (upstream: Upstream) => `${upstream.ip}:${upstream.port}`;
+
+/** Names the unit on the request's access log line, ahead of the handler answering for it. */
+const taggedFor = (upstream: Upstream, handler: Json): ReadonlyArray<Json> =>
+  upstream.unit === undefined
+    ? [handler]
+    : [{ handler: "log_append", key: UNIT_FIELD, value: upstream.unit }, handler];
 
 /** The request's path and query appended to `to` when kept, its trailing `/` dropped. */
 const locationOf = (redirect: Redirect): string => {
@@ -325,41 +339,45 @@ const pathRoute = (route: PathRoute): Json => {
     match: [{ path: [prefix, route.path] }],
     handle: [
       ...(route.stripPrefix ? [{ handler: "rewrite", strip_path_prefix: prefix }] : []),
-      proxyTo(dialOf(route.upstream)),
+      ...taggedFor(route.upstream, proxyTo(dialOf(route.upstream))),
     ],
     terminal: true,
   };
 };
 
-const handlerOf = (domain: DomainRoute): Json => {
-  const { redirect } = domain;
+const handlersOf = (domain: DomainRoute): ReadonlyArray<Json> => {
+  const { redirect, upstream } = domain;
   // One stored under older rules may hold a Caddy placeholder: the domain serves its port instead.
   if (
     redirect !== undefined &&
     redirect !== null &&
     DomainRouting.redirectProblem(domain.hostname, redirect) === undefined
   ) {
-    return redirectTo(redirect);
+    return taggedFor(upstream, redirectTo(redirect));
   }
   const paths = domain.paths ?? [];
-  if (paths.length === 0) return proxyTo(dialOf(domain.upstream));
-  return {
-    handler: "subroute",
-    routes: [
-      // Caddy runs the first route that matches: the longest prefix goes first.
-      ...Arr.map(DomainRouting.byPrecedence(paths), pathRoute),
-      { handle: [proxyTo(dialOf(domain.upstream))], terminal: true },
-    ],
-  };
+  if (paths.length === 0) return taggedFor(upstream, proxyTo(dialOf(upstream)));
+  return [
+    {
+      handler: "subroute",
+      routes: [
+        // Caddy runs the first route that matches: the longest prefix goes first.
+        ...Arr.map(DomainRouting.byPrecedence(paths), pathRoute),
+        { handle: taggedFor(upstream, proxyTo(dialOf(upstream))), terminal: true },
+      ],
+    },
+  ];
 };
 
 const tenantRoutes = (desired: Desired, domain: DomainRoute): ReadonlyArray<Json> => {
   const route: Json = {
     match: [{ host: [domain.hostname] }],
-    handle: [...(desired.overlay?.handlers ?? []), handlerOf(domain)],
+    handle: [...(desired.overlay?.handlers ?? []), ...handlersOf(domain)],
     terminal: true,
   };
-  return domain.originLock ? [originLock(domain.hostname, desired.cloudflare), route] : [route];
+  return domain.originLock
+    ? [originLock(domain.hostname, desired.cloudflare, domain.upstream), route]
+    : [route];
 };
 
 const dnsPolicy = (hostname: string, token: Redacted.Redacted<string>): Json => ({

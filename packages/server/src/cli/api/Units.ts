@@ -22,7 +22,7 @@ import * as Input from "./Input.ts";
 import * as Power from "./Power.ts";
 import * as Readiness from "./Readiness.ts";
 import * as Render from "./Render.ts";
-import { logsCommand, metricsCommand, runsCommand } from "./Runs.ts";
+import { accessLogCommand, logsCommand, metricsCommand, runsCommand } from "./Runs.ts";
 import * as Seconds from "./Seconds.ts";
 import * as Settings from "./Settings.ts";
 
@@ -771,6 +771,7 @@ export const unit = Command.make("unit").pipe(
     unitExec,
     unitForward,
     logsCommand,
+    accessLogCommand,
     runsCommand,
     metricsCommand,
   ]),

@@ -1,10 +1,11 @@
 /** Endpoint group for DNS integrations, unit domains, and the node gateway. */
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
+import * as Schema from "effect/Schema";
 
 import * as Gateway from "../Gateway.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
-import { OrgParams, Refusals, UnitParams, created, removed } from "./Endpoints.ts";
+import { OrgParams, Query, Refusals, UnitParams, created, removed } from "./Endpoints.ts";
 
 export class GatewayGroup extends HttpApiGroup.make("gateway")
   .add(
@@ -38,6 +39,28 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
     HttpApiEndpoint.get("listDomains", "/units/:unitId/domains", {
       params: UnitParams,
       success: Gateway.DomainList,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("readAccessLog", "/units/:unitId/access-log", {
+      params: UnitParams,
+      query: {
+        since: Schema.optional(Schema.DateTimeUtcFromString).annotate({
+          description: "Only requests answered at or after this time.",
+        }),
+        until: Schema.optional(Schema.DateTimeUtcFromString).annotate({
+          description: "Only requests answered at or before this time.",
+        }),
+        status: Schema.optional(Gateway.AccessLogStatus),
+        method: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z]{1,16}$/u))),
+        path: Schema.optional(
+          Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+        ).annotate({ description: "Only requests whose path or query holds this, ignoring case." }),
+        limit: Schema.optional(Query.accessLogLimit).annotate({
+          description: "Requests a page holds: 100 unless asked.",
+        }),
+        cursor: Schema.optional(Gateway.AccessLogCursor),
+      },
+      success: Gateway.AccessLogPage,
       error: Refusals,
     }),
     HttpApiEndpoint.post("claimDomain", "/units/:unitId/domains", {

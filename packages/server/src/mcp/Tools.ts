@@ -538,6 +538,39 @@ export const definitions = [
     }),
     success: Runtime.RunLogs,
   }),
+  tool("alloco_access_log", READS, {
+    description: `Read the HTTP requests the gateway routed to a unit's domains, newest first, one line each: \`time method host+path status duration bytes client-ip\`, credentials in query strings redacted. Filter by \`since\`/\`until\`, \`status\` (\`404\` or \`5xx\`), \`method\` and \`path\` (a substring of path and query, ignoring case). Pass \`next\` as \`cursor\` to read older requests; a page may be short, even empty, and still have a \`next\`. The gateway keeps about a week, at most 125 MiB for the whole node. Needs \`console.read\` on the unit.`,
+    parameters: Schema.Struct({
+      ...UnitParams,
+      since: Schema.optionalKey(
+        Schema.DateTimeUtcFromString.annotate({
+          description: "ISO-8601 UTC: answered at or after.",
+        }),
+      ),
+      until: Schema.optionalKey(
+        Schema.DateTimeUtcFromString.annotate({
+          description: "ISO-8601 UTC: answered at or before.",
+        }),
+      ),
+      status: Schema.optionalKey(Gateway.AccessLogStatus),
+      method: Schema.optionalKey(
+        Schema.String.check(Schema.isPattern(/^[A-Za-z]{1,16}$/u)).annotate({
+          description: "HTTP method, e.g. `POST`.",
+        }),
+      ),
+      path: Schema.optionalKey(
+        Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)).annotate({
+          description: "Only requests whose path or query holds this, ignoring case.",
+        }),
+      ),
+      limit: limitUpTo(MAX_LOG_LINES, "requests (default 100)"),
+      cursor: Schema.optionalKey(Gateway.AccessLogCursor),
+    }),
+    success: Schema.Struct({
+      requests: Schema.Array(Schema.String),
+      next: Gateway.AccessLogPage.fields.next,
+    }),
+  }),
   tool("alloco_unit_metrics", READS, {
     description: `Read a unit's resource use since \`since\` (default: one hour ago): \`samples\` of the live hour (CPU cores, memory bytes, cumulative network and disk bytes) and per-minute \`rollups\` kept 7 days, oldest first. Only the newest \`points\` of each series are returned (default ${METRIC_POINTS.default}); \`omitted\` counts the older ones left out.`,
     parameters: Schema.Struct({

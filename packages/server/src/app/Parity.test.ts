@@ -200,6 +200,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "gateway.updateIntegration": { cli: "integration update", mcp: "alloco_integrations_edit" },
   "gateway.testIntegration": { cli: "integration test", mcp: "alloco_integrations_edit" },
   "gateway.deleteIntegration": { cli: "integration delete", mcp: "alloco_integrations_edit" },
+  "gateway.readAccessLog": { cli: "unit access-log", mcp: "alloco_access_log" },
   "gateway.listDomains": { cli: "domain list", mcp: "alloco_unit_get" },
   "gateway.claimDomain": { cli: "domain claim", mcp: "alloco_domains_edit" },
   "gateway.updateDomain": { cli: "domain update", mcp: "alloco_domains_edit" },

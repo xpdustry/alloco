@@ -468,6 +468,8 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "gateway.updateIntegration": { ...ADMINISTERS, request: body({ name: "x", revision: 1 }) },
   "gateway.testIntegration": ADMINISTERS,
   "gateway.deleteIntegration": ADMINISTERS,
+  // A unit's traffic, as its console is: console.read, not the routing settings.
+  "gateway.readAccessLog": {},
   "gateway.listDomains": SERVER_READ,
   "gateway.claimDomain": {
     ...ADMINISTERS,

@@ -8,6 +8,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import { Domains } from "#catalog/Domains.ts";
 import { Integrations } from "#catalog/Integrations.ts";
 import { DiscordDelivery } from "#discord/Delivery.ts";
+import { AccessLog, statusFilterOf } from "#gateway/AccessLog.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
@@ -19,6 +20,8 @@ import { type Known, concealed } from "./ProblemMap.ts";
 type Status = Effect.Success<CaddySync["Service"]["status"]>;
 type DomainRecord =
   Effect.Success<ReturnType<Domains["Service"]["retry"]>> extends infer D ? D : never;
+
+const ACCESS_LOG_PAGE = 100;
 
 const at = (millis: number | null) => (millis === null ? null : DateTime.makeUnsafe(millis));
 
@@ -60,6 +63,7 @@ export const layer = HttpApiBuilder.group(
     const domains = yield* Domains;
     const caddySync = yield* CaddySync;
     const caddyContainer = yield* CaddyContainer;
+    const accessLog = yield* AccessLog;
 
     const settingsFor = (principal: Principal) =>
       Effect.map(
@@ -106,6 +110,33 @@ export const layer = HttpApiBuilder.group(
       .handle("deleteIntegration", ({ params }) =>
         call(integrations.delete, params.orgId, params.integrationId).pipe(
           concealed(params.integrationId),
+        ),
+      )
+      .handle("readAccessLog", ({ params, query }) =>
+        call((principal) =>
+          authorizer.read(principal, (viewer) =>
+            viewer.require("console.read", { unit: params.unitId }),
+          ),
+        ).pipe(
+          Effect.andThen(
+            accessLog.read(params.unitId, {
+              since: query.since === undefined ? undefined : DateTime.toEpochMillis(query.since),
+              until: query.until === undefined ? undefined : DateTime.toEpochMillis(query.until),
+              status: query.status === undefined ? undefined : statusFilterOf(query.status),
+              method: query.method,
+              path: query.path,
+              limit: query.limit ?? ACCESS_LOG_PAGE,
+              cursor: query.cursor,
+            }),
+          ),
+          Effect.map((page): Gateway.AccessLogPage => ({
+            requests: page.requests.map(({ at: answered, ...request }) => ({
+              ...request,
+              at: DateTime.makeUnsafe(answered),
+            })),
+            next: page.next,
+          })),
+          concealed(params.unitId),
         ),
       )
       .handle("listDomains", ({ params }) =>

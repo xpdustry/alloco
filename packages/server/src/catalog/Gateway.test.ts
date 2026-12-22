@@ -82,6 +82,12 @@ const proxyTokenOf = (config: unknown) =>
   );
 
 const listOf = (value: unknown): ReadonlyArray<unknown> => (Arr.isArray(value) ? value : []);
+/** The handler naming `unit` on the access log line of each request it answers. */
+const tagged = (unit: string) => ({
+  handler: "log_append",
+  key: GatewayConfig.UNIT_FIELD,
+  value: unit,
+});
 
 const options = {
   panelHostnames: ["console.example.net", "127.0.0.1"],
@@ -1090,7 +1096,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         assert.isNull(status.lastError);
         const route = (yield* lastRoutes).at(-1);
         assert.deepStrictEqual(hostsOf(route), ["play.example.com"]);
-        assert.deepStrictEqual(at(route, "handle", 0, "upstreams"), [
+        assert.deepStrictEqual(at(route, "handle", 0), tagged(target.unit.id));
+        assert.deepStrictEqual(at(route, "handle", 1, "upstreams"), [
           { dial: `${target.unit.bridgeIp}:8080` },
         ]);
 
@@ -1270,7 +1277,11 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             ),
             (handler) => at(handler, "handler"),
           );
-        assert.deepStrictEqual(handlersOf("play.example.com"), ["appsec", "reverse_proxy"]);
+        assert.deepStrictEqual(handlersOf("play.example.com"), [
+          "appsec",
+          "log_append",
+          "reverse_proxy",
+        ]);
         assert.deepStrictEqual(handlersOf("panel.example.org"), ["reverse_proxy"]);
         // Applied, a regular pass sends Caddy nothing.
         const control = yield* FakeCaddy.FakeCaddyControl;
@@ -1820,13 +1831,14 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         assert.strictEqual(status.appliedRevision, revised);
         const apexRoutes = yield* routesFor("example.com");
         assert.strictEqual(apexRoutes.length, 2, "the origin lock, then the redirect");
-        assert.deepStrictEqual(at(apexRoutes[0], "handle", 0), {
-          handler: "static_response",
-          status_code: 403,
-          close: true,
-        });
+        // Each answer names the unit that owns it on its access log line.
+        assert.deepStrictEqual(at(apexRoutes[0], "handle"), [
+          tagged(web.unit.id),
+          { handler: "static_response", status_code: 403, close: true },
+        ]);
         const apex2 = yield* servedRoute("example.com");
         assert.deepStrictEqual(at(apex2, "handle"), [
+          tagged(web.unit.id),
           {
             handler: "static_response",
             status_code: 308,
@@ -1841,10 +1853,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           handler: "rewrite",
           strip_path_prefix: "/api",
         });
-        assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 1, "upstreams"), [
+        assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 1), tagged(api.unit.id));
+        assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 2, "upstreams"), [
           { dial: `${api.unit.bridgeIp}:8080` },
         ]);
-        assert.deepStrictEqual(at(subroute, "routes", 1, "handle", 0, "upstreams"), [
+        assert.deepStrictEqual(at(subroute, "routes", 1, "handle", 0), tagged(web.unit.id));
+        assert.deepStrictEqual(at(subroute, "routes", 1, "handle", 1, "upstreams"), [
           { dial: `${web.unit.bridgeIp}:8080` },
         ]);
         const fences = yield* select`SELECT value FROM gateway_fence WHERE kind = 'address'`;
@@ -1859,7 +1873,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         const final = yield* gatewayRevision;
         assert.strictEqual(after.appliedRevision, final);
         const app3 = yield* servedRoute("app.example.com");
-        assert.deepStrictEqual(at(app3, "handle", 0, "upstreams"), [
+        assert.deepStrictEqual(at(app3, "handle", 1, "upstreams"), [
           { dial: `${web.unit.bridgeIp}:8080` },
         ]);
         const listed = yield* domains.list(scene.admin, web.unit.id);

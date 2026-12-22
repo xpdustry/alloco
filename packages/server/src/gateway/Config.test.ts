@@ -735,6 +735,50 @@ describe("gateway/Config routing", () => {
     }),
   );
 
+  it.effect("names the unit answering on its access log line, path by path", () =>
+    Effect.gen(function* () {
+      const tag = (unit: string) => ({
+        handler: "log_append",
+        key: GatewayConfig.UNIT_FIELD,
+        value: unit,
+      });
+      const config = yield* parse(
+        GatewayConfig.render(
+          desired({
+            domains: [
+              domain("app.example.com", {
+                originLock: true,
+                upstream: { ip: "10.42.1.2", port: 8080, unit: "unit_web" },
+                paths: [
+                  {
+                    path: "/api/*",
+                    upstream: { ip: "10.42.1.3", port: 3000, unit: "unit_api" },
+                    stripPrefix: false,
+                  },
+                ],
+              }),
+              domain("example.com", {
+                upstream: { ip: "10.42.1.2", port: 8080, unit: "unit_web" },
+                redirect: { to: "https://app.example.com", status: 301, preservePath: true },
+              }),
+            ],
+          }),
+        ),
+      );
+      const routes = at(tenantRoute(config, "app.example.com"), "handle", 0, "routes");
+      assert.deepStrictEqual(at(routes, 0, "handle", 0), tag("unit_api"));
+      assert.deepStrictEqual(at(routes, 1, "handle"), [tag("unit_web"), PROXY("10.42.1.2:8080")]);
+      const locked = routesOf(config).find(
+        (route) =>
+          hostsOf(route) !== undefined &&
+          stringsOf(hostsOf(route)).includes("app.example.com") &&
+          at(route, "match", 0, "not") !== undefined,
+      );
+      assert.deepStrictEqual(at(locked, "handle", 0), tag("unit_web"), "an origin-lock refusal");
+      assert.deepStrictEqual(at(tenantRoute(config, "example.com"), "handle", 0), tag("unit_web"));
+    }),
+  );
+
   it.effect("keeps origin lock and the overlay in front of redirects and routes alike", () =>
     Effect.gen(function* () {
       const overlay = { handlers: [{ handler: "encode", encodings: { gzip: {} } }] };

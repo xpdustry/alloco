@@ -1,4 +1,4 @@
-import { Ids, Runtime } from "@alloco/contract";
+import { Gateway, Ids, Runtime } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
@@ -179,5 +179,74 @@ export const metricsCommand = Command.make(
 ).pipe(
   Command.withDescription(
     "Show a unit's latest CPU, memory, network, and disk sample (--json: the live hour and 7 days of minutes)",
+  ),
+);
+
+const showAccessLog = Render.answer(Gateway.AccessLogPage, (page) => [
+  ...Arr.map(page.requests, (request) => Render.program(Gateway.accessLogLine(request))),
+  ...(page.requests.length === 0 ? ["(no requests)"] : []),
+  ...(page.next === null ? [] : [`(older: --cursor ${page.next})`]),
+]);
+
+const timeFlag = (name: string, description: string) =>
+  Flag.String(name).pipe(
+    Flag.withMetavar("ISO"),
+    Flag.withDescription(description),
+    Flag.mapEffect(Args.parse(Schema.DateTimeUtcFromString, `--${name}`)),
+    Flag.optional,
+  );
+
+/** `unit access-log`: what the gateway saw of a unit's web traffic, one request a line. */
+export const accessLogCommand = Command.make(
+  "access-log",
+  {
+    unit: Args.unit,
+    since: timeFlag("since", "Only requests answered at or after this ISO-8601 UTC time"),
+    until: timeFlag("until", "Only requests answered at or before this ISO-8601 UTC time"),
+    status: Args.flag("status", Gateway.AccessLogStatus, "One status (404) or a class (5xx)").pipe(
+      Flag.optional,
+    ),
+    method: Flag.String("method").pipe(
+      Flag.withDescription("HTTP method, e.g. POST"),
+      Flag.optional,
+    ),
+    path: Flag.String("path").pipe(
+      Flag.withDescription("Only requests whose path or query holds this, ignoring case"),
+      Flag.optional,
+    ),
+    limit: Flag.Int("limit").pipe(
+      Flag.withDescription(`Newest requests to return (up to ${Gateway.MAX_ACCESS_LOG_LIMIT})`),
+      Flag.mapEffect(
+        Args.parse(
+          Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Gateway.MAX_ACCESS_LOG_LIMIT })),
+          "--limit",
+        ),
+      ),
+      Flag.optional,
+    ),
+    cursor: Args.flag("cursor", Gateway.AccessLogCursor, "Read on from a page's (older: ...)").pipe(
+      Flag.optional,
+    ),
+  },
+  ({ unit, since, until, status, method, path, limit, cursor }) =>
+    Calls.read(
+      (api) =>
+        api.gateway.readAccessLog({
+          params: { unitId: unit },
+          query: {
+            ...Args.some("since", since),
+            ...Args.some("until", until),
+            ...Args.some("status", status),
+            ...Args.some("method", method),
+            ...Args.some("path", path),
+            ...Args.some("limit", limit),
+            ...Args.some("cursor", cursor),
+          },
+        }),
+      showAccessLog,
+    ),
+).pipe(
+  Command.withDescription(
+    "Show the HTTP requests the gateway routed to a unit's domains, newest first (needs console.read)",
   ),
 );
