@@ -2,7 +2,7 @@
  * Renders a console line with ANSI SGR styling. Stderr looks like stdout: many daemons (PostgreSQL,
  * Valkey, nginx, Go and Python loggers) write their normal logs there.
  */
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import type { Hole } from "../api/console.ts";
@@ -69,7 +69,8 @@ export function AnsiText({ text, matches, current }: Highlights & { readonly tex
   });
 }
 
-export function ConsoleLineRow({
+/** Memoised: a console holding a long history re-renders only the lines that changed. */
+export const ConsoleLineRow = memo(function ConsoleLineRow({
   line,
   matches,
   current,
@@ -81,12 +82,18 @@ export function ConsoleLineRow({
   readonly stamps: boolean;
 }) {
   return (
-    <LogLine at={line.at} wrap={wrap} stamps={stamps} className={STREAM_INK[line.stream]}>
+    <LogLine
+      at={line.at}
+      seq={line.seq}
+      wrap={wrap}
+      stamps={stamps}
+      className={STREAM_INK[line.stream]}
+    >
       {line.stream === "stdin" ? "> " : ""}
       <AnsiText text={line.text} matches={matches} current={current} />
     </LogLine>
   );
-}
+});
 
 const holeText = (hole: Hole) => {
   const count = hole.to - hole.from + 1;

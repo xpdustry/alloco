@@ -8,6 +8,8 @@
  *   before reconnecting.
  * - Keeps recently unmounted sockets open for IDLE_GRACE_MS and caches lines in memory per session;
  *   cached lines stay hidden until the next socket proves access.
+ * - Scrolling up loads older lines a page at a time (`?before=`), up to HISTORY_LINES; following the
+ *   tail again trims back to MAX_LINES.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 
@@ -34,16 +36,28 @@ export interface Hole {
   readonly state: "loading" | "retrying" | "pruned" | "skipped";
 }
 
+/**
+ * Whether older lines can be loaded: `more` may hold some, `start` is the oldest the node keeps,
+ * `capped` the most this browser holds.
+ */
+export type Older = "more" | "loading" | "failed" | "start" | "capped";
+
 interface Snapshot {
   readonly lines: ReadonlyArray<Line>;
   readonly holes: ReadonlyArray<Hole>;
+  readonly older: Older;
   /** Increments when the node restarts the console stream so React keys scoped by (stream, seq) do not collide. */
   readonly stream: number;
   readonly status: ConsoleStatus;
   readonly notice: string | null;
 }
 
-const EMPTY: Omit<Snapshot, "status" | "stream"> = { lines: [], holes: [], notice: null };
+const EMPTY: Omit<Snapshot, "status" | "stream"> = {
+  lines: [],
+  holes: [],
+  older: "more",
+  notice: null,
+};
 
 type Closed = Extract<ConsoleStatus, { readonly kind: "closed" }>["reason"];
 type Output = Schemas["ConsoleOutput"];
@@ -51,6 +65,11 @@ type Output = Schemas["ConsoleOutput"];
 const MAX_LINES = 2000;
 /** Maximum retained text in UTF-16 code units; caps 2,000 max-length (8 KiB) lines from using 32 MiB per console. */
 const MAX_TEXT = 2 * 1024 * 1024;
+/** How far back a reader may load while scrolled up, in lines and text. */
+export const HISTORY_LINES = 20_000;
+const HISTORY_TEXT = 16 * 1024 * 1024;
+/** Older lines one scroll-up loads. */
+export const OLDER_PAGE = 1000;
 const MAX_HOLES = 64;
 const MAX_GAPS = 16;
 const GAP_RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
@@ -79,12 +98,21 @@ const appends = (lines: ReadonlyArray<Line>, incoming: ReadonlyArray<Line>) => {
   return true;
 };
 
-const bounded = (lines: ReadonlyArray<Line>): ReadonlyArray<Line> => {
-  let start = Math.max(0, lines.length - MAX_LINES);
+interface Keep {
+  readonly lines: number;
+  readonly text: number;
+}
+
+const TAIL: Keep = { lines: MAX_LINES, text: MAX_TEXT };
+const HISTORY: Keep = { lines: HISTORY_LINES, text: HISTORY_TEXT };
+
+/** The newest lines within `keep`, dropping the oldest first. */
+const bounded = (lines: ReadonlyArray<Line>, keep: Keep = TAIL): ReadonlyArray<Line> => {
+  let start = Math.max(0, lines.length - keep.lines);
   let text = 0;
   for (let index = lines.length - 1; index >= start; index -= 1) {
     text += lines[index]?.text.length ?? 0;
-    if (text > MAX_TEXT) {
+    if (text > keep.text) {
       start = index + 1;
       break;
     }
@@ -95,6 +123,7 @@ const bounded = (lines: ReadonlyArray<Line>): ReadonlyArray<Line> => {
 export const merge = (
   lines: ReadonlyArray<Line>,
   incoming: ReadonlyArray<Line>,
+  keep: Keep = TAIL,
 ): ReadonlyArray<Line> =>
   bounded(
     appends(lines, incoming)
@@ -102,6 +131,7 @@ export const merge = (
       : [...new Map([...lines, ...incoming].map((line) => [line.seq, line])).values()].sort(
           (a, b) => a.seq - b.seq,
         ),
+    keep,
   );
 
 export type Row =
@@ -210,6 +240,21 @@ export type ReadOutput = (
   signal: AbortSignal,
 ) => Promise<Output | undefined>;
 
+export type ReadBefore = (
+  unit: string,
+  before: number,
+  limit: number,
+  signal: AbortSignal,
+) => Promise<Output | undefined>;
+
+const readBefore: ReadBefore = (unit, before, limit, signal) =>
+  read(
+    api.GET("/v1/units/{unitId}/console/output", {
+      params: { path: { unitId: unit }, query: { before: String(before), limit: String(limit) } },
+      signal,
+    }),
+  ).catch(() => undefined);
+
 const readOutput: ReadOutput = (unit, after, limit, signal) =>
   read(
     api.GET("/v1/units/{unitId}/console/output", {
@@ -266,6 +311,10 @@ export class ConsoleConnection {
   readonly unit: string;
   readonly #openSocket: OpenSocket;
   readonly #readOutput: ReadOutput;
+  readonly #readBefore: ReadBefore;
+  /** What the lines may grow to: the tail, or a history while someone reads back. */
+  #keep: Keep = TAIL;
+  #older: AbortController | undefined;
   readonly #listeners = new Set<() => void>();
   #epoch = epoch;
   #snapshot: Snapshot;
@@ -282,10 +331,16 @@ export class ConsoleConnection {
   #lost: Array<Hole> = [];
   readonly #waits = new Set<ReturnType<typeof setTimeout>>();
 
-  constructor(unit: string, open: OpenSocket = openSocket, readAfter: ReadOutput = readOutput) {
+  constructor(
+    unit: string,
+    open: OpenSocket = openSocket,
+    readAfter: ReadOutput = readOutput,
+    readOlder: ReadBefore = readBefore,
+  ) {
     this.unit = unit;
     this.#openSocket = open;
     this.#readOutput = readAfter;
+    this.#readBefore = readOlder;
     this.#held = cache.get(unit);
     this.#snapshot = { ...EMPTY, stream: 0, status: { kind: "connecting" } };
   }
@@ -318,12 +373,72 @@ export class ConsoleConnection {
         this.#forget();
         return;
       }
-      const kept = this.#held ?? { lines: this.#snapshot.lines, after: this.#resumeAfter() };
+      const kept = this.#held ?? {
+        lines: bounded(this.#snapshot.lines),
+        after: this.#resumeAfter(),
+      };
       remember(this.unit, kept);
       this.#discard();
       this.#held = kept;
-      this.#snapshot = { ...this.#snapshot, lines: [], status: { kind: "connecting" } };
+      this.#snapshot = {
+        ...this.#snapshot,
+        lines: [],
+        older: "more",
+        status: { kind: "connecting" },
+      };
     };
+  };
+
+  /** Loads the page of lines before the oldest shown, once at a time, keeping them while read. */
+  readonly loadOlder = () => {
+    const { lines, older } = this.#snapshot;
+    const oldest = lines[0]?.seq;
+    if (oldest === undefined || older === "loading" || older === "start") return;
+    if (oldest <= 1) {
+      this.#update({ older: "start" });
+      return;
+    }
+    if (lines.length >= HISTORY_LINES) {
+      this.#update({ older: "capped" });
+      return;
+    }
+    const stop = new AbortController();
+    this.#older = stop;
+    this.#update({ older: "loading" });
+    const limit = Math.min(OLDER_PAGE, HISTORY_LINES - lines.length);
+    void this.#readBefore(this.unit, oldest, limit, stop.signal).then((output) => {
+      if (this.#older !== stop) return;
+      this.#older = undefined;
+      if (output === undefined) {
+        this.#update({ older: "failed" });
+        return;
+      }
+      this.#keep = HISTORY;
+      const merged = merge(this.#snapshot.lines, output.lines, HISTORY);
+      const reached = output.lines.length < limit || (output.lines[0]?.seq ?? 1) <= 1;
+      const full = merged.length >= HISTORY_LINES || merged[0]?.seq !== output.lines[0]?.seq;
+      this.#update({
+        lines: merged,
+        holes: this.#holes(merged),
+        older: reached ? "start" : full ? "capped" : "more",
+      });
+    });
+  };
+
+  /** Back on the tail: lets go of loaded history, down to what a followed console keeps. */
+  readonly keepTail = () => {
+    const loading = this.#older !== undefined;
+    this.#older?.abort();
+    this.#older = undefined;
+    this.#keep = TAIL;
+    const { lines, older } = this.#snapshot;
+    const kept = bounded(lines);
+    if (kept === lines && !loading) return;
+    this.#update({
+      lines: kept,
+      holes: this.#holes(kept),
+      older: kept === lines && older !== "loading" ? older : "more",
+    });
   };
 
   readonly end = (reason: Closed) => {
@@ -373,6 +488,9 @@ export class ConsoleConnection {
   }
 
   #discard() {
+    this.#older?.abort();
+    this.#older = undefined;
+    this.#keep = TAIL;
     this.#cancelFlush?.();
     this.#cancelFlush = undefined;
     this.#pending = [];
@@ -417,8 +535,17 @@ export class ConsoleConnection {
     const held = this.#pending;
     this.#pending = [];
     if (held.length === 0 && Object.keys(patch).length === 0) return;
-    const lines = held.length === 0 ? this.#snapshot.lines : merge(this.#snapshot.lines, held);
-    this.#update({ ...patch, lines, holes: this.#holes(lines) });
+    const lines =
+      held.length === 0 ? this.#snapshot.lines : merge(this.#snapshot.lines, held, this.#keep);
+    // The oldest went to make room: what lies before it is no longer the start.
+    const { older } = this.#snapshot;
+    const dropped = older === "start" && (lines[0]?.seq ?? 0) > (this.#snapshot.lines[0]?.seq ?? 0);
+    this.#update({
+      ...patch,
+      lines,
+      holes: this.#holes(lines),
+      ...(dropped ? { older: this.#keep === HISTORY ? "capped" : "more" } : {}),
+    });
   }
 
   #open() {
@@ -480,6 +607,7 @@ export class ConsoleConnection {
       ...this.#snapshot,
       lines: [],
       holes: [],
+      older: "more",
       stream: this.#snapshot.stream + 1,
     };
     this.#open();
@@ -640,7 +768,12 @@ export const useConsole = (unit: string) => {
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- holds the console WebSocket open while the tab is mounted, and warm for a moment after.
   useEffect(() => holdConsole(connection), [connection]);
   const snapshot = useSyncExternalStore(connection.subscribe, connection.getSnapshot);
-  return { ...snapshot, send: connection.send };
+  return {
+    ...snapshot,
+    send: connection.send,
+    loadOlder: connection.loadOlder,
+    keepTail: connection.keepTail,
+  };
 };
 
 export const runLogsQuery = (unit: string, run: string) =>
