@@ -233,15 +233,20 @@ const useOlderLines = (
   follow: boolean,
 ) => {
   const first = lines[0]?.seq;
-  const pinned = follow && !searching;
+  // Following, a console at its line cap changes its oldest line every frame: nothing to measure.
+  const reading = older !== undefined && !(follow && !searching);
   // The oldest line shown: where it sits in the content, and in the viewport as last seen.
   const anchor = useRef<{ seq: number; offset: number; view: number } | null>(null);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- before paint, put the line being read back where it was once older lines land above it.
   useLayoutEffect(() => {
     const box = viewportRef.current;
     if (box === null) return;
+    if (!reading) {
+      anchor.current = null;
+      return;
+    }
     const held = anchor.current;
-    if (held !== null && !pinned && first !== undefined && first < held.seq) {
+    if (held !== null && first !== undefined && first < held.seq) {
       const row = box.querySelector<HTMLElement>(`[data-seq="${held.seq}"]`);
       if (row !== null) box.scrollTop = row.offsetTop - held.view;
     }
@@ -252,13 +257,13 @@ const useOlderLines = (
         ? null
         : { seq: first, offset: row.offsetTop, view: row.offsetTop - box.scrollTop };
     // Only what moves the oldest line: a measure each render would lay out 20,000 rows.
-  }, [viewportRef, first, pinned]);
+  }, [viewportRef, first, reading]);
   return (event: UIEvent<HTMLDivElement>) => {
     onScroll(event);
     const box = event.currentTarget;
     if (anchor.current !== null) anchor.current.view = anchor.current.offset - box.scrollTop;
     // Only a reader who scrolled up: a short log followed at its end would load on its own. The
-    // box, not `pinned`, says so: a jump to the top unpins in the same event.
+    // box, not `follow`, says so: a jump to the top unpins in the same event.
     if (older?.state === "more" && box.scrollTop < box.clientHeight && !atBottom(box)) older.load();
   };
 };
@@ -347,7 +352,19 @@ function Output({
       {lines.length + holes.length === 0 ? (
         <NoOutput connecting={connecting} lastRun={lastRun} />
       ) : null}
-      <OlderRow older={older} shown={lines.length > 0} />
+      <OlderRow
+        older={
+          older && {
+            state: older.state,
+            // Asked for by hand, they are to be read: following would jump back past them.
+            load: () => {
+              onFollow(false);
+              older.load();
+            },
+          }
+        }
+        shown={lines.length > 0}
+      />
       {withRunMarks(rowsOf(lines, holes), runs).map((row) =>
         row.kind === "line" ? (
           <ConsoleLineRow

@@ -207,6 +207,9 @@ export const accessLogQuery = (unit: string, filter: RequestFilter) =>
       ),
     getNextPageParam: (last) => last.next ?? undefined,
     placeholderData: keepPreviousData,
+    // Each page scans the gateway's log: coming back reads the newest alone, not all it had loaded.
+    gcTime: 0,
+    refetchOnReconnect: false,
   });
 
 /** Reads the newest page again and drops the older ones, which a refresh would reread one by one. */

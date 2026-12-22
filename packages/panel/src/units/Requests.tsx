@@ -128,7 +128,7 @@ function RequestRow({
       onOpenChange={setOpen}
       className={cn("border-b border-b-border/50 last:border-b-0", open && "bg-muted/30")}
     >
-      <Disclosure.Trigger className="flex w-full cursor-pointer items-baseline gap-3 px-3 py-1.5 text-left font-mono text-2xs text-muted-foreground tabular-nums focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 @max-xl:flex-wrap @max-xl:gap-y-1 @max-xl:py-2.5">
+      <Disclosure.Trigger className="flex w-full cursor-pointer items-baseline gap-3 px-3 py-1.5 text-left font-mono text-2xs text-muted-foreground tabular-nums focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 @max-xl:flex-wrap @max-xl:gap-y-1 @max-xl:py-2.5 @xl:pointer-coarse:min-h-11 @xl:pointer-coarse:items-center">
         <Clock at={request.at} precision="seconds" className="shrink-0 @max-xl:order-1 @xl:w-13" />
         <span className="min-w-0 flex-1 truncate text-xs text-foreground @max-xl:basis-5/6">
           <span className="mr-1.5 font-semibold text-foreground/85">{request.method}</span>
@@ -215,11 +215,7 @@ function Rows({
           </div>
         ))}
       </div>
-      <OlderPages
-        pages={pages}
-        noun="requests"
-        end="Nothing older is kept: the gateway keeps a week at most."
-      />
+      <OlderPages pages={pages} noun="requests" end="Nothing older is kept." />
     </div>
   );
 }
@@ -241,7 +237,7 @@ function NoRequests({
     return (
       <EmptyState
         icon="search"
-        title="Looking further back…"
+        title={pages.isFetchNextPageError ? "Nothing found so far" : "Looking further back…"}
         className="m-4"
         action={<OlderPages pages={pages} noun="requests" end="" />}
       />
@@ -418,7 +414,7 @@ export function Requests({ unit }: { readonly unit: Unit }) {
         heading={{ id }}
         icon="pulse"
         title="Requests"
-        description="What the gateway answered on this server's domains, newest first. It keeps a week at most."
+        description="What the gateway answered on this server's domains, newest first."
       />
       <RequestLog unit={unit} domains={domains.domains} />
     </section>

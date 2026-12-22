@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import { afterCleared } from "../console/ConsoleTab.tsx";
 import { ADA, PHINNER } from "../test/fixtures.ts";
@@ -774,6 +774,24 @@ describe("reading a console further back", () => {
     await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("start"));
     const shown = seqs(connection);
     expect(shown).toEqual(Array.from({ length: 3010 }, (_, at) => at + 1));
+    stop();
+  });
+
+  it("keeps every line printed while a tab reading back is hidden, or marks what it skips", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const { connection, socket, stop } = connectBefore("unt_hidden", holding(100));
+    socket.frame(line(100));
+    socket.frame(ready(100));
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("start"));
+    // A hidden tab paints no frame, so nothing but the buffer's own bound flushes these.
+    for (let seq = 101; seq <= 4200; seq += 1) socket.frame(line(seq));
+    socket.frame({ type: "gap", from: 4201, to: 9200 });
+    socket.frame(ready(9200));
+    expect(seqs(connection)).toEqual(Array.from({ length: 4200 }, (_, at) => at + 1));
+    expect(connection.getSnapshot().holes[0]).toEqual({ from: 4201, to: 7200, state: "skipped" });
     stop();
   });
 

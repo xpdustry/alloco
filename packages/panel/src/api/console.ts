@@ -532,7 +532,11 @@ export class ConsoleConnection {
   #receive(line: Line) {
     this.#admit();
     this.#pending.push(line);
-    if (this.#pending.length > MAX_LINES) this.#pending.shift();
+    if (this.#pending.length > MAX_LINES) {
+      // Whoever reads back still has the lines before these: dropping one would hide a gap.
+      if (this.#keep === HISTORY) return this.#flush();
+      this.#pending.shift();
+    }
     if (this.#cancelFlush !== undefined) return;
     if (this.#replaying) {
       const timer = setTimeout(() => this.#flush(), REPLAY_FLUSH_MS);
@@ -651,6 +655,10 @@ export class ConsoleConnection {
       this.#gaps.delete(oldest);
       this.#lost.push({ from: oldest.from, to: oldest.to, state: "skipped" });
     }
+    // Followed, the lines before the gap go as it fills; read back, they stay above what it skips.
+    if (this.#keep === HISTORY && gap.from > from) {
+      this.#lost.push({ from, to: gap.from - 1, state: "skipped" });
+    }
     this.#gaps.add(gap);
     this.#showHoles();
     let failures = 0;
@@ -727,6 +735,8 @@ export class ConsoleConnection {
 const release = (entry: Warm) => {
   entry.holders -= 1;
   if (entry.holders > 0) return;
+  // Shown again it follows the newest line: the history read back is not kept for it.
+  entry.connection.keepTail();
   if (entry.connection.stale) {
     cool(entry);
     return;
