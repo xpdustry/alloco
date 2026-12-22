@@ -2,7 +2,6 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { orgUsageQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { useLatestSamples } from "../api/events.ts";
 import {
   answered,
   dataOf,
@@ -38,10 +37,12 @@ export interface ProjectUsage {
 
 export interface Gap extends Failure, Unread {}
 
-const serverOf = (
-  unit: Unit,
-  samples: ReadonlyMap<string, Schemas["MetricSample"]>,
-): ServerInput => {
+type Samples = ReadonlyMap<string, Schemas["MetricSample"]>;
+
+/** What the breakdown is before any reading: who holds what, without what it uses. */
+export const NO_SAMPLES: Samples = new Map();
+
+const serverOf = (unit: Unit, samples: Samples): ServerInput => {
   const sample = samples.get(unit.id);
   return {
     id: unit.id,
@@ -65,7 +66,6 @@ export const useOrgUsage = (org: string) => {
     combine: (results) => results.map((result) => remoteOf(result, (data) => data.usage.bytesUsed)),
   });
   const usedByVolume = new Map(volumeList.map((volume, index) => [volume.id, volumeUsages[index]]));
-  const samples = useLatestSamples();
   const byUnit = usageRead.state === "loaded" ? holdsByUnit(usageRead.data.holds) : undefined;
 
   const volumeOf = (volume: Schemas["Volume"]): VolumeInput => {
@@ -77,21 +77,25 @@ export const useOrgUsage = (org: string) => {
     rows.flatMap((row) => (row.units ?? []).map((unit) => [unit.id, unit.name] as const)),
   );
 
-  const holdings: ReadonlyArray<ProjectUsage> = rows.map((row, index) => {
-    const volumes = dataOf(volumeReads[index] ?? { state: "loading" });
-    const units = row.units;
-    return {
-      project: row.project,
-      name: row.project.name,
-      figs: figsFromUsage(
-        units?.map((unit) => serverOf(unit, samples)),
-        volumes?.map(volumeOf),
-        byUnit,
-      ),
-      serversFailed: failureOf([row.read]),
-      volumesFailed: failureOf([volumeReads[index] ?? { state: "loading" }]),
-    };
-  });
+  // A reading changes only what the servers use: it is applied where that shows, so a reading
+  // renders those few figures rather than the whole tab.
+  const holdingsAt = (samples: Samples): ReadonlyArray<ProjectUsage> =>
+    rows.map((row, index) => {
+      const volumes = dataOf(volumeReads[index] ?? { state: "loading" });
+      const units = row.units;
+      return {
+        project: row.project,
+        name: row.project.name,
+        figs: figsFromUsage(
+          units?.map((unit) => serverOf(unit, samples)),
+          volumes?.map(volumeOf),
+          byUnit,
+        ),
+        serversFailed: failureOf([row.read]),
+        volumesFailed: failureOf([volumeReads[index] ?? { state: "loading" }]),
+      };
+    });
+  const holdings = holdingsAt(NO_SAMPLES);
 
   const projectsGap: ReadonlyArray<Gap> =
     projects.data === undefined && projects.isError
@@ -131,5 +135,5 @@ export const useOrgUsage = (org: string) => {
     (read) => read.state !== "loading",
   );
 
-  return { projects, usageRead, holdings, gaps, special, breakdownSettled };
+  return { projects, usageRead, holdingsAt, gaps, special, breakdownSettled };
 };

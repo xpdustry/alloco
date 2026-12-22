@@ -22,8 +22,7 @@ const SCREENS = [
   { name: "the home screen", path: "home", rendered: 800 },
   { name: "a project's servers", path: "project", rendered: 1800 },
   { name: "a server's overview", path: "server", rendered: 700 },
-  // The whole tab renders on every reading: the dearest screen to leave open, and the first to trim.
-  { name: "the budget", path: "budget", rendered: 5400 },
+  { name: "the budget", path: "budget", rendered: 450 },
 ] as const;
 
 /** The busy node runs thirty, a few of them stopped on purpose. */
