@@ -528,6 +528,24 @@ layer(TestStore.platform, { buildPerTest: true })("discord/Delivery", (it) => {
     );
 
     it.effect(
+      "sends the problems already open once a webhook is saved, without waiting for its next pass",
+      withSeed(function* ({ send, cookie, first }, { org }) {
+        yield* unitAlert(first.id);
+        const loop = yield* Effect.forkChild(
+          Effect.scoped(Effect.andThen((yield* DiscordDelivery).start, Effect.never)),
+        );
+        // Its first pass, with nowhere to send.
+        yield* realPause;
+        yield* connect(send, cookie, org);
+        yield* realPause;
+        yield* TestClock.adjust("3 seconds");
+        yield* realPause;
+        assert.strictEqual((yield* seen).length, 1);
+        yield* Fiber.interrupt(loop);
+      }),
+    );
+
+    it.effect(
       "a wait that ran out leaves the passes at their usual pace",
       withSeed(function* ({ send, cookie, first }, { org }) {
         const integration = yield* connect(send, cookie, org);

@@ -60,13 +60,15 @@ const DAY = 24 * 60 * 60 * 1000;
 const QUIET = Duration.seconds(2);
 const TICK = Duration.seconds(30);
 /**
- * What a pass could now find changed: an alert, activity, or events the subscription dropped.
- * Never a metrics sample: one arrives per running server every two seconds, and a pass reads
- * the database.
+ * What a pass could now find changed: an alert, activity, a webhook saved while problems are open,
+ * or events the subscription dropped. Never a metrics sample: one arrives per running server every
+ * two seconds, and a pass reads the database.
  */
 const stirs = (signal: Signal) =>
   signal._tag === "event"
-    ? signal.event.type === "alert.changed" || signal.event.type === "history.appended"
+    ? signal.event.type === "alert.changed" ||
+      signal.event.type === "history.appended" ||
+      (signal.event.type === "resource.changed" && signal.event.data.kind === "integration")
     : signal._tag === "reset" || signal._tag === "overflow";
 const BACKOFF_FIRST = 30_000;
 /** History entries, as they are filed when asked for, and how a message says them. */
