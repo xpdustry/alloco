@@ -1476,8 +1476,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       }),
     );
 
-    it.effect(
-      "withholds queued events when the reader loses access before consuming them",
+    it.effect.each([
+      ["the reader loses access before consuming them", undefined],
+      ["the revocation overflows the reader's queue", { ring: { subscriberBuffer: 1 } }],
+    ] as const)("withholds queued events when %s", ([, options]) =>
       withSeed(function* ({ send, cookie, project }, { org }) {
         const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
         const bob = yield* signIn(send, "bob");
@@ -1493,7 +1495,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const seen = yield* rest(opened);
         assert.deepStrictEqual(seen, [": open"]);
         yield* answersProblem(send.get(`/v1/events?scope=org:${org}&after=previous:1`, bob), 404);
-      }),
+      }, options)(),
     );
 
     it.effect(
@@ -1598,29 +1600,6 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         ]);
         assert.include(seen[1], deleted.id);
       }),
-    );
-
-    it.effect(
-      "withholds queued events when the revocation overflows the reader's queue",
-      withSeed(
-        function* ({ send, cookie, project }, { org }) {
-          const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
-          const bob = yield* signIn(send, "bob");
-          const opened = yield* send.get(`/v1/events?scope=org:${org}`, bob);
-          assert.strictEqual(opened.status, 200);
-          yield* answers(
-            send.patch(`/v1/projects/${project.id}`, cookie, {
-              name: "queued",
-              revision: project.revision,
-            }),
-            200,
-          );
-          yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
-          const seen = yield* rest(opened);
-          assert.deepStrictEqual(seen, [": open"]);
-        },
-        { ring: { subscriberBuffer: 1 } },
-      ),
     );
 
     it.effect(

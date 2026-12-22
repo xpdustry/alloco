@@ -710,13 +710,38 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
       ),
     );
 
-    it.effect("ends its connections when the server stops", () =>
+    it.effect.each([
+      ["the server stops", Forward.ENDINGS.stopped],
+      ["the port is no longer declared", Forward.ENDINGS.undeclared],
+      ["the server's address changes", Forward.ENDINGS.moved],
+    ] as const)("ends its connections when %s", ([change, ending]) =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {
           const at = yield* scene(world);
           const client = yield* open(at);
-          yield* TestLifecycle.stopNow(at.running.id);
-          yield* yields(closed(client), Forward.ENDINGS.stopped);
+          if (change === "the server stops") {
+            yield* TestLifecycle.stopNow(at.running.id);
+          } else if (change === "the port is no longer declared") {
+            yield* answers(
+              at.send.delete(`/v1/units/${at.running.id}/ports/${at.portId}`, at.cookie),
+              204,
+            );
+          } else {
+            yield* TestStore.write(
+              SqlClient.SqlClient.use(
+                (sql) => sql`UPDATE unit SET bridge_ip = '10.99.0.9' WHERE id = ${at.running.id}`,
+              ),
+            );
+            // Any change to the server makes open connections weigh it again.
+            yield* answers(
+              at.send.patch(`/v1/units/${at.running.id}`, at.cookie, {
+                name: "renamed",
+                revision: at.running.revision,
+              }),
+              200,
+            );
+          }
+          yield* yields(closed(client), ending);
           yield* yields(Queue.take(at.heard), "RST");
         }),
       ),
@@ -824,45 +849,6 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
             Socket.SocketError.make({ reason: Socket.SocketWriteError.make({ cause: "reset" }) }),
           );
           yield* yields(closed(client), Forward.ENDINGS.broken);
-          yield* yields(Queue.take(at.heard), "RST");
-        }),
-      ),
-    );
-
-    it.effect("ends its connections when the port is no longer declared", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const at = yield* scene(world);
-          const client = yield* open(at);
-          yield* answers(
-            at.send.delete(`/v1/units/${at.running.id}/ports/${at.portId}`, at.cookie),
-            204,
-          );
-          yield* yields(closed(client), Forward.ENDINGS.undeclared);
-          yield* yields(Queue.take(at.heard), "RST");
-        }),
-      ),
-    );
-
-    it.effect("ends its connections when the server's address changes", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const at = yield* scene(world);
-          const client = yield* open(at);
-          yield* TestStore.write(
-            SqlClient.SqlClient.use(
-              (sql) => sql`UPDATE unit SET bridge_ip = '10.99.0.9' WHERE id = ${at.running.id}`,
-            ),
-          );
-          // Any change to the server makes open connections weigh it again.
-          yield* answers(
-            at.send.patch(`/v1/units/${at.running.id}`, at.cookie, {
-              name: "renamed",
-              revision: at.running.revision,
-            }),
-            200,
-          );
-          yield* yields(closed(client), Forward.ENDINGS.moved);
           yield* yields(Queue.take(at.heard), "RST");
         }),
       ),
