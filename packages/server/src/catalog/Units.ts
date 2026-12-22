@@ -240,10 +240,13 @@ export type Sees = (
 /**
  * Returns the first ID in `startsAfter` that is missing, unreachable, or unshared.
  * Missing and unreachable IDs produce the same error to prevent cross-tenant existence probing.
+ * A unit of its own organisation must be one the caller sees, unless the server already starts
+ * after it: keeping it reaches nothing new.
  */
 const unreachableDependency = Effect.fn("Units.unreachableDependency")(function* (
-  owner: { readonly project: Ids.ProjectId; readonly org: Ids.OrgId },
+  owner: { readonly org: Ids.OrgId },
   startsAfter: ReadonlyArray<Ids.UnitId>,
+  kept: ReadonlyArray<Ids.UnitId>,
   sees: Sees,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -259,8 +262,7 @@ const unreachableDependency = Effect.fn("Units.unreachableDependency")(function*
     const target = Arr.findFirst(found, (row) => row.id === id);
     const reachable =
       target._tag === "Some" &&
-      (target.value.project_id === owner.project ||
-        (target.value.organisation_id === owner.org && (yield* sees(id))) ||
+      ((target.value.organisation_id === owner.org && (kept.includes(id) || (yield* sees(id)))) ||
         (yield* sharedWith(owner.org, target.value)));
     if (!reachable) return id;
   }
@@ -268,12 +270,13 @@ const unreachableDependency = Effect.fn("Units.unreachableDependency")(function*
 });
 
 const checkReach = Effect.fn("Units.checkReach")(function* (
-  owner: { readonly project: Ids.ProjectId; readonly org: Ids.OrgId },
+  owner: { readonly org: Ids.OrgId },
   startsAfter: ReadonlyArray<Ids.UnitId>,
+  kept: ReadonlyArray<Ids.UnitId>,
   sees: Sees,
 ) {
   const wanted = Arr.dedupe(startsAfter);
-  const unreachable = yield* unreachableDependency(owner, wanted, sees);
+  const unreachable = yield* unreachableDependency(owner, wanted, kept, sees);
   if (unreachable !== undefined) {
     return yield* Invalid.make({
       code: "invalid_dependency",
@@ -306,11 +309,12 @@ const refuseDeleting = Effect.fn("Units.refuseDeleting")(function* (
 });
 
 const checkDependencies = Effect.fn("Units.checkDependencies")(function* (
-  owner: { readonly unit: Ids.UnitId; readonly project: Ids.ProjectId; readonly org: Ids.OrgId },
+  owner: { readonly unit: Ids.UnitId; readonly org: Ids.OrgId },
   startsAfter: ReadonlyArray<Ids.UnitId>,
+  kept: ReadonlyArray<Ids.UnitId>,
   sees: Sees,
 ) {
-  const wanted = yield* checkReach(owner, startsAfter, sees);
+  const wanted = yield* checkReach(owner, startsAfter, kept, sees);
   yield* refuseDeleting(wanted);
   const current = yield* edges;
   const cycle = Deps.wouldCreateCycle(current, owner.unit, wanted);
@@ -349,8 +353,9 @@ export const insertUnit = Effect.fn("Units.insertUnit")(function* (
   yield* requireRecipe(input.recipeId ?? null);
   const limits = yield* checkLimits(input.limits ?? Catalog.DEFAULT_LIMITS);
   const startsAfter = yield* checkDependencies(
-    { unit: id, project: project.id, org: project.organisationId },
+    { unit: id, org: project.organisationId },
     input.startsAfter ?? [],
+    [],
     callerSees(principal),
   );
   const now = yield* Clock.currentTimeMillis;
@@ -530,8 +535,9 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
   const limits = yield* checkLimits(input.limits ?? unit.limits);
   if (input.startsAfter !== undefined) {
     const wanted = yield* checkDependencies(
-      { unit: unit.id, project: unit.projectId, org: current.organisationId },
+      { unit: unit.id, org: current.organisationId },
       input.startsAfter,
+      unit.startsAfter,
       sees,
     );
     yield* writeDependencies(unit.id, wanted);
