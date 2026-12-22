@@ -10,16 +10,21 @@ import {
 
 /* A phone sheet under the finger. It moves by its transform, at most once a frame, from its header
    anywhere and from its body once that is scrolled to the top, and leaves by how far and how fast it
-   was thrown. Scrolling, fields, sliders and selections keep their own gestures. A press that travels
-   never clicks. Ported from an existing in-house sheet implementation. */
+   was thrown. Scrolling, sliders, editors and selections keep their own gestures, and so do fields
+   under a mouse, which selects their text; a finger drags the sheet from a field as from anywhere.
+   A press that travels never clicks. Ported from an existing in-house sheet implementation. */
 
 const SETTLE_EASE = "cubic-bezier(0.32, 0.72, 0, 1)";
 const DRAG_SLOP = 2;
 /** How far a press may wander and still be a tap: a button's drag starts past it, and its click is dropped. */
 const TAP_SLOP = 8;
-/** What keeps its own drag: fields, sliders, and anything marked to. */
+/** What keeps its own drag: sliders, editors, and anything marked to. */
 const OWN_GESTURE =
-  'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="slider"], [data-sheet-keep-drag]';
+  'input[type="range"], [contenteditable="true"], [contenteditable=""], [role="slider"], [data-sheet-keep-drag]';
+/** Where a mouse or pen selects text instead. */
+const SELECTS_TEXT = "input, textarea, select";
+/** What a tap acts on, so a wobble while tapping it is not yet a drag. */
+const TAPPABLE = "button, a, input, textarea, select, label";
 
 type Surface = "handle" | "body";
 type Mode = "undecided" | "drag" | "ignore";
@@ -67,8 +72,9 @@ export interface SheetOptions {
 const asElement = (target: EventTarget | null): Element | null =>
   target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
 
-const keepsOwnGesture = (target: EventTarget | null, boundary: Element) => {
-  const element = asElement(target)?.closest(OWN_GESTURE);
+const keepsOwnGesture = (target: EventTarget | null, boundary: Element, input: Input) => {
+  const own = input.kind === "touch" ? OWN_GESTURE : `${OWN_GESTURE}, ${SELECTS_TEXT}`;
+  const element = asElement(target)?.closest(own);
   return element != null && boundary.contains(element);
 };
 
@@ -173,24 +179,26 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     const duration = settleDuration(from, target, velocity, span, reduced);
     sheet.removeAttribute("data-dragging");
     if (dismiss) {
-      // The sheet leaves from where it was let go; its stylesheet holds it off screen once closed.
       leaving = true;
-      ease(duration === 0 ? "none" : `${duration}ms ${SETTLE_EASE}`);
-      place(target);
-      options.dismiss();
-      return;
-    }
-    if (duration === 0) {
+      if (duration === 0) {
+        place(target);
+        options.dismiss();
+        return;
+      }
+    } else if (duration === 0) {
       release();
       return;
     }
     place(from);
     void sheet.getBoundingClientRect();
     ease(`${duration}ms ${SETTLE_EASE}`);
-    place(0);
+    place(target);
+    // A leaving sheet closes once it is off screen: closing re-renders and moves focus, which can hold
+    // up the main thread long enough to stall a slide started alongside it. Its stylesheet then holds it there.
     const done = () => {
       cancelSettle();
-      release();
+      if (dismiss) options.dismiss();
+      else release();
     };
     const onEnd = (event: TransitionEvent) => {
       if (event.target === sheet && event.propertyName === "transform") done();
@@ -314,7 +322,8 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     input: Input,
   ): boolean => {
     if (gesture !== null || leaving || !options.dismissible()) return false;
-    if (keepsOwnGesture(target, sheet) || (surface === "body" && hasSelection())) return false;
+    if (keepsOwnGesture(target, sheet, input) || (surface === "body" && hasSelection()))
+      return false;
     span = Math.max(1, sheet.offsetHeight);
     const caught = settling !== null;
     const startOffset = caught ? translateOf(sheet) : 0;
@@ -325,7 +334,7 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
       place(startOffset);
     }
     const element = asElement(target);
-    const onButton = element?.closest("button") != null;
+    const tappable = element?.closest(TAPPABLE) != null;
     gesture = {
       input,
       surface,
@@ -334,7 +343,7 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
       startY: y,
       startOffset,
       span,
-      slop: onButton ? TAP_SLOP : DRAG_SLOP,
+      slop: tappable ? TAP_SLOP : DRAG_SLOP,
       caught,
       mode: "undecided",
       currentY: y,
