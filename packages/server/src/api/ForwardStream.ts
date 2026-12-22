@@ -303,7 +303,7 @@ const serve = Effect.fnUntraced(function* (session: Session) {
 
   const onSignal = (signal: Signal): Effect.Effect<Ending | undefined> => {
     if (signal._tag === "overflow" || signal._tag === "reset") return Effect.succeed("overflow");
-    if (signal._tag === "metrics") return Effect.undefined;
+    if (signal._tag === "metrics" || signal._tag === "updating") return Effect.undefined;
     const { event } = signal;
     if (event.type === "unit.state" && event.resourceId === session.unitId) {
       return Effect.succeed(RUNS.has(event.data.state) ? undefined : "stopped");

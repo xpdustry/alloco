@@ -294,6 +294,30 @@ describe("events/EventBus", () => {
     }).pipe(bus({ subscriberBuffer: 8 })),
   );
 
+  it.effect("tells every subscriber of an update, and every later one, as the node stops", () =>
+    Effect.gen(function* () {
+      const events = yield* EventBus.EventBus;
+      const updating: EventBus.UpdatingEvent = {
+        type: "node.updating",
+        data: { kind: "update" },
+      };
+      const before = yield* events.subscribe({});
+      yield* events.publish(range(1, 1));
+      yield* events.announceUpdating(updating);
+      // A panel reconnecting to this node before it stops, from a stale cursor or none.
+      const late = yield* events.subscribe({ after: "elsewhere:3" });
+      const fresh = yield* events.subscribe({});
+      const signal: EventBus.Signal = { _tag: "updating", event: updating };
+      const heard = yield* drain(before);
+      const [reset, ...rest] = yield* drain(late);
+      const opened = yield* drain(fresh);
+      assert.deepStrictEqual(heard, [1, signal]);
+      assert.deepInclude(reset, { _tag: "reset" });
+      assert.deepStrictEqual(rest, [signal]);
+      assert.deepStrictEqual(opened, [signal]);
+    }).pipe(bus()),
+  );
+
   it.effect("stops delivering to a subscriber whose scope closed", () =>
     Effect.gen(function* () {
       const events = yield* EventBus.EventBus;

@@ -9,6 +9,7 @@ import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 
 export type MetricsEvent = typeof Events.UnitMetricsEvent.Type;
+export type UpdatingEvent = typeof Events.NodeUpdatingEvent.Type;
 
 /**
  * Subscriber signal. `overflow` terminates the subscription; the client must resync from a fresh
@@ -23,6 +24,7 @@ export type Signal =
       readonly commit: number;
     }
   | { readonly _tag: "metrics"; readonly event: MetricsEvent }
+  | { readonly _tag: "updating"; readonly event: UpdatingEvent }
   | {
       readonly _tag: "reset";
       readonly reason: Exclude<Events.ResetReason, "overflow">;
@@ -47,6 +49,11 @@ interface Shape {
   readonly publish: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>;
   /** Broadcasts a metrics sample to live subscribers without storing it in the ring or overflowing full buffers. */
   readonly publishMetrics: (event: MetricsEvent) => Effect.Effect<void>;
+  /**
+   * Tells every subscriber the node is about to stop for an update or restart, and every later one
+   * too: this process never takes it back, it ends.
+   */
+  readonly announceUpdating: (event: UpdatingEvent) => Effect.Effect<void>;
   /** Replays ring events after the cursor and continues live with no gap or duplicates; starts live if no cursor is given. */
   readonly subscribe: (request: {
     readonly lastEventId?: string | undefined;
@@ -108,6 +115,7 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
   /** Highest event sequence evicted from the ring (sequences start at 1). */
   let evictedThrough = 0;
   const subscribers = new Set<Subscriber>();
+  let updating: UpdatingEvent | undefined;
 
   const evict = (now: number) => {
     const expired = Arr.takeWhile(ring, (entry) => entry.publishedAt + retentionMs <= now).length;
@@ -170,6 +178,15 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
       }
     });
 
+  // Never dropped for a full buffer: it is one signal, and the one a panel most needs before the drop.
+  const announceUpdating: Shape["announceUpdating"] = (event) =>
+    Effect.sync(() => {
+      updating = event;
+      for (const subscriber of subscribers) {
+        if (subscriber.open) Queue.offerUnsafe(subscriber.queue, { _tag: "updating", event });
+      }
+    });
+
   const subscribe: Shape["subscribe"] = Effect.fn("EventBus.subscribe")(function* (request) {
     const queue = yield* Queue.make<Signal, Cause.Done>({
       capacity: buffer + 1,
@@ -188,6 +205,7 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
         if (start._tag === "reset") {
           Queue.offerUnsafe(queue, { ...start, resumeSeq: subscriber.afterSeq });
         }
+        if (updating !== undefined) Queue.offerUnsafe(queue, { _tag: "updating", event: updating });
         for (const entry of start._tag === "replay" ? ring : []) {
           deliver(subscriber, entry);
         }
@@ -209,6 +227,7 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
     bootEpoch,
     publish,
     publishMetrics,
+    announceUpdating,
     subscribe,
     subscriberCount: Effect.sync(() => subscribers.size),
   });

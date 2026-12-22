@@ -626,6 +626,9 @@ export const layer = HttpRouter.use(
               return standing.scopes.has(signal.event.scope)
                 ? send(signal.event)
                 : Effect.succeed(SILENT);
+            // Every signed-in stream: that the node is about to stop is no one's secret.
+            case "updating":
+              return send(signal.event);
             case "event":
               if (signal.event.type !== "rights.changed") {
                 return committed(signal.event, signal.commit, ended);

@@ -11,6 +11,7 @@ import {
   cursorOf,
   livenessOf,
   readBefore,
+  UPDATING_MS,
   startFailedNotice,
   type StreamHost,
   type StreamSource,
@@ -716,6 +717,35 @@ describe("panel SSE page lifecycle", () => {
     client.clear();
   });
 
+  it("retries every second while the node it lost said it was updating", () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const { sources, host } = fakeHost();
+    const stop = connect(client, "me", undefined, host);
+    sources[0]?.emit("open");
+    sources[0]?.emit("node.updating", '{"type":"node.updating","data":{"kind":"update"}}');
+    // Unannounced, the third retry would wait 5 seconds: the gateway answers 502 meanwhile.
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const last = sources.at(-1);
+      last?.close();
+      last?.emit("error");
+      vi.advanceTimersByTime(1000);
+      expect(sources).toHaveLength(attempt + 1);
+    }
+    // Back: the announcement is spent, and the next cut backs off as an outage does.
+    sources.at(-1)?.emit("open");
+    sources.at(-1)?.close();
+    sources.at(-1)?.emit("error");
+    vi.advanceTimersByTime(1000);
+    const after = sources.length;
+    sources.at(-1)?.close();
+    sources.at(-1)?.emit("error");
+    vi.advanceTimersByTime(1000);
+    expect(sources).toHaveLength(after);
+    stop();
+    client.clear();
+  });
+
   it("cancels a pending reconnect on pagehide", () => {
     vi.useFakeTimers();
     const client = new QueryClient();
@@ -952,6 +982,15 @@ describe("whether the page is live", () => {
 
   it("reads offline as not live, whatever the streams think", () => {
     expect(livenessOf(["open"], false, LIVE, 5000)).toEqual({ state: "offline", since: 5000 });
+  });
+
+  it("says updating, not reconnecting, while a cut follows the node's announcement", () => {
+    const down = livenessOf(["down"], true, LIVE, 1000, 500);
+    expect(down).toEqual({ state: "updating", since: 1000 });
+    expect(livenessOf(["open"], true, down, 9000, 500)).toEqual(LIVE);
+    // Offline is the browser's own word, and an update past its budget is an outage.
+    expect(livenessOf(["down"], false, LIVE, 1000, 500).state).toBe("offline");
+    expect(livenessOf(["down"], true, LIVE, 500 + UPDATING_MS, 500).state).toBe("reconnecting");
   });
 
   it("is connecting, never live, before any stream it needs exists", () => {

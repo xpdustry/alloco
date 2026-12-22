@@ -251,6 +251,15 @@ export const ResetEvent = Schema.Struct({
     "The cursor cannot be replayed: fetch fresh snapshots and resubscribe from them, or reload the panel once the node runs another build.",
 });
 
+export const NodeUpdatingEvent = Schema.Struct({
+  type: Schema.Literal("node.updating"),
+  data: Schema.Struct({ kind: Schema.Literals(["update", "restart"]) }),
+}).annotate({
+  identifier: "NodeUpdatingEvent",
+  description:
+    "The node started its updater and is about to stop: every stream hears it, and a stream opened before the node stops hears it again. Expect the stream to drop, then a `reset` naming the build that answers next.",
+});
+
 export const CommittedEvent = Schema.Union([
   UnitStateEvent,
   UnitStartFailedEvent,
@@ -270,6 +279,7 @@ export const Event = Schema.Union([
   ...CommittedEvent.members,
   UnitMetricsEvent,
   ResetEvent,
+  NodeUpdatingEvent,
 ]).annotate({ identifier: "Event" });
 export type Event = typeof Event.Type;
 

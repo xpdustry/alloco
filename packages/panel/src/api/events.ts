@@ -480,6 +480,7 @@ const HANDLERS: {
   reset: (client, event, build) => {
     if (!build(event.data.buildId)) refetchAll(client);
   },
+  "node.updating": () => announceUpdating(Date.now()),
 };
 
 export const applyEvent = <K extends keyof EventOf>(
@@ -495,33 +496,67 @@ export type StreamState = "connecting" | "open" | "down";
 
 /** Aggregated liveness of all required streams on the current page. */
 export interface Liveness {
-  readonly state: "live" | "connecting" | "reconnecting" | "offline";
+  /** `updating`: cut off after the node said it would stop for an update or restart. */
+  readonly state: "live" | "connecting" | "reconnecting" | "updating" | "offline";
   readonly since: number | null;
 }
+
+/**
+ * How long an announced update explains a cut: the updater's own budget. Past it, the node is
+ * down, not updating.
+ */
+export const UPDATING_MS = 3 * 60_000;
+
+/** While an update is announced, retry this often: the node is back within seconds of answering. */
+const UPDATING_RETRY_MS = 1000;
 
 const states = new Map<string, StreamState>();
 const stateListeners = new Set<() => void>();
 let online = true;
 let liveness: Liveness = { state: "connecting", since: null };
+/** When the node last announced it would stop to update, until the page is live again after. */
+let updating: { readonly at: number; cut: boolean } | null = null;
+let updatingTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const livenessOf = (
   all: ReadonlyArray<StreamState>,
   isOnline: boolean,
   last: Liveness,
   now: number,
+  updatingAt: number | null = null,
 ): Liveness => {
   const open = all.length > 0 && all.every((each) => each === "open");
   if (isOnline && open) return { state: "live", since: null };
   const since = last.state === "live" ? now : last.since;
   if (!isOnline) return { state: "offline", since };
+  if (updatingAt !== null && now - updatingAt < UPDATING_MS) return { state: "updating", since };
   return { state: all.includes("down") ? "reconnecting" : "connecting", since };
 };
 
 const publish = () => {
-  const next = livenessOf([...states.values()], online, liveness, Date.now());
+  const all = [...states.values()];
+  const open = all.length > 0 && all.every((each) => each === "open");
+  if (updating !== null && !open) updating.cut = true;
+  // Live again after the cut: the update is over, whichever build answers.
+  if (updating?.cut === true && open) {
+    updating = null;
+    clearTimeout(updatingTimer);
+  }
+  const next = livenessOf(all, online, liveness, Date.now(), updating?.at ?? null);
   if (next.state === liveness.state && next.since === liveness.since) return;
   liveness = next;
   for (const notify of stateListeners) notify();
+};
+
+/** The node said it is about to stop for an update or restart: a cut until it is back is expected. */
+const announceUpdating = (at: number) => {
+  updating = { at, cut: updating?.cut ?? false };
+  clearTimeout(updatingTimer);
+  updatingTimer = setTimeout(() => {
+    updating = null;
+    publish();
+  }, UPDATING_MS);
+  publish();
 };
 
 const setState = (scope: string, state: StreamState | null) => {
@@ -691,7 +726,9 @@ export const connect = (
       // Server refused or closed the stream; recheck authentication in case the session expired.
       setState(scope, "down");
       refresh(client, { queryKey: keys.me });
-      timer = setTimeout(open, RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]);
+      const wait =
+        updating === null ? RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)] : UPDATING_RETRY_MS;
+      timer = setTimeout(open, wait);
       attempt += 1;
     });
   };
