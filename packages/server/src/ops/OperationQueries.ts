@@ -198,11 +198,26 @@ export const scopedPage = Effect.fn("OperationQueries.scopedPage")(function* <
   place: Runtime.Place | undefined,
   load: (allowedJson: string, limit: number) => Effect.Effect<ReadonlyArray<Row>, E, R>,
   limit: number,
+  /** Further scopes the caller already found `viewer` may read, paged with the rest. */
+  also: ReadonlyArray<string> = [],
 ): Effect.fn.Return<Page<Row, Row["id"]>, E | SqlError.SqlError, R | SqlClient.SqlClient> {
   const allowed: Array<string> = [];
   for (const scope of yield* scopesWithin(place)) {
     if (yield* readsOperationsOn(viewer, scope)) allowed.push(scope);
   }
+  return yield* pageOver([...allowed, ...also], load, limit);
+});
+
+/** Paginates rows across `allowed` scopes, as `scopedPage` does once it found them. */
+export const pageOver = Effect.fn("OperationQueries.pageOver")(function* <
+  Row extends { readonly id: unknown },
+  E,
+  R,
+>(
+  allowed: ReadonlyArray<string>,
+  load: (allowedJson: string, limit: number) => Effect.Effect<ReadonlyArray<Row>, E, R>,
+  limit: number,
+): Effect.fn.Return<Page<Row, Row["id"]>, E, R> {
   if (allowed.length === 0) return { items: [], nextBefore: null };
   const allowedJson = yield* Effect.orDie(encodeScopes(allowed));
   const rows = yield* load(allowedJson, limit + 1);

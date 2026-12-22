@@ -4,6 +4,7 @@ import {
   Archive,
   Clock,
   HardDrive,
+  KeyRound,
   OctagonX,
   Play,
   ShieldX,
@@ -27,7 +28,7 @@ import {
   AccordionTrigger,
 } from "../ui/shadcn/accordion.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
-import { formatRelative, useNow } from "../ui/Time.tsx";
+import { formatRelative, Time, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { outOfMemory } from "../units/runs.ts";
 import {
@@ -43,6 +44,7 @@ import {
 const GROUP_ICONS: Readonly<Record<FaultGroup, LucideIcon>> = {
   halted: OctagonX,
   failed: OctagonX,
+  tokens: KeyRound,
   full: HardDrive,
   timeout: Clock,
 };
@@ -54,6 +56,8 @@ const TILES: Readonly<Record<FaultKind, { readonly icon: LucideIcon; readonly la
   certificate: { icon: ShieldX, label: "Certificate failed" },
   volume: { icon: HardDrive, label: "Volume nearly full" },
   timeout: { icon: Clock, label: "Soft timeout" },
+  expiring: { icon: KeyRound, label: "API token expiring" },
+  expired: { icon: KeyRound, label: "API token expired" },
   operation: { icon: TriangleAlert, label: "Needs attention" },
 };
 
@@ -145,11 +149,13 @@ interface DrawerUnit {
 
 /** Acknowledge, or Resolve once acknowledged; nothing for whoever may only read the alert. */
 function Settle({ alert }: { readonly alert: NonNullable<Fault["alert"]> }) {
-  const node = alert.scope === "node";
+  const { scope } = alert;
   const gate = useCapability(
-    node
+    scope === "node"
       ? { action: "node.alerts.update", targets: { resource: alert.id } }
-      : { action: "alert.update", targets: { scope: alert.scope, resource: alert.id } },
+      : scope.startsWith("person:")
+        ? { action: "alert.updateOwn", targets: { resource: alert.id } }
+        : { action: "alert.update", targets: { scope, resource: alert.id } },
   );
   const acknowledge = useAcknowledgeAlert();
   const resolve = useResolveAlert();
@@ -279,6 +285,25 @@ function TimeoutText({ fault }: { readonly fault: Fault }) {
   );
 }
 
+function TokenText({ fault }: { readonly fault: Fault }) {
+  const until = text(fault.alert?.detail["expiresAt"]);
+  if (fault.kind === "expired") {
+    return (
+      <>
+        Expired{until === null ? "" : " "}
+        {until === null ? null : <Time at={until} />}. Whatever used it can no longer sign in: mint
+        another and revoke this one.
+      </>
+    );
+  }
+  return (
+    <>
+      Expires{until === null ? " soon" : " "}
+      {until === null ? null : <Time at={until} />}. Extend it, or mint another and revoke this one.
+    </>
+  );
+}
+
 function Explanation({ fault, kind }: { readonly fault: Fault; readonly kind: FaultKind }) {
   switch (kind) {
     case "oom":
@@ -298,6 +323,9 @@ function Explanation({ fault, kind }: { readonly fault: Fault; readonly kind: Fa
       );
     case "timeout":
       return <TimeoutText fault={fault} />;
+    case "expiring":
+    case "expired":
+      return <TokenText fault={fault} />;
     case "operation":
       return <>{fault.operation?.error ?? "Stopped part-way and needs a decision."}</>;
   }
@@ -317,6 +345,28 @@ const operationTarget = (org: string, fault: Fault) =>
       ? paths.history(org)
       : paths.project(org, fault.project, "history");
 
+/** Where a fault's Open button leads: the page that holds what it is about. */
+const targetOf = (org: string, fault: Fault, kind: FaultKind): string | null => {
+  switch (kind) {
+    case "backup":
+    case "volume":
+      return fault.project === null ? null : paths.project(org, fault.project, "volumes");
+    case "certificate":
+      return certificateTarget(org, fault);
+    case "operation":
+      return operationTarget(org, fault);
+    case "expiring":
+    case "expired": {
+      const token = text(fault.alert?.detail["tokenId"]);
+      return token === null ? null : paths.token(token);
+    }
+    case "crash":
+    case "oom":
+    case "timeout":
+      return fault.unit === null ? null : paths.server(org, fault.unit);
+  }
+};
+
 function Primary({
   org,
   fault,
@@ -324,24 +374,17 @@ function Primary({
   onNavigate,
 }: Act & { readonly org: string; readonly fault: Fault; readonly kind: FaultKind }) {
   const unit = fault.unit;
-  const label = `Open ${fault.subject}`;
   if ((kind === "oom" || kind === "crash") && unit !== null) {
     const Action = kind === "oom" ? ChangeMemory : StartUnit;
     return <Action org={org} unit={unit} name={fault.subject} onNavigate={onNavigate} />;
   }
-  const to =
-    kind === "backup" || kind === "volume"
-      ? fault.project === null
-        ? null
-        : paths.project(org, fault.project, "volumes")
-      : kind === "certificate"
-        ? certificateTarget(org, fault)
-        : kind === "operation"
-          ? operationTarget(org, fault)
-          : unit === null
-            ? null
-            : paths.server(org, unit);
-  return to === null ? null : <OpenButton to={to} label={label} onNavigate={onNavigate} />;
+  const to = targetOf(org, fault, kind);
+  if (to === null) return null;
+  return (
+    <OpenButton to={to} label={`Open ${fault.subject}`} onNavigate={onNavigate}>
+      {kind === "expiring" ? "Extend" : "Open"}
+    </OpenButton>
+  );
 }
 
 function Drawer({
@@ -366,6 +409,7 @@ function Drawer({
 const TONES: Readonly<Record<FaultGroup, string>> = {
   halted: "bg-destructive/15 text-destructive-foreground",
   failed: "bg-destructive/15 text-destructive-foreground",
+  tokens: "bg-warning/15 text-warning",
   full: "bg-warning/15 text-warning",
   timeout: "bg-warning/15 text-warning",
 };

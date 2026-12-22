@@ -111,6 +111,31 @@ describe("TokenPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("extends a live token from its page, sending only the new expiry", async () => {
+    const expiring = { ...DEPLOY, expiresAt: "2099-01-01T00:00:00.000Z" };
+    const page = await open(`/account/tokens/${TOKEN}`, () => json(expiring), expiring);
+    await until(() => expect(page.button("Extend")).toBeDefined());
+    await act(async () => page.button("Extend")?.click());
+    const confirm = () =>
+      [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+        (each) => each.textContent?.trim() === "Extend",
+      );
+    await until(() => expect(confirm()).toBeDefined());
+    expect(document.body.textContent).toContain("counted from now");
+    await act(async () => confirm()?.click());
+    await until(() => expect(page.sent).toHaveLength(1));
+    expect(page.sent).toEqual([{ expiresAt: expect.any(String) }]);
+    await page.unmount();
+    document.body.innerHTML = "";
+  });
+
+  it("offers no Extend for a token that never expires", async () => {
+    const page = await open(`/account/tokens/${TOKEN}`);
+    await until(() => expect(page.host.textContent).toContain("Never"));
+    expect(page.button("Extend")).toBeUndefined();
+    await page.unmount();
+  });
+
   it("offers nothing to add to a token that follows its owner, and says what it holds", async () => {
     const mine = { ...DEPLOY, grants: [], followsOwner: true };
     const asked = await open(link([`files.write:${UNIT}`]), undefined, mine);

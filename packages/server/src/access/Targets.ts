@@ -98,6 +98,7 @@ export type ActionTargets = {
   readonly "power.startNew": Project;
   /** Where the alert is filed, or the project of a deleted unit it was filed on. */
   readonly "alert.update": InTenant & Row<Ids.AlertId>;
+  readonly "alert.updateOwn": Row<Ids.AlertId>;
   readonly "files.read": Unit;
   readonly "files.write": Unit;
   /** Checked alongside `files.write` when the change removes a file or a folder with all in it. */

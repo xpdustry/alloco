@@ -1074,6 +1074,8 @@ describe("access/PermissionRules cases", () => {
       "session.revoke",
       "invite.accept",
       "pin.update",
+      // An alert on their own account, such as about their tokens.
+      "alert.updateOwn",
     ] as const;
     // And a way in as somebody who exists: refused to every token, allowed to whoever covers them.
     const noToken = [...personOnly, "person.resetPassword", "person.view"] as const;

@@ -245,6 +245,8 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "power.startNew": on("power.control", "project"),
   // Acknowledging or resolving an alert: whoever operates what it is filed on.
   "alert.update": on("power.control"),
+  // An alert on someone's own account, such as about their tokens: theirs alone, as those are.
+  "alert.updateOwn": PERSON,
   "files.read": onUnit("files.read"),
   "files.write": onUnit("files.write"),
   "files.remove": onUnit("files.write"),

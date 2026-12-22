@@ -2,8 +2,12 @@
  * Reads of the alerts a caller may see, and the two things a caller does to one: acknowledge it
  * and resolve it. Whoever may read operations on an alert's scope reads it; changing it takes
  * `power.control` where it is filed, or the node's own rule for an alert about the node.
+ *
+ * An alert filed on a person's own account is theirs alone, as their tokens are: they read it and
+ * change it signed in as themselves. A token of theirs reads only the one about itself, and
+ * someone seeing the node as them reads none.
  */
-import { Access, type Alerts as Wire, Ids, Runtime } from "@alloco/contract";
+import { Access, Alerts as Wire, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -31,12 +35,13 @@ import {
   type Filed,
   newestPerScope,
   type Page,
+  pageOver,
   readsOperationsOn,
   scopedPage,
 } from "./OperationQueries.ts";
 
 interface AlertFilter {
-  readonly scope?: Runtime.Place | undefined;
+  readonly scope?: Wire.AlertScope | undefined;
   readonly state?: Wire.AlertState | undefined;
   readonly before?: Ids.AlertId | undefined;
   readonly limit: number;
@@ -67,9 +72,22 @@ export class AlertQueries extends Context.Service<AlertQueries, Shape>()(
 
 const ALERTS: Filed = { table: "alert", scope: "scope", at: "raised_at", tie: "id" };
 const IdRow = Schema.Struct({ id: Ids.AlertId });
-const ScopeRow = Schema.Struct({ scope: Runtime.Place });
+const FiledRow = Schema.Struct({ scope: Wire.AlertScope, subject: Schema.String });
 
-const loadPage = (filter: AlertFilter) => (allowedJson: string, limit: number) =>
+/** The caller's own account, where its alerts are filed: none for someone seeing it as another. */
+const ownScope = (viewer: Viewer) =>
+  viewer.viewing === null ? (`person:${viewer.actor.personId}` as const) : undefined;
+
+type Personal = Extract<Wire.AlertScope, `person:${string}`>;
+
+const isPersonal = (scope: string): scope is Personal => scope.startsWith("person:");
+
+/** Whether `viewer` reads the alert about `subject` filed on `scope`, a person's own account. */
+const readsPersonal = (viewer: Viewer, scope: string, subject: string) =>
+  scope === ownScope(viewer) &&
+  (viewer.actor.kind === "person" || subject === `token:${viewer.actor.tokenId}`);
+
+const loadPage = (filter: AlertFilter, viewer: Viewer) => (allowedJson: string, limit: number) =>
   SqlClient.SqlClient.use((sql) =>
     Effect.gen(function* () {
       const state =
@@ -78,13 +96,24 @@ const loadPage = (filter: AlertFilter) => (allowedJson: string, limit: number) =
           : filter.state === "open"
             ? sql`i.resolved_at IS NULL`
             : sql`i.resolved_at IS NOT NULL`;
-      const ids = yield* newestPerScope(ALERTS, allowedJson, filter.before, state, limit);
+      // A token reads of its owner's own alerts only the ones about itself.
+      const personal =
+        viewer.actor.kind === "token"
+          ? sql`(i.scope NOT GLOB 'person:*' OR i.subject = ${`token:${viewer.actor.tokenId}`})`
+          : sql`1 = 1`;
+      const ids = yield* newestPerScope(
+        ALERTS,
+        allowedJson,
+        filter.before,
+        sql.and([state, personal]),
+        limit,
+      );
       if (Option.isNone(ids)) return [];
       return yield* sql`
-        SELECT a.id FROM json_each(${allowedJson}) AS s
-        JOIN alert a ON a.id IN (${ids.value})
-        ORDER BY a.raised_at DESC, a.id DESC LIMIT ${limit}
-      `.pipe(Rows.all(IdRow));
+          SELECT a.id FROM json_each(${allowedJson}) AS s
+          JOIN alert a ON a.id IN (${ids.value})
+          ORDER BY a.raised_at DESC, a.id DESC LIMIT ${limit}
+        `.pipe(Rows.all(IdRow));
     }),
   );
 
@@ -118,12 +147,16 @@ const seesOf =
  */
 const weighedOn = Effect.fn("AlertQueries.weighedOn")(function* (viewer: Viewer, id: Ids.AlertId) {
   const sql = yield* SqlClient.SqlClient;
-  const found = yield* sql`SELECT scope FROM alert WHERE id = ${id}`.pipe(Rows.oneOption(ScopeRow));
-  if (Option.isNone(found) || !(yield* readsOperationsOn(viewer, found.value.scope))) {
-    return yield* NotFound.make({ resource: id });
-  }
-  const { scope } = found.value;
-  if (scope === "node") return scope;
+  const found = yield* sql`SELECT scope, subject FROM alert WHERE id = ${id}`.pipe(
+    Rows.oneOption(FiledRow),
+  );
+  if (Option.isNone(found)) return yield* NotFound.make({ resource: id });
+  const { scope, subject } = found.value;
+  const reads = isPersonal(scope)
+    ? readsPersonal(viewer, scope, subject)
+    : yield* readsOperationsOn(viewer, scope);
+  if (!reads) return yield* NotFound.make({ resource: id });
+  if (scope === "node" || isPersonal(scope)) return scope;
   const place = Access.parseScope(scope);
   if (place.kind !== "unit") return scope;
   const deleted = yield* deletedUnitProject(place.id);
@@ -139,7 +172,18 @@ const make = Effect.gen(function* () {
   const list: Shape["list"] = (principal, filter) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
-        const page = yield* scopedPage(viewer, filter.scope, loadPage(filter), filter.limit);
+        const own = ownScope(viewer);
+        const load = loadPage(filter, viewer);
+        const page =
+          filter.scope !== undefined && isPersonal(filter.scope)
+            ? yield* pageOver(filter.scope === own ? [own] : [], load, filter.limit)
+            : yield* scopedPage(
+                viewer,
+                filter.scope,
+                load,
+                filter.limit,
+                filter.scope === undefined && own !== undefined ? [own] : [],
+              );
         const items = yield* Alerts.byIds(
           Arr.map(page.items, (row) => row.id),
           seesOf(viewer),
@@ -181,8 +225,11 @@ const make = Effect.gen(function* () {
           if (Option.isNone(after)) return yield* NotFound.make({ resource: id });
           return { result: after.value, events };
         });
-        return yield* scope === "node"
-          ? authorizer.run(principal, "node.alerts.update", { resource: id }, apply)
+        if (scope === "node") {
+          return yield* authorizer.run(principal, "node.alerts.update", { resource: id }, apply);
+        }
+        return yield* isPersonal(scope)
+          ? authorizer.run(principal, "alert.updateOwn", { resource: id }, apply)
           : authorizer.run(principal, "alert.update", { scope, resource: id }, apply);
       });
 

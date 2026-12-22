@@ -125,6 +125,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "power.update": ["target = power.update"],
   "power.startNew": ["project = power.control"],
   "alert.update": ["target = power.control"],
+  "alert.updateOwn": ["person"],
   "files.read": ["target = files.read"],
   "files.write": ["target = files.write"],
   "files.remove": ["target = files.write"],

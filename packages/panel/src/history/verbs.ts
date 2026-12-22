@@ -408,7 +408,14 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
           : null,
     ),
   "access.token.updated": (d) =>
-    access(d["grantsChanged"] === true ? `Changed grants for ${token(d)}` : `Renamed ${token(d)}`),
+    access(
+      d["grantsChanged"] === true
+        ? `Changed grants for ${token(d)}`
+        : typeof d["expires"] === "string"
+          ? `Changed when ${token(d)} expires`
+          : `Renamed ${token(d)}`,
+      d["expires"] === "never" ? "Never expires" : null,
+    ),
   "access.token.revoked": (d) => access(`Revoked ${token(d)}`),
   "access.exec.lost": execLost,
   "person.created": () => said("Created an account", "", "person", "plain"),

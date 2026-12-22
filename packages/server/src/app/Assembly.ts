@@ -52,6 +52,7 @@ import * as UnitSteps from "#lifecycle/UnitSteps.ts";
 import * as VolumeWatch from "#lifecycle/VolumeWatch.ts";
 import * as McpServer from "#mcp/Server.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as TokenExpiry from "#ops/TokenExpiry.ts";
 import * as Files from "#storage/Files.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
 import type * as LoginThrottle from "#system/LoginThrottle.ts";
@@ -215,7 +216,7 @@ export const buildDomain = <
   );
   const retention = Retention.layer({ volumesDir: node.volumesDir });
   const discord = DiscordDelivery.layer.pipe(Layer.provide(platform.discord));
-  return Layer.mergeAll(scheduler, VolumeWatch.layer, retention, discord).pipe(
+  return Layer.mergeAll(scheduler, VolumeWatch.layer, TokenExpiry.layer, retention, discord).pipe(
     Layer.provideMerge(services),
     // Placed below EngineWatcher and above OperationRunner.
     Layer.provideMerge(Builds.layer),
@@ -339,6 +340,7 @@ export const background = Layer.effectDiscard(
     yield* (yield* Backups.Backups).dropUnfinishedUploads;
     yield* scheduler.start;
     yield* (yield* VolumeWatch.VolumeWatch).start;
+    yield* (yield* TokenExpiry.TokenExpiry).start;
     yield* systemBackups.schedule;
     yield* (yield* Retention.Retention).start;
     yield* (yield* DiscordDelivery.DiscordDelivery).start;

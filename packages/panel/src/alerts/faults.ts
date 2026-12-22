@@ -8,14 +8,15 @@ import { humanize } from "../operations/words.ts";
 type Alert = Schemas["Alert"];
 type Operation = Schemas["Operation"];
 
-export type FaultGroup = "halted" | "failed" | "full" | "timeout";
+export type FaultGroup = "halted" | "failed" | "tokens" | "full" | "timeout";
 
 /** Most severe first. */
-const GROUPS: ReadonlyArray<FaultGroup> = ["halted", "failed", "full", "timeout"];
+const GROUPS: ReadonlyArray<FaultGroup> = ["halted", "failed", "tokens", "full", "timeout"];
 
 export const GROUP_LABELS: Readonly<Record<FaultGroup, string>> = {
   halted: "Halted",
   failed: "Failed",
+  tokens: "API tokens",
   full: "Nearly full",
   timeout: "Soft timeout",
 };
@@ -28,6 +29,8 @@ export type FaultKind =
   | "certificate"
   | "volume"
   | "timeout"
+  | "expiring"
+  | "expired"
   | "operation";
 
 export interface Fault {
@@ -37,7 +40,7 @@ export interface Fault {
   /** What the fault is about: a server, a volume or a hostname. */
   readonly subject: string;
   readonly mono: boolean;
-  /** Where it lives, quietly under the title: a project, a server, or the node. */
+  /** Where it lives, quietly under the title: a project, a server, the node, or your account. */
   readonly place: string | null;
   readonly at: string;
   readonly unit: string | null;
@@ -60,6 +63,8 @@ const KIND_GROUPS: Readonly<Record<Alert["kind"], FaultGroup>> = {
   certificate_failed: "failed",
   volume_near_full: "full",
   dependency_ready_timeout: "timeout",
+  token_expiring: "tokens",
+  token_expired: "tokens",
 };
 
 const KINDS: Readonly<Record<Alert["kind"], FaultKind>> = {
@@ -68,6 +73,8 @@ const KINDS: Readonly<Record<Alert["kind"], FaultKind>> = {
   certificate_failed: "certificate",
   volume_near_full: "volume",
   dependency_ready_timeout: "timeout",
+  token_expiring: "expiring",
+  token_expired: "expired",
 };
 
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
@@ -81,6 +88,8 @@ const subjectOf = (alert: Alert, unit: string | null, names: Names): string => {
   if (alert.kind === "certificate_failed") return after("domain:", alert.subject) ?? alert.subject;
   if (alert.kind === "backup_failed" || alert.kind === "volume_near_full")
     return text(alert.detail["volume"]) ?? "A volume";
+  if (alert.kind === "token_expiring" || alert.kind === "token_expired")
+    return text(alert.detail["token"]) ?? "An API token";
   return (
     (unit === null ? undefined : names.units.get(unit)?.name) ??
     text(alert.detail["unit"]) ??
@@ -92,14 +101,16 @@ export const alertFault = (alert: Alert, names: Names): Fault => {
   const unit = after("unit:", alert.subject) ?? after("unit:", alert.scope);
   const project = after("project:", alert.scope);
   const certificate = alert.kind === "certificate_failed";
+  const personal = alert.scope.startsWith("person:");
   return {
     key: alert.id,
     kind: KINDS[alert.kind],
     group: KIND_GROUPS[alert.kind],
     subject: subjectOf(alert, unit, names),
-    mono: certificate,
-    place:
-      certificate && alert.scope === "node"
+    mono: certificate || personal,
+    place: personal
+      ? "Your account"
+      : certificate && alert.scope === "node"
         ? "Node"
         : certificate && unit !== null
           ? (names.units.get(unit)?.name ?? placeOf(unit, project, names))
@@ -155,6 +166,10 @@ export const whatOf = (fault: Fault): string => {
       return "nearly full";
     case "timeout":
       return `started without ${fault.alert === null ? "a dependency" : startedWithout(fault.alert)}`;
+    case "expiring":
+      return "expires soon";
+    case "expired":
+      return "expired";
     case "operation":
       return fault.operation === null
         ? "needs attention"

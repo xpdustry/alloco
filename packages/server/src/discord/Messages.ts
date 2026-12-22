@@ -56,6 +56,9 @@ const KINDS: Readonly<Record<Alerts.AlertKind, string>> = {
   certificate_failed: "Certificate failed",
   volume_near_full: "Volume nearly full",
   dependency_ready_timeout: "Started without its dependencies",
+  // Filed on a person's own account, never on an organisation's: no webhook is sent these.
+  token_expiring: "API token expiring",
+  token_expired: "API token expired",
 };
 
 /** People's text, shown as written: no markdown, links, mentions, emoji names or line breaks. */

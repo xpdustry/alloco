@@ -11,6 +11,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { Invalid, NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
@@ -41,9 +42,9 @@ interface Shape {
     principal: PrincipalLoader.Principal,
   ) => Effect.Effect<Seen<ReadonlyArray<Access.AgentToken>>, ReadFailure<Forbidden | NotFound>>;
   /**
-   * Renames a live token or replaces its grants, adding none beyond what its owner holds. Those it
-   * keeps are kept as they are, though they give nothing its owner lost. Only a person does.
-   * A token that follows its owner holds no grants, and is never given some.
+   * Renames a live token, replaces its grants, or changes its expiry, adding no grant beyond what
+   * its owner holds. Those it keeps are kept as they are, though they give nothing its owner lost.
+   * Only a person does. A token that follows its owner holds no grants, and is never given some.
    */
   readonly update: (
     principal: PrincipalLoader.Principal,
@@ -168,17 +169,22 @@ const end = Effect.fn("Tokens.end")(function* (
   actor: Access.Actor,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`UPDATE token SET revoked_at = ${now} WHERE id = ${token}`;
-  // Tokens once minted others; whatever one minted ends with it.
-  const descendants = yield* sql`
-    WITH RECURSIVE minted (id) AS (
-      SELECT id FROM token WHERE parent_token_id = ${token}
-      UNION SELECT t.id FROM token t JOIN minted ON t.parent_token_id = minted.id
-    )
-    UPDATE token SET revoked_at = ${now}
-    WHERE id IN (SELECT id FROM minted) AND revoked_at IS NULL
-    RETURNING id
-  `.pipe(Rows.all(TokenIdRow));
+  // Revoking ends the token's alerts, in a trigger: told here, so its owner's bell clears.
+  const [descendants, alerts] = yield* EndedAlerts.during(
+    Effect.gen(function* () {
+      yield* sql`UPDATE token SET revoked_at = ${now} WHERE id = ${token}`;
+      // Tokens once minted others; whatever one minted ends with it.
+      return yield* sql`
+        WITH RECURSIVE minted (id) AS (
+          SELECT id FROM token WHERE parent_token_id = ${token}
+          UNION SELECT t.id FROM token t JOIN minted ON t.parent_token_id = minted.id
+        )
+        UPDATE token SET revoked_at = ${now}
+        WHERE id IN (SELECT id FROM minted) AND revoked_at IS NULL
+        RETURNING id
+      `.pipe(Rows.all(TokenIdRow));
+    }),
+  );
   const events = yield* Effect.forEach(
     [token, ...Arr.map(descendants, (row) => row.id)],
     (tokenId) => rightsChanged({ scope: `person:${owner}`, resourceId: tokenId }),
@@ -191,7 +197,7 @@ const end = Effect.fn("Tokens.end")(function* (
     verb: "access.token.revoked",
     detail: { tokenId: token, descendants: String(descendants.length) },
   });
-  return [...events, filed];
+  return [...events, ...alerts, filed];
 });
 
 const make = Effect.gen(function* () {
@@ -282,7 +288,24 @@ const make = Effect.gen(function* () {
             pointer: "/grants",
           });
         }
-        yield* sql`UPDATE token SET name = coalesce(${input.name ?? null}, name) WHERE id = ${resource}`;
+        const expiresAt =
+          input.expiresAt === undefined || input.expiresAt === null
+            ? null
+            : input.expiresAt.epochMilliseconds;
+        if (expiresAt !== null && expiresAt <= now) {
+          return yield* Invalid.make({
+            code: "invalid_expiry",
+            detail:
+              "The expiry is in the past: give a later date, or null for a token that never expires.",
+            pointer: "/expiresAt",
+          });
+        }
+        const expires = input.expiresAt !== undefined;
+        yield* sql`
+          UPDATE token SET name = coalesce(${input.name ?? null}, name),
+            expires_at = CASE WHEN ${expires ? 1 : 0} = 1 THEN ${expiresAt} ELSE expires_at END
+          WHERE id = ${resource}
+        `;
         if (grants !== undefined) {
           yield* sql`DELETE FROM token_grant WHERE token_id = ${resource}`;
           yield* insertGrants(resource, grants, now);
@@ -304,6 +327,12 @@ const make = Effect.gen(function* () {
             tokenId: resource,
             grantsChanged: grants !== undefined,
             grants: String(updated.grants.length),
+            ...(expires
+              ? {
+                  expires:
+                    updated.expiresAt === null ? "never" : DateTime.formatIso(updated.expiresAt),
+                }
+              : {}),
           },
         });
         return { result: updated, events: [...changed, filed] };

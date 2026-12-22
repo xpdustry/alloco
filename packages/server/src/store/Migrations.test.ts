@@ -1376,4 +1376,71 @@ keyPatches:
       );
     }),
   );
+
+  it.effect(
+    "files alerts on a person's own account, keeping every alert and what Discord showed",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 31);
+        const alert = (id: number, scope: string, subject: string) =>
+          `INSERT INTO alert (id, kind, severity, scope, subject, summary, raised_at, last_raised_at)
+           VALUES ('alr_0000000000000000000000000${id}', 'volume_near_full', 'warning',
+             '${scope}', '${subject}', 'Close to full.', ${id}, ${id})`;
+        const ada = "per_00000000000000000000000001";
+        withFile(file, (db) => {
+          for (const statement of SEED) db.exec(statement);
+          db.exec(
+            alert(1, "unit:unt_00000000000000000000000001", "unit:unt_00000000000000000000000001"),
+          );
+          db.exec(
+            `INSERT INTO integration (id, organisation_id, name, kind, address, created_at, updated_at)
+           VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'hook',
+             'cloudflare', 'example.com', 3, 3)`,
+          );
+          db.exec(
+            `INSERT INTO discord_message
+             (integration_id, alert_id, message_id, sent_state, sent_occurrences)
+           VALUES ('int_00000000000000000000000001', 'alr_00000000000000000000000001', 'm1',
+             'open', 1)`,
+          );
+          assert.throws(() => db.exec(alert(2, `person:${ada}`, "token:t")), /CHECK/u);
+        });
+        const triggers = `SELECT name, sql FROM sqlite_master
+        WHERE type = 'trigger' AND sql LIKE '%alert%' ORDER BY name`;
+        const before = rowsOf(file, triggers);
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        withFile(file, (db) => {
+          db.exec(
+            `INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
+           VALUES ('tok_00000000000000000000000001', '${ada}', 'ci', 'h', 1, 9)`,
+          );
+          db.exec(alert(2, `person:${ada}`, "token:tok_00000000000000000000000001"));
+          db.exec(`UPDATE token SET revoked_at = 5 WHERE id = 'tok_00000000000000000000000001'`);
+        });
+        assert.deepStrictEqual(
+          rowsOf(file, triggers).filter((row) => row["name"] !== "token_retire_alerts"),
+          before,
+          "every trigger that ends alerts is put back as it was",
+        );
+        assert.deepStrictEqual(
+          rowsOf(file, "SELECT id, scope, resolved_at FROM alert ORDER BY id"),
+          [
+            {
+              id: "alr_00000000000000000000000001",
+              scope: "unit:unt_00000000000000000000000001",
+              resolved_at: null,
+            },
+            { id: "alr_00000000000000000000000002", scope: `person:${ada}`, resolved_at: 5 },
+          ],
+          "a revoked token ends its alerts",
+        );
+        assert.deepStrictEqual(rowsOf(file, "SELECT alert_id, message_id FROM discord_message"), [
+          { alert_id: "alr_00000000000000000000000001", message_id: "m1" },
+        ]);
+      }),
+  );
 });

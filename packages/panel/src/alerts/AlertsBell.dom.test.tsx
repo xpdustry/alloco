@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { MeContext } from "../navigation/me.ts";
 import { answerChecks, json, until, press } from "../test/dom.ts";
+import { ADA } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { AlertsBell } from "./AlertsBell.tsx";
 
@@ -56,13 +58,27 @@ const BACKUP = alert({
   lastRaisedAt: at(120),
 });
 
+const TOKEN = "tok_01m83gn9e8ef7bz15dxksj99sv";
+const EXPIRING = alert({
+  id: "alr_01m83gn9e8ef7bz15dxksj99s4",
+  kind: "token_expiring",
+  severity: "warning",
+  scope: `person:${ADA.person.id}`,
+  subject: `token:${TOKEN}`,
+  summary: "Your API token deploy-bot expires on 2026-12-12.",
+  detail: { token: "deploy-bot", tokenId: TOKEN, expiresAt: "2026-12-12T12:00:00.000Z" },
+  lastRaisedAt: at(30),
+});
+
 interface Node {
   readonly alerts: ReadonlyArray<Schemas["Alert"]>;
+  /** Those filed on the signed-in person's own account. */
+  readonly own?: ReadonlyArray<Schemas["Alert"]>;
   readonly allowed: ReadonlyArray<string>;
   readonly runs?: ReadonlyArray<Partial<Schemas["UnitRun"]>>;
 }
 
-const mount = async ({ alerts, allowed, runs = [] }: Node) => {
+const mount = async ({ alerts, own = [], allowed, runs = [] }: Node) => {
   const posted: Array<string> = [];
   const requested: Array<string> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -79,7 +95,11 @@ const mount = async ({ alerts, allowed, runs = [] }: Node) => {
         "Requires Start, stop, restart and resolve alerts.",
       );
     }
-    if (path === "/v1/alerts") return json({ cursor: "c1", alerts, nextBefore: null });
+    if (path === "/v1/alerts") {
+      const scope = new URL(request.url).searchParams.get("scope") ?? "";
+      const listed = scope.startsWith("person:") ? own : alerts;
+      return json({ cursor: "c1", alerts: listed, nextBefore: null });
+    }
     if (path === "/v1/operations") return json({ cursor: "c1", operations: [], nextBefore: null });
     if (path.startsWith("/v1/operations/")) {
       return new Response(JSON.stringify({ title: "Not found", status: 404 }), {
@@ -108,9 +128,11 @@ const mount = async ({ alerts, allowed, runs = [] }: Node) => {
   await act(async () => {
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
-        <TooltipProvider>
-          <AlertsBell org={ORG} />
-        </TooltipProvider>
+        <MeContext value={ADA}>
+          <TooltipProvider>
+            <AlertsBell org={ORG} />
+          </TooltipProvider>
+        </MeContext>
       </QueryClientProvider>,
     );
   });
@@ -274,6 +296,26 @@ describe("AlertsBell", () => {
     await press(bell.row("website"));
     await until(() => expect(document.body.textContent).toContain("Acknowledged"));
     expect(bell.button("Resolve")).toBeUndefined();
+    await bell.unmount();
+  });
+
+  it("lists the person's own expiring tokens beside the organisation's faults, with Extend", async () => {
+    const bell = await mount({ alerts: [WAITED], own: [EXPIRING], allowed: ["alert.updateOwn"] });
+    await until(() => expect(bell.bell()?.getAttribute("aria-label")).toBe("2 active alerts"));
+    await bell.open();
+    await until(() => expect(bell.rows()).toHaveLength(2));
+    const groups = [...document.body.querySelectorAll("section h4")].map((each) =>
+      each.textContent?.trim(),
+    );
+    expect(groups).toEqual(["API tokens", "Soft timeout"]);
+    expect(bell.row("deploy-bot")?.textContent).toContain("expires soon");
+    expect(bell.row("deploy-bot")?.textContent).toContain("Your account");
+    await press(bell.row("deploy-bot"));
+    await until(() => expect(bell.button("Extend")).toBeDefined());
+    expect(document.body.textContent).toContain("Extend it, or mint another and revoke this one.");
+    await until(() => expect(bell.button("Acknowledge")).toBeDefined());
+    await press(bell.button("Acknowledge"));
+    await until(() => expect(bell.posted).toEqual([`/v1/alerts/${EXPIRING.id}/acknowledge`]));
     await bell.unmount();
   });
 });

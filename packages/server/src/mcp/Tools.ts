@@ -964,7 +964,7 @@ export const definitions = [
     success: changed(Gateway.DomainSettings),
   }),
   tool("alloco_alerts_list", READS, {
-    description: `List visible alerts, newest first. These include dependency timeouts (\`dependency_ready_timeout\`), halted crash loops (\`crash_loop_halted\`) failed backups or certificates, and volumes close to their limit (\`volume_near_full\`). ${AT_MOST_ONE_PLACE}. \`state\` defaults to \`open\`. Check \`occurrences\` for repeats and \`acknowledgedAt\` to see if someone acknowledged the alert. Use alloco_alert_update to acknowledge or resolve it. Pass \`nextBefore\` as \`before\` for older alerts (default ${ALERT_PAGE.default}, max ${ALERT_PAGE.max}).`,
+    description: `List visible alerts, newest first. These include dependency timeouts (\`dependency_ready_timeout\`), halted crash loops (\`crash_loop_halted\`) failed backups or certificates, and volumes close to their limit (\`volume_near_full\`). An API token warns its owner before it expires (\`token_expiring\`) and once it has (\`token_expired\`), filed on \`person:<id>\`: a token sees only those about itself. ${AT_MOST_ONE_PLACE}. \`state\` defaults to \`open\`. Check \`occurrences\` for repeats and \`acknowledgedAt\` to see if someone acknowledged the alert. Use alloco_alert_update to acknowledge or resolve it. Pass \`nextBefore\` as \`before\` for older alerts (default ${ALERT_PAGE.default}, max ${ALERT_PAGE.max}).`,
     parameters: Schema.Struct({
       ...PlaceParams,
       state: Schema.optionalKey(
@@ -980,7 +980,7 @@ export const definitions = [
     success: Alerts.AlertList,
   }),
   tool("alloco_alert_update", writes({ destructive: false, idempotent: true }), {
-    description: `Acknowledge an alert (you saw it; it stays open until its cause ends) or resolve it by hand (a later occurrence raises a new one). Returns the alert as \`result\`. Either needs \`power.control\` where the alert is filed (\`alert.update\` on its \`scope\`), and for an alert on \`node\` \`node.settings\` (\`node.alerts.update\`); reading the alert alone is not enough.`,
+    description: `Acknowledge an alert (you saw it; it stays open until its cause ends) or resolve it by hand (a later occurrence raises a new one). Returns the alert as \`result\`. Either needs \`power.control\` where the alert is filed (\`alert.update\` on its \`scope\`), and for an alert on \`node\` \`node.settings\` (\`node.alerts.update\`); reading the alert alone is not enough. An alert on \`person:<id>\` is its owner's to change, signed in rather than through a token.`,
     parameters: Schema.Struct({
       alertId: Ids.AlertId.annotate({ description: "Alert ID (alr_...) from alloco_alerts_list." }),
       action: Schema.Literals(["acknowledge", "resolve"]),
