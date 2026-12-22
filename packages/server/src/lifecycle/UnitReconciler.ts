@@ -1010,24 +1010,40 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     );
   });
 
-  /** One pass: read, decide, record, then act (at most one Docker action, after the commit). */
-  const pass = (unitId: Ids.UnitId) =>
+  /**
+   * One pass: read, decide, record, then act (at most one Docker action, after the commit).
+   *
+   * A `woken` pass is one the unit's loop runs untraced: every server is woken every 30 s, so one
+   * that finds nothing to do leaves no trace, or those would be most of what an idle node sends.
+   * It starts its own trace once it has decided to do something.
+   */
+  const pass = (unitId: Ids.UnitId, woken = false) =>
     Effect.suspend(() => {
       const tellSeen = takeUnseen(unitId);
-      return passing(unitId, tellSeen).pipe(
+      return passing(unitId, tellSeen, woken).pipe(
         Metrics.timed(Metrics.reconcileDuration),
         Effect.ensuring(tellSeen),
       );
     });
 
+  /** Runs `effect` in a trace of its own, out of the untraced pass the unit's loop runs. */
+  const ownWakeTrace = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.withSpan("UnitReconciler.wakePass", { root: true }),
+      Effect.withTracerEnabled(true),
+    );
+
   const passing = Effect.fn("UnitReconciler.pass")(function* (
     unitId: Ids.UnitId,
     tellSeen: Effect.Effect<void>,
+    woken: boolean,
   ) {
+    const traced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      woken ? ownWakeTrace(effect) : effect;
     const readAt = yield* now;
     const found = yield* readDb.read(ReconcileRows.read(unitId, memoryOf, readAt));
     if (Option.isNone(found)) {
-      yield* forget(unitId);
+      yield* traced(forget(unitId));
       return null;
     }
     const read = found.value;
@@ -1040,50 +1056,56 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     const moved = (seen?.containerId ?? null) !== read.appliedContainerId;
     const quiet = Decisions.isQuiet(plan);
     const admits = entersWait(read, plan, memory);
-    if (!quiet || read.unconfirmed || moved) {
-      const runId = yield* Ids.make("run");
-      const budget: { over: BudgetExceeded | null } = { over: null };
-      yield* recordFor(
-        unitId,
-        Effect.gen(function* () {
-          budget.over = admits ? yield* overBudget(unitId) : null;
-          if (budget.over !== null) return [];
-          return yield* ReconcileRows.record({
-            read,
-            plan,
-            holder: seen?.containerId ?? null,
-            at: clock.wall,
-            runId,
-            spanOf: spanOf(unitId),
-          });
-        }),
-      );
-      if (budget.over !== null) {
-        yield* startFailed(unitId, { reuse: false, operationId: null }, budget.over);
-        yield* tellSeen;
-        return { ...plan, wakeAt: memoryOf(unitId).due };
+    // A woken pass that would only find what the last one found starts no trace.
+    const idle =
+      quiet && !read.unconfirmed && !moved && plan.action._tag === "none" && !plan.healthy;
+    const rest = Effect.gen(function* () {
+      if (!quiet || read.unconfirmed || moved) {
+        const runId = yield* Ids.make("run");
+        const budget: { over: BudgetExceeded | null } = { over: null };
+        yield* recordFor(
+          unitId,
+          Effect.gen(function* () {
+            budget.over = admits ? yield* overBudget(unitId) : null;
+            if (budget.over !== null) return [];
+            return yield* ReconcileRows.record({
+              read,
+              plan,
+              holder: seen?.containerId ?? null,
+              at: clock.wall,
+              runId,
+              spanOf: spanOf(unitId),
+            });
+          }),
+        );
+        if (budget.over !== null) {
+          yield* startFailed(unitId, { reuse: false, operationId: null }, budget.over);
+          yield* tellSeen;
+          return { ...plan, wakeAt: memoryOf(unitId).due };
+        }
       }
-    }
-    if (plan.healthy && (yield* readDb.read(ReconcileRows.haltAlerted(unitId)))) {
-      yield* recordFor(unitId, ReconcileRows.resolveHalt(unitId, clock.wall));
-    }
-    // Only after the record commits: if it was refused, the next pass judges the same evidence
-    // again.
-    const planned = admits ? { ...plan.memory, admitted: true } : plan.memory;
-    memories.set(unitId, merged(memory, planned, memoryOf(unitId)));
-    // What a unit that starts after this one waits for may have changed.
-    if (plan.state !== null || plan.close !== null || plan.ready || plan.readyLate) {
-      yield* wakeWaiting;
-    }
-    // Report what woke the pass first, then what it decided.
-    yield* tellSeen;
-    if (!quiet) {
-      yield* trace(unitId, read, plan, seen);
-      yield* tellPlan(unitId, plan, clock.mono);
-    }
-    if (plan.action._tag !== "none") yield* Metrics.reconcileAction(plan.action._tag);
-    yield* act(unitId, read, plan);
-    return plan;
+      if (plan.healthy && (yield* readDb.read(ReconcileRows.haltAlerted(unitId)))) {
+        yield* recordFor(unitId, ReconcileRows.resolveHalt(unitId, clock.wall));
+      }
+      // Only after the record commits: if it was refused, the next pass judges the same evidence
+      // again.
+      const planned = admits ? { ...plan.memory, admitted: true } : plan.memory;
+      memories.set(unitId, merged(memory, planned, memoryOf(unitId)));
+      // What a unit that starts after this one waits for may have changed.
+      if (plan.state !== null || plan.close !== null || plan.ready || plan.readyLate) {
+        yield* wakeWaiting;
+      }
+      // Report what woke the pass first, then what it decided.
+      yield* tellSeen;
+      if (!quiet) {
+        yield* trace(unitId, read, plan, seen);
+        yield* tellPlan(unitId, plan, clock.mono);
+      }
+      if (plan.action._tag !== "none") yield* Metrics.reconcileAction(plan.action._tag);
+      yield* act(unitId, read, plan);
+      return plan;
+    });
+    return yield* idle ? rest : traced(rest);
   });
 
   /** A pass over the unit succeeded: the boot owes it no start once none is to come or under way. */
@@ -1095,8 +1117,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     });
 
   /** Runs one pass under the unit's lock; `false` once the unit is gone. Failed passes retry. */
-  const runPass = (unitId: Ids.UnitId) =>
-    settled(unitId, Effect.asSome(unitLocks.withKey(unitId, pass(unitId))));
+  const runPass = (unitId: Ids.UnitId, woken = false) =>
+    settled(unitId, Effect.asSome(unitLocks.withKey(unitId, pass(unitId, woken))), woken);
 
   /** Runs a pass unless one is running or a person's action holds the unit (it passes after). */
   const tryPass = (unitId: Ids.UnitId) =>
@@ -1108,6 +1130,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       Option.Option<Decisions.Plan | null>,
       Effect.Error<ReturnType<typeof pass>>
     >,
+    woken = false,
   ): Effect.Effect<boolean> =>
     passed.pipe(
       Effect.tap((done) =>
@@ -1124,8 +1147,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       Effect.map((done) =>
         Option.match(done, { onNone: () => true, onSome: (plan) => plan !== null }),
       ),
-      Effect.catch((error) =>
-        Effect.gen(function* () {
+      Effect.catch((error) => {
+        const report = Effect.gen(function* () {
           const count = (failures.get(unitId) ?? 0) + 1;
           failures.set(unitId, count);
           const delayMs = Math.min(RETRY_BASE_MS * 2 ** (count - 1), RETRY_MAX_MS);
@@ -1137,13 +1160,23 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
           yield* arm(unitId, (yield* now).mono + delayMs);
           yield* queue.passed(unitId);
           return true;
-        }),
-      ),
+        });
+        // A woken pass may have failed before it traced anything: its warning goes in a failed
+        // trace of its own, so that it has one to be found in.
+        return woken
+          ? report.pipe(
+              Effect.andThen(Effect.fail(error)),
+              ownWakeTrace,
+              Effect.orElseSucceed(() => true),
+            )
+          : report;
+      }),
     );
 
   /**
-   * Lives as long as its unit, so it has no span, and each woken pass starts its own trace: under
-   * one span, every pass the unit ever runs would join the trace of whoever first woke it.
+   * Lives as long as its unit, so it has no span, and each woken pass that acts starts its own
+   * trace: under one span, every pass the unit ever runs would join the trace of whoever first
+   * woke it.
    */
   const loop = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
     const queue = yield* wakeQueue(unitId);
@@ -1154,9 +1187,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       else if (due > mono) {
         yield* Effect.raceFirst(Queue.take(queue), Effect.sleep(Duration.millis(due - mono)));
       }
-      const ran = yield* runPass(unitId).pipe(
-        Effect.withSpan("UnitReconciler.wakePass", { root: true }),
-      );
+      const ran = yield* runPass(unitId, true).pipe(Effect.withTracerEnabled(false));
       if (!ran) return;
     }
   });

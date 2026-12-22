@@ -7,14 +7,18 @@
  */
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
+import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import { ContainerId } from "#engine/Objects.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import * as ContainerSpec from "#lifecycle/ContainerSpec.ts";
+import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { booted, created, IMAGE, setUp } from "./TestNode.ts";
@@ -29,11 +33,9 @@ const EVERY_MINUTE = IDLE_MINUTES;
  * one pass that lands on either end.
  */
 const PASSES: Readonly<Record<string, number>> = {
-  // Each server, every 30 s: the watcher has every one reconciled. A run also counts as healthy
-  // once. This row is what an idle node's traces grow with.
-  "UnitReconciler.wakePass": SERVERS.length * (EVERY_30_S + 1),
-  // Every 30 s, and when the reconciler's view of a server changes.
-  "ConsoleAttach.reconcile": 3 * EVERY_30_S,
+  // The watcher has every server reconciled every 30 s, but a pass that finds nothing to do starts
+  // no trace. A run counts as healthy once, which is something to do.
+  "UnitReconciler.wakePass": SERVERS.length,
   "EngineWatcher.pass": EVERY_30_S,
   "DiscordDelivery.pass": EVERY_30_S,
   "alloco.db": EVERY_30_S,
@@ -48,7 +50,7 @@ const PASSES: Readonly<Record<string, number>> = {
   "TokenExpiry.pass": 1,
 };
 /** Every span of those traces together: what a collector takes in. */
-const SPANS = 1600;
+const SPANS = 620;
 
 const HTTP = ["method", "route", "status_class"];
 /** A server's series: one per metric while it runs, named as its owner named it. */
@@ -87,15 +89,23 @@ layer(TestStore.platform, { buildPerTest: true })("idle telemetry", (it) => {
     const roots = new Map<string, number>();
     let counting = false;
     let spans = 0;
+    /** The name of each trace's root, and the trace of each engine call a pass made. */
+    const rootOf = new Map<string, string>();
+    const unpauses: Array<string> = [];
+    const wakePasses: Array<Tracer.NativeSpan> = [];
     const tracer = Tracer.make({
       span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        if (Option.isNone(options.parent)) rootOf.set(span.traceId, options.name);
+        if (options.name === "FakeEngine.unpauseContainer") unpauses.push(span.traceId);
+        if (options.name === "UnitReconciler.wakePass") wakePasses.push(span);
         if (counting) {
           spans += 1;
           if (Option.isNone(options.parent)) {
             roots.set(options.name, (roots.get(options.name) ?? 0) + 1);
           }
         }
-        return new Tracer.NativeSpan(options);
+        return span;
       },
     });
     return booted(
@@ -131,6 +141,25 @@ layer(TestStore.platform, { buildPerTest: true })("idle telemetry", (it) => {
         assert.isAtMost(spans, SPANS);
         // A tracer that hears nothing would pass every budget above.
         assert.isAtLeast(roots.get("DiscordDelivery.pass") ?? 0, EVERY_30_S - 1);
+        // A pass that acts is still traced: one that unpauses a server paused behind its back.
+        const views = yield* (yield* UnitReconciler).views;
+        const paused = Array.from(views.values()).find((unit) => unit.run !== null)?.run;
+        if (paused === undefined || paused === null) return assert.fail("no server runs");
+        yield* (yield* Engine).pauseContainer(ContainerId.make(paused.containerId));
+        yield* TestClock.adjust("1 second");
+        assert.deepStrictEqual(
+          unpauses.map((trace) => rootOf.get(trace)),
+          ["UnitReconciler.wakePass"],
+        );
+        // And one that fails, wherever it fails, so its warning has a trace to be found in.
+        yield* engine.failNext("inspect container", SERVERS.length, "server");
+        yield* TestClock.adjust("30 seconds");
+        assert.isTrue(
+          wakePasses.some(
+            (span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit),
+          ),
+          "a failed pass leaves a failed trace",
+        );
 
         const labels = new Map<string, Set<string>>();
         const series = new Map<string, number>();
