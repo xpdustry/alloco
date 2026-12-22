@@ -4,7 +4,7 @@ React 19 + Vite 8 + Tailwind 4 + React Compiler. Server calls go through `src/ap
 
 ## Checks
 
-- Dev server: `pnpm dev` (panel on `:5173` + fake node on `:4180`, auto-signed in). Keep product CSS on `src/panel.css`.
+- Dev server: `pnpm dev` (panel on `:5173` + fake node on `:4180`, auto-signed in). Keep product CSS in `src/index.css` (`src/panel.css` only imports it for the build).
 - Static & unit: `pnpm check` (format, recipe schema check, oxlint, typecheck, fallow, vitest).
 - Browser E2E: `pnpm test:e2e`. Tags: untagged = desktop, `@phone` = phones, `@mobile` = desktop + phone, `@touch` = Pixel, iPhone.
 
