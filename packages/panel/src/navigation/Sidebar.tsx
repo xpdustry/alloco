@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ChevronsUpDown,
+  Download,
   Layers,
   KeyRound,
   LogOut,
@@ -52,6 +53,7 @@ import {
 } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
+import { useInstall } from "./install.ts";
 import { Link } from "./Link.tsx";
 import { holdsOnNode } from "./me.ts";
 import { PresenceLine, Release } from "./NodeStatus.tsx";
@@ -278,6 +280,8 @@ function OrgSwitcher({ org }: { readonly org: string | null }) {
 
 function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
   const signOut = useSignOut();
+  const install = useInstall();
+  const openDialog = useShellDialog();
   const name = me.person.username;
   return (
     <SidebarDropdown
@@ -300,6 +304,16 @@ function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
         <KeyRound />
         Account & tokens
       </DropdownMenuItem>
+      {install === null ? null : (
+        <DropdownMenuItem
+          onClick={
+            install.kind === "ios" ? () => openDialog({ kind: "install-help" }) : install.install
+          }
+        >
+          <Download />
+          Install app
+        </DropdownMenuItem>
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuItem
         closeOnClick={false}

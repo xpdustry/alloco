@@ -5,6 +5,7 @@ import type { Schemas } from "../api/client.ts";
 import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
 import { CustomizeProjectDialog } from "../projects/CustomizeProjectDialog.tsx";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
+import { InstallHelp } from "./InstallHelp.tsx";
 import { navigate, paths } from "./router.ts";
 
 type Project = Schemas["Project"];
@@ -17,7 +18,8 @@ type Asked =
       readonly forServer?: boolean;
     }
   | { readonly kind: "customize-project"; readonly org: string; readonly project: Project }
-  | { readonly kind: "new-org" };
+  | { readonly kind: "new-org" }
+  | { readonly kind: "install-help" };
 
 const OpenContext = createContext<(asked: Asked) => void>(() => {});
 
@@ -54,6 +56,8 @@ export function ShellDialogs({ children }: { readonly children: ReactNode }) {
         <Customize org={asked.org} project={asked.project} onClose={close} />
       ) : asked?.kind === "new-org" ? (
         <NewOrgDialog onCreated={(made) => navigate(paths.home(made.id))} onClose={close} />
+      ) : asked?.kind === "install-help" ? (
+        <InstallHelp onClose={close} />
       ) : null}
     </OpenContext>
   );
