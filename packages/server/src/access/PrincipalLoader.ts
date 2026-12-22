@@ -355,6 +355,8 @@ interface ResourceResolution {
   readonly altScope?: Access.Scope | undefined;
   readonly origin?: Access.Scope | undefined;
   readonly role?: Ids.RoleId | undefined;
+  /** The membership the call takes back or changes, as it is held now. */
+  readonly taken?: { readonly scope: Access.Scope; readonly role: Ids.RoleId } | undefined;
   /** The volume whose servers the call may be held through. */
   readonly volume?: Ids.VolumeId | undefined;
 }
@@ -376,6 +378,7 @@ const resolveMembershipUpdate = Effect.fn("PrincipalLoader.resolveMembershipUpda
     scope: explicitScope ?? row.scope,
     origin: row.scope,
     role: targets.role ?? row.role_id,
+    taken: { scope: row.scope, role: row.role_id },
   };
 });
 
@@ -449,23 +452,23 @@ type ResourceResolver = (
   resource: string,
 ) => Effect.Effect<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient>;
 
-const scopedResolver =
-  (
-    query: (
-      resource: string,
-    ) => Effect.Effect<ReadonlyArray<unknown>, SqlError.SqlError, SqlClient.SqlClient>,
-  ): ResourceResolver =>
-  (_targets, explicitScope, resource) =>
-    query(resource).pipe(
-      Rows.all(ScopeRow),
-      Effect.map((rows) => matchScope(rows, explicitScope)),
-    );
+const resolveMembershipRemove: ResourceResolver = (_targets, explicitScope, resource) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`SELECT scope, role_id FROM membership WHERE id = ${resource}`,
+  ).pipe(
+    Rows.all(Schema.Struct({ scope: Access.Scope, role_id: Ids.RoleId })),
+    Effect.map((rows) => {
+      const matched = matchScope(rows, explicitScope);
+      const [row] = rows;
+      return matched === null || row === undefined
+        ? null
+        : { ...matched, taken: { scope: row.scope, role: row.role_id } };
+    }),
+  );
 
 const RESOURCE_RESOLVERS: Readonly<Partial<Record<Access.Action, ResourceResolver>>> = {
   "member.update": resolveMembershipUpdate,
-  "member.remove": scopedResolver((resource) =>
-    SqlClient.SqlClient.use((sql) => sql`SELECT scope FROM membership WHERE id = ${resource}`),
-  ),
+  "member.remove": resolveMembershipRemove,
   "invite.withdraw": (_targets, explicitScope, resource) =>
     resolveInviteWithdraw(explicitScope, resource),
   "share.revoke": (_targets, explicitScope, resource) =>
@@ -691,12 +694,17 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   if (explicitScope === null) return undefined;
   const resolved = yield* resolveResource(action, targets, explicitScope);
   if (resolved === null) return undefined;
-  const { alsoScopes = [], altScope, origin, role: roleId, scope, volume } = resolved;
+  const { alsoScopes = [], altScope, origin, role: roleId, scope, taken, volume } = resolved;
   const role = roleId === undefined ? undefined : yield* roleOf(roleId);
   if (roleId !== undefined && role === undefined) return undefined;
   const wanted = yield* wantedOf(action, targets, scope, roleId, role, now);
   if (wanted === undefined) return undefined;
   const mounters = yield* mountersOf(volume);
+  const takenRole = taken === undefined ? undefined : yield* roleOf(taken.role);
+  const takenBack: ReadonlyArray<Wanted> =
+    taken === undefined || takenRole === undefined
+      ? []
+      : [{ scope: taken.scope, role: takenRole, permissions: takenRole.permissions }];
   const letIn = LETS_IN.has(action) ? yield* heldBy(targets.resource) : [];
   const named = Arr.filter([scope, origin, ...alsoScopes], (held) => held !== undefined);
   const places = yield* resolvePlaces([
@@ -706,6 +714,8 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
     ...Arr.map(wanted, (grant) => grant.scope),
   ]);
   const handed = handedOf(wanted, places, action !== "role.update");
+  // A role that no longer fits where it is held gives nothing there, and so guards nothing.
+  const takenGrants = handedOf(takenBack, places, false) ?? [];
   const place = scope === undefined ? undefined : places.get(scope);
   const altPlace = altScope === undefined ? undefined : places.get(altScope);
   const roleFits = role === undefined || place === undefined || usableOn(role, place);
@@ -723,6 +733,7 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
     origin: origin === undefined ? undefined : places.get(origin),
     mounters: present(places, mounters),
     handed,
+    taken: takenGrants,
     letIn,
     recipesOnly:
       place !== undefined && place.kind !== "node" && PermissionRules.bindsRecipePolicy(action)

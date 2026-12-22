@@ -179,6 +179,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
             [
               ["Owner", true, 0],
               ["Host", true, 0],
+              ["Maintainer", true, 0],
               ["Operator", true, 0],
               ["Viewer", true, 1],
               ["Node Admin", true, 1],
@@ -190,7 +191,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           );
           assert.deepStrictEqual(
             Arr.map(orgRoles, ({ name }) => name),
-            ["Owner", "Host", "Operator", "Viewer", "Local"],
+            ["Owner", "Host", "Maintainer", "Operator", "Viewer", "Local"],
           );
         }),
       ),

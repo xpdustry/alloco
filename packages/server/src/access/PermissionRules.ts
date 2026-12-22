@@ -180,7 +180,9 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
     grants: true,
     ceiling: true,
   },
-  "member.remove": { ...on("members.manage"), grants: true },
+  // Inside an organisation, taking a role back takes covering it, as handing it out does: nobody
+  // removes or demotes someone who holds more than they do (`Facts.taken`).
+  "member.remove": { ...on("members.manage"), grants: true, ceiling: true },
   "invite.list": on("members.read"),
   "invite.create": { ...on("members.manage"), grants: true, ceiling: true },
   "invite.withdraw": { ...on("members.manage"), grants: true },
@@ -297,6 +299,11 @@ export interface Facts {
    */
   readonly handed?: ReadonlyArray<Grant> | undefined;
   /**
+   * Grants the action takes back: a membership removed, or what one held before it changes.
+   * Checked against the actor's ceiling as `handed` is: only who could give a role takes it away.
+   */
+  readonly taken?: ReadonlyArray<Grant> | undefined;
+  /**
    * What the person the action lets in as holds: checked against the actor's ceiling. The call
    * never named these places, so not seeing them is no reason to call its target missing.
    */
@@ -352,7 +359,10 @@ export const needsOf = (action: Action, facts: Facts): ReadonlyArray<Need> | und
   const permissions = permissionNeeds(rule.needs ?? [], rule.grants === true, facts);
   const misplaced = rule.unitOnly === true && facts.place?.kind !== "unit";
   if (who === undefined || permissions === undefined || misplaced) return undefined;
-  const within = [...(facts.handed ?? []), ...(facts.letIn ?? [])];
+  // On the node, `node.access` is trusted with all access to the node, and takes back even what
+  // it may not hand out. Inside an organisation, taking a role back takes covering it.
+  const taken = Arr.filter(facts.taken ?? [], (grant) => grant.place.kind !== "node");
+  const within = [...(facts.handed ?? []), ...taken, ...(facts.letIn ?? [])];
   return [...who, ...permissions, ...(rule.ceiling === true ? ceilingNeeds(within) : [])];
 };
 

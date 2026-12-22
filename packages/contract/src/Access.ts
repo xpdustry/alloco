@@ -29,6 +29,7 @@ export const OWNER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.OWNER_ROLE_ID);
 export const OPERATOR_ROLE_ID = Ids.RoleId.make(BuiltInRoles.OPERATOR_ROLE_ID);
 export const VIEWER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.VIEWER_ROLE_ID);
 export const HOST_ROLE_ID = Ids.RoleId.make(BuiltInRoles.HOST_ROLE_ID);
+export const MAINTAINER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.MAINTAINER_ROLE_ID);
 export const NODE_ADMIN_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_ADMIN_ROLE_ID);
 export const NODE_OPERATOR_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_OPERATOR_ROLE_ID);
 export const NODE_VIEWER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_VIEWER_ROLE_ID);

@@ -410,6 +410,7 @@ describe("New token", () => {
     expect(options.map((each) => each.textContent?.trim())).toEqual([
       "Owner",
       "Host",
+      "Maintainer",
       "Operator",
       "Viewer",
       "Deployer",
@@ -459,6 +460,7 @@ describe("New token", () => {
         // The organisations' built-in roles, held on the node in every organisation.
         "Owner",
         "Host",
+        "Maintainer",
         "Operator",
         "Viewer",
       ]),

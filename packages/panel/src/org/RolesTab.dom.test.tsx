@@ -327,13 +327,15 @@ describe("RolesTab", () => {
 
   it("lists every role folded, each with what it gives and who holds it", async () => {
     await mount();
-    await until(() => expect(shown()).toEqual(["Owner", "Host", "Operator", "Viewer", "Deployer"]));
+    await until(() =>
+      expect(shown()).toEqual(["Owner", "Host", "Maintainer", "Operator", "Viewer", "Deployer"]),
+    );
     expect(document.body.querySelector("table")).toBeNull();
     expect(
       [...document.body.querySelectorAll("button[aria-expanded]")].map((each) =>
         each.getAttribute("aria-expanded"),
       ),
-    ).toEqual(["false", "false", "false", "false", "false"]);
+    ).toEqual(["false", "false", "false", "false", "false", "false"]);
     // Viewing console and files: what any access brings is the page's to say, and not counted.
     await until(() => expect(disclosure("Deployer")?.textContent).toContain("No members"));
     expect(disclosure("Deployer")?.textContent).toContain(`2 of ${TOTAL} permissions`);
@@ -377,9 +379,9 @@ describe("RolesTab", () => {
     const tab = await mount();
     await tab.fold("Viewer");
     await tab.find("restart");
-    await until(() => expect(shown()).toEqual(["Owner", "Host", "Operator"]));
-    expect(counted()).toBe("3 of 5 roles");
-    for (const name of ["Owner", "Host", "Operator"]) {
+    await until(() => expect(shown()).toEqual(["Owner", "Host", "Maintainer", "Operator"]));
+    expect(counted()).toBe("4 of 6 roles");
+    for (const name of ["Owner", "Host", "Maintainer", "Operator"]) {
       expect(disclosure(name)?.getAttribute("aria-expanded")).toBe("true");
       expect(listed(name).slice(0, 2)).toEqual([
         "# Power",
@@ -398,8 +400,8 @@ describe("RolesTab", () => {
     expect(disclosure("Host")?.getAttribute("aria-expanded")).toBe("false");
 
     await tab.find("");
-    await until(() => expect(shown()).toHaveLength(5));
-    expect(counted()).toBe("5 roles");
+    await until(() => expect(shown()).toHaveLength(6));
+    expect(counted()).toBe("6 roles");
     expect(disclosure("Operator")?.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure("Host")?.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure("Viewer")?.getAttribute("aria-expanded")).toBe("true");
@@ -417,7 +419,7 @@ describe("RolesTab", () => {
 
     // Viewer is found by its name and stays folded; the rest by what they hold, unfolded.
     await tab.find("view");
-    await until(() => expect(shown()).toHaveLength(5));
+    await until(() => expect(shown()).toHaveLength(6));
     expect(disclosure("Viewer")?.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure("Operator")?.getAttribute("aria-expanded")).toBe("true");
     expect(listed("Operator")).not.toContain("Send console commands");
@@ -425,7 +427,7 @@ describe("RolesTab", () => {
 
   it("says when no role or permission matches", async () => {
     const tab = await mount();
-    await until(() => expect(shown()).toHaveLength(5));
+    await until(() => expect(shown()).toHaveLength(6));
     await tab.find("quantum");
     await until(() =>
       expect(tab.host.textContent).toContain("No role or permission matches “quantum”"),
@@ -993,7 +995,9 @@ describe("RolesTab", () => {
         ? { status: "deny", reason: "Not yours.", missing: [], extendUrl: null }
         : ALLOW,
     );
-    await until(() => expect(shown()).toEqual(["Owner", "Host", "Operator", "Viewer", "Deployer"]));
+    await until(() =>
+      expect(shown()).toEqual(["Owner", "Host", "Maintainer", "Operator", "Viewer", "Deployer"]),
+    );
     expect(document.body.querySelector('[aria-label="Details of Owner"]')?.textContent).toBe(
       "Details",
     );
@@ -1025,7 +1029,7 @@ describe("RolesTab", () => {
     await tab.find("node viewer");
     await until(() => expect(shown()).toEqual(["Node Viewer"]));
     expect(headings()).toEqual(["Node roles"]);
-    expect(counted()).toBe("1 of 7 roles");
+    expect(counted()).toBe("1 of 8 roles");
     await tab.find("owner");
     await until(() => expect(shown()).toEqual(["Owner"]));
     expect(headings()).toEqual(["Organisation roles"]);

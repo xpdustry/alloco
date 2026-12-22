@@ -346,8 +346,11 @@ const roleOn = (world: World, place: Place, index: number) => {
       ? Result.succeed(id("rol", 500 + at))
       : Result.failVoid,
   );
-  const builtIn = (place.kind === "node" ? BuiltInRoles.ALL_ROLES : BuiltInRoles.TENANT_ROLES).map(
-    (role) => role.id,
+  // Maintainer comes with migration 31, after the one under test.
+  const builtIn = Arr.filterMap(
+    place.kind === "node" ? BuiltInRoles.ALL_ROLES : BuiltInRoles.TENANT_ROLES,
+    (role) =>
+      role.id === BuiltInRoles.MAINTAINER_ROLE_ID ? Result.failVoid : Result.succeed(role.id),
   );
   return index % 4 === 0 || own.length === 0
     ? pick(builtIn, Math.floor(index / 4))

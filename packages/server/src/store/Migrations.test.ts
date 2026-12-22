@@ -106,6 +106,9 @@ const DROPPED_BY_2 = new Set(["approval_request", "session_allowance"]);
 /** The rows migration 2 adds to every database: the node's built-in roles. */
 const NODE_ROLES = 3;
 
+/** The row migration 31 adds to every database: Maintainer. */
+const MAINTAINER_ROLE = 1;
+
 /**
  * Who could do what as migration 1 kept it: Ada a node admin and Owner of acme, Bob a Viewer
  * there, an invite Ada made to acme, Ada's token with a role on acme and on its project, a request
@@ -215,7 +218,8 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
             assert.notProperty(after, table, `${table} is gone`);
             continue;
           }
-          const added = id < 2 && table === "role" ? NODE_ROLES : 0;
+          const added =
+            table === "role" ? (id < 2 ? NODE_ROLES : 0) + (id < 31 ? MAINTAINER_ROLE : 0) : 0;
           assert.strictEqual(after[table], Number(count) + added, `rows of ${table}`);
         }
         const report = yield* Preflight.check({ dataDir: directory, depth: "full" });
@@ -1320,6 +1324,54 @@ keyPatches:
           { slug: "r1", number: 3, yaml: edited, builtin_hash: hashOf(now) },
           // A deleted recipe's servers still read their revision; it gets no new one.
           { slug: "r2", number: 1, yaml: now, builtin_hash: hashOf(flagged) },
+        ],
+      );
+    }),
+  );
+
+  it.effect("seeds Maintainer where a custom role held its ID or its name", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 30);
+      const role = (id: string, org: string | null, name: string) =>
+        `INSERT INTO role (id, organisation_id, name, permissions_json, created_at, updated_at)
+           VALUES ('${id}', ${org === null ? "NULL" : `'${org}'`}, '${name}', '["console.read"]',
+             1, 1)`;
+      const acme = "org_00000000000000000000000001";
+      withFile(file, (db) => {
+        for (const statement of SEED) db.exec(statement);
+        db.exec(role("rol_00000000000000000000000008", acme, "Friends"));
+        db.exec(role("rol_00000000000000000000000010", null, "Maintainer"));
+        db.exec(role("rol_00000000000000000000000011", acme, "Maintainer"));
+        db.exec(role("rol_00000000000000000000000012", acme, "Maintainer (custom)"));
+        db.exec(`INSERT INTO membership (id, person_id, role_id, scope, created_at)
+          VALUES ('mem_00000000000000000000000009', 'per_00000000000000000000000001',
+            'rol_00000000000000000000000008', 'org:${acme}', 1)`);
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      const moved = rowsOf(
+        file,
+        `SELECT r.id, r.name FROM membership m JOIN role r ON r.id = m.role_id
+         WHERE m.id = 'mem_00000000000000000000000009'`,
+      );
+      assert.strictEqual(moved[0]?.["name"], "Friends", "its holder follows the role");
+      assert.notStrictEqual(moved[0]?.["id"], "rol_00000000000000000000000008");
+      assert.deepStrictEqual(
+        rowsOf(
+          file,
+          `SELECT id, name FROM role
+           WHERE id IN ('rol_00000000000000000000000008', 'rol_00000000000000000000000010',
+             'rol_00000000000000000000000011', 'rol_00000000000000000000000012')
+           ORDER BY id`,
+        ),
+        [
+          { id: "rol_00000000000000000000000008", name: "Maintainer" },
+          { id: "rol_00000000000000000000000010", name: "Maintainer (custom)" },
+          { id: "rol_00000000000000000000000011", name: "Maintainer (custom 2)" },
+          { id: "rol_00000000000000000000000012", name: "Maintainer (custom)" },
         ],
       );
     }),

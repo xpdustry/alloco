@@ -293,7 +293,7 @@ describe("MembersTab", () => {
       },
     });
     const names = (await choicesOf("Role")).map((each) => each.textContent);
-    expect(names).toEqual(["Owner", "Host", "Operator", "Viewer", "Keeper"]);
+    expect(names).toEqual(["Owner", "Host", "Maintainer", "Operator", "Viewer", "Keeper"]);
     await act(async () => document.body.querySelector<HTMLElement>("[role=option]")?.click());
     await choose("Person", "dot");
     await until(() => expect(off()).toBe(false));

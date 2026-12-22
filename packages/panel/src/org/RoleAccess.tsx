@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   ShieldHalf,
   Terminal,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 import { createElement } from "react";
@@ -21,6 +22,7 @@ import { ScopeName } from "./ScopeName.tsx";
 const ICONS: ReadonlyMap<string, LucideIcon> = new Map([
   [BuiltInRoles.OWNER_ROLE_ID, Crown],
   [BuiltInRoles.HOST_ROLE_ID, Gamepad2],
+  [BuiltInRoles.MAINTAINER_ROLE_ID, Wrench],
   [BuiltInRoles.OPERATOR_ROLE_ID, Terminal],
   [BuiltInRoles.VIEWER_ROLE_ID, Eye],
   [BuiltInRoles.NODE_ADMIN_ROLE_ID, ShieldCheck],

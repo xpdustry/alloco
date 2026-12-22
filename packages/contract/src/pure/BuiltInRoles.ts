@@ -11,10 +11,12 @@ export const HOST_ROLE_ID = "rol_00000000000000000000000004";
 export const NODE_ADMIN_ROLE_ID = "rol_00000000000000000000000005";
 export const NODE_OPERATOR_ROLE_ID = "rol_00000000000000000000000006";
 export const NODE_VIEWER_ROLE_ID = "rol_00000000000000000000000007";
+export const MAINTAINER_ROLE_ID = "rol_00000000000000000000000008";
 
 export type BuiltInRoleId =
   | typeof OWNER_ROLE_ID
   | typeof HOST_ROLE_ID
+  | typeof MAINTAINER_ROLE_ID
   | typeof OPERATOR_ROLE_ID
   | typeof VIEWER_ROLE_ID
   | typeof NODE_ADMIN_ROLE_ID
@@ -59,6 +61,23 @@ const HOST: ReadonlyArray<PermissionId> = [
   "network.forward",
 ];
 
+/**
+ * Looks after servers in someone else's organisation, and who may reach them: a friend's game
+ * server hosted on the owner's node. Everything Operator does, with the server's settings, secrets,
+ * backups and private ports, and its members, never above what they hold themselves. What spends
+ * the organisation's budget or reaches beyond the server stays the owner's: creating, deleting or
+ * resizing volumes and servers, custom images, commands in the container, public ports and the
+ * owner's domains.
+ */
+const MAINTAINER: ReadonlyArray<PermissionId> = [
+  ...OPERATOR,
+  "backups.manage",
+  "settings.write",
+  "secrets.manage",
+  "network.forward",
+  "members.manage",
+];
+
 const OWNER: ReadonlyArray<PermissionId> = [
   ...HOST,
   "servers.custom",
@@ -79,6 +98,11 @@ export const TENANT_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
     id: HOST_ROLE_ID,
     name: "Host",
     permissions: held(HOST),
+  },
+  {
+    id: MAINTAINER_ROLE_ID,
+    name: "Maintainer",
+    permissions: held(MAINTAINER),
   },
   {
     id: OPERATOR_ROLE_ID,
