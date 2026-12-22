@@ -114,18 +114,29 @@ const checksum = Effect.fn("CliRelease.checksum")(
   }),
 );
 
+/** The bytes written so far, and all there are when the server said. */
+export type OnBytes = (received: number, total: number | undefined) => Effect.Effect<void>;
+
+const lengthOf = (header: string | undefined) => {
+  const length = header === undefined ? Number.NaN : Number(header);
+  return Number.isSafeInteger(length) && length > 0 ? length : undefined;
+};
+
 /** Writes `version`'s `asset` to `file`, and fails unless it is what was published. */
 export const download = Effect.fn("CliRelease.download")(function* (
   version: string,
   asset: string,
   file: FileSystem.File,
+  onBytes: OnBytes = () => Effect.void,
 ) {
   const releases = yield* releasesUrl;
   const url = `${releases}/download/v${version}/${asset}`;
   const expected = yield* checksum(`${url}.sha256`, asset);
   const response = yield* open(url);
+  const total = lengthOf(response.headers["content-length"]);
   const hash = NodeCrypto.createHash("sha256");
   let size = 0;
+  yield* onBytes(0, total);
   yield* response.stream.pipe(
     Stream.mapError(() => failed(`the download of ${asset} was cut short`)),
     Bounded.each(
@@ -138,6 +149,7 @@ export const download = Effect.fn("CliRelease.download")(function* (
         yield* file
           .writeAll(chunk)
           .pipe(Effect.mapError((error) => failed(`cannot save ${asset}: ${error.message}`)));
+        yield* onBytes(size, total);
       }),
     ),
   );

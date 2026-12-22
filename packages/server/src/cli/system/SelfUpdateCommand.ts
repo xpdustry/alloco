@@ -4,7 +4,6 @@
  */
 import { FileMode, VERSION } from "@alloco/contract";
 import { Command, Flag } from "effect/cli";
-import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +16,7 @@ import * as Releases from "#system/Releases.ts";
 import * as CliRelease from "./CliRelease.ts";
 import { OfflineFailed } from "./Failure.ts";
 import { fields, type JsonSetting, print } from "./Output.ts";
+import * as Progress from "./Progress.ts";
 
 const DOWNLOAD_TIMEOUT = Duration.minutes(15);
 const TRIAL_TIMEOUT = Duration.seconds(30);
@@ -46,6 +46,7 @@ const replace = Effect.fn("SelfUpdateCommand.replace")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const progress = yield* Progress.make;
   const cannotReplace = () =>
     failed(`cannot replace ${running.path}: run this as a user who can write to its directory`);
   const current = yield* fs.stat(running.path).pipe(Effect.mapError(cannotReplace));
@@ -59,22 +60,25 @@ const replace = Effect.fn("SelfUpdateCommand.replace")(function* (
     const file = yield* fs
       .open(staged, { flag: "wx", mode: PRIVATE_EXECUTABLE })
       .pipe(Effect.mapError(cannotReplace));
-    yield* Console.error(`downloading alloco ${version}`);
-    yield* CliRelease.download(version, running.asset, file).pipe(
+    yield* progress.step(`downloading alloco ${version}`);
+    yield* CliRelease.download(version, running.asset, file, progress.bytes).pipe(
       Effect.timeoutOrElse({
         duration: DOWNLOAD_TIMEOUT,
         orElse: () =>
           Effect.fail(failed(`the download took over ${Duration.format(DOWNLOAD_TIMEOUT)}`)),
       }),
+      Effect.ensuring(progress.done),
     );
     yield* file.sync;
   }).pipe(Effect.scoped);
+  yield* progress.step(`checking alloco ${version} runs on this machine`);
   yield* tryOut(staged, version);
   // Root updating someone's own binary leaves it theirs.
   const [uid, gid] = [Option.getOrUndefined(current.uid), Option.getOrUndefined(current.gid)];
   if (process.getuid?.() === 0 && uid !== undefined && gid !== undefined) {
     yield* fs.chown(staged, uid, gid).pipe(Effect.mapError(cannotReplace));
   }
+  yield* progress.step(`replacing ${running.path}`);
   yield* fs
     .chmod(staged, FileMode.fromStat(current.mode))
     .pipe(Effect.andThen(fs.rename(staged, running.path)), Effect.mapError(cannotReplace));

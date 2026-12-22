@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { capturing, exitCode } from "#cli/api/TestOutput.ts";
 import * as CliRelease from "#cli/system/CliRelease.ts";
+import * as Progress from "#cli/system/Progress.ts";
 import * as UpdateNotice from "#cli/system/UpdateNotice.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 
@@ -62,7 +63,12 @@ const mirror = Effect.fn("mirror")(function* (release: Release) {
       return;
     }
     const body = files[path];
-    response.writeHead(body === undefined ? 404 : 200).end(body);
+    if (body === undefined) {
+      response.writeHead(404).end();
+      return;
+    }
+    // As GitHub's do: a download says its size, for the progress to measure it against.
+    response.writeHead(200, { "content-length": Buffer.byteLength(body) }).end(body);
   });
   yield* Effect.acquireRelease(
     Effect.callback<void>((resume) => {
@@ -103,6 +109,7 @@ const installed = Effect.fn("installed")(function* (release: Release) {
         options.standalone === false ? Option.none() : Option.some({ path, asset: ASSET }),
       ),
       Effect.provideService(UpdateNotice.Interactive, true),
+      Effect.provideService(Progress.Terminal, false),
       Effect.provide([
         ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ...env, ...options.env })),
         NodeServices.layer,
@@ -139,6 +146,16 @@ const refuses = Effect.fn("refuses")(function* (release: Release, why: RegExp) {
   yield* cli.untouched;
 });
 
+describe("alloco self-update progress", () => {
+  it("draws a download as a bar on a terminal, or a running count without its size", () => {
+    assert.strictEqual(
+      Progress.barOf(3 * 1024 * 1024, 12 * 1024 * 1024),
+      "[######------------------]  25%  3.0/12.0 MiB",
+    );
+    assert.strictEqual(Progress.barOf(5 * 1024 * 1024, undefined), "5.0 MiB");
+  });
+});
+
 describe("alloco self-update", () => {
   it.live("replaces the binary with the latest release, keeping its mode", () =>
     Effect.gen(function* () {
@@ -146,6 +163,13 @@ describe("alloco self-update", () => {
       const ran = yield* cli.run(Cli.run(["self-update"]));
       assert.strictEqual(ran.code, 0, ran.err);
       assert.strictEqual(ran.out, `updated ${cli.path} from ${VERSION} to ${NEWER}`);
+      // Not a terminal: plain lines on stderr, never a bar redrawn with carriage returns.
+      assert.deepStrictEqual(ran.err.split("\n"), [
+        `downloading alloco ${NEWER}`,
+        "  0.0/0.0 MiB (100%)",
+        `checking alloco ${NEWER} runs on this machine`,
+        `replacing ${cli.path}`,
+      ]);
       const text = yield* cli.fs.readFileString(cli.path);
       const stat = yield* cli.fs.stat(cli.path);
       const beside = yield* cli.fs.readDirectory(cli.bin);
