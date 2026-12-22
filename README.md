@@ -177,6 +177,7 @@ pnpm test:deep    # crash sweeps, property tests, and model checks
 pnpm test:e2e     # Playwright panel smoke tests
 pnpm test:docker  # live Docker-in-Docker labs
 pnpm test:recipes # run built-in recipes against live upstreams
+pnpm mutate --since origin/master  # mutation-test the lines a branch changed
 ```
 
 ## Deploy from GitHub Actions
