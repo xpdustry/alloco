@@ -27,6 +27,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { appendNodeHistory } from "#access/Users.ts";
 import type { ImageFound, SelfSpec } from "#engine/SelfContainers.ts";
 import { SelfContainers } from "#engine/SelfContainers.ts";
+import { EventBus } from "#events/EventBus.ts";
 import * as Spans from "#fibers/Spans.ts";
 import { Host } from "#host/Host.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
@@ -185,6 +186,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const host = yield* Host;
   const readDb = yield* ReadDb;
   const logger = yield* Logger;
+  const bus = yield* EventBus;
   const context = yield* Spans.services<HttpClient.HttpClient>();
   const checked = yield* Ref.make(Option.none<Checked>());
   const starting = yield* LockOrder.mutex(LockOrder.Locks.selfUpdate);
@@ -447,6 +449,8 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           version: started.targetVersion,
           containerId,
         });
+        // Every panel open now says the node is updating, not down, once it stops.
+        yield* bus.announceUpdating({ type: "node.updating", data: { kind: "update" } });
         return started;
       }),
     );
@@ -535,6 +539,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
         );
         yield* logger.emit("restart.launched", { restartId, containerId });
+        yield* bus.announceUpdating({ type: "node.updating", data: { kind: "restart" } });
         return started;
       }),
     );

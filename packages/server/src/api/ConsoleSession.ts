@@ -120,7 +120,7 @@ export const serve = Effect.fnUntraced(function* (
 
   const onSignal = (signal: Signal): Effect.Effect<void> => {
     if (signal._tag === "overflow" || signal._tag === "reset") return end("overflow");
-    if (signal._tag === "metrics") return Effect.void;
+    if (signal._tag === "metrics" || signal._tag === "updating") return Effect.void;
     const { type } = signal.event;
     return type === "rights.changed" || type === "resource.deleted" ? recheck : Effect.void;
   };

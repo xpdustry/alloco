@@ -14,6 +14,7 @@ const PRESENCES: Readonly<Record<Liveness["state"], Presence>> = {
   live: { tone: "ok", label: "Live" },
   reconnecting: { tone: "warn", label: "Reconnecting" },
   connecting: { tone: "busy", label: "Connecting" },
+  updating: { tone: "busy", label: "Updating…" },
   offline: { tone: "danger", label: "Offline" },
 };
 
@@ -21,7 +22,9 @@ const PRESENCES: Readonly<Record<Liveness["state"], Presence>> = {
 export function PresenceLine() {
   const health = useQuery(healthzQuery);
   const live = useLiveness();
-  const view = health.isError ? PRESENCES.offline : PRESENCES[live.state];
+  // An update the node announced explains a failed health read as well as a cut stream.
+  const view =
+    health.isError && live.state !== "updating" ? PRESENCES.offline : PRESENCES[live.state];
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-sidebar-foreground/70">
       <StatusDot tone={view.tone} className="size-1.5 shrink-0" />

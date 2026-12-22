@@ -357,6 +357,7 @@ const LIVENESS_WORDS = {
   offline: "Offline",
   reconnecting: "Reconnecting",
   connecting: "Connecting",
+  updating: "Updating…",
 };
 
 function LivePill({
@@ -367,17 +368,27 @@ function LivePill({
   readonly since: number | null;
 }) {
   const now = useNow();
-  const detail =
-    since === null
+  const updating = state === "updating";
+  const detail = updating
+    ? "alloco is updating. This page reconnects, and reloads if the panel changed, on its own."
+    : since === null
       ? undefined
       : `Disconnected ${formatRelative(new Date(since).toISOString(), now)}`;
   return (
     <Tooltip content={detail} className="min-w-0 shrink phone:shrink-0">
       <span
         role="status"
-        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 phone:w-full phone:justify-center phone:rounded-none phone:border-x-0 phone:border-t-0 desk:delay-1000"
+        className={cn(
+          "flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs whitespace-nowrap duration-300 fill-mode-both fade-in motion-reduce:duration-0 phone:w-full phone:justify-center phone:rounded-none phone:border-x-0 phone:border-t-0",
+          updating
+            ? "border-info-border bg-info-surface text-info-foreground"
+            : "border-warning-border bg-warning-surface text-warning-foreground desk:delay-1000",
+        )}
       >
-        <StatusDot tone={state === "offline" ? "danger" : "warn"} className="size-1.5 shrink-0" />
+        <StatusDot
+          tone={updating ? "busy" : state === "offline" ? "danger" : "warn"}
+          className="size-1.5 shrink-0"
+        />
         <span className="truncate">{LIVENESS_WORDS[state]}</span>
       </span>
     </Tooltip>
