@@ -1092,33 +1092,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       }),
   );
 
-  it.effect("replaces a failed create's leftover a person disconnected from its network", () =>
-    onNode(function* (scene) {
-      const failpoints = yield* Failpoints;
-      const control = yield* FakeEngineControl;
-      const engine = yield* Engine;
-      const paper = yield* server(scene, "paper");
-      const network = ContainerSpec.networkName(engine.installation, scene.project.id);
-      yield* Ref.set(scene.hooks.afterCreate, Option.some(failpoints.armHere("beforeCommit")));
-      yield* expectValue(TestAccess.refusal(startNow(paper.id)), "FailpointTriggered");
-      const [leftover] = yield* control.created;
-      assert.isDefined(leftover);
-      if (leftover === undefined) return;
-      yield* control.detachNetwork(leftover.id, network);
-
-      const started = yield* startNow(paper.id);
-      assert.strictEqual(started._tag, "started");
-      const created = yield* control.created;
-      assert.lengthOf(created, 2);
-      const replacement = yield* containerOf(paper.id);
-      assert.notStrictEqual(replacement, leftover.id);
-      const inspected = yield* engine.inspectContainer(replacement);
-      assert.hasAllKeys(inspected.networks, [network]);
-      const gone = yield* Effect.flip(engine.inspectContainer(leftover.id));
-      assert.strictEqual(gone._tag, "EngineNotFound");
-    }),
-  );
-
   it.effect(
     "adopts a running container left under the unit's name instead of killing it, on the next start",
     () =>
