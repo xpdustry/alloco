@@ -106,6 +106,9 @@ const DROPPED_BY_2 = new Set(["approval_request", "session_allowance"]);
 /** The rows migration 2 adds to every database: the node's built-in roles. */
 const NODE_ROLES = 3;
 
+/** The row migration 31 adds to every database: Maintainer. */
+const MAINTAINER_ROLE = 1;
+
 /**
  * Who could do what as migration 1 kept it: Ada a node admin and Owner of acme, Bob a Viewer
  * there, an invite Ada made to acme, Ada's token with a role on acme and on its project, a request
@@ -215,7 +218,8 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
             assert.notProperty(after, table, `${table} is gone`);
             continue;
           }
-          const added = id < 2 && table === "role" ? NODE_ROLES : 0;
+          const added =
+            table === "role" ? (id < 2 ? NODE_ROLES : 0) + (id < 31 ? MAINTAINER_ROLE : 0) : 0;
           assert.strictEqual(after[table], Number(count) + added, `rows of ${table}`);
         }
         const report = yield* Preflight.check({ dataDir: directory, depth: "full" });
@@ -1323,5 +1327,120 @@ keyPatches:
         ],
       );
     }),
+  );
+
+  it.effect("seeds Maintainer where a custom role held its ID or its name", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 30);
+      const role = (id: string, org: string | null, name: string) =>
+        `INSERT INTO role (id, organisation_id, name, permissions_json, created_at, updated_at)
+           VALUES ('${id}', ${org === null ? "NULL" : `'${org}'`}, '${name}', '["console.read"]',
+             1, 1)`;
+      const acme = "org_00000000000000000000000001";
+      withFile(file, (db) => {
+        for (const statement of SEED) db.exec(statement);
+        db.exec(role("rol_00000000000000000000000008", acme, "Friends"));
+        db.exec(role("rol_00000000000000000000000010", null, "Maintainer"));
+        db.exec(role("rol_00000000000000000000000011", acme, "Maintainer"));
+        db.exec(role("rol_00000000000000000000000012", acme, "Maintainer (custom)"));
+        db.exec(`INSERT INTO membership (id, person_id, role_id, scope, created_at)
+          VALUES ('mem_00000000000000000000000009', 'per_00000000000000000000000001',
+            'rol_00000000000000000000000008', 'org:${acme}', 1)`);
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      const moved = rowsOf(
+        file,
+        `SELECT r.id, r.name FROM membership m JOIN role r ON r.id = m.role_id
+         WHERE m.id = 'mem_00000000000000000000000009'`,
+      );
+      assert.strictEqual(moved[0]?.["name"], "Friends", "its holder follows the role");
+      assert.notStrictEqual(moved[0]?.["id"], "rol_00000000000000000000000008");
+      assert.deepStrictEqual(
+        rowsOf(
+          file,
+          `SELECT id, name FROM role
+           WHERE id IN ('rol_00000000000000000000000008', 'rol_00000000000000000000000010',
+             'rol_00000000000000000000000011', 'rol_00000000000000000000000012')
+           ORDER BY id`,
+        ),
+        [
+          { id: "rol_00000000000000000000000008", name: "Maintainer" },
+          { id: "rol_00000000000000000000000010", name: "Maintainer (custom)" },
+          { id: "rol_00000000000000000000000011", name: "Maintainer (custom 2)" },
+          { id: "rol_00000000000000000000000012", name: "Maintainer (custom)" },
+        ],
+      );
+    }),
+  );
+
+  it.effect(
+    "files alerts on a person's own account, keeping every alert and what Discord showed",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 31);
+        const alert = (id: number, scope: string, subject: string) =>
+          `INSERT INTO alert (id, kind, severity, scope, subject, summary, raised_at, last_raised_at)
+           VALUES ('alr_0000000000000000000000000${id}', 'volume_near_full', 'warning',
+             '${scope}', '${subject}', 'Close to full.', ${id}, ${id})`;
+        const ada = "per_00000000000000000000000001";
+        withFile(file, (db) => {
+          for (const statement of SEED) db.exec(statement);
+          db.exec(
+            alert(1, "unit:unt_00000000000000000000000001", "unit:unt_00000000000000000000000001"),
+          );
+          db.exec(
+            `INSERT INTO integration (id, organisation_id, name, kind, address, created_at, updated_at)
+           VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'hook',
+             'cloudflare', 'example.com', 3, 3)`,
+          );
+          db.exec(
+            `INSERT INTO discord_message
+             (integration_id, alert_id, message_id, sent_state, sent_occurrences)
+           VALUES ('int_00000000000000000000000001', 'alr_00000000000000000000000001', 'm1',
+             'open', 1)`,
+          );
+          assert.throws(() => db.exec(alert(2, `person:${ada}`, "token:t")), /CHECK/u);
+        });
+        const triggers = `SELECT name, sql FROM sqlite_master
+        WHERE type = 'trigger' AND sql LIKE '%alert%' ORDER BY name`;
+        const before = rowsOf(file, triggers);
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        withFile(file, (db) => {
+          db.exec(
+            `INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
+           VALUES ('tok_00000000000000000000000001', '${ada}', 'ci', 'h', 1, 9)`,
+          );
+          db.exec(alert(2, `person:${ada}`, "token:tok_00000000000000000000000001"));
+          db.exec(`UPDATE token SET revoked_at = 5 WHERE id = 'tok_00000000000000000000000001'`);
+        });
+        assert.deepStrictEqual(
+          rowsOf(file, triggers).filter((row) => row["name"] !== "token_retire_alerts"),
+          before,
+          "every trigger that ends alerts is put back as it was",
+        );
+        assert.deepStrictEqual(
+          rowsOf(file, "SELECT id, scope, resolved_at FROM alert ORDER BY id"),
+          [
+            {
+              id: "alr_00000000000000000000000001",
+              scope: "unit:unt_00000000000000000000000001",
+              resolved_at: null,
+            },
+            { id: "alr_00000000000000000000000002", scope: `person:${ada}`, resolved_at: 5 },
+          ],
+          "a revoked token ends its alerts",
+        );
+        assert.deepStrictEqual(rowsOf(file, "SELECT alert_id, message_id FROM discord_message"), [
+          { alert_id: "alr_00000000000000000000000001", message_id: "m1" },
+        ]);
+      }),
   );
 });

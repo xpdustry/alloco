@@ -96,7 +96,7 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "access.share.created": "shared with",
   "access.share.revoked": "stopped sharing with",
   "access.token.created": "created api token",
-  "access.token.updated": "changed renamed api token grants",
+  "access.token.updated": "changed renamed api token grants expiry extended",
   "access.token.revoked": "revoked api token",
   "access.exec.lost": "lost run commands in the container",
   "person.created": "created an account",

@@ -10,6 +10,7 @@ import * as AlertQueries from "#ops/AlertQueries.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as HistoryQueries from "#ops/HistoryQueries.ts";
 import * as OperationQueries from "#ops/OperationQueries.ts";
+import * as TokenExpiry from "#ops/TokenExpiry.ts";
 
 import * as Access from "./Access.ts";
 import * as Alerts from "./Alerts.ts";
@@ -74,6 +75,7 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
       OperationQueries.layer,
       HistoryQueries.layer,
       AlertQueries.layer,
+      TokenExpiry.layer,
       RunHistory.layer,
       UnitExec.layer,
       ConsoleSends.layer,

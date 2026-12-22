@@ -48,6 +48,7 @@ const builtIn = (id: Ids.RoleId): Held => {
 
 const OWNER = builtIn(Access.OWNER_ROLE_ID);
 const HOST = builtIn(Access.HOST_ROLE_ID);
+const MAINTAINER = builtIn(Access.MAINTAINER_ROLE_ID);
 const OPERATOR = builtIn(Access.OPERATOR_ROLE_ID);
 const VIEWER = builtIn(Access.VIEWER_ROLE_ID);
 const NODE_ADMIN = builtIn(Access.NODE_ADMIN_ROLE_ID);
@@ -194,10 +195,10 @@ describe("access/PermissionRules cases", () => {
       );
     }
     assert.deepStrictEqual(
-      Arr.map([OWNER, HOST, OPERATOR, VIEWER], (held) =>
+      Arr.map([OWNER, HOST, MAINTAINER, OPERATOR, VIEWER], (held) =>
         Arr.filter(held, (id) => Permissions.NODE_ONLY.has(id)),
       ),
-      [[], [], [], []],
+      [[], [], [], [], []],
     );
   });
 
@@ -1073,6 +1074,8 @@ describe("access/PermissionRules cases", () => {
       "session.revoke",
       "invite.accept",
       "pin.update",
+      // An alert on their own account, such as about their tokens.
+      "alert.updateOwn",
     ] as const;
     // And a way in as somebody who exists: refused to every token, allowed to whoever covers them.
     const noToken = [...personOnly, "person.resetPassword", "person.view"] as const;
@@ -1141,6 +1144,132 @@ describe("access/PermissionRules cases", () => {
       }),
       PermissionRules.NO_TARGET,
       "a place handed out on that the minter cannot see does not exist for them",
+    );
+  });
+
+  it("lets a Maintainer look after a server and its members, never spend or reach past it", () => {
+    const maintainer = person(holding([inGames, MAINTAINER]));
+    const allowed = (action: Access.Action, facts: PermissionRules.Facts = { place: onPaper }) =>
+      statusOf(maintainer, action, facts);
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          "console.write",
+          "power.restart",
+          "power.update",
+          "files.write",
+          "unit.update",
+          "secret.reveal",
+          "unit.forward",
+          "backup.delete",
+        ] as const,
+        (action) => allowed(action),
+      ),
+      Arr.makeBy(8, () => "allow"),
+      "runs, updates and configures the server, its secrets, backups and private ports",
+    );
+    assert.deepStrictEqual(
+      [
+        allowed("console.exec"),
+        allowed("unit.delete"),
+        allowed("network.write"),
+        allowed("unit.create", { place: inGames }),
+        allowed("unit.custom", { place: inGames }),
+        allowed("volume.create", { place: inGames }),
+        allowed("volume.delete", { place: inGames }),
+        allowed("share.create"),
+        allowed("role.create", { place: inA }),
+      ],
+      Arr.makeBy(9, () => "deny"),
+      "nothing that spends the organisation's budget, runs unvetted code or reaches its domains",
+    );
+    const granting = (held: Held) =>
+      decide(maintainer, "member.grant", { place: onPaper, handed: [grant(onPaper, held)] });
+    assert.deepStrictEqual(
+      Arr.map([MAINTAINER, OPERATOR, VIEWER], (held) => granting(held).status),
+      ["allow", "allow", "allow"],
+      "invites their own friends up to their own role",
+    );
+    assert.deepStrictEqual(
+      Arr.map([HOST, OWNER], (held) => [granting(held).status, granting(held).cause]),
+      [
+        ["deny", "ceiling"],
+        ["deny", "ceiling"],
+      ],
+    );
+    assert.strictEqual(
+      statusOf(maintainer, "member.grant", { place: inWeb, handed: [grant(inWeb, VIEWER)] }),
+      "deny",
+      "another project's members are not theirs",
+    );
+  });
+
+  it("takes back a membership only for whoever could have given it", () => {
+    const PEOPLE_ON_NODE = person(PEOPLE);
+    const maintainer = person(holding([inGames, MAINTAINER]));
+    const removing = (held: Held) =>
+      decide(maintainer, "member.remove", { place: onPaper, taken: [grant(onPaper, held)] });
+    assert.strictEqual(removing(OPERATOR).status, "allow");
+    assert.strictEqual(removing(MAINTAINER).status, "allow");
+    assert.deepStrictEqual(
+      [removing(HOST).status, removing(HOST).cause],
+      ["deny", "ceiling"],
+      "nobody removes someone who holds more than they do",
+    );
+    assert.deepStrictEqual(
+      [
+        statusOf(maintainer, "member.update", {
+          place: inGames,
+          origin: inGames,
+          handed: [grant(inGames, VIEWER)],
+          taken: [grant(inGames, OWNER)],
+        }),
+        statusOf(maintainer, "member.update", {
+          place: inGames,
+          origin: inGames,
+          handed: [grant(inGames, VIEWER)],
+          taken: [grant(inGames, OPERATOR)],
+        }),
+      ],
+      ["deny", "allow"],
+      "nor demotes them",
+    );
+    assert.strictEqual(
+      statusOf(person(holding([inA, OWNER])), "member.remove", {
+        place: inGames,
+        taken: [grant(inGames, OWNER)],
+      }),
+      "allow",
+      "an owner above takes back anything below",
+    );
+    const withdrawing = (held: Held) =>
+      statusOf(maintainer, "invite.withdraw", {
+        place: inGames,
+        alsoPlaces: [onPaper],
+        taken: [grant(inGames, held), grant(onPaper, held)],
+      });
+    assert.deepStrictEqual(
+      [withdrawing(OPERATOR), withdrawing(HOST), withdrawing(OWNER)],
+      ["allow", "deny", "deny"],
+      "nor uninvites someone coming in above them",
+    );
+    // Roles of their own and members to manage: emptying a stronger role takes from its holders.
+    const manager = person(holding([inA, [...OPERATOR, "members.manage", "roles.manage"]]));
+    const stripping = (held: Held) =>
+      statusOf(manager, "role.update", {
+        place: inA,
+        handed: [],
+        taken: [grant(inGames, held)],
+      });
+    assert.deepStrictEqual(
+      [stripping(["console.send"]), stripping(["servers.delete"])],
+      ["allow", "deny"],
+      "nor strips from a role what they could not give",
+    );
+    assert.strictEqual(
+      statusOf(PEOPLE_ON_NODE, "member.remove", { place: NODE, taken: [grant(NODE, NODE_ADMIN)] }),
+      "allow",
+      "on the node, access to the node takes back what it may not hand out",
     );
   });
 

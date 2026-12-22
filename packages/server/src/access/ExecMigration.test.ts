@@ -56,6 +56,11 @@ import {
   VETTED,
 } from "./TestExecMigration.ts";
 
+/** The built-in roles migration 30 leaves: Maintainer comes with migration 31. */
+const SEEDED_BY_30 = BuiltInRoles.ALL_ROLES.filter(
+  (role) => role.id !== BuiltInRoles.MAINTAINER_ROLE_ID,
+);
+
 /** A role of Acme's for each subset of the four: bit 1 sends, 2 writes files, 4 writes settings, 8 secrets. */
 const subsetRole = (mask: number) => id("rol", 100 + mask);
 const subsetOf = (mask: number): ReadonlyArray<Permission> => [
@@ -327,7 +332,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/ExecMigration", (it) =
       }
       assert.deepStrictEqual(storedOf(file, NODE_SENDS), stored(["console.send", "files.write"]));
       assert.deepStrictEqual(storedOf(file, DELETED_FOUR), stored(FOUR), "nothing reads it");
-      for (const role of BuiltInRoles.ALL_ROLES) {
+      for (const role of SEEDED_BY_30) {
         assert.deepStrictEqual(storedOf(file, role.id), [...role.permissions], role.name);
       }
       assert.deepStrictEqual(

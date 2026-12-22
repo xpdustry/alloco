@@ -9,6 +9,7 @@ import { Roles } from "#access/Roles.ts";
 import { Shares } from "#access/Shares.ts";
 import { Tokens } from "#access/Tokens.ts";
 import { Domains } from "#catalog/Domains.ts";
+import { TokenExpiry } from "#ops/TokenExpiry.ts";
 
 import { call, snapshot } from "./Callers.ts";
 import { publicLink } from "./Security.ts";
@@ -24,6 +25,7 @@ export const layer = HttpApiBuilder.group(
     const tokens = yield* Tokens;
     const shares = yield* Shares;
     const domains = yield* Domains;
+    const expiry = yield* TokenExpiry;
 
     return handlers
       .handle("listOrganisations", () => snapshot("organisations", organisations.list))
@@ -102,7 +104,23 @@ export const layer = HttpApiBuilder.group(
       .handle("withdrawInvite", ({ params }) => call(memberships.withdrawInvite, params.inviteId))
       .handle("listTokens", () => snapshot("tokens", tokens.list))
       .handle("mintToken", ({ payload }) => call(tokens.mint, payload))
-      .handle("updateToken", ({ params, payload }) => call(tokens.update, params.tokenId, payload))
+      .handle("updateToken", ({ params, payload }) =>
+        call(tokens.update, params.tokenId, payload).pipe(
+          // Its expiry warnings follow a new expiry at once, in a commit of their own: the change
+          // stands whatever happens to them, and the next pass settles them anyway.
+          Effect.tap(() =>
+            payload.expiresAt === undefined
+              ? Effect.void
+              : expiry
+                  .settleToken(params.tokenId)
+                  .pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("token expiry settle failed", cause),
+                    ),
+                  ),
+          ),
+        ),
+      )
       .handle("revokeToken", ({ params }) => call(tokens.revoke, params.tokenId))
       .handle("listShares", ({ params }) =>
         call(shares.list, params.orgId).pipe(

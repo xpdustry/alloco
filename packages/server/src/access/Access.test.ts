@@ -39,7 +39,11 @@ const [OWNER, OPERATOR, VIEWER] = [
 
 type Held = ReadonlyArray<Access.Permission>;
 
-const OPERATOR_HELD: Held = Access.BUILT_IN_ROLES[2]?.permissions ?? [];
+/** What the built-in role `id` holds. */
+const builtInHeld = (id: Ids.RoleId): Held =>
+  Access.BUILT_IN_ROLES.find((role) => role.id === id)?.permissions ?? [];
+
+const OPERATOR_HELD: Held = builtInHeld(Access.OPERATOR_ROLE_ID);
 
 /** May invite and edit roles everywhere in the organisation, but holds little else to hand out. */
 const MANAGER_HELD: Held = [...OPERATOR_HELD, "members.manage", "roles.manage", "shares.manage"];
@@ -742,7 +746,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(builtIn, ["Conflict", "Conflict"]);
         assert.deepStrictEqual(
           [caretaker.builtIn, caretaker.organisationId, caretaker.permissions, caretaker.holders],
-          [false, org, Access.BUILT_IN_ROLES[3]?.permissions, 0],
+          [false, org, builtInHeld(Access.VIEWER_ROLE_ID), 0],
         );
         assert.deepStrictEqual(
           everything.permissions,
@@ -782,14 +786,15 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [true, 3],
         );
         const rows = Arr.map(listed, ({ builtIn: fixed, holders, name }) => [name, fixed, holders]);
-        assert.deepStrictEqual(rows.slice(0, 4), [
+        assert.deepStrictEqual(rows.slice(0, 5), [
           ["Owner", true, 3],
           ["Host", true, 0],
+          ["Maintainer", true, 0],
           ["Operator", true, 0],
           ["Viewer", true, 0],
         ]);
         // Made in the same millisecond here: their own come after the built-ins, in no set order.
-        assert.sameDeepMembers(rows.slice(4), [
+        assert.sameDeepMembers(rows.slice(5), [
           ["Manager", false, 1],
           ["Caretaker", false, 1],
           ["Everything", false, 0],
@@ -806,6 +811,60 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.strictEqual(viewerLists, "NotFound", "sam's only membership was removed");
       }),
     ),
+  );
+
+  it.effect(
+    "keeps a Maintainer to inviting, changing and removing whom they could have given",
+    () =>
+      TestAccess.world((world) =>
+        Effect.gen(function* () {
+          const memberships = yield* Memberships;
+          const { games, lobby, paper, rookId } = yield* scene(world);
+          const { admin } = world;
+          const fern = yield* TestAccess.join(
+            admin,
+            "fern",
+            Access.projectScope(games),
+            Access.MAINTAINER_ROLE_ID,
+          );
+          const host = yield* memberships.grant(admin, {
+            person: rookId,
+            scope: Access.unitScope(paper),
+            role: Access.HOST_ROLE_ID,
+          });
+
+          const removesHost = yield* refusal(memberships.remove(fern.principal, host.id));
+          const demotesHost = yield* refusal(
+            memberships.update(fern.principal, host.id, { role: VIEWER }),
+          );
+          yield* memberships.update(admin, host.id, { role: OPERATOR });
+          const invited = yield* memberships.createInvite(fern.principal, {
+            scope: Access.unitScope(lobby),
+            role: Access.MAINTAINER_ROLE_ID,
+          });
+          const invitesHost = yield* refusal(
+            memberships.createInvite(fern.principal, {
+              scope: Access.unitScope(lobby),
+              role: Access.HOST_ROLE_ID,
+            }),
+          );
+          yield* memberships.remove(fern.principal, host.id);
+
+          assert.deepStrictEqual(
+            [removesHost, demotesHost, invitesHost],
+            ["GrantCeilingExceeded", "GrantCeilingExceeded", "GrantCeilingExceeded"],
+            "nobody takes back or hands out more than they hold",
+          );
+          assert.strictEqual(invited.invite.roleId, Access.MAINTAINER_ROLE_ID);
+          const {
+            value: { memberships: onPaper },
+          } = yield* memberships.list(admin, Access.unitScope(paper));
+          assert.isFalse(
+            Arr.some(onPaper, (each) => each.id === host.id),
+            "an Operator they cover is theirs to remove",
+          );
+        }),
+      ),
   );
 
   it.effect("grants, moves and removes memberships under the ceiling of where they land", () =>
@@ -1077,7 +1136,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const { admin, org } = world;
         const custom = yield* roles.create(mia, org, {
           name: "Starter",
-          permissions: Access.BUILT_IN_ROLES[3]?.permissions ?? OPERATOR_HELD,
+          permissions: builtInHeld(Access.VIEWER_ROLE_ID),
         });
         const pending = yield* memberships.createInvite(mia, {
           scope: Access.orgScope(org),
@@ -1086,7 +1145,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const escalate = yield* refusal(
           roles.update(mia, org, custom.id, {
             name: "Starter",
-            permissions: Access.BUILT_IN_ROLES[0]?.permissions ?? OPERATOR_HELD,
+            permissions: builtInHeld(Access.OWNER_ROLE_ID),
             revision: custom.revision,
           }),
         );
@@ -1125,7 +1184,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
     ),
   );
 
-  it.effect("takes of a role's editor only what the edit adds, as checks say", () =>
+  it.effect("takes of a role's editor what the edit adds or takes away, as checks say", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
         const authorizer = yield* Authorizer;
@@ -1176,12 +1235,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         assert.deepStrictEqual(widened, allowed(["console.read", "servers.custom"]));
         assert.deepStrictEqual(beyond, refusedFor("network.forward"), "only what is new is named");
-        assert.deepStrictEqual(narrowed, allowed(["console.read"]));
         assert.deepStrictEqual(
-          restored,
+          narrowed,
           refusedFor("servers.custom"),
-          "once taken away, giving it back is adding it",
+          "nor takes from its holders what she could not give them",
         );
+        assert.deepStrictEqual(restored, allowed(["console.read", "servers.custom"]));
       }),
     ),
   );

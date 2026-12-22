@@ -2,7 +2,7 @@
  * The alert rows: one open alert per `(kind, subject)`, raised and resolved inside the caller's
  * transaction, which publishes the returned events on commit.
  */
-import { Access, Alerts, Ids, Runtime } from "@alloco/contract";
+import { Access, Alerts, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,8 +27,8 @@ const encodeDetail = Schema.encodeEffect(
 export interface Raised {
   readonly kind: Alerts.AlertKind;
   readonly severity: Alerts.AlertSeverity;
-  readonly scope: Runtime.Place;
-  /** What the condition is about (`unit:…`, `volume:…`, `domain:…`): one open alert per kind and subject. */
+  readonly scope: Alerts.AlertScope;
+  /** What the condition is about (`unit:…`, `volume:…`, `domain:…`, `token:…`): one open alert per kind and subject. */
   readonly subject: string;
   /** Kept for every reader: it names nothing from another scope. */
   readonly summary: string;
@@ -184,7 +184,7 @@ const AlertRow = Schema.Struct({
   id: Ids.AlertId,
   kind: Alerts.AlertKind,
   severity: Alerts.AlertSeverity,
-  scope: Runtime.Place,
+  scope: Alerts.AlertScope,
   subject: Schema.String,
   summary: Schema.String,
   detail_json: Schema.fromJsonString(Alerts.Alert.fields.detail),

@@ -38,6 +38,7 @@ import { FactLine } from "../ui/ScreenHeader.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
+import { ExtendTokenDialog } from "./ExtendTokenDialog.tsx";
 import {
   type Bringer,
   changesOf,
@@ -498,7 +499,7 @@ function TokenCard({
   readonly directory: GrantDirectory;
 }) {
   const now = useNow();
-  const [asking, setAsking] = useState<"edit" | "revoke" | null>(null);
+  const [asking, setAsking] = useState<"edit" | "extend" | "revoke" | null>(null);
   const live = isLive(token, now);
   return (
     <Group
@@ -517,7 +518,16 @@ function TokenCard({
             </Button>
           </>
         ) : (
-          <TokenState token={token} />
+          <>
+            <TokenState token={token} />
+            {/* Expired, it lets nobody in, but stays listed until it is revoked. */}
+            {token.revokedAt === null ? (
+              <Button variant="destructive" onClick={() => setAsking("revoke")}>
+                <Icon name="trash" />
+                Revoke
+              </Button>
+            ) : null}
+          </>
         )
       }
     >
@@ -528,7 +538,16 @@ function TokenCard({
       />
       <FieldRow
         label="Expires"
-        value={token.expiresAt === null ? "Never" : <Time at={token.expiresAt} />}
+        value={
+          <span className="inline-flex flex-wrap items-center gap-x-2">
+            {token.expiresAt === null ? "Never" : <Time at={token.expiresAt} />}
+            {live && token.expiresAt !== null ? (
+              <Button size="xs" onClick={() => setAsking("extend")}>
+                Extend
+              </Button>
+            ) : null}
+          </span>
+        }
       />
       <WideRow>
         <span className="text-sm font-medium">Permissions</span>
@@ -540,6 +559,9 @@ function TokenCard({
         />
       </WideRow>
       {asking === "edit" ? <EditTokenDialog token={token} onClose={() => setAsking(null)} /> : null}
+      {asking === "extend" ? (
+        <ExtendTokenDialog token={token} onClose={() => setAsking(null)} />
+      ) : null}
       {asking === "revoke" ? <RevokeDialog token={token} onClose={() => setAsking(null)} /> : null}
     </Group>
   );

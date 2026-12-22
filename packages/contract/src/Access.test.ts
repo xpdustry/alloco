@@ -46,6 +46,7 @@ describe("Access", () => {
       {
         [Access.OWNER_ROLE_ID]: [true, false],
         [Access.HOST_ROLE_ID]: [false, false],
+        [Access.MAINTAINER_ROLE_ID]: [true, false],
         [Access.OPERATOR_ROLE_ID]: [false, false],
         [Access.VIEWER_ROLE_ID]: [false, false],
         [Access.NODE_ADMIN_ROLE_ID]: [true, true],

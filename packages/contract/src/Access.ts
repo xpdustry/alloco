@@ -29,6 +29,7 @@ export const OWNER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.OWNER_ROLE_ID);
 export const OPERATOR_ROLE_ID = Ids.RoleId.make(BuiltInRoles.OPERATOR_ROLE_ID);
 export const VIEWER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.VIEWER_ROLE_ID);
 export const HOST_ROLE_ID = Ids.RoleId.make(BuiltInRoles.HOST_ROLE_ID);
+export const MAINTAINER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.MAINTAINER_ROLE_ID);
 export const NODE_ADMIN_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_ADMIN_ROLE_ID);
 export const NODE_OPERATOR_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_OPERATOR_ROLE_ID);
 export const NODE_VIEWER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_VIEWER_ROLE_ID);
@@ -173,6 +174,7 @@ export const Action = Schema.Literals([
   "power.update",
   "power.startNew",
   "alert.update",
+  "alert.updateOwn",
   "files.read",
   "files.write",
   "files.remove",
@@ -783,18 +785,24 @@ export type TokenMint = typeof TokenMint.Type;
 export const TokenUpdate = Schema.Struct({
   name: Schema.optionalKey(Name),
   grants: Schema.optionalKey(Schema.Array(TokenGrant)),
+  expiresAt: Schema.optionalKey(
+    Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
+      description:
+        "A new expiry: a future date, or `null` for a token that works until it is revoked. Only an active token can be extended.",
+    }),
+  ),
 })
   .check(
     Schema.makeFilter((update) =>
-      update.name === undefined && update.grants === undefined
-        ? { path: ["name"], issue: "give a new name, new grants, or both" }
+      update.name === undefined && update.grants === undefined && update.expiresAt === undefined
+        ? { path: ["name"], issue: "give a new name, new grants, a new expiry, or several" }
         : undefined,
     ),
   )
   .annotate({
     identifier: "TokenUpdate",
     description:
-      "Rename an active token or replace its grants. Each grant added must be within the owner's permissions; those it already holds can stay, and give nothing its owner no longer holds. Tokens that follow their owner can only be renamed.",
+      "Rename an active token, replace its grants or change when it expires. Each grant added must be within the owner's permissions; those it already holds can stay, and give nothing its owner no longer holds. Tokens that follow their owner cannot be given grants.",
   });
 export type TokenUpdate = typeof TokenUpdate.Type;
 

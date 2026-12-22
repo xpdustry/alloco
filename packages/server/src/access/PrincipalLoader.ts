@@ -97,6 +97,7 @@ const RoleRow = Schema.Struct({
 const ScopeRow = Schema.Struct({ scope: Access.Scope });
 const InviteScopesRow = Schema.Struct({
   scope: Access.Scope,
+  role_id: Ids.RoleId,
   additional_scopes_json: Schema.fromJsonString(Schema.Array(Access.Scope)),
 });
 const encodeScopes = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -355,6 +356,10 @@ interface ResourceResolution {
   readonly altScope?: Access.Scope | undefined;
   readonly origin?: Access.Scope | undefined;
   readonly role?: Ids.RoleId | undefined;
+  /** The roles the call takes back or changes, where they are held now: a membership's, an invite's. */
+  readonly taken?:
+    | ReadonlyArray<{ readonly scope: Access.Scope; readonly role: Ids.RoleId }>
+    | undefined;
   /** The volume whose servers the call may be held through. */
   readonly volume?: Ids.VolumeId | undefined;
 }
@@ -376,6 +381,7 @@ const resolveMembershipUpdate = Effect.fn("PrincipalLoader.resolveMembershipUpda
     scope: explicitScope ?? row.scope,
     origin: row.scope,
     role: targets.role ?? row.role_id,
+    taken: [{ scope: row.scope, role: row.role_id }],
   };
 });
 
@@ -417,13 +423,16 @@ const resolveInviteWithdraw = Effect.fn("PrincipalLoader.resolveInviteWithdraw")
 ): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> {
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
-    SELECT scope, additional_scopes_json FROM invite
+    SELECT scope, role_id, additional_scopes_json FROM invite
     WHERE id = ${resource} AND used_at IS NULL AND withdrawn_at IS NULL
   `.pipe(Rows.all(InviteScopesRow));
   const matched = matchScope(found, explicitScope);
-  return matched === null
-    ? null
-    : { ...matched, alsoScopes: Arr.flatMap(found, (row) => row.additional_scopes_json) };
+  const alsoScopes = Arr.flatMap(found, (row) => row.additional_scopes_json);
+  // Withdrawing an invite takes back the role it would give, wherever it would give it.
+  const taken = Arr.flatMap(found, (row) =>
+    Arr.map([row.scope, ...row.additional_scopes_json], (scope) => ({ scope, role: row.role_id })),
+  );
+  return matched === null ? null : { ...matched, alsoScopes, taken };
 });
 
 /** A backup is reached through its volume while that lives: a deleted volume mounts nothing. */
@@ -449,23 +458,23 @@ type ResourceResolver = (
   resource: string,
 ) => Effect.Effect<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient>;
 
-const scopedResolver =
-  (
-    query: (
-      resource: string,
-    ) => Effect.Effect<ReadonlyArray<unknown>, SqlError.SqlError, SqlClient.SqlClient>,
-  ): ResourceResolver =>
-  (_targets, explicitScope, resource) =>
-    query(resource).pipe(
-      Rows.all(ScopeRow),
-      Effect.map((rows) => matchScope(rows, explicitScope)),
-    );
+const resolveMembershipRemove: ResourceResolver = (_targets, explicitScope, resource) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`SELECT scope, role_id FROM membership WHERE id = ${resource}`,
+  ).pipe(
+    Rows.all(Schema.Struct({ scope: Access.Scope, role_id: Ids.RoleId })),
+    Effect.map((rows) => {
+      const matched = matchScope(rows, explicitScope);
+      const [row] = rows;
+      return matched === null || row === undefined
+        ? null
+        : { ...matched, taken: [{ scope: row.scope, role: row.role_id }] };
+    }),
+  );
 
 const RESOURCE_RESOLVERS: Readonly<Partial<Record<Access.Action, ResourceResolver>>> = {
   "member.update": resolveMembershipUpdate,
-  "member.remove": scopedResolver((resource) =>
-    SqlClient.SqlClient.use((sql) => sql`SELECT scope FROM membership WHERE id = ${resource}`),
-  ),
+  "member.remove": resolveMembershipRemove,
   "invite.withdraw": (_targets, explicitScope, resource) =>
     resolveInviteWithdraw(explicitScope, resource),
   "share.revoke": (_targets, explicitScope, resource) =>
@@ -603,6 +612,49 @@ const addedTo = Effect.fn("PrincipalLoader.addedTo")(function* (
   return Arr.map(scopes, (scope): Wanted => ({ scope, role, permissions: added }));
 });
 
+/**
+ * What an edit takes away from `role` on every place it is held: taking a permission from those who
+ * hold the role takes covering it there, as giving it does.
+ */
+const removedFrom = Effect.fn("PrincipalLoader.removedFrom")(function* (
+  roleId: Ids.RoleId,
+  role: StoredRole,
+  asked: ReadonlyArray<Access.Permission>,
+  now: number,
+) {
+  const kept = Permissions.closed(asked);
+  const removed = new Set(Arr.filter([...role.permissions], (id) => !kept.has(id)));
+  if (removed.size === 0) return [];
+  const scopes = yield* heldOn(roleId, now);
+  return Arr.map(scopes, (scope): Wanted => ({ scope, role, permissions: removed }));
+});
+
+/** What the action takes back: the roles it names where they are held, or what a role edit removes. */
+const takenOf = Effect.fn("PrincipalLoader.takenOf")(function* (
+  action: Access.Action,
+  targets: Access.Targets,
+  taken: NonNullable<ResourceResolution["taken"]>,
+  roleId: Ids.RoleId | undefined,
+  role: StoredRole | undefined,
+  now: number,
+) {
+  const held = yield* Effect.forEach(
+    taken,
+    (each) =>
+      Effect.map(roleOf(each.role), (found): ReadonlyArray<Wanted> =>
+        found === undefined
+          ? []
+          : [{ scope: each.scope, role: found, permissions: found.permissions }],
+      ),
+    { concurrency: 1 },
+  );
+  const removed =
+    action === "role.update" && roleId !== undefined && role !== undefined
+      ? yield* removedFrom(roleId, role, targets.permissions ?? [], now)
+      : [];
+  return [...Arr.flatten(held), ...removed];
+});
+
 /** What the action hands out: for an edit of a role or a token, only what it adds. */
 const wantedOf = Effect.fn("PrincipalLoader.wantedOf")(function* (
   action: Access.Action,
@@ -691,12 +743,13 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   if (explicitScope === null) return undefined;
   const resolved = yield* resolveResource(action, targets, explicitScope);
   if (resolved === null) return undefined;
-  const { alsoScopes = [], altScope, origin, role: roleId, scope, volume } = resolved;
+  const { alsoScopes = [], altScope, origin, role: roleId, scope, taken, volume } = resolved;
   const role = roleId === undefined ? undefined : yield* roleOf(roleId);
   if (roleId !== undefined && role === undefined) return undefined;
   const wanted = yield* wantedOf(action, targets, scope, roleId, role, now);
   if (wanted === undefined) return undefined;
   const mounters = yield* mountersOf(volume);
+  const takenBack = yield* takenOf(action, targets, taken ?? [], roleId, role, now);
   const letIn = LETS_IN.has(action) ? yield* heldBy(targets.resource) : [];
   const named = Arr.filter([scope, origin, ...alsoScopes], (held) => held !== undefined);
   const places = yield* resolvePlaces([
@@ -704,8 +757,11 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
     ...(altScope === undefined ? [] : [altScope]),
     ...mounters,
     ...Arr.map(wanted, (grant) => grant.scope),
+    ...Arr.map(takenBack, (grant) => grant.scope),
   ]);
   const handed = handedOf(wanted, places, action !== "role.update");
+  // A role that no longer fits where it is held gives nothing there, and so guards nothing.
+  const takenGrants = handedOf(takenBack, places, false) ?? [];
   const place = scope === undefined ? undefined : places.get(scope);
   const altPlace = altScope === undefined ? undefined : places.get(altScope);
   const roleFits = role === undefined || place === undefined || usableOn(role, place);
@@ -723,6 +779,7 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
     origin: origin === undefined ? undefined : places.get(origin),
     mounters: present(places, mounters),
     handed,
+    taken: takenGrants,
     letIn,
     recipesOnly:
       place !== undefined && place.kind !== "node" && PermissionRules.bindsRecipePolicy(action)

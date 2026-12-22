@@ -4,7 +4,6 @@ import * as Schema from "effect/Schema";
 
 import * as Alerts from "../Alerts.ts";
 import * as Ids from "../Ids.ts";
-import { Place } from "../Runtime.ts";
 import { Authentication } from "./Authentication.ts";
 import { Query, Refusals } from "./Endpoints.ts";
 
@@ -14,7 +13,7 @@ export class AlertsGroup extends HttpApiGroup.make("alerts")
   .add(
     HttpApiEndpoint.get("listAlerts", "/alerts", {
       query: {
-        scope: Schema.optional(Place),
+        scope: Schema.optional(Alerts.AlertScope),
         state: Schema.optional(Alerts.AlertState),
         before: Schema.optional(Ids.AlertId),
         limit: Schema.optional(Query.pageLimit),

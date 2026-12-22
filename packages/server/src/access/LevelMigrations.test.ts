@@ -14,6 +14,11 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
 
+/** The built-in roles migration 30 leaves: Maintainer comes with migration 31. */
+const SEEDED_BY_30 = BuiltInRoles.ALL_ROLES.filter(
+  (role) => role.id !== BuiltInRoles.MAINTAINER_ROLE_ID,
+);
+
 /** What a level could come to: every permission but the one migration 30 made of four. */
 type Permission = Exclude<Permissions.PermissionId, "console.exec">;
 
@@ -602,7 +607,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           );
         assert.deepStrictEqual(only({ network: "write" }), ["network.manage", "network.forward"]);
         assert.deepStrictEqual(only({ node: "write" }), ["node.read", "node.orgs", "node.recipes"]);
-        for (const role of BuiltInRoles.ALL_ROLES) {
+        for (const role of SEEDED_BY_30) {
           // What it holds but what migration 30 adds.
           const levelled = Arr.filter(role.permissions, (id) => id !== "console.exec");
           assert.deepStrictEqual(storedOf(role.id), levelled, role.name);
