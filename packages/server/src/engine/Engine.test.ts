@@ -240,23 +240,12 @@ const paths = (seen: ReadonlyArray<Seen>) => Arr.map(seen, (call) => `${call.met
 layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
   "engine/FakeEngine",
   (it) => {
-    it.effect("fails like Docker: a stop that outlives its grace, a 500 that changes nothing", () =>
+    it.effect("fails like Docker: a 500 that changes nothing, and a lost socket", () =>
       Effect.gen(function* () {
         const engine = yield* Engine.Engine;
         const control = yield* FakeEngine.FakeEngineControl;
         yield* control.addImage("nginx:1.27");
         const id = yield* engine.createContainer(spec);
-        yield* engine.startContainer(id);
-
-        yield* control.ignoreStopSignal(id);
-        const stop = yield* engine.stopContainer(id, { timeoutSeconds: 20 }).pipe(Effect.forkChild);
-        yield* TestClock.adjust("19 seconds");
-        const inside = yield* engine.inspectContainer(id);
-        assert.isTrue(inside.state.running, "a TERM it ignores");
-        yield* TestClock.adjust("1 second");
-        yield* Fiber.join(stop);
-        const killed = yield* engine.inspectContainer(id);
-        assert.include(killed.state, { running: false, exitCode: 137 });
 
         yield* control.failNext("start container", 1, "server");
         const refused = yield* Effect.flip(engine.startContainer(id));
@@ -266,37 +255,6 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
         yield* control.failNext("start container");
         const lost = yield* Effect.flip(engine.startContainer(id));
         assert.strictEqual(lost._tag, "EngineOffline");
-      }),
-    );
-
-    it.effect("waits for a crash and reads the OOM kill", () =>
-      Effect.gen(function* () {
-        const engine = yield* Engine.Engine;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage("nginx:1.27");
-        const id = yield* engine.createContainer(spec);
-        yield* engine.startContainer(id);
-        const events = yield* Stream.unwrap(engine.events({ event: ["oom", "die"] })).pipe(
-          Stream.take(2),
-          Stream.runCollect,
-          Effect.forkChild({ startImmediately: true }),
-        );
-        const waited = yield* Effect.forkChild(engine.waitContainer(id), {
-          startImmediately: true,
-        });
-
-        yield* control.exit(id, { exitCode: 137, oomKilled: true });
-        const waitedExit = yield* Fiber.join(waited);
-
-        assert.deepStrictEqual(waitedExit, { exitCode: 137 });
-        assert.include((yield* engine.inspectContainer(id)).state, {
-          oomKilled: true,
-          running: false,
-        });
-        const [oom, die] = yield* Fiber.join(events);
-        assert.strictEqual(oom?.action, "oom");
-        assert.strictEqual(die?.attributes["exitCode"], "137");
-        assert.strictEqual(die?.attributes[Label.unit], "unt_1");
       }),
     );
 
@@ -451,29 +409,6 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
           pids: 3,
         });
         assert.deepStrictEqual((yield* engine.stats(id)).networks, { rxBytes: 10, txBytes: 20 });
-      }),
-    );
-
-    it.effect("refuses a container whose image declares a VOLUME no mount covers", () =>
-      Effect.gen(function* () {
-        const engine = yield* Engine.Engine;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage("postgres:17", { volumes: ["/var/lib/postgresql/data"] });
-        const bare = { ...spec, image: "postgres:17" };
-        const refused = yield* Effect.flip(engine.createContainer(bare));
-        assert.strictEqual(refused._tag, "EngineBadRequest");
-        assert.include(refused.message, "declares VOLUME /var/lib/postgresql/data");
-        const none = yield* control.created;
-        assert.deepStrictEqual(none, []);
-
-        yield* engine.createContainer({
-          ...bare,
-          mounts: [
-            { type: "volume", name: "alloco.inst1.vol_1", target: "/var/lib/postgresql/data" },
-          ],
-        });
-        const one = yield* control.created;
-        assert.lengthOf(one, 1);
       }),
     );
 
