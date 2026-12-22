@@ -21,7 +21,7 @@ import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { booted, decodeAccepted, IMAGE, type Node, setUp, unitNamed } from "./TestNode.ts";
+import { booted, decodeAccepted, game, IMAGE, type Node, setUp, unitNamed } from "./TestNode.ts";
 
 const limits = (cpuMillis: number) => ({ cpuMillis, memoryMiB: 128, pidsLimit: 256 });
 const app = (name: string, extra: Record<string, unknown> = {}) => ({
@@ -229,6 +229,38 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
         assert.strictEqual(second.observedState, "running");
       }),
     ),
+  );
+
+  it.effect(
+    "admits a recipe run's limits against the budget, though a stopped server saves them",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const paper = yield* made(node, { ...game(node), limits: limits(500), start: false });
+          yield* TestAccess.setBudget(node.admin, node.org, {
+            cpuMillis: 1000,
+            memoryMiB: null,
+            diskMiB: null,
+          });
+          const grown = yield* edit(node, paper.id, {
+            revision: paper.revision,
+            limits: limits(2000),
+          }).pipe(Effect.flatMap(changeOf), Effect.flatMap(settled));
+          assert.strictEqual(grown.limits.cpuMillis, 2000, "a stopped server saves any limits");
+          const before = yield* footprint;
+          for (const phase of ["install", "update", "reinstall"] as const) {
+            const run = node.send(`/v1/units/${paper.id}/actions/${phase}`, {
+              method: "POST",
+              cookie: node.cookie,
+            });
+            const over = yield* refused(run, 409);
+            assert.strictEqual(over.code, "budget_exceeded", phase);
+          }
+          const after = yield* footprint;
+          assert.deepStrictEqual(after, before, "nothing ran, nothing is held");
+        }),
+      ),
   );
 
   it.effect("does not count what a stopped server holds toward another's start (PG-02)", () =>

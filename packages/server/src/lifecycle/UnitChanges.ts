@@ -935,7 +935,9 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           for (const backup of backups) {
             yield* refuseIfDestinationGone(backup.destination);
           }
-          yield* fetchUnit(located.unit.id);
+          const current = yield* fetchUnit(located.unit.id);
+          // Its workers run at the server's limits, which the run's lock holds from the budget.
+          yield* BudgetUsage.admitUnit(unitId, current.unit.limits);
           const none: ReadonlyArray<Events.EventDraft> = [];
           return none;
         }),
