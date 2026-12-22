@@ -260,7 +260,10 @@ const spansOf = (body: string) =>
     ),
   );
 
-/** An OTLP collector on a free loopback port that refuses every export, keeping what it was sent. */
+/**
+ * An OTLP collector on a free loopback port that refuses every export, keeping what it was sent. It
+ * refuses with a 400: the exporter retries a 5xx until its 3-second shutdown timeout, on every stop.
+ */
 const failingCollector = Effect.acquireRelease(
   Effect.callback<{
     readonly port: number;
@@ -277,8 +280,8 @@ const failingCollector = Effect.acquireRelease(
           authorization: request.headers.authorization,
           body: Buffer.concat(chunks).toString("utf8"),
         });
-        response.statusCode = 500;
-        response.end("collector down");
+        response.statusCode = 400;
+        response.end("collector refuses");
       });
     });
     server.listen(0, "127.0.0.1", () => {
