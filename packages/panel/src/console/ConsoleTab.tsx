@@ -12,6 +12,7 @@ import {
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -19,12 +20,21 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type RefObject,
+  type UIEvent,
 } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { recipesQuery, unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
+import {
+  HISTORY_LINES,
+  HISTORY_TEXT,
+  rowsOf,
+  useConsole,
+  type ConsoleStatus,
+  type Hole,
+  type Older,
+} from "../api/console.ts";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { useShell } from "../navigation/shell.ts";
@@ -62,7 +72,14 @@ import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
 import { consoleOf } from "./interactive.ts";
 import { useLogSearch, useLogViewport, type LogSearch } from "./LogFind.tsx";
 import { LogTools } from "./LogTools.tsx";
-import { LogArea, LogToggles, useConsolePin, useLogLook, ViewToggle } from "./LogView.tsx";
+import {
+  atBottom,
+  LogArea,
+  LogToggles,
+  useConsolePin,
+  useLogLook,
+  ViewToggle,
+} from "./LogView.tsx";
 import { repliesTo } from "./replies.ts";
 import { withRunMarks } from "./runMarks.ts";
 
@@ -158,6 +175,130 @@ function RunPicker({
   );
 }
 
+interface OlderLines {
+  readonly state: Older;
+  readonly load: () => void;
+}
+
+/** What lies above the oldest line shown, and the way to it when there is one. */
+function OlderRow({
+  older,
+  shown,
+}: {
+  readonly older: OlderLines | undefined;
+  readonly shown: boolean;
+}) {
+  if (older === undefined || !shown) return null;
+  return (
+    // One height whatever it says: the line held in place below it must not move as it changes.
+    <div
+      role={older.state === "loading" ? "status" : undefined}
+      className="mb-1 flex min-h-7 items-center gap-2 font-sans text-muted-foreground select-none pointer-coarse:min-h-11"
+    >
+      <OlderState older={older} />
+    </div>
+  );
+}
+
+function OlderState({ older }: { readonly older: OlderLines }) {
+  if (older.state === "start") return <span>Start of saved output</span>;
+  if (older.state === "loading") return <span>Loading older lines…</span>;
+  if (older.state === "capped") {
+    return (
+      <span>
+        Showing as much as this tab keeps: {HISTORY_LINES.toLocaleString("en")} lines or{" "}
+        {HISTORY_TEXT / 1024 / 1024} MiB of text. Past runs keep the rest.
+      </span>
+    );
+  }
+  return (
+    <>
+      {older.state === "failed" ? <span>Older lines could not be loaded.</span> : null}
+      <Button size="xs" variant="ghost" className="-ml-2 font-sans" onClick={older.load}>
+        <ArrowUp />
+        {older.state === "failed" ? "Retry" : "Load older lines"}
+      </Button>
+    </>
+  );
+}
+
+/**
+ * Loads older lines as the reader nears the top, and holds the line they were reading in place
+ * as those lines arrive above it.
+ */
+const useOlderLines = (
+  { viewportRef, onScroll, searching }: ReturnType<typeof useLogViewport>,
+  lines: ReadonlyArray<Line>,
+  older: OlderLines | undefined,
+  follow: boolean,
+) => {
+  const first = lines[0]?.seq;
+  // Following, a console at its line cap changes its oldest line every frame: nothing to measure.
+  const reading = older !== undefined && !(follow && !searching);
+  // The oldest line shown: where it sits in the content, and in the viewport as last seen.
+  const anchor = useRef<{ seq: number; offset: number; view: number } | null>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- before paint, put the line being read back where it was once older lines land above it.
+  useLayoutEffect(() => {
+    const box = viewportRef.current;
+    if (box === null) return;
+    if (!reading) {
+      anchor.current = null;
+      return;
+    }
+    const held = anchor.current;
+    if (held !== null && first !== undefined && first < held.seq) {
+      const row = box.querySelector<HTMLElement>(`[data-seq="${held.seq}"]`);
+      if (row !== null) box.scrollTop = row.offsetTop - held.view;
+    }
+    const row =
+      first === undefined ? null : box.querySelector<HTMLElement>(`[data-seq="${first}"]`);
+    anchor.current =
+      row === null || first === undefined
+        ? null
+        : { seq: first, offset: row.offsetTop, view: row.offsetTop - box.scrollTop };
+    // Only what moves the oldest line: a measure each render would lay out 20,000 rows.
+  }, [viewportRef, first, reading]);
+  return (event: UIEvent<HTMLDivElement>) => {
+    onScroll(event);
+    const box = event.currentTarget;
+    if (anchor.current !== null) anchor.current.view = anchor.current.offset - box.scrollTop;
+    // Only a reader who scrolled up: a short log followed at its end would load on its own. The
+    // box, not `follow`, says so: a jump to the top unpins in the same event.
+    if (older?.state === "more" && box.scrollTop < box.clientHeight && !atBottom(box)) older.load();
+  };
+};
+
+/** An empty console: still connecting, or nothing printed yet and maybe a saved run to open. */
+function NoOutput({
+  connecting,
+  lastRun,
+}: {
+  readonly connecting: boolean;
+  readonly lastRun: { readonly latest: boolean; readonly onOpen: () => void } | null;
+}) {
+  if (connecting) {
+    return (
+      <p
+        role="status"
+        className="animate-grace-in font-sans text-muted-foreground opacity-0 motion-reduce:opacity-100"
+      >
+        Connecting…
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="text-muted-foreground">No output yet</p>
+      {lastRun === null ? null : (
+        <Button size="xs" variant="outline" className="font-sans" onClick={lastRun.onOpen}>
+          <Icon name="history" />
+          {lastRun.latest ? "View last run logs" : "View latest saved logs"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 const CLOSED: Readonly<Record<"expired" | "forbidden", string>> = {
   expired: "Session expired. Sign in again.",
   forbidden: "You no longer have access to this console.",
@@ -176,6 +317,7 @@ function Output({
   wrap,
   stamps,
   anchorNone = false,
+  older,
 }: {
   readonly compact?: boolean;
   readonly search?: LogSearch;
@@ -189,39 +331,40 @@ function Output({
   readonly onFollow: (follow: boolean) => void;
   readonly lastRun: { readonly latest: boolean; readonly onOpen: () => void } | null;
   readonly anchorNone?: boolean;
+  /** Offered in the full tab: scrolling up loads older lines. */
+  readonly older?: OlderLines | undefined;
 }) {
-  const { viewportRef, onScroll, searching } = useLogViewport(follow, onFollow, search, anchorNone);
+  const viewport = useLogViewport(follow, onFollow, search, anchorNone);
+  const { viewportRef, searching } = viewport;
+  const scrolled = useOlderLines(viewport, lines, older, follow);
   return (
     <LogArea
       compact={compact}
       wrap={wrap}
       label="Console output"
       viewportRef={viewportRef}
-      onScroll={onScroll}
+      onScroll={scrolled}
       onLatest={
         searching || follow || lines.length + holes.length === 0 ? null : () => onFollow(true)
       }
       className={compact ? "h-44 bg-background/50 sm:h-96" : "flex-1 bg-background"}
     >
-      {connecting && lines.length + holes.length === 0 ? (
-        <p
-          role="status"
-          className="animate-grace-in font-sans text-muted-foreground opacity-0 motion-reduce:opacity-100"
-        >
-          Connecting…
-        </p>
+      {lines.length + holes.length === 0 ? (
+        <NoOutput connecting={connecting} lastRun={lastRun} />
       ) : null}
-      {lines.length + holes.length === 0 && !connecting ? (
-        <div className="flex flex-col items-start gap-2">
-          <p className="text-muted-foreground">No output yet</p>
-          {lastRun === null ? null : (
-            <Button size="xs" variant="outline" className="font-sans" onClick={lastRun.onOpen}>
-              <Icon name="history" />
-              {lastRun.latest ? "View last run logs" : "View latest saved logs"}
-            </Button>
-          )}
-        </div>
-      ) : null}
+      <OlderRow
+        older={
+          older && {
+            state: older.state,
+            // Asked for by hand, they are to be read: following would jump back past them.
+            load: () => {
+              onFollow(false);
+              older.load();
+            },
+          }
+        }
+        shown={lines.length > 0}
+      />
       {withRunMarks(rowsOf(lines, holes), runs).map((row) =>
         row.kind === "line" ? (
           <ConsoleLineRow
@@ -798,9 +941,28 @@ const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean
   };
 };
 
+/** Follows the newest line; back on it, the history loaded while reading back goes again. */
+const useFollow = (keepTail: () => void) => {
+  const [follow, setFollowing] = useState(true);
+  const setFollow = (next: boolean) => {
+    setFollowing(next);
+    if (next) keepTail();
+  };
+  return [follow, setFollow] as const;
+};
+
+/** A cleared console reads on from where it was cleared, never back past it. */
+const scrollbackOf = (
+  cleared: Cleared | null,
+  state: Older,
+  load: () => void,
+): OlderLines | undefined => (cleared === null ? { state, load } : undefined);
+
 export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
-  const { lines, holes, stream, status, notice, send } = useConsole(unit.id);
-  const [follow, setFollow] = useState(true);
+  const { lines, holes, stream, status, notice, send, older, loadOlder, keepTail } = useConsole(
+    unit.id,
+  );
+  const [follow, setFollow] = useFollow(keepTail);
   const [cleared, setCleared] = useState<Cleared | null>(null);
   const [asked, setAsked] = useState<number | null>(null);
   const running = isActive(unit.observedState);
@@ -875,6 +1037,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
             wrap={look.wrap}
             stamps={look.stamps}
             anchorNone={isMobile}
+            older={scrollbackOf(cleared, older, loadOlder)}
             lastRun={
               offered === undefined
                 ? null

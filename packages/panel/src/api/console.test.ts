@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import { afterCleared } from "../console/ConsoleTab.tsx";
 import { ADA, PHINNER } from "../test/fixtures.ts";
@@ -6,11 +6,14 @@ import type { Schemas } from "./client.ts";
 import {
   ConsoleConnection,
   forgetConsoles,
+  HISTORY_LINES,
+  OLDER_PAGE,
   holdConsole,
   leaseConsole,
   merge,
   rowsOf,
   type ConsoleSocket,
+  type ReadBefore,
   type ReadOutput,
 } from "./console.ts";
 import { READ_ONLY, showAs } from "./viewing.ts";
@@ -641,5 +644,194 @@ describe("a console open in a tab that shows a view", () => {
       showAs(null);
       stop();
     }
+  });
+});
+
+describe("reading a console further back", () => {
+  const stored = (seq: number): Schemas["ConsoleLine"] => {
+    const { type: _type, ...rest } = line(seq);
+    return rest;
+  };
+  /** A node holding lines 1 to `newest`, answering `before` reads as the server does. */
+  const holding =
+    (newest: number): ReadBefore =>
+    (_unit, before, limit) => {
+      const last = Math.min(before - 1, newest);
+      const first = Math.max(1, last - limit + 1);
+      const lines = Array.from({ length: Math.max(0, last - first + 1) }, (_, at) =>
+        stored(first + at),
+      );
+      return Promise.resolve({
+        lines,
+        oldestSeq: lines[0]?.seq ?? null,
+        latestSeq: newest,
+        truncated: false,
+      });
+    };
+
+  const connectBefore = (unit: string, readOlder: ReadBefore) => {
+    const sockets: Array<FakeSocket> = [];
+    const connection = new ConsoleConnection(
+      unit,
+      (_unit, after) => {
+        const socket = new FakeSocket(after);
+        sockets.push(socket);
+        return socket;
+      },
+      unread,
+      readOlder,
+    );
+    const stop = connection.start();
+    const socket = sockets[0];
+    if (socket === undefined) throw new Error("no socket opened");
+    socket.open();
+    return { connection, socket, stop };
+  };
+
+  it("loads a page before the oldest line, then says when it reached the start", async () => {
+    const readOlder = vi.fn(holding(2500));
+    const { connection, socket, stop } = connectBefore("unt_back", readOlder);
+    for (let seq = 2301; seq <= 2500; seq += 1) socket.frame(line(seq));
+    socket.frame(ready(2500));
+    expect(connection.getSnapshot().older).toBe("more");
+
+    connection.loadOlder();
+    connection.loadOlder();
+    expect(connection.getSnapshot().older).toBe("loading");
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("more"));
+    expect(readOlder).toHaveBeenCalledOnce();
+    expect(readOlder).toHaveBeenLastCalledWith("unt_back", 2301, OLDER_PAGE, expect.anything());
+    expect(seqs(connection)).toHaveLength(200 + OLDER_PAGE);
+    expect(seqs(connection)[0]).toBe(1301);
+
+    // Past MAX_LINES, live lines no longer push the history out while it is read.
+    socket.frame(line(2501));
+    await vi.waitFor(() => expect(seqs(connection).at(-1)).toBe(2501));
+    expect(seqs(connection)[0]).toBe(1301);
+
+    connection.loadOlder();
+    await vi.waitFor(() => expect(seqs(connection)[0]).toBe(301));
+    expect(connection.getSnapshot().older).toBe("more");
+    // A short page is the oldest the node keeps.
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("start"));
+    expect(seqs(connection)[0]).toBe(1);
+    connection.loadOlder();
+    expect(readOlder).toHaveBeenCalledTimes(3);
+
+    // Following the newest line again lets the history go.
+    connection.keepTail();
+    expect(seqs(connection)).toHaveLength(2000);
+    expect(seqs(connection).at(-1)).toBe(2501);
+    expect(connection.getSnapshot().older).toBe("more");
+    stop();
+  });
+
+  it("stops at what the browser keeps, and offers a retry when a read fails", async () => {
+    const node = holding(HISTORY_LINES + 5000);
+    let failing = true;
+    const { connection, socket, stop } = connectBefore("unt_cap", (...args) =>
+      failing ? Promise.resolve(undefined) : node(...args),
+    );
+    socket.frame(line(HISTORY_LINES + 5000));
+    socket.frame(ready(HISTORY_LINES + 5000));
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("failed"));
+    expect(seqs(connection)).toHaveLength(1);
+
+    failing = false;
+    for (let page = 0; page < 30 && connection.getSnapshot().older !== "capped"; page += 1) {
+      connection.loadOlder();
+      await vi.waitFor(() => expect(connection.getSnapshot().older).not.toBe("loading"));
+    }
+    expect(connection.getSnapshot().older).toBe("capped");
+    expect(seqs(connection)).toHaveLength(HISTORY_LINES);
+    stop();
+  });
+
+  it("keeps the line it reads before while live lines land, so no gap opens", async () => {
+    let answer: (output: Schemas["ConsoleOutput"]) => void = () => undefined;
+    const { connection, socket, stop } = connectBefore(
+      "unt_race",
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    for (let seq = 1001; seq <= 3000; seq += 1) socket.frame(line(seq));
+    socket.frame(ready(3000));
+    connection.loadOlder();
+    // A busy console prints while the page is on its way: the tail alone would drop 1001.
+    for (let seq = 3001; seq <= 3010; seq += 1) socket.frame(line(seq));
+    await vi.waitFor(() => expect(seqs(connection).at(-1)).toBe(3010));
+    expect(seqs(connection)[0]).toBe(1001);
+    answer({
+      lines: Array.from({ length: 1000 }, (_, at) => stored(1 + at)),
+      oldestSeq: 1,
+      latestSeq: 3010,
+      truncated: false,
+    });
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("start"));
+    const shown = seqs(connection);
+    expect(shown).toEqual(Array.from({ length: 3010 }, (_, at) => at + 1));
+    stop();
+  });
+
+  it("keeps every line printed while a tab reading back is hidden, or marks what it skips", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const { connection, socket, stop } = connectBefore("unt_hidden", holding(100));
+    socket.frame(line(100));
+    socket.frame(ready(100));
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("start"));
+    // A hidden tab paints no frame, so nothing but the buffer's own bound flushes these.
+    for (let seq = 101; seq <= 4200; seq += 1) socket.frame(line(seq));
+    socket.frame({ type: "gap", from: 4201, to: 9200 });
+    socket.frame(ready(9200));
+    expect(seqs(connection)).toEqual(Array.from({ length: 4200 }, (_, at) => at + 1));
+    expect(connection.getSnapshot().holes[0]).toEqual({ from: 4201, to: 7200, state: "skipped" });
+    stop();
+  });
+
+  it("says the tab is full, not that it reached the start, when text fills it", async () => {
+    const node = holding(1500);
+    const { connection, socket, stop } = connectBefore("unt_text", (...args) =>
+      node(...args).then(
+        (output) =>
+          output && {
+            ...output,
+            lines: output.lines.map((each) => ({ ...each, text: "x".repeat(12 * 1024) })),
+          },
+      ),
+    );
+    socket.frame(line(1500));
+    socket.frame(ready(1500));
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("more"));
+    // The last page is short, but its oldest lines went to keep under the text cap.
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("capped"));
+    expect(seqs(connection)[0]).toBeGreaterThan(1);
+    connection.loadOlder();
+    expect(connection.getSnapshot().older).toBe("capped");
+    stop();
+  });
+
+  it("caches only the tail of a long history when it closes", async () => {
+    const { connection, socket, stop } = connectBefore("unt_cached", holding(3000));
+    socket.frame(line(3000));
+    socket.frame(ready(3000));
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("more"));
+    connection.loadOlder();
+    await vi.waitFor(() => expect(seqs(connection)).toHaveLength(2001));
+    stop();
+    const again = connectBefore("unt_cached", holding(3000));
+    expect(again.socket.after).toBe(3000);
+    again.socket.frame(ready(3000));
+    expect(seqs(again.connection)).toHaveLength(2000);
+    again.stop();
   });
 });

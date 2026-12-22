@@ -16,8 +16,9 @@ import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { OlderPages, type Pages } from "../ui/OlderPages.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { useSearch } from "../ui/search.ts";
 import { useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { afterClick, groupLogDays, isFiltered } from "./LogLevels.ts";
@@ -26,9 +27,6 @@ import { LogLine } from "./LogLine.tsx";
 type Counts = Schemas["SystemLogCounts"];
 type Entry = Schemas["SystemLogEntry"];
 type Levels = ReadonlyArray<LogLevel>;
-
-/** Typing pauses this long before the search runs; Enter and clearing run it at once. */
-const SEARCH_PAUSE_MS = 250;
 
 interface LevelLook {
   readonly name: string;
@@ -152,60 +150,6 @@ function LevelToggles({
   );
 }
 
-interface Pages {
-  readonly hasNextPage: boolean;
-  readonly isFetchingNextPage: boolean;
-  readonly isFetchNextPageError: boolean;
-  readonly fetchNextPage: () => Promise<unknown>;
-}
-
-/** Reads the next older page once the list's end nears the scroll container's edge. */
-function NextPage({ logs }: { readonly logs: Pages }) {
-  const watch = (node: HTMLDivElement | null) => {
-    if (node === null) return;
-    const observer = new IntersectionObserver(
-      ([seen]) => {
-        if (seen?.isIntersecting === true && !logs.isFetchingNextPage) void logs.fetchNextPage();
-      },
-      { root: node.closest('[data-slot="scroll-area-viewport"]'), rootMargin: "240px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  };
-  return (
-    <div
-      ref={watch}
-      className="flex h-10 items-center justify-center gap-2 border-t text-2xs text-muted-foreground"
-    >
-      {logs.isFetchingNextPage ? (
-        <>
-          <Spinner className="size-3.5" />
-          Loading older lines
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-function Footer({ logs }: { readonly logs: Pages }) {
-  if (logs.isFetchNextPageError) {
-    return (
-      <div className="flex items-center justify-center gap-2 border-t px-3 py-2 text-xs text-muted-foreground">
-        Could not load older lines.
-        <Button size="xs" variant="outline" onClick={() => void logs.fetchNextPage()}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
-  if (logs.hasNextPage) return <NextPage logs={logs} />;
-  return (
-    <p className="border-t px-3 py-2.5 text-center text-2xs text-muted-foreground">
-      Beginning of the retained log
-    </p>
-  );
-}
-
 function Lines({
   entries,
   filtered,
@@ -260,32 +204,10 @@ function Lines({
           </div>
         ))}
       </div>
-      <Footer logs={logs} />
+      <OlderPages pages={logs} noun="lines" end="Beginning of the retained log" />
     </div>
   );
 }
-
-/** The search as typed, and the one running: typing runs it after a pause, Enter at once. */
-const useSearch = () => {
-  const [draft, setDraft] = useState("");
-  const [search, setSearch] = useState("");
-  const pause = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const run = (text: string) => {
-    clearTimeout(pause.current);
-    setSearch(text.trim());
-  };
-  const type = (text: string) => {
-    setDraft(text);
-    clearTimeout(pause.current);
-    if (text.trim() === "") setSearch("");
-    else pause.current = setTimeout(() => setSearch(text.trim()), SEARCH_PAUSE_MS);
-  };
-  const clear = () => {
-    setDraft("");
-    run("");
-  };
-  return { draft, search, type, run: () => run(draft), clear };
-};
 
 export function LogsTab() {
   const client = useQueryClient();
@@ -301,11 +223,11 @@ export function LogsTab() {
     <Pane>
       <PaneBar
         ref={top}
-        className="sticky top-screen z-10 log-bar min-w-0 bg-card phone:flex-wrap phone:gap-y-1 phone:bg-background"
+        className="sticky top-screen z-10 log-bar min-w-0 bg-card phone:flex-wrap phone:bg-background"
       >
         <form
           role="search"
-          className="min-w-0 flex-1 phone:mr-1.5 phone:basis-full desk:mr-auto desk:max-w-sm"
+          className="min-w-0 flex-1 phone:basis-full phone:pointer-coarse:mr-1.5 desk:mr-auto desk:max-w-sm"
           onSubmit={(event) => {
             event.preventDefault();
             search.run();

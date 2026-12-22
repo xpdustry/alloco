@@ -513,6 +513,10 @@
   padding-top: calc(0.75rem + env(safe-area-inset-top));
 }
 
+/* A name and its value: the names share a column as wide as the longest, up to a cap. */
+@utility grid-cols-fields {
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
 @utility grid-cols-label-value {
   grid-template-columns: minmax(0, 1fr) auto;
 }
@@ -1253,14 +1257,16 @@
 }
 @utility header-bar {
   min-height: var(--header-bar);
-  padding-block: 0.375rem;
-  padding-inline: calc((var(--header-bar) - 2rem) / 2);
-  @media (width < 48rem) {
-    padding-block: 0.3125rem;
-  }
+  /* The room beside a 32px control is the room above it, below it and between the rows of a bar that wraps. */
+  --bar-air: calc((var(--header-bar) - 2rem) / 2);
+  row-gap: var(--bar-air);
+  /* Its border takes a pixel of its height. */
+  padding-block: calc(var(--bar-air) - 0.5px);
+  padding-inline: var(--bar-air);
   /* A touch-first screen grows the bar to 56px, so a 44px hit area keeps 6px of air. */
   @media (pointer: coarse) {
-    padding-block: 0.375rem;
+    row-gap: 0;
+    padding-block: calc(0.375rem - 0.5px);
     /* Its compact controls bring 6px of their own, which makes 12px beside them, as above them. */
     padding-inline: 0.375rem;
     & > :not([data-compact-control]):first-child {
@@ -1272,13 +1278,13 @@
   }
 }
 /*
- * Paint by role, hit by input. In a chrome bar (the app header, a pane's bar and what stands above a card) a touch-first
+ * Paint by role, hit by input. In a chrome bar (the app header and what stands above a card) a touch-first
  * screen paints controls at 36px and their 44px hit areas fit the 56px bar. Compact toolbar controls
- * keep 32px; rows, fields and buttons elsewhere paint 44px.
+ * keep 32px, as do the fields beside them in a pane's bar; rows, fields and buttons elsewhere paint 44px.
  */
 @layer utilities {
   @media (pointer: coarse) {
-    :is(.header-bar, [data-chrome-bar], [data-slot="group-head"])
+    :is([data-chrome-bar], [data-slot="group-head"])
       :is(
         [data-slot="button"]:not([data-compact-control]),
         [data-slot="select-trigger"]:not([data-compact-control]),
@@ -1287,6 +1293,27 @@
         [data-slot="input"]
       ) {
       height: 2.25rem;
+    }
+    /* They reserve the rest of their 44px like the icons beside them, so every row of a bar is as tall. */
+    .header-bar
+      :is(
+        [data-slot="button"]:not([data-compact-control], [data-slot="input-group"] *),
+        .pills-track,
+        [data-slot="select-trigger"]:not([data-compact-control]),
+        [data-slot="dropdown-menu-trigger"]:not([data-compact-control]),
+        [data-slot="input-group"],
+        [data-slot="input"]
+      ) {
+      height: 2rem;
+      margin-block: 0.375rem;
+    }
+    /* What a field or a track holds fits inside its 32px; its hit area still reaches out. */
+    .header-bar [data-slot="input-group"] [data-slot="button"] {
+      width: 1.75rem;
+      height: 1.75rem;
+    }
+    .header-bar .pills-track > button {
+      height: 1.625rem;
     }
   }
 }
@@ -1340,7 +1367,7 @@
 /* The node's log toolbar, which takes two rows on a phone. Its day headings stop right below it. */
 @utility log-bar {
   @variant phone {
-    height: 6.75rem;
+    height: 6.25rem;
     align-content: center;
   }
   @variant tight {
@@ -1353,7 +1380,7 @@
 @utility top-log-bar {
   top: calc(var(--screen-top, 0px) + var(--header-bar));
   @variant phone {
-    top: calc(var(--screen-top, 0px) + 6.75rem);
+    top: calc(var(--screen-top, 0px) + 6.25rem);
   }
   @variant tight {
     top: calc(var(--screen-top, 0px) + var(--header-bar));

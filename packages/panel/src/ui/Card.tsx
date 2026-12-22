@@ -21,10 +21,7 @@ export function PaneBar({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
       data-slot="pane-bar"
-      className={cn(
-        "header-bar flex shrink-0 items-center gap-2 border-b desk:pointer-coarse:gap-y-3",
-        className,
-      )}
+      className={cn("header-bar flex shrink-0 items-center gap-x-2 border-b", className)}
       {...props}
     />
   );

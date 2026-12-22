@@ -10,6 +10,7 @@ import { CopyAction } from "../ui/CopyValue.tsx";
  * annotations. Opening it shows each field once and copies the raw line.
  */
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { LogFields } from "../ui/LogFields.tsx";
 import { Clock, Time } from "../ui/Time.tsx";
 import { contextOf, splitAnnotations, TRAILING } from "./logFields.ts";
 
@@ -64,7 +65,8 @@ const STATUS_TONES: Readonly<Record<StatusClass, string>> = {
 
 const isStatusClass = (digit: string): digit is StatusClass => Object.hasOwn(STATUS_TONES, digit);
 
-const statusTone = (status: number) => {
+/** The colour of a status: green answers, blue redirects, amber refusals, red failures. */
+export const statusTone = (status: number) => {
   const digit = String(status).charAt(0);
   return isStatusClass(digit) ? STATUS_TONES[digit] : "";
 };
@@ -110,15 +112,6 @@ function Pairs({
   ));
 }
 
-function Fields({ pairs }: { readonly pairs: ReadonlyArray<readonly [string, string]> }) {
-  return pairs.map(([key, value]) => (
-    <div key={key} className="flex flex-col wrap-anywhere sm:flex-row sm:gap-4">
-      <dt className="shrink-0 text-muted-foreground sm:w-32 sm:truncate">{key}</dt>
-      <dd className="min-w-0 wrap-anywhere text-foreground/85">{value}</dd>
-    </div>
-  ));
-}
-
 /**
  * Every field once: the annotations that say something, the context only the raw line carries, the
  * whole cause, and a copy of the raw line itself. Annotations left unset are only in the copy.
@@ -143,18 +136,11 @@ function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean
         </p>
         <CopyAction text={entry.raw} what="JSON" />
       </div>
-      {set.length === 0 ? null : (
-        <dl className="grid grid-cols-1 gap-y-1 font-mono text-xs">
-          <Fields pairs={set} />
-        </dl>
-      )}
+      {set.length === 0 ? null : <LogFields fields={set} />}
       {context.length === 0 ? null : (
-        <dl
-          aria-label="Context"
-          className="grid grid-cols-1 gap-y-1 border-t border-border/60 pt-2 font-mono text-xs"
-        >
-          <Fields pairs={context} />
-        </dl>
+        <div className="border-t border-border/60 pt-2">
+          <LogFields label="Context" fields={context} />
+        </div>
       )}
       {entry.cause === null ? null : (
         <pre
@@ -191,21 +177,24 @@ function Headline({
   );
 }
 
-/** The cause's first line, then the annotations, muted. */
+/** The cause's first line, then the annotations, muted. A narrow row has a request's `took` here. */
 function Aside({
+  took,
   cause,
   annotations,
   needle,
   className,
 }: {
+  readonly took: number | null;
   readonly cause: string | null;
   readonly annotations: ReadonlyArray<readonly [string, string]>;
   readonly needle: string;
   readonly className: string;
 }) {
-  if (annotations.length === 0 && cause === null) return null;
+  if (annotations.length === 0 && cause === null && took === null) return null;
   // Trace ids alone never earn a phone line of their own.
-  const onPhones = cause !== null || annotations.some(([key]) => !TRAILING.has(key));
+  const onPhones =
+    took !== null || cause !== null || annotations.some(([key]) => !TRAILING.has(key));
   return (
     <span
       className={cn(
@@ -214,6 +203,7 @@ function Aside({
         !onPhones && "max-sm:hidden",
       )}
     >
+      {took === null ? null : <span className="mr-2 tabular-nums sm:hidden">{took}ms</span>}
       {cause === null ? null : (
         <span className="mr-2 text-destructive-foreground">
           <Marked text={cause.split("\n")[0] ?? ""} needle={needle} />
@@ -250,7 +240,13 @@ function Summary({
       <span className={cn("font-mono text-xs font-medium text-foreground sm:max-w-3/5", clip)}>
         <Headline entry={entry} request={request} needle={needle} />
       </span>
-      <Aside cause={entry.cause} annotations={annotations} needle={needle} className={clip} />
+      <Aside
+        took={request?.durationMs ?? null}
+        cause={entry.cause}
+        annotations={annotations}
+        needle={needle}
+        className={clip}
+      />
     </span>
   );
 }
@@ -263,7 +259,9 @@ function Outcome({ entry }: { readonly entry: Entry }) {
       {request.status === null ? null : (
         <span className={cn("font-semibold", statusTone(request.status))}>{request.status}</span>
       )}
-      {request.durationMs === null ? null : ` ${request.durationMs}ms`}
+      {request.durationMs === null ? null : (
+        <span className="max-sm:hidden"> {request.durationMs}ms</span>
+      )}
     </span>
   );
 }

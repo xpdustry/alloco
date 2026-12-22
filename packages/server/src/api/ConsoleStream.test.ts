@@ -1,4 +1,4 @@
-import { Access, type Catalog, type Console, History } from "@alloco/contract";
+import { Access, type Catalog, Console, History } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -753,6 +753,40 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         yield* expectStdin(scene, "say early\n");
       }),
     );
+    it.effect("reads further back a page at a time with before", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const scene = yield* attached(world, ["l1", "l2", "l3", "l4", "l5", "l6"]);
+          const page = (query: string) =>
+            scene.send.get(`/v1/units/${scene.unit.id}/console/output?${query}`, scene.cookie).pipe(
+              bodyAs(Console.ConsoleOutput),
+              Effect.map((output) => ({
+                ...output,
+                lines: Arr.map(output.lines, (line) => line.text),
+              })),
+            );
+          const newest = yield* page("before=6&limit=2");
+          assert.deepStrictEqual(newest.lines, ["l4", "l5"]);
+          assert.deepInclude(newest, { oldestSeq: 4, latestSeq: 6, truncated: false });
+          const [oldest, none, window, past] = yield* Effect.all(
+            [
+              page("before=4&limit=5"),
+              page("before=1"),
+              page("after=2&before=5"),
+              page("before=99&limit=1"),
+            ],
+            { concurrency: 1 },
+          );
+          // Fewer than the limit: nothing older is kept.
+          assert.deepStrictEqual(oldest.lines, ["l1", "l2", "l3"]);
+          assert.deepStrictEqual(none.lines, []);
+          // Bounded below by after, and above by the newest line held.
+          assert.deepStrictEqual(window.lines, ["l3", "l4"]);
+          assert.deepStrictEqual(past.lines, ["l6"]);
+        }),
+      ),
+    );
+
     it.effect("sends a command and reads output after a cursor; 409 when nothing is attached", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {

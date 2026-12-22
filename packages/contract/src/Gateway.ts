@@ -2,6 +2,7 @@
  * Wire schemas for the gateway: organisation DNS integrations, unit domains, and node gateway
  * state. Integration credentials are write-only and never returned.
  */
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -605,3 +606,75 @@ export const OrgDomainVerificationUpdate = Schema.Struct({
     "Takes `node.settings` on the node. Replaces the organisation's approved domains with `approvedDomains` (at most 64, duplicates merged). Removing a domain unverifies no claim already verified through it.",
 });
 export type OrgDomainVerificationUpdate = typeof OrgDomainVerificationUpdate.Type;
+
+export const MAX_ACCESS_LOG_LIMIT = 1000;
+
+export const AccessLogStatus = Schema.String.check(
+  Schema.isPattern(/^[1-5](?:xx|XX|\d\d)$/u),
+).annotate({
+  identifier: "AccessLogStatus",
+  description: "One status (`404`) or a class of them (`5xx`).",
+});
+
+export const AccessLogHost = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(253),
+  Schema.isPattern(/^[A-Za-z0-9.*-]+$/u),
+).annotate({
+  identifier: "AccessLogHost",
+  description:
+    "Only requests to this domain, ignoring case and any port; `*.example.com` takes its subdomains.",
+});
+
+export const AccessLogCursor = Schema.String.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[LR]\d{1,15}\.\d{1,15}$/u),
+).annotate({
+  identifier: "AccessLogCursor",
+  description: "Where the previous page stopped: its `next`.",
+});
+
+export const AccessLogRequest = Schema.Struct({
+  at: Schema.DateTimeUtcFromString.annotate({ description: "When the gateway answered it." }),
+  method: Schema.String,
+  host: Schema.String,
+  uri: Schema.String.annotate({
+    description:
+      "Path and query. Values of query parameters that carry credentials read `REDACTED`.",
+  }),
+  status: Count.annotate({ description: "`0` if the client left before an answer." }),
+  durationMs: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  bytes: Count.annotate({ description: "Bytes of the response body." }),
+  clientIp: Schema.NullOr(Schema.String).annotate({
+    description: "The client's address, behind Cloudflare too; `null` if the gateway logged none.",
+  }),
+}).annotate({
+  identifier: "AccessLogRequest",
+  description: "One HTTP request the gateway routed to the unit.",
+});
+export type AccessLogRequest = typeof AccessLogRequest.Type;
+
+export const AccessLogPage = Schema.Struct({
+  requests: Schema.Array(AccessLogRequest),
+  next: Schema.NullOr(AccessLogCursor).annotate({
+    description:
+      "Pass as `cursor` to read on, older. A page may come back short, even empty, with a `next`: a read scans at most 64 MiB of log. `null` once nothing older is kept.",
+  }),
+}).annotate({
+  identifier: "AccessLogPage",
+  description:
+    "HTTP requests the gateway routed to a unit's domains, newest first, from the gateway's access log: the current 25 MiB file and up to five before it, those kept a week, shared by every domain on the node. Requests from before the node named each request's unit in its log are not found.",
+});
+export type AccessLogPage = typeof AccessLogPage.Type;
+
+/** One request a line, as agents and the CLI read it: `time method host+path status duration bytes client-ip`. */
+export const accessLogLine = (request: AccessLogRequest): string =>
+  [
+    DateTime.formatIso(request.at),
+    request.method,
+    `${request.host}${request.uri}`,
+    String(request.status),
+    `${request.durationMs}ms`,
+    `${request.bytes}B`,
+    ...(request.clientIp === null ? [] : [request.clientIp]),
+  ].join(" ");

@@ -1,5 +1,6 @@
 import * as Layer from "effect/Layer";
 
+import * as AccessLog from "#gateway/AccessLog.ts";
 import * as CaddySync from "#gateway/CaddySync.ts";
 import * as Certificates from "#gateway/Certificates.ts";
 
@@ -13,4 +14,5 @@ export const layer = (
     Layer.provideMerge(DnsRecords.layer(options)),
     Layer.provideMerge(Certificates.layer(options)),
     Layer.provideMerge(CaddySync.layer(options)),
+    Layer.provideMerge(AccessLog.layer({ accessLog: options.accessLog })),
   );

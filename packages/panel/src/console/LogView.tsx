@@ -157,19 +157,22 @@ export function LogArea({
 /** One monospace log line: its time when it has one and timestamps show, then its text. */
 export function LogLine({
   at,
+  seq,
   wrap,
   stamps,
   className,
   children,
 }: {
   readonly at?: string | undefined;
+  /** Lets a view find the line again, e.g. to hold it in place as older lines load above. */
+  readonly seq?: number | undefined;
   readonly wrap: boolean;
   readonly stamps: boolean;
   readonly className?: string | undefined;
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-lh gap-2 sm:gap-3">
+    <div data-seq={seq} className="flex min-h-lh gap-2 sm:gap-3">
       {stamps && at !== undefined ? (
         <Clock at={at} precision="seconds" className="shrink-0 text-muted-foreground select-none" />
       ) : null}

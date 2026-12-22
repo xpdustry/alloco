@@ -22,6 +22,8 @@ import * as Schema from "effect/Schema";
 
 /** Most characters of text (logs, file contents, recipe YAML) one tool result carries. */
 export const MAX_TEXT_CHARS = 131_072;
+/** Requests one access log read returns, by default and at most: whole, clipped lines fit `MAX_TEXT_CHARS`. */
+export const ACCESS_LOG_PAGE = { default: 50, max: 100 } as const;
 /** Most console lines one read returns. */
 export const MAX_LOG_LINES = 500;
 /** Points per metric series returned by default, and at most. */
@@ -470,7 +472,7 @@ export const definitions = [
     success: changed(Console.ConsoleCommandSent),
   }),
   tool("alloco_console_output", READS, {
-    description: `Read a unit's console lines after \`after\` (oldest first). Read on with \`after\` set to the last line's \`seq\`; \`latestSeq\` is the newest line held, \`truncated\` that lines after the cursor were pruned. At most ${MAX_TEXT_CHARS} characters per call.`,
+    description: `Read a unit's console lines after \`after\` (oldest first). Read on with \`after\` set to the last line's \`seq\`; \`latestSeq\` is the newest line held, \`truncated\` that lines after the cursor were pruned. To look further back, pass \`before\` set to \`oldestSeq\`: it returns the newest lines before it, and fewer than \`limit\` with \`more\` false means nothing older is kept. At most ${MAX_TEXT_CHARS} characters per call: \`more\` says lines were left out to fit; read on from the last (or, with \`before\`, the oldest) line returned.`,
     parameters: Schema.Struct({
       ...UnitParams,
       after: Schema.optionalKey(
@@ -478,10 +480,18 @@ export const definitions = [
           description: "Return lines after this seq.",
         }),
       ),
+      before: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description: "Return the newest lines before this seq, to read further back.",
+        }),
+      ),
       limit: limitUpTo(MAX_LOG_LINES, "lines"),
       ...RawParams,
     }),
-    success: Console.ConsoleOutput,
+    success: Schema.Struct({
+      ...Console.ConsoleOutput.fields,
+      more: Schema.Boolean.annotate({ description: "Lines were left out to fit this call." }),
+    }),
   }),
   tool("alloco_unit_exec", CHANGES, {
     description: `Run one command inside a running unit's container as the unit's user, e.g. to inspect files, processes or a database: \`cmd\` is the program and its arguments, run without a shell (wrap in \`["sh", "-c", "..."]\` for pipes), without a terminal and with no stdin. Returns \`exitCode\`, \`stdout\` and \`stderr\`, each cut to \`maxOutputBytes\` (\`*Truncated\` says so). Past \`timeoutMs\` alloco kills it, best effort, and \`timedOut\` is true; \`killed: false\` then means it may still be running. Refused \`unit_not_running\` unless the unit runs, \`exec_limit\` past 2 at once per unit or 8 per node, and in organisations that only run recipes; recorded in the unit's history without its arguments. Needs \`console.exec\` on the unit, one permission held whole by one role or token grant: the command can read its secrets and change its files.`,
@@ -532,6 +542,40 @@ export const definitions = [
       ...RawParams,
     }),
     success: Runtime.RunLogs,
+  }),
+  tool("alloco_access_log", READS, {
+    description: `Read the HTTP requests the gateway routed to a unit's domains, newest first, one line each: \`time method host+path status duration bytes client-ip\`, credentials in query strings redacted, a line past ${Math.floor(MAX_TEXT_CHARS / ACCESS_LOG_PAGE.max)} characters clipped. Filter by \`since\`/\`until\`, \`status\` (\`404\` or \`5xx\`), \`method\`, \`host\` (a domain, or \`*.example.com\`) and \`path\` (a substring of path and query, ignoring case). Pass \`next\` as \`cursor\` to read older requests; a page may be short, even empty, and still have a \`next\`. The gateway keeps up to 150 MiB for the whole node, and drops a full 25 MiB file after a week. Needs \`console.read\` on the unit.`,
+    parameters: Schema.Struct({
+      ...UnitParams,
+      since: Schema.optionalKey(
+        Schema.DateTimeUtcFromString.annotate({
+          description: "ISO-8601 UTC: answered at or after.",
+        }),
+      ),
+      until: Schema.optionalKey(
+        Schema.DateTimeUtcFromString.annotate({
+          description: "ISO-8601 UTC: answered at or before.",
+        }),
+      ),
+      status: Schema.optionalKey(Gateway.AccessLogStatus),
+      host: Schema.optionalKey(Gateway.AccessLogHost),
+      method: Schema.optionalKey(
+        Schema.String.check(Schema.isPattern(/^[A-Za-z]{1,16}$/u)).annotate({
+          description: "HTTP method, e.g. `POST`.",
+        }),
+      ),
+      path: Schema.optionalKey(
+        Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)).annotate({
+          description: "Only requests whose path or query holds this, ignoring case.",
+        }),
+      ),
+      limit: limitUpTo(ACCESS_LOG_PAGE.max, `requests (default ${ACCESS_LOG_PAGE.default})`),
+      cursor: Schema.optionalKey(Gateway.AccessLogCursor),
+    }),
+    success: Schema.Struct({
+      requests: Schema.Array(Schema.String),
+      next: Gateway.AccessLogPage.fields.next,
+    }),
   }),
   tool("alloco_unit_metrics", READS, {
     description: `Read a unit's resource use since \`since\` (default: one hour ago): \`samples\` of the live hour (CPU cores, memory bytes, cumulative network and disk bytes) and per-minute \`rollups\` kept 7 days, oldest first. Only the newest \`points\` of each series are returned (default ${METRIC_POINTS.default}); \`omitted\` counts the older ones left out.`,

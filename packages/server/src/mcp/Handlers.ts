@@ -7,7 +7,7 @@ import {
   type Backups,
   type Catalog,
   Files,
-  type Gateway,
+  Gateway,
   Ids,
   Refusals,
   Runtime,
@@ -30,6 +30,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import {
+  ACCESS_LOG_PAGE,
   ALERT_PAGE,
   BUILD_PAGE,
   CHECK_BOUNDS,
@@ -569,14 +570,41 @@ const runLogsOf = Effect.fn("Handlers.runLogsOf")(function* (
     : { ...logs, lines: Arr.reverse(Arr.take(newest, kept)), truncated: true };
 });
 
+const accessLogOf = Effect.fn("Handlers.accessLogOf")(function* (
+  api: V1,
+  { unitId, ...query }: Params<"alloco_access_log">,
+) {
+  const page = yield* api.gateway.readAccessLog({
+    params: { unitId },
+    query: { ...query, limit: query.limit ?? ACCESS_LOG_PAGE.default },
+  });
+  // A page of `ACCESS_LOG_PAGE.max` clipped lines fits the budget whole: `next` stays right.
+  const room = Math.floor(MAX_TEXT_CHARS / ACCESS_LOG_PAGE.max);
+  return {
+    requests: Arr.map(page.requests, (request) => {
+      const line = Printable.escape(Gateway.accessLogLine(request));
+      return line.length <= room ? line : `${line.slice(0, room - 1)}…`;
+    }),
+    next: page.next,
+  };
+});
+
 const consoleOf = Effect.fn("Handlers.consoleOf")(function* (
   api: V1,
   { unitId, raw, ...query }: Params<"alloco_console_output">,
 ) {
   const output = yield* api.console.readConsoleOutput({ params: { unitId }, query });
   const text = plain(raw);
-  const lines = Arr.map(output.lines, (line) => ({ ...line, text: text(line.text) }));
-  return { ...output, lines: Arr.take(lines, fitting(Arr.map(lines, (l) => l.text))) };
+  const read = Arr.map(output.lines, (line) => ({ ...line, text: text(line.text) }));
+  if (query.before === undefined) {
+    const kept = fitting(Arr.map(read, (l) => l.text));
+    return { ...output, lines: Arr.take(read, kept), more: kept < read.length };
+  }
+  // Reading back, the lines next to the cursor stay: the next read goes on from the oldest kept.
+  const newest = Arr.reverse(read);
+  const kept = fitting(Arr.map(newest, (l) => l.text));
+  const lines = Arr.reverse(Arr.take(newest, kept));
+  return { ...output, lines, oldestSeq: lines[0]?.seq ?? null, more: kept < read.length };
 });
 
 const buildLogOf = Effect.fn("Handlers.buildLogOf")(function* (
@@ -1035,6 +1063,7 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
     alloco_unit_runs: ({ unitId, ...query }) =>
       call(api.runtime.listUnitRuns({ params: { unitId }, query })),
     alloco_run_logs: (params) => call(runLogsOf(api, params)),
+    alloco_access_log: (params) => call(accessLogOf(api, params)),
     alloco_unit_metrics: (params) => call(metricsOf(api, params)),
     alloco_files_list: ({ unitId, path }) =>
       call(api.files.listFiles({ params: { unitId }, query: { path } })),

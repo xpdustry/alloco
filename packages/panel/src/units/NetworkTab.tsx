@@ -35,6 +35,7 @@ import { certificateState, endpointsForPort, portAccess, portsForDomain } from "
 import { DomainsCard } from "./DomainsCard.tsx";
 import { ADDRESS_COLUMN } from "./networkTable.ts";
 import { LIVE_PORT, PortEditDialog } from "./PortEditDialog.tsx";
+import { Requests } from "./Requests.tsx";
 import { isActive } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
@@ -563,6 +564,7 @@ export function NetworkTab({ unit }: { readonly unit: Unit }) {
     <>
       <Ports unit={unit} org={org} write={write} />
       <DomainsCard unit={unit} org={org} write={write} />
+      <Requests unit={unit} />
     </>
   );
 }

@@ -17,6 +17,7 @@ import {
   Unavailable,
   ValidationProblem,
 } from "../Errors.ts";
+import { MAX_ACCESS_LOG_LIMIT } from "../Gateway.ts";
 import * as Ids from "../Ids.ts";
 import { MAX_PAGE_LIMIT } from "../Runtime.ts";
 import { MAX_SYSTEM_LOG_LIMIT, SystemLogLevel } from "../System.ts";
@@ -89,5 +90,6 @@ export const Query = {
   outputLimit: limitUpTo(MAX_OUTPUT_LIMIT),
   pageLimit: limitUpTo(MAX_PAGE_LIMIT),
   logLimit: limitUpTo(MAX_SYSTEM_LOG_LIMIT),
+  accessLogLimit: limitUpTo(MAX_ACCESS_LOG_LIMIT),
   logLevels: LogLevels,
 };

@@ -22,7 +22,7 @@ import * as Input from "./Input.ts";
 import * as Power from "./Power.ts";
 import * as Readiness from "./Readiness.ts";
 import * as Render from "./Render.ts";
-import { logsCommand, metricsCommand, runsCommand } from "./Runs.ts";
+import { accessLogCommand, logsCommand, metricsCommand, runsCommand } from "./Runs.ts";
 import * as Seconds from "./Seconds.ts";
 import * as Settings from "./Settings.ts";
 
@@ -617,15 +617,23 @@ const consoleOutput = Command.make(
       Flag.mapEffect(Args.parse(Seq)),
       Flag.optional,
     ),
+    before: Flag.Int("before").pipe(
+      Flag.withDescription(
+        "Return the newest lines before this sequence number, to read further back",
+      ),
+      Flag.mapEffect(Args.parse(Seq)),
+      Flag.optional,
+    ),
     limit: Args.outputLimit("Maximum lines to return"),
   },
-  ({ unit, after, limit }) =>
+  ({ unit, after, before, limit }) =>
     Calls.read(
       (api) =>
         api.console.readConsoleOutput({
           params: { unitId: unit },
           query: {
             ...Args.some("after", after),
+            ...Args.some("before", before),
             ...Args.some("limit", limit),
           },
         }),
@@ -763,6 +771,7 @@ export const unit = Command.make("unit").pipe(
     unitExec,
     unitForward,
     logsCommand,
+    accessLogCommand,
     runsCommand,
     metricsCommand,
   ]),
