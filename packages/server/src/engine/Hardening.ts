@@ -1,56 +1,20 @@
-import { FileMode } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 
-import * as Crypto from "#crypto/Crypto.ts";
-
-import { canonicalJson } from "./CanonicalJson.ts";
-import { type Kind, Label, type Labels } from "./Labels.ts";
-import {
-  type ContainerCreateSpec,
-  type EnvValue,
-  type LiveResourceUpdate,
-  type Mount,
-  type NetworkAttachment,
-  type PortBinding,
+import { type Kind, type Labels } from "./Labels.ts";
+import type {
+  ContainerCreateSpec,
+  EnvValue,
+  LiveResourceUpdate,
+  NetworkAttachment,
+  PortBinding,
 } from "./Objects.ts";
+import * as Policy from "./Policy.ts";
 import { prefixEpermJson } from "./Seccomp.ts";
 
-const MiB = 1024 * 1024;
-const CPU_PERIOD_MICROS = 100_000;
-const MILLIS_PER_CPU = 1000;
-const DEFAULT_TMPFS_BYTES = 64 * MiB;
-const DEFAULT_SHM_BYTES = 64 * MiB;
-const DEFAULT_PIDS_LIMIT = 512;
-const MAX_PIDS_LIMIT = 4096;
-// Docker rejects CpuQuota < 1000 us and Memory < 6 MiB, and treats 0 or -1 as unlimited.
-const MIN_CPU_QUOTA_MICROS = 1000;
-const MIN_MEMORY_BYTES = 6 * MiB;
-const DEFAULT_TMPFS_PATHS = ["/tmp", "/run", "/var/tmp"] as const;
-// User/recipe workloads may execute binaries from `/tmp` and `/var/tmp`.
-const WORKLOAD_KINDS: ReadonlySet<Kind> = new Set<Kind>(["server", "installer"]);
-// Disable image HEALTHCHECK on worker kinds so alloco's own image does not probe 127.0.0.1:4180 every 30s.
-const UNPROBED_KINDS: ReadonlySet<Kind> = new Set<Kind>(["installer", "helper", "builder"]);
-const EXEC_TMP_PATHS: ReadonlySet<string> = new Set<string>(["/tmp", "/var/tmp"]);
-// Bump when derived tmpfs defaults change so stopped containers recreate on next start.
-const TMPFS_POLICY_VERSION = 2;
-
-export type Lsm = "apparmor" | "selinux" | "none";
-
-export const lsmOf = (securityOptions: ReadonlyArray<string>): Lsm => {
-  const names = Arr.map(
-    securityOptions,
-    (option) => /(?:^|,)name=(?<name>[^,]+)/u.exec(option)?.groups?.["name"],
-  );
-  if (names.includes("apparmor")) return "apparmor";
-  return names.includes("selinux") ? "selinux" : "none";
-};
-
-export interface NodeContext {
-  readonly installation: string;
-  readonly lsm: Lsm;
-}
+// The policy lives in `Policy.ts`; this module spells it in Docker's Engine API.
+export { type Lsm, lsmOf, type NodeContext, specHash } from "./Policy.ts";
 
 interface DockerMount {
   readonly Type: "volume" | "bind" | "image";
@@ -129,156 +93,75 @@ export interface ResourcesBody {
   readonly PidsLimit: number;
 }
 
-// Only the gateway uses restart policy `always`; the supervisor restarts all other containers.
-const restartPolicyOf = (kind: Kind) => (kind === "gateway" ? "always" : "no");
+const restartPolicyOf = (restart: Policy.Resolved["restart"]) =>
+  restart === "always" ? "always" : "no";
 
-// Rootless BuildKit (v0.35.1) needs `newuidmap`/`newgidmap` file caps (blocked by `no-new-privileges`),
-// userns unshare/mount (blocked by seccomp/AppArmor), and per-RUN `/proc` mounts (blocked by masked paths).
-const NESTED_SECURITY_OPT = ["seccomp=unconfined"] as const;
+const APPARMOR_PROFILES = { default: "docker-default", unconfined: "unconfined" } as const;
+
+// Docker reads these in any order; this is the order nodes have always been sent. Under SELinux
+// nothing is sent: the container keeps Docker's default label.
+const securityOpt = (resolved: Policy.Resolved): ReadonlyArray<string> => {
+  const noNewPrivileges = resolved.noNewPrivileges ? ["no-new-privileges=true"] : [];
+  const apparmor =
+    resolved.lsm.module === "apparmor"
+      ? [`apparmor=${APPARMOR_PROFILES[resolved.lsm.profile]}`]
+      : [];
+  return resolved.seccomp === "alloco"
+    ? [...noNewPrivileges, ...apparmor, `seccomp=${prefixEpermJson}`]
+    : [...noNewPrivileges, "seccomp=unconfined", ...apparmor];
+};
 
 // Docker Engine API rejects `systempaths=unconfined` in SecurityOpt; clear MaskedPaths/ReadonlyPaths directly.
 const UNMASKED_SYSTEM_PATHS = { MaskedPaths: [], ReadonlyPaths: [] } as const;
 
-const securityOpt = (lsm: Lsm, nested: boolean): ReadonlyArray<string> =>
-  nested
-    ? [...NESTED_SECURITY_OPT, ...(lsm === "apparmor" ? ["apparmor=unconfined"] : [])]
-    : [
-        "no-new-privileges=true",
-        ...(lsm === "apparmor" ? ["apparmor=docker-default"] : []),
-        `seccomp=${prefixEpermJson}`,
-      ];
-
-const all = { r: true, w: true, x: true } as const;
-const SHARED_TMP = FileMode.tmpfsOf({ owner: all, group: all, other: all, sticky: true });
-
-const workloadTmpBytesOf = (memoryBytes: number) =>
-  Math.max(DEFAULT_TMPFS_BYTES, Math.floor(Math.max(memoryBytes, MIN_MEMORY_BYTES) / 4));
-
 // Moby defaults `HostConfig.Tmpfs` to `noexec`, so set `exec` explicitly when needed.
-const tmpfsOptions = (sizeBytes: number, mode: FileMode.TmpfsMode = SHARED_TMP, exec = false) =>
-  `rw,${exec ? "exec" : "noexec"},nosuid,nodev,size=${sizeBytes},mode=${mode.toString(8)}`;
+const tmpfsOptions = (tmpfs: Policy.Tmpfs) =>
+  `rw,${tmpfs.exec ? "exec" : "noexec"},nosuid,nodev,size=${tmpfs.bytes},mode=${tmpfs.mode.toString(8)}`;
 
-const tmpfsOf = (spec: ContainerCreateSpec) => {
-  const isWorkload = WORKLOAD_KINDS.has(spec.kind);
-  const scaledBytes = isWorkload
-    ? workloadTmpBytesOf(spec.resources.memoryBytes)
-    : DEFAULT_TMPFS_BYTES;
-  return Record.fromEntries([
-    ...Arr.map(DEFAULT_TMPFS_PATHS, (path) => {
-      const exec = isWorkload && EXEC_TMP_PATHS.has(path);
-      return [
-        path,
-        tmpfsOptions(exec ? scaledBytes : DEFAULT_TMPFS_BYTES, SHARED_TMP, exec),
-      ] as const;
-    }),
-    ...Arr.map(spec.tmpfs ?? [], (entry) => {
-      const exec = isWorkload && EXEC_TMP_PATHS.has(withoutTrailingSlash(entry.path));
-      return [entry.path, tmpfsOptions(entry.sizeBytes, entry.mode, exec)] as const;
-    }),
-  ]);
-};
-
-const mountOf = (mount: Mount): DockerMount => {
-  switch (mount.type) {
-    case "volume":
-      return {
+const mountOf = (mount: Policy.ResolvedMount): DockerMount =>
+  mount.kind === "volume"
+    ? {
         Type: "volume",
-        Source: mount.name,
-        Target: mount.target,
-        ReadOnly: mount.readOnly === true,
-        VolumeOptions: { NoCopy: true },
-      };
-    case "file":
-      return { Type: "bind", Source: mount.source, Target: mount.target, ReadOnly: true };
-    case "folder":
-      return {
-        Type: "bind",
         Source: mount.source,
         Target: mount.target,
-        ReadOnly: mount.readOnly === true,
-      };
-    case "image":
-      return { Type: "image", Source: mount.source, Target: mount.target, ReadOnly: true };
-  }
-};
+        ReadOnly: mount.readOnly,
+        VolumeOptions: { NoCopy: true },
+      }
+    : { Type: mount.kind, Source: mount.source, Target: mount.target, ReadOnly: mount.readOnly };
 
 const envValue = (value: EnvValue) =>
   typeof value === "string" ? value : Redacted.value(value.secret);
 
-/** Uses `CpuQuota` on a fixed period rather than `NanoCpus` because Docker cannot update away from `NanoCpus`. */
-export const updateResourcesBody = (resources: LiveResourceUpdate): ResourcesBody => {
-  const memory = Math.max(resources.memoryBytes, MIN_MEMORY_BYTES);
-  return {
-    CpuPeriod: CPU_PERIOD_MICROS,
-    CpuQuota: Math.max(
-      Math.round((resources.cpuMillis * CPU_PERIOD_MICROS) / MILLIS_PER_CPU),
-      MIN_CPU_QUOTA_MICROS,
-    ),
-    Memory: memory,
-    // Set MemorySwap equal to Memory to disable swap (omitting it allows 2x Memory).
-    MemorySwap: memory,
-    PidsLimit: Math.min(Math.max(resources.pidsLimit ?? DEFAULT_PIDS_LIMIT, 1), MAX_PIDS_LIMIT),
-  };
-};
-
-const ownLabels = (node: NodeContext, kind: Kind, extra: Labels | undefined): Labels => ({
-  ...extra,
-  [Label.installation]: node.installation,
-  [Label.kind]: kind,
+const resourcesBodyOf = (limits: Policy.Limits): ResourcesBody => ({
+  CpuPeriod: limits.cpuPeriodMicros,
+  CpuQuota: limits.cpuQuotaMicros,
+  Memory: limits.memoryBytes,
+  // Docker counts swap into MemorySwap: equal to Memory means none (omitting it allows 2x Memory).
+  MemorySwap: limits.memoryBytes + limits.swapBytes,
+  PidsLimit: limits.pids,
 });
+
+export const updateResourcesBody = (resources: LiveResourceUpdate): ResourcesBody =>
+  resourcesBodyOf(Policy.limitsOf(resources));
 
 export const LOG_CONFIG: HostConfigBody["LogConfig"] & { readonly Type: "json-file" } = {
   Type: "json-file",
   Config: { "max-size": "10m", "max-file": "3" },
 };
 
+const UNLOGGED: HostConfigBody["LogConfig"] = { Type: "none" };
+
 const portKey = (port: { readonly containerPort: number; readonly protocol: string }) =>
   `${port.containerPort}/${port.protocol}`;
 
-const DISPLAY_LABELS: ReadonlySet<string> = new Set([
-  Label.organisationName,
-  Label.projectName,
-  Label.unitName,
-]);
-
-const hashedLabels = (labels: Labels | undefined): Labels | undefined =>
-  labels === undefined
-    ? undefined
-    : Record.fromEntries(Object.entries(labels).filter(([key]) => !DISPLAY_LABELS.has(key)));
-
-// An init reaps what a server's commands leave behind, a killed `unit exec` included.
-const runsInit = (kind: Kind) => kind === "server";
-
-// A server's name reads its organisation, project and unit names (`UnitContainer.ts`): display-only.
-const hashedName = (spec: ContainerCreateSpec) => (spec.kind === "server" ? undefined : spec.name);
-
-/**
- * SHA-256 of canonical spec JSON for `alloco.spec`. Hashes secrets by version ID only, never by
- * plaintext, and ignores display-only names and name labels. Derived policy joins the hash only for the
- * kinds it applies to, so adding it recreates just those containers.
- */
-export const specHash = (spec: ContainerCreateSpec): string =>
-  Crypto.sha256Hex(
-    canonicalJson({
-      ...spec,
-      name: hashedName(spec),
-      ...(spec.labels === undefined ? {} : { labels: hashedLabels(spec.labels) }),
-      tmpfsPolicy: TMPFS_POLICY_VERSION,
-      ...(runsInit(spec.kind) ? { init: true } : {}),
-      env: Record.map(spec.env ?? {}, (value) =>
-        typeof value === "string" ? value : { secretVersion: value.version },
-      ),
-    }),
-  );
-
-const baseline = (lsm: Lsm, nested: boolean) =>
+const baseline = (resolved: Policy.Resolved) =>
   ({
     Privileged: false,
     CapDrop: ["ALL"],
-    SecurityOpt: securityOpt(lsm, nested),
-    ...(nested ? UNMASKED_SYSTEM_PATHS : {}),
+    SecurityOpt: securityOpt(resolved),
+    ...(resolved.systemPaths === "unmasked" ? UNMASKED_SYSTEM_PATHS : {}),
     ReadonlyRootfs: true,
-    LogConfig: LOG_CONFIG,
+    LogConfig: resolved.output === "streamed" ? UNLOGGED : LOG_CONFIG,
   }) as const;
 
 const exposedPortsOf = (ports: ReadonlyArray<PortBinding>): Pick<CreateBody, "ExposedPorts"> =>
@@ -310,52 +193,54 @@ const networkingOf = (network: NetworkAttachment): Pick<CreateBody, "NetworkingC
 const networkModeOf = (network: NetworkAttachment) =>
   network.mode === "bridge" ? network.network : network.mode;
 
-// Docker rejects `net.*` sysctls in host network mode; use `NET_BIND_SERVICE` there instead.
-// `ipv4Only` turns IPv6 off in the container: on an IPv6 network Docker then gives it no IPv6
-// address, and its proxy passes connections to the published ports' IPv6 side to the IPv4 one.
-// Those connections end on the host, so its INPUT firewall rules apply to them, where other
-// published ports are forwarded past them.
-const sysctlsOf = (spec: ContainerCreateSpec): Pick<HostConfigBody, "Sysctls"> =>
-  spec.network.mode === "host"
-    ? {}
-    : {
-        Sysctls: {
-          "net.ipv4.ip_unprivileged_port_start": "0",
-          ...(spec.ipv4Only === true ? { "net.ipv6.conf.all.disable_ipv6": "1" } : {}),
-        },
-      };
+const sysctlsOf = (resolved: Policy.Resolved): Pick<HostConfigBody, "Sysctls"> =>
+  Object.keys(resolved.sysctls).length === 0 ? {} : { Sysctls: resolved.sysctls };
 
 const processOf = (
-  spec: ContainerCreateSpec,
+  process: Policy.Process,
 ): Pick<CreateBody, "Entrypoint" | "Cmd" | "WorkingDir" | "StopSignal"> => ({
-  ...(spec.entrypoint === undefined ? {} : { Entrypoint: spec.entrypoint }),
-  ...(spec.cmd === undefined ? {} : { Cmd: spec.cmd }),
-  ...(spec.workingDir === undefined ? {} : { WorkingDir: spec.workingDir }),
-  ...(spec.stopSignal === undefined ? {} : { StopSignal: spec.stopSignal }),
+  ...(process.entrypoint === undefined ? {} : { Entrypoint: process.entrypoint }),
+  ...(process.cmd === undefined ? {} : { Cmd: process.cmd }),
+  ...(process.workingDir === undefined ? {} : { WorkingDir: process.workingDir }),
+  ...(process.stopSignal === undefined ? {} : { StopSignal: process.stopSignal }),
 });
 
-const hostConfigOf = (spec: ContainerCreateSpec, node: NodeContext): HostConfigBody => {
-  const isWorkload = WORKLOAD_KINDS.has(spec.kind);
-  return {
-    ...baseline(node.lsm, spec.kind === "builder" && spec.userNamespaces === true),
-    CapAdd: spec.capAdd ?? [],
-    GroupAdd: Arr.map(spec.groupAdd ?? [], String),
-    Tmpfs: tmpfsOf(spec),
-    ShmSize:
-      spec.shmSizeBytes ??
-      (isWorkload ? workloadTmpBytesOf(spec.resources.memoryBytes) : DEFAULT_SHM_BYTES),
-    ...updateResourcesBody(spec.resources),
-    ...sysctlsOf(spec),
-    Mounts: Arr.map(spec.mounts ?? [], mountOf),
-    NetworkMode: networkModeOf(spec.network),
-    ...portBindingsOf(spec.ports ?? []),
-    RestartPolicy: { Name: restartPolicyOf(spec.kind) },
-    ...(runsInit(spec.kind) ? { Init: true } : {}),
-    ...(spec.streamsOutput === true ? { LogConfig: { Type: "none" } } : {}),
-  };
-};
+const hostConfigOf = (resolved: Policy.Resolved): HostConfigBody => ({
+  ...baseline(resolved),
+  CapAdd: resolved.capabilities,
+  GroupAdd: Arr.map(resolved.groups, String),
+  Tmpfs: Record.fromEntries(
+    Arr.map(resolved.tmpfs, (tmpfs) => [tmpfs.path, tmpfsOptions(tmpfs)] as const),
+  ),
+  ShmSize: resolved.shmBytes,
+  ...resourcesBodyOf(resolved.limits),
+  ...sysctlsOf(resolved),
+  Mounts: Arr.map(resolved.mounts, mountOf),
+  NetworkMode: networkModeOf(resolved.network),
+  ...portBindingsOf(resolved.ports),
+  RestartPolicy: { Name: restartPolicyOf(resolved.restart) },
+  ...(resolved.init ? { Init: true } : {}),
+});
 
-const withoutTrailingSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/u, "") : path);
+/** Spells a resolved container in Docker's create body: the only place secrets are unwrapped. */
+const bodyOf = (resolved: Policy.Resolved): CreateBody => ({
+  Image: resolved.image,
+  User: `${resolved.user.uid}:${resolved.user.gid}`,
+  Labels: resolved.labels,
+  Env: Arr.map(
+    Record.toEntries(resolved.process.env),
+    ([name, value]) => `${name}=${envValue(value)}`,
+  ),
+  ...processOf(resolved.process),
+  ...exposedPortsOf(resolved.ports),
+  OpenStdin: resolved.console,
+  StdinOnce: false,
+  AttachStdin: resolved.console,
+  Tty: false,
+  ...(resolved.imageHealthcheck ? {} : { Healthcheck: { Test: ["NONE"] } }),
+  HostConfig: hostConfigOf(resolved),
+  ...networkingOf(resolved.network),
+});
 
 /** Returns image `VOLUME` paths not covered by an exact mount or tmpfs (parent mounts do not prevent Docker from creating anonymous volumes). */
 export const uncoveredVolumes = (
@@ -363,16 +248,19 @@ export const uncoveredVolumes = (
   declared: ReadonlyArray<string>,
 ): ReadonlyArray<string> => {
   const covered = new Set<string>([
-    ...DEFAULT_TMPFS_PATHS,
-    ...Arr.map(spec.tmpfs ?? [], (entry) => withoutTrailingSlash(entry.path)),
-    ...Arr.map(spec.mounts ?? [], (mount) => withoutTrailingSlash(mount.target)),
+    ...Policy.DEFAULT_TMPFS_PATHS,
+    ...Arr.map(spec.tmpfs ?? [], (entry) => Policy.withoutTrailingSlash(entry.path)),
+    ...Arr.map(spec.mounts ?? [], (mount) => Policy.withoutTrailingSlash(mount.target)),
   ]);
-  return Arr.filter(Arr.map(declared, withoutTrailingSlash), (path) => !covered.has(path));
+  return Arr.filter(Arr.map(declared, Policy.withoutTrailingSlash), (path) => !covered.has(path));
 };
 
 /** Returns true if the image declares `VOLUME path`, the only paths Docker would copy image files up into. */
 export const declaresVolume = (declared: ReadonlyArray<string>, path: string): boolean =>
-  Arr.some(declared, (volume) => withoutTrailingSlash(volume) === withoutTrailingSlash(path));
+  Arr.some(
+    declared,
+    (volume) => Policy.withoutTrailingSlash(volume) === Policy.withoutTrailingSlash(path),
+  );
 
 export const uncoveredVolumesDetail = (image: string, paths: ReadonlyArray<string>) =>
   `the image ${image} declares VOLUME ${Arr.join(paths, ", ")}, which no mount covers: mount a volume there, or Docker would keep its data outside alloco's storage and quotas`;
@@ -396,21 +284,5 @@ export const nestingRefusal = (spec: {
 export const createRefusal = (spec: ContainerCreateSpec): string | undefined =>
   hostNetworkRefusal(spec) ?? nestingRefusal(spec);
 
-export const createBody = (spec: ContainerCreateSpec, node: NodeContext): CreateBody => {
-  const console = spec.console === true;
-  return {
-    Image: spec.image,
-    User: `${spec.user.uid}:${spec.user.gid}`,
-    Labels: { ...ownLabels(node, spec.kind, spec.labels), [Label.spec]: specHash(spec) },
-    Env: Arr.map(Record.toEntries(spec.env ?? {}), ([name, value]) => `${name}=${envValue(value)}`),
-    ...processOf(spec),
-    ...exposedPortsOf(spec.ports ?? []),
-    OpenStdin: console,
-    StdinOnce: false,
-    AttachStdin: console,
-    Tty: false,
-    ...(UNPROBED_KINDS.has(spec.kind) ? { Healthcheck: { Test: ["NONE"] } } : {}),
-    HostConfig: hostConfigOf(spec, node),
-    ...networkingOf(spec.network),
-  };
-};
+export const createBody = (spec: ContainerCreateSpec, node: Policy.NodeContext): CreateBody =>
+  bodyOf(Policy.resolve(spec, node));
