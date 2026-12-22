@@ -13,10 +13,10 @@ import * as Schema from "effect/Schema";
 
 import { FilesOverDiskLimit } from "#storage/Errors.ts";
 import * as TestStore from "#store/TestStore.ts";
-import { LoginThrottled } from "#system/Errors.ts";
+import { LoginThrottled, SystemBackupFailed } from "#system/Errors.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 
-import { problems } from "./ProblemMap.ts";
+import { problems, problemsUpstream } from "./ProblemMap.ts";
 import { MEDIA_POLICY, normalizeProblem } from "./Security.ts";
 import {
   answersProblem,
@@ -136,6 +136,19 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
 });
 
 describe("api problems", () => {
+  it.effect("answers a failed system backup with its reason, not a bare outage", () =>
+    Effect.gen(function* () {
+      const detail =
+        "Not enough disk space for this system backup: it needs 40 MiB, and none is usable (3.9 GiB free, 4 GiB reserved for the host). Free up space on the node and try again.";
+      const answered = yield* SystemBackupFailed.make({ detail }).pipe(
+        Effect.fail,
+        problemsUpstream,
+        Effect.flip,
+      );
+      assert.deepInclude(answered, { _tag: "Unavailable", service: "backup_store", detail });
+    }),
+  );
+
   it.effect("reports an inode cap as inodes, not bytes", () =>
     Effect.gen(function* () {
       const full = FilesOverDiskLimit.make({

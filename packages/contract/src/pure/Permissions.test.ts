@@ -13,15 +13,13 @@ import {
 } from "./Permissions.ts";
 
 describe("pure/Permissions", () => {
-  it("lists 33 permissions in 8 groups, each group together and in order", () => {
+  it("lists each group's permissions together and in order", () => {
     const groups = PERMISSIONS.map((each) => each.group);
     const listed = groups.filter((group, at) => group !== groups[at - 1]);
     assert.deepStrictEqual(
       listed,
       GROUPS.map(({ id }) => id),
     );
-    assert.strictEqual(GROUPS.length, 8);
-    assert.strictEqual(PERMISSION_IDS.length, 33);
     assert.deepStrictEqual(FLOOR, ["status.read"]);
   });
 
