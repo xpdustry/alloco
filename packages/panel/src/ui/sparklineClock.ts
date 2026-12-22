@@ -10,6 +10,8 @@ const CATCH_UP = 4;
 const CATCH_UP_MS = 1000;
 /** How long the y axis takes to settle on a new ceiling. */
 const RESCALE_MS = 300;
+/** How many linear segments approximate the rational `max / ceilingAt(t)` rescale curve. */
+const RESCALE_STEPS = 8;
 
 /** What the clock needs of a chart: its time span, where its newest sample is, its ceiling. */
 export interface Geometry {
@@ -32,9 +34,9 @@ export interface Glide {
   readonly durationMs: number;
 }
 
-/** Remaining y-axis ease from the previous ceiling toward `now.max`. */
+/** Remaining y-axis ease sampled as `scaleY` keyframes toward `now.max`. */
 export interface Rescale {
-  readonly fromScaleY: number;
+  readonly scales: ReadonlyArray<number>;
   readonly durationMs: number;
 }
 
@@ -129,7 +131,13 @@ export class Clock {
     if (!now.moving || remaining <= 0) return null;
     const shownMax = this.ceilingAt(now.max, time);
     if (shownMax <= 0 || shownMax === now.max) return null;
-    return { fromScaleY: now.max / shownMax, durationMs: remaining };
+    const scales: Array<number> = [];
+    for (let step = 0; step < RESCALE_STEPS; step += 1) {
+      const sampleMax = this.ceilingAt(now.max, time + (remaining * step) / RESCALE_STEPS);
+      scales.push(sampleMax > 0 ? now.max / sampleMax : 1);
+    }
+    scales.push(1);
+    return { scales, durationMs: remaining };
   }
 
   private xOf(now: Geometry, edge: number) {

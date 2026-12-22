@@ -128,13 +128,18 @@ describe("a live sparkline clock", () => {
     expect(h.step(now, 500)).toBeCloseTo(now.end - 3500 + 1250, 1);
   });
 
-  it("plans a y-axis rescale only while settling", () => {
+  it("plans a y-axis rescale matching ceilingAt only while settling", () => {
     const h = harness();
     const first = at(h.wall);
     const higher: Geometry = { ...first, max: 20 };
     h.clock.rescale(first.max, 100);
     const plan = h.clock.rescalePlan(higher, 100);
-    expect(plan).toEqual({ fromScaleY: 2, durationMs: 300 });
+    expect(plan).not.toBeNull();
+    expect(plan?.durationMs).toBe(300);
+    expect(plan?.scales[0]).toBeCloseTo(2, 4);
+    // At t = 0.5, ceiling = 10 + 10 * (1 - 0.5^3) = 18.75 -> scaleY = 20 / 18.75.
+    expect(plan?.scales[4]).toBeCloseTo(20 / 18.75, 4);
+    expect(plan?.scales.at(-1)).toBe(1);
     expect(h.clock.rescalePlan(higher, 400)).toBeNull();
   });
 });

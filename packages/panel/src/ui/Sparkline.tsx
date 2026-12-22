@@ -104,9 +104,6 @@ const useReducedMotion = () =>
     () => false,
   );
 
-/** Cubic ease-out matching `1 - (1 - t)^3` in sparklineClock.ts. */
-const RESCALE_EASING = "cubic-bezier(0.33, 1, 0.68, 1)";
-
 /** How often a hovered/pinned live readout refreshes while the chart glides underneath it. */
 const READOUT_MS = 100;
 
@@ -139,10 +136,10 @@ const startRescale = (
 ): Animation | null => {
   const plan = clock.rescalePlan(geometry, time);
   if (plan === null || typeof element.animate !== "function") return null;
-  return element.animate([{ scale: `1 ${plan.fromScaleY.toFixed(4)}` }, { scale: "1 1" }], {
-    duration: plan.durationMs,
-    easing: RESCALE_EASING,
-  });
+  return element.animate(
+    plan.scales.map((scaleY) => ({ scale: `1 ${scaleY.toFixed(4)}` })),
+    { duration: plan.durationMs, easing: "linear" },
+  );
 };
 
 interface Geometry extends ClockGeometry {
@@ -596,6 +593,18 @@ const useGlide = (
     }
   };
 
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- cancels WAAPI animations on unmount and resets `synced` so React StrictMode remounts restart the glide.
+  useEffect(
+    () => () => {
+      glideAnim.current?.cancel();
+      glideAnim.current = null;
+      rescaleAnim.current?.cancel();
+      rescaleAnim.current = null;
+      synced.current = false;
+    },
+    [],
+  );
+
   // Start or replace the compositor glide before paint on each geometry commit. Ignore hover-only
   // re-renders so pointer moves do not restart running animations.
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- updates compositor animations and notes when each newest sample arrived, which no render can know.
@@ -616,17 +625,6 @@ const useGlide = (
     sync(time, rescaled);
     if (!geometry.moving) onUpdate();
   });
-
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- cancels WAAPI animations on unmount.
-  useEffect(
-    () => () => {
-      glideAnim.current?.cancel();
-      glideAnim.current = null;
-      rescaleAnim.current?.cancel();
-      rescaleAnim.current = null;
-    },
-    [],
-  );
 
   useOnScreen(rootRef, geometry.moving, (seen) => {
     if (seen === visible.current) return;
