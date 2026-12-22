@@ -1644,6 +1644,69 @@ describe("mcp/Handlers", () => {
       }),
     );
 
+    it.effect("reads the latest run that kept output when no run is named", () =>
+      Effect.gen(function* () {
+        const NEWER = "run_01m83gn9e8ef7bz15dxksj99sw";
+        const run = (id: string, hasLogs: boolean) => ({
+          id,
+          startedAt: AT,
+          exitedAt: null,
+          exitCode: null,
+          cause: null,
+          hasLogs,
+        });
+        const node = over({
+          [`GET /v1/units/${UNIT}/runs`]: [
+            200,
+            { cursor: "boot1:7", runs: [run(NEWER, false), run(RUN, true)], nextBefore: null },
+          ],
+          [`GET /v1/units/${UNIT}/runs/${RUN}/logs?limit=200`]: [
+            200,
+            { lines: [line(1, "crashed")], truncated: false, available: true },
+          ],
+        });
+        const [logs] = yield* node.handle("alloco_run_logs", { unitId: UNIT });
+        assert.deepNestedInclude(logs, { runId: RUN, "lines[0].text": "crashed" });
+        const never = over({
+          [`GET /v1/units/${UNIT}/runs`]: [200, { cursor: "boot1:7", runs: [], nextBefore: null }],
+        });
+        const [none] = yield* never.handle("alloco_run_logs", { unitId: UNIT });
+        assert.deepInclude(none, { runId: null, lines: [] });
+      }),
+    );
+
+    it.effect(
+      "stops looking at the first run whose output aged out, and says nothing recent has any",
+      () =>
+        Effect.gen(function* () {
+          const runs = Arr.map(["s1", "s2", "s3"], (suffix) => ({
+            id: `run_01m83gn9e8ef7bz15dxksj99${suffix}`,
+            startedAt: AT,
+            exitedAt: AT,
+            exitCode: 1,
+            cause: "crash",
+            hasLogs: true,
+          }));
+          const aged: Answer = [200, { lines: [], truncated: false, available: false }];
+          const node = over({
+            [`GET /v1/units/${UNIT}/runs`]: [200, { cursor: "boot1:7", runs, nextBefore: null }],
+            ...Object.fromEntries(
+              Arr.map(runs, (run) => [`GET /v1/units/${UNIT}/runs/${run.id}/logs?limit=200`, aged]),
+            ),
+          });
+          const [logs] = yield* node.handle("alloco_run_logs", { unitId: UNIT });
+          assert.strictEqual(
+            node.sent.filter((sent) => sent.route.endsWith("limit=200")).length,
+            1,
+          );
+          assert.deepNestedInclude(logs, {
+            runId: runs[0]?.id,
+            lines: [],
+            note: "No recent run kept output the console still holds: the newest run with a log is shown, empty.",
+          });
+        }),
+    );
+
     it.effect("bounds run logs, build logs, metrics and builds to one context-sized answer", () =>
       Effect.gen(function* () {
         const wide = "w".repeat(50_000);

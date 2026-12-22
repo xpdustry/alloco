@@ -1,20 +1,23 @@
 /**
  * What the CLI and the MCP server make alike of the node's answers to `/v1` calls: the rights a
- * refusal names, the link it carries, a node briefly out of reach, the operation a change started
- * and the servers it left to restart.
+ * refusal names, the link it carries, a node briefly out of reach, the operation a change started,
+ * the servers it left to restart and the run whose output to show.
  */
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import type { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import { MissingRight } from "./Access.ts";
+import type { Api } from "./Api.ts";
 import type { PendingRestartReason, Unit } from "./Catalog.ts";
 import * as Ids from "./Ids.ts";
 import * as Refusals from "./Refusals.ts";
+import type { RunLogs, UnitRun } from "./Runtime.ts";
 
 const decodeMissing = Schema.decodeUnknownOption(Schema.Array(MissingRight));
 
@@ -90,3 +93,68 @@ export const awaitsRestart = (unit: Unit, reason?: PendingRestartReason) =>
 /** The servers among `units` that wait for a restart for `reason`. */
 export const awaitingRestart = (units: ReadonlyArray<Unit>, reason: PendingRestartReason) =>
   Arr.filter(units, (unit) => awaitsRestart(unit, reason));
+
+/**
+ * A unit's run output, and which run it is: null for a unit that never ran. `note` says when no
+ * recent run has output left to show.
+ */
+export type LatestRunLogs = RunLogs & {
+  readonly runId: Ids.RunId | null;
+  readonly note?: string;
+};
+
+/** Most runs whose logs one look reads before it settles for none. */
+const RUNS_READ = 10;
+
+const NOTHING_RECENT =
+  "No recent run kept output the console still holds: the newest run with a log is shown, empty.";
+
+/**
+ * The newest `limit` lines of the newest run of `unitId` that kept any; else of the newest run
+ * that has a log, empty; else of the newest run. A unit that never ran answers no lines. The look
+ * stops at the first run whose output aged out of the console, as every older one has too, and
+ * after {@link RUNS_READ} runs.
+ */
+export const latestRunLogs = Effect.fn("Answers.latestRunLogs")(function* (
+  api: HttpApiClient.ForApi<typeof Api>,
+  unitId: Ids.UnitId,
+  limit: number | undefined,
+) {
+  const query = limit === undefined ? {} : { limit };
+  const readOf = (runId: Ids.RunId) =>
+    Effect.map(
+      api.runtime.readRunLogs({ params: { unitId, runId }, query }),
+      (logs): LatestRunLogs => ({ runId, ...logs }),
+    );
+  let fallback: LatestRunLogs | null = null;
+  let before: Ids.RunId | undefined = undefined;
+  let newestWithoutLogs: Ids.RunId | null = null;
+  let read = 0;
+  scan: for (;;) {
+    const page: {
+      readonly runs: ReadonlyArray<UnitRun>;
+      readonly nextBefore: Ids.RunId | null;
+    } = yield* api.runtime.listUnitRuns({
+      params: { unitId },
+      query: before === undefined ? {} : { before },
+    });
+    if (newestWithoutLogs === null && page.runs[0] !== undefined) {
+      newestWithoutLogs = page.runs[0].id;
+    }
+    for (const candidate of Arr.filter(page.runs, (each) => each.hasLogs)) {
+      const logs = yield* readOf(candidate.id);
+      if (logs.lines.length > 0) return logs;
+      fallback ??= logs;
+      read += 1;
+      if (!logs.available || read >= RUNS_READ) break scan;
+    }
+    if (page.nextBefore === null) break;
+    before = page.nextBefore;
+  }
+  if (fallback !== null) return { ...fallback, note: NOTHING_RECENT };
+  if (newestWithoutLogs === null) {
+    const never: LatestRunLogs = { runId: null, lines: [], truncated: false, available: true };
+    return never;
+  }
+  return yield* readOf(newestWithoutLogs);
+});

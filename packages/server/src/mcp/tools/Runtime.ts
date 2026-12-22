@@ -1,4 +1,4 @@
-import { Catalog, Console, Exec, Gateway, Ids, Runtime } from "@alloco/contract";
+import { Answers, Catalog, Console, Exec, Gateway, Ids, Runtime } from "@alloco/contract";
 import { Printable } from "@alloco/contract/pure";
 import { Tool, Toolkit } from "effect/ai";
 import * as Arr from "effect/Array";
@@ -121,14 +121,22 @@ export const definitions = [
     success: Runtime.UnitRunList,
   }),
   tool("alloco_run_logs", READS, {
-    description: `Read the newest console lines of one run (oldest first), e.g. why a crashed run exited. \`truncated\`: earlier lines were cut; \`available\` false: the console no longer keeps them. At most ${MAX_TEXT_CHARS} characters per call.`,
+    description: `Read the newest console lines of one run (oldest first), e.g. why a crashed run exited. Without \`runId\`, reads the latest run: the newest that kept any output, else the newest. The answer's \`runId\` says which run it read; for a server that has never run it is null, with no lines. \`truncated\`: earlier lines were cut; \`available\` false: the console no longer keeps them. At most ${MAX_TEXT_CHARS} characters per call.`,
     parameters: Schema.Struct({
       ...UnitParams,
-      runId: RunId,
+      runId: Schema.optionalKey(
+        RunId.annotate({
+          description: "Run ID (run_...) from alloco_unit_runs; the latest run if omitted.",
+        }),
+      ),
       limit: limitUpTo(MAX_LOG_LINES, "lines"),
       ...RawParams,
     }),
-    success: Runtime.RunLogs,
+    success: Schema.Struct({
+      runId: Schema.NullOr(Ids.RunId),
+      ...Runtime.RunLogs.fields,
+      note: Schema.optionalKey(Schema.String),
+    }),
   }),
   tool("alloco_access_log", READS, {
     description: `Read the HTTP requests the gateway routed to a unit's domains, newest first, one line each: \`time method host+path status duration bytes client-ip\`, credentials in query strings redacted, a line past ${Math.floor(MAX_TEXT_CHARS / ACCESS_LOG_PAGE.max)} characters clipped. Filter by \`since\`/\`until\`, \`status\` (\`404\` or \`5xx\`), \`method\`, \`host\` (a domain, or \`*.example.com\`) and \`path\` (a substring of path and query, ignoring case). Pass \`next\` as \`cursor\` to read older requests; a page may be short, even empty, and still have a \`next\`. The gateway keeps up to 150 MiB for the whole node, and drops a full 25 MiB file after a week. Needs \`console.read\` on the unit.`,
@@ -219,7 +227,13 @@ const runLogsOf = Effect.fn("Handlers.runLogsOf")(function* (
   api: V1,
   { unitId, runId, limit = 200, raw }: Params<"alloco_run_logs">,
 ) {
-  const read = yield* api.runtime.readRunLogs({ params: { unitId, runId }, query: { limit } });
+  const read =
+    runId === undefined
+      ? yield* Answers.latestRunLogs(api, unitId, limit)
+      : {
+          runId,
+          ...(yield* api.runtime.readRunLogs({ params: { unitId, runId }, query: { limit } })),
+        };
   const text = plain(raw);
   const logs = {
     ...read,
