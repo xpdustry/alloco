@@ -9,8 +9,16 @@ import type { components } from "../src/api/schema.d.ts";
 import { boxOf, setSimulatedKeyboardHeight } from "./harness.ts";
 import { checkTaskSurface, test } from "./visualHelpers.ts";
 
-/** Presses Tab, as a keyboard user would, until `target` has focus. */
+/**
+ * Presses Tab, as a keyboard user would, until `target` has focus. It first lets two frames paint:
+ * Base UI moves focus in an animation frame (to a popup's first field, or to the popup when the
+ * focused field is replaced), and on a loaded runner keys sent at once beat that move, which then
+ * takes focus from the field being typed in.
+ */
 const tabTo = async (page: Page, target: Locator, limit = 60) => {
+  await page.evaluate(
+    () => new Promise((painted) => requestAnimationFrame(() => requestAnimationFrame(painted))),
+  );
   for (let pressed = 0; pressed < limit; pressed += 1) {
     if (await target.evaluate((element) => element === document.activeElement)) return;
     await page.keyboard.press("Tab");
@@ -20,7 +28,9 @@ const tabTo = async (page: Page, target: Locator, limit = 60) => {
 
 test("creates a recipe with the keyboard alone, with problems named on their rows", async ({
   page,
-}) => {
+}, testInfo) => {
+  // Recipe names are unique on the worker's node: a repeated run makes its own.
+  const name = `Keyboard world ${testInfo.repeatEachIndex}`;
   await page.goto("/recipes");
   await tabTo(page, page.getByRole("button", { name: "New recipe" }));
   await page.keyboard.press("Enter");
@@ -31,7 +41,7 @@ test("creates a recipe with the keyboard alone, with problems named on their row
   await page.keyboard.press("Enter");
   const sheet = page.getByRole("dialog", { name: "About" });
   await expect(sheet.getByRole("textbox", { name: "Name" })).toBeFocused();
-  await page.keyboard.type("Keyboard world");
+  await page.keyboard.type(name);
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await expect(about).toBeFocused();
@@ -99,7 +109,7 @@ test("creates a recipe with the keyboard alone, with problems named on their row
   await tabTo(page, ready.getByRole("button", { name: "Create recipe" }));
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/node\/recipes\/rcp_/u);
-  await expect(page.getByRole("heading", { name: "Keyboard world" })).toBeVisible();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
 });
 
 test("keeps a draft typed in the YAML until it parses, and says where it does not @phone", async ({
