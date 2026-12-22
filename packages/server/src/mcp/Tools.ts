@@ -470,12 +470,17 @@ export const definitions = [
     success: changed(Console.ConsoleCommandSent),
   }),
   tool("alloco_console_output", READS, {
-    description: `Read a unit's console lines after \`after\` (oldest first). Read on with \`after\` set to the last line's \`seq\`; \`latestSeq\` is the newest line held, \`truncated\` that lines after the cursor were pruned. At most ${MAX_TEXT_CHARS} characters per call.`,
+    description: `Read a unit's console lines after \`after\` (oldest first). Read on with \`after\` set to the last line's \`seq\`; \`latestSeq\` is the newest line held, \`truncated\` that lines after the cursor were pruned. To look further back, pass \`before\` set to \`oldestSeq\`: it returns the newest lines before it, and fewer than \`limit\` means nothing older is kept. At most ${MAX_TEXT_CHARS} characters per call.`,
     parameters: Schema.Struct({
       ...UnitParams,
       after: Schema.optionalKey(
         Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
           description: "Return lines after this seq.",
+        }),
+      ),
+      before: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description: "Return the newest lines before this seq, to read further back.",
         }),
       ),
       limit: limitUpTo(MAX_LOG_LINES, "lines"),

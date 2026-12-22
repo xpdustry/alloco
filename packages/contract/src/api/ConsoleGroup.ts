@@ -17,7 +17,16 @@ export class ConsoleGroup extends HttpApiGroup.make("console")
     }),
     HttpApiEndpoint.get("readConsoleOutput", "/units/:unitId/console/output", {
       params: UnitParams,
-      query: { after: Schema.optional(Query.seq), limit: Schema.optional(Query.outputLimit) },
+      query: {
+        after: Schema.optional(Query.seq).annotate({
+          description: "Return lines after this `seq`, oldest first.",
+        }),
+        before: Schema.optional(Query.seq).annotate({
+          description:
+            "Return the newest lines before this `seq` (back to `after` if set), oldest first: pass the oldest line's `seq` to read further back. Fewer than `limit` lines means nothing older is kept.",
+        }),
+        limit: Schema.optional(Query.outputLimit),
+      },
       success: Console.ConsoleOutput,
       error: Refusals,
     }),

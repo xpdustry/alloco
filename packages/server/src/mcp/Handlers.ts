@@ -575,8 +575,14 @@ const consoleOf = Effect.fn("Handlers.consoleOf")(function* (
 ) {
   const output = yield* api.console.readConsoleOutput({ params: { unitId }, query });
   const text = plain(raw);
-  const lines = Arr.map(output.lines, (line) => ({ ...line, text: text(line.text) }));
-  return { ...output, lines: Arr.take(lines, fitting(Arr.map(lines, (l) => l.text))) };
+  const read = Arr.map(output.lines, (line) => ({ ...line, text: text(line.text) }));
+  if (query.before === undefined) {
+    return { ...output, lines: Arr.take(read, fitting(Arr.map(read, (l) => l.text))) };
+  }
+  // Reading back, the lines next to the cursor stay: the next read goes on from the oldest kept.
+  const newest = Arr.reverse(read);
+  const lines = Arr.reverse(Arr.take(newest, fitting(Arr.map(newest, (l) => l.text))));
+  return { ...output, lines, oldestSeq: lines[0]?.seq ?? null };
 });
 
 const buildLogOf = Effect.fn("Handlers.buildLogOf")(function* (

@@ -6,6 +6,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import type { ConsoleRingError } from "#console/Errors.ts";
 import type * as Ring from "#console/Ring.ts";
 import { ConsoleSends } from "#lifecycle/ConsoleSends.ts";
 import { UnitExec } from "#lifecycle/UnitExec.ts";
@@ -34,6 +35,29 @@ export const readPage = (
         broker.readAfter(unitId, Math.max(0, head.lastSeq - limit), limit),
       )
     : broker.readAfter(unitId, after, limit);
+
+/**
+ * The newest `limit` lines before `before`, back to `after` when given: how a reader scrolls up.
+ * Fewer than `limit` means nothing older is kept; `truncated` that lines past `after` were pruned.
+ */
+const readBefore = (
+  broker: ConsoleBroker["Service"],
+  unitId: string,
+  before: number,
+  after: number | undefined,
+  limit: number,
+): Effect.Effect<Ring.Page, ConsoleRingError> =>
+  Effect.flatMap(broker.readAfter(unitId), (head) => {
+    const firstSeq = (after ?? 0) + 1;
+    const lastSeq = Math.min(before, head.lastSeq + 1) - 1;
+    if (lastSeq < firstSeq)
+      return Effect.succeed({ lines: [], lastSeq: head.lastSeq, truncated: false });
+    return Effect.map(broker.readRange(unitId, { firstSeq, lastSeq }, limit), (tail) => ({
+      lines: tail.lines,
+      lastSeq: head.lastSeq,
+      truncated: after !== undefined && tail.truncated && tail.lines.length < limit,
+    }));
+  });
 
 export const layer = HttpApiBuilder.group(
   Api,
@@ -68,7 +92,17 @@ export const layer = HttpApiBuilder.group(
           ),
         ).pipe(
           Effect.andThen(
-            problems(readPage(broker, params.unitId, query.after, query.limit ?? DEFAULT_LIMIT)),
+            problems(
+              query.before === undefined
+                ? readPage(broker, params.unitId, query.after, query.limit ?? DEFAULT_LIMIT)
+                : readBefore(
+                    broker,
+                    params.unitId,
+                    query.before,
+                    query.after,
+                    query.limit ?? DEFAULT_LIMIT,
+                  ),
+            ),
           ),
           Effect.map((page): Console.ConsoleOutput => ({
             lines: Arr.map(page.lines, lineOf),
