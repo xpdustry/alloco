@@ -89,15 +89,21 @@ const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRigh
 const missingHint = (
   missing: ReadonlyArray<Access.MissingRight>,
   extendUrl: string | undefined,
+  caller: MissingRights.Caller,
 ) => {
   const next =
     extendUrl === undefined
-      ? MissingRights.advice(missing, "token")
+      ? MissingRights.advice(missing, caller)
       : "Send the token's owner `extendUrl` to review the request. Retry only after they approve it.";
   return `${MissingRights.sentence(missing)} ${next}`;
 };
 
-const refused = (status: number, title: string, problem: Readonly<Record<string, unknown>>) => {
+const refused = (
+  status: number,
+  title: string,
+  problem: Readonly<Record<string, unknown>>,
+  caller: MissingRights.Caller = "token",
+) => {
   const missing = status === 403 ? decodeMissing(problem["missing"]) : Option.none();
   if (Option.isNone(missing) || missing.value.length === 0) {
     const answer: Refused = { status, title, hint: hintOf(status, problem), problem };
@@ -107,7 +113,7 @@ const refused = (status: number, title: string, problem: Readonly<Record<string,
   const answer: Refused = {
     status,
     title,
-    hint: missingHint(missing.value, extendUrl),
+    hint: missingHint(missing.value, extendUrl, caller),
     missing: missing.value,
     ...(extendUrl === undefined ? {} : { extendUrl }),
     problem: Struct.omit(problem, ["missing", "extendUrl"]),
@@ -120,6 +126,11 @@ const DETAIL_CHARS = 500;
 /** The node the tools call, as the client reached it, set by {@link layer}. */
 const NodeOrigin = Context.Reference<Effect.Effect<string>>("alloco/mcp/Handlers/NodeOrigin", {
   defaultValue: () => Effect.succeed(""),
+});
+
+/** Who the tools call as, set by {@link layer}: a token, or a person's session (`--unsafe-person-session`). */
+const Caller = Context.Reference<MissingRights.Caller>("alloco/mcp/Handlers/Caller", {
+  defaultValue: () => "token",
 });
 
 /**
@@ -141,7 +152,8 @@ const refusalOf = Effect.fn("Handlers.refusalOf")(function* (error: unknown) {
   switch (refusal._tag) {
     case "problem": {
       const problem = yield* withAbsoluteLink(refusal.problem);
-      return refused(refusal.status, refusal.title, problem);
+      const caller = yield* Caller;
+      return refused(refusal.status, refusal.title, problem, caller);
     }
     case "status":
       return refused(refusal.status, `HTTP ${refusal.status}`, {});
@@ -1004,7 +1016,15 @@ const extendUrl = Effect.fn("Handlers.extendUrl")(function* (
     reached,
   );
   if (url === undefined) {
-    return yield* Effect.fail(refused(400, "These grants make no valid link.", {}));
+    return yield* Effect.fail(
+      refused(
+        400,
+        TokenExtension.fitsOneLink(additions)
+          ? "These grants make no valid link."
+          : `Ask for at most ${TokenExtension.MAX_ADDITIONS} permissions at once.`,
+        {},
+      ),
+    );
   }
   return {
     url,
@@ -1324,7 +1344,14 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
   });
 
 /** The tools over `api`, a client of the node at `origin`, or the one each request reached. */
-export const layer = (api: V1, origin: string | Effect.Effect<string>) => {
+export const layer = (
+  api: V1,
+  origin: string | Effect.Effect<string>,
+  caller: MissingRights.Caller = "token",
+) => {
   const reached = Predicate.isString(origin) ? Effect.succeed(origin) : origin;
-  return Layer.provide(handlers(api, reached), Layer.succeed(NodeOrigin)(reached));
+  return Layer.provide(
+    handlers(api, reached),
+    Layer.mergeAll(Layer.succeed(NodeOrigin)(reached), Layer.succeed(Caller)(caller)),
+  );
 };

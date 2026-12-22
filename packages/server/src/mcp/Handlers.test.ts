@@ -1,5 +1,5 @@
 import { Access, Api } from "@alloco/contract";
-import { TokenExtension } from "@alloco/contract/pure";
+import { type MissingRights, TokenExtension } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import type { AiError, Tool } from "effect/ai";
 import * as Arr from "effect/Array";
@@ -134,6 +134,7 @@ const takes = {
 const over = (
   routes: Readonly<Record<string, Answer>>,
   slow: Readonly<Record<string, Duration.Input>> = {},
+  caller: MissingRights.Caller = "token",
 ) => {
   const sent: Array<Request> = [];
   const http = HttpClient.make(
@@ -174,7 +175,7 @@ const over = (
     const api = yield* HttpApiClient.make(Api, { baseUrl: ORIGIN }).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
     );
-    const kit = yield* tools.pipe(Effect.provide(Handlers.layer(api, ORIGIN)));
+    const kit = yield* tools.pipe(Effect.provide(Handlers.layer(api, ORIGIN, caller)));
     const stream = yield* kit.handle(name, params);
     const results = yield* Stream.runCollect(stream);
     return Arr.map(results, (result) => result.encodedResult);
@@ -620,7 +621,7 @@ describe("mcp/Handlers", () => {
           }).refused("alloco_unit_power", { unitId: UNIT, action: "restart" });
           assert.isUndefined(refused.extendUrl);
           assert.include(refused.hint, "more than one approval link carries");
-          assert.include(refused.hint, "Ask for fewer places or permissions in one call");
+          assert.include(refused.hint, "ask for fewer places or permissions in one call");
           assert.notInclude(refused.hint, "No approval link can add these here");
         }),
     );
@@ -655,6 +656,14 @@ describe("mcp/Handlers", () => {
         }).refused("alloco_project_create", { orgId: ORG, name: "survival" });
         assert.include(personOnly.hint, "sign in");
         assert.include(personOnly.hint, "Tokens cannot perform this action");
+        // Served on a person's session, there is no token and no owner to ask.
+        const person = yield* over(
+          { "POST /v1/orgs": [403, forbidden([NODE_ORGS])] },
+          {},
+          "person",
+        ).refused("alloco_org_create", { name: "survival", budget: UNLIMITED });
+        assert.include(person.hint, "to give them to you.");
+        assert.notInclude(person.hint, "token");
       }),
     );
 
@@ -783,6 +792,28 @@ describe("mcp/Handlers", () => {
           tools.tools.alloco_token_extend_url.parametersSchema,
         );
         assert.isTrue(Exit.isFailure(decode({ add: [] })));
+      }),
+    );
+
+    it.effect("counts a grant asked twice once against what a link carries, as the CLI does", () =>
+      Effect.gen(function* () {
+        const node = over({ "GET /v1/me": [200, ME(TOKEN)] });
+        const [answered] = yield* node.handle("alloco_token_extend_url", {
+          add: Arr.replicate("node.read", TokenExtension.MAX_ADDITIONS + 1),
+        });
+        const { url } = yield* decodeLink(answered);
+        assert.deepStrictEqual(new URL(url).searchParams.getAll("add"), ["node.read"]);
+        const refused = yield* over({ "GET /v1/me": [200, ME(TOKEN)] }).refused(
+          "alloco_token_extend_url",
+          {
+            add: Arr.makeBy(
+              TokenExtension.MAX_ADDITIONS + 1,
+              (index) => `power.control:unt_${String(index).padStart(26, "0")}`,
+            ),
+          },
+        );
+        assert.strictEqual(refused.status, 400);
+        assert.include(refused.title, `at most ${TokenExtension.MAX_ADDITIONS}`);
       }),
     );
 

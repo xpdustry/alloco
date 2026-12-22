@@ -72,7 +72,7 @@ const reasonOf = (decision: PermissionRules.Decision, extendUrl: string | undefi
   decision.reason !== null &&
   extendUrl === undefined &&
   !TokenExtension.fitsOneLink(decision.extend ?? [])
-    ? `${decision.reason} They are more than one approval link carries: ask for fewer places at once, or the owner can edit the token.`
+    ? `${decision.reason} They are more than one approval link carries: if possible, ask for fewer places at once, or the owner can edit the token.`
     : decision.reason;
 
 export const capability = (

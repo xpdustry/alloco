@@ -84,7 +84,7 @@ export const advice = (rights: ReadonlyArray<MissingRight>, caller: Caller): str
   }
   if (caller === "person") return `Ask ${whoGives(rights)} to give them to you.`;
   if (!fitsOneLink(rights.flatMap((right) => (right.kind === "permission" ? [right] : [])))) {
-    return `That is more than one approval link carries, whether or not the token's owner holds them. Ask for fewer places or permissions in one call. If the owner holds them, they can also edit the token; if not, ask ${whoGives(rights)} to give them to the owner first.`;
+    return `That is more than one approval link carries, whether or not the token's owner holds them. If possible, ask for fewer places or permissions in one call. If the owner holds them, they can also edit the token; if not, ask ${whoGives(rights)} to give them to the owner first.`;
   }
   return `No approval link can add these here. If the token's owner holds them, the owner can add them to the token on their Account page. If not, ask ${whoGives(rights)} to give them to the owner first.`;
 };
