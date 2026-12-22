@@ -104,10 +104,15 @@ layer(node, { excludeTestServices: true })("app/Paths", (it) => {
         const sent = yield* send("GET", path, { accept: "text/html" });
         assert.strictEqual(sent.status, 200, path);
         assert.strictEqual(sent.text, PANEL, path);
+        // Asked again after an update, or it would load the previous build's assets, now gone.
+        assert.strictEqual(sent.cache, "no-cache", path);
       }
       const asset = yield* send("GET", "/assets/app.js");
       assert.strictEqual(asset.status, 200);
       assert.strictEqual(asset.text, "export {};");
+      assert.strictEqual(asset.cache, "public, max-age=31536000, immutable");
+      const gone = yield* send("GET", "/assets/previous-build.js");
+      assert.strictEqual(gone.status, 404);
       const client = yield* HttpClient.HttpClient;
       const login = yield* client.execute(
         HttpClientRequest.post(`${origin}/v1/auth/login`).pipe(

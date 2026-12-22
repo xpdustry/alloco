@@ -254,12 +254,22 @@ export const credentialOf = (
 const SETTLING_RETRY_SECONDS = 5;
 
 /**
+ * POSTs that only read, with a body too large or too structured for a query string: the panel asks
+ * `/v1/checks` on every screen, so refusing it while an update settles greys out every button.
+ */
+const QUERIES = new Set(["/v1/checks", "/v1/recipe-checks"]);
+
+/**
  * Changes taken while a restart or update settles: signing in, which a rollback at worst asks
- * again, and starting an update or restart, which refuses with `update_in_progress` itself.
- * Signing out is not one: a rollback would bring back the sessions and tokens it revoked.
+ * again, starting an update or restart, which refuses with `update_in_progress` itself, and the
+ * `QUERIES`, which change nothing. Signing out is not one: a rollback would bring back the
+ * sessions and tokens it revoked.
  */
 const settlesAnyway = (path: string) =>
-  path === "/v1/auth/login" || path === "/v1/system/update" || path === "/v1/system/restart";
+  path === "/v1/auth/login" ||
+  path === "/v1/system/update" ||
+  path === "/v1/system/restart" ||
+  QUERIES.has(path);
 
 /** WebSockets that change something: a console takes commands, and a forward files its session. */
 const WRITING_STREAMS = new Set([CONSOLE_PATH, FORWARD_PATH]);

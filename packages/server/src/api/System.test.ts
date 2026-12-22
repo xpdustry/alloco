@@ -358,6 +358,11 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           assert.strictEqual(status.status, 200);
           const health = yield* send.get("/v1/healthz", cookie);
           assert.strictEqual(health.status, 200);
+          // So does a permission check, though it is a POST: the panel asks one on every screen.
+          const checked = yield* send.post("/v1/checks", cookie, {
+            checks: [{ action: "system.read", targets: {} }],
+          });
+          assert.strictEqual(checked.status, 200);
 
           // The previous node a rollback starts again waits too, until the record is final.
           yield* recordAt("awaiting_previous");
