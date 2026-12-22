@@ -2,8 +2,9 @@
  * The HTTP requests the gateway answered on a server's domains, newest first, from its access log.
  * Each filter is the server's: a page holds only what matches, and scrolling reads older pages.
  */
+import { Bytes } from "@alloco/contract/pure";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -16,10 +17,9 @@ import {
 } from "../api/network.ts";
 import { statusTone } from "../node/LogLine.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Pane, PaneBar } from "../ui/Card.tsx";
+import { Card, PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyAction } from "../ui/CopyValue.tsx";
-import { DataSize } from "../ui/DataSize.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Select } from "../ui/Field.tsx";
@@ -95,32 +95,31 @@ function Status({ status }: { readonly status: number }) {
 }
 
 function Detail({ request }: { readonly request: Request }) {
-  const fields: ReadonlyArray<readonly [string, string]> = [
+  const fields: ReadonlyArray<readonly [string, ReactNode]> = [
     ["URL", `${request.host}${request.uri}`],
+    ["Time", <Time key="time" at={request.at} exact />],
     ["Client", request.clientIp ?? "Not logged"],
     ["Took", `${request.durationMs.toLocaleString("en")} ms`],
     ["Body", `${request.bytes.toLocaleString("en")} bytes`],
   ];
   return (
-    <div className="grid gap-2 border-t border-border/60 py-2 pr-2 pl-3 sm:pr-3 sm:pl-19">
-      <div className="flex min-h-6 items-center gap-1">
-        <p className="min-w-0 text-xs text-muted-foreground">
-          Answered <Time at={request.at} exact />
-        </p>
-        <CopyAction text={lineOf(request)} what="line" />
-      </div>
-      <dl className="grid grid-cols-1 gap-y-1 font-mono text-xs">
+    <div className="flex flex-col items-start gap-1 px-3 pt-1 pb-2 @xl:pl-19">
+      <dl className="flex flex-col gap-1.5 font-mono text-xs">
         {fields.map(([key, value]) => (
-          <div key={key} className="flex flex-col wrap-anywhere sm:flex-row sm:gap-4">
-            <dt className="shrink-0 text-muted-foreground sm:w-16">{key}</dt>
+          <div key={key} className="flex gap-4">
+            <dt className="w-12 shrink-0 text-muted-foreground">{key}</dt>
             <dd className="min-w-0 wrap-anywhere text-foreground/85">{value}</dd>
           </div>
         ))}
       </dl>
+      <div className="-ml-2">
+        <CopyAction text={lineOf(request)} what="line" />
+      </div>
     </div>
   );
 }
 
+/** One line where there is room. A narrow card gives the path its own, and the rest goes under it. */
 function RequestRow({
   request,
   showHost,
@@ -135,19 +134,26 @@ function RequestRow({
       onOpenChange={setOpen}
       className={cn("border-b border-b-border/50 last:border-b-0", open && "bg-muted/30")}
     >
-      <Disclosure.Trigger className="flex w-full cursor-pointer items-baseline gap-2 py-1.5 pr-2.5 pl-3 text-left focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 sm:gap-3 sm:pr-3 pointer-coarse:min-h-11">
-        <span className="w-13 shrink-0 font-mono text-2xs text-muted-foreground">
-          <Clock at={request.at} precision="seconds" />
-        </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">
+      <Disclosure.Trigger className="flex w-full cursor-pointer items-baseline gap-3 px-3 py-1.5 text-left font-mono text-2xs text-muted-foreground tabular-nums focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 @max-xl:flex-wrap @max-xl:gap-y-1 @max-xl:py-2.5">
+        <Clock at={request.at} precision="seconds" className="shrink-0 @max-xl:order-1 @xl:w-13" />
+        <span className="min-w-0 flex-1 truncate text-xs text-foreground @max-xl:basis-5/6">
           <span className="mr-1.5 font-semibold text-foreground/85">{request.method}</span>
-          {showHost ? <span className="text-muted-foreground">{request.host}</span> : null}
-          <span className="text-foreground">{request.uri}</span>
+          {showHost ? (
+            <span className="text-muted-foreground @max-xl:hidden">{request.host}</span>
+          ) : null}
+          {request.uri}
         </span>
-        <span className="flex shrink-0 gap-2 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+        <span className="shrink-0 @max-xl:text-xs">
           <Status status={request.status} />
-          <span className="w-12 text-right">{durationOf(request.durationMs)}</span>
-          <DataSize bytes={request.bytes} className="w-14 text-right max-sm:hidden" />
+        </span>
+        <span className="min-w-0 flex-1 truncate @max-xl:order-1 @xl:hidden">
+          {showHost ? request.host : null}
+        </span>
+        <span className="shrink-0 text-right @max-xl:order-1 @xl:w-12">
+          {durationOf(request.durationMs)}
+        </span>
+        <span className="shrink-0 text-right @max-xl:order-1 @xl:w-16">
+          {Bytes.format(request.bytes)}
         </span>
       </Disclosure.Trigger>
       <Disclosure.Panel>
@@ -267,6 +273,9 @@ function NoRequests({
   );
 }
 
+const orAll = (value: string) => (value === ALL ? "" : value);
+
+/** In the bar where it has room, or a row of three menus under the search. */
 function Filters({
   filter,
   hosts,
@@ -276,32 +285,46 @@ function Filters({
   readonly hosts: ReturnType<typeof hostChoices>;
   readonly onChange: (filter: RequestFilter) => void;
 }) {
+  const setStatus = (status: string) => onChange({ ...filter, status: orAll(status) });
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 phone:order-last phone:basis-full desk:contents">
+    <div className="flex min-w-0 gap-2 @max-4xl:order-last @max-4xl:basis-full @max-xs:flex-wrap @4xl:contents pointer-coarse:@max-4xl:mx-1.5">
       <Select
         aria-label="Domain"
-        className="h-8 min-w-0 phone:flex-1 desk:max-w-56"
-        value={filter.host === "" ? ALL : filter.host}
+        placeholder="Domain"
+        className="h-8 min-w-0 @max-4xl:flex-3 @max-4xl:text-sm @max-xs:basis-full @4xl:w-44"
+        value={filter.host}
         options={hosts}
-        onValueChange={(host) => onChange({ ...filter, host: host === ALL ? "" : host })}
+        onValueChange={(host) => onChange({ ...filter, host: orAll(host) })}
       />
-      <div className="phone:order-last phone:basis-full">
+      <div className="@max-4xl:hidden">
         <Pills<Status>
           label="Status"
           value={STATUSES.find((each) => each.value === filter.status)?.value ?? ALL}
           choices={STATUSES}
-          onChange={(status) => onChange({ ...filter, status: status === ALL ? "" : status })}
+          onChange={setStatus}
         />
       </div>
       <Select
+        aria-label="Status"
+        placeholder="Status"
+        className="h-8 min-w-24 @max-4xl:flex-2 @max-4xl:text-sm @4xl:hidden"
+        value={filter.status}
+        options={STATUSES.map(({ value, label }) => ({
+          value,
+          label: value === ALL ? "Any status" : label,
+        }))}
+        onValueChange={setStatus}
+      />
+      <Select
         aria-label="Method"
-        className="h-8 w-34"
-        value={filter.method === "" ? ALL : filter.method}
+        placeholder="Method"
+        className="h-8 min-w-24 @max-4xl:flex-2 @max-4xl:text-sm @4xl:w-28"
+        value={filter.method}
         options={[
           { value: ALL, label: "Any method" },
           ...METHODS.map((method) => ({ value: method, label: method })),
         ]}
-        onValueChange={(method) => onChange({ ...filter, method: method === ALL ? "" : method })}
+        onValueChange={(method) => onChange({ ...filter, method: orAll(method) })}
       />
     </div>
   );
@@ -323,11 +346,11 @@ function RequestLog({
   const hosts = hostChoices(domains, requests, filter.host);
   const refreshing = logs.isFetching && !logs.isFetchingNextPage;
   return (
-    <Pane>
+    <Card className="@container">
       <PaneBar className="min-w-0 flex-wrap gap-y-2">
         <form
           role="search"
-          className="min-w-40 flex-1 desk:max-w-64"
+          className="min-w-40 flex-1 @4xl:max-w-64"
           onSubmit={(event) => {
             event.preventDefault();
             search.run();
@@ -381,7 +404,7 @@ function RequestLog({
           )
         }
       </Loaded>
-    </Pane>
+    </Card>
   );
 }
 
