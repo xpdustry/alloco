@@ -226,7 +226,7 @@ test("lists roles, keeps a long name and its button in its row, and unfolds and 
   await patchJson<{ roles: Schemas["Role"][] }>(page, "**/v1/orgs/*/roles", (json) => {
     const viewer = json.roles.find((role) => role.name === "Viewer");
     if (!viewer) throw new Error("Missing Viewer");
-    // Eleven roles: the four built in, the long name, and six more.
+    // Twelve roles: the five built in, the long name, and six more.
     const extra = ["Builder", "Caretaker", "Deployer", "Keeper", "Moderator", "Watcher"];
     json.roles.push(
       ...[name, ...extra].map((each, index) => ({
@@ -242,7 +242,7 @@ test("lists roles, keeps a long name and its button in its row, and unfolds and 
   await page.setViewportSize({ width, height: 844 });
   await page.goto(`${node.orgPath}/roles`);
   const roles = page.getByRole("list", { name: "Roles" }).getByRole("listitem");
-  await expect(roles).toHaveCount(11);
+  await expect(roles).toHaveCount(12);
   await waitUntilSettled(page);
   // Patched in, the node holds no such role, so it is not the viewer's to edit: Details, its label
   // shown at any width.
