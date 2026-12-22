@@ -1,3 +1,4 @@
+import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
 import { Ids } from "@alloco/contract";
@@ -34,8 +35,9 @@ const Main = Layer.unwrap(
     const origins = yield* Origins;
     // The smoke suite shortens the waits a person watching the fake node should see.
     const slow = yield* Config.Duration("ALLOCO_FAKE_SLOW").pipe(Config.option);
+    // `pnpm dev:fake` signs in as the fake admin; the variable still has the last word.
     const autoLogin = yield* Config.Boolean("ALLOCO_DEV_AUTO_LOGIN").pipe(
-      Config.withDefault(false),
+      Config.withDefault(NodeProcess.argv.includes("--auto-login")),
     );
     const seed = yield* Config.Literals(["default", "showcase"], "ALLOCO_FAKE_SEED").pipe(
       Config.withDefault("default" as const),

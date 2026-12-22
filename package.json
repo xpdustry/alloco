@@ -26,7 +26,7 @@
     "gen:api": "pnpm --filter @alloco/contract gen:api && pnpm --filter @alloco/panel gen:api",
     "gen:api:check": "pnpm --filter @alloco/contract gen:api:check",
     "dev": "node packages/server/src/app/Launch.ts dev",
-    "dev:fake": "node packages/server/src/app/ServeFake.ts",
+    "dev:fake": "node packages/server/src/app/ServeFake.ts --auto-login",
     "dev:panel": "pnpm --filter @alloco/panel dev",
     "build": "pnpm build:panel && pnpm build:server",
     "build:panel": "pnpm --filter @alloco/panel build",
