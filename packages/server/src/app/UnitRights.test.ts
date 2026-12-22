@@ -15,6 +15,7 @@ import {
   makeVolume,
   MiB,
   refused,
+  type Sent,
   signIn,
 } from "#api/TestHttp.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
@@ -295,6 +296,50 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
         assert.isUndefined(denial.extendUrl, "no link gives a token what its owner lacks");
         const read = yield* node.send(`/v1/units/${unit.id}`, { bearer: secret });
         assert.strictEqual(read.status, 200, "what both still hold, it does");
+      }),
+    ),
+  );
+
+  it.effect("starts a server only after siblings a token sees, keeping the order it has", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const paper = yield* created(node, { ...game(node), start: false });
+        const lobby = yield* appOn(node, "lobby", node.volume.id);
+        const agent = yield* tokenFor(node, [
+          { scope: Access.unitScope(paper.id), roleId: Access.OWNER_ROLE_ID },
+        ]);
+        const order = (
+          who: { readonly bearer: string } | { readonly cookie: string },
+          after: ReadonlyArray<Ids.UnitId>,
+        ) =>
+          Effect.flatMap(unitOf(node, paper.id), (unit) =>
+            node.send(`/v1/units/${paper.id}`, {
+              method: "PATCH",
+              ...who,
+              json: { revision: unit.revision, startsAfter: after },
+            }),
+          );
+        const unseen = yield* refused(order({ bearer: agent }, [lobby.id]), 422);
+        assert.strictEqual(unseen.code, "invalid_dependency");
+        const missing = yield* Ids.make("unt");
+        const nobody = yield* refused(order({ bearer: agent }, [missing]), 422);
+        assert.strictEqual(
+          unseen.detail.replaceAll(lobby.id, "<unit>"),
+          nobody.detail.replaceAll(missing, "<unit>"),
+          "a sibling it cannot see answers as no server at all",
+        );
+
+        // A start order someone else set stays through the token's edits, and goes if it drops it.
+        const saved = Effect.fn("saved")(function* (answer: Sent) {
+          const body = yield* answerText(answer.json);
+          assert.strictEqual(answer.status, 200, body);
+        });
+        yield* Effect.flatMap(order({ cookie: node.cookie }, [lobby.id]), saved);
+        yield* Effect.flatMap(order({ bearer: agent }, [lobby.id]), saved);
+        yield* Effect.flatMap(order({ bearer: agent }, []), saved);
+        const again = yield* refused(order({ bearer: agent }, [lobby.id]), 422);
+        assert.strictEqual(again.code, "invalid_dependency");
       }),
     ),
   );

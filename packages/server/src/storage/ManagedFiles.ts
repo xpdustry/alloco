@@ -66,7 +66,7 @@ import * as Templates from "./Templates.ts";
 import { MAX_MANAGED_FILE_BYTES, utf8Length } from "./Templates.ts";
 import * as TemplateSources from "./TemplateSources.ts";
 import type { TemplateInputs } from "./TemplateSources.ts";
-import { readUnitConfig, unitChanged, unitOfScope } from "./UnitConfigAccess.ts";
+import { projectNeeds, readUnitConfig, unitChanged, unitOfScope } from "./UnitConfigAccess.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
 
 /** Files above this size are badged as large in the panel. */
@@ -669,29 +669,31 @@ const previewEnvironment = Effect.fn("ManagedFiles.previewEnvironment")(function
  * What saving `content` on `unit` takes: the right to read its secrets too where it names one, or
  * the file would hand it over. The project's counts under a plain value of the server's own, which
  * the same right to its settings could remove later. Someone who may not read the settings is not
- * told which names are secret.
+ * told which names are secret. A name the project holds takes the project's rights as well.
  */
 const needsOf = Effect.fn("ManagedFiles.needsOf")(function* (
   viewer: Viewer,
   unit: Ids.UnitId,
   content: string | undefined,
 ) {
+  type Action = "config.write" | "config.read" | "secret.reveal";
   const targets = { scope: Access.unitScope(unit) };
-  const edits: Need<"config.write" | "secret.reveal"> = { action: "config.write", targets };
-  const reveals: Need<"config.write" | "secret.reveal"> = { action: "secret.reveal", targets };
+  const edits: Need<Action> = { action: "config.write", targets };
+  const reveals: Need<Action> = { action: "secret.reveal", targets };
   // A template that does not parse is refused as one, once the call is allowed.
   const names =
     content === undefined
       ? []
       : Result.getOrElse(Templates.namesOf(content), (): ReadonlyArray<string> => []);
   if (names.length === 0) return Arr.of(edits);
-  const reads = yield* viewer.decide({ action: "config.read", targets });
-  if (reads.status === "deny") return Arr.of(edits);
   const { own, project } = yield* Environment.read(unit);
+  const projects: ReadonlyArray<Need<Action>> = yield* projectNeeds(unit, project, names);
+  const reads = yield* viewer.decide({ action: "config.read", targets });
+  if (reads.status === "deny") return Arr.make(edits, ...projects);
   const secrets = Environment.secretsOf([...own, ...project]);
   return Arr.some(secrets, ({ key }) => names.includes(key))
-    ? Arr.make(edits, reveals)
-    : Arr.of(edits);
+    ? Arr.make(edits, reveals, ...projects)
+    : Arr.make(edits, ...projects);
 });
 
 export interface Options {

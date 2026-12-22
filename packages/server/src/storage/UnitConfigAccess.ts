@@ -1,10 +1,14 @@
-import { Access, type Ids } from "@alloco/contract";
+import { Access, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
 
-import type { Authorizer } from "#access/Authorizer.ts";
+import type { Authorizer, Need } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import * as Environment from "#catalog/Environment.ts";
 import { resourceChanged } from "#events/Drafts.ts";
+import * as Rows from "#store/Rows.ts";
 
 export const readUnitConfig = <A, E>(
   authorizer: Authorizer["Service"],
@@ -32,3 +36,27 @@ export const unitOfScope = (scope: Access.Scope) => {
     ? Effect.succeed(place.id)
     : Effect.die(`a unit scope was authorized, not ${scope}`);
 };
+
+const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
+
+/**
+ * What naming `names` in a template of `unit` takes of its project: reading the project's settings
+ * for a project variable, and revealing its secrets for a project secret. A server variable of the
+ * same name does not lift this, as the server's own settings could remove it later.
+ */
+export const projectNeeds = Effect.fn("UnitConfigAccess.projectNeeds")(function* (
+  unit: Ids.UnitId,
+  project: ReadonlyArray<Environment.Entry>,
+  names: ReadonlyArray<string>,
+) {
+  const named = Arr.filter(project, ({ key }) => names.includes(key));
+  if (named.length === 0) return [];
+  const sql = yield* SqlClient.SqlClient;
+  const { project_id: owner } = yield* sql`
+    SELECT project_id FROM unit WHERE id = ${unit}
+  `.pipe(Rows.one(ProjectRow));
+  const targets = { scope: Access.projectScope(owner) };
+  const reads: Need<"config.read" | "secret.reveal"> = { action: "config.read", targets };
+  const reveals: Need<"config.read" | "secret.reveal"> = { action: "secret.reveal", targets };
+  return Environment.secretsOf(named).length > 0 ? [reads, reveals] : [reads];
+});

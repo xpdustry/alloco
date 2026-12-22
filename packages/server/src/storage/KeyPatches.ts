@@ -12,9 +12,16 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
+import {
+  Authorizer,
+  type Need,
+  type ReadFailure,
+  type RunFailure,
+  type Seen,
+} from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import * as Environment from "#catalog/Environment.ts";
 import { Host } from "#host/Host.ts";
 import { type StoreFailure, type NotFound, Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -30,7 +37,7 @@ import * as Templates from "./Templates.ts";
 import { MAX_MANAGED_FILE_BYTES } from "./Templates.ts";
 import * as TemplateSources from "./TemplateSources.ts";
 import type { TemplateInputs } from "./TemplateSources.ts";
-import { readUnitConfig, unitChanged, unitOfScope } from "./UnitConfigAccess.ts";
+import { projectNeeds, readUnitConfig, unitChanged, unitOfScope } from "./UnitConfigAccess.ts";
 import { locate, type VolumePath } from "./VolumeMounts.ts";
 import { ownershipIn } from "./VolumeOwnership.ts";
 import { fetchVolume, remapOffsetOf } from "./VolumeRows.ts";
@@ -199,6 +206,23 @@ const checkEntries = Effect.fn("KeyPatches.checkEntries")(function* (
   });
 });
 
+/** What setting `input` on `unit` takes: a value naming a project variable takes the project's too. */
+const needsOf = Effect.fn("KeyPatches.needsOf")(function* (unit: Ids.UnitId, input: KeyPatchSet) {
+  const edits: Need<"config.write" | "config.read" | "secret.reveal"> = {
+    action: "config.write",
+    targets: { scope: Access.unitScope(unit) },
+  };
+  // A value that does not parse is refused as one, once the call is allowed.
+  const names = Arr.flatMap(input.entries, ({ value }) =>
+    isTemplated(value)
+      ? Result.getOrElse(Templates.namesOf(value), (): ReadonlyArray<string> => [])
+      : [],
+  );
+  if (names.length === 0) return Arr.of(edits);
+  const { project } = yield* Environment.read(unit);
+  return Arr.make(edits, ...(yield* projectNeeds(unit, project, names)));
+});
+
 const decodeText = (bytes: Uint8Array) =>
   Effect.try({
     try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
@@ -223,10 +247,9 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
     readUnitConfig(authorizer, principal, unit, Effect.map(selectRows(unit), Arr.map(patchOf)));
 
   const set: Shape["set"] = (principal, unit, input) =>
-    authorizer.run(
+    authorizer.runNeeding(
       principal,
-      "config.write",
-      { scope: Access.unitScope(unit) },
+      () => needsOf(unit, input),
       Effect.fn("KeyPatches.set")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const owner = yield* unitOfScope(proof.targets.scope);
