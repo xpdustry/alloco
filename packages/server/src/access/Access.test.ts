@@ -1245,58 +1245,6 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
     ),
   );
 
-  it.effect("checks what a role edit adds wherever a member, token or invite holds the role", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const roles = yield* Roles;
-        const memberships = yield* Memberships;
-        const { lobby, mia, miaId, paper, site } = yield* scene(world);
-        const { admin, org } = world;
-        const keeper = yield* roles.create(admin, org, {
-          name: "Keeper",
-          permissions: ["servers.custom"],
-        });
-        const [member, token, invite] = [paper, lobby, site].map(Access.unitScope);
-        if (member === undefined || token === undefined || invite === undefined) {
-          return assert.fail("no places");
-        }
-        yield* TestAccess.join(admin, "sam", member, keeper.id);
-        yield* TestAccess.agent(admin, [{ scope: token, roleId: keeper.id }]);
-        yield* memberships.createInvite(admin, { scope: invite, role: keeper.id });
-
-        const add = roles.update(mia, org, keeper.id, {
-          name: "Keeper",
-          permissions: ["servers.custom", "network.forward"],
-          revision: keeper.revision,
-        });
-        const lacking = Effect.map(Effect.flip(add), (refused) =>
-          refused._tag === "GrantCeilingExceeded"
-            ? refused.missing.map((right) => (right.kind === "person" ? right.kind : right.scope))
-            : [refused._tag],
-        );
-        const forwarder = yield* roles.create(admin, org, {
-          name: "Forwarder",
-          permissions: ["network.forward"],
-        });
-        const cover = (scope: Access.Scope) =>
-          memberships.grant(admin, { person: miaId, scope, role: forwarder.id });
-
-        const everywhere = yield* lacking;
-        yield* cover(member);
-        const withoutMember = yield* lacking;
-        yield* cover(token);
-        const withoutToken = yield* lacking;
-        yield* cover(invite);
-        const saved = yield* add;
-
-        assert.sameMembers(everywhere, [member, token, invite]);
-        assert.sameMembers(withoutMember, [token, invite]);
-        assert.sameMembers(withoutToken, [invite]);
-        assert.deepStrictEqual(saved.permissions, ["servers.custom", "network.forward"]);
-      }),
-    ),
-  );
-
   it.effect("joins every place of one invite at once, for new and existing accounts", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {

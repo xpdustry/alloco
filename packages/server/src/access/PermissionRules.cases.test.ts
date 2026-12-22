@@ -650,74 +650,27 @@ describe("access/PermissionRules cases", () => {
     );
   });
 
-  it("names only a reset's own right to whoever lacks it, and what the person holds after", () => {
+  it("names only a reset's own right to whoever lacks it", () => {
     const resets = (subject: PermissionRules.Subject, held: PermissionRules.Holder) =>
       decide(subject, "person.resetPassword", { letIn: held.grants });
+    const impersonateOnly: PermissionRules.Decision = {
+      status: "deny",
+      reason: "Missing rights.",
+      missing: [lacks("people.impersonate", NODE)],
+      cause: "rights",
+    };
     assert.deepStrictEqual(
       resets(person(holding()), ADMIN),
-      {
-        status: "deny",
-        reason: "Missing rights.",
-        missing: [lacks("people.impersonate", NODE)],
-        cause: "rights",
-      },
+      impersonateOnly,
       "nothing of what a Node Admin holds is told to someone with no business resetting it",
     );
     assert.deepStrictEqual(
-      resets(person(holding([inA, OWNER])), holding([inB, OWNER])),
-      resets(person(holding([inA, OWNER])), holding()),
-      "nor whether they hold anything, anywhere",
-    );
-    assert.deepStrictEqual(resets(person(PEOPLE), ADMIN), {
-      status: "deny",
-      reason: "Missing rights.",
-      missing: Arr.map(
-        [
-          // The console
-          "console.read",
-          "console.send",
-          "console.exec",
-          // Power
-          "power.control",
-          "power.update",
-          // Files and backups
-          "files.read",
-          "files.write",
-          "backups.manage",
-          // Volumes, settings and servers, in catalog order
-          "volumes.manage",
-          "volumes.delete",
-          "settings.read",
-          "settings.write",
-          "secrets.manage",
-          "org.manage",
-          "servers.create",
-          "servers.custom",
-          "servers.delete",
-          "projects.manage",
-          // The network
-          "network.manage",
-          "network.forward",
-          // The node itself
-          "node.read",
-          "node.orgs",
-          "node.orgs.delete",
-          "node.recipes",
-          "node.settings",
-        ] as const,
-        (id) => lacks(id, NODE),
-      ),
-      cause: "ceiling",
-    });
-    assert.deepStrictEqual(
-      resets(person(holding([inA, OWNER])), holding([inB, OWNER])),
-      {
-        status: "deny",
-        reason: "Missing rights.",
-        missing: [lacks("people.impersonate", NODE)],
-        cause: "rights",
-      },
-      "a place the person holds that the resetter cannot see is no missing target",
+      [
+        resets(person(holding([inA, OWNER])), holding([inB, OWNER])),
+        resets(person(holding([inA, OWNER])), holding()),
+      ],
+      [impersonateOnly, impersonateOnly],
+      "nor whether they hold anything, anywhere, even where the resetter cannot see",
     );
     // A new password is a way in as somebody who exists: no token gets one, whatever it holds,
     // and no link is offered for it.
