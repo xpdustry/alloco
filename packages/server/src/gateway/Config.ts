@@ -106,7 +106,7 @@ const LOG_MODE = "0644";
 const URL_FIELDS = ["request>uri", "request>headers>Referer", "resp_headers>Location"];
 const regexpEscaped = (text: string) => text.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 /** Only a secret parameter's value goes: the rest of the URL stays byte for byte, for a log reader. */
-export const SECRET_VALUE = `(?i)([?&](?:${Arr.join(Arr.map(SECRET_QUERY_PARAMS, regexpEscaped), "|")})=)[^&#]*`;
+export const SECRET_VALUE = `(?i)([?&;](?:${Arr.join(Arr.map(SECRET_QUERY_PARAMS, regexpEscaped), "|")})=)[^&#]*`;
 const accessEncoder: Json = {
   format: "filter",
   wrap: { format: "json" },

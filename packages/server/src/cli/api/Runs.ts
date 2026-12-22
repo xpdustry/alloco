@@ -183,7 +183,8 @@ export const metricsCommand = Command.make(
 );
 
 const showAccessLog = Render.answer(Gateway.AccessLogPage, (page) => [
-  ...Arr.map(page.requests, (request) => Render.program(Gateway.accessLogLine(request))),
+  // Plain lines are escaped whole: a client chose the URI, styles and all.
+  ...Arr.map(page.requests, Gateway.accessLogLine),
   ...(page.requests.length === 0 ? ["(no requests)"] : []),
   ...(page.next === null ? [] : [`(older: --cursor ${page.next})`]),
 ]);

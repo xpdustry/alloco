@@ -22,6 +22,8 @@ import * as Schema from "effect/Schema";
 
 /** Most characters of text (logs, file contents, recipe YAML) one tool result carries. */
 export const MAX_TEXT_CHARS = 131_072;
+/** Requests one access log read returns, by default and at most: whole, clipped lines fit `MAX_TEXT_CHARS`. */
+export const ACCESS_LOG_PAGE = { default: 50, max: 100 } as const;
 /** Most console lines one read returns. */
 export const MAX_LOG_LINES = 500;
 /** Points per metric series returned by default, and at most. */
@@ -470,7 +472,7 @@ export const definitions = [
     success: changed(Console.ConsoleCommandSent),
   }),
   tool("alloco_console_output", READS, {
-    description: `Read a unit's console lines after \`after\` (oldest first). Read on with \`after\` set to the last line's \`seq\`; \`latestSeq\` is the newest line held, \`truncated\` that lines after the cursor were pruned. To look further back, pass \`before\` set to \`oldestSeq\`: it returns the newest lines before it, and fewer than \`limit\` means nothing older is kept. At most ${MAX_TEXT_CHARS} characters per call.`,
+    description: `Read a unit's console lines after \`after\` (oldest first). Read on with \`after\` set to the last line's \`seq\`; \`latestSeq\` is the newest line held, \`truncated\` that lines after the cursor were pruned. To look further back, pass \`before\` set to \`oldestSeq\`: it returns the newest lines before it, and fewer than \`limit\` with \`more\` false means nothing older is kept. At most ${MAX_TEXT_CHARS} characters per call: \`more\` says lines were left out to fit; read on from the last (or, with \`before\`, the oldest) line returned.`,
     parameters: Schema.Struct({
       ...UnitParams,
       after: Schema.optionalKey(
@@ -486,7 +488,10 @@ export const definitions = [
       limit: limitUpTo(MAX_LOG_LINES, "lines"),
       ...RawParams,
     }),
-    success: Console.ConsoleOutput,
+    success: Schema.Struct({
+      ...Console.ConsoleOutput.fields,
+      more: Schema.Boolean.annotate({ description: "Lines were left out to fit this call." }),
+    }),
   }),
   tool("alloco_unit_exec", CHANGES, {
     description: `Run one command inside a running unit's container as the unit's user, e.g. to inspect files, processes or a database: \`cmd\` is the program and its arguments, run without a shell (wrap in \`["sh", "-c", "..."]\` for pipes), without a terminal and with no stdin. Returns \`exitCode\`, \`stdout\` and \`stderr\`, each cut to \`maxOutputBytes\` (\`*Truncated\` says so). Past \`timeoutMs\` alloco kills it, best effort, and \`timedOut\` is true; \`killed: false\` then means it may still be running. Refused \`unit_not_running\` unless the unit runs, \`exec_limit\` past 2 at once per unit or 8 per node, and in organisations that only run recipes; recorded in the unit's history without its arguments. Needs \`console.exec\` on the unit, one permission held whole by one role or token grant: the command can read its secrets and change its files.`,
@@ -539,7 +544,7 @@ export const definitions = [
     success: Runtime.RunLogs,
   }),
   tool("alloco_access_log", READS, {
-    description: `Read the HTTP requests the gateway routed to a unit's domains, newest first, one line each: \`time method host+path status duration bytes client-ip\`, credentials in query strings redacted. Filter by \`since\`/\`until\`, \`status\` (\`404\` or \`5xx\`), \`method\` and \`path\` (a substring of path and query, ignoring case). Pass \`next\` as \`cursor\` to read older requests; a page may be short, even empty, and still have a \`next\`. The gateway keeps about a week, at most 125 MiB for the whole node. Needs \`console.read\` on the unit.`,
+    description: `Read the HTTP requests the gateway routed to a unit's domains, newest first, one line each: \`time method host+path status duration bytes client-ip\`, credentials in query strings redacted, a line past ${Math.floor(MAX_TEXT_CHARS / ACCESS_LOG_PAGE.max)} characters clipped. Filter by \`since\`/\`until\`, \`status\` (\`404\` or \`5xx\`), \`method\` and \`path\` (a substring of path and query, ignoring case). Pass \`next\` as \`cursor\` to read older requests; a page may be short, even empty, and still have a \`next\`. The gateway keeps about a week, at most 125 MiB for the whole node. Needs \`console.read\` on the unit.`,
     parameters: Schema.Struct({
       ...UnitParams,
       since: Schema.optionalKey(
@@ -563,7 +568,7 @@ export const definitions = [
           description: "Only requests whose path or query holds this, ignoring case.",
         }),
       ),
-      limit: limitUpTo(MAX_LOG_LINES, "requests (default 100)"),
+      limit: limitUpTo(ACCESS_LOG_PAGE.max, `requests (default ${ACCESS_LOG_PAGE.default})`),
       cursor: Schema.optionalKey(Gateway.AccessLogCursor),
     }),
     success: Schema.Struct({

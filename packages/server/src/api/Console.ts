@@ -47,15 +47,16 @@ const readBefore = (
   after: number | undefined,
   limit: number,
 ): Effect.Effect<Ring.Page, ConsoleRingError> =>
-  Effect.flatMap(broker.readAfter(unitId), (head) => {
+  Effect.flatMap(broker.lastSeq(unitId), (newest) => {
     const firstSeq = (after ?? 0) + 1;
-    const lastSeq = Math.min(before, head.lastSeq + 1) - 1;
-    if (lastSeq < firstSeq)
-      return Effect.succeed({ lines: [], lastSeq: head.lastSeq, truncated: false });
+    const lastSeq = Math.min(before, newest + 1) - 1;
+    if (lastSeq < firstSeq) return Effect.succeed({ lines: [], lastSeq: newest, truncated: false });
     return Effect.map(broker.readRange(unitId, { firstSeq, lastSeq }, limit), (tail) => ({
       lines: tail.lines,
-      lastSeq: head.lastSeq,
-      truncated: after !== undefined && tail.truncated && tail.lines.length < limit,
+      lastSeq: newest,
+      // Pruned past `after`, in part or whole: a full page cannot tell, so says nothing.
+      truncated:
+        after !== undefined && (!tail.available || (tail.truncated && tail.lines.length < limit)),
     }));
   });
 

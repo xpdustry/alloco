@@ -20,6 +20,10 @@ interface Line {
   readonly uri?: string;
   readonly status?: number;
   readonly method?: string;
+  /** Seconds after `T0` it was logged at, when not its place in the file. */
+  readonly at?: number;
+  /** What else the line holds, as a forged field would. */
+  readonly extra?: Readonly<Record<string, unknown>>;
 }
 
 const encodeJson = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown));
@@ -46,12 +50,13 @@ const lineAt = (ts: number, line: Line) =>
       size: 512,
       status: line.status ?? 200,
       ...(line.unit === undefined ? {} : { [GatewayConfig.UNIT_FIELD]: line.unit }),
+      ...line.extra,
     }),
   );
 
 const linesFrom = (first: number, lines: ReadonlyArray<Line>) =>
   Arr.join(
-    Arr.map(lines, (line, index) => `${lineAt(T0 + first + index, line)}\n`),
+    Arr.map(lines, (line, index) => `${lineAt(T0 + (line.at ?? first + index), line)}\n`),
     "",
   );
 
@@ -72,6 +77,26 @@ const scene = Effect.fn("AccessLogTest.scene")(function* (
 });
 
 const uris = (page: AccessLog.Page) => Arr.map(page.requests, (request) => request.uri);
+
+const rollName = (seconds: number, ext: string) =>
+  `access-${DateTime.formatIso(DateTime.makeUnsafe((T0 + seconds) * 1000))
+    .replaceAll(":", "-")
+    .slice(0, -1)}${ext}`;
+
+/** Every page from the first, `limit` at a time. */
+const allPages = Effect.fn("AccessLogTest.allPages")(function* (
+  log: Effect.Success<ReturnType<typeof AccessLog.make>>,
+  query: AccessLog.Query,
+) {
+  const found: Array<string> = [];
+  let next: string | null | undefined;
+  for (let guard = 0; next !== null && guard < 100; guard += 1) {
+    const page = yield* log.read("unit_a", { ...query, cursor: next ?? undefined });
+    found.push(...uris(page));
+    next = page.next;
+  }
+  return found;
+});
 
 layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/AccessLog", (it) => {
   it.effect("reads a unit's requests newest first, across chunks and rolled gzip files", () =>
@@ -169,6 +194,79 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/AccessLog", (it) =>
         next = page.next;
       }
       assert.deepStrictEqual(found, ["/page/2"]);
+    }),
+  );
+
+  it.effect("keeps every line out of order by Caddy's jitter, paging or filtering by time", () =>
+    Effect.gen(function* () {
+      // In the file's order: Caddy takes the time before it waits to write.
+      const log = yield* scene({
+        live: linesFrom(0, [
+          { unit: "unit_a", at: 0, uri: "/old" },
+          { unit: "unit_a", at: 11, uri: "/a1" },
+          { unit: "unit_a", at: 9.9, uri: "/b" },
+          { unit: "unit_a", at: 10.5, uri: "/a2" },
+          { unit: "unit_a", at: 10.5, uri: "/a2-twin" },
+          { unit: "unit_a", at: 12, uri: "/a3" },
+        ]),
+      });
+      const since = yield* log.read("unit_a", { limit: 50, since: (T0 + 10) * 1000 });
+      assert.deepStrictEqual(uris(since), ["/a3", "/a2-twin", "/a2", "/a1"]);
+      const paged = yield* allPages(log, { limit: 1 });
+      assert.deepStrictEqual(paged, ["/a3", "/a2-twin", "/a2", "/b", "/a1", "/old"]);
+    }),
+  );
+
+  it.effect("reads a roll still compressing once, pages across files, and skips a huge one", () =>
+    Effect.gen(function* () {
+      const old = linesFrom(0, [{ unit: "unit_a" }, { unit: "unit_a" }]);
+      const middle = linesFrom(2, [{ unit: "unit_a" }, { unit: "unit_a" }]);
+      const log = yield* scene(
+        {
+          live: linesFrom(4, [{ unit: "unit_a" }]),
+          rolled: [
+            [rollName(4, ".log"), middle],
+            [rollName(4, ".log.gz"), middle],
+            [rollName(2, ".log.gz"), old],
+          ],
+        },
+        { chunkBytes: 97 },
+      );
+      const paged = yield* allPages(log, { limit: 2 });
+      assert.deepStrictEqual(paged, ["/page/4", "/page/3", "/page/2", "/page/1", "/page/0"]);
+      // A rolled file decompressing past what one may is left out, not read whole.
+      const small = yield* scene(
+        { live: "", rolled: [[rollName(2, ".log.gz"), old]] },
+        { rolledBytes: 100 },
+      );
+      const skipped = yield* small.read("unit_a", { limit: 5 });
+      assert.deepStrictEqual(skipped, { requests: [], next: null });
+      // A cursor naming a file that is gone reads nothing older.
+      const gone = yield* log.read("unit_a", { limit: 5, cursor: "R1.99" });
+      assert.deepStrictEqual(gone, { requests: [], next: null });
+    }),
+  );
+
+  it.effect("takes a line as the unit's only when its own field says so", () =>
+    Effect.gen(function* () {
+      const log = yield* scene({
+        live: linesFrom(0, [
+          { unit: "unit_b", uri: "/forged", extra: { forged: { alloco_unit: "unit_a" } } },
+          { unit: "unit_a", uri: "/mine" },
+        ]),
+      });
+      const page = yield* log.read("unit_a", { limit: 5 });
+      assert.deepStrictEqual(uris(page), ["/mine"]);
+    }),
+  );
+
+  it.effect("redacts credentials however a query names them", () =>
+    Effect.sync(() => {
+      assert.strictEqual(
+        AccessLog.redacted("/a;session_id=1?%74oken=2&Refresh_Token=3&page=4#token=5"),
+        "/a;session_id=REDACTED?%74oken=REDACTED&Refresh_Token=REDACTED&page=4#token=5",
+      );
+      assert.strictEqual(AccessLog.redacted("/plain/path"), "/plain/path");
     }),
   );
 

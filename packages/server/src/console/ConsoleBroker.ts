@@ -90,6 +90,8 @@ interface Shape {
     limit?: number,
   ) => Effect.Effect<Ring.Page, ConsoleRingError>;
   readonly readRange: Ring.Ring["readRange"];
+  /** Newest `seq` assigned, from memory: no segment is read. */
+  readonly lastSeq: Ring.Ring["lastSeq"];
   /** Reads in-memory line bounds for a run attached by this process. Safe inside a write transaction. */
   readonly runLines: (
     unitId: string,
@@ -533,6 +535,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     waitForLine: TxScope.fenced("ConsoleBroker.waitForLine", waitForLine),
     readAfter: TxScope.fenced("ConsoleBroker.readAfter", readAfter),
     readRange: TxScope.fenced("ConsoleBroker.readRange", ring.readRange),
+    lastSeq: ring.lastSeq,
     runLines: (unitId, containerId, generation) => {
       const span = spanOf(unitId, containerId, generation);
       return span === undefined ? undefined : linesOf(unitId, span);

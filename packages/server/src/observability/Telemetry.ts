@@ -96,6 +96,18 @@ export const SECRET_QUERY_PARAMS: ReadonlyArray<string> = [
   "token",
   "secret",
   "password",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "api_key",
+  "apikey",
+  "auth",
+  "authorization",
+  "bearer",
+  "client_secret",
+  "jwt",
+  "key",
+  "session_id",
 ];
 
 export const layer = (

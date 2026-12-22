@@ -13,8 +13,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import { SECRET_QUERY_PARAMS } from "#observability/Telemetry.ts";
 
@@ -64,31 +64,50 @@ interface Shape {
 
 export class AccessLog extends Context.Service<AccessLog, Shape>()("alloco/gateway/AccessLog") {}
 
-/** Most bytes one read scans before it hands back a cursor, however few requests it found. */
+/** Most bytes, decompressed, one read scans before it hands back a cursor. */
 const SCAN_BYTES = 64 * 1024 * 1024;
+/**
+ * Most a rolled file may decompress to: Caddy rolls at 25 MiB. A file past it is skipped, and
+ * one starts only with this much budget left, so a read reaching one always gets through it.
+ */
+const ROLLED_BYTES = 32 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
-/** Requests logged this close to a roll may land on either side of it. */
-const ROLL_SLACK_MS = 1000;
+/** Reads at once: each holds a chunk, or a rolled file's compressed bytes, at a time. */
+const READS = 2;
+/**
+ * Caddy takes a line's time before it waits to write it: lines may be out of order by this
+ * much, and land on either side of a roll.
+ */
+const SLACK_MS = 2000;
 
-/** Caddy's own list, on read too (for lines older than it), and a few more API keys go by. */
-const SECRETS = Arr.dedupe([
-  ...Arr.map(SECRET_QUERY_PARAMS, (name) => name.toLowerCase()),
-  "access_token",
-  "api_key",
-  "apikey",
-  "auth",
-  "jwt",
-  "key",
-]);
-const SECRET_VALUE = new RegExp(
-  `([?&](?:${Arr.join(
-    Arr.map(SECRETS, (name) => name.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&")),
-    "|",
-  )})=)[^&#]*`,
-  "giu",
+const SECRETS: ReadonlySet<string> = new Set(
+  Arr.map(SECRET_QUERY_PARAMS, (name) => name.toLowerCase()),
 );
 
-const redacted = (uri: string) => uri.replaceAll(SECRET_VALUE, "$1REDACTED");
+const decodedName = (name: string) => {
+  try {
+    return decodeURIComponent(name).toLowerCase();
+  } catch {
+    return name.toLowerCase();
+  }
+};
+
+/**
+ * The value of each query (or `;` matrix) parameter whose name, decoded, is a credential's
+ * becomes `REDACTED`: on read too, for lines older than Caddy's own filter.
+ */
+export const redacted = (uri: string) => {
+  const query = uri.search(/[?;]/u);
+  if (query < 0) return uri;
+  const hash = uri.indexOf("#", query);
+  const tail = hash < 0 ? "" : uri.slice(hash);
+  const params = uri.slice(query, hash < 0 ? undefined : hash);
+  return `${uri.slice(0, query)}${params.replaceAll(
+    /([?&;])([^=&;#?]*)=([^&;#?]*)/gu,
+    (whole, sep: string, name: string) =>
+      SECRETS.has(decodedName(name)) ? `${sep}${name}=REDACTED` : whole,
+  )}${tail}`;
+};
 
 const STATUS = /^([1-5])(?:xx|(\d\d))$/iu;
 
@@ -102,30 +121,38 @@ export const statusFilterOf = (text: string): StatusFilter | undefined => {
     : { kind: "exact", status: Number(`${hundreds}${rest}`) };
 };
 
+/**
+ * A file and how far into it a page read: bytes, decompressed. The live file is named by when
+ * the file rolled before it was, so the same name finds it once it rolls in turn.
+ */
 interface Cursor {
-  readonly ts: number;
-  /** Lines logged at exactly `ts` already passed, newest first. */
-  readonly tie: number;
+  readonly file: "L" | "R";
+  readonly at: number;
+  readonly offset: number;
 }
 
-const CURSOR = /^(\d+(?:\.\d+)?)_(\d+)$/u;
+const CURSOR = /^([LR])(\d{1,15})\.(\d{1,15})$/u;
+/** An offset past any file's end: the whole of it. */
+const WHOLE = 999_999_999_999_999;
 
 const cursorOf = (text: string | undefined): Cursor | undefined => {
   const match = text === undefined ? null : CURSOR.exec(text);
-  return match === null ? undefined : { ts: Number(match[1]), tie: Number(match[2]) };
+  return match === null
+    ? undefined
+    : { file: match[1] === "L" ? "L" : "R", at: Number(match[2]), offset: Number(match[3]) };
 };
 
-const cursorText = (cursor: Cursor) => `${cursor.ts}_${cursor.tie}`;
+const cursorText = (cursor: Cursor) => `${cursor.file}${cursor.at}.${cursor.offset}`;
 
 const TS_KEY = '"ts":';
 
-/** A line's `ts` in seconds without parsing the rest of it: Caddy writes it second. */
-const tsOf = (line: string): number | undefined => {
+/** A line's time in milliseconds without parsing the rest of it: Caddy writes `ts` second. */
+const msOf = (line: string): number | undefined => {
   const start = line.indexOf(TS_KEY);
   if (start < 0) return undefined;
   const end = line.indexOf(",", start);
   const ts = Number(line.slice(start + TS_KEY.length, end < 0 ? undefined : end));
-  return Number.isFinite(ts) ? ts : undefined;
+  return Number.isFinite(ts) ? ts * 1000 : undefined;
 };
 
 /** What of a Caddy access log line a request is read from; the rest is ignored. */
@@ -134,6 +161,7 @@ const CaddyLine = Schema.Struct({
   status: Schema.optional(Schema.Finite),
   duration: Schema.optional(Schema.Finite),
   size: Schema.optional(Schema.Finite),
+  [GatewayConfig.UNIT_FIELD]: Schema.optional(Schema.String),
   request: Schema.Struct({
     method: Schema.optional(Schema.String),
     host: Schema.optional(Schema.String),
@@ -144,11 +172,14 @@ const CaddyLine = Schema.Struct({
 });
 const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(CaddyLine));
 
-const requestOf = (line: string): Request | undefined =>
+/** The request a line holds, if the unit it names, once parsed, is `unitId`. */
+const requestOf = (line: string, unitId: string): Request | undefined =>
   Option.getOrUndefined(
-    Option.map(decodeLine(line), ({ ts, status, duration, size, request }): Request => {
+    Option.flatMap(decodeLine(line), (parsed) => {
+      if (parsed[GatewayConfig.UNIT_FIELD] !== unitId) return Option.none();
+      const { ts, status, duration, size, request } = parsed;
       const clientIp = request.client_ip ?? request.remote_ip ?? "";
-      return {
+      return Option.some({
         at: Math.round(ts * 1000),
         method: request.method ?? "",
         host: request.host ?? "",
@@ -157,7 +188,7 @@ const requestOf = (line: string): Request | undefined =>
         durationMs: Math.round((duration ?? 0) * 10_000) / 10,
         bytes: size ?? 0,
         clientIp: clientIp === "" ? null : clientIp,
-      };
+      });
     }),
   );
 
@@ -174,13 +205,15 @@ const matches = (request: Request, query: Query) => {
 interface Source {
   readonly path: string;
   readonly gzip: boolean;
-  /** No line in it was logged before this, give or take `ROLL_SLACK_MS`; `0` if unknown. */
+  /** How a cursor names it: `L` and the roll before it, or `R` and its own roll. */
+  readonly key: Pick<Cursor, "file" | "at">;
+  /** No line in it was logged before this, give or take `SLACK_MS`; `0` if unknown. */
   readonly from: number;
   /** Nor after this; `Infinity` for the live file. */
   readonly to: number;
 }
 
-/** Caddy's (lumberjack's) rolled name: `<stem>-2006-01-02T15-04-05.000<ext>`, in UTC. */
+/** Caddy's (lumberjack's) rolled name: `<stem>-2006-01-02T15-04-05.000<ext>[.gz]`, in UTC. */
 const rolledAt = (stem: string, ext: string, name: string): number | undefined => {
   if (!name.startsWith(`${stem}-`)) return undefined;
   const rest = name.slice(stem.length + 1);
@@ -190,20 +223,91 @@ const rolledAt = (stem: string, ext: string, name: string): number | undefined =
   return Number.isNaN(at) ? undefined : at;
 };
 
-const gunzip = (bytes: Uint8Array) =>
-  Effect.callback<Uint8Array, Error>((resume) => {
-    NodeZlib.gunzip(bytes, (error, result) =>
-      resume(error === null ? Effect.succeed(result) : Effect.fail(error)),
-    );
-  });
+/** One line as a scan meets it: its text, and where it starts in its file. */
+interface Line {
+  readonly text: string;
+  readonly offset: number;
+}
 
+const NEWLINE = 0x0a;
 const decoder = new TextDecoder();
+
+/** The whole lines of `bytes` (which starts at `base` in its file), oldest first. */
+const linesIn = (bytes: Uint8Array, base: number): Array<Line> => {
+  const lines: Array<Line> = [];
+  let start = 0;
+  for (let end = bytes.indexOf(NEWLINE); end >= 0; end = bytes.indexOf(NEWLINE, start)) {
+    if (end > start) {
+      lines.push({ text: decoder.decode(bytes.subarray(start, end)), offset: base + start });
+    }
+    start = end + 1;
+  }
+  return lines;
+};
+
+/** How far a rolled file decompressed, and whether all of it did: a broken or huge one did not. */
+interface Decompressed {
+  readonly read: number;
+  readonly whole: boolean;
+}
+
+/** What a scan says of a line: go on, or stop with the page as it is. */
+type Verdict = "go" | "stop";
+
+/** A page as it is read: what it holds, what it may still scan, and whether it is past `since`. */
+interface Scan {
+  readonly requests: Array<Request>;
+  readonly limit: number;
+  budget: number;
+  ended: boolean;
+  /** The request a line holds, if it is the unit's and passes the filters. */
+  readonly take: (line: Line) => Request | undefined;
+}
+
+const scanOf = (unitId: string, query: Query, budget: number): Scan => {
+  // A pre-filter only: the parsed line must name the unit too.
+  const tag = `"${GatewayConfig.UNIT_FIELD}":"${unitId}"`;
+  const scan: Scan = {
+    requests: [],
+    limit: query.limit,
+    // Spent on every line looked at, whatever becomes of it.
+    budget,
+    ended: false,
+    take: (line) => {
+      const ms = msOf(line.text);
+      if (ms === undefined || (query.until !== undefined && ms > query.until)) return undefined;
+      if (query.since !== undefined && ms < query.since) {
+        scan.ended ||= ms < query.since - SLACK_MS;
+        return undefined;
+      }
+      if (!line.text.includes(tag)) return undefined;
+      const request = requestOf(line.text, unitId);
+      return request !== undefined && matches(request, query) ? request : undefined;
+    },
+  };
+  return scan;
+};
+
+/** Whether a whole file lies after `until` or before `since`, give or take the slack. */
+const outside = (source: Source, query: Query): "newer" | "older" | undefined => {
+  if (query.since !== undefined && source.to + SLACK_MS < query.since) return "older";
+  return query.until !== undefined && source.from - SLACK_MS > query.until ? "newer" : undefined;
+};
+
+/** Where the next read starts: before `offset` in this file, or the whole of the one before. */
+const nextOf = (sources: ReadonlyArray<Source>, index: number, offset: number) => {
+  const source = sources[index];
+  const older = sources[index + 1];
+  if (offset > 0 && source !== undefined) return cursorText({ ...source.key, offset });
+  return older === undefined ? null : cursorText({ ...older.key, offset: WHOLE });
+};
 
 export interface Options {
   readonly accessLog?: string | undefined;
-  /** Bytes read at a time from the live file's end. */
+  /** Bytes read at a time from a plain file's end. */
   readonly chunkBytes?: number | undefined;
   readonly scanBytes?: number | undefined;
+  readonly rolledBytes?: number | undefined;
 }
 
 export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}) {
@@ -211,6 +315,8 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
   const file = options.accessLog ?? GatewayConfig.ACCESS_LOG;
   const chunkBytes = options.chunkBytes ?? CHUNK_BYTES;
   const scanBytes = options.scanBytes ?? SCAN_BYTES;
+  const rolledBytes = options.rolledBytes ?? ROLLED_BYTES;
+  const reads = yield* Semaphore.make(READS);
   const slash = file.lastIndexOf("/");
   const dir = file.slice(0, slash);
   const base = file.slice(slash + 1);
@@ -218,116 +324,190 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
   const stem = dot < 0 ? base : base.slice(0, dot);
   const ext = dot < 0 ? "" : base.slice(dot);
 
-  /** The live file, then the rolled ones newest first, each with the span its lines can hold. */
+  /** The live file, then the rolled ones newest first; a roll still compressing, as its `.log`. */
   const files = Effect.gen(function* () {
     const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+    const byRoll = new Map<number, { readonly path: string; readonly gzip: boolean }>();
+    for (const name of names) {
+      const at = rolledAt(stem, ext, name);
+      if (at === undefined) continue;
+      const gzip = name.endsWith(".gz");
+      if (!gzip || !byRoll.has(at)) byRoll.set(at, { path: `${dir}/${name}`, gzip });
+    }
     const rolled = Arr.sort(
-      Arr.filterMap(names, (name) => {
-        const at = rolledAt(stem, ext, name);
-        return at === undefined
-          ? Result.failVoid
-          : Result.succeed({ path: `${dir}/${name}`, gzip: name.endsWith(".gz"), at });
-      }),
+      Arr.map([...byRoll], ([at, each]) => ({ ...each, at })),
       Order.flip(Order.mapInput(Order.Number, (each: { readonly at: number }) => each.at)),
     );
-    const live: Source = { path: file, gzip: false, from: rolled[0]?.at ?? 0, to: Infinity };
+    const newest = rolled[0]?.at ?? 0;
+    const live: Source = {
+      path: file,
+      gzip: false,
+      key: { file: "L", at: newest },
+      from: newest,
+      to: Infinity,
+    };
     return [
       live,
       ...Arr.map(rolled, (each, index): Source => ({
         path: each.path,
         gzip: each.gzip,
+        key: { file: "R", at: each.at },
         from: rolled[index + 1]?.at ?? 0,
         to: each.at,
       })),
     ];
   });
 
-  /** Hands `visit` the file's lines newest first, until it says stop; `true` if it did. */
-  const backwards = (source: Source, visit: (line: string) => boolean): Effect.Effect<boolean> =>
-    source.gzip
-      ? fs.readFile(source.path).pipe(
-          Effect.flatMap(gunzip),
-          Effect.map((bytes) => {
-            const lines = decoder.decode(bytes).split("\n");
-            for (let index = lines.length - 1; index >= 0; index -= 1) {
-              const line = lines[index] ?? "";
-              if (line !== "" && !visit(line)) return true;
-            }
-            return false;
-          }),
-          Effect.orElseSucceed(() => false),
-        )
-      : Effect.scoped(
-          Effect.gen(function* () {
-            const handle = yield* fs.open(source.path, { flag: "r" });
-            let end = Number((yield* handle.stat).size);
-            let carry = new Uint8Array(0);
-            while (end > 0) {
-              const start = Math.max(0, end - chunkBytes);
-              const chunk = yield* handle.readAlloc(end - start, { position: BigInt(start) });
-              const fresh = Option.getOrElse(chunk, () => new Uint8Array(0));
-              const bytes = new Uint8Array(fresh.length + carry.length);
-              bytes.set(fresh);
-              bytes.set(carry, fresh.length);
-              // What comes before the first newline may be cut: it waits for the chunk before.
-              const first = start === 0 ? -1 : bytes.indexOf(0x0a);
-              const cut = start > 0 && first < 0;
-              carry = cut ? bytes : bytes.slice(0, Math.max(first, 0));
-              const lines = cut ? [] : decoder.decode(bytes.slice(first + 1)).split("\n");
-              for (let index = lines.length - 1; index >= 0; index -= 1) {
-                const line = lines[index] ?? "";
-                if (line !== "" && !visit(line)) return true;
-              }
-              end = start;
-            }
-            return false;
-          }),
-        ).pipe(Effect.orElseSucceed(() => false));
-
-  const read: Shape["read"] = Effect.fn("AccessLog.read")(function* (unitId, query) {
-    // Unit IDs hold no character JSON escapes.
-    const tag = `"${GatewayConfig.UNIT_FIELD}":"${unitId}"`;
-    const from = cursorOf(query.cursor);
-    const requests: Array<Request> = [];
-    // The line last looked at, whatever its unit: where a next page goes on from.
-    let last: Cursor | undefined;
-    let ended = false;
-    // Spent only past the cursor: a page reading on from one always gets further.
-    let budget = scanBytes;
-
-    const visit = (line: string): boolean => {
-      const ts = tsOf(line);
-      if (ts === undefined) return true;
-      last = { ts, tie: last?.ts === ts ? last.tie + 1 : 1 };
-      if (from !== undefined && (ts > from.ts || (ts === from.ts && last.tie <= from.tie))) {
-        return true;
-      }
-      if (query.since !== undefined && ts * 1000 < query.since) {
-        ended = true;
-        return false;
-      }
-      if (query.until !== undefined && ts * 1000 > query.until) return true;
-      budget -= line.length + 1;
-      if (line.includes(tag)) {
-        const request = requestOf(line);
-        if (request !== undefined && matches(request, query)) requests.push(request);
-      }
-      return requests.length < query.limit && budget > 0;
-    };
-
-    const newest = Math.min(
-      from === undefined ? Infinity : from.ts * 1000,
-      query.until ?? Infinity,
+  /** Where a cursor resumes: which source, and the bytes of it still to read. */
+  const resume = (sources: ReadonlyArray<Source>, cursor: Cursor | undefined) => {
+    if (cursor === undefined) return { index: 0, end: Infinity };
+    // The live file the cursor read has since rolled: it is the rolled file that began there.
+    const index = sources.findIndex((source) =>
+      cursor.file === "L"
+        ? source.key.file === "L"
+          ? source.key.at === cursor.at
+          : source.from === cursor.at
+        : source.key.file === "R" && source.key.at === cursor.at,
     );
-    for (const source of yield* files) {
-      if (source.from - ROLL_SLACK_MS > newest) continue;
-      if (query.since !== undefined && source.to + ROLL_SLACK_MS < query.since) break;
-      const stopped = yield* backwards(source, visit);
-      if (ended) break;
-      if (stopped) return { requests, next: last === undefined ? null : cursorText(last) };
-    }
-    return { requests, next: null };
+    return index < 0 ? undefined : { index, end: cursor.offset };
+  };
+
+  /** Hands `visit` a plain file's lines before `end`, newest first, a chunk at a time; `true` if it stopped. */
+  const backwards = (source: Source, end: number, visit: (line: Line) => Verdict) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handle = yield* fs.open(source.path, { flag: "r" });
+        let until = Math.min(end, Number((yield* handle.stat).size));
+        let carry = new Uint8Array(0);
+        while (until > 0) {
+          const start = Math.max(0, until - chunkBytes);
+          const chunk = yield* handle.readAlloc(until - start, { position: BigInt(start) });
+          const fresh = Option.getOrElse(chunk, () => new Uint8Array(0));
+          const bytes = new Uint8Array(fresh.length + carry.length);
+          bytes.set(fresh);
+          bytes.set(carry, fresh.length);
+          // What comes before the first newline may be cut: it waits for the chunk before.
+          const first = start === 0 ? -1 : bytes.indexOf(NEWLINE);
+          const cut = start > 0 && first < 0;
+          carry = cut ? bytes : bytes.subarray(0, first + 1);
+          // A line Caddy is still writing has no newline yet: `linesIn` leaves it out.
+          const whole = cut ? [] : linesIn(bytes.subarray(first + 1), start + first + 1);
+          for (let index = whole.length - 1; index >= 0; index -= 1) {
+            const line = whole[index];
+            if (line !== undefined && visit(line) === "stop") return true;
+          }
+          until = start;
+        }
+        return false;
+      }),
+    ).pipe(Effect.orElseSucceed(() => false));
+
+  /**
+   * Hands `visit` a rolled file's lines before `end`, oldest first, as it decompresses them a
+   * chunk at a time; gives up on a file decompressing past `rolledBytes`.
+   */
+  const forwards = (source: Source, end: number, visit: (line: Line) => void) =>
+    fs.readFile(source.path).pipe(
+      Effect.flatMap((compressed) =>
+        Effect.callback<Decompressed>((resume) => {
+          const gunzip = NodeZlib.createGunzip({ chunkSize: chunkBytes });
+          let carry = new Uint8Array(0);
+          let at = 0;
+          let settled = false;
+          const settle = (whole: boolean) => {
+            if (settled) return;
+            settled = true;
+            gunzip.destroy();
+            resume(Effect.succeed({ read: at, whole }));
+          };
+          gunzip.on("data", (chunk: Uint8Array) => {
+            if (settled) return;
+            if (at + chunk.length > rolledBytes) return settle(false);
+            const bytes = new Uint8Array(carry.length + chunk.length);
+            bytes.set(carry);
+            bytes.set(chunk, carry.length);
+            const base = at - carry.length;
+            at += chunk.length;
+            const last = bytes.lastIndexOf(NEWLINE);
+            for (const line of linesIn(bytes.subarray(0, last + 1), base)) {
+              if (line.offset < end) visit(line);
+            }
+            carry = bytes.slice(last + 1);
+            // Past where the page left off: the rest was read before.
+            if (at >= end) settle(true);
+          });
+          gunzip.on("error", () => settle(false));
+          gunzip.on("end", () => settle(true));
+          gunzip.end(compressed);
+          return Effect.sync(() => gunzip.destroy());
+        }),
+      ),
+      Effect.orElseSucceed((): Decompressed => ({ read: 0, whole: false })),
+    );
+
+  /** Reads a plain file back from `end`; the offset of the line it stopped at, if it did. */
+  const plain = Effect.fnUntraced(function* (scan: Scan, source: Source, end: number) {
+    let oldest = 0;
+    const stopped = yield* backwards(source, end, (line) => {
+      oldest = line.offset;
+      scan.budget -= line.text.length + 1;
+      const request = scan.take(line);
+      if (request !== undefined) scan.requests.push(request);
+      return scan.ended || scan.requests.length >= scan.limit || scan.budget <= 0 ? "stop" : "go";
+    });
+    return stopped && !scan.ended ? oldest : undefined;
   });
+
+  /**
+   * Reads a rolled file whole, or not at all: the offset of the oldest request kept if more
+   * were left for the next page, `0` if it filled the page, nothing if the page wants more.
+   */
+  const rolled = Effect.fnUntraced(function* (scan: Scan, source: Source, end: number) {
+    // It waits for a read with room for it.
+    if (scan.budget < rolledBytes) return Math.min(end, WHOLE);
+    const need = scan.limit - scan.requests.length;
+    const kept: Array<{ readonly request: Request; readonly offset: number }> = [];
+    const decompressed = yield* forwards(source, end, (line) => {
+      const request = scan.take(line);
+      if (request === undefined) return;
+      kept.push({ request, offset: line.offset });
+      if (kept.length > need + 1) kept.shift();
+    });
+    scan.budget -= decompressed.read;
+    // Half a file is no page: one that broke or grew past its bound is left out whole.
+    if (!decompressed.whole) return undefined;
+    const page = kept.slice(-need);
+    for (let at = page.length - 1; at >= 0; at -= 1) {
+      const each = page[at];
+      if (each !== undefined) scan.requests.push(each.request);
+    }
+    if (kept.length > need) return page[0]?.offset ?? 0;
+    return scan.requests.length >= scan.limit ? 0 : undefined;
+  });
+
+  const read: Shape["read"] = (unitId, query) =>
+    reads.withPermits(1)(
+      Effect.gen(function* () {
+        const sources = yield* files;
+        const from = resume(sources, cursorOf(query.cursor));
+        // The file a cursor named is gone: so is everything older.
+        if (from === undefined) return { requests: [], next: null };
+        const scan = scanOf(unitId, query, scanBytes);
+        for (let index = from.index; index < sources.length; index += 1) {
+          const source = sources[index];
+          if (source === undefined || outside(source, query) === "older") break;
+          if (outside(source, query) === "newer") continue;
+          const end = index === from.index ? from.end : Infinity;
+          const stop = source.gzip
+            ? yield* rolled(scan, source, end)
+            : yield* plain(scan, source, end);
+          if (stop !== undefined)
+            return { requests: scan.requests, next: nextOf(sources, index, stop) };
+          if (scan.ended) break;
+        }
+        return { requests: scan.requests, next: null };
+      }),
+    );
 
   return AccessLog.of({ read });
 });

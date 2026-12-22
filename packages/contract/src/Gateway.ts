@@ -618,7 +618,7 @@ export const AccessLogStatus = Schema.String.check(
 
 export const AccessLogCursor = Schema.String.check(
   Schema.isMaxLength(64),
-  Schema.isPattern(/^\d+(?:\.\d+)?_\d+$/u),
+  Schema.isPattern(/^[LR]\d{1,15}\.\d{1,15}$/u),
 ).annotate({
   identifier: "AccessLogCursor",
   description: "Where the previous page stopped: its `next`.",
