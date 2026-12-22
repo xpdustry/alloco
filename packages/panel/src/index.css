@@ -513,6 +513,10 @@
   padding-top: calc(0.75rem + env(safe-area-inset-top));
 }
 
+/* A name and its value: the names share a column as wide as the longest, up to a cap. */
+@utility grid-cols-fields {
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
 @utility grid-cols-label-value {
   grid-template-columns: minmax(0, 1fr) auto;
 }

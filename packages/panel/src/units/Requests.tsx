@@ -26,6 +26,7 @@ import { Select } from "../ui/Field.tsx";
 import { GroupHead } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { LogFields } from "../ui/LogFields.tsx";
 import { OlderPages, type Pages } from "../ui/OlderPages.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
@@ -104,14 +105,7 @@ function Detail({ request }: { readonly request: Request }) {
   ];
   return (
     <div className="flex flex-col items-start gap-1 px-3 pt-1 pb-2 @xl:pl-19">
-      <dl className="flex flex-col gap-1.5 font-mono text-xs">
-        {fields.map(([key, value]) => (
-          <div key={key} className="flex gap-4">
-            <dt className="w-12 shrink-0 text-muted-foreground">{key}</dt>
-            <dd className="min-w-0 wrap-anywhere text-foreground/85">{value}</dd>
-          </div>
-        ))}
-      </dl>
+      <LogFields fields={fields} />
       <div className="-ml-2">
         <CopyAction text={lineOf(request)} what="line" />
       </div>
