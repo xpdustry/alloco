@@ -275,7 +275,6 @@ test("types above a phone's keyboard with nothing moving, and saves from there @
   page,
   node,
 }) => {
-  test.skip((page.viewportSize()?.width ?? 0) >= 768, "a tablet keeps the desktop's editor");
   const editor = await openTall(page, node);
   const line = page.locator(".cm-line").filter({ hasText: /^\s*key-6: 6/u });
   await line.click();

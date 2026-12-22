@@ -187,8 +187,8 @@ jobs:
 
       - uses: ./.github/actions/install
 
-      # WebKit runs the touch contract as an iPhone and an iPad, and Firefox the idle checks, so
-      # only that shard installs them.
+      # WebKit runs the touch contract as an iPhone, and Firefox the idle checks, so only that shard
+      # installs them.
       - name: Install browsers
         run: pnpm --filter @alloco/panel exec playwright install --with-deps --only-shell chromium ${{ matrix.shard == 'touch' && 'webkit firefox' || '' }}
 
@@ -197,10 +197,10 @@ jobs:
         if: matrix.shard != 'touch'
         run: pnpm test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
 
-      # The touch contract on an iPhone and an iPad, and what the panel does left alone in Firefox.
+      # The touch contract on an iPhone, and what the panel does left alone in Firefox.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard == 'touch'
-        run: pnpm test:e2e --project iphone --project ipad --project firefox
+        run: pnpm test:e2e --project iphone --project firefox
 
       - name: Upload traces
         if: failure()

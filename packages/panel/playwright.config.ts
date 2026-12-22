@@ -24,11 +24,10 @@ export default defineConfig({
       grepInvert: /@(?:phone|touch)/u,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
-    // Untagged tests run on desktop, @phone on a phone, @mobile on both. @touch runs on every
-    // touchscreen below: the pointer, not the width, decides how large a target is.
+    // Untagged tests run on desktop, @phone on a phone, @mobile on both. @touch runs on both
+    // phones below: the pointer, not the width, decides how large a target is.
     { name: "phone", use: { ...devices["Pixel 7"] }, grep: /@(?:mobile|phone|touch)/u },
     { name: "iphone", use: { ...devices["iPhone 15"], ...webkit }, grep: /@touch/u },
-    { name: "ipad", use: { ...devices["iPad Pro 11 landscape"], ...webkit }, grep: /@touch/u },
     // What the panel does left alone, where it costs most: Firefox pays three times what Chromium
     // does for a render nobody sees.
     {

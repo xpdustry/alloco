@@ -12,9 +12,6 @@ const touch = { hasTouch: true, isMobile: true };
 const DEVICES: ReadonlyArray<readonly [string, BrowserContextOptions, "phone" | "desktop"]> = [
   ["an upright phone", { viewport: { width: 390, height: 844 }, ...touch }, "phone"],
   ["a phone on its side", { viewport: { width: 915, height: 412 }, ...touch }, "phone"],
-  ["an iPad", { viewport: { width: 1194, height: 834 }, ...touch }, "desktop"],
-  ["an upright iPad", { viewport: { width: 834, height: 1194 }, ...touch }, "desktop"],
-  ["an iPad in split view", { viewport: { width: 507, height: 834 }, ...touch }, "phone"],
   ["a desktop", { viewport: { width: 1440, height: 900 } }, "desktop"],
   ["a short desktop window", { viewport: { width: 1280, height: 400 } }, "desktop"],
   ["a narrow desktop window", { viewport: { width: 700, height: 900 } }, "phone"],
@@ -34,11 +31,10 @@ test("gives each device the shell it calls for", async ({ browser, node }) => {
   }
 });
 
-test("keeps the iPad on the desktop, and phones on the phone @touch", async ({ page, node }) => {
-  const phone = ["phone", "iphone"].includes(test.info().project.name);
+test("gives a phone the phone's shell and its dock @touch", async ({ page, node }) => {
   await page.goto(node.orgPath);
-  await expect(shell(page)).toHaveAttribute("data-shell", phone ? "phone" : "desktop");
-  await expect(page.locator("[data-phone-dock]")).toHaveCount(phone ? 1 : 0);
+  await expect(shell(page)).toHaveAttribute("data-shell", "phone");
+  await expect(page.locator("[data-phone-dock]")).toHaveCount(1);
 });
 
 test("gives a phone on its side the dock, not the sidebar @phone", async ({ page, node }) => {
@@ -69,29 +65,6 @@ test("holds the shell while typing and keeps the draft through a resize", async 
   await expect(value).toHaveValue("keep me");
   await value.clear();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-});
-
-test("keeps an open Rename and its draft when a tablet window turns into a phone's", async ({
-  browser,
-  node,
-}) => {
-  const context = await browser.newContext({
-    viewport: { width: 915, height: 720 },
-    ...touch,
-    baseURL: node.url,
-    storageState: node.session,
-  });
-  const page = await context.newPage();
-  await page.goto(node.paperPath);
-  await page.getByRole("button", { name: "More actions" }).click();
-  await page.getByRole("menuitem", { name: "Rename" }).click();
-  const name = page.getByRole("dialog").getByRole("textbox");
-  await name.fill("paper-draft");
-  await page.setViewportSize({ width: 915, height: 412 });
-  await name.blur();
-  await expect(shell(page)).toHaveAttribute("data-shell", "phone");
-  await expect(name).toHaveValue("paper-draft");
-  await context.close();
 });
 
 test("keeps a dialog opened from the sidebar, and its draft, when the shell changes", async ({

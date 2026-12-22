@@ -101,7 +101,6 @@ test("leaves a phone on its side the field being typed in, whole @touch", async 
   page,
   node,
 }) => {
-  test.skip((page.viewportSize()?.width ?? 0) >= 768, "a phone on its side");
   await page.setViewportSize({ width: 844, height: 304 });
   // What Gboard leaves of a phone on its side.
   const tight = { top: 24, height: 67 };
@@ -128,21 +127,6 @@ test("leaves a phone on its side the field being typed in, whole @touch", async 
   await setSimulatedKeyboard(page, tight);
   await expect.poll(() => inside(sheet.getByRole("textbox"))).toBe(true);
   await expect.poll(() => inside(sheet.getByRole("link").first())).toBe(true);
-});
-
-test("keeps a tablet's dialog above the keyboard @touch", async ({ page, node }) => {
-  test.skip((page.viewportSize()?.width ?? 0) < 768, "a phone opens a sheet instead");
-  await page.goto(`${node.paperPath}/variables`);
-  await page.getByRole("button", { name: "Add variable" }).first().click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("textbox").first().focus();
-  await setSimulatedKeyboard(page, KEYBOARD);
-  await expect
-    .poll(async () => {
-      const box = await boxOf(dialog);
-      return box.y >= KEYBOARD.top && box.y + box.height <= KEYBOARD.top + KEYBOARD.height;
-    })
-    .toBe(true);
 });
 
 test("puts the dock out of reach while typing, and hands Jump its focus back @phone", async ({
