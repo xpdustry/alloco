@@ -1,4 +1,6 @@
 /** MCP tool handlers call `/v1` through the typed HTTP client and never invoke domain services directly. */
+import * as NodeUtil from "node:util";
+
 import {
   Access,
   type Api,
@@ -354,6 +356,10 @@ const fitting = (texts: ReadonlyArray<string>, budget = MAX_TEXT_CHARS) => {
   return texts.length;
 };
 
+/** Strips ANSI/VT escape codes from process output unless the agent asked for it `raw`. */
+const plain = (raw: boolean | undefined) =>
+  raw === true ? (text: string) => text : NodeUtil.stripVTControlCharacters;
+
 const tail = (text: string, budget: number) =>
   text.length <= budget
     ? text
@@ -548,9 +554,14 @@ const metricsOf = Effect.fn("Handlers.metricsOf")(function* (
 
 const runLogsOf = Effect.fn("Handlers.runLogsOf")(function* (
   api: V1,
-  { unitId, runId, limit = 200 }: Params<"alloco_run_logs">,
+  { unitId, runId, limit = 200, raw }: Params<"alloco_run_logs">,
 ) {
-  const logs = yield* api.runtime.readRunLogs({ params: { unitId, runId }, query: { limit } });
+  const read = yield* api.runtime.readRunLogs({ params: { unitId, runId }, query: { limit } });
+  const text = plain(raw);
+  const logs = {
+    ...read,
+    lines: Arr.map(read.lines, (line) => ({ ...line, text: text(line.text) })),
+  };
   const newest = Arr.reverse(logs.lines);
   const kept = fitting(Arr.map(newest, (line) => line.text));
   return kept === logs.lines.length
@@ -560,20 +571,24 @@ const runLogsOf = Effect.fn("Handlers.runLogsOf")(function* (
 
 const consoleOf = Effect.fn("Handlers.consoleOf")(function* (
   api: V1,
-  { unitId, ...query }: Params<"alloco_console_output">,
+  { unitId, raw, ...query }: Params<"alloco_console_output">,
 ) {
   const output = yield* api.console.readConsoleOutput({ params: { unitId }, query });
-  return {
-    ...output,
-    lines: Arr.take(output.lines, fitting(Arr.map(output.lines, (l) => l.text))),
-  };
+  const text = plain(raw);
+  const lines = Arr.map(output.lines, (line) => ({ ...line, text: text(line.text) }));
+  return { ...output, lines: Arr.take(lines, fitting(Arr.map(lines, (l) => l.text))) };
 });
 
 const buildLogOf = Effect.fn("Handlers.buildLogOf")(function* (
   api: V1,
-  { buildId, ...query }: Params<"alloco_build_log">,
+  { buildId, raw, ...query }: Params<"alloco_build_log">,
 ) {
-  const log = yield* api.builds.readBuildLog({ params: { buildId }, query });
+  const read = yield* api.builds.readBuildLog({ params: { buildId }, query });
+  const text = plain(raw);
+  const log = {
+    ...read,
+    entries: Arr.map(read.entries, (entry) => ({ ...entry, text: text(entry.text) })),
+  };
   const kept = Math.min(fitting(Arr.map(log.entries, (entry) => entry.text)), MAX_LOG_LINES);
   const last = log.entries[kept - 1];
   return kept === log.entries.length || last === undefined
@@ -581,11 +596,15 @@ const buildLogOf = Effect.fn("Handlers.buildLogOf")(function* (
     : { ...log, entries: Arr.take(log.entries, kept), next: last.seq, done: false };
 });
 
-const operationLogOf = (log: Runtime.OperationLog) => {
+const operationLogOf = (raw: boolean | undefined) => (log: Runtime.OperationLog) => {
   const budget = Math.floor(MAX_TEXT_CHARS / Math.max(log.entries.length, 1));
+  const text = plain(raw);
   return {
     ...log,
-    entries: Arr.map(log.entries, (entry) => ({ ...entry, output: tail(entry.output, budget) })),
+    entries: Arr.map(log.entries, (entry) => ({
+      ...entry,
+      output: tail(text(entry.output), budget),
+    })),
   };
 };
 
@@ -995,16 +1014,23 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
     alloco_console_send: ({ unitId, command }) =>
       change(api.console.sendConsoleCommand({ params: { unitId }, payload: { command } })),
     alloco_console_output: (params) => call(consoleOf(api, params)),
-    alloco_unit_exec: ({ unitId, timeoutMs, maxOutputBytes, ...payload }) =>
+    alloco_unit_exec: ({ unitId, timeoutMs, maxOutputBytes, raw, ...payload }) =>
       change(
-        api.console.execInUnit({
-          params: { unitId },
-          payload: {
-            ...payload,
-            timeoutMs: timeoutMs ?? EXEC_MS.default,
-            maxOutputBytes: maxOutputBytes ?? MAX_TEXT_CHARS / 2,
-          },
-        }),
+        Effect.map(
+          api.console.execInUnit({
+            params: { unitId },
+            payload: {
+              ...payload,
+              timeoutMs: timeoutMs ?? EXEC_MS.default,
+              maxOutputBytes: maxOutputBytes ?? MAX_TEXT_CHARS / 2,
+            },
+          }),
+          (result) => ({
+            ...result,
+            stdout: plain(raw)(result.stdout),
+            stderr: plain(raw)(result.stderr),
+          }),
+        ),
       ),
     alloco_unit_runs: ({ unitId, ...query }) =>
       call(api.runtime.listUnitRuns({ params: { unitId }, query })),
@@ -1106,7 +1132,7 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
       Effect.flatMap(placeOf({ orgId, projectId, unitId, node }, false), (place) =>
         call(api.operations.listOperations({ query: { ...query, ...place } })),
       ),
-    alloco_operation_get: ({ operationId, logAfter }) =>
+    alloco_operation_get: ({ operationId, logAfter, raw }) =>
       call(
         Effect.all(
           {
@@ -1119,7 +1145,7 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
                 params: { operationId },
                 query: logAfter === undefined ? {} : { after: logAfter },
               }),
-              operationLogOf,
+              operationLogOf(raw),
             ),
           },
           { concurrency: 2 },
