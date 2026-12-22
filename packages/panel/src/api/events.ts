@@ -215,10 +215,30 @@ const afterFetch = (client: QueryClient, query: Query) => {
   if (trailing.has(query)) return;
   trailing.add(query);
   const stop = client.getQueryCache().subscribe((event) => {
-    if (event.query !== query || query.state.fetchStatus === "fetching") return;
+    if (event.query !== query) return;
+    // A query gone mid-fetch (sign-out) never lands, so nothing is left to refresh.
+    if (event.type !== "removed" && query.state.fetchStatus === "fetching") return;
     stop();
     trailing.delete(query);
-    void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+    if (event.type !== "removed") reread(client, { queryKey: query.queryKey, exact: true });
+  });
+};
+
+/**
+ * Invalidates, then watches the refetches it starts: Load more cuts one short to read its page,
+ * which would keep the stale first page, so every page is read again once that page lands.
+ */
+const reread = (client: QueryClient, filters: QueryFilters) => {
+  const asked = client.getQueryCache().findAll(filters);
+  void client.invalidateQueries(filters);
+  const watched = new Set(asked.filter((query) => query.state.fetchStatus === "fetching"));
+  if (watched.size === 0) return;
+  const stop = client.getQueryCache().subscribe(({ query, type }) => {
+    if (!watched.has(query)) return;
+    if (type !== "removed" && paging(query)) afterFetch(client, query);
+    else if (type !== "removed" && query.state.fetchStatus === "fetching") return;
+    watched.delete(query);
+    if (watched.size === 0) stop();
   });
 };
 
@@ -230,7 +250,7 @@ const refresh = (client: QueryClient, filters: QueryFilters = {}) => {
       void query.cancel({ silent: true });
     }
   }
-  void client.invalidateQueries({
+  reread(client, {
     ...filters,
     predicate: (query) => !paging(query) && (filters.predicate?.(query) ?? true),
   });
@@ -250,10 +270,7 @@ const refreshLanded = (client: QueryClient, queryKey: QueryKey) => {
   for (const query of client.getQueryCache().findAll({ queryKey, fetchStatus: "fetching" })) {
     afterFetch(client, query);
   }
-  void client.invalidateQueries({
-    queryKey,
-    predicate: (query) => query.state.fetchStatus !== "fetching",
-  });
+  reread(client, { queryKey, predicate: (query) => query.state.fetchStatus !== "fetching" });
 };
 
 const refreshSpaced = (client: QueryClient, queryKey: QueryKey, landed = false) => {
