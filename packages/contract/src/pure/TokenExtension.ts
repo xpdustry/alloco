@@ -34,6 +34,15 @@ export const MAX_REASON_LENGTH = 200;
  */
 export const MAX_ADDITIONS = 64;
 
+/**
+ * Whether one link carries `asked`: each permission counted once on each place, as the link lists
+ * them. A refusal counts what it lacks the same way to say why it carries no link.
+ */
+export const fitsOneLink = (
+  asked: ReadonlyArray<{ readonly permission: string; readonly scope: string }>,
+): boolean =>
+  new Set(asked.map(({ permission, scope }) => `${permission}@${scope}`)).size <= MAX_ADDITIONS;
+
 const PATH_PREFIX = "/account/tokens/";
 
 const TOKEN_ID = new RegExp(`^tok_${SUFFIX_PATTERN}$`, "u");
@@ -125,7 +134,7 @@ const distinct = (additions: ReadonlyArray<Addition>): ReadonlyArray<Addition> =
  */
 export const build = (extension: Extension, origin?: string): string | undefined => {
   const add = distinct(extension.add);
-  if (!isTokenId(extension.tokenId) || add.length === 0 || add.length > MAX_ADDITIONS) {
+  if (!isTokenId(extension.tokenId) || add.length === 0 || !fitsOneLink(add)) {
     return undefined;
   }
   if (!add.every(placed)) return undefined;
@@ -147,6 +156,8 @@ export const parse = (pathname: string, search: string): Extension | undefined =
   if (!isTokenId(tokenId)) return undefined;
   const query = new URLSearchParams(search);
   const asked = query.getAll("add");
+  // A bound on what is read, not on what is granted (`fitsOneLink`): a link `build` made never
+  // repeats a grant, so more parameters than it carries were not made by it.
   if (asked.length === 0 || asked.length > MAX_ADDITIONS) return undefined;
   const add: Array<Addition> = [];
   for (const text of asked) {

@@ -71,7 +71,7 @@ const extendUrlOf = (actor: PrincipalLoader.Caller, decision: PermissionRules.De
 const reasonOf = (decision: PermissionRules.Decision, extendUrl: string | undefined) =>
   decision.reason !== null &&
   extendUrl === undefined &&
-  (decision.extend?.length ?? 0) > TokenExtension.MAX_ADDITIONS
+  !TokenExtension.fitsOneLink(decision.extend ?? [])
     ? `${decision.reason} They are more than one approval link carries: ask for fewer places at once, or the owner can edit the token.`
     : decision.reason;
 
