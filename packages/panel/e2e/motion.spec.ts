@@ -363,6 +363,9 @@ test("ticks a box without moving its list", { tag: "@mobile" }, async ({ page, n
   await dialog.getByText("Projects & servers", { exact: true }).click();
   const scopes = dialog.getByRole("group", { name: "Projects and servers" }).getByRole("checkbox");
   await expect(scopes.first()).toBeVisible();
+  // Projects list first and their servers come after: the dialog makes room for them, which is
+  // not a tick moving the list.
+  await expect(dialog.getByText("Loading servers…")).toHaveCount(0);
   await shown(dialog);
   for (const press of ["ticking", "unticking"])
     expect.soft(await shiftsOf(scopes.first()), `${press} a scope`).toEqual([]);

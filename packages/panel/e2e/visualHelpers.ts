@@ -17,6 +17,12 @@ export const waitUntilSettled = async (page: Page) => {
   );
   await page.evaluate(async () => {
     await document.fonts.ready;
+    // A fold's chevron still turning is wider than at rest, and starts left of its row.
+    const main = document.querySelector("main");
+    const moving = (main?.getAnimations({ subtree: true }) ?? []).filter(
+      (animation) => animation.effect?.getComputedTiming().iterations !== Infinity,
+    );
+    await Promise.allSettled(moving.map((animation) => animation.finished));
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
