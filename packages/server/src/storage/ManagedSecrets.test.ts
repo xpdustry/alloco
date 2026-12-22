@@ -109,10 +109,11 @@ const lastExclusions = Effect.flatMap(FakeEngineControl, (control) =>
   Effect.map(control.created, (created) => {
     const last = Arr.findLast(
       created,
-      ({ body }) => body.Cmd?.[0] === "compress" || body.Cmd?.[0] === "extract",
+      ({ resolved }) =>
+        resolved.process.cmd?.[0] === "compress" || resolved.process.cmd?.[0] === "extract",
     );
     if (last._tag === "None") return "no job";
-    const args = jobArgs(last.value.body.Cmd?.[1]);
+    const args = jobArgs(last.value.resolved.process.cmd?.[1]);
     return args._tag === "Some" && args.value.exclude.includes("cfg/server.properties")
       ? "left out"
       : "packed";

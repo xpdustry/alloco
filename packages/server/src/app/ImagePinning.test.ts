@@ -78,8 +78,8 @@ const pinnedTo = (unit: Catalog.Unit) => unit.config?.process?.imageDigest;
 const madeFrom = Effect.gen(function* () {
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
-  const servers = Arr.filter(made, (each) => each.body.Labels["alloco.kind"] === "server");
-  return (yield* Effect.fromOption(Arr.last(servers))).body.Image;
+  const servers = Arr.filter(made, (each) => each.resolved.labels["alloco.kind"] === "server");
+  return (yield* Effect.fromOption(Arr.last(servers))).resolved.image;
 });
 
 /** A tag whose local copy is behind what the registry now holds under it. */

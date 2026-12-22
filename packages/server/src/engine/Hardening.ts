@@ -1,11 +1,9 @@
 import * as Arr from "effect/Array";
 import * as Record from "effect/Record";
-import * as Redacted from "effect/Redacted";
 
 import { type Kind, type Labels } from "./Labels.ts";
 import type {
   ContainerCreateSpec,
-  EnvValue,
   LiveResourceUpdate,
   NetworkAttachment,
   PortBinding,
@@ -118,6 +116,10 @@ const UNMASKED_SYSTEM_PATHS = { MaskedPaths: [], ReadonlyPaths: [] } as const;
 const tmpfsOptions = (tmpfs: Policy.Tmpfs) =>
   `rw,${tmpfs.exec ? "exec" : "noexec"},nosuid,nodev,size=${tmpfs.bytes},mode=${tmpfs.mode.toString(8)}`;
 
+/** Docker's `Tmpfs` object, which its inspect hands back as created. */
+export const tmpfsBodyOf = (tmpfs: ReadonlyArray<Policy.Tmpfs>): Readonly<Record<string, string>> =>
+  Record.fromEntries(Arr.map(tmpfs, (entry) => [entry.path, tmpfsOptions(entry)] as const));
+
 const mountOf = (mount: Policy.ResolvedMount): DockerMount =>
   mount.kind === "volume"
     ? {
@@ -128,9 +130,6 @@ const mountOf = (mount: Policy.ResolvedMount): DockerMount =>
         VolumeOptions: { NoCopy: true },
       }
     : { Type: mount.kind, Source: mount.source, Target: mount.target, ReadOnly: mount.readOnly };
-
-const envValue = (value: EnvValue) =>
-  typeof value === "string" ? value : Redacted.value(value.secret);
 
 const resourcesBodyOf = (limits: Policy.Limits): ResourcesBody => ({
   CpuPeriod: limits.cpuPeriodMicros,
@@ -209,9 +208,7 @@ const hostConfigOf = (resolved: Policy.Resolved): HostConfigBody => ({
   ...baseline(resolved),
   CapAdd: resolved.capabilities,
   GroupAdd: Arr.map(resolved.groups, String),
-  Tmpfs: Record.fromEntries(
-    Arr.map(resolved.tmpfs, (tmpfs) => [tmpfs.path, tmpfsOptions(tmpfs)] as const),
-  ),
+  Tmpfs: tmpfsBodyOf(resolved.tmpfs),
   ShmSize: resolved.shmBytes,
   ...resourcesBodyOf(resolved.limits),
   ...sysctlsOf(resolved),
@@ -222,15 +219,12 @@ const hostConfigOf = (resolved: Policy.Resolved): HostConfigBody => ({
   ...(resolved.init ? { Init: true } : {}),
 });
 
-/** Spells a resolved container in Docker's create body: the only place secrets are unwrapped. */
+/** Spells a resolved container in Docker's create body. */
 const bodyOf = (resolved: Policy.Resolved): CreateBody => ({
   Image: resolved.image,
   User: `${resolved.user.uid}:${resolved.user.gid}`,
   Labels: resolved.labels,
-  Env: Arr.map(
-    Record.toEntries(resolved.process.env),
-    ([name, value]) => `${name}=${envValue(value)}`,
-  ),
+  Env: Policy.envLines(resolved.process),
   ...processOf(resolved.process),
   ...exposedPortsOf(resolved.ports),
   OpenStdin: resolved.console,

@@ -107,14 +107,14 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
       // The check runs as the volume's owner and sees nothing but the archive.
       const control = yield* FakeEngineControl;
       const created = yield* control.created;
-      const checkers = created.filter(({ body }) => body.Cmd?.[0] === "check");
+      const checkers = created.filter(({ resolved }) => resolved.process.cmd?.[0] === "check");
       assert.deepStrictEqual(
-        checkers.map(({ body }) => ({
-          user: body.User,
-          mounts: body.HostConfig.Mounts.map((mount) => [mount.Target, mount.ReadOnly]),
-          caps: body.HostConfig.CapAdd ?? [],
+        checkers.map(({ resolved }) => ({
+          user: resolved.user,
+          mounts: resolved.mounts.map((mount) => [mount.target, mount.readOnly]),
+          caps: resolved.capabilities ?? [],
         })),
-        [{ user: "1000:1000", mounts: [["/in", true]], caps: [] }],
+        [{ user: { uid: 1000, gid: 1000 }, mounts: [["/in", true]], caps: [] }],
       );
       yield* expectValue(restoredFrom(scene), [
         { archive: "/in/restore.archive", source: "upload", sha256: sha256Hex(ARCHIVE) },

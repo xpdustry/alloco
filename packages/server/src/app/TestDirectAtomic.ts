@@ -22,6 +22,7 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { as, inviteBob, type Sent, signIn } from "#api/TestHttp.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
+import { envLines } from "#engine/Policy.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -89,7 +90,6 @@ const BROKEN = 3;
 const VOLUMES = 3;
 /** Every volume holds files of its own where servers may manage one. */
 const PATHS = [GAME_FILE.path, NEW_FILE.path, APP_FILE.path, "keep.dat"];
-const RESOURCE_FIELDS = ["CpuPeriod", "CpuQuota", "Memory", "MemorySwap", "PidsLimit", "NanoCpus"];
 const VARIABLES = ["MODE", "REGION"];
 const PORTS = [8080, 8081, 8082];
 /** Host ports the organisation may publish, one new per published port. */
@@ -398,24 +398,26 @@ export const suite = (shard: { readonly index: number; readonly of: number }) =>
                 const created = yield* control.created;
                 const made = Arr.findFirst(created, (one) => one.id === id);
                 if (made._tag === "None") return null;
-                const { Labels: _labels, HostConfig, ...rest } = made.value.body;
-                const shape = Object.fromEntries(
-                  Object.entries(HostConfig).filter(
-                    ([field]) =>
-                      !RESOURCE_FIELDS.includes(field) && field !== "Tmpfs" && field !== "ShmSize",
-                  ),
-                );
-                const binds = Arr.filter(HostConfig.Mounts, (mount) => mount.Type === "bind");
-                const sources = yield* Effect.forEach(binds, (mount) => fileAt(mount.Source), {
+                const {
+                  labels: _labels,
+                  limits: _limits,
+                  tmpfs,
+                  shmBytes,
+                  ...rest
+                } = made.value.resolved;
+                const binds = Arr.filter(rest.mounts, (mount) => mount.kind === "bind");
+                const sources = yield* Effect.forEach(binds, (mount) => fileAt(mount.source), {
                   concurrency: 1,
                 });
                 const inVolumes = yield* contentsOf(placesOf(server));
-                const resources = yield* control.resourcesOf(made.value.id);
+                const limits = yield* control.limitsOf(made.value.id);
+                // Secrets as the process sees them: a Redacted value serializes the same whatever it holds.
+                const env = envLines(rest.process);
                 return {
                   container: id,
-                  made: canonicalJson({ rest, shape, sources, inVolumes }),
-                  tmp: canonicalJson([HostConfig.Tmpfs, HostConfig.ShmSize ?? null]),
-                  runs: canonicalJson(resources),
+                  made: canonicalJson({ rest, env, sources, inVolumes }),
+                  tmp: canonicalJson([tmpfs, shmBytes]),
+                  runs: canonicalJson(limits),
                 };
               });
               /** Every place's content as the step under way found it. */

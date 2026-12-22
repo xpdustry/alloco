@@ -398,6 +398,23 @@ describe("engine/Hardening", () => {
     }
     assert.isUndefined(Hardening.hostNetworkRefusal({ kind: "server", network: { mode: "none" } }));
   });
+
+  // What the fake engine's records cannot show: they hold the neutral policy, where these never vary.
+  it("runs every container kind unprivileged, every capability dropped first, on a read-only root", () => {
+    for (const spec of [
+      server,
+      { ...server, kind: "helper", network: { mode: "none" } },
+      { ...server, kind: "installer" },
+      { ...server, kind: "builder" },
+      { ...server, kind: "builder", userNamespaces: true },
+      { ...server, kind: "gateway", network: { mode: "host" } },
+    ] as const) {
+      const body = Hardening.createBody(spec, node);
+      assert.include(body, { Tty: false }, spec.kind);
+      assert.include(body.HostConfig, { Privileged: false, ReadonlyRootfs: true }, spec.kind);
+      assert.deepStrictEqual(body.HostConfig.CapDrop, ["ALL"], spec.kind);
+    }
+  });
 });
 
 describe("engine/Seccomp", () => {

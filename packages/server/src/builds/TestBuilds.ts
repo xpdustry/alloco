@@ -9,8 +9,8 @@ import { SqlClient } from "effect/sql";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import type { EngineShape } from "#engine/Objects.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import * as QuotaGuard from "#host/QuotaGuard.ts";
@@ -76,7 +76,7 @@ const registries = Layer.succeed(
 );
 
 export type Script = (
-  body: CreateBody,
+  resolved: Resolved,
 ) => Effect.Effect<Option.Option<{ readonly exitCode: number; readonly logs: string }>>;
 
 const nothing: Script = () => Effect.succeedNone;
@@ -111,10 +111,10 @@ const zone = (
     Layer.provideMerge(Layer.fresh(TestOps.workersOn)),
     Layer.provideMerge(Layer.effect(Engine, Effect.flatMap(Engine, decorate))),
     Layer.provideMerge(
-      TestOps.scriptedWorkers((body) =>
-        Effect.map(script(body), (scripted) =>
+      TestOps.scriptedWorkers((resolved) =>
+        Effect.map(script(resolved), (scripted) =>
           Option.getOrElse(
-            Option.orElse(scripted, () => FakeBuildKit.succeeded(body)),
+            Option.orElse(scripted, () => FakeBuildKit.succeeded(resolved)),
             () => ({ exitCode: 0, logs: "" }),
           ),
         ),

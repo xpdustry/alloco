@@ -38,9 +38,9 @@ import { Recipes } from "#catalog/Recipes.ts";
 import * as FakeDiscord from "#discord/FakeDiscord.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
 import type { ContainerStats } from "#engine/Objects.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeCaddy from "#gateway/FakeCaddy.ts";
@@ -155,17 +155,17 @@ const REFUSALS = {
 } as const;
 
 /** Renames and removals change the fake host's files, so the panel shows what a real node would. */
-const changedFiles = Effect.fn("FakeNode.changedFiles")(function* (body: CreateBody) {
-  const [job = "", input = ""] = body.Cmd ?? [];
+const changedFiles = Effect.fn("FakeNode.changedFiles")(function* (resolved: Resolved) {
+  const [job = "", input = ""] = resolved.process.cmd ?? [];
   const rename = job === "rename" ? decodeRename(input) : Option.none();
   const remove = job === "remove" ? decodeRemove(input) : Option.none();
-  const mount = Arr.findFirst(body.HostConfig.Mounts, (each) => each.Type === "volume");
+  const mount = Arr.findFirst(resolved.mounts, (each) => each.kind === "volume");
   if (Option.isNone(mount) || (Option.isNone(rename) && Option.isNone(remove))) {
     return Option.none();
   }
   const engine = yield* Engine;
   const host = yield* FakeHost.FakeHostControl;
-  const { mountpoint } = yield* engine.inspectVolume(mount.value.Source);
+  const { mountpoint } = yield* engine.inspectVolume(mount.value.source);
   const outcome = Option.isSome(rename)
     ? yield* host.moveTree(`${mountpoint}/${rename.value.from}`, `${mountpoint}/${rename.value.to}`)
     : Option.isSome(remove) && (yield* host.removeTree(`${mountpoint}/${remove.value.path}`))
@@ -182,14 +182,14 @@ const changedFiles = Effect.fn("FakeNode.changedFiles")(function* (body: CreateB
 });
 
 /** Puts a stand-in where a compress job would write its archive, so the panel lists one. */
-const packed = Effect.fn("FakeNode.packed")(function* (body: CreateBody) {
-  const [job = "", input = ""] = body.Cmd ?? [];
+const packed = Effect.fn("FakeNode.packed")(function* (resolved: Resolved) {
+  const [job = "", input = ""] = resolved.process.cmd ?? [];
   const compress = job === "compress" ? decodeCompress(input) : Option.none();
-  const mount = Arr.findFirst(body.HostConfig.Mounts, (each) => each.Type === "volume");
+  const mount = Arr.findFirst(resolved.mounts, (each) => each.kind === "volume");
   if (Option.isNone(compress) || Option.isNone(mount)) return;
   const engine = yield* Engine;
   const host = yield* FakeHost.FakeHostControl;
-  const { mountpoint } = yield* engine.inspectVolume(mount.value.Source);
+  const { mountpoint } = yield* engine.inspectVolume(mount.value.source);
   yield* host.addFile(`${mountpoint}/${compress.value.archive}`, WORLD_ARCHIVE);
 });
 
@@ -207,16 +207,17 @@ const workingFor = (slow: Duration.Duration) => (say: TestWorker.Running["say"])
   );
 
 const helpersOf = (slowly: ReturnType<typeof workingFor>, showcase: boolean) =>
-  Effect.fn("FakeNode.helpers")(function* (body: CreateBody, running: TestWorker.Running) {
-    const command = Arr.join(body.Cmd ?? [], " ");
-    const changed = AllocoWorker.isWorker(body.Entrypoint)
-      ? yield* changedFiles(body)
+  Effect.fn("FakeNode.helpers")(function* (resolved: Resolved, running: TestWorker.Running) {
+    const command = Arr.join(resolved.process.cmd ?? [], " ");
+    const changed = AllocoWorker.isWorker(resolved.process.entrypoint)
+      ? yield* changedFiles(resolved)
       : Option.none();
     if (Option.isSome(changed)) return changed.value;
     const archiving =
-      AllocoWorker.isWorker(body.Entrypoint) && ARCHIVE_JOBS.has(body.Cmd?.[0] ?? "");
+      AllocoWorker.isWorker(resolved.process.entrypoint) &&
+      ARCHIVE_JOBS.has(resolved.process.cmd?.[0] ?? "");
     // Archives named `*.slow.*` take a while and `*.broken.*` fail, so the panel shows both.
-    const job = archiving ? (body.Cmd?.[1] ?? "") : "";
+    const job = archiving ? (resolved.process.cmd?.[1] ?? "") : "";
     const archived = {
       exitCode: 0,
       logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n`,
@@ -224,7 +225,10 @@ const helpersOf = (slowly: ReturnType<typeof workingFor>, showcase: boolean) =>
     if (job.includes(".slow.")) {
       const stopped = yield* Effect.raceFirst(
         Effect.as(slowly(running.say), false),
-        Effect.as(body.Cmd?.[0] === "compress" ? running.stopAsked : Effect.never, true),
+        Effect.as(
+          resolved.process.cmd?.[0] === "compress" ? running.stopAsked : Effect.never,
+          true,
+        ),
       );
       if (stopped) {
         return { exitCode: 1, logs: yield* TestWorker.resultLine({ status: "stopped" }) };
@@ -236,24 +240,24 @@ const helpersOf = (slowly: ReturnType<typeof workingFor>, showcase: boolean) =>
         logs: "gzip: stdin: unexpected end of file\ntar: Error is not recoverable\n",
       };
     }
-    const done = Option.orElse(FakeHelpers.succeeded(body), () =>
-      FakeHelpers.refusesReplacing(body),
+    const done = Option.orElse(FakeHelpers.succeeded(resolved), () =>
+      FakeHelpers.refusesReplacing(resolved),
     );
     if (Option.isSome(done)) return done.value;
     if (archiving) {
-      yield* packed(body);
+      yield* packed(resolved);
       return archived;
     }
-    const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
-    if (body.Cmd?.[0] === "backup" && Option.isSome(out)) {
+    const out = Arr.findFirst(resolved.mounts, (mount) => mount.target === "/out");
+    if (resolved.process.cmd?.[0] === "backup" && Option.isSome(out)) {
       const fs = yield* FileSystem.FileSystem;
-      yield* fs.makeDirectory(out.value.Source, { recursive: true });
-      yield* fs.writeFile(`${out.value.Source}/archive.tar.zst`, WORLD_ARCHIVE);
+      yield* fs.makeDirectory(out.value.source, { recursive: true });
+      yield* fs.writeFile(`${out.value.source}/archive.tar.zst`, WORLD_ARCHIVE);
       // Showcase backups look the size real ones would: padded sparse, so they hold no memory.
       const bytes = showcase
-        ? FakeShowcase.backupBytes(Arr.map(body.HostConfig.Mounts, (mount) => mount.Source))
+        ? FakeShowcase.backupBytes(Arr.map(resolved.mounts, (mount) => mount.source))
         : undefined;
-      if (bytes !== undefined) yield* fs.truncate(`${out.value.Source}/archive.tar.zst`, bytes);
+      if (bytes !== undefined) yield* fs.truncate(`${out.value.source}/archive.tar.zst`, bytes);
     }
     const exit = /\bexit ([1-9]\d*)\s*$/u.exec(command)?.[1];
     return { exitCode: exit === undefined ? 0 : Number(exit), logs: `ran: ${command}\n` };
@@ -540,7 +544,7 @@ const busywork = Effect.gen(function* () {
       );
       load.cpu = wander(load.cpu, 0.2, 0.02, 0.9, cpu ?? 0.5);
       // Stays under the container's own memory limit, as a well-sized server would.
-      const { Memory: limit } = yield* control.resourcesOf(container.id);
+      const { memoryBytes: limit } = yield* control.limitsOf(container.id);
       const ceiling = limit > 0 ? Math.min(700 * MiB, limit * 0.8) : 700 * MiB;
       const burst = (spike ?? 1) < 0.15 ? 40_000 : 0;
       load.stats = {

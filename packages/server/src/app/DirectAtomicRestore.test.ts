@@ -21,6 +21,7 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { as } from "#api/TestHttp.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -201,7 +202,7 @@ const process = (image: string, cmd: ReadonlyArray<string>) => ({
 });
 
 /** The container Docker was asked for, but the CPU quota the next change sets. */
-const sameContainer = (made: string) => made.replace(/"CpuQuota":\d+/u, "");
+const sameContainer = (made: string) => made.replace(/"cpuQuotaMicros":\d+/u, "");
 
 /** Asserts `unit`'s recorded container is made as `made` was, its CPU quota aside. */
 const expectMade = Effect.fn("expectMade")(function* (unit: Ids.UnitId, made: string) {
@@ -248,8 +249,8 @@ const gate = Effect.map(
 );
 
 /** Holds the first helper running `command` once `held` is armed, then lets it run as usual. */
-const holding = (held: Gate, command: string) => (body: { readonly Cmd?: ReadonlyArray<string> }) =>
-  held.armed && body.Cmd?.[0] === command
+const holding = (held: Gate, command: string) => (resolved: Resolved) =>
+  held.armed && resolved.process.cmd?.[0] === command
     ? Deferred.succeed(held.reached, undefined).pipe(
         Effect.andThen(Deferred.await(held.release)),
         Effect.as(Option.none()),
@@ -432,8 +433,8 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
             yield* status(next, 200);
           }),
           {
-            onHelper: (body) =>
-              body.Cmd?.[0] === "resolve-user"
+            onHelper: (resolved) =>
+              resolved.process.cmd?.[0] === "resolve-user"
                 ? Deferred.succeed(held.reached, undefined).pipe(
                     Effect.andThen(Deferred.await(held.release)),
                     Effect.as(Option.some({ exitCode: 1, logs: "it broke" })),

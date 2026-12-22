@@ -16,6 +16,7 @@ import {
 import { Variables } from "#catalog/Variables.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
+import { envLines } from "#engine/Policy.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
 import { RECIPE_STEPS } from "#lifecycle/RecipeSteps.ts";
@@ -192,8 +193,8 @@ const accepted = <E, R>(call: Effect.Effect<Sent, E, R>) =>
 const serverEnvs = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
   Effect.map(control.created, (made) =>
     Arr.map(
-      Arr.filter(made, ({ body }) => body.Labels[Label.kind] === "server"),
-      ({ id, body }) => ({ id, env: body.Env }),
+      Arr.filter(made, ({ resolved }) => resolved.labels[Label.kind] === "server"),
+      ({ id, resolved }) => ({ id, env: envLines(resolved.process) }),
     ),
   ),
 );
@@ -632,8 +633,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         assert.deepInclude(written, { type: "file", uid: hostUid(1000), gid: hostGid(1000) });
         const control = yield* FakeEngine.FakeEngineControl;
         const made = yield* control.created;
-        const bound = Arr.flatMap(made, ({ body }) =>
-          Arr.filter(body.HostConfig.Mounts, (mount) => mount.Target === "/data/eula.txt"),
+        const bound = Arr.flatMap(made, ({ resolved }) =>
+          Arr.filter(resolved.mounts, (mount) => mount.target === "/data/eula.txt"),
         );
         assert.deepStrictEqual(bound, [], "nothing is mounted over the volume");
 
@@ -669,13 +670,16 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         });
         const control = yield* FakeEngine.FakeEngineControl;
         const made = yield* control.created;
-        const installs = Arr.filter(made, ({ body }) => body.Labels[Label.kind] === "installer");
+        const installs = Arr.filter(
+          made,
+          ({ resolved }) => resolved.labels[Label.kind] === "installer",
+        );
         assert.isNotEmpty(installs);
         assert.isTrue(
-          Arr.every(installs, ({ body }) =>
+          Arr.every(installs, ({ resolved }) =>
             Arr.every(
-              body.HostConfig.Mounts,
-              (mount) => mount.Target !== "/data" || mount.ReadOnly === true,
+              resolved.mounts,
+              (mount) => mount.target !== "/data" || mount.readOnly === true,
             ),
           ),
         );
@@ -826,15 +830,20 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         ]);
         const control = yield* FakeEngine.FakeEngineControl;
         const bodies = yield* control.created;
-        const body = bodies.find((each) => each.body.Labels[Label.unit] === nginx.id)?.body;
-        assert.strictEqual(
-          body?.HostConfig.Tmpfs["/var/cache/nginx"],
-          "rw,noexec,nosuid,nodev,size=67108864,mode=1777",
-        );
-        assert.strictEqual(
-          body?.HostConfig.Tmpfs["/run/nginx"],
-          "rw,noexec,nosuid,nodev,size=16777216,mode=755",
-        );
+        const resolved = bodies.find(
+          (each) => each.resolved.labels[Label.unit] === nginx.id,
+        )?.resolved;
+        const tmpfsAt = (path: string) =>
+          Arr.map(
+            Arr.filter(resolved?.tmpfs ?? [], (entry) => entry.path === path),
+            (entry) => ({ exec: entry.exec, bytes: entry.bytes, mode: entry.mode.toString(8) }),
+          );
+        assert.deepStrictEqual(tmpfsAt("/var/cache/nginx"), [
+          { exec: false, bytes: 67108864, mode: "1777" },
+        ]);
+        assert.deepStrictEqual(tmpfsAt("/run/nginx"), [
+          { exec: false, bytes: 16777216, mode: "755" },
+        ]);
       }),
     ),
   );
@@ -861,11 +870,12 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         const control = yield* FakeEngine.FakeEngineControl;
         const bodyOf = Effect.map(
           control.created,
-          (bodies) => bodies.findLast((each) => each.body.Labels[Label.unit] === app.id)?.body,
+          (bodies) =>
+            bodies.findLast((each) => each.resolved.labels[Label.unit] === app.id)?.resolved,
         );
-        const body = yield* bodyOf;
-        assert.deepStrictEqual(body?.HostConfig.CapAdd, ["CHOWN", "SETUID", "SETGID"]);
-        assert.strictEqual(body?.HostConfig.ShmSize, 256 * MiB);
+        const resolved = yield* bodyOf;
+        assert.deepStrictEqual(resolved?.capabilities, ["CHOWN", "SETUID", "SETGID"]);
+        assert.strictEqual(resolved?.shmBytes, 256 * MiB);
 
         const reordered = yield* node.send(`/v1/units/${app.id}`, {
           method: "PATCH",
@@ -885,8 +895,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         assert.isTrue(cleared.config?.pendingRestart);
         yield* powered(node, app.id, "restart");
         const restarted = yield* bodyOf;
-        assert.deepStrictEqual(restarted?.HostConfig.CapAdd, []);
-        assert.strictEqual(restarted?.HostConfig.ShmSize, 128 * MiB, "a quarter of 512 MiB");
+        assert.deepStrictEqual(restarted?.capabilities, []);
+        assert.strictEqual(restarted?.shmBytes, 128 * MiB, "a quarter of 512 MiB");
 
         const tooBig = yield* refused(
           create(node, {

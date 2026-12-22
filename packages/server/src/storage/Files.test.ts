@@ -74,9 +74,9 @@ const onNode = Effect.fn("onNode")(function* <A, E, R>(
 ) {
   const behaviour = yield* Ref.make(quiet);
   const beforeWorker = yield* Ref.make(noopHook);
-  const workers = TestOps.scriptedWorkers((body) =>
+  const workers = TestOps.scriptedWorkers((resolved) =>
     Effect.gen(function* () {
-      const command = body.Cmd ?? [];
+      const command = resolved.process.cmd ?? [];
       const hook = yield* Ref.get(beforeWorker);
       yield* hook(command);
       const decide = yield* Ref.get(behaviour);
@@ -153,7 +153,11 @@ const twoSavesIntoRoomForOne = Effect.fn("twoSavesIntoRoomForOne")(function* ({
 /** The archive workers created so far, oldest first. */
 const archiveBodies = Effect.flatMap(FakeEngineControl, (control) =>
   Effect.map(control.created, (created) =>
-    Arr.filter(created, ({ body }) => body.Cmd?.[0] === "extract" || body.Cmd?.[0] === "compress"),
+    Arr.filter(
+      created,
+      ({ resolved }) =>
+        resolved.process.cmd?.[0] === "extract" || resolved.process.cmd?.[0] === "compress",
+    ),
   ),
 );
 
@@ -180,9 +184,9 @@ const decodeArchiveJob = Schema.decodeUnknownEffect(Schema.fromJsonString(Archiv
 const archiveJobs = Effect.flatMap(archiveBodies, (bodies) =>
   Effect.forEach(
     bodies,
-    ({ body }) =>
-      Effect.map(Effect.orDie(decodeArchiveJob(body.Cmd?.[1] ?? "")), (input) => ({
-        job: body.Cmd?.[0],
+    ({ resolved }) =>
+      Effect.map(Effect.orDie(decodeArchiveJob(resolved.process.cmd?.[1] ?? "")), (input) => ({
+        job: resolved.process.cmd?.[0],
         input,
       })),
     { concurrency: 1 },
@@ -191,7 +195,11 @@ const archiveJobs = Effect.flatMap(archiveBodies, (bodies) =>
 
 const helperBodies = Effect.flatMap(FakeEngineControl, (control) =>
   Effect.map(control.created, (created) =>
-    Arr.filter(created, ({ body }) => body.Cmd?.[0] === "rename" || body.Cmd?.[0] === "remove"),
+    Arr.filter(
+      created,
+      ({ resolved }) =>
+        resolved.process.cmd?.[0] === "rename" || resolved.process.cmd?.[0] === "remove",
+    ),
   ),
 );
 
@@ -818,12 +826,16 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             });
             const bodies = yield* archiveBodies;
             assert.deepStrictEqual(
-              Arr.map(bodies, ({ body }) => [
-                body.Entrypoint,
-                body.HostConfig.Mounts?.[0]?.ReadOnly,
-                body.User,
+              Arr.map(bodies, ({ resolved }) => [
+                resolved.process.entrypoint,
+                resolved.mounts[0]?.readOnly,
+                resolved.user,
               ]),
-              Arr.makeBy(2, () => [[...AllocoWorker.WORKER_ENTRYPOINT], false, "1000:1000"]),
+              Arr.makeBy(2, () => [
+                [...AllocoWorker.WORKER_ENTRYPOINT],
+                false,
+                { uid: 1000, gid: 1000 },
+              ]),
             );
           }),
         { softQuota },
@@ -1449,15 +1461,17 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           detail: "node: crashed reading /data/a",
         });
         const [rename] = yield* helperBodies;
-        assert.deepInclude(rename?.body, { User: "1000:1000" });
-        assert.strictEqual(rename?.body.HostConfig.NetworkMode, "none");
-        assert.deepStrictEqual(rename?.body.Entrypoint, [...AllocoWorker.WORKER_ENTRYPOINT]);
-        assert.deepStrictEqual(rename?.body.Cmd, [
+        assert.deepStrictEqual(rename?.resolved.user, { uid: 1000, gid: 1000 });
+        assert.strictEqual(rename?.resolved.network.mode, "none");
+        assert.deepStrictEqual(rename?.resolved.process.entrypoint, [
+          ...AllocoWorker.WORKER_ENTRYPOINT,
+        ]);
+        assert.deepStrictEqual(rename?.resolved.process.cmd, [
           "rename",
           '{"exclude":[],"from":"a","to":"b","volume":"/v"}',
         ]);
         assert.deepStrictEqual(
-          Arr.map(rename?.body.HostConfig.Mounts ?? [], (mount) => [mount.Target, mount.ReadOnly]),
+          Arr.map(rename?.resolved.mounts ?? [], (mount) => [mount.target, mount.readOnly]),
           [["/v", false]],
         );
       }),

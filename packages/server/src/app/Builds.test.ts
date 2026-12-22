@@ -13,6 +13,7 @@ import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
+import { envLines } from "#engine/Policy.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -139,17 +140,19 @@ layer(TestStore.platform, { buildPerTest: true })("app/Git builds", (it) => {
           assert.strictEqual(log.status, 200);
           assert.include(Formatter.format(log.json), "fetch fixture echoed");
           const containers = yield* (yield* FakeEngineControl).created;
-          const credentialHolders = containers.filter(({ body }) =>
-            body.Env.includes(`GIT_TOKEN=${marker}`),
+          const credentialHolders = containers.filter(({ resolved }) =>
+            envLines(resolved.process).includes(`GIT_TOKEN=${marker}`),
           );
           assert.lengthOf(credentialHolders, 1);
           const surfaces = {
-            metadata: containers.map(({ body, ...other }) => {
-              const { Env, ...metadata } = body;
+            metadata: containers.map(({ resolved, ...other }) => {
+              const { env: _env, ...process } = resolved.process;
+              // The env as the process sees it: Redacted would print the same whatever it held.
               return {
                 ...other,
-                ...metadata,
-                Env: Env.filter((entry) => entry !== `GIT_TOKEN=${marker}`),
+                ...resolved,
+                process,
+                env: envLines(resolved.process).filter((entry) => entry !== `GIT_TOKEN=${marker}`),
               };
             }),
             integration,
@@ -164,9 +167,9 @@ layer(TestStore.platform, { buildPerTest: true })("app/Git builds", (it) => {
           }
         }),
         {
-          onHelper: (body) =>
+          onHelper: (resolved) =>
             Effect.succeed(
-              body.Env.includes(`GIT_TOKEN=${marker}`)
+              envLines(resolved.process).includes(`GIT_TOKEN=${marker}`)
                 ? Option.some({
                     exitCode: 0,
                     logs: `fetch fixture echoed ${marker}\n${COMMIT_PREFIX}${"a".repeat(40)}\n`,

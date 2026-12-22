@@ -117,10 +117,8 @@ layer(TestStore.platform, { buildPerTest: true })("address release", (it) => {
         const engine = yield* FakeEngineControl;
         const bindings = Effect.fn("AddressRelease.bindings")(function* (unit: string) {
           const made = yield* engine.created;
-          const last = made.findLast((body) => body.body.Labels[Label.unit] === unit);
-          return Object.values(last?.body.HostConfig.PortBindings ?? {}).flatMap((bound) =>
-            bound.map((binding) => binding.HostPort),
-          );
+          const last = made.findLast((one) => one.resolved.labels[Label.unit] === unit);
+          return (last?.resolved.ports ?? []).map((port) => String(port.hostPort));
         });
         const first = yield* created(node, "first");
         const ports = yield* node

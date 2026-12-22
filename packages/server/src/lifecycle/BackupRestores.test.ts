@@ -831,15 +831,21 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       ]);
       const control = yield* FakeEngineControl;
       const created = yield* control.created;
-      const restoring = Arr.findFirst(created, (body) => body.body.Cmd?.[0] === "restore").pipe(
-        Option.map((found) => found.body),
+      const restoring = Arr.findFirst(
+        created,
+        (made) => made.resolved.process.cmd?.[0] === "restore",
+      ).pipe(
+        Option.map((found) => found.resolved),
         Option.getOrUndefined,
       );
       const worker = yield* present(restoring);
-      assert.deepStrictEqual(worker.Entrypoint, AllocoWorker.WORKER_ENTRYPOINT);
-      assert.strictEqual(worker.User, `${scene.volume.owner?.uid}:${scene.volume.owner?.gid}`);
+      assert.deepStrictEqual(worker.process.entrypoint, AllocoWorker.WORKER_ENTRYPOINT);
+      assert.strictEqual(
+        `${worker.user.uid}:${worker.user.gid}`,
+        `${scene.volume.owner?.uid}:${scene.volume.owner?.gid}`,
+      );
       assert.deepStrictEqual(
-        Arr.map(worker.HostConfig.Mounts, (mount) => [mount.Target, mount.ReadOnly]),
+        Arr.map(worker.mounts, (mount) => [mount.target, mount.readOnly]),
         [
           ["/v", false],
           ["/in", true],
@@ -1205,23 +1211,26 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       assert.strictEqual(restored.state, "done");
       const control = yield* FakeEngineControl;
       const created = yield* control.created;
-      const restoreWorkers = Arr.filter(created, (item) => item.body.Cmd?.[0] === "restore");
+      const restoreWorkers = Arr.filter(
+        created,
+        (item) => item.resolved.process.cmd?.[0] === "restore",
+      );
       assert.isAbove(restoreWorkers.length, 0);
       const worker = restoreWorkers.at(-1);
-      assert.strictEqual(worker?.body.User, "0:0");
-      assert.deepStrictEqual(worker?.body.HostConfig.CapAdd, ["CHOWN", "DAC_OVERRIDE"]);
-      assert.notInclude(worker?.body.HostConfig.CapAdd ?? [], "FOWNER");
+      assert.deepStrictEqual(worker?.resolved.user, { uid: 0, gid: 0 });
+      assert.deepStrictEqual(worker?.resolved.capabilities, ["CHOWN", "DAC_OVERRIDE"]);
+      assert.notInclude(worker?.resolved.capabilities ?? [], "FOWNER");
       const jobs = yield* Ref.get(scene.script.restoreJobs);
       assert.deepInclude(jobs.at(-1), { shared: { ownerUid: 1000, shareGid: 2000 } });
       // Every copy, the safety backup's included, reads as root with only DAC_READ_SEARCH.
-      const copies = Arr.filter(created, (item) => item.body.Cmd?.[0] === "backup");
+      const copies = Arr.filter(created, (item) => item.resolved.process.cmd?.[0] === "backup");
       assert.isAbove(copies.length, 1);
       for (const copy of copies) {
-        assert.strictEqual(copy.body.User, "0:0");
-        assert.deepStrictEqual(copy.body.HostConfig.CapAdd, ["DAC_READ_SEARCH"]);
-        assert.isTrue(copy.body.HostConfig.ReadonlyRootfs);
-        const volume = Arr.findFirst(copy.body.HostConfig.Mounts, (m) => m.Target === "/v");
-        assert.isTrue(Option.isSome(volume) && volume.value.ReadOnly === true);
+        assert.deepStrictEqual(copy.resolved.user, { uid: 0, gid: 0 });
+        assert.deepStrictEqual(copy.resolved.capabilities, ["DAC_READ_SEARCH"]);
+        // Every container's root is read-only, a helper's too: engine/Hardening.test.ts.
+        const volume = Arr.findFirst(copy.resolved.mounts, (m) => m.target === "/v");
+        assert.isTrue(Option.isSome(volume) && volume.value.readOnly === true);
       }
     }),
   );

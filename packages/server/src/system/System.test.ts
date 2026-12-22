@@ -23,6 +23,7 @@ import { BackupStoreError } from "#backup-store/Errors.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
+import { envLines } from "#engine/Policy.ts";
 import { CaddyContainer, inspectedStateOf, specOf } from "#gateway/CaddyContainer.ts";
 import { FakeCaddyControl } from "#gateway/FakeCaddy.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -549,7 +550,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
 
   const gatewayBodies = Effect.map(
     Effect.flatMap(FakeEngineControl, (control) => control.created),
-    Arr.filter((created) => created.body.Labels[Label.kind] === "gateway"),
+    Arr.filter((created) => created.resolved.labels[Label.kind] === "gateway"),
   );
 
   it.effect("creates one hardened gateway on the host's network, then leaves it be", () =>
@@ -574,20 +575,18 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
             const [created] = yield* gatewayBodies;
             assert.isDefined(created);
             if (created === undefined) return;
-            const host = created.body.HostConfig;
-            assert.strictEqual(host.NetworkMode, "host");
-            assert.deepStrictEqual(host.RestartPolicy, { Name: "always" });
-            assert.isUndefined(host.Sysctls);
-            assert.deepStrictEqual(host.CapDrop, ["ALL"]);
-            assert.deepStrictEqual(host.CapAdd, ["NET_BIND_SERVICE"]);
-            assert.isTrue(host.ReadonlyRootfs);
-            assert.include(host.SecurityOpt, "no-new-privileges=true");
-            assert.isUndefined(created.body.NetworkingConfig);
-            assert.include(created.body.Env.join("\n"), "CADDY_ADMIN=unix/");
-            assert.deepStrictEqual(created.body.Cmd, ["caddy", "run", "--resume"]);
+            const { resolved } = created;
+            // Every capability dropped first, on a read-only root: engine/Hardening.test.ts.
+            assert.deepStrictEqual(resolved.network, { mode: "host" });
+            assert.strictEqual(resolved.restart, "always");
+            assert.deepStrictEqual(resolved.sysctls, {});
+            assert.deepStrictEqual(resolved.capabilities, ["NET_BIND_SERVICE"]);
+            assert.isTrue(resolved.noNewPrivileges);
+            assert.include(envLines(resolved.process).join("\n"), "CADDY_ADMIN=unix/");
+            assert.deepStrictEqual(resolved.process.cmd, ["caddy", "run", "--resume"]);
             assert.sameMembers(
-              Arr.map(host.Mounts, (mount) => mount.Target),
-              ["/data", "/config", ...Arr.map(host.Mounts.slice(2), (mount) => mount.Source)],
+              Arr.map(resolved.mounts, (mount) => mount.target),
+              ["/data", "/config", ...Arr.map(resolved.mounts.slice(2), (mount) => mount.source)],
             );
             const pushed = yield* appliedCount;
             assert.isAbove(pushed, before);

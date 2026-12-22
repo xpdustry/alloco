@@ -317,23 +317,16 @@ describe("worker/WorkerRunner", () => {
         const control = yield* FakeEngine.FakeEngineControl;
         yield* runner.create(request({ kind: "hand-over", user: undefined }));
         const [created] = yield* control.created;
-        const host = created?.body.HostConfig;
-        assert.deepStrictEqual(host?.CapDrop, ["ALL"]);
-        assert.deepStrictEqual(host?.CapAdd, ["CHOWN", "DAC_READ_SEARCH"]);
-        assert.isTrue(host?.ReadonlyRootfs);
-        assert.strictEqual(host?.NetworkMode, "none");
-        assert.strictEqual(host?.RestartPolicy.Name, "no");
-        assert.deepStrictEqual(host?.Mounts, [
-          {
-            Type: "volume",
-            Source: "alloco.test.vol",
-            Target: "/v",
-            ReadOnly: false,
-            VolumeOptions: { NoCopy: true },
-          },
+        const resolved = created?.resolved;
+        // Every capability dropped first, on a read-only root, NoCopy volumes: engine/Hardening.test.ts.
+        assert.deepStrictEqual(resolved?.capabilities, ["CHOWN", "DAC_READ_SEARCH"]);
+        assert.strictEqual(resolved?.network.mode, "none");
+        assert.strictEqual(resolved?.restart, "never");
+        assert.deepStrictEqual(resolved?.mounts, [
+          { kind: "volume", source: "alloco.test.vol", target: "/v", readOnly: false },
         ]);
-        assert.strictEqual(created?.body.User, "0:0");
-        assert.strictEqual(created?.body.Labels[Label.kind], "helper");
+        assert.deepStrictEqual(resolved?.user, { uid: 0, gid: 0 });
+        assert.strictEqual(created?.resolved.labels[Label.kind], "helper");
       }),
     ),
   );

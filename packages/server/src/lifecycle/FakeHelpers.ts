@@ -2,7 +2,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import { EXIT_REFUSED } from "#worker/contained/Protocol.ts";
 
@@ -12,10 +12,10 @@ const PROBED = `${SECCOMP_GUARD_OK_LINE}\n${AllocoWorker.RESULT_PREFIX}{"status"
 
 /** Simulates successful exits for build workers and `probe` workers on the fake engine. */
 export const succeeded = (
-  body: CreateBody,
+  resolved: Resolved,
 ): Option.Option<{ readonly exitCode: number; readonly logs: string }> =>
-  Option.orElse(FakeBuildKit.succeeded(body), () =>
-    AllocoWorker.isWorker(body.Entrypoint) && body.Cmd?.[0] === "probe"
+  Option.orElse(FakeBuildKit.succeeded(resolved), () =>
+    AllocoWorker.isWorker(resolved.process.entrypoint) && resolved.process.cmd?.[0] === "probe"
       ? Option.some({ exitCode: 0, logs: PROBED })
       : Option.none(),
   );
@@ -26,10 +26,10 @@ const REFUSED_REPLACING = `${AllocoWorker.RESULT_PREFIX}{"status":"refused","det
 
 /** Simulates a no-replace extraction conflict (matching `worker/contained/NoReplace.test.ts`). */
 export const refusesReplacing = (
-  body: CreateBody,
+  resolved: Resolved,
 ): Option.Option<{ readonly exitCode: number; readonly logs: string }> =>
-  AllocoWorker.isWorker(body.Entrypoint) &&
-  body.Cmd?.[0] === "extract" &&
-  Option.exists(decodeExtract(body.Cmd[1]), (job) => !job.replace)
+  AllocoWorker.isWorker(resolved.process.entrypoint) &&
+  resolved.process.cmd?.[0] === "extract" &&
+  Option.exists(decodeExtract(resolved.process.cmd[1]), (job) => !job.replace)
     ? Option.some({ exitCode: EXIT_REFUSED, logs: REFUSED_REPLACING })
     : Option.none();

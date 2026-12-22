@@ -86,12 +86,12 @@ const footprint = Effect.gen(function* () {
 const liveCpu = Effect.gen(function* () {
   const control = yield* FakeEngineControl;
   const created = yield* control.created;
-  const servers = Arr.filter(created, ({ body }) => body.Labels[Label.kind] === "server");
+  const servers = Arr.filter(created, ({ resolved }) => resolved.labels[Label.kind] === "server");
   return yield* Effect.forEach(
     servers,
     ({ id }) =>
-      Effect.map(control.resourcesOf(id), (resources) =>
-        Math.round((resources.CpuQuota / resources.CpuPeriod) * 1000),
+      Effect.map(control.limitsOf(id), (limits) =>
+        Math.round((limits.cpuQuotaMicros / limits.cpuPeriodMicros) * 1000),
       ),
     { concurrency: 1 },
   );

@@ -13,6 +13,7 @@ import { TOKEN } from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
 import { Variables } from "#catalog/Variables.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import { envLines } from "#engine/Policy.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -114,7 +115,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         yield* (yield* UnitReconciler).start(world.admin, unit.id);
         yield* TestLifecycle.started(unit.id);
         const [created] = yield* (yield* FakeEngineControl).created;
-        const env = created?.body.Env ?? [];
+        const env = created === undefined ? [] : envLines(created.resolved.process);
         assert.includeMembers(
           [...env],
           [
@@ -158,7 +159,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         yield* TestLifecycle.started(unit.id);
         const latest = (yield* (yield* FakeEngineControl).created).at(-1);
         assert.includeMembers(
-          [...(latest?.body.Env ?? [])],
+          [...(latest === undefined ? [] : envLines(latest.resolved.process))],
           ["ALLOCO_PORT_GAME_WEB=30080", "ALLOCO_DOMAIN=www.example.com"],
         );
         const moved = yield* TestLifecycle.recipeRevision(RECIPE.replace("game-web", "public"));
@@ -218,7 +219,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
           yield* reconciler.restart(world.admin, plain);
           yield* TestLifecycle.started(plain);
           const latest = (yield* (yield* FakeEngineControl).created).at(-1);
-          assert.include(latest?.body.Env ?? [], "ALLOCO_ORG=Renamed");
+          assert.include(
+            latest === undefined ? [] : envLines(latest.resolved.process),
+            "ALLOCO_ORG=Renamed",
+          );
           const settled = yield* reasons(plain);
           assert.deepStrictEqual(settled, []);
         }),
@@ -322,7 +326,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         yield* (yield* UnitReconciler).start(world.admin, unit.id);
         yield* TestLifecycle.started(unit.id);
         const [created] = yield* (yield* FakeEngineControl).created;
-        const env = created?.body.Env ?? [];
+        const env = created === undefined ? [] : envLines(created.resolved.process);
         assert.include(env, "ALLOCO_DOMAIN=play.example.com");
         assert.isFalse(env.some((line) => line.startsWith("ALLOCO_URL=")));
         const content = yield* TestLifecycle.onHost(

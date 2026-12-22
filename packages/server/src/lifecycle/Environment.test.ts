@@ -15,6 +15,7 @@ import { Variables } from "#catalog/Variables.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
 import { ContainerId, type EnvValue } from "#engine/Objects.ts";
+import { envLines } from "#engine/Policy.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import type * as Steps from "#ops/Steps.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
@@ -56,7 +57,10 @@ const set = (key: string, value: string, kind: "value" | "secret" = "value") =>
 /** Each container made so far: its environment, and the spec hash it is labelled with. */
 const createdBodies = Effect.flatMap(FakeEngineControl, (control) =>
   Effect.map(control.created, (bodies) =>
-    Arr.map(bodies, ({ body }) => ({ env: [...body.Env].sort(), spec: body.Labels[Label.spec] })),
+    Arr.map(bodies, ({ resolved }) => ({
+      env: [...envLines(resolved.process)].sort(),
+      spec: resolved.labels[Label.spec],
+    })),
   ),
 );
 
