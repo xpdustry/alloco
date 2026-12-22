@@ -177,14 +177,19 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
 
   it.effect("keeps nothing of an upload whose sender hangs up before it is whole", () =>
     onNode(function* (scene) {
+      const halfSent = yield* Deferred.make<void>();
       const sending = yield* uploading(scene, {
         declaredBytes: ARCHIVE.byteLength * 2,
-        body: Stream.concat(bodyOf(ARCHIVE), Stream.never),
+        body: Stream.concat(
+          bodyOf(ARCHIVE),
+          Stream.concat(
+            Stream.fromEffectDrain(Deferred.succeed(halfSent, undefined)),
+            Stream.never,
+          ),
+        ),
       }).pipe(Effect.forkChild);
-      yield* uploads.pipe(
-        Effect.tap(() => Effect.yieldNow),
-        Effect.repeat({ until: (rows) => rows.length > 0, times: 200 }),
-      );
+      yield* Deferred.await(halfSent);
+      yield* expectValue(uploads, [["running", null, ARCHIVE.byteLength * 2, 1, 1]]);
       yield* Fiber.interrupt(sending);
       yield* expectValue(uploads, []);
       yield* expectValue(storedOf(scene), []);
