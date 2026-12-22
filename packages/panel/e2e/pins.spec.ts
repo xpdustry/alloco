@@ -28,3 +28,16 @@ test("shows a project pinned in one browser in another, live", async ({ page, no
     await elsewhere.close();
   }
 });
+
+test("says where an unpinned console went, and pins it back on Undo", async ({ page, node }) => {
+  await page.goto(node.paperPath);
+  const unpin = page.getByRole("button", { name: "Unpin from overview" });
+  await unpin.click();
+  await expect(unpin).toHaveCount(0);
+  const toast = page.getByText("It's still in the Console tab.");
+  await expect(toast).toBeVisible();
+  await expect(page.locator('[data-section-nav] [data-section="console"]')).toBeFocused();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(unpin).toBeVisible();
+  await expect(toast).toHaveCount(0);
+});

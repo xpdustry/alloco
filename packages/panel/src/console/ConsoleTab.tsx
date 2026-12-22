@@ -33,6 +33,7 @@ import { Button } from "../ui/Button.tsx";
 import { Pane, PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
+import { leaveInPlace } from "../ui/leaveInPlace.ts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,6 +45,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input
 import { Input } from "../ui/shadcn/input.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Clock, dayHeading, Time, useNow } from "../ui/Time.tsx";
+import { toast } from "../ui/Toaster.tsx";
 import { useKeyboardOpen } from "../ui/viewport.ts";
 import { SavedLogs, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
@@ -648,13 +650,32 @@ export const afterCleared = <T,>(
     ? items
     : items.filter((item) => last(item) > cleared.seq);
 
-function PinToggle({ unit }: { readonly unit: Schemas["Unit"] }) {
-  const [pinned, toggle] = useConsolePin(unit);
+/**
+ * Unpinning takes the console off the overview: it fades out of its place, and the toast says where
+ * it still is, its tab, which takes the focus the pin button had. Undo pins it back.
+ */
+function PinToggle({
+  unit,
+  pane,
+}: {
+  readonly unit: Schemas["Unit"];
+  readonly pane: RefObject<HTMLDivElement | null>;
+}) {
+  const [pinned, toggle, setPinned] = useConsolePin(unit);
+  const unpin = async () => {
+    await leaveInPlace(pane.current, () => setPinned(false));
+    document.querySelector<HTMLElement>('[data-section-nav] [data-section="console"]')?.focus();
+    const { label } = consoleOf(unit);
+    toast("info", `${label} unpinned`, `It's still in the ${label} tab.`, {
+      label: "Undo",
+      onClick: () => setPinned(true),
+    });
+  };
   return (
     <ViewToggle
       pressed={pinned}
       label={pinned ? "Unpin from overview" : "Pin to overview"}
-      onToggle={toggle}
+      onToggle={pinned ? () => void unpin() : toggle}
     >
       <Pin className={pinned ? "text-warning-foreground" : undefined} />
     </ViewToggle>
@@ -677,8 +698,9 @@ export function ConsolePreview({
   const message = consoleNotice(status, notice);
   const recent = lines.length > 100 ? lines.slice(-100) : lines;
   const from = recent === lines ? undefined : recent[0]?.seq;
+  const pane = useRef<HTMLDivElement>(null);
   return (
-    <Pane className="min-w-0 overflow-hidden">
+    <Pane ref={pane} className="min-w-0 overflow-hidden">
       <PaneBar className="justify-between gap-1">
         <h2 aria-label={consoleOf(unit).label} className="min-w-0 flex-1 text-sm font-medium">
           <Link
@@ -697,7 +719,7 @@ export function ConsolePreview({
         </h2>
         <div className="flex toolbar-icons">
           <LogToggles look={look} />
-          <PinToggle unit={unit} />
+          <PinToggle unit={unit} pane={pane} />
         </div>
       </PaneBar>
       {message === null ? null : (

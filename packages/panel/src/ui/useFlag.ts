@@ -52,7 +52,11 @@ const useStored = (key: string) =>
 export const useFlag = (key: string, fallback: boolean) => {
   const value = useStored(key);
   const on = value === null ? fallback : value === "on";
-  return [on, () => store(key, on ? "off" : "on")] as const;
+  return [
+    on,
+    () => store(key, on ? "off" : "on"),
+    (next: boolean) => store(key, next ? "on" : "off"),
+  ] as const;
 };
 
 /** A length in whole pixels, or `null` until someone picks one. */

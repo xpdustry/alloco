@@ -47,7 +47,16 @@ const add = (tone: ToastTone, title: string, detail?: string, action?: ToastActi
     onRemove: () => repeats.delete(id),
     ...(action === undefined
       ? {}
-      : { actionProps: { children: action.label, onClick: action.onClick } }),
+      : {
+          // Done once taken: an undone change leaves nothing to say.
+          actionProps: {
+            children: action.label,
+            onClick: () => {
+              action.onClick();
+              manager.close(id);
+            },
+          },
+        }),
   });
 };
 
