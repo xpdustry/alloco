@@ -14,6 +14,7 @@ import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
 import { metaOf } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
 import { useShellDialog } from "../navigation/ShellDialogs.tsx";
+import { WorkspaceSwitch } from "../navigation/WorkspaceSwitch.tsx";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { useProjectPins, useTogglePin } from "../pins/pins.ts";
@@ -297,6 +298,18 @@ function ProjectView({
       }
       up={metaOf({ page: "project", org, project: project.id, tab }).parent}
       phone={{
+        title: (
+          <WorkspaceSwitch org={org} project={project.id} name={project.name}>
+            {project.name}
+            {pinned ? (
+              <Pin
+                role="img"
+                aria-label="Pinned"
+                className="ml-1.5 inline size-3.5 align-baseline"
+              />
+            ) : null}
+          </WorkspaceSwitch>
+        ),
         meta: (
           <FactLine>
             <span className="truncate">

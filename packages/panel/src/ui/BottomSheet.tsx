@@ -1,5 +1,5 @@
 import { Drawer } from "@base-ui/react/drawer";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { useShell } from "../navigation/shell.ts";
 import { autofocusIn } from "./autofocus.ts";
@@ -8,6 +8,7 @@ import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.tsx";
 import { ScrollArea } from "./ScrollArea.tsx";
+import { attachSheetDrag } from "./sheetDrag.ts";
 
 /** Choose the surface at open so rotating a phone preserves the draft, focus and scroll. */
 export const usePhoneSheet = (open: boolean) => {
@@ -89,12 +90,30 @@ export function BottomSheet({
   readonly children: ReactNode;
 }) {
   const popup = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState<HTMLDivElement | null>(null);
   const actions = useBackClose<Drawer.Root.Actions>(open);
+  const canDismiss = useEffectEvent(() => dismissible);
+  const dismiss = useEffectEvent(() => actions.current?.close());
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- follows the finger on the sheet the portal mounted, until it unmounts.
+  useEffect(() => {
+    if (shown === null || header.current === null || content.current === null) return;
+    return attachSheetDrag(
+      {
+        sheet: shown,
+        handle: header.current,
+        body: content.current,
+        backdrop: () => backdrop.current,
+      },
+      { dismissible: canDismiss, dismiss },
+    );
+  }, [shown]);
   return (
     <Drawer.Root
       open={open}
       actionsRef={actions}
-      swipeDirection="down"
       disablePointerDismissal={!dismissible}
       onOpenChange={(next, details) => {
         if (next) return;
@@ -106,10 +125,20 @@ export function BottomSheet({
       }}
     >
       <Drawer.Portal>
-        <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none starting:opacity-0" />
-        <Drawer.Viewport className="fixed inset-x-0 phone-sheet-viewport z-50 flex items-end">
+        <Drawer.Backdrop
+          ref={backdrop}
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none starting:opacity-0"
+        />
+        {/* The sheet follows the finger itself (sheetDrag.ts), not Base UI's swipe. */}
+        <Drawer.Viewport
+          data-base-ui-swipe-ignore=""
+          className="fixed inset-x-0 phone-sheet-viewport z-50 flex items-end"
+        >
           <Drawer.Popup
-            ref={popup}
+            ref={(element) => {
+              popup.current = element;
+              setShown(element);
+            }}
             inert={!open}
             data-slot="sheet-content"
             data-side="bottom"
@@ -129,7 +158,7 @@ export function BottomSheet({
             )}
           >
             <header
-              data-base-ui-swipe-ignore={dismissible ? undefined : ""}
+              ref={header}
               className="shrink-0 touch-none px-4 pt-2 select-none tight:not-focus-within:hidden"
             >
               <div
@@ -157,7 +186,7 @@ export function BottomSheet({
               ) : null}
             </header>
             <Drawer.Content
-              data-base-ui-swipe-ignore=""
+              ref={content}
               className={cn(
                 "flex min-h-0 flex-auto",
                 size === "search" ? "search-body" : "flex-col",

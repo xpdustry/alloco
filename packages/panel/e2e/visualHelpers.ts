@@ -130,7 +130,16 @@ export const checkTaskSurface = async (dialog: Locator) => {
         const rect = el.getBoundingClientRect();
         const view = visualViewport;
         const top = view?.offsetTop ?? 0;
-        const bottom = top + (view?.height ?? innerHeight);
+        // Chromium's keyboard lies over the page instead of shrinking the visual viewport.
+        const keyboard = "virtualKeyboard" in navigator ? navigator.virtualKeyboard : null;
+        const covered =
+          document.documentElement.dataset["keyboardFollows"] !== undefined &&
+          keyboard instanceof EventTarget &&
+          "boundingRect" in keyboard &&
+          keyboard.boundingRect instanceof DOMRectReadOnly
+            ? keyboard.boundingRect.height
+            : 0;
+        const bottom = top + (view?.height ?? innerHeight) - covered;
         const issues: string[] = [];
         if (!el.contains(document.activeElement)) issues.push("focus escaped");
         if (

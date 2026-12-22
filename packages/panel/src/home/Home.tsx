@@ -9,6 +9,7 @@ import { answered } from "../api/remote.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { useShell } from "../navigation/shell.ts";
 import { useShellDialog } from "../navigation/ShellDialogs.tsx";
+import { WorkspaceSwitch } from "../navigation/WorkspaceSwitch.tsx";
 import { pinnedFirst, useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { lookOf } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
@@ -378,6 +379,12 @@ function FleetPage({
       artwork="workspace"
       description={failed ? undefined : counts}
       phone={{
+        title:
+          name === undefined ? undefined : (
+            <WorkspaceSwitch org={org} name={name}>
+              {name}
+            </WorkspaceSwitch>
+          ),
         meta: failed ? null : <FleetCounts summaries={revealed ? all : undefined} />,
         actions: <AlertsBell org={org} round />,
       }}

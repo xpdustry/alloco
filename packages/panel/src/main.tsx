@@ -7,6 +7,7 @@ import { reloadOnMissingChunk } from "./api/build.ts";
 import { healthzQuery } from "./api/client.ts";
 import { createQueryClient } from "./api/queryClient.ts";
 import { App } from "./App.tsx";
+import { watchInstall } from "./navigation/install.ts";
 import { syncPalette } from "./ui/theme.ts";
 import { watchViewport } from "./ui/viewport.ts";
 
@@ -21,6 +22,7 @@ if (root === null) {
 }
 
 watchViewport();
+watchInstall();
 
 const client = createQueryClient();
 // Notes the build this page came with now: a phone shows nothing that reads it, and would take the

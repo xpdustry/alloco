@@ -52,6 +52,7 @@ import { placeholdersOf } from "./codeTemplates.ts";
 import { adoptEditorStyles, codeTheme } from "./codeTheme.ts";
 import { external, numberedLines, windowOf, type CodeWindow } from "./codeWindow.ts";
 import { echoed, emit } from "./echoes.ts";
+import { onKeyboardFrame } from "./viewport.ts";
 
 /** What a toolbar outside the editor can ask of it. */
 export interface CodeHandle {
@@ -489,7 +490,7 @@ export function CodeMirrorEditor(props: Props) {
     return mount(parent);
   }, []);
 
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the caret or the current match in view when the phone keyboard resizes the viewport.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the caret or the current match in view when the phone keyboard resizes the viewport or the frame.
   useEffect(() => {
     const viewport = window.visualViewport;
     if (!viewport) return;
@@ -504,9 +505,11 @@ export function CodeMirrorEditor(props: Props) {
       });
     };
     viewport.addEventListener("resize", resize);
+    const unframe = onKeyboardFrame(resize);
     return () => {
       cancelAnimationFrame(frame);
       viewport.removeEventListener("resize", resize);
+      unframe();
     };
   }, [open]);
 

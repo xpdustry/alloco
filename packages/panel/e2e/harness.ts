@@ -250,7 +250,15 @@ export const boxOf = async (locator: Locator) => {
   return box!;
 };
 
-/** Simulates a soft keyboard shrinking and panning only the visual viewport, or closes it with `null`. */
+/** Whether the page lays Chromium's keyboard over itself (ui/viewport.ts), which never pans it. */
+export const followsKeyboard = (page: Page) =>
+  page.evaluate(() => document.documentElement.dataset["keyboardFollows"] !== undefined);
+
+/**
+ * Simulates a soft keyboard that leaves `visible` of the page, or closes it with `null`. Chromium
+ * lays it over the page and says how tall it is (VirtualKeyboard API), leaving `top` at 0; elsewhere
+ * it shrinks and pans only the visual viewport.
+ */
 export const setSimulatedKeyboard = async (
   page: Page,
   visible: { readonly height: number; readonly top?: number } | null,
@@ -258,6 +266,18 @@ export const setSimulatedKeyboard = async (
   await page.evaluate((next) => {
     const view = window.visualViewport;
     if (view === null) return;
+    const keyboard = "virtualKeyboard" in navigator ? navigator.virtualKeyboard : null;
+    if (
+      document.documentElement.dataset["keyboardFollows"] !== undefined &&
+      keyboard instanceof EventTarget
+    ) {
+      const layout = document.documentElement.clientHeight;
+      const covered = next === null ? 0 : Math.max(0, layout - (next.top ?? 0) - next.height);
+      const rect = new DOMRect(0, layout - covered, innerWidth, covered);
+      Object.defineProperty(keyboard, "boundingRect", { value: rect, configurable: true });
+      keyboard.dispatchEvent(new Event("geometrychange"));
+      return;
+    }
     if (next === null) {
       Reflect.deleteProperty(view, "height");
       Reflect.deleteProperty(view, "offsetTop");

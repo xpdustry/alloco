@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, ChevronsUpDown, LogOut, Palette } from "lucide-react";
+import { ChevronRight, ChevronsUpDown, Download, LogOut, Palette } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 
 import { useSignOut } from "../api/auth.ts";
@@ -19,6 +19,7 @@ import { Skeleton } from "../ui/shadcn/skeleton.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { palettes, usePalette } from "../ui/theme.ts";
 import { Tile } from "../ui/Tile.tsx";
+import { useInstall } from "./install.ts";
 import { Link } from "./Link.tsx";
 import { holdsOnNode } from "./me.ts";
 import { PresenceLine, Release } from "./NodeStatus.tsx";
@@ -32,6 +33,7 @@ import {
   type SettingsItem,
 } from "./SettingsNav.tsx";
 import { useShell } from "./shell.ts";
+import { useShellDialog } from "./ShellDialogs.tsx";
 import { ThemeChoices, ThemeSwatch } from "./ThemeMenu.tsx";
 
 const CARD = "rounded-xl bg-card ring-1 ring-foreground/10";
@@ -128,6 +130,30 @@ function ThemeRow() {
   );
 }
 
+/** Offered only where the browser can install the panel and it is not already running installed. */
+function InstallRow() {
+  const install = useInstall();
+  const openDialog = useShellDialog();
+  if (install === null) return null;
+  return (
+    <li>
+      <button
+        type="button"
+        aria-haspopup={install.kind === "ios" ? "dialog" : undefined}
+        onClick={
+          install.kind === "ios" ? () => openDialog({ kind: "install-help" }) : install.install
+        }
+        className={ROW}
+      >
+        <Tile>
+          <Download />
+        </Tile>
+        <span className="min-w-0 flex-1 truncate">Install app</span>
+      </button>
+    </li>
+  );
+}
+
 function SignOut() {
   const signOut = useSignOut();
   return (
@@ -180,7 +206,12 @@ function Hub({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | n
                 {items.map((item) => (
                   <ItemRow key={item.id} item={item} aside={asideOf(item)} />
                 ))}
-                {scope === "you" ? <ThemeRow /> : null}
+                {scope === "you" ? (
+                  <>
+                    <ThemeRow />
+                    <InstallRow />
+                  </>
+                ) : null}
               </Group>
             ))}
             <SignOut />
