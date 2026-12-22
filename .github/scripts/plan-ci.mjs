@@ -25,7 +25,21 @@ const unique = (files) => [...new Set(files)].sort((a, b) => a.localeCompare(b))
 // The selectors are Vitest file filters. Only known test entrypoints qualify.
 // A missing test (including the old side of a rename) must not disappear into a filter.
 export function plan(files, exists = NodeFS.existsSync) {
-  return files.length ? affected(files, exists) : full;
+  return files.length ? withoutBrowser(affected(files, exists), files) : full;
+}
+
+// The browser suite drives the built panel against a node over fakes. It sees the server
+// through its API, the fakes and what the panel's types are generated from. Anything else
+// outside the server package but docs (the panel, the contract, dependencies, CI) keeps it.
+const browserInput = (file) =>
+  file.startsWith("packages/server/src/api/") ||
+  (!file.startsWith("packages/server/") && !file.endsWith(".md")) ||
+  /^packages\/server\/src\/(?:[\w-]+\/)*(?:ServeFake|Fake\w*)\.ts$/u.test(file);
+
+// A pull request that changes only server code past the API leaves the panel to master,
+// which runs everything.
+function withoutBrowser(jobs, files) {
+  return jobs.smoke && !files.some(browserInput) ? { ...jobs, smoke: false } : jobs;
 }
 
 function selection(file, exists) {
@@ -191,9 +205,10 @@ export function sincePrevious(jobs, previous, cwd = NodeProcess.cwd()) {
     if (merged && !delta.length) console.log("Master has the tree tested in " + previous.url);
     // Compare CI inputs to the tested tree, including deletions and base changes.
     if (delta.some((file) => file.startsWith(".github/"))) return jobs;
+    const changed = affected(delta, (file) => NodeFS.existsSync(NodePath.join(cwd, file)));
     return incremental(
       jobs,
-      affected(delta, (file) => NodeFS.existsSync(NodePath.join(cwd, file))),
+      merged ? changed : withoutBrowser(changed, delta),
       passed,
       // A PR keeps static checks and builds tied to its own run. Master builds
       // nothing it publishes, so the exact green tree needs nothing more.
