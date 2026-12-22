@@ -67,7 +67,7 @@ const MAX_LINES = 2000;
 const MAX_TEXT = 2 * 1024 * 1024;
 /** How far back a reader may load while scrolled up, in lines and text. */
 export const HISTORY_LINES = 20_000;
-const HISTORY_TEXT = 16 * 1024 * 1024;
+export const HISTORY_TEXT = 16 * 1024 * 1024;
 /** Older lines one scroll-up loads. */
 export const OLDER_PAGE = 1000;
 const MAX_HOLES = 64;
@@ -393,7 +393,9 @@ export class ConsoleConnection {
   readonly loadOlder = () => {
     const { lines, older } = this.#snapshot;
     const oldest = lines[0]?.seq;
-    if (oldest === undefined || older === "loading" || older === "start") return;
+    if (oldest === undefined || older === "loading" || older === "start" || older === "capped") {
+      return;
+    }
     if (oldest <= 1) {
       this.#update({ older: "start" });
       return;
@@ -404,23 +406,34 @@ export class ConsoleConnection {
     }
     const stop = new AbortController();
     this.#older = stop;
+    // Kept from now: live lines landing while this reads must not push out the line it reads
+    // before, or the page would join the rest with a silent gap.
+    const keep = this.#keep;
+    this.#keep = HISTORY;
     this.#update({ older: "loading" });
     const limit = Math.min(OLDER_PAGE, HISTORY_LINES - lines.length);
     void this.#readBefore(this.unit, oldest, limit, stop.signal).then((output) => {
       if (this.#older !== stop) return;
       this.#older = undefined;
       if (output === undefined) {
+        this.#keep = keep;
         this.#update({ older: "failed" });
         return;
       }
-      this.#keep = HISTORY;
       const merged = merge(this.#snapshot.lines, output.lines, HISTORY);
-      const reached = output.lines.length < limit || (output.lines[0]?.seq ?? 1) <= 1;
-      const full = merged.length >= HISTORY_LINES || merged[0]?.seq !== output.lines[0]?.seq;
+      const first = output.lines[0]?.seq;
+      // The page's own oldest went to make room (lines or text): this is all the tab holds.
+      const cut = first !== undefined && merged[0]?.seq !== first;
+      const reached = output.lines.length < limit || (first ?? 1) <= 1;
       this.#update({
         lines: merged,
         holes: this.#holes(merged),
-        older: reached ? "start" : full ? "capped" : "more",
+        older:
+          cut || (!reached && merged.length >= HISTORY_LINES)
+            ? "capped"
+            : reached
+              ? "start"
+              : "more",
       });
     });
   };

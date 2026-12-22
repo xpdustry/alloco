@@ -749,6 +749,58 @@ describe("reading a console further back", () => {
     stop();
   });
 
+  it("keeps the line it reads before while live lines land, so no gap opens", async () => {
+    let answer: (output: Schemas["ConsoleOutput"]) => void = () => undefined;
+    const { connection, socket, stop } = connectBefore(
+      "unt_race",
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    for (let seq = 1001; seq <= 3000; seq += 1) socket.frame(line(seq));
+    socket.frame(ready(3000));
+    connection.loadOlder();
+    // A busy console prints while the page is on its way: the tail alone would drop 1001.
+    for (let seq = 3001; seq <= 3010; seq += 1) socket.frame(line(seq));
+    await vi.waitFor(() => expect(seqs(connection).at(-1)).toBe(3010));
+    expect(seqs(connection)[0]).toBe(1001);
+    answer({
+      lines: Array.from({ length: 1000 }, (_, at) => stored(1 + at)),
+      oldestSeq: 1,
+      latestSeq: 3010,
+      truncated: false,
+    });
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("start"));
+    const shown = seqs(connection);
+    expect(shown).toEqual(Array.from({ length: 3010 }, (_, at) => at + 1));
+    stop();
+  });
+
+  it("says the tab is full, not that it reached the start, when text fills it", async () => {
+    const node = holding(1500);
+    const { connection, socket, stop } = connectBefore("unt_text", (...args) =>
+      node(...args).then(
+        (output) =>
+          output && {
+            ...output,
+            lines: output.lines.map((each) => ({ ...each, text: "x".repeat(12 * 1024) })),
+          },
+      ),
+    );
+    socket.frame(line(1500));
+    socket.frame(ready(1500));
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("more"));
+    // The last page is short, but its oldest lines went to keep under the text cap.
+    connection.loadOlder();
+    await vi.waitFor(() => expect(connection.getSnapshot().older).toBe("capped"));
+    expect(seqs(connection)[0]).toBeGreaterThan(1);
+    connection.loadOlder();
+    expect(connection.getSnapshot().older).toBe("capped");
+    stop();
+  });
+
   it("caches only the tail of a long history when it closes", async () => {
     const { connection, socket, stop } = connectBefore("unt_cached", holding(3000));
     socket.frame(line(3000));

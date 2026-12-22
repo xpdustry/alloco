@@ -28,6 +28,7 @@ import { recipesQuery, unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import {
   HISTORY_LINES,
+  HISTORY_TEXT,
   rowsOf,
   useConsole,
   type ConsoleStatus,
@@ -188,33 +189,36 @@ function OlderRow({
   readonly shown: boolean;
 }) {
   if (older === undefined || !shown) return null;
-  if (older.state === "start") {
-    return (
-      <p className="pb-1 font-sans text-muted-foreground select-none">Start of saved output</p>
-    );
-  }
+  return (
+    // One height whatever it says: the line held in place below it must not move as it changes.
+    <div
+      role={older.state === "loading" ? "status" : undefined}
+      className="mb-1 flex min-h-7 items-center gap-2 font-sans text-muted-foreground select-none pointer-coarse:min-h-11"
+    >
+      <OlderState older={older} />
+    </div>
+  );
+}
+
+function OlderState({ older }: { readonly older: OlderLines }) {
+  if (older.state === "start") return <span>Start of saved output</span>;
+  if (older.state === "loading") return <span>Loading older lines…</span>;
   if (older.state === "capped") {
     return (
-      <p className="pb-1 font-sans text-muted-foreground select-none">
-        Showing the newest {HISTORY_LINES.toLocaleString("en")} lines. Past runs keep the rest.
-      </p>
-    );
-  }
-  if (older.state === "loading") {
-    return (
-      <p role="status" className="pb-1 font-sans text-muted-foreground select-none">
-        Loading older lines…
-      </p>
+      <span>
+        Showing as much as this tab keeps: {HISTORY_LINES.toLocaleString("en")} lines or{" "}
+        {HISTORY_TEXT / 1024 / 1024} MiB of text. Past runs keep the rest.
+      </span>
     );
   }
   return (
-    <div className="flex items-center gap-2 pb-1 font-sans text-muted-foreground select-none">
+    <>
       {older.state === "failed" ? <span>Older lines could not be loaded.</span> : null}
       <Button size="xs" variant="ghost" className="-ml-2 font-sans" onClick={older.load}>
         <ArrowUp />
         {older.state === "failed" ? "Retry" : "Load older lines"}
       </Button>
-    </div>
+    </>
   );
 }
 
@@ -247,7 +251,8 @@ const useOlderLines = (
       row === null || first === undefined
         ? null
         : { seq: first, offset: row.offsetTop, view: row.offsetTop - box.scrollTop };
-  });
+    // Only what moves the oldest line: a measure each render would lay out 20,000 rows.
+  }, [viewportRef, first, pinned]);
   return (event: UIEvent<HTMLDivElement>) => {
     onScroll(event);
     const box = event.currentTarget;
