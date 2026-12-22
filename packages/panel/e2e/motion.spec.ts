@@ -271,6 +271,44 @@ for (const motion of ["no-preference", "reduce"] as const) {
       },
     );
 
+    test("slides a sheet in and out though it is mounted to open", async ({ page, node }) => {
+      await page.goto(`${node.orgPath}/roles`);
+      // Whether each sheet that comes, or the copy that leaves for it, moves on its first frame.
+      await page.evaluate(() => {
+        const seen: Array<string> = [];
+        const met = new WeakSet<Element>();
+        Object.assign(globalThis, { seen });
+        new MutationObserver((changes) => {
+          const added = changes.flatMap((change) => [...change.addedNodes]);
+          const sheets = added.flatMap((node) =>
+            node instanceof Element
+              ? [node, ...node.querySelectorAll("*")].filter((each) =>
+                  each.matches('[data-slot="sheet-content"]'),
+                )
+              : [],
+          );
+          for (const sheet of sheets) {
+            if (met.has(sheet)) continue;
+            met.add(sheet);
+            requestAnimationFrame(() => {
+              const what = sheet.hasAttribute("aria-hidden") ? "leaves" : "comes";
+              seen.push(`${what} ${sheet.getAnimations().length > 0 ? "moving" : "still"}`);
+            });
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      await page.getByRole("button", { name: "Details of Viewer" }).click();
+      await shown(page.getByRole("dialog"));
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      // The copy goes once it has moved, and none is left behind.
+      await expect(page.locator('[data-slot="sheet-content"]')).toHaveCount(0);
+      const seen = await page.evaluate(() => (globalThis as unknown as { seen: unknown }).seen);
+      expect(seen).toEqual(
+        motion === "reduce" ? ["comes still"] : ["comes moving", "leaves moving"],
+      );
+    });
+
     test("keeps the sidebar's page in step", async ({ page, node }) => {
       await page.goto(node.orgPath);
       await waitUntilSettled(page);
