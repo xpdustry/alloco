@@ -4,6 +4,7 @@ import { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Order from "effect/Order";
@@ -284,6 +285,18 @@ layer(TestStore.platform, { buildPerTest: true })("store/KeyRing", (it) => {
     }),
   );
 
+  it.effect("reads no key but the one beside the database the preflight vetted", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const elsewhere = yield* TestStore.dataDir;
+      const ring = keyRingLayer({ path: TestStore.keyFile(elsewhere) }).pipe(
+        Layer.provideMerge(TestStore.database(directory)),
+      );
+      const built = yield* Effect.exit(Effect.void.pipe(TestStore.boot(ring)));
+      assert.isTrue(Exit.hasDies(built));
+    }),
+  );
+
   it.effect("puts back a recorded key a crash left in its temporary", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -394,11 +407,24 @@ layer(TestStore.platform, { buildPerTest: true })("store/KeyRing", (it) => {
           ? yield* recordedFingerprint(unrecorded)
           : null;
 
+        // A crash left the key in its temporary: only a writable ring puts it back.
+        const staged = `${TestStore.keyFile(existing)}.0123456789ab.tmp`;
+        yield* fs.rename(TestStore.keyFile(existing), staged);
+        const stagedRefused = yield* Effect.flip(
+          Effect.void.pipe(TestStore.boot(readOnlyLayer(existing))),
+        );
+        const stagedLeft = [
+          yield* fs.exists(TestStore.keyFile(existing)),
+          yield* fs.exists(staged),
+        ];
+
         assert.strictEqual(freshRefused._tag, "KeyRingCorrupt");
         assert.isFalse(createdKey);
         assert.strictEqual(opened, "value");
         assert.deepStrictEqual(refusedFor(orphanRefused), ["key-orphaned"]);
         assert.isNull(stillUnrecorded);
+        assert.strictEqual(stagedRefused._tag, "KeyRingCorrupt");
+        assert.deepStrictEqual(stagedLeft, [false, true], "the staged key stays where it is");
       }),
   );
 
