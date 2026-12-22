@@ -26,7 +26,7 @@ const SCREENS = [
   { name: "the budget", path: "budget", rendered: 5400 },
 ] as const;
 
-/** The busy node runs thirty; it is still making them when it first answers. */
+/** The busy node runs thirty, a few of them stopped on purpose. */
 const SERVERS = 25;
 
 interface Named {
@@ -82,7 +82,7 @@ test.use({ baseURL: BUSY.url });
 
 for (const screen of SCREENS) {
   test(`keeps ${screen.name} quiet while nobody touches it @idle`, async ({ page }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(90_000);
     const signedIn = await page.request.post("/v1/auth/login", {
       data: ADMIN,
       headers: { origin: BUSY.url },
@@ -92,10 +92,13 @@ for (const screen of SCREENS) {
     const idle = await watchIdle(page);
     await page.goto(paths[screen.path]);
     await expect(page.getByRole("main")).toBeVisible();
-    // The busy node goes on writing its history for a while after its servers run, and the panel
-    // follows along: idle starts once two seconds pass without a request.
+    // The busy node changes nothing once the tests start (see playwright.config.ts): idle starts
+    // once the page's own loading is done, two seconds without a request.
     await expect
-      .poll(async () => (await idle(2000)).requests, { message: "a quiet node", timeout: 90_000 })
+      .poll(async () => (await idle(2000)).requests, {
+        message: "a quiet page: the busy node is still writing its history, or the page polls",
+        timeout: 20_000,
+      })
       .toBe(0);
 
     const did = await idle(WATCH_MS);

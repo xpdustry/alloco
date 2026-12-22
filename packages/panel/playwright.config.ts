@@ -44,7 +44,10 @@ export default defineConfig({
         index === 0
           ? "pnpm build && exec node ../server/src/app/ServeFake.ts"
           : "exec node ../server/src/app/ServeFake.ts",
-      url: `${node.url}/v1/healthz`,
+      // The busy node answers before it has written its months of history: it says who to sign in
+      // as once it has, and nothing changes on it after. Playwright goes on at the first of `url`
+      // and `wait`, so the busy node has only the line to wait on.
+      ...(node === BUSY ? { wait: { stdout: /sign in as/u } } : { url: `${node.url}/v1/healthz` }),
       timeout: 180_000,
       reuseExistingServer: false,
       gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
@@ -52,9 +55,6 @@ export default defineConfig({
         ALLOCO_PORT: String(node.port),
         ...(node === BUSY ? { ALLOCO_FAKE_SEED: "showcase" } : {}),
       },
-      // The busy node answers before it has written its months of history: it says who to sign in
-      // as once it has.
-      ...(node === BUSY ? { wait: { stdout: /sign in as/u } } : {}),
     }),
   ),
 });
