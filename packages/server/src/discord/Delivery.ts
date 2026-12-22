@@ -33,7 +33,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { parse } from "#catalog/DiscordUrls.ts";
 import { fetchIntegration, StoredPings } from "#catalog/Integrations.ts";
 import { resourceChanged } from "#events/Drafts.ts";
-import { EventBus } from "#events/EventBus.ts";
+import { EventBus, type Signal } from "#events/EventBus.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
@@ -59,6 +59,15 @@ const PER_PASS = 10;
 const DAY = 24 * 60 * 60 * 1000;
 const QUIET = Duration.seconds(2);
 const TICK = Duration.seconds(30);
+/**
+ * What a pass could now find changed: an alert, activity, or events the subscription dropped.
+ * Never a metrics sample: one arrives per running server every two seconds, and a pass reads
+ * the database.
+ */
+const stirs = (signal: Signal) =>
+  signal._tag === "event"
+    ? signal.event.type === "alert.changed" || signal.event.type === "history.appended"
+    : signal._tag === "reset" || signal._tag === "overflow";
 const BACKOFF_FIRST = 30_000;
 /** History entries, as they are filed when asked for, and how a message says them. */
 const VERBS: Readonly<Record<string, readonly ["runs" | "deploys", Messages.Activity["verb"]]>> = {
@@ -590,13 +599,7 @@ const make = Effect.gen(function* () {
     const listen = Effect.scoped(
       Effect.flatMap(bus.subscribe({}), (signals) =>
         Queue.take(signals).pipe(
-          Effect.flatMap((signal) =>
-            signal._tag !== "event" ||
-            signal.event.type === "alert.changed" ||
-            signal.event.type === "history.appended"
-              ? wake
-              : Effect.void,
-          ),
+          Effect.flatMap((signal) => (stirs(signal) ? wake : Effect.void)),
           Loops.forever,
         ),
       ),

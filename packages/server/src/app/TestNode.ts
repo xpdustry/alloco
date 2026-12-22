@@ -138,6 +138,8 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
     readonly onEvents?: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>;
     /** The node's event log; silent unless a test reads it. */
     readonly logger?: typeof silent;
+    /** How often it samples its servers: once a minute unless a test watches the samples. */
+    readonly sampleIntervalMs?: number;
     readonly onHelper?: (
       body: CreateBody,
     ) => Effect.Effect<
@@ -163,7 +165,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
       workerImage: WORKER,
       passwordHash: CHEAP_PASSWORD_HASH,
       // Avoid replaying 2s metric samples across large TestClock jumps.
-      metrics: { sampleIntervalMs: 60_000 },
+      metrics: { sampleIntervalMs: options?.sampleIntervalMs ?? 60_000 },
       dataDir: DATA_DIR,
       ...(options?.gatewayImage === undefined
         ? {}
