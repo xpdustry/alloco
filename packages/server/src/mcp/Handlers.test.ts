@@ -319,6 +319,15 @@ describe("mcp/Handlers", () => {
       }),
     );
 
+    it.live("reads on while the node briefly stops answering, as when it restarts", () =>
+      Effect.gen(function* () {
+        const back = yield* deleting([operation("running"), [503, {}], operation("done")]);
+        assert.deepStrictEqual(back.operation, { state: "done" });
+        assert.isUndefined(back.next);
+        assert.deepStrictEqual(back.sent, [DELETE, READ, READ, READ]);
+      }),
+    );
+
     it.live("answers with the running operation when waitMs runs out", () =>
       Effect.gen(function* () {
         const slow = yield* deleting([operation("running")], 300);

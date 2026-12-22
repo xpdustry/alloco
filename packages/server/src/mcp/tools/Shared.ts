@@ -1,6 +1,6 @@
 import * as NodeUtil from "node:util";
 
-import { Access, type Api, type Catalog, Ids, Refusals, Runtime } from "@alloco/contract";
+import { Access, Answers, type Api, type Catalog, Ids, Refusals, Runtime } from "@alloco/contract";
 import { MissingRights } from "@alloco/contract/pure";
 import { Tool } from "effect/ai";
 import * as Arr from "effect/Array";
@@ -234,8 +234,6 @@ const hintOf = (status: number, problem: Readonly<Record<string, unknown>>) => {
   );
 };
 
-const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
-
 /** What a 403 that names missing rights tells the agent to do about them. */
 const missingHint = (
   missing: ReadonlyArray<Access.MissingRight>,
@@ -255,8 +253,8 @@ export const refused = (
   problem: Readonly<Record<string, unknown>>,
   caller: MissingRights.Caller = "token",
 ) => {
-  const missing = status === 403 ? decodeMissing(problem["missing"]) : Option.none();
-  if (Option.isNone(missing) || missing.value.length === 0) {
+  const missing = status === 403 ? Answers.missingOf(problem) : [];
+  if (missing.length === 0) {
     const answer: Refused = { status, title, hint: hintOf(status, problem), problem };
     return answer;
   }
@@ -264,8 +262,8 @@ export const refused = (
   const answer: Refused = {
     status,
     title,
-    hint: missingHint(missing.value, extendUrl, caller),
-    missing: missing.value,
+    hint: missingHint(missing, extendUrl, caller),
+    missing,
     ...(extendUrl === undefined ? {} : { extendUrl }),
     problem: Struct.omit(problem, ["missing", "extendUrl"]),
   };
@@ -296,8 +294,8 @@ const withAbsoluteLink = Effect.fn("Handlers.withAbsoluteLink")(function* (
 ) {
   const extendUrl = problem["extendUrl"];
   const origin = yield* yield* NodeOrigin;
-  return Predicate.isString(extendUrl) && extendUrl.startsWith("/") && origin !== ""
-    ? { ...problem, extendUrl: new URL(extendUrl, origin).href }
+  return Predicate.isString(extendUrl)
+    ? { ...problem, extendUrl: Answers.absoluteLink(extendUrl, origin) }
     : problem;
 });
 
@@ -335,9 +333,8 @@ export const ifReadable = <A, E, R>(request: Effect.Effect<A, E, R>) =>
 export const change = <A, E, R>(request: Effect.Effect<A, E, R>) =>
   Effect.map(call(request), (result) => ({ result }));
 
-const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
-
 /**
+ * Reads again while the node is briefly out of reach, as when it restarts, within `waitMs`.
  * Return the last successful read on timeout or a later polling failure. If no read succeeded,
  * distinguish a timeout (`None`) from a failed first request so the caller can explain which
  * happened without resubmitting the change.
@@ -348,14 +345,18 @@ const operationWithin = Effect.fn("Handlers.operationWithin")(function* (
   waitMs: number,
 ) {
   const last = yield* Ref.make(Option.none<Runtime.Operation>());
-  const read = api.operations.getOperation({ params: { operationId } }).pipe(
+  const read = Answers.patiently(
+    api.operations.getOperation({ params: { operationId } }),
+    "200 millis",
+    waitMs,
+  ).pipe(
     Effect.map((snapshot) => snapshot.operation),
     Effect.tap((operation) => Ref.set(last, Option.some(operation))),
   );
   const follow = Effect.gen(function* () {
     let delay = 200;
     let operation = yield* read;
-    while (!FINISHED.has(operation.state)) {
+    while (!Answers.FINISHED.has(operation.state)) {
       yield* Effect.sleep(delay);
       delay = Math.min(delay * 2, 1000);
       operation = yield* read;
@@ -366,18 +367,6 @@ const operationWithin = Effect.fn("Handlers.operationWithin")(function* (
   if (Option.isNone(seen) && Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
   return seen;
 });
-
-const isOperationId = Schema.is(Ids.OperationId);
-
-/** The operation a result names: its `operationId`, or its own `id` when it is one. */
-const operationNamed = (result: unknown) => {
-  if (Predicate.hasProperty(result, "operationId") && isOperationId(result.operationId)) {
-    return Option.some(result.operationId);
-  }
-  return Predicate.hasProperty(result, "id") && isOperationId(result.id)
-    ? Option.some(result.id)
-    : Option.none();
-};
 
 const unread = (operationId: Ids.OperationId) =>
   `The request was accepted, but operation ${operationId} could not be read: check it with alloco_operation_get, and do not send the request again.`;
@@ -410,7 +399,7 @@ export const awaited = Effect.fn("Handlers.awaited")(function* <A, E, R, E2 = ne
 ) {
   const answered = yield* change(request);
   if (waitMs === 0) return answered;
-  const named = operationNamed(answered.result);
+  const named = Answers.operationNamed(answered.result);
   if (Option.isNone(named)) return answered;
   const waited = yield* Effect.result(operationWithin(api, named.value, waitMs));
   if (Result.isFailure(waited)) return { ...answered, next: unread(named.value) };
@@ -503,9 +492,9 @@ export const restartNext = (api: V1, place: Scope, reason: Catalog.PendingRestar
         ? Effect.map(api.catalog.getUnit({ params: place }), ({ unit }) => [unit])
         : Effect.map(api.catalog.listUnits({ params: place }), ({ units }) => units);
     const units = yield* Effect.orElseSucceed(ifReadable(read), () => Option.none());
-    const waiting = Arr.filter(
+    const waiting = Answers.awaitingRestart(
       Option.getOrElse(units, () => []),
-      (unit) => unit.config?.pendingRestartReasons.includes(reason) === true,
+      reason,
     );
     if (waiting.length === 0) return answer;
     const named = Arr.join(
