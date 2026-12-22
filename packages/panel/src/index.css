@@ -139,7 +139,9 @@
   --addr-domain: var(--attention);
   --addr-port: #22d3ee;
 
-  /* Shared panel motion durations (paired with `--ease-panel` in @theme). */
+  /* Shared panel motion durations (paired with `--ease-panel` in @theme). Pop is for what floats
+     over the page in place: menus, popovers, tooltips, dialogs. */
+  --duration-pop: 150ms;
   --duration-panel: 250ms;
   --duration-fold: 300ms;
 }

@@ -353,9 +353,11 @@ test("takes what was typed in a script set apart by a comment", async ({ page, n
     await expect(sheet.locator(".cm-content")).toHaveText("echo first!");
     await sheet.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "YAML", exact: true }).click();
-    await expect(page.getByText("Only the comment at the top is kept.")).toBeVisible();
-    await expect(page.locator(".cm-content")).toContainText("echo first!");
-    await expect(page.locator(".cm-content")).not.toContainText("# setup");
+    // The page's editor, not the closing sheet's.
+    const main = page.getByRole("main");
+    await expect(main.getByText("Only the comment at the top is kept.")).toBeVisible();
+    await expect(main.locator(".cm-content")).toContainText("echo first!");
+    await expect(main.locator(".cm-content")).not.toContainText("# setup");
   } finally {
     await node.call("DELETE", `/v1/recipes/${made.id}`);
   }

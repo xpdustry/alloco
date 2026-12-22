@@ -108,6 +108,7 @@ export function SectionNav<Id extends string>({
               <Link
                 key={item.id}
                 to={item.to}
+                data-section={item.id}
                 replace
                 aria-current={current ? "page" : undefined}
                 onClick={(event) => {

@@ -119,7 +119,7 @@ const useMoves = (unit: string, store: TransferStore) => {
   const action = useMoveFiles(unit);
   const run = (moves: ReadonlyArray<PathMove>, undoing = false) => {
     const [first] = moves;
-    if (first === undefined) return;
+    if (first === undefined) return false;
     const shown = store.shown();
     if (
       within(
@@ -128,11 +128,11 @@ const useMoves = (unit: string, store: TransferStore) => {
       )
     ) {
       toast("info", `Close ${nameOf(shown)} before moving it`);
-      return;
+      return false;
     }
     if (!store.begin("move")) {
       toast("info", waitFor(store.get().running));
-      return;
+      return false;
     }
     const directory = parentOf(first.to);
     void action
@@ -167,6 +167,7 @@ const useMoves = (unit: string, store: TransferStore) => {
         },
         (error: unknown) => toast("danger", "Could not move these items", problemText(error)),
       );
+    return true;
   };
   return run;
 };

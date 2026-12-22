@@ -17,7 +17,8 @@ const repeats = new Map<string, number>();
 /** A button on the toast, such as a link to where the change can be followed. */
 interface ToastAction {
   readonly label: string;
-  readonly onClick: () => void;
+  /** `false` when it could not be done: the toast stays, to try again. */
+  readonly onClick: () => boolean | void;
 }
 
 /** A keyboard that leaves room for little more than the field hides toasts: show one once it is gone. */
@@ -47,7 +48,15 @@ const add = (tone: ToastTone, title: string, detail?: string, action?: ToastActi
     onRemove: () => repeats.delete(id),
     ...(action === undefined
       ? {}
-      : { actionProps: { children: action.label, onClick: action.onClick } }),
+      : {
+          // Done once taken: an undone change leaves nothing to say.
+          actionProps: {
+            children: action.label,
+            onClick: () => {
+              if (action.onClick() !== false) manager.close(id);
+            },
+          },
+        }),
   });
 };
 
