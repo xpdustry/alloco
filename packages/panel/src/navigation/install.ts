@@ -39,11 +39,15 @@ const install = () => {
   // An offer is good for one prompt.
   offer = null;
   changed();
-  void asked.prompt();
-  void asked.userChoice.then(({ outcome }) => {
-    if (outcome === "accepted") installed = true;
-    changed();
-  });
+  // A prompt the browser turns down (its gesture gone stale) leaves nothing to do but wait for the next offer.
+  void asked.prompt().catch(() => undefined);
+  void asked.userChoice.then(
+    ({ outcome }) => {
+      if (outcome === "accepted") installed = true;
+      changed();
+    },
+    () => undefined,
+  );
 };
 
 let current: Install = null;
@@ -68,6 +72,8 @@ export const watchInstall = () => {
   globalThis.addEventListener("beforeinstallprompt", (event) => {
     if (!isInstallPrompt(event)) return;
     event.preventDefault();
+    // Offered again: whatever was installed has been removed since.
+    installed = false;
     offer = event;
     changed();
   });

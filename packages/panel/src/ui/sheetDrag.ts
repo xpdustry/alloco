@@ -161,6 +161,7 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     sheet.removeAttribute("data-dragging");
     sheet.style.transform = "";
     sheet.style.transition = "";
+    sheet.style.pointerEvents = "";
     const backdrop = parts.backdrop();
     if (backdrop === null) return;
     backdrop.style.opacity = "";
@@ -181,6 +182,7 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
         settling = null;
         if (sheet.hasAttribute("data-ending-style") || !sheet.hasAttribute("data-open")) return;
         leaving = false;
+        sheet.style.pointerEvents = "";
         settle(false, span, 0);
       });
     });
@@ -196,6 +198,8 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
     sheet.removeAttribute("data-dragging");
     if (dismiss) {
       leaving = true;
+      // Nothing on its way out takes a tap meant for what it uncovers.
+      sheet.style.pointerEvents = "none";
       if (duration === 0) {
         place(target);
         leave();
@@ -374,6 +378,8 @@ export const attachSheetDrag = (parts: SheetParts, options: SheetOptions): (() =
   const pointerDown = (surface: Surface) => (event: PointerEvent) => {
     if (event.pointerType === "touch" || (event.pointerType === "mouse" && event.button !== 0))
       return;
+    // A press whose release the window never heard (let go outside it) holds no gesture any more.
+    if (gesture?.input.kind === "pointer") cancel();
     const input = { kind: "pointer", id: event.pointerId, type: event.pointerType } as const;
     if (!begin(surface, event.target, event.clientX, event.clientY, event.timeStamp, input)) return;
     globalThis.addEventListener("pointermove", onPointerMove);

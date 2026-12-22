@@ -19,7 +19,7 @@ function Step({ at, children }: { readonly at: number; readonly children: ReactN
 
 function Glyph({ children }: { readonly children: ReactNode }) {
   return (
-    <span className="mx-0.5 inline-grid size-6 place-items-center rounded-md bg-muted align-middle [&_svg]:size-4">
+    <span className="inline-grid size-6 place-items-center rounded-md bg-muted align-middle [&_svg]:size-4">
       {children}
     </span>
   );
@@ -36,21 +36,21 @@ export function InstallHelp({ onClose }: { readonly onClose: () => void }) {
     >
       <ol className="flex flex-col gap-3 pb-1">
         <Step at={1}>
-          Tap
+          Tap{" "}
           <Glyph>
             <Share aria-hidden />
-          </Glyph>
-          Share: in the
+          </Glyph>{" "}
+          Share: in the{" "}
           <Glyph>
             <TextAlignStart aria-hidden />
-          </Glyph>
+          </Glyph>{" "}
           menu beside the address, or in the toolbar.
         </Step>
         <Step at={2}>
-          Choose
+          Choose{" "}
           <Glyph>
             <SquarePlus aria-hidden />
-          </Glyph>
+          </Glyph>{" "}
           Add to Home Screen, under View More if it is not shown.
         </Step>
         <Step at={3}>Tap Add.</Step>

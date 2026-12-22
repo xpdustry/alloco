@@ -18,6 +18,8 @@ interface VisibleFrame {
 
 /** A smaller cover is the browser's own chrome, or the shortcut bar of a hardware keyboard. */
 const KEYBOARD_PX = 100;
+/** How far a finger may wander and still have tapped. */
+const TAP_SLOP_PX = 10;
 const TIGHT_PX = 240;
 
 /** The part of the page left visible, or `null` when all of it is. */
@@ -183,7 +185,9 @@ export const watchViewport = () => {
         : visibleFrame({ layoutHeight, top: view.offsetTop, height: view.height });
     } else {
       // The keyboard stands over the layout viewport, which a pinch leaves where it was.
-      const covered = keyboard.boundingRect.height || (expected ?? 0);
+      // A keyboard remembered from a taller window (split screen, a turn) is not expected to fit.
+      const predicted = expected !== null && expected <= layoutHeight * 0.6 ? expected : 0;
+      const covered = keyboard.boundingRect.height || predicted;
       frame = visibleFrame({ layoutHeight, top: 0, height: layoutHeight - covered });
     }
     write(frame);
@@ -221,10 +225,26 @@ export const watchViewport = () => {
       // A hardware keyboard, or a browser that kept its own, never sends one.
       awaiting = setTimeout(settle, AWAIT_MS);
     };
+    let pressed: { readonly x: number; readonly y: number } | null = null;
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event.pointerType === "touch") pressed = { x: event.clientX, y: event.clientY };
+      },
+      { capture: true, passive: true },
+    );
     document.addEventListener(
       "pointerup",
       (event) => {
         if (event.pointerType !== "touch") return;
+        const from = pressed;
+        pressed = null;
+        // A finger that dragged (a sheet, a list) asked for no keyboard.
+        if (
+          from !== null &&
+          Math.hypot(event.clientX - from.x, event.clientY - from.y) > TAP_SLOP_PX
+        )
+          return;
         touched = event.timeStamp;
         // Android's Back closes the keyboard and keeps the focus: tapping the field brings it back.
         const field = document.activeElement;
