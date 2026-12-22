@@ -663,7 +663,7 @@ export const AccessLogPage = Schema.Struct({
 }).annotate({
   identifier: "AccessLogPage",
   description:
-    "HTTP requests the gateway routed to a unit's domains, newest first, from the gateway's access log: five 25 MiB files kept a week at most, shared by every domain on the node. Requests from before the node named each request's unit in its log are not found.",
+    "HTTP requests the gateway routed to a unit's domains, newest first, from the gateway's access log: the current 25 MiB file and up to five before it, those kept a week, shared by every domain on the node. Requests from before the node named each request's unit in its log are not found.",
 });
 export type AccessLogPage = typeof AccessLogPage.Type;
 

@@ -544,7 +544,7 @@ export const definitions = [
     success: Runtime.RunLogs,
   }),
   tool("alloco_access_log", READS, {
-    description: `Read the HTTP requests the gateway routed to a unit's domains, newest first, one line each: \`time method host+path status duration bytes client-ip\`, credentials in query strings redacted, a line past ${Math.floor(MAX_TEXT_CHARS / ACCESS_LOG_PAGE.max)} characters clipped. Filter by \`since\`/\`until\`, \`status\` (\`404\` or \`5xx\`), \`method\` and \`path\` (a substring of path and query, ignoring case). Pass \`next\` as \`cursor\` to read older requests; a page may be short, even empty, and still have a \`next\`. The gateway keeps about a week, at most 125 MiB for the whole node. Needs \`console.read\` on the unit.`,
+    description: `Read the HTTP requests the gateway routed to a unit's domains, newest first, one line each: \`time method host+path status duration bytes client-ip\`, credentials in query strings redacted, a line past ${Math.floor(MAX_TEXT_CHARS / ACCESS_LOG_PAGE.max)} characters clipped. Filter by \`since\`/\`until\`, \`status\` (\`404\` or \`5xx\`), \`method\`, \`host\` (a domain, or \`*.example.com\`) and \`path\` (a substring of path and query, ignoring case). Pass \`next\` as \`cursor\` to read older requests; a page may be short, even empty, and still have a \`next\`. The gateway keeps up to 150 MiB for the whole node, and drops a full 25 MiB file after a week. Needs \`console.read\` on the unit.`,
     parameters: Schema.Struct({
       ...UnitParams,
       since: Schema.optionalKey(

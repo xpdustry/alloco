@@ -253,6 +253,47 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/AccessLog", (it) =>
     }),
   );
 
+  it.effect("loses nothing when a file rolls, or its gzip lands, as it is read", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-access-" });
+      const line = (at: number) => linesFrom(at, [{ unit: "unit_a" }]);
+      const first = `${dir}/${rollName(1, ".log")}`;
+      yield* fs.writeFileString(`${dir}/access.log`, line(1));
+      yield* fs.writeFileString(first, line(0));
+      // Between the listing and the first open, the gzip replaces its `.log` and the live file rolls.
+      const roll = yield* Effect.cached(
+        Effect.gen(function* () {
+          yield* fs.writeFile(`${first}.gz`, NodeZlib.gzipSync(line(0)));
+          yield* fs.remove(first);
+          yield* fs.rename(`${dir}/access.log`, `${dir}/${rollName(2, ".log")}`);
+          yield* fs.writeFileString(`${dir}/access.log`, line(2));
+        }),
+      );
+      const log = yield* AccessLog.make({ accessLog: `${dir}/access.log` }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          open: (path, options) => Effect.andThen(roll, fs.open(path, options)),
+        }),
+      );
+      const page = yield* log.read("unit_a", { limit: 5 });
+      assert.deepStrictEqual(uris(page), ["/page/2", "/page/1", "/page/0"]);
+      // Alone, the gzip landing is met by the read that listed its `.log`.
+      const late = `${dir}/${rollName(2, ".log")}`;
+      const zip = yield* Effect.cached(
+        Effect.andThen(fs.writeFile(`${late}.gz`, NodeZlib.gzipSync(line(1))), fs.remove(late)),
+      );
+      const again = yield* AccessLog.make({ accessLog: `${dir}/access.log` }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          open: (path, options) => Effect.andThen(zip, fs.open(path, options)),
+        }),
+      );
+      const second = yield* again.read("unit_a", { limit: 5 });
+      assert.deepStrictEqual(uris(second), ["/page/2", "/page/1", "/page/0"]);
+    }),
+  );
+
   it.effect("takes a line as the unit's only when its own field says so", () =>
     Effect.gen(function* () {
       const log = yield* scene({
@@ -271,6 +312,10 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/AccessLog", (it) =>
       assert.strictEqual(
         AccessLog.redacted("/a;session_id=1?%74oken=2&Refresh_Token=3&page=4#token=5"),
         "/a;session_id=REDACTED?%74oken=REDACTED&Refresh_Token=REDACTED&page=4#token=5",
+      );
+      assert.strictEqual(
+        AccessLog.redacted("/a?%74oken=abc?def;ghi&page=1;token=2&q=x;y"),
+        "/a?%74oken=REDACTED&page=1;token=REDACTED&q=x;y",
       );
       assert.strictEqual(AccessLog.redacted("/plain/path"), "/plain/path");
     }),

@@ -13,7 +13,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { SECRET_QUERY_PARAMS } from "#observability/Telemetry.ts";
@@ -94,21 +96,29 @@ const decodedName = (name: string) => {
   }
 };
 
+/** `part` up to its first credential's value: Caddy's own filter also takes all up to the next `&`. */
+const redactedPart = (part: string) => {
+  for (const match of part.matchAll(/(?:^|[?;])([^=;?]*)=/gu)) {
+    if (SECRETS.has(decodedName(match[1] ?? ""))) {
+      return `${part.slice(0, match.index + match[0].length)}REDACTED`;
+    }
+  }
+  return part;
+};
+
+const redactedParams = (text: string) => Arr.join(Arr.map(text.split("&"), redactedPart), "&");
+
 /**
  * The value of each query (or `;` matrix) parameter whose name, decoded, is a credential's
  * becomes `REDACTED`: on read too, for lines older than Caddy's own filter.
  */
 export const redacted = (uri: string) => {
-  const query = uri.search(/[?;]/u);
-  if (query < 0) return uri;
-  const hash = uri.indexOf("#", query);
-  const tail = hash < 0 ? "" : uri.slice(hash);
-  const params = uri.slice(query, hash < 0 ? undefined : hash);
-  return `${uri.slice(0, query)}${params.replaceAll(
-    /([?&;])([^=&;#?]*)=([^&;#?]*)/gu,
-    (whole, sep: string, name: string) =>
-      SECRETS.has(decodedName(name)) ? `${sep}${name}=REDACTED` : whole,
-  )}${tail}`;
+  const hash = uri.indexOf("#");
+  const whole = hash < 0 ? uri : uri.slice(0, hash);
+  const query = whole.indexOf("?");
+  const path = redactedParams(query < 0 ? whole : whole.slice(0, query));
+  const params = query < 0 ? "" : `?${redactedParams(whole.slice(query + 1))}`;
+  return `${path}${params}${hash < 0 ? "" : uri.slice(hash)}`;
 };
 
 const STATUS = /^([1-5])(?:xx|(\d\d))$/iu;
@@ -148,13 +158,16 @@ const cursorText = (cursor: Cursor) => `${cursor.file}${cursor.at}.${cursor.offs
 
 const TS_KEY = '"ts":';
 
-/** A line's time in milliseconds without parsing the rest of it: Caddy writes `ts` second. */
+/**
+ * A line's time without parsing the rest of it (Caddy writes `ts` second), in the whole
+ * milliseconds a request shows: a time copied from one finds it again.
+ */
 const msOf = (line: string): number | undefined => {
   const start = line.indexOf(TS_KEY);
   if (start < 0) return undefined;
   const end = line.indexOf(",", start);
   const ts = Number(line.slice(start + TS_KEY.length, end < 0 ? undefined : end));
-  return Number.isFinite(ts) ? ts * 1000 : undefined;
+  return Number.isFinite(ts) ? Math.round(ts * 1000) : undefined;
 };
 
 /** What of a Caddy access log line a request is read from; the rest is ignored. */
@@ -236,10 +249,11 @@ const rolledAt = (stem: string, ext: string, name: string): number | undefined =
   return Number.isNaN(at) ? undefined : at;
 };
 
-/** One line as a scan meets it: its text, and where it starts in its file. */
+/** One line as a scan meets it: its text, where it starts in its file, and its bytes there. */
 interface Line {
   readonly text: string;
   readonly offset: number;
+  readonly bytes: number;
 }
 
 const NEWLINE = 0x0a;
@@ -251,7 +265,8 @@ const linesIn = (bytes: Uint8Array, base: number): Array<Line> => {
   let start = 0;
   for (let end = bytes.indexOf(NEWLINE); end >= 0; end = bytes.indexOf(NEWLINE, start)) {
     if (end > start) {
-      lines.push({ text: decoder.decode(bytes.subarray(start, end)), offset: base + start });
+      const text = decoder.decode(bytes.subarray(start, end));
+      lines.push({ text, offset: base + start, bytes: end + 1 - start });
     }
     start = end + 1;
   }
@@ -266,6 +281,9 @@ interface Decompressed {
 
 /** What a scan says of a line: go on, or stop with the page as it is. */
 type Verdict = "go" | "stop";
+
+/** How a plain file's scan ended: stopped by its visitor, read through, or not there to read. */
+type Ending = "stopped" | "through" | "gone";
 
 /** A page as it is read: what it holds, what it may still scan, and whether it is past `since`. */
 interface Scan {
@@ -371,6 +389,12 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
     ];
   });
 
+  /** Whether the live file rolled since `source` was listed: its path then names another file. */
+  const rolledSince = (source: Source) =>
+    source.key.file === "R"
+      ? Effect.succeed(false)
+      : Effect.map(files, ([live]) => live?.key.at !== source.key.at);
+
   /** Where a cursor resumes: which source, and the bytes of it still to read. */
   const resume = (sources: ReadonlyArray<Source>, cursor: Cursor | undefined) => {
     if (cursor === undefined) return { index: 0, end: Infinity };
@@ -385,11 +409,13 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
     return index < 0 ? undefined : { index, end: cursor.offset };
   };
 
-  /** Hands `visit` a plain file's lines before `end`, newest first, a chunk at a time; `true` if it stopped. */
+  /** Hands `visit` a plain file's lines before `end`, newest first, a chunk at a time. */
   const backwards = (source: Source, end: number, visit: (line: Line) => Verdict) =>
     Effect.scoped(
-      Effect.gen(function* () {
+      Effect.gen(function* (): Effect.fn.Return<Ending, PlatformError.PlatformError, Scope.Scope> {
         const handle = yield* fs.open(source.path, { flag: "r" });
+        // Open, it stays the same file through a roll; before that, it may be a newer one.
+        if (yield* rolledSince(source)) return "gone";
         let until = Math.min(end, Number((yield* handle.stat).size));
         let carry = new Uint8Array(0);
         while (until > 0) {
@@ -407,13 +433,13 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
           const whole = cut ? [] : linesIn(bytes.subarray(first + 1), start + first + 1);
           for (let index = whole.length - 1; index >= 0; index -= 1) {
             const line = whole[index];
-            if (line !== undefined && visit(line) === "stop") return true;
+            if (line !== undefined && visit(line) === "stop") return "stopped";
           }
           until = start;
         }
-        return false;
+        return "through";
       }),
-    ).pipe(Effect.orElseSucceed(() => false));
+    ).pipe(Effect.orElseSucceed((): Ending => "gone"));
 
   /**
    * Hands `visit` a rolled file's lines before `end`, oldest first, as it decompresses them a
@@ -458,17 +484,18 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
       Effect.orElseSucceed((): Decompressed => ({ read: 0, whole: false })),
     );
 
-  /** Reads a plain file back from `end`; the offset of the line it stopped at, if it did. */
+  /** Reads a plain file back from `end`: the offset of the line it stopped at, if it did, or `gone`. */
   const plain = Effect.fnUntraced(function* (scan: Scan, source: Source, end: number) {
     let oldest = 0;
-    const stopped = yield* backwards(source, end, (line) => {
+    const ending = yield* backwards(source, end, (line) => {
       oldest = line.offset;
-      scan.budget -= line.text.length + 1;
+      scan.budget -= line.bytes;
       const request = scan.take(line);
       if (request !== undefined) scan.requests.push(request);
       return scan.ended || scan.requests.length >= scan.limit || scan.budget <= 0 ? "stop" : "go";
     });
-    return stopped && !scan.ended ? oldest : undefined;
+    if (ending === "gone") return ending;
+    return ending === "stopped" && !scan.ended ? oldest : undefined;
   });
 
   /**
@@ -498,27 +525,46 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
     return scan.requests.length >= scan.limit ? 0 : undefined;
   });
 
+  /** Reads a source of either kind; `rolled` if the live file is no longer the one listed. */
+  const readSource = Effect.fnUntraced(function* (scan: Scan, source: Source, end: number) {
+    if (source.gzip) return yield* rolled(scan, source, end);
+    const stop = yield* plain(scan, source, end);
+    if (stop !== "gone") return stop;
+    // Listed while Caddy compressed it, and done since: the same lines, at the same offsets.
+    if (source.key.file === "R") {
+      return yield* rolled(scan, { ...source, path: `${source.path}.gz`, gzip: true }, end);
+    }
+    return (yield* rolledSince(source)) ? "rolled" : undefined;
+  });
+
+  const readPage = Effect.fnUntraced(function* (unitId: string, query: Query) {
+    const sources = yield* files;
+    const from = resume(sources, cursorOf(query.cursor));
+    // The file a cursor named is gone: so is everything older.
+    if (from === undefined) return { requests: [], next: null };
+    const scan = scanOf(unitId, query, scanBytes);
+    for (let index = from.index; index < sources.length; index += 1) {
+      const source = sources[index];
+      if (source === undefined || outside(source, query) === "older") break;
+      if (outside(source, query) === "newer") continue;
+      const stop = yield* readSource(scan, source, index === from.index ? from.end : Infinity);
+      if (stop === "rolled") return stop;
+      if (stop !== undefined) {
+        return { requests: scan.requests, next: nextOf(sources, index, stop) };
+      }
+      if (scan.ended) break;
+    }
+    return { requests: scan.requests, next: null };
+  });
+
   const read: Shape["read"] = (unitId, query) =>
     reads.withPermits(1)(
       Effect.gen(function* () {
-        const sources = yield* files;
-        const from = resume(sources, cursorOf(query.cursor));
-        // The file a cursor named is gone: so is everything older.
-        if (from === undefined) return { requests: [], next: null };
-        const scan = scanOf(unitId, query, scanBytes);
-        for (let index = from.index; index < sources.length; index += 1) {
-          const source = sources[index];
-          if (source === undefined || outside(source, query) === "older") break;
-          if (outside(source, query) === "newer") continue;
-          const end = index === from.index ? from.end : Infinity;
-          const stop = source.gzip
-            ? yield* rolled(scan, source, end)
-            : yield* plain(scan, source, end);
-          if (stop !== undefined)
-            return { requests: scan.requests, next: nextOf(sources, index, stop) };
-          if (scan.ended) break;
+        // The live file is read first, so nothing is lost by starting over; it rolls every 25 MiB.
+        for (;;) {
+          const page = yield* readPage(unitId, query);
+          if (page !== "rolled") return page;
         }
-        return { requests: scan.requests, next: null };
       }),
     );
 

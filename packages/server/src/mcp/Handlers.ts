@@ -582,7 +582,7 @@ const accessLogOf = Effect.fn("Handlers.accessLogOf")(function* (
   const room = Math.floor(MAX_TEXT_CHARS / ACCESS_LOG_PAGE.max);
   return {
     requests: Arr.map(page.requests, (request) => {
-      const line = Gateway.accessLogLine(request);
+      const line = Printable.escape(Gateway.accessLogLine(request));
       return line.length <= room ? line : `${line.slice(0, room - 1)}…`;
     }),
     next: page.next,
