@@ -111,6 +111,16 @@ const ManagedFileId = Ids.ManagedFileId.annotate({
 
 const UnitParams = { unitId: UnitId };
 
+/** Process output reaches agents as plain text: colours and cursor moves only cost tokens. */
+const RawParams = {
+  raw: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "Keep ANSI escape codes (colours, cursor moves) in the output. By default they are stripped.",
+    }),
+  ),
+};
+
 /** Where a list looks, as the other tools name it: one of these IDs, or `node`. */
 const PlaceParams = {
   orgId: Schema.optionalKey(
@@ -469,6 +479,7 @@ export const definitions = [
         }),
       ),
       limit: limitUpTo(MAX_LOG_LINES, "lines"),
+      ...RawParams,
     }),
     success: Console.ConsoleOutput,
   }),
@@ -496,6 +507,7 @@ export const definitions = [
           description: `Most bytes kept of stdout, and of stderr (default and at most ${MAX_TEXT_CHARS / 2}).`,
         }),
       ),
+      ...RawParams,
     }),
     success: changed(Exec.ExecResult),
   }),
@@ -517,6 +529,7 @@ export const definitions = [
       ...UnitParams,
       runId: RunId,
       limit: limitUpTo(MAX_LOG_LINES, "lines"),
+      ...RawParams,
     }),
     success: Runtime.RunLogs,
   }),
@@ -711,6 +724,7 @@ export const definitions = [
           description: "Return step output after this <step>:<attempt> cursor.",
         }),
       ),
+      ...RawParams,
     }),
     success: OperationDetail,
   }),
@@ -788,6 +802,7 @@ export const definitions = [
           description: "Log epoch from previous response to detect log resets.",
         }),
       ),
+      ...RawParams,
     }),
     success: Builds.BuildLog,
   }),

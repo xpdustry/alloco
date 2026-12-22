@@ -39,7 +39,8 @@ export const commitDuration = Metric.histogram("alloco_commit_duration_ms", {
 });
 
 const commitFailures = Metric.counter("alloco_commit_failures_total", {
-  description: "Commits that rolled back, by why.",
+  description:
+    "Commits the store failed: busy, full, a store error, a failpoint or a defect. Domain errors are not counted.",
   incremental: true,
 });
 
@@ -163,7 +164,9 @@ export const serverGone = (server: Server) => {
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 
-const statusClass = (status: number) => `${Math.trunc(status / 100)}xx`;
+/** 499 means the client hung up, not that it asked wrongly, so it stays out of `4xx`. */
+const statusClass = (status: number) =>
+  status === 499 ? "client_closed" : `${Math.trunc(status / 100)}xx`;
 
 export const httpRequest = (request: {
   readonly method: string;
@@ -183,13 +186,7 @@ export const httpRequest = (request: {
   );
 };
 
-export type CommitFailureKind =
-  | "busy"
-  | "full"
-  | "store_error"
-  | "failpoint"
-  | "refused"
-  | "defect";
+export type CommitFailureKind = "busy" | "full" | "store_error" | "failpoint" | "defect";
 
 export const commitFailed = (kind: CommitFailureKind) =>
   Metric.update(Metric.withAttributes(commitFailures, { kind }), 1);

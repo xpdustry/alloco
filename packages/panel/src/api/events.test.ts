@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ADA, PHINNER } from "../test/fixtures.ts";
@@ -167,6 +167,140 @@ describe("panel SSE cache refresh", () => {
 
     unsubscribe();
     client.clear();
+  });
+
+  it("folds a burst of unit events into one more refresh, cancelling no refetch", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = keys.units("prj_01");
+    client.setQueryData(key, { cursor: "1:1", units: [] });
+    const answers = [deferred<{ cursor: string }>(), deferred<{ cursor: string }>()];
+    const aborted: number[] = [];
+    let calls = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      staleTime: Infinity,
+      queryFn: ({ signal }) => {
+        const attempt = (calls += 1);
+        signal.addEventListener("abort", () => aborted.push(attempt));
+        return answers[attempt - 1]?.promise ?? Promise.reject(new Error("one fetch too many"));
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const unitState = (seq: number) =>
+      applyEvent(client, "unit.state", {
+        id: `1:${seq}`,
+        type: "unit.state",
+        resourceId: `unt_0${seq}`,
+        scope: `unit:unt_0${seq}`,
+        at: "2026-11-23T00:00:00.000Z",
+        revision: null,
+        data: { state: "running", cause: "manual" },
+      });
+
+    unitState(2);
+    expect(calls, "the first event refreshes at once").toBe(1);
+    for (const seq of [3, 4, 5, 6]) unitState(seq);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls, "the rest of the burst waits for the refetch in flight").toBe(1);
+
+    answers[0]?.resolve({ cursor: "1:2" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(2);
+    answers[1]?.resolve({ cursor: "1:6" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(observer.getCurrentResult().data).toEqual({ cursor: "1:6" });
+    expect(aborted).toEqual([]);
+
+    unsubscribe();
+    client.clear();
+    vi.useRealTimers();
+  });
+
+  describe("around Load more", () => {
+    const unit = "unt_01";
+    const unitState = (client: QueryClient, seq: number) =>
+      applyEvent(client, "unit.state", {
+        id: `1:${seq}`,
+        type: "unit.state",
+        resourceId: unit,
+        scope: `unit:${unit}`,
+        at: "2026-11-23T00:00:00.000Z",
+        revision: null,
+        data: { state: "running", cause: "manual" },
+      });
+    /** A paged list whose every read waits for the test to answer it, by page. */
+    const pagedRuns = async () => {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const waiting: Array<{ page: number; answer: (version: string) => void }> = [];
+      const aborted: number[] = [];
+      const observer = new InfiniteQueryObserver(client, {
+        queryKey: keys.unitRuns(unit),
+        initialPageParam: 1,
+        getNextPageParam: (last: { page: number; version: string }) =>
+          last.page < 3 ? last.page + 1 : undefined,
+        queryFn: ({ pageParam, signal }) =>
+          new Promise<{ page: number; version: string }>((resolve) => {
+            signal.addEventListener("abort", () => aborted.push(pageParam));
+            waiting.push({
+              page: pageParam,
+              answer: (version) => resolve({ page: pageParam, version }),
+            });
+          }),
+      });
+      const unsubscribe = observer.subscribe(() => {});
+      const answer = async (version: string) => {
+        for (const read of waiting.splice(0)) read.answer(version);
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      await answer("old");
+      const pages = () =>
+        observer.getCurrentResult().data?.pages.map(({ page, version }) => `${page}:${version}`);
+      return { client, observer, unsubscribe, answer, pages, aborted, waiting };
+    };
+
+    afterEach(() => vi.useRealTimers());
+
+    it("keeps the page asked for, then reads every page anew, for a burst during it", async () => {
+      vi.useFakeTimers();
+      const { client, observer, unsubscribe, answer, pages, aborted } = await pagedRuns();
+      void observer.fetchNextPage();
+      unitState(client, 2);
+      unitState(client, 3);
+      await vi.advanceTimersByTimeAsync(100);
+      await answer("old");
+      await answer("new");
+      await answer("new");
+      expect(pages()).toEqual(["1:new", "2:new"]);
+      expect(aborted).toEqual([]);
+      unsubscribe();
+      client.clear();
+    });
+
+    it("reads the first page anew when Load more cuts short the refetch an event started", async () => {
+      vi.useFakeTimers();
+      const { client, observer, unsubscribe, answer, pages } = await pagedRuns();
+      unitState(client, 2);
+      void observer.fetchNextPage();
+      await answer("new");
+      await vi.advanceTimersByTimeAsync(100);
+      await answer("new");
+      await answer("new");
+      expect(pages()).toEqual(["1:new", "2:new"]);
+      unsubscribe();
+      client.clear();
+    });
+
+    it("stops waiting on a read whose query is gone, as on sign-out", async () => {
+      vi.useFakeTimers();
+      const { client, observer, unsubscribe } = await pagedRuns();
+      void observer.fetchNextPage();
+      unitState(client, 2);
+      client.clear();
+      unsubscribe();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(client.getQueryCache().hasListeners()).toBe(false);
+    });
   });
 
   it("cancels an in-flight initial capability check and refetches on rights.changed", async () => {

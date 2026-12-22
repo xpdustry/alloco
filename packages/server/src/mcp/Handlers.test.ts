@@ -1568,6 +1568,42 @@ describe("mcp/Handlers", () => {
   });
 
   describe("observability", () => {
+    it.effect("hands agents process output as plain text unless asked for it raw", () =>
+      Effect.gen(function* () {
+        const coloured =
+          "\u001b[1m\u001b[90m[05:11:34] \u001b[0m\u001b[94m[I]\u001b[0m Server started";
+        const node = over({
+          [`GET /v1/units/${UNIT}/console/output`]: [
+            200,
+            { lines: [line(1, coloured)], oldestSeq: 1, latestSeq: 1, truncated: false },
+          ],
+          [`GET /v1/units/${UNIT}/runs/${RUN}/logs?limit=200`]: [
+            200,
+            { lines: [line(1, coloured)], truncated: false, available: true },
+          ],
+          [`GET /v1/builds/${BUILD}/log`]: [
+            200,
+            {
+              entries: [{ seq: 1, text: coloured }],
+              next: 1,
+              done: true,
+              epoch: "e",
+              reset: false,
+            },
+          ],
+        });
+        const [output] = yield* node.handle("alloco_console_output", { unitId: UNIT });
+        const [run] = yield* node.handle("alloco_run_logs", { unitId: UNIT, runId: RUN });
+        const [build] = yield* node.handle("alloco_build_log", { buildId: BUILD });
+        assert.nestedPropertyVal(output, "lines[0].text", "[05:11:34] [I] Server started");
+        assert.nestedPropertyVal(run, "lines[0].text", "[05:11:34] [I] Server started");
+        assert.nestedPropertyVal(build, "entries[0].text", "[05:11:34] [I] Server started");
+        const [raw] = yield* node.handle("alloco_console_output", { unitId: UNIT, raw: true });
+        assert.nestedPropertyVal(raw, "lines[0].text", coloured);
+        assert.notInclude(node.sent.at(-1)?.route, "raw", "`raw` stays in the tool");
+      }),
+    );
+
     it.effect("bounds run logs, build logs, metrics and builds to one context-sized answer", () =>
       Effect.gen(function* () {
         const wide = "w".repeat(50_000);
