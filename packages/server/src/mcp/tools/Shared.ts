@@ -1,9 +1,19 @@
 import * as NodeUtil from "node:util";
 
-import { Access, Answers, type Api, type Catalog, Ids, Refusals, Runtime } from "@alloco/contract";
+import {
+  Access,
+  Answers,
+  type Api,
+  type Catalog,
+  Events,
+  Ids,
+  Refusals,
+  Runtime,
+} from "@alloco/contract";
 import { MissingRights } from "@alloco/contract/pure";
 import { Tool } from "effect/ai";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -55,6 +65,43 @@ export const started = <S extends Schema.Top>(result: S) =>
   });
 
 export const WAITS = "Waits up to `waitMs`. Returns the last observed `operation` if available.";
+
+/**
+ * Asked of an edit that may leave servers to restart before it applies: `which` names the servers
+ * it restarts, as the tool's place and reason pick them.
+ */
+export const restartParams = (which: string) => ({
+  restart: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: `Once the edit is saved, restart ${which}, even one that already waited before this edit; a server wanted stopped is left alone. The edit and the restarts share \`waitMs\` (default ${WAIT_MS.default}, at most ${WAIT_MS.max}; 0 restarts nothing): \`restarted\` says how each server stands, and \`next\` what is still under way when it runs out. A restart already asked for goes on.`,
+    }),
+  ),
+});
+
+const Restarted = Schema.Struct({
+  unitId: Ids.UnitId,
+  name: Schema.String,
+  restart: Schema.Literals([
+    "ready",
+    "not_ready",
+    "did_not_start",
+    "unknown",
+    "refused",
+    "not_asked",
+  ]).annotate({
+    description:
+      "`ready`: running and ready again; `not_ready`: its readiness check has not passed yet; `did_not_start`: at rest after the restart; `unknown`: asked for, but not read back within `waitMs`; `refused`: the node refused it, the edit stays saved; `not_asked`: `waitMs` ran out first.",
+  }),
+  observedState: Schema.NullOr(Events.UnitState).annotate({
+    description: "As read after the restart; null when it was not read since.",
+  }),
+  cause: Schema.NullOr(Schema.String),
+  extendUrl: Schema.optionalKey(Schema.String),
+});
+
+/** What an edit that may restart servers answers: its own answer, then each server it restarted. */
+export const restarting = <F extends Schema.Struct.Fields>(answer: Schema.Struct<F>) =>
+  Schema.Struct({ ...answer.fields, restarted: Schema.optionalKey(Schema.Array(Restarted)) });
 
 const Refused = Schema.Struct({
   status: Schema.Int,
@@ -481,21 +528,30 @@ export const placeOf = (
   return Effect.succeed(scope === undefined ? {} : { scope });
 };
 
+/** The servers of `place` waiting for a restart, for `reason` or any; none when unreadable. */
+const waitingIn = Effect.fnUntraced(function* (
+  api: V1,
+  place: Scope,
+  reason?: Catalog.PendingRestartReason,
+) {
+  const read =
+    "unitId" in place
+      ? Effect.map(api.catalog.getUnit({ params: place }), ({ unit }) => [unit])
+      : Effect.map(api.catalog.listUnits({ params: place }), ({ units }) => units);
+  const units = yield* Effect.orElseSucceed(ifReadable(read), () => Option.none());
+  return Arr.filter(
+    Option.getOrElse(units, () => []),
+    (unit) => Answers.awaitsRestart(unit, reason),
+  );
+});
+
 /**
  * Adds a `next` naming the running servers a change saved for the next start left to restart; a
  * server that is not running starts with it anyway. Says nothing when the servers are unreadable.
  */
-export const restartNext = (api: V1, place: Scope, reason: Catalog.PendingRestartReason) =>
+const restartNext = (api: V1, place: Scope, reason: Catalog.PendingRestartReason) =>
   Effect.fnUntraced(function* <A>(answer: { readonly result: A }) {
-    const read =
-      "unitId" in place
-        ? Effect.map(api.catalog.getUnit({ params: place }), ({ unit }) => [unit])
-        : Effect.map(api.catalog.listUnits({ params: place }), ({ units }) => units);
-    const units = yield* Effect.orElseSucceed(ifReadable(read), () => Option.none());
-    const waiting = Answers.awaitingRestart(
-      Option.getOrElse(units, () => []),
-      reason,
-    );
+    const waiting = yield* waitingIn(api, place, reason);
     if (waiting.length === 0) return answer;
     const named = Arr.join(
       Arr.map(waiting, (unit) => `${unit.id} (${unit.name})`),
@@ -504,5 +560,205 @@ export const restartNext = (api: V1, place: Scope, reason: Catalog.PendingRestar
     return {
       ...answer,
       next: `Saved. Restart to apply pending ${reason}: ${named}, with alloco_unit_power, action restart.`,
+    };
+  });
+
+const AT_REST: ReadonlySet<string> = new Set(["new", "stopped", "halted"]);
+
+/** When a call that may take `waitMs` from now must answer by, in epoch milliseconds. */
+export const deadlineOf = (waitMs: number | undefined) =>
+  Effect.map(
+    Clock.currentTimeMillis,
+    (now) => now + Math.min(waitMs ?? WAIT_MS.default, WAIT_MS.max),
+  );
+
+/**
+ * `edit`, then {@link restartNext}, or with `restart` the restarts {@link restartedAfter} makes,
+ * all within one `waitMs` from now.
+ */
+export const savedThenRestarted = <T, E, R>(
+  api: V1,
+  place: Scope,
+  reason: Catalog.PendingRestartReason,
+  {
+    restart,
+    waitMs,
+  }: { readonly restart: boolean | undefined; readonly waitMs: number | undefined },
+  edit: Effect.Effect<{ readonly result: T }, E, R>,
+) =>
+  restart === true
+    ? Effect.flatMap(deadlineOf(waitMs), (until) =>
+        Effect.flatMap(edit, restartedAfter(api, place, reason, until)),
+      )
+    : Effect.flatMap(edit, restartNext(api, place, reason));
+
+/** How long is left until `until`, never below zero. */
+const leftUntil = (until: number) =>
+  Effect.map(Clock.currentTimeMillis, (now) => Math.max(0, until - now));
+
+/**
+ * Whether a server a restart opened `runId` for is done restarting, as `alloco unit restart` waits:
+ * ready, replaced by a later run, or at rest, which it only reads once that run ended.
+ */
+const restartEnded = (unit: Catalog.Unit, runId: Ids.RunId | null | undefined) =>
+  unit.observedState === "running"
+    ? unit.runtime.ready || (Predicate.isString(runId) && unit.runtime.runId !== runId)
+    : (unit.observedState !== null && AT_REST.has(unit.observedState)) ||
+      unit.wantedState === "stopped";
+
+/** Reads a restarted server until its restart ended or `until`; the last read, if any. */
+const restartWithin = Effect.fn("Handlers.restartWithin")(function* (
+  api: V1,
+  unitId: Ids.UnitId,
+  runId: Ids.RunId | null | undefined,
+  until: number,
+) {
+  const last = yield* Ref.make(Option.none<Catalog.Unit>());
+  const left = yield* leftUntil(until);
+  const read = Answers.patiently(
+    api.catalog.getUnit({ params: { unitId } }),
+    "200 millis",
+    left,
+  ).pipe(
+    Effect.map(({ unit }) => unit),
+    Effect.tap((unit) => Ref.set(last, Option.some(unit))),
+  );
+  const follow = Effect.gen(function* () {
+    let unit = yield* read;
+    while (!restartEnded(unit, runId)) {
+      yield* Effect.sleep(500);
+      unit = yield* read;
+    }
+  });
+  // A read that fails for good leaves the last one seen: the restart went on regardless.
+  yield* Effect.exit(Effect.timeoutOption(follow, left));
+  return yield* Ref.get(last);
+});
+
+type Restart = typeof Restarted.Type;
+
+/** What is left to do about one server after asking for its restart. */
+const adviceOn = (restart: Restart, refusal?: Refused) => {
+  const who = `${restart.unitId} (${restart.name})`;
+  switch (restart.restart) {
+    case "ready":
+      return undefined;
+    case "not_ready":
+      return `${who} restarted and is not ready yet: check it with alloco_unit_get.`;
+    case "did_not_start":
+      return `${who} did not come back: it is ${restart.observedState ?? "unknown"}${restart.cause === null ? "" : ` (${restart.cause})`}. Read why with alloco_run_logs.`;
+    case "unknown":
+      return `The restart of ${who} was asked for and goes on; how it ends is not known yet: check it with alloco_unit_get.`;
+    case "refused":
+      return `The edit is saved, but restarting ${who} was refused: ${refusal?.title ?? ""} ${refusal?.hint ?? ""} Once allowed, restart it with alloco_unit_power, action restart; do not send the edit again.`;
+    case "not_asked":
+      return `${who} was not restarted: \`waitMs\` ran out first. Restart it with alloco_unit_power, action restart.`;
+  }
+};
+
+/** How one server's restart went, with the refusal when the node refused it. */
+interface Outcome {
+  readonly restart: Restart;
+  readonly refusal?: Refused;
+}
+
+/** Asks one server to restart and reads it back, both by `until`. */
+const restartOne = Effect.fnUntraced(function* (
+  api: V1,
+  unit: Catalog.Unit,
+  until: number,
+): Effect.fn.Return<Outcome> {
+  const unread: Restart = {
+    unitId: unit.id,
+    name: unit.name,
+    restart: "unknown",
+    observedState: null,
+    cause: null,
+  };
+  const left = yield* leftUntil(until);
+  if (left === 0) return { restart: { ...unread, restart: "not_asked" } };
+  const asked = yield* Effect.timeoutOption(
+    Effect.result(call(api.runtime.restartUnit({ params: { unitId: unit.id } }))),
+    left,
+  );
+  // Out of time while the node stops and starts it: the restart goes on without us.
+  if (Option.isNone(asked)) return { restart: unread };
+  if (Result.isFailure(asked.value)) {
+    const refusal = asked.value.failure;
+    const restart: Restart = {
+      ...unread,
+      restart: "refused",
+      ...(refusal.extendUrl === undefined ? {} : { extendUrl: refusal.extendUrl }),
+    };
+    return { restart, refusal };
+  }
+  const seen = yield* restartWithin(api, unit.id, asked.value.success.runId, until);
+  if (Option.isNone(seen)) return { restart: unread };
+  const now = seen.value;
+  const restart: Restart = {
+    ...unread,
+    restart:
+      now.observedState === "running"
+        ? now.runtime.ready
+          ? "ready"
+          : "not_ready"
+        : now.observedState !== null && AT_REST.has(now.observedState)
+          ? "did_not_start"
+          : "not_ready",
+    observedState: now.observedState,
+    cause: now.runtime.cause,
+  };
+  return { restart };
+});
+
+/**
+ * {@link restartNext}, done: once the edit is saved, restarts each server of `place` wanted running
+ * that waits for a restart for `reason` (any, when none), all by `until`. An edit whose operation
+ * has not ended done is not saved yet, so nothing restarts.
+ */
+export const restartedAfter = (
+  api: V1,
+  place: Scope,
+  reason: Catalog.PendingRestartReason | undefined,
+  until: number,
+) =>
+  Effect.fnUntraced(function* <
+    A extends {
+      readonly result: unknown;
+      readonly next?: string;
+      readonly operation?: Runtime.Operation;
+    },
+  >(answer: A) {
+    const also = (advice: string) => ({
+      ...answer,
+      restarted: [],
+      next: answer.next === undefined ? advice : `${answer.next} ${advice}`,
+    });
+    const applying = Answers.operationNamed(answer.result);
+    if (Option.isSome(applying) && answer.operation?.state !== "done") {
+      return also(
+        `Nothing was restarted: operation ${applying.value} that applies the edit has not ended. Once it is done, restart with alloco_unit_power, action restart.`,
+      );
+    }
+    const left = yield* leftUntil(until);
+    const read = yield* Effect.timeoutOption(waitingIn(api, place, reason), left);
+    if (Option.isNone(read)) {
+      return also(
+        "Saved. Nothing was restarted: `waitMs` ran out first. Restart with alloco_unit_power, action restart, where alloco_unit_get shows `config.pendingRestart`.",
+      );
+    }
+    const outcomes = yield* Effect.forEach(
+      Arr.filter(read.value, (unit) => unit.wantedState === "running"),
+      (unit) => restartOne(api, unit, until),
+      { concurrency: 4 },
+    );
+    const advice = Arr.filter(
+      Arr.map(outcomes, ({ restart, refusal }) => adviceOn(restart, refusal)),
+      Predicate.isString,
+    );
+    return {
+      ...answer,
+      restarted: Arr.map(outcomes, ({ restart }) => restart),
+      ...(advice.length === 0 ? {} : { next: Arr.join(advice, " ") }),
     };
   });

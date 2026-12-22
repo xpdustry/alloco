@@ -33,9 +33,13 @@ import {
   needsNode,
   op,
   refused,
-  restartNext,
   started,
   tool,
+  deadlineOf,
+  restartParams,
+  restartedAfter,
+  restarting,
+  savedThenRestarted,
 } from "./Shared.ts";
 
 const READINESS =
@@ -126,9 +130,15 @@ export const definitions = [
     success: started(Catalog.UnitChange),
   }),
   tool("alloco_unit_edit", CHANGES, {
-    description: `Edit a server using its \`revision\` from alloco_unit_get. A stale revision returns \`stale_revision\` without changes. Set the name, limits, \`startsAfter\` or complete mount list. In \`process\`, omitted fields keep their values, lists replace whole lists and \`null\` resets a field. To switch recipe revisions, send \`recipeRevisionId\` and any required \`values\` together. They replace the server's own values for those keys. alloco tries to apply limits immediately. Check \`config.pendingRestart\` for changes that need a restart, including process, recipe and mount changes. ${READINESS} ${WAITS}`,
-    parameters: awaitable({ ...UnitParams, ...Catalog.UnitUpdate.fields }),
-    success: started(Catalog.UnitChange),
+    description: `Edit a server using its \`revision\` from alloco_unit_get. A stale revision returns \`stale_revision\` without changes. Set the name, limits, \`startsAfter\` or complete mount list. In \`process\`, omitted fields keep their values, lists replace whole lists and \`null\` resets a field. To switch recipe revisions, send \`recipeRevisionId\` and any required \`values\` together. They replace the server's own values for those keys. alloco tries to apply limits immediately. Check \`config.pendingRestart\` for changes that need a restart, including process, recipe and mount changes, or pass \`restart: true\` to restart once saved. ${READINESS} ${WAITS}`,
+    parameters: awaitable({
+      ...UnitParams,
+      ...Catalog.UnitUpdate.fields,
+      ...restartParams(
+        "the server if it waits for a restart for any reason (`config.pendingRestart`)",
+      ),
+    }),
+    success: restarting(started(Catalog.UnitChange)),
   }),
   tool("alloco_unit_delete", REMOVES, {
     description: `Stop and delete a server. Remove it from other servers' \`startsAfter\` lists first. Volumes stay unless setup never finished. In that case alloco also deletes volumes created during setup if no other server or backup needs them. Returns \`operationId\`. ${WAITS}`,
@@ -154,14 +164,24 @@ export const definitions = [
     success: Schema.Struct({ variables: SafeVariables }),
   }),
   tool("alloco_variables_edit", CHANGES, {
-    description: `Set or remove environment variables, all or nothing. ${SCOPE} Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start. Returns the variables, secret values null. Needs \`settings.write\` where they are set for plain variables, \`secrets.manage\` for secrets, and both to turn one into the other.`,
-    parameters: Schema.Struct({ ...VariableScope, ...Catalog.VariableEdits.fields }),
-    success: changed(SafeVariables),
+    description: `Set or remove environment variables, all or nothing. ${SCOPE} Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start, or at once with \`restart: true\`. Returns the variables, secret values null. Needs \`settings.write\` where they are set for plain variables, \`secrets.manage\` for secrets, and both to turn one into the other.`,
+    parameters: awaitable({
+      ...VariableScope,
+      ...Catalog.VariableEdits.fields,
+      ...restartParams(
+        "each server the variables apply to (the unit, or every unit of the project) that waits for a restart for its variables",
+      ),
+    }),
+    success: restarting(changed(SafeVariables)),
   }),
   tool("alloco_ports_edit", CHANGES, {
-    description: `Add, publish or remove one of a unit's ports per call. A running unit publishes a new port on its next start; moving a published one is refused (\`port_live\`) until it stops. Returns the port (null on remove).`,
-    parameters: Schema.Struct({ ...UnitParams, edit: PortsEdit }),
-    success: changed(Schema.NullOr(Catalog.UnitPort)),
+    description: `Add, publish or remove one of a unit's ports per call. A running unit publishes a new port on its next start, or at once with \`restart: true\`; moving a published one is refused (\`port_live\`) until it stops. Returns the port (null on remove).`,
+    parameters: awaitable({
+      ...UnitParams,
+      edit: PortsEdit,
+      ...restartParams("the server if it waits for a restart for its ports"),
+    }),
+    success: restarting(changed(Schema.NullOr(Catalog.UnitPort))),
   }),
   tool("alloco_domains_edit", CHANGES, {
     description: `Claim, update, retry, verify, or release one unit domain per call (\`http\` for HTTP ports, \`direct\` for published TCP/UDP ports). Returns the domain (null on release), with \`next\` saying what an unverified one waits for. ${DOMAIN_DIAGNOSTICS} Inspect domains via alloco_unit_get; find Cloudflare integration IDs via alloco_overview.`,
@@ -438,10 +458,16 @@ export const handlers = (api: V1) =>
       awaited(api, waitMs, api.catalog.createUnit({ params: { projectId }, payload }), {
         reread: unitAfter(api),
       }),
-    alloco_unit_edit: ({ unitId, waitMs, ...payload }) =>
-      awaited(api, waitMs, api.catalog.updateUnit({ params: { unitId }, payload }), {
+    alloco_unit_edit: ({ unitId, waitMs, restart, ...payload }) => {
+      const edited = awaited(api, waitMs, api.catalog.updateUnit({ params: { unitId }, payload }), {
         reread: unitAfter(api),
-      }),
+      });
+      return restart === true
+        ? Effect.flatMap(deadlineOf(waitMs), (until) =>
+            Effect.flatMap(edited, restartedAfter(api, { unitId }, undefined, until)),
+          )
+        : edited;
+    },
     alloco_unit_delete: ({ unitId, waitMs }) =>
       awaited(api, waitMs, api.catalog.deleteUnit({ params: { unitId } })),
     alloco_unit_recipe: ({ unitId, phase, waitMs }) =>
@@ -456,15 +482,24 @@ export const handlers = (api: V1) =>
           })),
         ),
       ),
-    alloco_variables_edit: ({ edits, ...scope }) =>
+    alloco_variables_edit: ({ edits, restart, waitMs, ...scope }) =>
       Effect.flatMap(scopeOf(scope), (resolved) =>
-        Effect.flatMap(
+        savedThenRestarted(
+          api,
+          resolved,
+          "variables",
+          { restart, waitMs },
           change(editVariables(api, resolved, { edits })),
-          restartNext(api, resolved, "variables"),
         ),
       ),
-    alloco_ports_edit: ({ unitId, edit }) =>
-      Effect.flatMap(change(portsEdit(api, unitId, edit)), restartNext(api, { unitId }, "ports")),
+    alloco_ports_edit: ({ unitId, edit, restart, waitMs }) =>
+      savedThenRestarted(
+        api,
+        { unitId },
+        "ports",
+        { restart, waitMs },
+        change(portsEdit(api, unitId, edit)),
+      ),
     alloco_domains_edit: ({ unitId, edit }) => domainChange(domainsEdit(api, unitId, edit)),
     alloco_domain_verification_get: ({ orgId }) =>
       call(api.gateway.getOrgDomainVerification({ params: { orgId } })),

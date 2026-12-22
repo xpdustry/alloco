@@ -26,9 +26,11 @@ import {
   emptied,
   op,
   refused,
-  restartNext,
   started,
   tool,
+  restartParams,
+  restarting,
+  savedThenRestarted,
 } from "./Shared.ts";
 
 const PathParams = { ...UnitParams, path: Files.FilePath };
@@ -151,9 +153,13 @@ export const definitions = [
     success: Runtime.ManagedFile,
   }),
   tool("alloco_managed_files_edit", CHANGES, {
-    description: `Create, update or delete one of a unit's managed files per call (declarative config files alloco writes before every start, distinct from live volume writes in alloco_files_write). Returns file metadata without \`content\` (null on delete), including the new \`revision\`. Changes take effect on the unit's next start (restart a running unit with alloco_unit_power). Never put secret values directly in \`content\`: store secrets with alloco_variables_edit (\`kind: "secret"\`) and reference them as \`{{NAME}}\`. \`{{NAME}}\` fills unit variables, project variables, or built-ins (\`ALLOCO_ORG\`, \`ALLOCO_PROJECT\`, \`ALLOCO_SERVER\`, \`ALLOCO_DOMAIN\`, \`ALLOCO_URL\`, \`ALLOCO_PORT_<NAME>\`), or nothing for an unset variable the unit's recipe declares with no default, generated value or requirement, \`\\{{\` escapes a literal \`{{\`, and syntax is checked on save (\`template_error\`); multi-line values only fit a \`{{NAME}}\` on its own line, and variable resolution plus the 4 MiB rendered limit are checked on start. Outside volumes, files are mounted read-only and require memory-backed storage when they contain secrets. Mode is \`0644\` (\`0755\` when \`executable\`), tightened to \`0400\`/\`0500\` when a rendered template uses a secret (group-accessible in shared volumes). Both \`update\` and \`delete\` require the \`revision\` you read and fail \`stale_revision\` if it moved: read again and review before retrying. Needs \`settings.write\` on the unit, and \`secrets.manage\` too where \`content\` names a secret variable.`,
-    parameters: Schema.Struct({ ...UnitParams, edit: ManagedFilesEdit }),
-    success: changed(Schema.NullOr(ManagedFileSummary)),
+    description: `Create, update or delete one of a unit's managed files per call (declarative config files alloco writes before every start, distinct from live volume writes in alloco_files_write). Returns file metadata without \`content\` (null on delete), including the new \`revision\`. Changes take effect on the unit's next start (pass \`restart: true\` to restart a running unit once saved). Never put secret values directly in \`content\`: store secrets with alloco_variables_edit (\`kind: "secret"\`) and reference them as \`{{NAME}}\`. \`{{NAME}}\` fills unit variables, project variables, or built-ins (\`ALLOCO_ORG\`, \`ALLOCO_PROJECT\`, \`ALLOCO_SERVER\`, \`ALLOCO_DOMAIN\`, \`ALLOCO_URL\`, \`ALLOCO_PORT_<NAME>\`), or nothing for an unset variable the unit's recipe declares with no default, generated value or requirement, \`\\{{\` escapes a literal \`{{\`, and syntax is checked on save (\`template_error\`); multi-line values only fit a \`{{NAME}}\` on its own line, and variable resolution plus the 4 MiB rendered limit are checked on start. Outside volumes, files are mounted read-only and require memory-backed storage when they contain secrets. Mode is \`0644\` (\`0755\` when \`executable\`), tightened to \`0400\`/\`0500\` when a rendered template uses a secret (group-accessible in shared volumes). Both \`update\` and \`delete\` require the \`revision\` you read and fail \`stale_revision\` if it moved: read again and review before retrying. Needs \`settings.write\` on the unit, and \`secrets.manage\` too where \`content\` names a secret variable.`,
+    parameters: awaitable({
+      ...UnitParams,
+      edit: ManagedFilesEdit,
+      ...restartParams("the server if it waits for a restart for its managed files"),
+    }),
+    success: restarting(changed(Schema.NullOr(ManagedFileSummary))),
   }),
 ] as const;
 
@@ -357,6 +363,12 @@ export const handlers = (api: V1) =>
         })),
       ),
     alloco_managed_file_get: ({ unitId, fileId }) => managedFileGet(api, unitId, fileId),
-    alloco_managed_files_edit: ({ unitId, edit }) =>
-      Effect.flatMap(managedFilesEdit(api, unitId, edit), restartNext(api, { unitId }, "files")),
+    alloco_managed_files_edit: ({ unitId, edit, restart, waitMs }) =>
+      savedThenRestarted(
+        api,
+        { unitId },
+        "files",
+        { restart, waitMs },
+        managedFilesEdit(api, unitId, edit),
+      ),
   });
