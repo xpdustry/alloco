@@ -7,6 +7,7 @@
  * refetched so events between snapshot read and stream open are never missed.
  */
 import {
+  hashKey,
   useQueryClient,
   type Query,
   type QueryClient,
@@ -209,12 +210,12 @@ const paging = (query: Query) =>
 
 const trailing = new WeakSet<Query>();
 
-/** Lets the page finish, then refreshes once for whatever came in meanwhile. */
-const afterPage = (client: QueryClient, query: Query) => {
+/** Lets the fetch in flight (a page, a refetch) land, then refreshes once for whatever came in meanwhile. */
+const afterFetch = (client: QueryClient, query: Query) => {
   if (trailing.has(query)) return;
   trailing.add(query);
   const stop = client.getQueryCache().subscribe((event) => {
-    if (event.query !== query || paging(query)) return;
+    if (event.query !== query || query.state.fetchStatus === "fetching") return;
     stop();
     trailing.delete(query);
     void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
@@ -224,7 +225,7 @@ const afterPage = (client: QueryClient, query: Query) => {
 /** Cancels in-flight initial loads before invalidating; otherwise TanStack Query reuses the stale in-flight fetch and clears the invalidation. */
 const refresh = (client: QueryClient, filters: QueryFilters = {}) => {
   for (const query of client.getQueryCache().findAll(filters)) {
-    if (paging(query)) afterPage(client, query);
+    if (paging(query)) afterFetch(client, query);
     else if (query.state.fetchStatus === "fetching" && query.state.data === undefined) {
       void query.cancel({ silent: true });
     }
@@ -235,8 +236,47 @@ const refresh = (client: QueryClient, filters: QueryFilters = {}) => {
   });
 };
 
+/**
+ * Spaces each family's refreshes `REFRESH_GAP_MS` apart. A burst of events (a reconcile starting
+ * many servers) otherwise cancels, every time, the refetch the event before it started: one burst
+ * of 8 restarts aborted 279 of 288 unit list reads on the home page. The first event refreshes at
+ * once; the rest of the burst folds into one more refresh once the gap ends, which lets the
+ * fetches the first one started land rather than cancel them.
+ */
+const REFRESH_GAP_MS = 100;
+const gaps = new WeakMap<QueryClient, Map<string, { queued: boolean }>>();
+
+const refreshLanded = (client: QueryClient, queryKey: QueryKey) => {
+  for (const query of client.getQueryCache().findAll({ queryKey, fetchStatus: "fetching" })) {
+    afterFetch(client, query);
+  }
+  void client.invalidateQueries({
+    queryKey,
+    predicate: (query) => query.state.fetchStatus !== "fetching",
+  });
+};
+
+const refreshSpaced = (client: QueryClient, queryKey: QueryKey, landed = false) => {
+  let open = gaps.get(client);
+  if (open === undefined) gaps.set(client, (open = new Map()));
+  const hash = hashKey(queryKey);
+  const gap = open.get(hash);
+  if (gap !== undefined) {
+    gap.queued = true;
+    return;
+  }
+  open.set(hash, { queued: false });
+  if (landed) refreshLanded(client, queryKey);
+  else refresh(client, { queryKey });
+  setTimeout(() => {
+    const ended = open.get(hash);
+    open.delete(hash);
+    if (ended?.queued === true) refreshSpaced(client, queryKey, true);
+  }, REFRESH_GAP_MS);
+};
+
 const invalidate = (client: QueryClient, families: ReadonlyArray<QueryKey>) => {
-  for (const queryKey of families) refresh(client, { queryKey });
+  for (const queryKey of families) refreshSpaced(client, queryKey);
 };
 
 /** Invalidates all queries including capability checks, cancelling in-flight fetches so older results cannot land. */

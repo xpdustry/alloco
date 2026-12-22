@@ -169,6 +169,54 @@ describe("panel SSE cache refresh", () => {
     client.clear();
   });
 
+  it("folds a burst of unit events into one more refresh, cancelling no refetch", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = keys.units("prj_01");
+    client.setQueryData(key, { cursor: "1:1", units: [] });
+    const answers = [deferred<{ cursor: string }>(), deferred<{ cursor: string }>()];
+    const aborted: number[] = [];
+    let calls = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      staleTime: Infinity,
+      queryFn: ({ signal }) => {
+        const attempt = (calls += 1);
+        signal.addEventListener("abort", () => aborted.push(attempt));
+        return answers[attempt - 1]?.promise ?? Promise.reject(new Error("one fetch too many"));
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const unitState = (seq: number) =>
+      applyEvent(client, "unit.state", {
+        id: `1:${seq}`,
+        type: "unit.state",
+        resourceId: `unt_0${seq}`,
+        scope: `unit:unt_0${seq}`,
+        at: "2026-11-23T00:00:00.000Z",
+        revision: null,
+        data: { state: "running", cause: "manual" },
+      });
+
+    unitState(2);
+    expect(calls, "the first event refreshes at once").toBe(1);
+    for (const seq of [3, 4, 5, 6]) unitState(seq);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls, "the rest of the burst waits for the refetch in flight").toBe(1);
+
+    answers[0]?.resolve({ cursor: "1:2" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(2);
+    answers[1]?.resolve({ cursor: "1:6" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(observer.getCurrentResult().data).toEqual({ cursor: "1:6" });
+    expect(aborted).toEqual([]);
+
+    unsubscribe();
+    client.clear();
+    vi.useRealTimers();
+  });
+
   it("cancels an in-flight initial capability check and refetches on rights.changed", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const first = deferred<{ readonly status: string }>();
