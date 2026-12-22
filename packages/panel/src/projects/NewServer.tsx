@@ -497,6 +497,18 @@ const sourceOf = ({ draft, recipe, build, step }: Wizard, custom: Capability) =>
   }
 };
 
+/** What the server is made from, faded in as it changes. */
+function SourceLine({ source }: { readonly source: string | undefined }) {
+  return source === undefined ? null : (
+    <span
+      key={source}
+      className="motion-safe:animate-in motion-safe:duration-(--duration-pop) motion-safe:fade-in-0"
+    >
+      {source}
+    </span>
+  );
+}
+
 function StepBody({
   org,
   project,
@@ -863,7 +875,12 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
       eyebrow={<ProjectCrumb org={org} project={project} />}
       title="New server"
       headerClassName="flex-row flex-wrap items-center justify-between gap-2"
-      description={!wizard.git && step === 1 && draft.source === "build" ? undefined : source}
+      description={
+        // The line is held while empty, so picking a source never pushes the form down.
+        <SourceLine
+          source={!wizard.git && step === 1 && draft.source === "build" ? undefined : source}
+        />
+      }
       actions={
         <>
           <StepCount {...navigation} />
