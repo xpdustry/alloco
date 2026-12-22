@@ -181,11 +181,11 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
     ceiling: true,
   },
   // Inside an organisation, taking a role back takes covering it, as handing it out does: nobody
-  // removes or demotes someone who holds more than they do (`Facts.taken`).
+  // removes, demotes or uninvites someone who holds more than they do (`Facts.taken`).
   "member.remove": { ...on("members.manage"), grants: true, ceiling: true },
   "invite.list": on("members.read"),
   "invite.create": { ...on("members.manage"), grants: true, ceiling: true },
-  "invite.withdraw": { ...on("members.manage"), grants: true },
+  "invite.withdraw": { ...on("members.manage"), grants: true, ceiling: true },
   "invite.accept": PERSON,
   "session.revoke": PERSON,
   "pin.update": PERSON,
@@ -301,8 +301,9 @@ export interface Facts {
    */
   readonly handed?: ReadonlyArray<Grant> | undefined;
   /**
-   * Grants the action takes back: a membership removed, or what one held before it changes.
-   * Checked against the actor's ceiling as `handed` is: only who could give a role takes it away.
+   * Grants the action takes back: a membership removed or what one held before it changes, an
+   * invite withdrawn, or what a role edit takes from those who hold the role. Checked against the
+   * actor's ceiling as `handed` is: only who could give a role takes it away.
    */
   readonly taken?: ReadonlyArray<Grant> | undefined;
   /**

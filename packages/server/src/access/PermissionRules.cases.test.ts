@@ -1242,6 +1242,30 @@ describe("access/PermissionRules cases", () => {
       "allow",
       "an owner above takes back anything below",
     );
+    const withdrawing = (held: Held) =>
+      statusOf(maintainer, "invite.withdraw", {
+        place: inGames,
+        alsoPlaces: [onPaper],
+        taken: [grant(inGames, held), grant(onPaper, held)],
+      });
+    assert.deepStrictEqual(
+      [withdrawing(OPERATOR), withdrawing(HOST), withdrawing(OWNER)],
+      ["allow", "deny", "deny"],
+      "nor uninvites someone coming in above them",
+    );
+    // Roles of their own and members to manage: emptying a stronger role takes from its holders.
+    const manager = person(holding([inA, [...OPERATOR, "members.manage", "roles.manage"]]));
+    const stripping = (held: Held) =>
+      statusOf(manager, "role.update", {
+        place: inA,
+        handed: [],
+        taken: [grant(inGames, held)],
+      });
+    assert.deepStrictEqual(
+      [stripping(["console.send"]), stripping(["servers.delete"])],
+      ["allow", "deny"],
+      "nor strips from a role what they could not give",
+    );
     assert.strictEqual(
       statusOf(PEOPLE_ON_NODE, "member.remove", { place: NODE, taken: [grant(NODE, NODE_ADMIN)] }),
       "allow",

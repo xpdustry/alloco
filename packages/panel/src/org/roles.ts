@@ -48,7 +48,7 @@ const ROLE_SUMMARIES: Readonly<Record<BuiltInRoles.BuiltInRoleId, string>> = {
   [BuiltInRoles.OWNER_ROLE_ID]: "Manage servers, secrets and access. Run custom images and builds.",
   [BuiltInRoles.HOST_ROLE_ID]: "Manage servers, secrets and backups. Create servers from recipes.",
   [BuiltInRoles.MAINTAINER_ROLE_ID]:
-    "Look after servers someone else hosts: settings, secrets, backups and who has access.",
+    "Look after servers hosted for someone: settings, secrets, backups and access. Give it on their own project: settings and files can run code in its servers.",
   [BuiltInRoles.OPERATOR_ROLE_ID]:
     "Run servers, send console commands, edit files and create backups.",
   [BuiltInRoles.VIEWER_ROLE_ID]: "View status, logs, settings and members, and download files.",

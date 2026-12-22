@@ -68,6 +68,11 @@ const HOST: ReadonlyArray<PermissionId> = [
  * the organisation's budget or reaches beyond the server stays the owner's: creating, deleting or
  * resizing volumes and servers, custom images, commands in the container, public ports and the
  * owner's domains.
+ *
+ * Leaving out `console.exec` takes away the shell, not running code: settings (managed files,
+ * environment variables) and files on a moddable server can run code in the servers it is held on,
+ * as for anyone holding those. Hardening keeps that inside them. A project's servers share its
+ * network and its secrets, so give it on the friend's own project.
  */
 const MAINTAINER: ReadonlyArray<PermissionId> = [
   ...OPERATOR,

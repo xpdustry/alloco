@@ -1184,7 +1184,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
     ),
   );
 
-  it.effect("takes of a role's editor only what the edit adds, as checks say", () =>
+  it.effect("takes of a role's editor what the edit adds or takes away, as checks say", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
         const authorizer = yield* Authorizer;
@@ -1235,12 +1235,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         assert.deepStrictEqual(widened, allowed(["console.read", "servers.custom"]));
         assert.deepStrictEqual(beyond, refusedFor("network.forward"), "only what is new is named");
-        assert.deepStrictEqual(narrowed, allowed(["console.read"]));
         assert.deepStrictEqual(
-          restored,
+          narrowed,
           refusedFor("servers.custom"),
-          "once taken away, giving it back is adding it",
+          "nor takes from its holders what she could not give them",
         );
+        assert.deepStrictEqual(restored, allowed(["console.read", "servers.custom"]));
       }),
     ),
   );
