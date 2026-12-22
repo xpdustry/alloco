@@ -223,11 +223,11 @@ export function LogsTab() {
     <Pane>
       <PaneBar
         ref={top}
-        className="sticky top-screen z-10 log-bar min-w-0 bg-card phone:flex-wrap phone:gap-y-1 phone:bg-background"
+        className="sticky top-screen z-10 log-bar min-w-0 bg-card phone:flex-wrap phone:bg-background"
       >
         <form
           role="search"
-          className="min-w-0 flex-1 phone:mr-1.5 phone:basis-full desk:mr-auto desk:max-w-sm"
+          className="min-w-0 flex-1 phone:basis-full phone:pointer-coarse:mr-1.5 desk:mr-auto desk:max-w-sm"
           onSubmit={(event) => {
             event.preventDefault();
             search.run();

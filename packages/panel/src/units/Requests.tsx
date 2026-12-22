@@ -281,7 +281,7 @@ function Filters({
 }) {
   const setStatus = (status: string) => onChange({ ...filter, status: orAll(status) });
   return (
-    <div className="flex min-w-0 gap-2 @max-4xl:order-last @max-4xl:basis-full @max-xs:flex-wrap @4xl:contents pointer-coarse:@max-4xl:mx-1.5">
+    <div className="flex min-w-0 gap-2 @max-4xl:order-last @max-4xl:basis-full @max-xs:flex-wrap @4xl:contents pointer-coarse:@max-4xl:mx-1.5 @max-xs:pointer-coarse:gap-y-0">
       <Select
         aria-label="Domain"
         placeholder="Domain"
@@ -341,7 +341,7 @@ function RequestLog({
   const refreshing = logs.isFetching && !logs.isFetchingNextPage;
   return (
     <Card className="@container">
-      <PaneBar className="min-w-0 flex-wrap gap-y-2">
+      <PaneBar className="min-w-0 flex-wrap">
         <form
           role="search"
           className="min-w-40 flex-1 @4xl:max-w-64"
@@ -362,10 +362,10 @@ function RequestLog({
           hosts={hosts}
           onChange={({ host, status, method }) => setPicked({ host, status, method })}
         />
-        <Tooltip content="Refresh" className="ml-auto">
+        <Tooltip content="Refresh" className="@4xl:ml-auto @max-4xl:pointer-coarse:-ml-1.5">
           <Button
             size="toolbar-icon"
-            variant="ghost"
+            variant="outline"
             aria-label="Refresh"
             aria-busy={refreshing}
             onClick={() => void refreshAccessLog(client, unit.id, filter)}
