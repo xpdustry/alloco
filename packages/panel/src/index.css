@@ -1450,15 +1450,12 @@
 @utility phone-sheet-bottom {
   padding-bottom: max(0.75rem, var(--safe-bottom));
 }
+/* A finger moves it by its inline transform (ui/sheetDrag.ts); the stylesheet brings it in and out. */
 @utility phone-sheet {
-  transform: translateY(var(--drawer-swipe-movement-y, 0px));
   @media (prefers-reduced-motion: no-preference) {
     transition: transform var(--duration-panel) var(--ease-panel);
     @starting-style {
       transform: translateY(100%);
-    }
-    &[data-swiping] {
-      transition: none;
     }
   }
   &[data-starting-style],
