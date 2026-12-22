@@ -1,4 +1,4 @@
-import { Share, SquarePlus } from "lucide-react";
+import { Share, SquarePlus, TextAlignStart } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Dialog } from "../ui/Dialog.tsx";
@@ -40,14 +40,18 @@ export function InstallHelp({ onClose }: { readonly onClose: () => void }) {
           <Glyph>
             <Share aria-hidden />
           </Glyph>
-          Share in the browser's toolbar.
+          Share: in the
+          <Glyph>
+            <TextAlignStart aria-hidden />
+          </Glyph>
+          menu beside the address, or in the toolbar.
         </Step>
         <Step at={2}>
-          Scroll down the list and choose
+          Choose
           <Glyph>
             <SquarePlus aria-hidden />
           </Glyph>
-          Add to Home Screen.
+          Add to Home Screen, under View More if it is not shown.
         </Step>
         <Step at={3}>Tap Add.</Step>
       </ol>
