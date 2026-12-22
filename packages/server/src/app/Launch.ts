@@ -52,10 +52,7 @@ const pnpm = Effect.map(Config.option(Config.NonEmptyString("npm_execpath")), (e
 
 /** The panel's dev server and a fake node, signed in as the fake admin. */
 const dev = Effect.flatMap(pnpm, ({ command, prefix, shell }) =>
-  run(command, [...prefix, "run", "--stream", "/^(dev:panel|dev:fake)$/"], {
-    env: { ALLOCO_DEV_AUTO_LOGIN: "1" },
-    shell,
-  }),
+  run(command, [...prefix, "run", "--stream", "/^(dev:panel|dev:fake)$/"], { shell }),
 );
 
 const buildImage = Effect.suspend(() => {
