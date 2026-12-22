@@ -663,8 +663,15 @@ function PinToggle({
 }) {
   const [pinned, toggle, setPinned] = useConsolePin(unit);
   const unpin = async () => {
+    const [held, at] = [document.activeElement, globalThis.location.pathname];
     await leaveInPlace(pane.current, () => setPinned(false));
-    document.querySelector<HTMLElement>('[data-section-nav] [data-section="console"]')?.focus();
+    const tab = document.querySelector<HTMLElement>('[data-section-nav] [data-section="console"]');
+    const stayed = globalThis.location.pathname === at;
+    // Unless the person went on meanwhile, to the tab itself or elsewhere in the page.
+    if (!stayed && tab?.getAttribute("aria-current") === "page") return;
+    const active = document.activeElement;
+    if (stayed && (active === held || active === document.body))
+      tab?.focus({ preventScroll: true });
     const { label } = consoleOf(unit);
     toast("info", `${label} unpinned`, `It's still in the ${label} tab.`, {
       label: "Undo",
