@@ -34,6 +34,8 @@ import { Volumes } from "#storage/Volumes.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 
+import * as FakeAccessLog from "./FakeAccessLog.ts";
+
 const GiB = 1024 * 1024 * 1024;
 
 export const ORGANISATION = {
@@ -674,6 +676,7 @@ export const seed = Effect.fn("FakeShowcase.seed")(function* (
   signIn: Effect.Effect<PrincipalLoader.Principal, InvalidCredentials | CommitFailure>,
   org: Ids.OrgId,
   travel: Travel,
+  accessLog: string,
 ) {
   const at = Effect.fn("FakeShowcase.at")(function* (ago: number) {
     yield* travel(ago);
@@ -825,6 +828,18 @@ export const seed = Effect.fn("FakeShowcase.seed")(function* (
     }
   }
   yield* travel(0);
+
+  yield* FakeAccessLog.write(
+    accessLog,
+    PROJECTS.flatMap((project) =>
+      project.servers.flatMap((server) => {
+        const unit = made.get(project.name)?.units.get(server.name);
+        return unit === undefined || server.domains === undefined
+          ? []
+          : [{ unit, hostnames: server.domains }];
+      }),
+    ),
+  );
 
   const consoles = [...made.values()].flatMap(({ units: ids }) =>
     [...ids.entries()].flatMap(([name, unit]) => {

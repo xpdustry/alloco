@@ -1,3 +1,5 @@
+import { infiniteQueryOptions, keepPreviousData, type QueryClient } from "@tanstack/react-query";
+
 import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based } from "./seen.ts";
@@ -168,3 +170,52 @@ export const useRevokeProvenZone = (org: string) =>
       invalidates: () => [keys.orgDomainVerification(org), roots.domains],
     },
   );
+
+/** What the requests a server answered are narrowed to; `""` leaves a filter off. */
+export interface RequestFilter {
+  readonly host: string;
+  /** One status (`404`) or a class (`5xx`). */
+  readonly status: string;
+  readonly method: string;
+  readonly path: string;
+}
+
+export const NO_REQUEST_FILTER: RequestFilter = { host: "", status: "", method: "", path: "" };
+
+const REQUEST_PAGE = "100";
+
+export const accessLogQuery = (unit: string, filter: RequestFilter) =>
+  infiniteQueryOptions({
+    queryKey: keys.accessLog(unit, { ...filter }),
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) =>
+      read(
+        api.GET("/v1/units/{unitId}/access-log", {
+          params: {
+            path: { unitId: unit },
+            query: {
+              limit: REQUEST_PAGE,
+              ...(filter.host === "" ? {} : { host: filter.host }),
+              ...(filter.status === "" ? {} : { status: filter.status }),
+              ...(filter.method === "" ? {} : { method: filter.method }),
+              ...(filter.path === "" ? {} : { path: filter.path }),
+              ...(pageParam === "" ? {} : { cursor: pageParam }),
+            },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: (last) => last.next ?? undefined,
+    placeholderData: keepPreviousData,
+  });
+
+/** Reads the newest page again and drops the older ones, which a refresh would reread one by one. */
+export const refreshAccessLog = (client: QueryClient, unit: string, filter: RequestFilter) => {
+  const { queryKey } = accessLogQuery(unit, filter);
+  client.setQueryData(queryKey, (data) =>
+    data === undefined
+      ? data
+      : { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) },
+  );
+  return client.refetchQueries({ queryKey, exact: true });
+};

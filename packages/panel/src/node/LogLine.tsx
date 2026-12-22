@@ -64,7 +64,8 @@ const STATUS_TONES: Readonly<Record<StatusClass, string>> = {
 
 const isStatusClass = (digit: string): digit is StatusClass => Object.hasOwn(STATUS_TONES, digit);
 
-const statusTone = (status: number) => {
+/** The colour of a status: green answers, blue redirects, amber refusals, red failures. */
+export const statusTone = (status: number) => {
   const digit = String(status).charAt(0);
   return isStatusClass(digit) ? STATUS_TONES[digit] : "";
 };

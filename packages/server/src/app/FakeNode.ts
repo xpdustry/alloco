@@ -280,6 +280,9 @@ const slowOf = (options: Options) => options.slow ?? Duration.seconds(4);
 
 const logDirOf = (options: Options) => `${options.dataDir}/${LogFile.DIRECTORY}`;
 
+/** The gateway's, beside the node's own: the showcase writes a day of traffic into it. */
+const accessLogOf = (options: Options) => `${options.dataDir}/gateway/access.log`;
+
 /** What a `*.slow.*` archive job does: waits for what the options hold it with, or takes its time. */
 const slowlyOf = ({ archives, ...options }: Options): ReturnType<typeof workingFor> =>
   archives === undefined ? workingFor(slowOf(options)) : () => archives;
@@ -308,6 +311,7 @@ const domainOf = (options: Options) =>
         adminSocket: `${options.dataDir}/gateway.sock`,
         panelPort: options.port,
         cloudflareEvery: null,
+        accessLog: accessLogOf(options),
       }).pipe(
         Layer.provideMerge(
           DnsCheck.layer({
@@ -389,7 +393,10 @@ const shippedImages = Effect.map(BuiltinRecipes.read(BuiltinRecipes.DEFAULT_DIR)
   ),
 );
 
-const seed = Effect.fn("FakeNode.seed")(function* (travel: FakeShowcase.Travel | undefined) {
+const seed = Effect.fn("FakeNode.seed")(function* (
+  travel: FakeShowcase.Travel | undefined,
+  accessLog: string,
+) {
   const showcase = travel !== undefined;
   const control = yield* FakeEngineControl;
   // The showcase seeds the shipped recipes: a server made from one pulls its image.
@@ -429,7 +436,7 @@ const seed = Effect.fn("FakeNode.seed")(function* (travel: FakeShowcase.Travel |
       authenticator.login(FAKE_ADMIN.username, Redacted.make(FAKE_ADMIN.password)),
       (fresh) => fresh.principal,
     );
-    yield* FakeShowcase.seed(signIn, org, travel);
+    yield* FakeShowcase.seed(signIn, org, travel, accessLog);
     return { org };
   }
 
@@ -672,9 +679,9 @@ export const layer = (options: Options) => {
     options.seed === "none"
       ? Layer.empty
       : Layer.effectDiscard(
-          Effect.flatMap(seed(showcase?.travel), (made) => announce(options, made)).pipe(
-            Effect.orDie,
-          ),
+          Effect.flatMap(seed(showcase?.travel, accessLogOf(options)), (made) =>
+            announce(options, made),
+          ).pipe(Effect.orDie),
         );
   const server = NodeHttpServer.layer(NodeHttp.createServer, {
     host: "127.0.0.1",
