@@ -1,9 +1,7 @@
-import { Access, Catalog, Events, Ids, Runtime } from "@alloco/contract";
+import { Access, Answers, Catalog, Ids } from "@alloco/contract";
 import { Toolkit } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
@@ -19,52 +17,9 @@ import {
   call,
   change,
   changed,
-  ifReadable,
   needsNode,
   tool,
 } from "./Shared.ts";
-
-const OverviewUnit = Schema.Struct({
-  id: Ids.UnitId,
-  name: Schema.String,
-  kind: Catalog.UnitKind,
-  wantedState: Catalog.WantedState,
-  observedState: Schema.NullOr(Events.UnitState),
-  cause: Schema.NullOr(Schema.String),
-});
-
-const Overview = Schema.Struct({
-  organisations: Schema.Array(
-    Schema.Struct({
-      id: Ids.OrgId,
-      name: Schema.String,
-      revision: Access.Organisation.fields.revision,
-      budget: Access.Budget,
-      recipePolicy: Access.RecipePolicy,
-      dnsIntegrations: Schema.Struct({
-        id: Ids.IntegrationId,
-        name: Schema.String,
-        zone: Schema.String,
-      }).pipe(Schema.Array, Schema.NullOr),
-      projects: Schema.Array(
-        Schema.Struct({
-          id: Ids.ProjectId,
-          name: Schema.String,
-          units: Schema.Array(OverviewUnit),
-        }),
-      ),
-    }),
-  ),
-  needsAttention: Schema.Array(Runtime.Operation),
-  running: Schema.Array(Runtime.Operation),
-  openAlerts: Schema.NullOr(
-    Schema.Struct({
-      count: Schema.Int,
-      critical: Schema.Int,
-      more: Schema.Boolean.annotate({ description: "`count` is a floor: more are open." }),
-    }),
-  ),
-});
 
 const RecipeSummary = Schema.Struct({
   ...Catalog.Recipe.fields,
@@ -75,7 +30,7 @@ export const definitions = [
   bare("alloco_overview", READS, {
     description:
       "Find IDs, wanted and observed server states, and operations in `running` or `needs_attention`. Check each organisation's `recipePolicy`. If `recipesOnly` is true, use a recipe. A null `allowedRecipeIds` allows all recipes. Pass a Cloudflare integration ID from `dnsIntegrations` as `dnsIntegrationId` when configuring domains. For details on `openAlerts`, including the `critical` count, call alloco_alerts_list. Unreadable integrations and alert counts are null.",
-    success: Overview,
+    success: Answers.Overview,
   }),
   tool("alloco_recipes_list", READS, {
     description:
@@ -130,77 +85,6 @@ export const definitions = [
 
 const toolkit = Toolkit.make(...definitions);
 
-const overview = Effect.fn("Handlers.overview")(function* (api: V1) {
-  const orgs = yield* api.access.listOrganisations();
-  const organisations = yield* Effect.forEach(
-    orgs.organisations,
-    Effect.fnUntraced(function* (org) {
-      const listed = yield* api.catalog.listProjects({ params: { orgId: org.id } });
-      const projects = yield* Effect.forEach(
-        listed.projects,
-        (project) =>
-          Effect.map(api.catalog.listUnits({ params: { projectId: project.id } }), (units) => ({
-            id: project.id,
-            name: project.name,
-            units: Arr.map(units.units, (unit) => ({
-              id: unit.id,
-              name: unit.name,
-              kind: unit.kind,
-              wantedState: unit.wantedState,
-              observedState: unit.observedState,
-              cause: unit.runtime.cause,
-            })),
-          })),
-        { concurrency: 4 },
-      );
-      const integrations = yield* ifReadable(
-        api.gateway.listIntegrations({ params: { orgId: org.id } }),
-      );
-      return {
-        id: org.id,
-        name: org.name,
-        revision: org.revision,
-        budget: org.budget,
-        recipePolicy: org.recipePolicy,
-        dnsIntegrations: Option.getOrNull(
-          Option.map(integrations, (list) =>
-            Arr.filterMap(list.integrations, (integration) =>
-              integration.kind === "cloudflare"
-                ? Result.succeed({
-                    id: integration.id,
-                    name: integration.name,
-                    zone: integration.address,
-                  })
-                : Result.failVoid,
-            ),
-          ),
-        ),
-        projects,
-      };
-    }),
-    { concurrency: 4 },
-  );
-  const needsAttention = yield* api.operations.listOperations({
-    query: { state: "needs_attention" },
-  });
-  const running = yield* api.operations.listOperations({ query: { state: "running" } });
-  const open = yield* ifReadable(
-    api.alerts.listAlerts({ query: { state: "open", limit: Runtime.MAX_PAGE_LIMIT } }),
-  );
-  return {
-    organisations,
-    needsAttention: needsAttention.operations,
-    running: running.operations,
-    openAlerts: Option.getOrNull(
-      Option.map(open, (list) => ({
-        count: list.alerts.length,
-        critical: Arr.filter(list.alerts, (alert) => alert.severity === "critical").length,
-        more: list.nextBefore !== null,
-      })),
-    ),
-  };
-});
-
 const recipeSummary = (recipe: Catalog.Recipe) => ({
   ...recipe,
   latestRevision: Struct.omit(recipe.latestRevision, ["yaml"]),
@@ -226,7 +110,7 @@ const recipeDetail = Effect.fn("Handlers.recipeDetail")(function* (
 
 export const handlers = (api: V1) =>
   toolkit.of({
-    alloco_overview: () => call(overview(api)),
+    alloco_overview: () => call(Answers.overview(api)),
     alloco_recipes_list: ({ orgId }) =>
       call(
         Effect.map(

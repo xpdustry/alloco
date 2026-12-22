@@ -533,8 +533,10 @@ const unitRedeploy = Command.make(
   ),
 );
 
-const unitList = Command.make("list", { project: Args.projectFlag }, ({ project }) =>
-  Calls.read((api) => api.catalog.listUnits({ params: { projectId: project } }), showUnits),
+const unitList = Command.make("list", Args.projectEither, (given) =>
+  Effect.flatMap(Args.theProject(given), (projectId) =>
+    Calls.read((api) => api.catalog.listUnits({ params: { projectId } }), showUnits),
+  ),
 ).pipe(Command.withDescription("List units in a project"));
 
 const unitGet = Command.make("get", { unit: Args.unit }, ({ unit }) =>

@@ -9,21 +9,23 @@ import * as Effect from "effect/Effect";
 import type { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import { MissingRight } from "./Access.ts";
+import * as Access from "./Access.ts";
 import type { Api } from "./Api.ts";
-import type { PendingRestartReason, Unit } from "./Catalog.ts";
+import * as Catalog from "./Catalog.ts";
+import * as Events from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import * as Refusals from "./Refusals.ts";
-import type { RunLogs, UnitRun } from "./Runtime.ts";
+import * as Runtime from "./Runtime.ts";
 
-const decodeMissing = Schema.decodeUnknownOption(Schema.Array(MissingRight));
+const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
 
 /** The rights a refusal names as missing; none when it names none, or none it can read. */
 export const missingOf = (problem: Readonly<Record<string, unknown>>) =>
-  Option.getOrElse(decodeMissing(problem["missing"]), (): ReadonlyArray<MissingRight> => []);
+  Option.getOrElse(decodeMissing(problem["missing"]), (): ReadonlyArray<Access.MissingRight> => []);
 
 /**
  * `link` as a person can open it: the node leaves a link relative until it knows its public
@@ -86,19 +88,21 @@ export const operationNamed = (answer: unknown) => {
  * Whether a server's container runs other than it is saved, for `reason` when given: the node says
  * so only of a server with a container, since a stopped one starts as saved.
  */
-export const awaitsRestart = (unit: Unit, reason?: PendingRestartReason) =>
+export const awaitsRestart = (unit: Catalog.Unit, reason?: Catalog.PendingRestartReason) =>
   unit.config?.pendingRestart === true &&
   (reason === undefined || unit.config.pendingRestartReasons.includes(reason));
 
 /** The servers among `units` that wait for a restart for `reason`. */
-export const awaitingRestart = (units: ReadonlyArray<Unit>, reason: PendingRestartReason) =>
-  Arr.filter(units, (unit) => awaitsRestart(unit, reason));
+export const awaitingRestart = (
+  units: ReadonlyArray<Catalog.Unit>,
+  reason: Catalog.PendingRestartReason,
+) => Arr.filter(units, (unit) => awaitsRestart(unit, reason));
 
 /**
  * A unit's run output, and which run it is: null for a unit that never ran. `note` says when no
  * recent run has output left to show.
  */
-export type LatestRunLogs = RunLogs & {
+export type LatestRunLogs = Runtime.RunLogs & {
   readonly runId: Ids.RunId | null;
   readonly note?: string;
 };
@@ -132,7 +136,7 @@ export const latestRunLogs = Effect.fn("Answers.latestRunLogs")(function* (
   let read = 0;
   scan: for (;;) {
     const page: {
-      readonly runs: ReadonlyArray<UnitRun>;
+      readonly runs: ReadonlyArray<Runtime.UnitRun>;
       readonly nextBefore: Ids.RunId | null;
     } = yield* api.runtime.listUnitRuns({
       params: { unitId },
@@ -157,4 +161,129 @@ export const latestRunLogs = Effect.fn("Answers.latestRunLogs")(function* (
     return never;
   }
   return yield* readOf(newestWithoutLogs);
+});
+
+/** `None` when the node refuses the caller this read; any other failure stays one. */
+const ifReadable = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+  Effect.catchIf(
+    Effect.asSome(request),
+    (error) => Predicate.isTagged(error, "Forbidden") || Predicate.isTagged(error, "NotFound"),
+    () => Effect.succeedNone,
+  );
+
+const OverviewUnit = Schema.Struct({
+  id: Ids.UnitId,
+  name: Schema.String,
+  kind: Catalog.UnitKind,
+  wantedState: Catalog.WantedState,
+  observedState: Schema.NullOr(Events.UnitState),
+  cause: Schema.NullOr(Schema.String),
+});
+
+/** Every organisation, project and server the caller sees, with what needs a look. */
+export const Overview = Schema.Struct({
+  organisations: Schema.Array(
+    Schema.Struct({
+      id: Ids.OrgId,
+      name: Schema.String,
+      revision: Access.Organisation.fields.revision,
+      budget: Access.Budget,
+      recipePolicy: Access.RecipePolicy,
+      dnsIntegrations: Schema.Struct({
+        id: Ids.IntegrationId,
+        name: Schema.String,
+        zone: Schema.String,
+      }).pipe(Schema.Array, Schema.NullOr),
+      projects: Schema.Array(
+        Schema.Struct({
+          id: Ids.ProjectId,
+          name: Schema.String,
+          units: Schema.Array(OverviewUnit),
+        }),
+      ),
+    }),
+  ),
+  needsAttention: Schema.Array(Runtime.Operation),
+  running: Schema.Array(Runtime.Operation),
+  openAlerts: Schema.NullOr(
+    Schema.Struct({
+      count: Schema.Int,
+      critical: Schema.Int,
+      more: Schema.Boolean.annotate({ description: "`count` is a floor: more are open." }),
+    }),
+  ),
+}).annotate({ identifier: "Overview" });
+
+/** {@link Overview}, read with one call per organisation and project. */
+export const overview = Effect.fn("Answers.overview")(function* (
+  api: HttpApiClient.ForApi<typeof Api>,
+) {
+  const orgs = yield* api.access.listOrganisations();
+  const organisations = yield* Effect.forEach(
+    orgs.organisations,
+    Effect.fnUntraced(function* (org) {
+      const listed = yield* api.catalog.listProjects({ params: { orgId: org.id } });
+      const projects = yield* Effect.forEach(
+        listed.projects,
+        (project) =>
+          Effect.map(api.catalog.listUnits({ params: { projectId: project.id } }), (units) => ({
+            id: project.id,
+            name: project.name,
+            units: Arr.map(units.units, (unit) => ({
+              id: unit.id,
+              name: unit.name,
+              kind: unit.kind,
+              wantedState: unit.wantedState,
+              observedState: unit.observedState,
+              cause: unit.runtime.cause,
+            })),
+          })),
+        { concurrency: 4 },
+      );
+      const integrations = yield* ifReadable(
+        api.gateway.listIntegrations({ params: { orgId: org.id } }),
+      );
+      return {
+        id: org.id,
+        name: org.name,
+        revision: org.revision,
+        budget: org.budget,
+        recipePolicy: org.recipePolicy,
+        dnsIntegrations: Option.getOrNull(
+          Option.map(integrations, (list) =>
+            Arr.filterMap(list.integrations, (integration) =>
+              integration.kind === "cloudflare"
+                ? Result.succeed({
+                    id: integration.id,
+                    name: integration.name,
+                    zone: integration.address,
+                  })
+                : Result.failVoid,
+            ),
+          ),
+        ),
+        projects,
+      };
+    }),
+    { concurrency: 4 },
+  );
+  const needsAttention = yield* api.operations.listOperations({
+    query: { state: "needs_attention" },
+  });
+  const running = yield* api.operations.listOperations({ query: { state: "running" } });
+  const open = yield* ifReadable(
+    api.alerts.listAlerts({ query: { state: "open", limit: Runtime.MAX_PAGE_LIMIT } }),
+  );
+  return {
+    organisations,
+    needsAttention: needsAttention.operations,
+    running: running.operations,
+    openAlerts: Option.getOrNull(
+      Option.map(open, (list) => ({
+        count: list.alerts.length,
+        critical: Arr.filter(list.alerts, (alert) => alert.severity === "critical").length,
+        more: list.nextBefore !== null,
+      })),
+    ),
+  };
 });

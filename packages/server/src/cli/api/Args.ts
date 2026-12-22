@@ -67,6 +67,36 @@ export const orgFlag = flag("org", Ids.OrgId, "Organisation ID (org_...)");
 export const projectFlag = flag("project", Ids.ProjectId, "Project ID (prj_...)");
 export const unitFlag = flag("unit", Ids.UnitId, "Unit ID (unt_...)");
 
+/** A project named by `--project` or, as people keep typing it, as the command's argument. */
+export const projectEither = {
+  project: projectFlag.pipe(Flag.optional),
+  projectArgument: argument("project", Ids.ProjectId, "Project ID (prj_...), or as --project").pipe(
+    Argument.optional,
+  ),
+};
+
+/** The one project {@link projectEither} names, given once either way or the same both ways. */
+export const theProject = ({
+  project,
+  projectArgument,
+}: {
+  readonly project: Option.Option<Ids.ProjectId>;
+  readonly projectArgument: Option.Option<Ids.ProjectId>;
+}) => {
+  if (Option.isSome(project) && Option.isSome(projectArgument)) {
+    return project.value === projectArgument.value
+      ? Effect.succeed(project.value)
+      : usage("name one project: as an argument or as --project, not two");
+  }
+  return Option.match(
+    Option.orElse(project, () => projectArgument),
+    {
+      onNone: () => usage("missing <project> (or --project)"),
+      onSome: Effect.succeed,
+    },
+  );
+};
+
 interface ScopeGiven {
   readonly org: Option.Option<Ids.OrgId>;
   readonly project: Option.Option<Ids.ProjectId>;
