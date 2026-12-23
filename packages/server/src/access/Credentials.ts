@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Str from "effect/String";
 
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as TxScope from "#locks/TxScope.ts";
 import { KeyRing } from "#store/KeyRing.ts";
@@ -164,7 +165,7 @@ const make = Effect.fn("Credentials.make")(function* (options: Options = {}) {
   }
   // Serialize Argon2id derivations to bound peak memory and avoid starving libuv's 4-thread pool
   // for filesystem I/O. Permit acquisition stays interruptible; only the native derivation is uninterruptible.
-  const deriving = LockOrder.mutexUnsafe(LockOrder.Locks.passwordHash);
+  const deriving = Lease.mutexUnsafe(LockOrder.Locks.passwordHash);
   const domain = (kind: Kind) => `access/${kind}`;
 
   const mint: Shape["mint"] = Effect.fn("Credentials.mint")(function* (kind, id) {
@@ -180,7 +181,7 @@ const make = Effect.fn("Credentials.make")(function* (options: Options = {}) {
     function* (password) {
       yield* TxScope.assertOutsideWriteTx("Credentials.hashPassword");
       const salt = NodeCrypto.randomBytes(SALT_BYTES);
-      const hash = yield* deriving.withPermit(argon2id(password, salt, cost, HASH_BYTES));
+      const hash = yield* deriving.use(() => argon2id(password, salt, cost, HASH_BYTES));
       const parameters = `m=${cost.memoryKiB},t=${cost.passes},p=${cost.parallelism}`;
       return `$argon2id$v=${ARGON2_VERSION}$${parameters}$${unpadded(salt)}$${unpadded(hash)}`;
     },
@@ -193,7 +194,7 @@ const make = Effect.fn("Credentials.make")(function* (options: Options = {}) {
       const parsed = groups === undefined ? undefined : parseStored(groups);
       return parsed === undefined
         ? false
-        : yield* deriving.withPermit(
+        : yield* deriving.use(() =>
             argon2id(password, parsed.salt, parsed.cost, parsed.expected.length).pipe(
               Effect.map(sameBytes(parsed.expected)),
             ),
