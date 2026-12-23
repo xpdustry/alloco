@@ -34,7 +34,7 @@ export const noGlobalProcessRuntime = defineRule({
     type: "problem",
     docs: {
       description:
-        "Disallow direct host runtime platform/architecture reads; the shared host process references are exempted in the lint config.",
+        "Disallow direct host platform/architecture reads (process.platform/arch, os.platform()/arch()); read them through host/, or suppress inline with a reason where host/ is out of reach.",
     },
   },
   createOnce(context) {
