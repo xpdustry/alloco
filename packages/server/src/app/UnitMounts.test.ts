@@ -111,10 +111,13 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit mounts", (it) => {
         });
         const mountsOfLatest = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
           Effect.map(control.created, (made) => {
-            const servers = Arr.filter(made, ({ body }) => body.Labels[Label.kind] === "server");
-            return Arr.map(servers.at(-1)?.body.HostConfig.Mounts ?? [], (mount) => [
-              mount.Target,
-              mount.ReadOnly,
+            const servers = Arr.filter(
+              made,
+              ({ resolved }) => resolved.labels[Label.kind] === "server",
+            );
+            return Arr.map(servers.at(-1)?.resolved.mounts ?? [], (mount) => [
+              mount.target,
+              mount.readOnly,
             ]);
           }),
         );

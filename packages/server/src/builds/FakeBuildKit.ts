@@ -13,7 +13,7 @@ import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
+import { envLines, type Resolved } from "#engine/Policy.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import { Host } from "#host/Host.ts";
 
@@ -56,22 +56,23 @@ export const fakeImage = (build: Ids.BuildId) => {
 
 const isBuildId = Schema.is(Ids.BuildId);
 
-const envOf = (body: CreateBody, name: string) =>
-  Option.map(Arr.findFirst(body.Env, Str.startsWith(`${name}=`)), (pair) =>
+const envOf = (resolved: Resolved, name: string) =>
+  Option.map(Arr.findFirst(envLines(resolved.process), Str.startsWith(`${name}=`)), (pair) =>
     pair.slice(name.length + 1),
   );
 
-export const buildOf = (body: CreateBody) => Option.filter(envOf(body, "ALLOCO_BUILD"), isBuildId);
+export const buildOf = (resolved: Resolved) =>
+  Option.filter(envOf(resolved, "ALLOCO_BUILD"), isBuildId);
 
-const runsBuildKit = (body: CreateBody) => body.Cmd?.[1] === "buildkit";
+const runsBuildKit = (resolved: Resolved) => resolved.process.cmd?.[1] === "buildkit";
 
 export const fakeCommit = (build: Ids.BuildId) => Crypto.sha256Hex(build).slice(0, 40);
 
 export const succeeded = (
-  body: CreateBody,
+  resolved: Resolved,
 ): Option.Option<{ readonly exitCode: number; readonly logs: string }> =>
-  Option.map(buildOf(body), (build) => {
-    if (!runsBuildKit(body)) {
+  Option.map(buildOf(resolved), (build) => {
+    if (!runsBuildKit(resolved)) {
       return { exitCode: 0, logs: `fetching the source\n${COMMIT_PREFIX}${fakeCommit(build)}\n` };
     }
     const image = fakeImage(build);
@@ -85,7 +86,8 @@ export const succeeded = (
     };
   });
 
-export const isBuildKit = (body: CreateBody) => Option.isSome(buildOf(body)) && runsBuildKit(body);
+export const isBuildKit = (resolved: Resolved) =>
+  Option.isSome(buildOf(resolved)) && runsBuildKit(resolved);
 
 interface Shape {
   readonly setProbe: (probe: Probe) => Effect.Effect<void>;

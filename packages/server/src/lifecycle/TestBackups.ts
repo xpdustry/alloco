@@ -31,8 +31,8 @@ import { Units } from "#catalog/Units.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { ContainerId } from "#engine/Objects.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
@@ -167,11 +167,11 @@ const resultLine = (result: AllocoWorker.Result | undefined, exitCode: number) =
   TestWorker.resultLine(result ?? { status: exitCode === 0 ? "ok" : "failed" });
 
 /** Where a backup worker writes: its `/out` mount's source. */
-const outOf = (body: CreateBody) =>
+const outOf = (resolved: Resolved) =>
   Effect.succeed(
     Option.match(
-      Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out"),
-      { onNone: () => "", onSome: (mount) => mount.Source },
+      Arr.findFirst(resolved.mounts, (mount) => mount.target === "/out"),
+      { onNone: () => "", onSome: (mount) => mount.source },
     ),
   );
 
@@ -187,12 +187,12 @@ const archiveIn = Effect.fn("archiveIn")(function* (script: Script, source: stri
   yield* host.addFile(`${source}/archive.tar.zst`, bytes);
 });
 
-const helperOf = (script: Script) => (body: CreateBody) =>
+const helperOf = (script: Script) => (resolved: Resolved) =>
   Effect.gen(function* () {
-    const { job, input } = yield* TestWorker.jobOf(body);
+    const { job, input } = yield* TestWorker.jobOf(resolved);
     if (job === "backup") {
       const result = yield* Ref.get(script.copyResult);
-      const source = yield* outOf(body);
+      const source = yield* outOf(resolved);
       if (result?.snapshotted === true) {
         const host = yield* FakeHostControl;
         yield* host.addFile(`${source}/snapshot/entries.jsonl`, new Uint8Array());
@@ -210,11 +210,11 @@ const helperOf = (script: Script) => (body: CreateBody) =>
       return { exitCode, logs: yield* resultLine(result, exitCode) };
     }
     if (job === "pack") {
-      const source = yield* outOf(body);
+      const source = yield* outOf(resolved);
       yield* archiveIn(script, source);
       const watched = yield* Ref.get(script.watched);
       const seen = yield* statesOf(watched);
-      const mounts = Arr.map(body.HostConfig.Mounts, (mount) => mount.Target);
+      const mounts = Arr.map(resolved.mounts, (mount) => mount.target);
       yield* Ref.update(script.packs, (packs) => [...packs, { job: input, mounts, seen }]);
       yield* Effect.flatten(Ref.get(script.duringPack));
       const exitCode = yield* Ref.get(script.packExit);
@@ -230,8 +230,8 @@ const helperOf = (script: Script) => (body: CreateBody) =>
     if (job === "restore") {
       yield* Ref.update(script.restores, (n) => n + 1);
       yield* Ref.update(script.restoreJobs, (jobs) => [...jobs, input]);
-      const staging = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/in");
-      const source = Option.match(staging, { onNone: () => "", onSome: (mount) => mount.Source });
+      const staging = Arr.findFirst(resolved.mounts, (mount) => mount.target === "/in");
+      const source = Option.match(staging, { onNone: () => "", onSome: (mount) => mount.source });
       const host = yield* FakeHostControl;
       const directory = yield* host.entry(source);
       const file = yield* host.entry(`${source}/restore.archive`);
@@ -500,8 +500,8 @@ export const backupRows = TestAccess.select`SELECT kind, state, sha256 IS NOT NU
 /** The backup and restore workers created so far, by job. */
 export const workerJobs = Effect.flatMap(FakeEngineControl, (control) =>
   Effect.map(control.created, (created) =>
-    Arr.filterMap(created, ({ body }) => {
-      const job = body.Cmd?.[0];
+    Arr.filterMap(created, ({ resolved }) => {
+      const job = resolved.process.cmd?.[0];
       return job === "backup" || job === "restore" ? Result.succeed(job) : Result.failVoid;
     }),
   ),
@@ -606,8 +606,8 @@ const decodeLeaveOut = Schema.decodeUnknownEffect(
 const inputsOf = (job: "backup" | "restore") =>
   Effect.flatMap(FakeEngineControl, (control) =>
     Effect.map(control.created, (created) =>
-      Arr.flatMap(created, ({ body }) => {
-        const [name, input] = body.Cmd ?? [];
+      Arr.flatMap(created, ({ resolved }) => {
+        const [name, input] = resolved.process.cmd ?? [];
         return name === job && input !== undefined ? [input] : [];
       }),
     ),

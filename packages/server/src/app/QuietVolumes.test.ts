@@ -59,8 +59,8 @@ layer(TestStore.platform, { buildPerTest: true })("quiet volumes", (it) => {
           assert.strictEqual((yield* theGame(node)).observedState, "running");
         }),
         {
-          onHelper: Effect.fn("onHelper")(function* (body) {
-            if (!armed || body.Labels[Label.kind] !== "installer") return Option.none();
+          onHelper: Effect.fn("onHelper")(function* (resolved) {
+            if (!armed || resolved.labels[Label.kind] !== "installer") return Option.none();
             const states = yield* serverStates;
             seen.push(states);
             return seen.length === 1
@@ -105,9 +105,9 @@ layer(TestStore.platform, { buildPerTest: true })("quiet volumes", (it) => {
         assert.strictEqual(installers, 0);
       }),
       {
-        onHelper: (body) =>
+        onHelper: (resolved) =>
           Effect.sync(() => {
-            if (armed && body.Labels[Label.kind] === "installer") installers += 1;
+            if (armed && resolved.labels[Label.kind] === "installer") installers += 1;
             return Option.none();
           }),
       },

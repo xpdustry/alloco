@@ -199,8 +199,8 @@ const liveCpu = Effect.fn("liveCpu")(function* (unit: Ids.UnitId) {
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
   const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
-  const resources = yield* control.resourcesOf(container.id);
-  return Math.round((resources.CpuQuota / resources.CpuPeriod) * 1000);
+  const limits = yield* control.limitsOf(container.id);
+  return Math.round((limits.cpuQuotaMicros / limits.cpuPeriodMicros) * 1000);
 });
 
 /** Everything a create makes, to compare before it and after its delete. */
@@ -817,8 +817,8 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
           assert.strictEqual(saved.name, "first");
         }),
         {
-          onHelper: (body) =>
-            body.Cmd?.[0] === "resolve-user"
+          onHelper: (resolved) =>
+            resolved.process.cmd?.[0] === "resolve-user"
               ? Deferred.succeed(pinning, undefined).pipe(
                   Effect.andThen(Deferred.await(release)),
                   Effect.as(Option.none()),
@@ -894,7 +894,8 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         assert.deepStrictEqual(volumes, [["kept-data"], ["world"]]);
       }),
       {
-        onHelper: (body) => (seeding.fail && body.Cmd?.[0] === "seed" ? broke : Effect.succeedNone),
+        onHelper: (resolved) =>
+          seeding.fail && resolved.process.cmd?.[0] === "seed" ? broke : Effect.succeedNone,
       },
     );
   });

@@ -18,9 +18,9 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import { EngineConflict, EngineError, EngineOffline } from "#engine/Errors.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
+import { FakeEngineControl, revealed } from "#engine/FakeEngine.ts";
 import { Label, objectName } from "#engine/Labels.ts";
+import { envLines, type Resolved } from "#engine/Policy.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
@@ -137,11 +137,11 @@ const quotaIdOf = Effect.fn("quotaIdOf")(function* (owner: string) {
 });
 
 const isBuild = FakeBuildKit.isBuildKit;
-const isFetch = (body: CreateBody) =>
+const isFetch = (body: Resolved) =>
   Option.isSome(FakeBuildKit.buildOf(body)) && !FakeBuildKit.isBuildKit(body);
 
 const exits =
-  (pick: (body: CreateBody) => boolean, exitCode: number, logs: string): Script =>
+  (pick: (body: Resolved) => boolean, exitCode: number, logs: string): Script =>
   (body) =>
     Effect.succeed(pick(body) ? Option.some({ exitCode, logs }) : Option.none());
 
@@ -514,28 +514,33 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         assert.deepStrictEqual(remaining, CLEAN);
 
         const bodies = yield* createdBodies;
-        const fetch = Arr.findFirst(bodies, ({ body }) => isFetch(body));
-        const buildKit = Arr.findFirst(bodies, ({ body }) => isBuild(body));
+        const fetch = Arr.findFirst(bodies, ({ resolved }) => isFetch(resolved));
+        const buildKit = Arr.findFirst(bodies, ({ resolved }) => isBuild(resolved));
         assert.isTrue(Option.isSome(fetch) && Option.isSome(buildKit));
         if (Option.isNone(fetch) || Option.isNone(buildKit)) return;
         assert.includeMembers(
-          [...fetch.value.body.Env],
+          [...envLines(fetch.value.resolved.process)],
           [`ALLOCO_REF=v1.2`, `ALLOCO_CONTEXT=.`, `ALLOCO_REPOSITORY=${REPOSITORY}`],
         );
-        assert.include(buildKit.value.body.Env, "ALLOCO_CONTEXT=.");
-        assert.isFalse(Arr.some(fetch.value.body.Env, Str.startsWith("GIT_TOKEN=")));
-        assert.strictEqual(fetch.value.body.HostConfig.NetworkMode, "alloco.test.builds");
-        assert.strictEqual(buildKit.value.body.User, "1000:1000");
-        assert.deepStrictEqual(buildKit.value.body.HostConfig.CapAdd, ["SETUID", "SETGID"]);
-        assert.include(buildKit.value.body.HostConfig.SecurityOpt, "seccomp=unconfined");
-        assert.deepStrictEqual(fetch.value.body.HostConfig.CapAdd, []);
-        assert.include(fetch.value.body.HostConfig.SecurityOpt, "no-new-privileges=true");
+        assert.include(envLines(buildKit.value.resolved.process), "ALLOCO_CONTEXT=.");
+        assert.isFalse(
+          Arr.some(envLines(fetch.value.resolved.process), Str.startsWith("GIT_TOKEN=")),
+        );
+        assert.deepInclude(fetch.value.resolved.network, {
+          mode: "bridge",
+          network: "alloco.test.builds",
+        });
+        assert.deepStrictEqual(buildKit.value.resolved.user, { uid: 1000, gid: 1000 });
+        assert.deepStrictEqual(buildKit.value.resolved.capabilities, ["SETUID", "SETGID"]);
+        assert.strictEqual(buildKit.value.resolved.seccomp, "unconfined");
+        assert.deepStrictEqual(fetch.value.resolved.capabilities, []);
+        assert.isTrue(fetch.value.resolved.noNewPrivileges);
         assert.strictEqual(
-          buildKit.value.body.HostConfig.Memory,
+          buildKit.value.resolved.limits.memoryBytes,
           System.DEFAULT_BUILD_SETTINGS.memoryBytes,
         );
         assert.strictEqual(
-          buildKit.value.body.HostConfig.PidsLimit,
+          buildKit.value.resolved.limits.pids,
           4096,
           "room for JVM, cargo and pnpm threads",
         );
@@ -775,14 +780,17 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           assert.isFalse(Arr.some(journal.flat(), (cell) => String(cell).includes(secret)));
 
           const bodies = yield* createdBodies;
-          const builders = Arr.filter(bodies, ({ body }) => isBuild(body));
-          const firstBuilder = builders[0]?.body;
-          assert.include(firstBuilder?.Env ?? [], `ALLOCO_SECRET_NPM_TOKEN=${secret}`);
+          const builders = Arr.filter(bodies, ({ resolved }) => isBuild(resolved));
+          const firstBuilder = builders[0]?.resolved;
+          assert.include(
+            firstBuilder === undefined ? [] : envLines(firstBuilder.process),
+            `ALLOCO_SECRET_NPM_TOKEN=${secret}`,
+          );
           assert.includeMembers(
-            [...(firstBuilder?.Cmd ?? [])],
+            [...(firstBuilder?.process.cmd ?? [])],
             ["build-arg:VERSION=1.0", "id=NPM_TOKEN,env=ALLOCO_SECRET_NPM_TOKEN"],
           );
-          assert.notInclude(firstBuilder?.Cmd?.join(" ") ?? "", secret);
+          assert.notInclude(firstBuilder?.process.cmd?.join(" ") ?? "", secret);
 
           const again = yield* buildOnce(admin, project, {
             ...source,
@@ -794,9 +802,12 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             NPM_TOKEN: { value: null, secret: true },
           });
           const rebodies = yield* createdBodies;
-          const rebuilt = Arr.filter(rebodies, ({ body }) => isBuild(body)).at(-1);
-          assert.include(rebuilt?.body.Env ?? [], `ALLOCO_SECRET_NPM_TOKEN=${secret}`);
-          assert.notInclude(rebuilt?.body.Cmd ?? [], "build-arg:VERSION=1.0");
+          const rebuilt = Arr.filter(rebodies, ({ resolved }) => isBuild(resolved)).at(-1);
+          assert.include(
+            rebuilt === undefined ? [] : envLines(rebuilt.resolved.process),
+            `ALLOCO_SECRET_NPM_TOKEN=${secret}`,
+          );
+          assert.notInclude(rebuilt?.resolved.process.cmd ?? [], "build-arg:VERSION=1.0");
 
           const elsewhere = yield* TestAccess.project(org, "elsewhere");
           const foreign = yield* Effect.flip(
@@ -832,10 +843,10 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const ended = yield* buildOnce(admin, project);
           assert.strictEqual(ended.build.state, "succeeded");
           const bodies = yield* createdBodies;
-          const builder = Arr.filter(bodies, ({ body }) => isBuild(body))[0];
+          const builder = Arr.filter(bodies, ({ resolved }) => isBuild(resolved))[0];
           const auth = btoa(`robot:${REGISTRY_PASSWORD}`);
           assert.include(
-            builder?.body.Env ?? [],
+            builder === undefined ? [] : envLines(builder.resolved.process),
             `ALLOCO_DOCKER_AUTH={"auths":{"${REGISTRY}":{"auth":"${auth}"}}}`,
           );
           const log = yield* builds.log(admin, ended.id, undefined);
@@ -870,11 +881,11 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         const build = (yield* builds.get(admin, id)).value;
         assert.deepInclude(build, { state: "succeeded", dockerfile: "docker/Dockerfile" });
         const bodies = yield* createdBodies;
-        const buildKit = Arr.findLast(bodies, ({ body }) => isBuild(body));
+        const buildKit = Arr.findLast(bodies, ({ resolved }) => isBuild(resolved));
         assert.isTrue(Option.isSome(buildKit));
         if (Option.isNone(buildKit)) return;
         assert.includeMembers(
-          [...(buildKit.value.body.Env ?? [])],
+          [...envLines(buildKit.value.resolved.process)],
           ["ALLOCO_CONTEXT=apps/web", "ALLOCO_DOCKERFILE=docker/Dockerfile"],
         );
       }),
@@ -1388,19 +1399,19 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             });
             assert.strictEqual(build.state, "succeeded");
             const bodies = yield* createdBodies;
-            const fetch = Arr.findFirst(bodies, ({ body }) => isFetch(body));
+            const fetch = Arr.findFirst(bodies, ({ resolved }) => isFetch(resolved));
             assert.isTrue(Option.isSome(fetch));
             if (Option.isNone(fetch)) return;
             assert.includeMembers(
-              [...fetch.value.body.Env],
+              [...envLines(fetch.value.resolved.process)],
               [
                 "GIT_USER=robot",
                 "GIT_TOKEN=hunter2",
                 "ALLOCO_CREDENTIAL_URL=https://github.com/acme",
               ],
             );
-            const others = Arr.filter(bodies, ({ body }) => !isFetch(body));
-            assert.isFalse(Str.includes("hunter2")(canonicalJson(others)));
+            const others = Arr.filter(bodies, ({ resolved }) => !isFetch(resolved));
+            assert.isFalse(Str.includes("hunter2")(canonicalJson(Arr.map(others, revealed))));
             const journal = yield* TestAccess.select`
                 SELECT checkpoint_json FROM operation_step
                 UNION ALL SELECT input_json FROM operation
@@ -1413,12 +1424,12 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             assert.notInclude(canonicalJson(log), "hunter2");
           }),
         // A careless helper prints what it was handed.
-        (body) =>
+        (resolved) =>
           Effect.succeed(
-            isFetch(body)
-              ? Option.map(FakeBuildKit.succeeded(body), (outcome) => ({
+            isFetch(resolved)
+              ? Option.map(FakeBuildKit.succeeded(resolved), (outcome) => ({
                   ...outcome,
-                  logs: `${Arr.join(Arr.filter(body.Env, Str.startsWith("GIT_")), "\n")}\nrobot:hunter2\n${outcome.logs}`,
+                  logs: `${Arr.join(Arr.filter(envLines(resolved.process), Str.startsWith("GIT_")), "\n")}\nrobot:hunter2\n${outcome.logs}`,
                 }))
               : Option.none(),
           ),
@@ -1450,10 +1461,13 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const first = yield* buildOnce(admin, project);
           assert.strictEqual(first.build.state, "succeeded");
           const bodies = yield* createdBodies;
-          const buildKit = Arr.findLast(bodies, ({ body }) => isBuild(body));
+          const buildKit = Arr.findLast(bodies, ({ resolved }) => isBuild(resolved));
           assert.isTrue(Option.isSome(buildKit));
           if (Option.isNone(buildKit)) return;
-          assert.include(buildKit.value.body.HostConfig, { CpuQuota: 300_000, Memory: 6 * GiB });
+          assert.include(buildKit.value.resolved.limits, {
+            cpuQuotaMicros: 300_000,
+            memoryBytes: 6 * GiB,
+          });
 
           yield* commits.commit(
             Effect.as(

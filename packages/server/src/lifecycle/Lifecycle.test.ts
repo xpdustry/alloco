@@ -12,7 +12,6 @@ import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
-import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
@@ -29,6 +28,7 @@ import { Engine } from "#engine/Engine.ts";
 import { EngineOffline, EngineNotFound } from "#engine/Errors.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { ContainerId } from "#engine/Objects.ts";
+import { envLines } from "#engine/Policy.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
@@ -822,31 +822,31 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         const control = yield* FakeEngineControl;
         const [created] = yield* control.created;
         assert.isDefined(created);
-        const body = created.body;
-        assert.strictEqual(body.Image, IMAGE);
-        assert.strictEqual(body.User, "1000:1000");
+        const resolved = created.resolved;
+        assert.strictEqual(resolved.image, IMAGE);
+        assert.deepStrictEqual(resolved.user, { uid: 1000, gid: 1000 });
+        // Docker mounts every volume with NoCopy: engine/Hardening.test.ts.
         assert.deepStrictEqual(
-          Arr.map(body.HostConfig.Mounts, (entry) => [
-            entry.Target,
-            entry.Type,
-            entry.VolumeOptions?.NoCopy ?? false,
-          ]),
+          Arr.map(resolved.mounts, (entry) => [entry.target, entry.kind]),
           [
-            ["/data", "volume", true],
-            ["/plugins", "volume", true],
+            ["/data", "volume"],
+            ["/plugins", "volume"],
           ],
         );
         // Inside a volume, a managed file is the volume's: written there, owned by its owner.
         const ops = yield* host.entry(`${world.directory}/ops.json`);
         assert.deepInclude(ops, { type: "file", mode: FileMode.fromStat(0o644) });
         assert.deepInclude(ops, { uid: hostUid(1000), gid: hostGid(1000) });
-        const endpoints = Record.values(body.NetworkingConfig?.EndpointsConfig ?? {});
-        assert.deepStrictEqual(endpoints[0]?.IPAMConfig, { IPv4Address: paper.bridgeIp });
-        assert.deepStrictEqual(body.HostConfig.PortBindings, {
-          "25565/tcp": [{ HostIp: "0.0.0.0", HostPort: "25565" }],
-        });
-        assert.includeMembers([...body.Env], ["EULA=true", "RCON_PASSWORD=hunter2"]);
-        assert.strictEqual(body.HostConfig.Memory, 1024 * MiB);
+        assert.deepInclude(resolved.network, { ipv4Address: paper.bridgeIp });
+        // How Docker groups published ports: engine/Hardening.test.ts.
+        assert.deepStrictEqual(resolved.ports, [
+          { containerPort: 25565, protocol: "tcp", hostIp: "0.0.0.0", hostPort: 25565 },
+        ]);
+        assert.includeMembers(
+          [...envLines(resolved.process)],
+          ["EULA=true", "RCON_PASSWORD=hunter2"],
+        );
+        assert.strictEqual(resolved.limits.memoryBytes, 1024 * MiB);
         const engine = yield* Engine;
         const networks = yield* engine.listNetworks();
         assert.deepStrictEqual(
@@ -957,16 +957,23 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           [{ subnets: [scene.project.subnet, "fd0a:42:0:1::/64"], ipv6: true }],
         );
         const [created] = yield* (yield* FakeEngineControl).created;
-        assert.deepStrictEqual(created?.body.HostConfig.PortBindings, {
-          "25565/tcp": [
-            { HostIp: "0.0.0.0", HostPort: "25565" },
-            { HostIp: "::", HostPort: "25565" },
-          ],
-          "19132/udp": [
-            { HostIp: "0.0.0.0", HostPort: "19132" },
-            { HostIp: "::", HostPort: "19132" },
-          ],
-        });
+        // Each container port's bindings in order, whatever order the ports come in.
+        assert.deepStrictEqual(
+          Arr.groupBy(
+            created?.resolved.ports ?? [],
+            (port) => `${port.containerPort}/${port.protocol}`,
+          ),
+          {
+            "25565/tcp": [
+              { containerPort: 25565, protocol: "tcp", hostIp: "0.0.0.0", hostPort: 25565 },
+              { containerPort: 25565, protocol: "tcp", hostIp: "::", hostPort: 25565 },
+            ],
+            "19132/udp": [
+              { containerPort: 19132, protocol: "udp", hostIp: "0.0.0.0", hostPort: 19132 },
+              { containerPort: 19132, protocol: "udp", hostIp: "::", hostPort: 19132 },
+            ],
+          },
+        );
       }),
   );
 
@@ -991,10 +998,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           const outcome = yield* startNow(unit.id);
           assert.strictEqual(outcome._tag, "started");
           const created = yield* control.created;
-          const { body } = Option.getOrThrow(
+          const { resolved } = Option.getOrThrow(
             Arr.findLast(created, (made) => made.name.includes(`.${unit.id}.`)),
           );
-          return { cmd: body.Cmd, sysctls: body.HostConfig.Sysctls };
+          return { cmd: resolved.process.cmd, sysctls: resolved.sysctls };
         });
 
         // A node without public IPv6 makes its project networks IPv4 only.
@@ -1574,12 +1581,12 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         assert.notStrictEqual(replaced, container);
         assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
         const created = yield* control.created;
-        const made = created.at(-1)?.body;
+        const made = created.at(-1)?.resolved;
         assert.deepStrictEqual(
-          Arr.map(made?.HostConfig.Mounts ?? [], (one) => one.Target),
+          Arr.map(made?.mounts ?? [], (one) => one.target),
           ["/data", "/etc/whitelist.json"],
         );
-        assert.include(made?.Cmd ?? [], "-Xmx1G");
+        assert.include(made?.process.cmd ?? [], "-Xmx1G");
         const pruned = yield* host.entry(opsSource);
         assert.isUndefined(pruned);
         yield* check(historyOf(paper.id), (actual) =>
@@ -2274,9 +2281,9 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         }));
         yield* metrics.tickOnce;
         yield* check(control.calls, (actual) => assert.include(actual, "update container"));
-        const resources = yield* control.resourcesOf(container);
-        assert.strictEqual(resources.MemorySwap, resources.Memory);
-        assert.strictEqual(resources.Memory, 2048 * MiB);
+        const limits = yield* control.limitsOf(container);
+        assert.strictEqual(limits.swapBytes, 0);
+        assert.strictEqual(limits.memoryBytes, 2048 * MiB);
         yield* expectValue(behind, false);
         yield* check(scene.logged, (actual) => assert.include(actual, "unit.swap.rezeroed"));
       }),

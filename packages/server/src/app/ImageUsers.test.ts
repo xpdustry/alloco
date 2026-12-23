@@ -9,8 +9,8 @@ import { as, jsonText } from "#api/TestHttp.ts";
 import { Builds } from "#builds/Builds.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import { fetchVolume } from "#storage/VolumeRows.ts";
@@ -60,10 +60,10 @@ const pinnedDigest = (ref: string) =>
 /** The image each seed worker so far copied from, in order. */
 const seedSources = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
   Effect.map(control.created, (created) =>
-    Arr.flatMap(created, ({ body }) =>
-      body.Cmd?.[0] === "seed"
-        ? Arr.filterMap(body.HostConfig.Mounts, (mount) =>
-            mount.Type === "image" ? Result.succeed(mount.Source) : Result.failVoid,
+    Arr.flatMap(created, ({ resolved }) =>
+      resolved.process.cmd?.[0] === "seed"
+        ? Arr.filterMap(resolved.mounts, (mount) =>
+            mount.kind === "image" ? Result.succeed(mount.source) : Result.failVoid,
           )
         : [],
     ),
@@ -79,9 +79,9 @@ const preparationOf = (volume: Ids.VolumeId) =>
 /** Fails the first `job` worker. */
 const failingOnce = (job: string) => {
   let failed = false;
-  return (body: CreateBody) =>
+  return (resolved: Resolved) =>
     Effect.sync(() => {
-      if (failed || body.Cmd?.[0] !== job) return Option.none();
+      if (failed || resolved.process.cmd?.[0] !== job) return Option.none();
       failed = true;
       return Option.some({ exitCode: 1, logs: "" });
     });
@@ -176,8 +176,8 @@ const edit = Effect.fn("edit")(function* (
 const helperCommands = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
   Effect.map(control.created, (created) =>
     Arr.map(
-      Arr.filter(created, ({ body }) => body.Labels[Label.kind] === "helper"),
-      ({ body }) => body.Cmd ?? [],
+      Arr.filter(created, ({ resolved }) => resolved.labels[Label.kind] === "helper"),
+      ({ resolved }) => resolved.process.cmd ?? [],
     ),
   ),
 );

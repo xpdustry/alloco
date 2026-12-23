@@ -22,6 +22,7 @@ import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
 import type { ContainerId } from "#engine/Objects.ts";
+import { envLines } from "#engine/Policy.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 
@@ -357,8 +358,8 @@ const runCli = Effect.fn("runCli")(function* (
       const left = yield* engine.listVolumes();
       const volumes = Arr.map(left, (volume) => volume.name);
       const made = yield* control.created;
-      const server = made.find(({ body }) => body.Labels[Label.kind] === "server");
-      const serverEnv = server?.body.Env ?? [];
+      const server = made.find(({ resolved }) => resolved.labels[Label.kind] === "server");
+      const serverEnv = server === undefined ? [] : envLines(server.resolved.process);
       const outcome: Outcome = {
         code,
         serverEnv,

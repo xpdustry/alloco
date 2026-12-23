@@ -19,8 +19,8 @@ import * as CatalogVariables from "#catalog/Variables.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import * as EventBus from "#events/EventBus.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import * as FakeHost from "#host/FakeHost.ts";
@@ -55,8 +55,8 @@ const IMAGE = "postgres@sha256:abc";
 
 /** A seed worker ends as the test set it to, or saying it seeded; every other worker exits 0. */
 const seedWorker = (seeds: Ref.Ref<TestWorker.Outcome | undefined>) =>
-  Effect.fn("seedWorker")(function* (body: CreateBody) {
-    if (body.Cmd?.[0] !== "seed") return { exitCode: 0, logs: "" };
+  Effect.fn("seedWorker")(function* (resolved: Resolved) {
+    if (resolved.process.cmd?.[0] !== "seed") return { exitCode: 0, logs: "" };
     const outcome = yield* Ref.get(seeds);
     if (outcome !== undefined) return outcome;
     return { exitCode: 0, logs: yield* TestWorker.resultLine({ status: "ok", seeded: true }) };
@@ -194,9 +194,9 @@ const mount = (request: VolumeMounts.MountRequest) =>
 const workerCommands = Effect.flatMap(FakeEngineControl, (control) =>
   Effect.map(control.created, (created) =>
     Arr.map(
-      Arr.filter(created, (body) => body.body.Labels[Label.kind] === "helper"),
-      (body) =>
-        `${body.body.User} [${Arr.join(body.body.HostConfig.CapAdd, ",")}] +${Arr.join(body.body.HostConfig.GroupAdd, ",")} ${Arr.join(body.body.Cmd ?? [], " ")}`,
+      Arr.filter(created, (made) => made.resolved.labels[Label.kind] === "helper"),
+      ({ resolved }) =>
+        `${resolved.user.uid}:${resolved.user.gid} [${Arr.join(resolved.capabilities, ",")}] +${Arr.join(Arr.map(resolved.groups, String), ",")} ${Arr.join(resolved.process.cmd ?? [], " ")}`,
     ),
   ),
 );
@@ -342,18 +342,21 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             })}`,
           );
           const created = yield* control.created;
-          const seeder = Arr.findFirst(created, (made) => made.body.Cmd?.[0] === "seed");
+          const seeder = Arr.findFirst(
+            created,
+            (made) => made.resolved.process.cmd?.[0] === "seed",
+          );
           assert.deepStrictEqual<unknown>(
-            Option.getOrUndefined(Option.map(seeder, (made) => made.body.HostConfig.Mounts)),
+            Option.getOrUndefined(Option.map(seeder, (made) => made.resolved.mounts)),
             [
+              // Docker mounts every volume with NoCopy: engine/Hardening.test.ts.
               {
-                Type: "volume",
-                Source: `alloco.test.${volume.id}`,
-                Target: "/v",
-                ReadOnly: false,
-                VolumeOptions: { NoCopy: true },
+                kind: "volume",
+                source: `alloco.test.${volume.id}`,
+                target: "/v",
+                readOnly: false,
               },
-              { Type: "image", Source: IMAGE, Target: "/image", ReadOnly: true },
+              { kind: "image", source: IMAGE, target: "/image", readOnly: true },
             ],
           );
           assert.strictEqual(commands[1], `0:0 [CHOWN,DAC_READ_SEARCH] + chown -R -h 1000:2000 /v`);

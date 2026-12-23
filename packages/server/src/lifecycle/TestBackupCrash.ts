@@ -43,9 +43,9 @@ import { sha256Hex } from "#crypto/Crypto.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
 import { ContainerId } from "#engine/Objects.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
@@ -131,7 +131,7 @@ const serversOutside = Effect.fn("serversOutside")(function* (
   const created = yield* control.created;
   const live = yield* TestWorker.live;
   const servers = Arr.filter(live, (id) =>
-    Arr.some(created, (body) => body.id === id && body.body.Labels[Label.kind] === "server"),
+    Arr.some(created, (made) => made.id === id && made.resolved.labels[Label.kind] === "server"),
   );
   const states = yield* Effect.forEach(
     servers,
@@ -172,7 +172,7 @@ const snapshotCopy = Effect.fn("snapshotCopy")(function* (
 /** A copy reads the volume with its servers quiet; a pack reads the snapshot alone. */
 const archiveOut = Effect.fn("archiveOut")(function* (
   seen: Seen,
-  body: CreateBody,
+  resolved: Resolved,
   out: string,
   volume: Option.Option<string>,
 ) {
@@ -185,7 +185,7 @@ const archiveOut = Effect.fn("archiveOut")(function* (
   yield* Effect.orDie(fs.makeDirectory(out, { recursive: true }));
   const host = yield* FakeHost.FakeHostControl;
   const entries = `${out}/snapshot/entries.jsonl`;
-  const { input } = yield* TestWorker.jobOf(body);
+  const { input } = yield* TestWorker.jobOf(resolved);
   const bound = Predicate.hasProperty(input, "maxBytes") ? input.maxBytes : undefined;
   if (Option.isSome(volume) && seen.snapshot) {
     return yield* snapshotCopy(seen, entries, volume.value, bound);
@@ -205,13 +205,13 @@ const archiveOut = Effect.fn("archiveOut")(function* (
 });
 
 const helperOf = (seen: Seen) =>
-  Effect.fn("helper")(function* (body: CreateBody) {
+  Effect.fn("helper")(function* (resolved: Resolved) {
     const mounted = (target: string) =>
-      Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === target);
+      Arr.findFirst(resolved.mounts, (mount) => mount.target === target);
     const out = mounted("/out");
     if (Option.isSome(out)) {
-      const volume = Option.map(mounted("/v"), (mount) => mount.Source);
-      const archived = yield* archiveOut(seen, body, out.value.Source, volume);
+      const volume = Option.map(mounted("/v"), (mount) => mount.source);
+      const archived = yield* archiveOut(seen, resolved, out.value.source, volume);
       if (archived !== undefined) return archived;
     }
     const into = mounted("/in");
@@ -224,7 +224,7 @@ const helperOf = (seen: Seen) =>
       }
       // Neither worker runs without the archive fetched for it.
       const host = yield* FakeHost.FakeHostControl;
-      const fetched = yield* host.entry(`${into.value.Source}/restore.archive`);
+      const fetched = yield* host.entry(`${into.value.source}/restore.archive`);
       if (fetched === undefined) return { exitCode: 1, logs: "restore.archive: ENOENT" };
       if (restoring) seen.restores += 1;
       if (restoring && seen.refuse) {
@@ -245,9 +245,9 @@ const runHelper = (decide: ReturnType<typeof helperOf>) =>
     const created = yield* control.created;
     const found = Arr.findFirst(created, (candidate) => candidate.id === id);
     if (Option.isNone(found)) return;
-    const kind = found.value.body.Labels[Label.kind];
+    const kind = found.value.resolved.labels[Label.kind];
     if (kind !== "helper" && kind !== "installer") return;
-    const outcome = yield* decide(found.value.body);
+    const outcome = yield* decide(found.value.resolved);
     if (outcome.logs !== "") {
       const chunk = new TextEncoder().encode(outcome.logs);
       yield* control.appendLogs(id, [{ stream: "stderr", chunk }]);
@@ -642,7 +642,7 @@ const helpersLeft = Effect.gen(function* () {
   const created = yield* control.created;
   const live = yield* TestWorker.live;
   return Arr.filter(live, (id) =>
-    Arr.some(created, (body) => body.id === id && body.body.Labels[Label.kind] === "helper"),
+    Arr.some(created, (made) => made.id === id && made.resolved.labels[Label.kind] === "helper"),
   );
 });
 

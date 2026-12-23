@@ -30,7 +30,7 @@ import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
+import { envLines, type Resolved } from "#engine/Policy.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
@@ -90,17 +90,19 @@ const VOLUME_ARCHIVE = archive(
   entry({ name: "./level.dat", content: "the world as it was" }),
 );
 
-const helpers = Effect.fn("helpers")(function* (fs: FileSystem.FileSystem, body: CreateBody) {
-  const done = FakeHelpers.succeeded(body);
+const helpers = Effect.fn("helpers")(function* (fs: FileSystem.FileSystem, resolved: Resolved) {
+  const done = FakeHelpers.succeeded(resolved);
   if (Option.isSome(done)) return done.value;
-  if (body.Cmd?.[0] === "backup") {
-    const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
-    const source = Option.match(out, { onNone: () => "", onSome: (mount) => mount.Source });
+  if (resolved.process.cmd?.[0] === "backup") {
+    const out = Arr.findFirst(resolved.mounts, (mount) => mount.target === "/out");
+    const source = Option.match(out, { onNone: () => "", onSome: (mount) => mount.source });
     yield* fs.makeDirectory(source, { recursive: true });
     yield* fs.writeFile(`${source}/archive.tar.zst`, VOLUME_ARCHIVE);
   }
   // Simulate a careless install script leaking RCON_PASSWORD to test redaction.
-  const leaked = Arr.filter(body.Env, (variable) => variable.startsWith("RCON_PASSWORD="));
+  const leaked = Arr.filter(envLines(resolved.process), (variable) =>
+    variable.startsWith("RCON_PASSWORD="),
+  );
   return { exitCode: 0, logs: Arr.join(leaked, "\n") };
 }, Effect.orDie);
 
@@ -141,7 +143,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
     /** How often it samples its servers: once a minute unless a test watches the samples. */
     readonly sampleIntervalMs?: number;
     readonly onHelper?: (
-      body: CreateBody,
+      resolved: Resolved,
     ) => Effect.Effect<
       Option.Option<TestWorker.Outcome>,
       never,
@@ -180,11 +182,11 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
     {
       engine:
         options?.engine ??
-        TestOps.scriptedWorkers((body) =>
+        TestOps.scriptedWorkers((resolved) =>
           onHelper === undefined
-            ? helpers(fs, body)
-            : Effect.flatMap(onHelper(body), (outcome) =>
-                Option.isSome(outcome) ? Effect.succeed(outcome.value) : helpers(fs, body),
+            ? helpers(fs, resolved)
+            : Effect.flatMap(onHelper(resolved), (outcome) =>
+                Option.isSome(outcome) ? Effect.succeed(outcome.value) : helpers(fs, resolved),
               ),
         ),
       host: options?.host ?? FakeHost.layer,
@@ -248,14 +250,15 @@ export const expectFile = Effect.fn("expectFile")(function* (
   assert.strictEqual(found, expected, path);
 });
 
-/** What Docker was asked to make `unit`'s recorded container of, its labels left out. */
+/** What `unit`'s recorded container was made to run under, its labels left out. */
 export const madeOf = Effect.fn("madeOf")(function* (unit: Ids.UnitId) {
   const [row] = yield* select`SELECT applied_container_id FROM unit WHERE id = ${unit}`;
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
   const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
-  const { Labels: _labels, ...rest } = container.body;
-  return canonicalJson(rest);
+  const { labels: _labels, ...rest } = container.resolved;
+  // Secrets as the process sees them: a Redacted value serializes the same whatever it holds.
+  return canonicalJson({ ...rest, env: envLines(rest.process) });
 });
 
 export const withNamedImage = Effect.gen(function* () {

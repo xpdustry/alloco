@@ -28,9 +28,9 @@ import * as FakeDiscord from "#discord/FakeDiscord.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { type FakeExec, FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { Label, objectName } from "#engine/Labels.ts";
 import { ContainerId, type ExecSpec } from "#engine/Objects.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import type * as EventBus from "#events/EventBus.ts";
 import type * as CaddySync from "#gateway/CaddySync.ts";
 import * as FakeHost from "#host/FakeHost.ts";
@@ -79,7 +79,7 @@ const PANEL_PORT = 4180;
 const STUCK = "test.stuck";
 
 export type Helpers = (
-  body: CreateBody,
+  resolved: Resolved,
 ) => Effect.Effect<{ readonly exitCode: number; readonly logs: string }>;
 
 export interface Options {

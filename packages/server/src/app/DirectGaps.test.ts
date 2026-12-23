@@ -7,8 +7,8 @@ import * as Option from "effect/Option";
 import * as TestAccess from "#access/TestAccess.ts";
 import { as } from "#api/TestHttp.ts";
 import { Builds } from "#builds/Builds.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
+import type { Resolved } from "#engine/Policy.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -88,9 +88,9 @@ const footprint = Effect.gen(function* () {
 });
 
 /** Fails the first worker `matches`. */
-const failingOnce = (matches: (body: CreateBody) => boolean) => {
+const failingOnce = (matches: (body: Resolved) => boolean) => {
   let failed = false;
-  return (body: CreateBody) =>
+  return (body: Resolved) =>
     Effect.sync(() => {
       if (failed || !matches(body)) return Option.none();
       failed = true;
@@ -269,7 +269,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
         assert.isNull(after.setup);
         assert.strictEqual(after.observedState, "running");
       }),
-      { onHelper: failingOnce((body) => body.Labels[Label.kind] === "installer") },
+      { onHelper: failingOnce((resolved) => resolved.labels[Label.kind] === "installer") },
     ),
   );
 
@@ -315,7 +315,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
         assert.strictEqual(running.observedState, "running");
         assert.isNull(running.setup);
       }),
-      { onHelper: failingOnce((body) => body.Cmd?.[0] === "seed") },
+      { onHelper: failingOnce((resolved) => resolved.process.cmd?.[0] === "seed") },
     ),
   );
 

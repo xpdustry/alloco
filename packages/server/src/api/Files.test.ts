@@ -38,8 +38,8 @@ const ANY = { "if-match": "*" };
 const decoder = new TextDecoder();
 
 /** Every helper command succeeds, except for `broken`. */
-const helpers: TestLifecycle.Helpers = (body) => {
-  const command = Arr.join(body.Cmd ?? [], " ");
+const helpers: TestLifecycle.Helpers = (resolved) => {
+  const command = Arr.join(resolved.process.cmd ?? [], " ");
   return Effect.succeed(
     command.includes("broken")
       ? { exitCode: 1, logs: "tar: broken.tar: Cannot open\n" }

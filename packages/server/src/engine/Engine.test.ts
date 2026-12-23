@@ -388,7 +388,7 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
           network: { mode: "none" },
         });
         const [created] = yield* control.created;
-        assert.strictEqual(created?.body.HostConfig.NetworkMode, "none");
+        assert.strictEqual(created?.resolved.network.mode, "none");
 
         const archive = yield* engine.readArchive(id, "/var/lib/postgresql/data");
         assert.strictEqual(archive.stat.kind, "directory");

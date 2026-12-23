@@ -77,13 +77,16 @@ const stale = (
 
 const claimsOf = (node: Node, unit: Ids.UnitId) => Effect.map(unitOf(node, unit), claims);
 
-/** `/tmp`'s options and `/dev/shm`'s size, as Docker was last asked to make a container. */
+/** `/tmp`'s and `/dev/shm`'s sizes, as the last server was made to run with. */
 const madeSizes = Effect.gen(function* () {
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
-  const servers = Arr.filter(made, (each) => each.body.Labels["alloco.kind"] === "server");
-  const host = (yield* Effect.fromOption(Arr.last(servers))).body.HostConfig;
-  return { tmp: host.Tmpfs["/tmp"], shm: host.ShmSize };
+  const servers = Arr.filter(made, (each) => each.resolved.labels["alloco.kind"] === "server");
+  const { resolved } = yield* Effect.fromOption(Arr.last(servers));
+  return {
+    tmp: resolved.tmpfs.find((entry) => entry.path === "/tmp")?.bytes,
+    shm: resolved.shmBytes,
+  };
 });
 
 const legacyNow = (unit: Ids.UnitId) =>
@@ -126,7 +129,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Restart reasons", (it) =>
         const unit = yield* running(node);
         const first = yield* madeSizes;
         assert.strictEqual(first.shm, 256 * MiB);
-        assert.include(first.tmp, `size=${256 * MiB}`);
+        assert.strictEqual(first.tmp, 256 * MiB);
 
         // The request's own answer, which may come before the operation applied anything.
         const sent = yield* node.send(`/v1/units/${unit.id}`, {
@@ -145,7 +148,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Restart reasons", (it) =>
         assert.deepStrictEqual(claims(restarted), IN_SYNC);
         const second = yield* madeSizes;
         assert.strictEqual(second.shm, 512 * MiB);
-        assert.include(second.tmp, `size=${512 * MiB}`);
+        assert.strictEqual(second.tmp, 512 * MiB);
       }),
     ),
   );

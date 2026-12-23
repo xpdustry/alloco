@@ -36,7 +36,8 @@ import {
 } from "#api/TestHttp.ts";
 import * as TestBuilds from "#builds/TestBuilds.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import { FakeEngineControl, revealed } from "#engine/FakeEngine.ts";
+import { envLines } from "#engine/Policy.ts";
 import { EventBus } from "#events/EventBus.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as McpHandlers from "#mcp/Handlers.ts";
@@ -236,10 +237,16 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
           yield* answers(send(`${unit}/actions/start`, { method: "POST", cookie }), 200);
           yield* TestLifecycle.started(first.id);
           const bodies = yield* (yield* FakeEngineControl).created;
-          const withSecret = bodies.find(({ body }) => body.Env.includes(`AUDIT=${marker}`));
+          const withSecret = bodies.find(({ resolved }) =>
+            envLines(resolved.process).includes(`AUDIT=${marker}`),
+          );
           if (withSecret === undefined)
             return yield* Effect.die("no container received the marker");
-          const { Env: _environment, ...metadata } = withSecret.body;
+          const {
+            process: { env: _environment, ...process },
+            ...rest
+          } = withSecret.resolved;
+          const metadata = { ...rest, process };
 
           yield* (yield* FakeEngineControl).addImage("alpine:3.20");
           const created = yield* send(`/v1/projects/${project.id}/units`, {
@@ -305,7 +312,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
             sealed,
             mcp,
             metadata,
-            otherCreates: bodies.filter(({ id }) => id !== withSecret.id),
+            otherCreates: bodies.filter(({ id }) => id !== withSecret.id).map(revealed),
           };
           for (const [surface, value] of Object.entries(surfaces)) {
             assert.notInclude(Formatter.format(value), marker, surface);

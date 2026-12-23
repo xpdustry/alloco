@@ -34,8 +34,8 @@ const serversMade = Effect.gen(function* () {
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
   return Arr.map(
-    Arr.filter(made, (each) => each.body.Labels["alloco.kind"] === "server"),
-    (each) => each.body.Image,
+    Arr.filter(made, (each) => each.resolved.labels["alloco.kind"] === "server"),
+    (each) => each.resolved.image,
   );
 });
 

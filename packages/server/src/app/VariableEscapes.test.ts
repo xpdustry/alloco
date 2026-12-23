@@ -16,6 +16,7 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { as, type Sent } from "#api/TestHttp.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
+import { envLines } from "#engine/Policy.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -89,10 +90,11 @@ const envOf = Effect.fn("envOf")(function* (unit: Ids.UnitId) {
   const created = yield* (yield* FakeEngineControl).created;
   const server = Arr.findLast(
     created,
-    ({ body }) => body.Labels[Label.kind] === "server" && body.Labels[Label.unit] === unit,
+    ({ resolved }) =>
+      resolved.labels[Label.kind] === "server" && resolved.labels[Label.unit] === unit,
   );
   if (Option.isNone(server)) return yield* Effect.die(`${unit} never ran`);
-  return server.value.body.Env;
+  return envLines(server.value.resolved.process);
 });
 
 layer(TestStore.platform, { buildPerTest: true })("variable values", (it) => {

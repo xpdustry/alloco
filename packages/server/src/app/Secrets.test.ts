@@ -23,6 +23,7 @@ import {
   watch,
 } from "#api/TestHttp.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import { envLines } from "#engine/Policy.ts";
 import { EventBus } from "#events/EventBus.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as McpHandlers from "#mcp/Handlers.ts";
@@ -75,13 +76,18 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           yield* answers(send(`${unit}/actions/start`, { method: "POST", cookie }), 200);
           yield* TestLifecycle.started(first.id);
           const bodies = yield* (yield* FakeEngineControl).created;
-          const withSecret = bodies.find(({ body }) => body.Env.includes(`AUDIT=${MARKER}`));
+          const withSecret = bodies.find(({ resolved }) =>
+            envLines(resolved.process).includes(`AUDIT=${MARKER}`),
+          );
           if (withSecret === undefined)
             return yield* Effect.die("no container received the MARKER");
-          const metadata = bodies.map(({ body }) => {
-            if (body !== withSecret.body) return body;
-            const { Env: _intended, ...rest } = body;
-            return rest;
+          const metadata = bodies.map(({ resolved }) => {
+            const { env: _intended, ...process } = resolved.process;
+            // Every other container's env as its process sees it: Redacted would print the same whatever it held.
+            if (resolved !== withSecret.resolved) {
+              return { ...resolved, process: { ...process, env: envLines(resolved.process) } };
+            }
+            return { ...resolved, process };
           });
 
           // A create carrying the secret, its operation journaled, and one refused to a reading agent.

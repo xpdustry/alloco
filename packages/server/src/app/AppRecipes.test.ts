@@ -8,6 +8,7 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { as, jsonText, refused, revisionAt } from "#api/TestHttp.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
+import { envLines } from "#engine/Policy.ts";
 import { NodeArchitecture } from "#host/Architecture.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { NodeProbe } from "#lifecycle/NodeProbe.ts";
@@ -65,7 +66,7 @@ const create = (node: Node, json: unknown) =>
 
 const serverBodies = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
   Effect.map(control.created, (made) =>
-    Arr.filter(made, ({ body }) => body.Labels[Label.kind] === "server"),
+    Arr.filter(made, ({ resolved }) => resolved.labels[Label.kind] === "server"),
   ),
 );
 
@@ -155,9 +156,9 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
         assert.isNull(process?.workingDir);
         assert.deepStrictEqual(process?.readiness, { type: "tcp", port: 5432 });
         const [server] = yield* serverBodies;
-        assert.isUndefined(server?.body.Cmd);
-        assert.isUndefined(server?.body.WorkingDir);
-        assert.strictEqual(server?.body.StopSignal, "SIGINT");
+        assert.isUndefined(server?.resolved.process.cmd);
+        assert.isUndefined(server?.resolved.process.workingDir);
+        assert.strictEqual(server?.resolved.process.stopSignal, "SIGINT");
 
         const ports = yield* node
           .send(`/v1/units/${unit.id}/ports`, { cookie: node.cookie })
@@ -190,7 +191,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
           }),
         );
         const [server] = yield* serverBodies;
-        const env = server?.body.Env ?? [];
+        const env = server === undefined ? [] : envLines(server.resolved.process);
         assert.include(env, "HOME=/var/lib/postgresql");
         assert.include(env, "LANG=C.UTF-8");
         assert.notInclude(env, "HOME=/root");
@@ -214,8 +215,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
           const mounts = [{ volumeId: data.id, target: "/var/lib/postgresql" }];
           yield* created(node, database(node, plain, { name: "db2", mounts }));
           const [first, second] = yield* serverBodies;
-          assert.strictEqual(first?.body.HostConfig.Sysctls?.[DISABLE_IPV6], "1", "IPv6 is off");
-          assert.notProperty(second?.body.HostConfig.Sysctls ?? {}, DISABLE_IPV6);
+          assert.strictEqual(first?.resolved.sysctls?.[DISABLE_IPV6], "1", "IPv6 is off");
+          assert.notProperty(second?.resolved.sysctls ?? {}, DISABLE_IPV6);
 
           // The process sent back as the API shows it, with new limits: nothing to restart for.
           const process = made.config?.process;
@@ -239,7 +240,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
         const only = yield* recipeOf(node, { slug: "db", name: "Database", yaml: IPV4_ONLY });
         yield* created(node, database(node, only));
         const [server] = yield* serverBodies;
-        assert.notProperty(server?.body.HostConfig.Sysctls ?? {}, DISABLE_IPV6);
+        assert.notProperty(server?.resolved.sysctls ?? {}, DISABLE_IPV6);
       }),
     ),
   );
@@ -282,8 +283,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
         yield* created(node, database(node, revision, { name: "db2", mounts }));
 
         const [first, second] = yield* serverBodies;
-        const one = passwordOf(first?.body.Env ?? []);
-        const two = passwordOf(second?.body.Env ?? []);
+        const one = passwordOf(first === undefined ? [] : envLines(first.resolved.process));
+        const two = passwordOf(second === undefined ? [] : envLines(second.resolved.process));
         assert.isDefined(one, "a 32-character secret of letters and digits");
         assert.isDefined(two);
         assert.notStrictEqual(one, two, "each server gets its own");
@@ -310,7 +311,10 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
         const given = [{ key: "POSTGRES_PASSWORD", kind: "secret", value: "chosen" }];
         yield* created(node, database(node, revision, { variables: given }));
         const [server] = yield* serverBodies;
-        assert.include([...(server?.body.Env ?? [])], "POSTGRES_PASSWORD=chosen");
+        assert.include(
+          [...(server === undefined ? [] : envLines(server.resolved.process))],
+          "POSTGRES_PASSWORD=chosen",
+        );
       }),
     ),
   );
@@ -327,8 +331,14 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
         const values = { POSTGRES_PASSWORD: "" };
         yield* created(node, database(node, revision, { name: "db2", mounts, values }));
         const [first, second] = yield* serverBodies;
-        assert.isDefined(passwordOf(first?.body.Env ?? []), "made up for an empty variable");
-        assert.isDefined(passwordOf(second?.body.Env ?? []), "made up for an empty install value");
+        assert.isDefined(
+          passwordOf(first === undefined ? [] : envLines(first.resolved.process)),
+          "made up for an empty variable",
+        );
+        assert.isDefined(
+          passwordOf(second === undefined ? [] : envLines(second.resolved.process)),
+          "made up for an empty install value",
+        );
       }),
     ),
   );
@@ -341,7 +351,10 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
         const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml: DATABASE });
         const unit = yield* created(node, database(node, revision));
         const [server] = yield* serverBodies;
-        assert.include([...(server?.body.Env ?? [])], "POSTGRES_PASSWORD=shared-by-the-project");
+        assert.include(
+          [...(server === undefined ? [] : envLines(server.resolved.process))],
+          "POSTGRES_PASSWORD=shared-by-the-project",
+        );
         yield* ownRowIs(unit.id, "POSTGRES_PASSWORD", []);
       }),
     ),
@@ -399,7 +412,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
           assert.deepStrictEqual(token?.slice(0, 3), ["ADMIN_TOKEN", "secret", 1]);
           assert.deepStrictEqual(kept, password, "the secret it held is not made up again");
           yield* powered(node, unit.id, "restart");
-          const env = (yield* serverBodies).at(-1)?.body.Env ?? [];
+          const last = (yield* serverBodies).at(-1);
+          const env = last === undefined ? [] : envLines(last.resolved.process);
           const made = Arr.findFirst(env, (line) => /^ADMIN_TOKEN=[A-Za-z0-9]{24}$/u.test(line));
           assert.isTrue(made._tag === "Some", "the restarted server runs on the made-up secret");
           const value = made._tag === "Some" ? made.value.slice("ADMIN_TOKEN=".length) : "unset";

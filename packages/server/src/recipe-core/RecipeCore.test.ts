@@ -890,7 +890,7 @@ describe("recipe-core/RecipeRunner steps", () => {
           );
           const created = yield* control.created;
           assert.deepStrictEqual(
-            Arr.map(created, (body) => [body.name, body.body.Image]),
+            Arr.map(created, (resolved) => [resolved.name, resolved.resolved.image]),
             [
               [`alloco.test.${OPERATION}.0`, INSTALLER],
               [`alloco.test.${OPERATION}.1`, RUNTIME],

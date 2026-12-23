@@ -7,9 +7,9 @@ import * as Schema from "effect/Schema";
 
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
-import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
 import type { ContainerId } from "#engine/Objects.ts";
+import type { Resolved } from "#engine/Policy.ts";
 
 import * as AllocoWorker from "./AllocoWorker.ts";
 import { JOBS } from "./contained/Jobs.ts";
@@ -29,15 +29,15 @@ const SeedJob = Schema.Struct({ path: Schema.String, optional: Schema.Boolean })
 const decodeSeed = Schema.decodeUnknownEffect(Schema.fromJsonString(SeedJob));
 const decodeResolveUser = Schema.decodeUnknownEffect(Schema.fromJsonString(JOBS["resolve-user"]));
 
-const imageOf = (body: CreateBody) =>
+const imageOf = (resolved: Resolved) =>
   Option.map(
-    Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Type === "image"),
-    (mount) => mount.Source,
+    Arr.findFirst(resolved.mounts, (mount) => mount.kind === "image"),
+    (mount) => mount.source,
   );
 
-const seeded = Effect.fn("TestWorker.seeded")(function* (body: CreateBody, input: string) {
+const seeded = Effect.fn("TestWorker.seeded")(function* (resolved: Resolved, input: string) {
   const job = yield* Effect.orDie(decodeSeed(input));
-  const image = imageOf(body);
+  const image = imageOf(resolved);
   const control = yield* FakeEngine.FakeEngineControl;
   const holds = Option.isSome(image) && (yield* control.holds(image.value, job.path));
   return yield* resultLine(
@@ -57,11 +57,11 @@ const resolution = (raw: string, read: Databases): AllocoWorker.Result => {
 };
 
 const resolvedUser = Effect.fn("TestWorker.resolvedUser")(function* (
-  body: CreateBody,
+  resolved: Resolved,
   input: string,
 ) {
   const job = yield* Effect.orDie(decodeResolveUser(input));
-  const image = Option.getOrElse(imageOf(body), () => "");
+  const image = Option.getOrElse(imageOf(resolved), () => "");
   const control = yield* FakeEngine.FakeEngineControl;
   const passwd = yield* control.imageFile(image, "/etc/passwd");
   const group = yield* control.imageFile(image, "/etc/group");
@@ -69,17 +69,17 @@ const resolvedUser = Effect.fn("TestWorker.resolvedUser")(function* (
   return yield* resultLine(resolution(job.user, (path) => Option.getOrElse(files[path], () => "")));
 });
 
-const succeeded = Effect.fn("TestWorker.succeeded")(function* (body: CreateBody) {
-  if (!AllocoWorker.isWorker(body.Entrypoint)) return "";
-  const [job, input = ""] = body.Cmd ?? [];
-  if (job === "seed") return yield* seeded(body, input);
-  if (job === "resolve-user") return yield* resolvedUser(body, input);
+const succeeded = Effect.fn("TestWorker.succeeded")(function* (resolved: Resolved) {
+  if (!AllocoWorker.isWorker(resolved.process.entrypoint)) return "";
+  const [job, input = ""] = resolved.process.cmd ?? [];
+  if (job === "seed") return yield* seeded(resolved, input);
+  if (job === "resolve-user") return yield* resolvedUser(resolved, input);
   return yield* resultLine({ status: "ok" });
 });
 
-export const jobOf = (body: CreateBody) => {
-  const [job = "", input = "null"] = body.Cmd ?? [];
-  const worker = AllocoWorker.isWorker(body.Entrypoint);
+export const jobOf = (resolved: Resolved) => {
+  const [job = "", input = "null"] = resolved.process.cmd ?? [];
+  const worker = AllocoWorker.isWorker(resolved.process.entrypoint);
   return worker
     ? Effect.orDie(Effect.map(decodeJob(input), (decoded) => ({ job, input: decoded })))
     : Effect.succeed({ job: "", input: null });
@@ -122,7 +122,7 @@ export const finish = Effect.fn("TestWorker.finish")(function* (containerId: Con
   const control = yield* FakeEngine.FakeEngineControl;
   const created = yield* control.created;
   const found = Arr.findFirst(created, (candidate) => candidate.id === containerId);
-  const said = Option.isSome(found) ? yield* succeeded(found.value.body) : "";
+  const said = Option.isSome(found) ? yield* succeeded(found.value.resolved) : "";
   if (said !== "") yield* print(containerId, said);
   yield* exit(containerId, 0);
 });
@@ -143,7 +143,7 @@ export const vanish = (containerId: ContainerId) =>
 export const created = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
   Effect.map(
     control.created,
-    Arr.map((body) => body.id),
+    Arr.map(({ id }) => id),
   ),
 );
 
@@ -178,24 +178,24 @@ export interface Running {
 
 /** Auto-drives started worker containers side by side using `decide`, appending an ok result line for exit-0 contained workers without one. */
 export const scripted = <R>(
-  decide: (body: CreateBody, running: Running) => Effect.Effect<Outcome, never, R>,
+  decide: (resolved: Resolved, running: Running) => Effect.Effect<Outcome, never, R>,
 ) => {
   const run = Effect.fn("TestWorker.scriptedRun")(function* (id: ContainerId) {
     const control = yield* FakeEngine.FakeEngineControl;
     const created = yield* control.created;
     const found = Arr.findFirst(created, (candidate) => candidate.id === id);
     if (Option.isNone(found)) return yield* Effect.die(`worker ${id} was never created`);
-    const kind = found.value.body.Labels[Label.kind];
+    const kind = found.value.resolved.labels[Label.kind];
     if (kind !== "helper" && kind !== "installer" && kind !== "builder") return;
-    if (found.value.body.Cmd?.[0] === "compress") yield* control.ignoreStopSignal(id);
-    const outcome = yield* decide(found.value.body, {
+    if (found.value.resolved.process.cmd?.[0] === "compress") yield* control.ignoreStopSignal(id);
+    const outcome = yield* decide(found.value.resolved, {
       say: (text) =>
         control.writeOutput(id, { stream: "stderr", chunk: new TextEncoder().encode(text) }),
       stopAsked: control.signalled(id),
     });
     const said =
       outcome.exitCode === 0 && Option.isNone(AllocoWorker.resultOf(outcome.logs))
-        ? yield* succeeded(found.value.body)
+        ? yield* succeeded(found.value.resolved)
         : "";
     yield* control.appendLogs(id, [
       { stream: "stdout", chunk: new TextEncoder().encode(`${outcome.logs}${said}`) },

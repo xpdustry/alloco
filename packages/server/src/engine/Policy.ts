@@ -1,6 +1,7 @@
 import { FileMode } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Record from "effect/Record";
+import * as Redacted from "effect/Redacted";
 
 import * as Crypto from "#crypto/Crypto.ts";
 
@@ -283,6 +284,17 @@ const processOf = (spec: ContainerCreateSpec): Process => ({
   ...(spec.workingDir === undefined ? {} : { workingDir: spec.workingDir }),
   ...(spec.stopSignal === undefined ? {} : { stopSignal: spec.stopSignal }),
 });
+
+/**
+ * The env as `NAME=value` lines with secrets revealed: what every runtime hands the process
+ * (Docker's `Env`, OCI's `process.env`). Only a backend's translation and tests call it.
+ */
+export const envLines = (process: Process): ReadonlyArray<string> =>
+  Arr.map(
+    Record.toEntries(process.env),
+    ([name, value]) =>
+      `${name}=${typeof value === "string" ? value : Redacted.value(value.secret)}`,
+  );
 
 /** Decides what `spec` runs under on `node`. Pure: the same spec on the same node resolves the same. */
 export const resolve = (spec: ContainerCreateSpec, node: NodeContext): Resolved => {

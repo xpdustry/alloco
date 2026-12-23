@@ -35,8 +35,8 @@ const compressing = Effect.fn("compressing")(function* <A, E, R>(
   ) => Effect.Effect<A, E, R>,
 ) {
   const entered = yield* Deferred.make<void>();
-  const workers = TestOps.scriptedWorkers((body) =>
-    body.Cmd?.[0] === "compress"
+  const workers = TestOps.scriptedWorkers((resolved) =>
+    resolved.process.cmd?.[0] === "compress"
       ? Effect.andThen(Deferred.succeed(entered, undefined), Effect.never)
       : Effect.succeed(TestFiles.QUIET),
   );

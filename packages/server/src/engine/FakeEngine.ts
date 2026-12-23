@@ -54,6 +54,7 @@ import {
   type RegistryAuth,
   type VolumeInspect,
 } from "./Objects.ts";
+import * as Policy from "./Policy.ts";
 
 type Status = "created" | "running" | "paused" | "exited";
 
@@ -62,13 +63,13 @@ interface FakeContainer {
   name: string;
   readonly image: string;
   readonly labels: Labels;
-  readonly body: Hardening.CreateBody;
+  readonly resolved: Policy.Resolved;
   status: Status;
   exitCode: number;
   oomKilled: boolean;
   startedAt: string | null;
   finishedAt: string | null;
-  resources: Hardening.ResourcesBody;
+  limits: Policy.Limits;
   exited: Deferred.Deferred<number>;
   readonly stdin: Array<Uint8Array>;
   output: Queue.Queue<OutputChunk, Cause.Done>;
@@ -85,11 +86,23 @@ interface FakeContainer {
   restarting: boolean;
 }
 
-interface CreatedBody {
+interface Created {
   readonly id: ContainerId;
   readonly name: string;
-  readonly body: Hardening.CreateBody;
+  readonly resolved: Policy.Resolved;
 }
+
+/**
+ * `created` with its env as the process sees it, for a test that scans what was created for a
+ * secret: a Redacted value serializes the same whatever it holds, so it would hide one.
+ */
+export const revealed = (created: Created) => ({
+  ...created,
+  resolved: {
+    ...created.resolved,
+    process: { ...created.resolved.process, env: Policy.envLines(created.resolved.process) },
+  },
+});
 
 interface Archive {
   readonly stat: PathStat;
@@ -111,8 +124,8 @@ export interface FakeExec {
 }
 
 interface Shape {
-  readonly created: Effect.Effect<ReadonlyArray<CreatedBody>>;
-  readonly resourcesOf: (id: ContainerId) => Effect.Effect<Hardening.ResourcesBody>;
+  readonly created: Effect.Effect<ReadonlyArray<Created>>;
+  readonly limitsOf: (id: ContainerId) => Effect.Effect<Policy.Limits>;
   readonly calls: Effect.Effect<ReadonlyArray<string>>;
   readonly disconnect: Effect.Effect<void>;
   readonly reconnect: Effect.Effect<void>;
@@ -254,14 +267,6 @@ const emptyStats: ContainerStats = {
   pids: 0,
 };
 
-const limitsOf = (host: Hardening.HostConfigBody): Hardening.ResourcesBody => ({
-  CpuPeriod: host.CpuPeriod ?? 0,
-  CpuQuota: host.CpuQuota ?? 0,
-  Memory: host.Memory ?? 0,
-  MemorySwap: host.MemorySwap ?? 0,
-  PidsLimit: host.PidsLimit,
-});
-
 const TAR_BLOCK = 512;
 
 const decodeManifest = Schema.decodeUnknownResult(
@@ -301,7 +306,7 @@ const loadedImage = (bytes: Uint8Array) => {
 
 const isUp = (status: Status) => status === "running" || status === "paused";
 
-const isLogged = (container: FakeContainer) => container.body.HostConfig.LogConfig.Type !== "none";
+const isLogged = (container: FakeContainer) => container.resolved.output === "logged";
 
 const stateOf = (container: FakeContainer): ContainerInspect["state"] => ({
   status: container.restarting ? "restarting" : container.status,
@@ -315,17 +320,17 @@ const stateOf = (container: FakeContainer): ContainerInspect["state"] => ({
   health: container.health,
 });
 
-const networksOf = (container: FakeContainer): ContainerInspect["networks"] =>
-  Record.map(
-    Record.filter(
-      container.body.NetworkingConfig?.EndpointsConfig ?? {},
-      (_, name) => !container.detachedFrom.has(name),
-    ),
-    (endpoint) => ({
-      ipv4Address: endpoint.IPAMConfig?.IPv4Address ?? "",
-      aliases: endpoint.Aliases ?? [],
-    }),
-  );
+const networksOf = (container: FakeContainer): ContainerInspect["networks"] => {
+  const network = container.resolved.network;
+  return network.mode !== "bridge" || container.detachedFrom.has(network.network)
+    ? {}
+    : {
+        [network.network]: {
+          ipv4Address: network.ipv4Address ?? "",
+          aliases: network.aliases ?? [],
+        },
+      };
+};
 
 const inspectOf = (container: FakeContainer): ContainerInspect => ({
   id: container.id,
@@ -333,23 +338,24 @@ const inspectOf = (container: FakeContainer): ContainerInspect => ({
   image: container.image,
   labels: container.labels,
   state: stateOf(container),
-  mounts: Arr.map(container.body.HostConfig.Mounts, (mount) => ({
-    type: mount.Type,
-    name: mount.Type === "volume" ? mount.Source : null,
-    source: mount.Source,
-    destination: mount.Target,
-    readOnly: mount.ReadOnly,
+  mounts: Arr.map(container.resolved.mounts, (mount) => ({
+    type: mount.kind,
+    name: mount.kind === "volume" ? mount.source : null,
+    source: mount.source,
+    destination: mount.target,
+    readOnly: mount.readOnly,
   })),
   networks: networksOf(container),
+  // Docker's inspect shape: what it was created and last updated with.
   hostConfig: {
-    memory: container.resources.Memory,
-    memorySwap: container.resources.MemorySwap,
-    cpuPeriod: container.resources.CpuPeriod,
-    cpuQuota: container.resources.CpuQuota,
-    pidsLimit: container.resources.PidsLimit,
-    restartPolicy: container.body.HostConfig.RestartPolicy.Name,
-    tmpfs: container.body.HostConfig.Tmpfs,
-    shmSize: container.body.HostConfig.ShmSize ?? 0,
+    memory: container.limits.memoryBytes,
+    memorySwap: container.limits.memoryBytes + container.limits.swapBytes,
+    cpuPeriod: container.limits.cpuPeriodMicros,
+    cpuQuota: container.limits.cpuQuotaMicros,
+    pidsLimit: container.limits.pids,
+    restartPolicy: container.resolved.restart === "always" ? "always" : "no",
+    tmpfs: Hardening.tmpfsBodyOf(container.resolved.tmpfs),
+    shmSize: container.resolved.shmBytes,
   },
 });
 
@@ -379,7 +385,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   }> = [];
   const archives = new Map<string, Archive>();
   const imageFiles = new Map<string, string>();
-  const created: Array<CreatedBody> = [];
+  const created: Array<Created> = [];
   const calls: Array<string> = [];
   const execs: Array<{
     readonly id: ContainerId;
@@ -483,7 +489,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       return yield* RootlessEngine.make({ serverVersion: "29.10.0" });
     }
     const options = yield* Ref.get(securityOptions);
-    return { installation, lsm: Hardening.lsmOf(options) };
+    return { installation, lsm: Policy.lsmOf(options) };
   });
 
   const notFound = (operation: string, kind: EngineNotFound["kind"], id: string) =>
@@ -538,21 +544,21 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     prefix: string,
     name: string,
     labels: Labels,
-    body: Hardening.CreateBody,
+    resolved: Policy.Resolved,
   ) {
     const n = yield* nextId;
     const container: FakeContainer = {
       id: ContainerId.make(hexId(prefix, n)),
       name,
-      image: body.Image,
+      image: resolved.image,
       labels,
-      body,
+      resolved,
       status: "created",
       exitCode: 0,
       oomKilled: false,
       startedAt: null,
       finishedAt: null,
-      resources: limitsOf(body.HostConfig),
+      limits: resolved.limits,
       exited: yield* Deferred.make<number>(),
       stdin: [],
       output: yield* Queue.unbounded<OutputChunk, Cause.Done>(),
@@ -569,33 +575,33 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     return container;
   });
 
-  const createMissingVolumes = (body: Hardening.CreateBody) => {
-    for (const mount of body.HostConfig.Mounts) {
-      if (mount.Type !== "volume" || volumes.has(mount.Source)) continue;
-      volumes.set(mount.Source, {
-        name: mount.Source,
+  const createMissingVolumes = (resolved: Policy.Resolved) => {
+    for (const mount of resolved.mounts) {
+      if (mount.kind !== "volume" || volumes.has(mount.source)) continue;
+      volumes.set(mount.source, {
+        name: mount.source,
         labels: {},
-        mountpoint: `/var/lib/docker/volumes/${mount.Source}/_data`,
+        mountpoint: `/var/lib/docker/volumes/${mount.source}/_data`,
         options: {},
       });
     }
   };
 
-  const insert = Effect.fnUntraced(function* (name: string, body: Hardening.CreateBody) {
+  const insert = Effect.fnUntraced(function* (name: string, resolved: Policy.Resolved) {
     if (Arr.some(Array.from(containers.values()), (container) => container.name === name)) {
       return yield* EngineConflict.make({
         operation: "create container",
         detail: `Conflict. The container name "/${name}" is already in use`,
       });
     }
-    if (lookupImage(body.Image) === undefined) {
-      return yield* notFound("create container", "image", body.Image);
+    if (lookupImage(resolved.image) === undefined) {
+      return yield* notFound("create container", "image", resolved.image);
     }
-    const container = yield* newContainer("c", name, body.Labels, body);
+    const container = yield* newContainer("c", name, resolved.labels, resolved);
     const id = container.id;
-    createMissingVolumes(body);
+    createMissingVolumes(resolved);
     containers.set(id, container);
-    created.push({ id, name, body });
+    created.push({ id, name, resolved });
     yield* containerEvent(container, "create");
     return id;
   });
@@ -796,8 +802,8 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       yield* ownedVolume("remove volume", name);
       const user = Arr.findFirst(Array.from(containers.values()), (container) =>
         Arr.some(
-          container.body.HostConfig.Mounts,
-          (mount) => mount.Type === "volume" && mount.Source === name,
+          container.resolved.mounts,
+          (mount) => mount.kind === "volume" && mount.source === name,
         ),
       );
       if (user._tag === "Some") {
@@ -909,7 +915,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           detail: Hardening.uncoveredVolumesDetail(spec.image, uncovered),
         });
       }
-      const id = yield* insert(spec.name, Hardening.createBody(spec, context));
+      const id = yield* insert(spec.name, Policy.resolve(spec, context));
       if (lostCreates > 0) {
         lostCreates -= 1;
         return yield* EngineOffline.make({ operation: "create container", cause: "answer lost" });
@@ -935,11 +941,11 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
               name: container.name,
               state: container.status === "paused" ? ("paused" as const) : ("running" as const),
               labels: container.labels,
-              mounts: Arr.map(container.body.HostConfig.Mounts, (mount) => ({
-                type: mount.Type,
-                name: mount.Type === "volume" ? mount.Source : null,
-                source: mount.Source,
-                readOnly: mount.ReadOnly,
+              mounts: Arr.map(container.resolved.mounts, (mount) => ({
+                type: mount.kind,
+                name: mount.kind === "volume" ? mount.source : null,
+                source: mount.source,
+                readOnly: mount.readOnly,
               })),
             })
           : Result.failVoid,
@@ -1022,7 +1028,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     }),
     updateContainer: (id, resources) =>
       Effect.map(owned("update container", id), (container) => {
-        container.resources = Hardening.updateResourcesBody(resources);
+        container.limits = Policy.limitsOf(resources);
       }),
     waitContainer: Effect.fn("FakeEngine.waitContainer")(function* (id) {
       const container = yield* owned("wait container", id);
@@ -1148,7 +1154,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
 
   const control: Shape = {
     created: Effect.sync(() => [...created]),
-    resourcesOf: (id) => Effect.map(existing(id), (container) => container.resources),
+    limitsOf: (id) => Effect.map(existing(id), (container) => container.limits),
     calls: Effect.sync(() => [...calls]),
     disconnect: Ref.set(online, false),
     reconnect: Ref.set(online, true),
@@ -1297,8 +1303,8 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       ),
     recreate: Effect.fn("FakeEngine.recreate")(function* (id) {
       const old = yield* existing(id);
-      const container = yield* newContainer("c", old.name, old.labels, old.body);
-      container.resources = old.resources;
+      const container = yield* newContainer("c", old.name, old.labels, old.resolved);
+      container.limits = old.limits;
       for (const network of old.detachedFrom) container.detachedFrom.add(network);
       if (isUp(old.status)) {
         container.status = "running";
@@ -1310,7 +1316,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     }),
     plantForeignContainer: Effect.fn("FakeEngine.plantForeignContainer")(
       function* (name, labels, options) {
-        const body = Hardening.createBody(
+        const resolved = Policy.resolve(
           {
             name,
             kind: "helper",
@@ -1323,8 +1329,8 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           },
           { installation: "foreign", lsm: "none" },
         );
-        createMissingVolumes(body);
-        const container = yield* newContainer("f", name, labels, body);
+        createMissingVolumes(resolved);
+        const container = yield* newContainer("f", name, labels, resolved);
         container.status = "running";
         containers.set(container.id, container);
         return container.id;

@@ -8,7 +8,7 @@ import { ALLOWED, noRuntimeLeak, noRuntimeLeakAllowing, sourcePathOf } from "./n
 import { ruleHarness } from "./ruleHarness.ts";
 
 /** Lower it as files leave ALLOWED; it never goes up. */
-const ALLOWED_SIZE = 61;
+const ALLOWED_SIZE = 33;
 
 const outside = ruleHarness(noRuntimeLeak, {
   filename: "packages/server/src/lifecycle/Lifecycle.ts",

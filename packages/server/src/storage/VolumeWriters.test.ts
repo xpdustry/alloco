@@ -247,15 +247,21 @@ layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) 
         yield* Effect.flatMap(OperationRunner, (runner) => runner.awaitOperation(extracting));
         const control = yield* FakeEngineControl;
         const created = yield* control.created;
-        const extract = Arr.findLast(created, ({ body }) => body.Cmd?.[0] === "extract");
+        const extract = Arr.findLast(
+          created,
+          ({ resolved }) => resolved.process.cmd?.[0] === "extract",
+        );
         assert.isTrue(extract._tag === "Some", "no extract ran");
         if (extract._tag === "None") return;
-        const job = yield* Effect.orDie(decodeJob(extract.value.body.Cmd?.[1] ?? ""));
+        const job = yield* Effect.orDie(decodeJob(extract.value.resolved.process.cmd?.[1] ?? ""));
         assert.strictEqual(job.shared, true);
-        assert.include(extract.value.body.HostConfig.GroupAdd ?? [], String(SHARE));
-        const handOver = Arr.findLast(created, ({ body }) => body.Cmd?.[0] === "chown");
+        assert.include(extract.value.resolved.groups, SHARE);
+        const handOver = Arr.findLast(
+          created,
+          ({ resolved }) => resolved.process.cmd?.[0] === "chown",
+        );
         assert.strictEqual(
-          handOver._tag === "Some" ? Arr.join(handOver.value.body.Cmd ?? [], " ") : "",
+          handOver._tag === "Some" ? Arr.join(handOver.value.resolved.process.cmd ?? [], " ") : "",
           `chown -R -h 1000:${SHARE} /v`,
         );
       }),

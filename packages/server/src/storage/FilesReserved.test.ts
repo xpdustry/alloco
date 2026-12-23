@@ -11,6 +11,7 @@ import { SqlClient } from "effect/sql";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import { envLines } from "#engine/Policy.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
@@ -155,14 +156,16 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
         const created = yield* engine.created;
         const jobs = yield* Effect.forEach(
           Arr.drop(created, before),
-          ({ body }) =>
-            Effect.map(TestWorker.jobOf(body), ({ job, input }) => ({
+          ({ resolved }) =>
+            Effect.map(TestWorker.jobOf(resolved), ({ job, input }) => ({
               job,
               exclude:
                 typeof input === "object" && input !== null && "exclude" in input
                   ? input.exclude
                   : undefined,
-              key: Arr.findFirst(body.Env, (line) => line.startsWith(`${JOURNAL_KEY_ENV}=`)),
+              key: Arr.findFirst(envLines(resolved.process), (line) =>
+                line.startsWith(`${JOURNAL_KEY_ENV}=`),
+              ),
             })),
           { concurrency: 1 },
         );
