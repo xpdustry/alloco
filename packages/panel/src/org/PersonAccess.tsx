@@ -76,10 +76,11 @@ function RoleName({ grant }: { readonly grant: Grant }) {
       </>
     );
   }
+  // Under its place on a narrow screen, it answers a finger over its own row, never the next one's.
   return (
     <Link
       to={rolePath(home, grant.membership.roleId)}
-      className="group/role touch-pad flex min-w-0 items-center gap-1.5 rounded-sm focus-ring"
+      className="group/role touch-pad flex min-w-0 items-center gap-1.5 rounded-sm focus-ring @max-md/person:pointer-coarse:-mt-6 @max-md/person:pointer-coarse:-mb-1 @max-md/person:pointer-coarse:pt-6 @max-md/person:pointer-coarse:pb-1"
     >
       <GrantRole grant={grant} />
       <span className="min-w-0 wrap-anywhere underline-offset-2 group-hover/role:underline">
