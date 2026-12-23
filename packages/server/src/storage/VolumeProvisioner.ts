@@ -5,9 +5,10 @@
  * Each phase records completion on the allocation and never re-runs, ensuring volumes already in
  * use are never re-chowned.
  */
-import { FileMode, Access, Ids } from "@alloco/contract";
+import { FileMode, Access, type Events, Ids } from "@alloco/contract";
 import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,6 +23,7 @@ import { Engine } from "#engine/Engine.ts";
 import * as Hardening from "#engine/Hardening.ts";
 import { Label, objectName } from "#engine/Labels.ts";
 import { requirePresent } from "#engine/VolumePresence.ts";
+import { resourceChanged } from "#events/Drafts.ts";
 import { Host } from "#host/Host.ts";
 import { remapGid, remapUid } from "#host/Ownership.ts";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
@@ -238,8 +240,15 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
       new Map(),
     );
 
-  const record = (context: Steps.StepContext, allocation: Ids.AllocationId, done: Done) =>
-    context.commitStepData(Effect.as(recordPreparation(allocation, done), { result: undefined }));
+  const record = (
+    context: Steps.StepContext,
+    allocation: Ids.AllocationId,
+    done: Done,
+    events: ReadonlyArray<Events.EventDraft> = [],
+  ) =>
+    context.commitStepData(
+      Effect.as(recordPreparation(allocation, done), { result: undefined, events }),
+    );
 
   const hostOwner = (owner: VolumeOwner) => ({
     uid: remapUid(owner.uid, offset),
@@ -276,12 +285,22 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
                   Effect.as("hard" as const),
                   Effect.catchTags({ QuotaUnavailable: () => Effect.succeed("soft" as const) }),
                 );
+        // The volume's view shows which quota it got.
+        const now = yield* Clock.currentTimeMillis;
+        const changed = resourceChanged({
+          scope: Access.projectScope(volume.projectId),
+          resourceId: volume.id,
+          revision: volume.revision,
+          kind: "volume",
+          now,
+        });
         yield* record(
           context,
           allocation.id,
           quota === "hard"
             ? { quota, appliedCapBytes: volume.capBytes, appliedCapRevision: volume.revision }
             : { quota },
+          [changed],
         );
       }
       // Propagate any cap update committed while this step ran, serialized with `updateCap`.
