@@ -3,7 +3,7 @@
  * arrives per server every two seconds: a screen that renders once per reading stays cheap, and one
  * that renders once per server per reading held a third of a core in Firefox doing nothing.
  */
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 import { ADMIN } from "./harness.ts";
 import { watchIdle } from "./idle.ts";
@@ -115,27 +115,69 @@ test.describe("on a node nobody changes", () => {
   }
 });
 
+interface Run {
+  readonly id: string;
+  readonly observedState: string | null;
+  readonly runtime: { readonly runId: string | null };
+}
+
+const isRun = (value: unknown): value is Run =>
+  typeof value === "object" &&
+  value !== null &&
+  "id" in value &&
+  "runtime" in value &&
+  typeof value.runtime === "object" &&
+  value.runtime !== null &&
+  "runId" in value.runtime;
+
+/** The newest run of each of `units` the page's own reads have shown, as they arrive. */
+const runsShown = (page: Page, units: ReadonlyArray<string>) => {
+  const shown = new Map<string, Run>();
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(visit);
+    if (typeof value !== "object" || value === null) return;
+    if (isRun(value) && units.includes(value.id)) shown.set(value.id, value);
+    Object.values(value).forEach(visit);
+  };
+  page.on("response", (response) => {
+    const { pathname } = new URL(response.url());
+    if (!pathname.startsWith("/v1/") || pathname === "/v1/events") return;
+    if (!(response.headers()["content-type"] ?? "").includes("json")) return;
+    response.json().then(visit, () => undefined);
+  });
+  return shown;
+};
+
+const runOf = async (api: APIRequestContext, unit: string) => {
+  const answer = await api.get(`/v1/units/${unit}`);
+  expect(answer.ok(), `${answer.status()} ${unit}`).toBe(true);
+  return ((await answer.json()) as { unit: Run }).unit;
+};
+
 /** Servers of one project restarted at once, as a deploy or a reconcile after a reboot does. */
 const RESTARTS = 6;
 
 /**
- * `reads` is the requests a screen may make over the ten seconds after those restarts: about twice
- * what it makes today (7, 7, 11 to 14, 12 to 14). Reading whole families, cancelled and spaced, it
- * made 18, 18 to 27, 35 and 20 to 30.
+ * `reads` is the requests a screen may make over the ten seconds after the last restart is asked:
+ * four to six times what it makes today (1, 1, 2 and 2), the restarts' own burst landing while
+ * they are asked. Reading whole families, cancelled and spaced, it made 18, 18 to 27, 35 and 20
+ * to 30 over a window that held the burst.
  */
 const READS = [
-  { name: "the home screen", path: "home", reads: 16 },
-  { name: "a project's servers", path: "project", reads: 16 },
-  { name: "a server's overview", path: "server", reads: 28 },
-  { name: "the budget", path: "budget", reads: 28 },
+  { name: "the home screen", path: "home", reads: 6 },
+  { name: "a project's servers", path: "project", reads: 6 },
+  { name: "a server's overview", path: "server", reads: 8 },
+  { name: "the budget", path: "budget", reads: 8 },
 ] as const;
 
 /**
- * Reads the home screen may make in the ten seconds after every volume starts a backup: a node
- * busy with backups changes something every few milliseconds. Paced per query it makes 38 to 42;
- * read for every event, 112.
+ * Reads the home screen may make in the ten seconds after the last of every volume's backups is
+ * asked: a node busy with backups changes something every few milliseconds. Paced per query it
+ * makes 8 to 12 (17 runs); read for every event, it made 112 over a window that held the asking.
  */
-const BACKUP_READS = 50;
+const BACKUP_READS = 24;
+/** A screen that heard none of those backups would read nothing at all. */
+const BACKUP_LEAST = 5;
 
 test.describe("on a node whose servers restart and back up", () => {
   test.use({ baseURL: LIVELY.url });
@@ -152,6 +194,15 @@ test.describe("on a node whose servers restart and back up", () => {
       });
       expect(signedIn.ok(), `${signedIn.status()} sign in`).toBe(true);
       const paths = await pathsOf(page.request);
+      const units = paths.running.slice(0, RESTARTS);
+      const before = new Map(
+        await Promise.all(
+          units.map(
+            async (unit) => [unit, (await runOf(page.request, unit)).runtime.runId] as const,
+          ),
+        ),
+      );
+      const shown = runsShown(page, units);
       const idle = await watchIdle(page);
       await page.goto(paths[screen.path]);
       await expect(page.getByRole("main")).toBeVisible();
@@ -159,15 +210,26 @@ test.describe("on a node whose servers restart and back up", () => {
         .poll(async () => (await idle(2000)).requests, { message: "a quiet page", timeout: 20_000 })
         .toBe(0);
 
-      const watching = idle(WATCH_MS);
-      for (const unit of paths.running.slice(0, RESTARTS)) {
+      for (const unit of units) {
         const restarted = await page.request.post(`/v1/units/${unit}/actions/restart`, {
           headers: { origin: LIVELY.url },
         });
         expect(restarted.ok(), `${restarted.status()} restart`).toBe(true);
       }
-      const did = await watching;
+      // Counted from the last restart asked: the panel's reads, not the test's own.
+      const did = await idle(WATCH_MS);
       expect.soft(did.requests, "requests").toBeLessThanOrEqual(screen.reads);
+      // A stream that delivered nothing reads nothing: the screen must also have caught up with
+      // every restarted server it shows, each running a new run.
+      await expect
+        .poll(
+          () =>
+            [...shown.values()].filter(
+              (run) => run.observedState === "running" && run.runtime.runId !== before.get(run.id),
+            ).length,
+          { message: "restarted servers the screen shows running again", timeout: 30_000 },
+        )
+        .toBe(units.length);
       // Every server running again, for the next screen.
       await pathsOf(page.request);
     });
@@ -201,6 +263,10 @@ test.describe("on a node whose servers restart and back up", () => {
         ),
       )
     ).flat();
+    let streams = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/v1/events") streams += 1;
+    });
     const idle = await watchIdle(page);
     await page.goto(paths.home);
     await expect(page.getByRole("main")).toBeVisible();
@@ -208,7 +274,6 @@ test.describe("on a node whose servers restart and back up", () => {
       .poll(async () => (await idle(2000)).requests, { message: "a quiet page", timeout: 20_000 })
       .toBe(0);
 
-    const watching = idle(WATCH_MS);
     let started = 0;
     for (const volume of volumes) {
       const asked = await page.request.post(`/v1/volumes/${volume.id}/backups`, {
@@ -217,9 +282,15 @@ test.describe("on a node whose servers restart and back up", () => {
       // A volume already busy says so; the others are plenty.
       if (asked.ok()) started += 1;
     }
-    const did = await watching;
     expect(started, "backups started").toBeGreaterThanOrEqual(10);
+    // Counted from the last backup asked: the panel's reads, not the test's own.
+    const opened = streams;
+    const did = await idle(WATCH_MS);
     expect.soft(did.requests, "requests").toBeLessThanOrEqual(BACKUP_READS);
+    // A stream that keeps failing reads little but its own retries: it must stay open, and the
+    // screen must still read for what it hears.
+    expect(streams - opened, "streams opened while backups run").toBe(0);
+    expect.soft(did.requests, "requests while backups run").toBeGreaterThanOrEqual(BACKUP_LEAST);
     // Every backup over, for whatever runs on this node next.
     await expect
       .poll(
