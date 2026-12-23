@@ -13,7 +13,7 @@ import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
-import { ADMIN } from "#access/TestAccess.ts";
+import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type { Signal } from "#events/EventBus.ts";
@@ -34,6 +34,7 @@ import {
   expectRefused,
   harness,
   inviteBob,
+  jsonText,
   ORIGIN,
   seed,
   signIn,
@@ -315,6 +316,40 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         yield* client.say({ type: "command", line: "op mallory", pad: "x".repeat(64 * 1024) });
         yield* expectNext(client, { type: "error", code: "frame_too_large" });
         yield* expectStdin(scene, "");
+      }),
+    );
+
+    it.effect(
+      "refuses another organisation's member a server as one that never was",
+      withConsole(function* (scene) {
+        const other = yield* elsewhere(scene.send, scene.cookie);
+        yield* inviteBob(
+          scene.send,
+          scene.cookie,
+          Access.orgScope(other.org.id),
+          Access.OWNER_ROLE_ID,
+        );
+        const bob = yield* signIn(scene.send, "bob");
+        const missing = `unt_${NOWHERE}`;
+        const refusal = Effect.fn(function* (unit: string) {
+          const connected = yield* scene.connect(`/v1/units/${unit}/console`, {
+            cookie: bob,
+            origin: ORIGIN,
+          });
+          const problem = yield* expectRefused(connected, 404);
+          // Each answer names its own request.
+          const text = yield* jsonText(connected.sent?.json);
+          return { problem, body: text.replace(/"instance":"[^"]*"/u, "").replaceAll(unit, "unt") };
+        });
+        const foreign = yield* refusal(scene.unit.id);
+        const never = yield* refusal(missing);
+        assert.deepStrictEqual(foreign, never);
+        // Their own server opens, so the refusal is the server's and not the socket's.
+        const own = yield* open(scene, `/v1/units/${other.unit.id}/console`, {
+          cookie: bob,
+          origin: ORIGIN,
+        });
+        yield* expectNext(own, { type: "ready", latestSeq: 0 });
       }),
     );
 
