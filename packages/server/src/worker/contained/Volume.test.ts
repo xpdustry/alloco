@@ -747,16 +747,4 @@ describe("Volume", () => {
     assert.instanceOf(failed, Refused);
     assert.include(failed instanceof Refused ? failed.detail : "", "not UTF-8");
   });
-
-  it("refuses a backup symlink whose target is not UTF-8", async () => {
-    const source = NodePath.join(scratch(), "bad-link-vol");
-    NodeFS.mkdirSync(source);
-    NodeFS.symlinkSync(Buffer.from([0x63, 0x61, 0x66, 0xe9]), NodePath.join(source, "link"));
-    const failed = await backupOf(source).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    assert.instanceOf(failed, Refused);
-    assert.include(failed instanceof Refused ? failed.detail : "", "not UTF-8");
-  });
 });

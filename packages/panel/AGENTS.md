@@ -6,7 +6,7 @@ React 19 + Vite 8 + Tailwind 4 + React Compiler. Server calls go through `src/ap
 
 - Dev server: `pnpm dev` (panel on `:5173` + fake node on `:4180`, auto-signed in). Keep product CSS on `src/panel.css`.
 - Static & unit: `pnpm check` (format, recipe schema check, oxlint, typecheck, fallow, vitest).
-- Browser E2E: `pnpm test:e2e`. Tags: untagged = desktop, `@phone` = phones, `@mobile` = desktop + phone, `@touch` = Pixel, iPhone, iPad.
+- Browser E2E: `pnpm test:e2e`. Tags: untagged = desktop, `@phone` = phones, `@mobile` = desktop + phone, `@touch` = Pixel, iPhone.
 
 ## Start from shared components
 
@@ -57,4 +57,4 @@ Don't duplicate linted details here — CI enforces them directly:
 - **Playwright probes (`e2e/`):** when adding a screen, fold, or state, register it in:
   - `e2e/rhythm.spec.ts` — alignment, heading scale, gaps, table head heights, truncation, filter/toggle stability
   - `e2e/motion.spec.ts` — frame-by-frame fold and dialog stability (normal + reduced motion)
-  - `e2e/touch.spec.ts` — 44px touch targets and non-overlapping hitboxes on phones and iPads
+  - `e2e/touch.spec.ts` — 44px touch targets and non-overlapping hitboxes on phones

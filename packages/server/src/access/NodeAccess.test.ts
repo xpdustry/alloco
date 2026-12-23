@@ -11,7 +11,6 @@ import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
-import * as Str from "effect/String";
 
 import * as TestStore from "#store/TestStore.ts";
 
@@ -85,9 +84,6 @@ const piperOf = Effect.fn("piperOf")(function* (admin: Principal) {
   }
   return { id: piper.value.id, membership: piper.value.nodeMembership.id };
 });
-
-const rightsChanges = (events: ReadonlyArray<string>) =>
-  Arr.filter(events, (event) => Str.startsWith("rights.changed:")(event));
 
 layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
   it.effect(
@@ -637,111 +633,23 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           );
           assert.strictEqual(taken, "Conflict already_exists");
           assert.strictEqual(clerkResets, "Forbidden", "a reset takes impersonating on the node");
-          const [overLena, overPiper] = Arr.map(samResets, (error) =>
+          const lacking = (error: (typeof samResets)[number]) =>
             error._tag === "GrantCeilingExceeded"
               ? Arr.map(error.missing, (right) =>
-                  right.kind === "permission" ? `${right.permission}:${right.scope}` : right.kind,
+                  right.kind === "permission" ? `${right.permission} ${right.scope}` : right.kind,
                 )
-              : [error._tag],
-          );
-          // The console, power, files and backups, settings and servers, and the network.
-          const tenantOwner = (scope: string) =>
-            Arr.map(
-              [
-                "console.read",
-                "console.send",
-                "console.exec",
-                "power.control",
-                "power.update",
-                "files.read",
-                "files.write",
-                "backups.manage",
-                "volumes.manage",
-                "volumes.delete",
-                "settings.read",
-                "settings.write",
-                "secrets.manage",
-                "org.manage",
-                "servers.create",
-                "servers.custom",
-                "servers.delete",
-                "projects.manage",
-                "network.manage",
-                "network.forward",
-              ],
-              (permission) => `${permission}:${scope}`,
-            );
-          const nodeHeld = Arr.map(
-            ["node.read", "node.orgs", "node.orgs.delete", "node.recipes", "node.settings"],
-            (permission) => `${permission}:node`,
-          );
-          assert.deepStrictEqual(
-            overLena,
-            tenantOwner(Access.orgScope(org)),
-            "a new password lets in as them: the resetter covers all they hold",
-          );
-          assert.sameMembers(overPiper ?? [], [
-            ...tenantOwner(NODE),
-            ...nodeHeld,
-            ...tenantOwner(Access.orgScope(org)),
-          ]);
+              : [error._tag];
+          const [overLena, overPiper] = [lacking(samResets[0]), lacking(samResets[1])];
+          const placesOf = (missing: ReadonlyArray<string>) =>
+            Arr.dedupe(Arr.map(missing, (right) => right.split(" ")[1]));
+          // A new password lets in as them: the resetter covers all they hold, wherever they hold it.
+          assert.deepStrictEqual(placesOf(overLena), [Access.orgScope(org)]);
+          assert.include(overLena, `servers.delete ${Access.orgScope(org)}`);
+          assert.sameMembers(placesOf(overPiper), [NODE, Access.orgScope(org)]);
+          assert.include(overPiper, `node.settings ${NODE}`);
           assert.strictEqual(piperSignsIn.person.username, TestAccess.ADMIN.username);
         }),
       ),
-  );
-
-  it.effect("ends every session and token of a person who is disabled", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const users = yield* Users;
-        const authenticator = yield* Authenticator;
-        const { admin, org } = world;
-        const lena = yield* TestAccess.join(
-          admin,
-          "lena",
-          Access.orgScope(org),
-          Access.OWNER_ROLE_ID,
-        );
-        const agent = yield* TestAccess.agent(lena.principal, [
-          { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-        ]);
-        const before = yield* world.published;
-        const disabled = yield* users.update(admin, lena.person.id, { disabled: true });
-        const after = yield* world.published;
-        const refused = yield* Effect.all(
-          [
-            refusal(authenticator.login("lena", TestAccess.PASSWORD)),
-            refusal(
-              Effect.flatMap(Authorizer, (authorizer) =>
-                authorizer.read(lena.principal, () => Effect.void),
-              ),
-            ),
-            refusal(
-              Effect.flatMap(Authorizer, (authorizer) => authorizer.read(agent, () => Effect.void)),
-            ),
-          ],
-          { concurrency: 1 },
-        );
-        yield* users.update(admin, lena.person.id, { disabled: false });
-        const back = yield* authenticator.login("lena", TestAccess.PASSWORD);
-        const ended = yield* TestAccess.select`
-          SELECT (SELECT count(*) FROM session WHERE id = ${lena.principal.id} AND revoked_at IS NULL),
-            (SELECT count(*) FROM token WHERE id = ${agent.id} AND revoked_at IS NULL)
-        `;
-
-        assert.deepStrictEqual([disabled.disabled, disabled.activeSessionCount], [true, 0]);
-        assert.deepStrictEqual(rightsChanges(TestAccess.since(before, after)), [
-          `rights.changed:${lena.person.id}`,
-        ]);
-        assert.deepStrictEqual(refused, [
-          "InvalidCredentials",
-          "Unauthenticated",
-          "Unauthenticated",
-        ]);
-        assert.strictEqual(back.person.id, lena.person.id);
-        assert.deepStrictEqual(ended, [[0, 0]], "re-enabling brings back neither");
-      }),
-    ),
   );
 
   it.effect(

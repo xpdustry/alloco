@@ -11,6 +11,7 @@ peerDependencyRules:
     - redis
 allowBuilds:
   esbuild: true
+  ox-mutator@git+https://github.com/xpdustry/ox-mutator.git: true
 minimumReleaseAgeExclude:
   - "@effect/platform-node-shared@4.2.0"
   - "@effect/platform-node@4.2.0"

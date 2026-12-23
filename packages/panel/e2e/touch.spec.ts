@@ -1,5 +1,5 @@
 /**
- * The touch contract on every touchscreen project: a phone and a tablet. Each main screen keeps a 44 px hit area for every visible control (see touch.ts), and its
+ * The touch contract on every touchscreen project: an Android phone and an iPhone. Each main screen keeps a 44 px hit area for every visible control (see touch.ts), and its
  * compact controls keep their 32 px paint.
  */
 import { expect, type Page } from "@playwright/test";
@@ -67,16 +67,9 @@ test("gives an open menu and dialog 44px targets", { tag: "@touch" }, async ({ p
 
   await page.goto(node.projectPath);
   await waitUntilSettled(page);
-  // The desktop customizes a project from its icon too; a phone from its menu.
-  if ((page.viewportSize()?.width ?? 0) < 768) {
-    await page.getByRole("button", { name: "Actions for survival" }).click();
-    await page.getByRole("menuitem", { name: "Customize…" }).click();
-  } else {
-    await page
-      .getByRole("button", { name: /^Customize /u })
-      .first()
-      .click();
-  }
+  // A phone customizes a project from its menu.
+  await page.getByRole("button", { name: "Actions for survival" }).click();
+  await page.getByRole("menuitem", { name: "Customize…" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await waitUntilSettled(page);
   await expectNoMisses(page, "customize dialog", "[role=dialog]");
@@ -123,7 +116,6 @@ test(
     await openChangedFile(page, node);
     await waitUntilSettled(page);
     await expectNoMisses(page, "changed file");
-    if ((page.viewportSize()?.width ?? 0) >= 768) return;
     await setSimulatedKeyboardHeight(page, 400);
     await expect(page.getByRole("toolbar", { name: "Typing keys" })).toBeVisible();
     await expectNoMisses(page, "file being typed in");

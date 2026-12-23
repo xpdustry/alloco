@@ -74,12 +74,14 @@ describe("login throttle", () => {
       Effect.gen(function* () {
         yield* failTimes(DEFAULTS.pair.attempts - 1, IP, () => "piper");
         yield* expectWait(IP, "piper", 0);
+        // The window runs from the first failure, not the last.
+        yield* TestClock.adjust("5 minutes");
         yield* failTimes(1, IP, () => "piper");
-        yield* expectWait(IP, "Piper ", 15 * 60);
+        yield* expectWait(IP, "Piper ", 10 * 60);
         // Nobody else is held back by it: not this address on another account, not another address.
         yield* expectWait(IP, "someone", 0);
         yield* expectWait(OTHER_IP, "piper", 0);
-        yield* TestClock.adjust("14 minutes");
+        yield* TestClock.adjust("9 minutes");
         yield* expectWait(IP, "piper", 60);
         yield* TestClock.adjust("1 minute");
         yield* expectWait(IP, "piper", 0);

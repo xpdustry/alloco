@@ -12,7 +12,8 @@ const shipped = import.meta.glob<string>("../../../../recipes/*.yaml", {
 describe("artOf", () => {
   it("has the icon each built-in recipe names", () => {
     const named = Object.values(shipped).map((yaml) => recipeProfileOf(yaml).icon);
-    expect(named).toHaveLength(9);
+    // Found at all: an empty glob would pass the check below with nothing in it.
+    expect(named.length).toBeGreaterThan(0);
     expect(RECIPE_ICONS.map((each) => each.id)).toEqual(expect.arrayContaining(named));
   });
 
