@@ -115,8 +115,8 @@ export function KindTile({
     <span
       aria-hidden
       className={cn(
-        // Logos keep a share of the tile, so callers resizing it need not size them too.
-        "inline-flex shrink-0 items-center justify-center rounded-md ring-1 ring-inset [&_img]:size-2/3",
+        // Logos take a share of the tile, so callers resizing it for glyphs need not size them too.
+        "inline-flex shrink-0 items-center justify-center rounded-md ring-1 ring-inset [&_svg[data-brand]]:size-3/5",
         size === "sm" && "size-6 [&_svg]:size-3.5",
         size === "default" && "size-8 [&_svg]:size-4",
         size === "lg" && "size-10 rounded-lg [&_svg]:size-5",

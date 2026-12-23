@@ -49,12 +49,18 @@ const TONES = {
   light: "bg-white",
 } as const;
 
+/**
+ * How a picture sits on its tile: an app icon, with its own frame and corners, is the whole tile;
+ * a loose logo takes the share that suits its shape.
+ */
+export type Fit = "tile" | "tall" | "wide" | "round";
+
 export interface RecipeArt {
   readonly tone: keyof typeof TONES;
   readonly mark:
     | { readonly glyph: LucideIcon }
     | { readonly brand: Brand }
-    | { readonly image: string };
+    | { readonly image: string; readonly fit: Fit };
 }
 
 export const toneOf = (art: RecipeArt) => TONES[art.tone];
@@ -68,16 +74,21 @@ interface Named extends RecipeArt {
 /** Each mark's source and terms are in THIRD_PARTY.md. */
 export const RECIPE_ICONS: ReadonlyArray<Named> = [
   { id: "mariadb", label: "MariaDB", tone: "light", mark: { brand: "mariadb" } },
-  { id: "mindustry", label: "Mindustry", tone: "plain", mark: { image: mindustry } },
-  { id: "palworld", label: "Palworld", tone: "plain", mark: { image: palworld } },
+  { id: "mindustry", label: "Mindustry", tone: "plain", mark: { image: mindustry, fit: "tile" } },
+  { id: "palworld", label: "Palworld", tone: "plain", mark: { image: palworld, fit: "tile" } },
   // PaperMC's terms for both of its logos: no recolouring, so they are files, not `BrandIcons`.
-  { id: "paper", label: "Paper", tone: "plain", mark: { image: papermc } },
+  { id: "paper", label: "Paper", tone: "plain", mark: { image: papermc, fit: "round" } },
   { id: "postgresql", label: "PostgreSQL", tone: "light", mark: { brand: "postgresql" } },
-  { id: "satisfactory", label: "Satisfactory", tone: "plain", mark: { image: satisfactory } },
-  { id: "terraria", label: "Terraria", tone: "plain", mark: { image: terraria } },
+  {
+    id: "satisfactory",
+    label: "Satisfactory",
+    tone: "plain",
+    mark: { image: satisfactory, fit: "tile" },
+  },
+  { id: "terraria", label: "Terraria", tone: "plain", mark: { image: terraria, fit: "tall" } },
   { id: "uptime-kuma", label: "Uptime Kuma", tone: "plain", mark: { brand: "uptime-kuma" } },
   { id: "valkey", label: "Valkey", tone: "light", mark: { brand: "valkey" } },
-  { id: "velocity", label: "Velocity", tone: "plain", mark: { image: velocity } },
+  { id: "velocity", label: "Velocity", tone: "plain", mark: { image: velocity, fit: "wide" } },
   { id: "gamepad", label: "Gamepad", tone: "game", mark: { glyph: Gamepad2 } },
   { id: "blocks", label: "Blocks", tone: "game", mark: { glyph: Blocks } },
   { id: "swords", label: "Swords", tone: "game", mark: { glyph: Swords } },

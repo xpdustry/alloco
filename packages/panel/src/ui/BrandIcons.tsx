@@ -119,6 +119,7 @@ export function BrandIcon({
   return (
     <svg
       viewBox="0 0 24 24"
+      data-brand={brand}
       aria-hidden="true"
       focusable="false"
       fill={colour ?? "currentColor"}
