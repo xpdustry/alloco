@@ -1,4 +1,4 @@
-import { Access, Backups, Catalog, Gateway, type Ids, System } from "@alloco/contract";
+import { Access, Backups, Catalog, Gateway, type Ids, Pairings, System } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -17,6 +17,7 @@ import {
   bodyAs,
   Created,
   elsewhere,
+  headerLines,
   inviteBob,
   makeVolume,
   PASSWORD,
@@ -47,7 +48,7 @@ const Order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.OrgId) {
   const admin = yield* signIn(send);
   const post = (route: string, json: unknown) => send.post(route, admin, json);
-  const ours = yield* seed(send, admin, org);
+  const seeded = yield* seed(send, admin, org);
   const theirs = yield* elsewhere(send, admin);
   const appIn = (project: string) =>
     post(`/v1/projects/${project}/units`, { name: "app", kind: "app" }).pipe(asUnit);
@@ -68,8 +69,8 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
       address: "example.com",
       credential: "cf-token-0123456789abcdef",
     }).pipe(bodyAs(Gateway.Integration));
-  const app = yield* appIn(ours.project.id);
-  const volume = yield* makeVolume(send, admin, ours.project.id, "ours");
+  const app = yield* appIn(seeded.project.id);
+  const volume = yield* makeVolume(send, admin, seeded.project.id, "ours");
   const theirVolume = yield* makeVolume(send, admin, theirs.project.id, "theirs");
   const port = yield* portOf(app.id);
   const domain = yield* post(`/v1/units/${app.id}/domains`, {
@@ -78,21 +79,42 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
   }).pipe(bodyAs(Gateway.Domain));
   const a = {
     org,
-    project: ours.project.id,
+    project: seeded.project.id,
     unit: app.id,
-    sibling: ours.first.id,
+    sibling: seeded.first.id,
     volume: volume.id,
     port: port.id,
     domain: domain.id,
     policy: (yield* policyOf(org, "nightly")).id,
     spare: (yield* policyOf(org, "weekly")).id,
     integration: (yield* integrationOf(org)).id,
-    build: yield* TestBuilds.built(ours.project.id, "succeeded"),
+    build: yield* TestBuilds.built(seeded.project.id, "succeeded"),
     revision: app.revision,
     backup: yield* TestLifecycle.backedUp(volume.id),
   };
   const foreignPolicy = yield* policyOf(theirs.org.id, "nightly");
+  const foreignRole = yield* post(`/v1/orgs/${theirs.org.id}/roles`, {
+    name: "Theirs",
+    permissions: [],
+  }).pipe(bodyAs(Access.Role));
+  const erin = yield* post("/v1/people", { username: "erin", password: PASSWORD }).pipe(
+    bodyAs(System.Person),
+  );
+  yield* answers(
+    post("/v1/memberships", {
+      personId: erin.id,
+      scope: Access.orgScope(theirs.org.id),
+      roleId: Access.VIEWER_ROLE_ID,
+    }),
+    201,
+  );
   const b = {
+    org: theirs.org.id,
+    orgScope: Access.orgScope(theirs.org.id),
+    unitScope: Access.unitScope(theirs.unit.id),
+    project: theirs.project.id,
+    role: foreignRole.id,
+    person: erin.id,
     sibling: theirs.unit.id,
     volume: theirVolume.id,
     port: (yield* portOf(theirs.unit.id)).id,
@@ -115,15 +137,16 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
   const carol = yield* post("/v1/people", { username: "carol", password: PASSWORD }).pipe(
     bodyAs(System.Person),
   );
-  yield* answers(
-    post("/v1/memberships", {
-      personId: carol.id,
-      scope: Access.unitScope(app.id),
-      roleId: Access.OWNER_ROLE_ID,
-    }),
-    201,
-  );
+  const held = yield* post("/v1/memberships", {
+    personId: carol.id,
+    scope: Access.unitScope(app.id),
+    roleId: Access.OWNER_ROLE_ID,
+  }).pipe(bodyAs(Access.Membership));
   const unitOwner = yield* signIn(send, "carol");
+  const pairing = yield* send("/v1/auth/pairings", {
+    method: "POST",
+    json: { name: "agent" },
+  }).pipe(bodyAs(Pairings.PairingStarted));
   // Holds Org A with nothing but the floor: reaches all of it, reads no build or integration.
   const observerRole = yield* post(`/v1/orgs/${org}/roles`, {
     name: "Observer",
@@ -141,7 +164,17 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
     201,
   );
   const observer = yield* signIn(send, "dave");
-  return { a, b, bob, agent: token.secret, unitOwner, observer };
+  const ours = {
+    ...a,
+    orgScope: Access.orgScope(org),
+    unitScope: Access.unitScope(app.id),
+    role: observerRole.id,
+    person: carol.id,
+    membership: held.id,
+    token: token.token.id,
+    pairing: pairing.code,
+  };
+  return { a: ours, b, bob, agent: token.secret, unitOwner, observer };
 });
 
 type Fixture = Effect.Success<ReturnType<typeof fixture>>;
@@ -320,9 +353,145 @@ const ROWS: ReadonlyArray<Row> = [
   },
 ];
 
+type Json = (a: Ours, id: string) => unknown;
+
+/**
+ * Rows of `operation`, sent as `method` to `route`, naming another organisation's `id` in a field
+ * the authorizer weighs as one of its targets while the rest names Bob's own organisation: it must
+ * answer as one that never was.
+ */
+const on =
+  (
+    operation: keyof typeof NAMED,
+    method: NonNullable<Request["method"]>,
+    route: (a: Ours, id: string) => string,
+  ) =>
+  (field: string, id: keyof Theirs, json: Json): Row => ({
+    operation,
+    field,
+    id,
+    call: (a, value) => [
+      route(a, value),
+      method === "GET" ? { method } : { method, json: json(a, value) },
+    ],
+    forbidden: null,
+  });
+
+const viewer = Access.VIEWER_ROLE_ID;
+const orgOf = (a: Ours) => Access.orgScope(a.org);
+const token = { name: "agent", expiresAt: null };
+type Grant = { readonly scope: string; readonly roleId: string };
+
+/** Each way a token's grants name a place or a role, as `wrap` puts them in the request. */
+const grants = (
+  row: ReturnType<typeof on>,
+  prefix: string,
+  wrap: (a: Ours, given: ReadonlyArray<Grant>) => unknown,
+) => [
+  row(`${prefix}grants[].scope`, "orgScope", (a, scope) => wrap(a, [{ scope, roleId: viewer }])),
+  row(`${prefix}grants[].roleId`, "role", (a, roleId) => wrap(a, [{ scope: orgOf(a), roleId }])),
+];
+
+const granting = on("access.grantMembership", "POST", () => "/v1/memberships");
+const grant = (a: Ours) => ({ personId: a.person, scope: orgOf(a), roleId: viewer });
+const moving = on("access.updateMembership", "PATCH", (a) => `/v1/memberships/${a.membership}`);
+const inviting = on("access.createInvite", "POST", () => "/v1/invites");
+const invited = (a: Ours) => ({ scope: orgOf(a), roleId: viewer });
+const pinning = on("auth.updatePin", "PUT", () => "/v1/me/pins");
+const sharing = on("access.createShare", "POST", () => "/v1/shares");
+const checking = on("access.check", "POST", () => "/v1/checks");
+/** `/v1/checks` asking `action` on `targets`: unseen targets are denied as missing ones. */
+const check = (
+  field: string,
+  id: keyof Theirs,
+  action: string,
+  targets: (a: Ours, id: string) => object,
+) =>
+  checking(`body.checks[].targets.${field}`, id, (a, value) => ({
+    checks: [{ action, targets: targets(a, value) }],
+  }));
+
+const TARGETS: ReadonlyArray<Row> = [
+  granting("body.personId", "person", (a, personId) => ({ ...grant(a), personId })),
+  granting("body.scope", "orgScope", (a, scope) => ({ ...grant(a), scope })),
+  granting("body.roleId", "role", (a, roleId) => ({ ...grant(a), roleId })),
+  moving("body.scope", "orgScope", (_, scope) => ({ scope })),
+  moving("body.roleId", "role", (_, roleId) => ({ roleId })),
+  inviting("body.scope", "orgScope", (a, scope) => ({ ...invited(a), scope })),
+  inviting("body.additionalScopes[]", "unitScope", (a, scope) => ({
+    ...invited(a),
+    scope: Access.projectScope(a.project),
+    additionalScopes: [scope],
+  })),
+  inviting("body.roleId", "role", (a, roleId) => ({ ...invited(a), roleId })),
+  ...grants(
+    on("auth.approvePairing", "POST", () => "/v1/me/pairings/approve"),
+    "body.token.",
+    (a, given) => ({
+      code: a.pairing,
+      token: { ...token, grants: given },
+    }),
+  ),
+  ...grants(
+    on("access.mintToken", "POST", () => "/v1/me/tokens"),
+    "body.",
+    (_, given) => ({ ...token, grants: given }),
+  ),
+  ...grants(
+    on("access.updateToken", "PATCH", (a) => `/v1/me/tokens/${a.token}`),
+    "body.",
+    (_, given) => ({ grants: given }),
+  ),
+  pinning("body.pin.projectId", "project", (_, projectId) => ({
+    pin: { projectId },
+    pinned: true,
+  })),
+  pinning("body.pin.unitId", "sibling", (_, unitId) => ({
+    pin: { unitId, path: "/data/x" },
+    pinned: true,
+  })),
+  sharing("body.scope", "unitScope", (a, scope) => ({ scope, receivingOrgId: a.org })),
+  sharing("body.receivingOrgId", "org", (a, receivingOrgId) => ({
+    scope: Access.unitScope(a.unit),
+    receivingOrgId,
+  })),
+  check("org", "org", "org.read", (_, org) => ({ org })),
+  check("project", "project", "build.list", (_, project) => ({ project })),
+  check("unit", "sibling", "power.read", (_, unit) => ({ unit })),
+  check("volume", "volume", "volume.read", (_, volume) => ({ volume })),
+  check("scope", "orgScope", "config.read", (_, scope) => ({ scope })),
+  check("origin", "orgScope", "member.update", (a, origin) => ({ resource: a.membership, origin })),
+  check("role", "role", "member.grant", (a, role) => ({
+    scope: orgOf(a),
+    role,
+    resource: a.person,
+  })),
+  check("resource", "person", "member.grant", (a, resource) => ({
+    scope: orgOf(a),
+    role: viewer,
+    resource,
+  })),
+  check("grants[].scope", "orgScope", "token.mint", (_, scope) => ({
+    grants: [{ scope, roleId: viewer }],
+  })),
+  check("grants[].roleId", "role", "token.mint", (a, roleId) => ({
+    grants: [{ scope: orgOf(a), roleId }],
+  })),
+  on("catalog.listRecipes", "GET", (_, org) => `/v1/recipes?organisationId=${org}`)(
+    "query.organisationId",
+    "org",
+    () => null,
+  ),
+  on("backups.restoreBackup", "POST", (a) => `/v1/backups/${a.backup}/restore`)(
+    "body.volumeId",
+    "volume",
+    (_, volumeId) => ({ volumeId }),
+  ),
+];
+
 const absentLike = (id: string) => `${id.slice(0, id.lastIndexOf("_"))}_${NOWHERE}`;
 
-/** What `cookie`'s person learns from naming `id`: status and whole body, that id masked. */
+/** What `cookie`'s person learns from naming `id`: status, whole body and headers, that id masked. */
 const learned = Effect.fn("NamedIds.learned")(function* (
   send: Send,
   fixture: Fixture,
@@ -333,13 +502,13 @@ const learned = Effect.fn("NamedIds.learned")(function* (
   const [route, request] = row.call(fixture.a, id);
   const sent = yield* send(route, { ...request, cookie });
   const text = yield* answerText(sent.json);
-  return `${sent.status} ${text.replaceAll(id, "<id>")}`;
+  return `${sent.status} ${text}\n${headerLines(sent)}`.replaceAll(id, "<id>");
 });
 
 /** Each row whose foreign and absent answers differ, or whose usable answer is not designed. */
 const leaks = Effect.fn("NamedIds.leaks")(function* (send: Send, fixture: Fixture, engine: string) {
   const found: Array<string> = [];
-  for (const row of ROWS) {
+  for (const row of [...ROWS, ...TARGETS]) {
     const foreign = fixture.b[row.id];
     const seenForeign = yield* learned(send, fixture, row, foreign);
     const seenAbsent = yield* learned(send, fixture, row, absentLike(foreign));
@@ -380,11 +549,16 @@ layer(TestStore.platform, { buildPerTest: true })("api/NamedIds", (it) => {
     assert.deepStrictEqual(listed, contractFields());
   });
 
-  it("probes every id a request names beside its target that is not one of the authorizer's own", () => {
-    const probed = Arr.dedupe(Arr.map(ROWS, (row) => `${row.operation} ${row.field}`));
+  it("probes every id a request names beside its route that an organisation owns", () => {
+    const probed = Arr.dedupe(
+      Arr.map([...ROWS, ...TARGETS], (row) => `${row.operation} ${row.field}`),
+    );
+    // A filter lists only what the caller reads, and is probed in Permissions.test.ts.
     const declared = Arr.flatMap(Object.entries(NAMED), ([operation, fields]) =>
       Arr.flatMap(Object.entries(fields), ([field, admission]) =>
-        typeof admission === "string" && admission !== "shared" ? [] : [`${operation} ${field}`],
+        typeof admission === "string" && admission !== "shared" && admission !== "target"
+          ? []
+          : [`${operation} ${field}`],
       ),
     );
     assert.deepStrictEqual(
