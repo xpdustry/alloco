@@ -20,11 +20,9 @@ import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorize
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { appendNodeHistory } from "#access/Users.ts";
-import { BackupStore } from "#backup-store/BackupStore.ts";
 import type { Destination } from "#backup-store/Destination.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
 import { Conflict, type StoreFailure, NotFound } from "#store/Errors.ts";
@@ -32,7 +30,6 @@ import * as Preflight from "#store/Preflight.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
 import {
-  decode as decodeManifest,
   encode as encodeManifest,
   isManifestKey,
   type Manifest,
@@ -41,6 +38,7 @@ import {
   wireOf,
 } from "./BackupManifests.ts";
 import { SystemBackupFailed } from "./Errors.ts";
+import { failed, openStore, type Reader, type Writer } from "./SystemBackupStore.ts";
 
 type Failure = SystemBackupFailed | StoreFailure;
 
@@ -95,22 +93,11 @@ const DEFAULT_RETRY = Duration.hours(1);
 /** How soon a held scheduled backup looks again whether the update settled. */
 const HELD_RECHECK = Duration.minutes(1);
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
-/**
- * Wraps a backup failure with an operator-safe `detail` and keeps the raw error as `cause` for
- * server logs. Host filesystem and store errors stay in the log so raw host paths do not leak in
- * API responses.
- */
-const failed = (error: { readonly _tag: string }) =>
-  SystemBackupFailed.make({
-    detail: "The system backup could not be completed. Check the node logs for details.",
-    cause: error,
-  });
 
 const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const writeDb = yield* WriteDb;
-  const store = yield* BackupStore;
   const room = yield* DiskRoom;
   const authorizer = yield* Authorizer;
   const logger = yield* Logger;
@@ -126,34 +113,19 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     kind: "local",
     root: path.resolve(options.dir ?? path.join(scratchDir, "system-backups")),
   };
-  // Serialize backups so manual runs and scheduled pruning never race.
-  const taking = yield* LockOrder.mutex(LockOrder.Locks.systemBackup);
+  const store = yield* openStore(destination);
 
   const ready = fs
     .makeDirectory(destination.root, { recursive: true, mode: PRIVATE_DIRECTORY })
     .pipe(Effect.mapError(failed));
 
-  /**
-   * Reads without the backup lock, so a list never waits behind a backup: a manifest pruned or
-   * deleted since the listing named it is as if never listed.
-   */
-  const readManifest = Effect.fn("SystemBackups.readManifest")(
-    function* (key: string) {
-      const bytes = yield* Stream.mkUint8Array(store.get(destination, key));
-      const manifest = yield* decodeManifest(new TextDecoder().decode(bytes));
-      return Option.some(manifest);
-    },
-    Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }),
-    Effect.mapError(failed),
-  );
-
-  const manifests = Effect.gen(function* () {
+  const scan = Effect.fnUntraced(function* <R>(readManifest: Reader<R>) {
     const exists = yield* fs.exists(destination.root).pipe(Effect.mapError(failed));
     if (!exists) {
       const empty: ReadonlyArray<Manifest> = [];
       return empty;
     }
-    const objects = yield* store.list(destination).pipe(Effect.mapError(failed));
+    const objects = yield* store.list.pipe(Effect.mapError(failed));
     const present = new Set(Arr.map(objects, (object) => object.key));
     const keys = Arr.filter([...present], isManifestKey);
     const read = yield* Effect.forEach(keys, readManifest, { concurrency: 4 });
@@ -169,8 +141,13 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     return Arr.sort(whole, newestFirst);
   });
 
-  const find = (id: Ids.SystemBackupId) =>
-    Effect.map(manifests, (all) => Arr.findFirst(all, (manifest) => manifest.id === id));
+  const stable =
+    <S>(writer: Writer<S>) =>
+    (key: string) =>
+      Effect.asSome(writer.readManifest(key));
+  const manifests = scan(store.readManifest);
+  const find = <R>(id: Ids.SystemBackupId, read: Reader<R>) =>
+    Effect.map(scan(read), (all) => Arr.findFirst(all, (manifest) => manifest.id === id));
 
   /**
    * Runs SQLite's full integrity check on the scratch copy and records the result on `writeDb`.
@@ -206,7 +183,10 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     });
   });
 
-  const take = Effect.fn("SystemBackups.take")(function* (kind: System.SystemBackupKind) {
+  const take = Effect.fn("SystemBackups.take")(function* <S>(
+    writer: Writer<S>,
+    kind: System.SystemBackupKind,
+  ) {
     yield* ready;
     const id = yield* Ids.random("sbk");
     const createdAt = yield* Clock.currentTimeMillis;
@@ -240,10 +220,8 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
       writeDb.backup(scratch),
       () =>
         verify(id, scratch).pipe(
-          Effect.andThen(
-            store.put(destination, object, fs.stream(scratch).pipe(Stream.mapError(failed))),
-          ),
           Effect.mapError((error) => (error._tag === "SystemBackupFailed" ? error : failed(error))),
+          Effect.andThen(writer.put(object, fs.stream(scratch).pipe(Stream.mapError(failed)))),
         ),
       // Opening the scratch copy for verification can leave SQLite WAL/SHM sidecars behind.
       () =>
@@ -262,29 +240,28 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
       object,
     };
     const text = yield* encodeManifest(manifest).pipe(
-      Effect.onError(() => Effect.ignore(store.remove(destination, object))),
+      Effect.onError(() => Effect.ignore(writer.remove(object))),
       Effect.mapError(failed),
     );
-    yield* store.put(destination, `${id}${MANIFEST}`, new TextEncoder().encode(text)).pipe(
-      Effect.onError(() => Effect.ignore(store.remove(destination, object))),
-      Effect.mapError(failed),
-    );
+    yield* writer
+      .put(`${id}${MANIFEST}`, new TextEncoder().encode(text))
+      .pipe(Effect.onError(() => Effect.ignore(writer.remove(object))));
     yield* logger.emit("system.backup", { backupId: id, kind, sizeBytes: written.bytes });
     return manifest;
   }, Effect.scoped);
 
   // Delete payload before manifest so a failed removal leaves the manifest visible for retry or pruning.
-  const drop = (manifest: Manifest) =>
-    Effect.andThen(
-      store.remove(destination, manifest.object),
-      store.remove(destination, `${manifest.id}${MANIFEST}`),
-    ).pipe(Effect.mapError(failed));
+  const drop = <S>(writer: Writer<S>, manifest: Manifest) =>
+    Effect.andThen(writer.remove(manifest.object), writer.remove(`${manifest.id}${MANIFEST}`));
 
-  const prune = Effect.gen(function* () {
-    const all = yield* manifests;
+  const prune = Effect.fnUntraced(function* <S>(writer: Writer<S>) {
+    const all = yield* scan(stable(writer));
     const scheduled = Arr.filter(all, (manifest) => manifest.kind === "scheduled");
     const keep = yield* keeping;
-    yield* Effect.forEach(Arr.drop(scheduled, keep), drop, { concurrency: 1, discard: true });
+    yield* Effect.forEach(Arr.drop(scheduled, keep), (manifest) => drop(writer, manifest), {
+      concurrency: 1,
+      discard: true,
+    });
   });
 
   const list: Shape["list"] = (principal) =>
@@ -295,7 +272,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   const latest: Shape["latest"] = Effect.map(manifests, (all) => Option.map(Arr.head(all), wireOf));
 
   const get: Shape["get"] = (id) =>
-    Effect.flatMap(find(id), (found) =>
+    Effect.flatMap(find(id, store.readManifest), (found) =>
       Option.match(found, {
         onNone: () => Effect.fail(NotFound.make({ resource: id })),
         onSome: (manifest) => Effect.succeed(wireOf(manifest)),
@@ -303,11 +280,11 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     );
 
   const create: Shape["create"] = Effect.fn("SystemBackups.create")(function* (principal) {
-    return yield* taking.withPermit(
+    return yield* store.withLock((writer) =>
       Effect.gen(function* () {
         const proof = yield* authorizer.authorize(principal, "systemBackup.create", {});
         // The scheduled loop logs its own failures; a person's would only reach their answer.
-        const manifest = yield* take("manual").pipe(
+        const manifest = yield* take(writer, "manual").pipe(
           Effect.tapError((error) =>
             logger.emit(
               "system.backup.failed",
@@ -345,14 +322,14 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     yield* authorizer.read(principal, (viewer) =>
       viewer.require("systemBackup.delete", { resource: id }),
     );
-    yield* taking.withPermit(
+    yield* store.withLock((writer) =>
       Effect.gen(function* () {
-        const found = yield* find(id);
+        const found = yield* find(id, stable(writer));
         if (Option.isNone(found)) return yield* NotFound.make({ resource: id });
         const proof = yield* authorizer.authorize(principal, "systemBackup.delete", {
           resource: id,
         });
-        yield* drop(found.value);
+        yield* drop(writer, found.value);
         yield* authorizer.record(
           proof,
           Effect.fn("SystemBackups.recordRemove")(function* (proof) {
@@ -369,8 +346,8 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     );
   });
 
-  const runScheduled: Shape["runScheduled"] = taking
-    .withPermit(Effect.tap(take("scheduled"), () => prune))
+  const runScheduled: Shape["runScheduled"] = store
+    .withLock((writer) => Effect.tap(take(writer, "scheduled"), () => prune(writer)))
     .pipe(Effect.map(wireOf));
 
   const waitForNext = Effect.gen(function* () {
