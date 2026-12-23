@@ -209,7 +209,8 @@
       "rules": {
         "alloco/service-module-shape": "error",
         "alloco/no-raw-write-tx": "error",
-        "alloco/no-direct-caddy-load": "error"
+        "alloco/no-direct-caddy-load": "error",
+        "alloco/no-runtime-leak": "error"
       }
     },
     {

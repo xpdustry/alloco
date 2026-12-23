@@ -29,6 +29,7 @@ import { noRawResizeObserver } from "./noRawResizeObserver.ts";
 import { noRawResourceEvent } from "./noRawResourceEvent.ts";
 import { noRawWriteTx } from "./noRawWriteTx.ts";
 import { noRealTimeWaitInTests } from "./noRealTimeWaitInTests.ts";
+import { noRuntimeLeak } from "./noRuntimeLeak.ts";
 import { noSharedTestClock } from "./noSharedTestClock.ts";
 import { noSpanAroundLoop } from "./noSpanAroundLoop.ts";
 import { noTestInLoop } from "./noTestInLoop.ts";
@@ -90,6 +91,7 @@ export default definePlugin({
     "no-raw-resize-observer": noRawResizeObserver,
     "no-raw-resource-event": noRawResourceEvent,
     "no-raw-write-tx": noRawWriteTx,
+    "no-runtime-leak": noRuntimeLeak,
     "no-real-time-wait-in-tests": noRealTimeWaitInTests,
     "no-shared-test-clock": noSharedTestClock,
     "no-span-around-loop": noSpanAroundLoop,
