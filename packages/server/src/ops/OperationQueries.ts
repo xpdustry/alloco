@@ -371,6 +371,34 @@ const readOperation = (operationId: Ids.OperationId) =>
     Effect.fromOption(found).pipe(Effect.mapError(() => NotFound.make({ resource: operationId }))),
   );
 
+/**
+ * Whether `viewer` holds something at, above or inside `scope`, a deleted place weighed as
+ * `liveScopeOf` says. Anything held is inside the node, so the node takes a grant on it.
+ */
+const stillHolds = (viewer: Viewer, scope: string) => {
+  if (!isTenantScope(scope)) {
+    return scope === Access.NODE_SCOPE
+      ? Effect.map(viewer.reach(scope), (reach) => reach === "covers")
+      : Effect.succeed(false);
+  }
+  return Effect.flatMap(liveScopeOf(scope), (live) =>
+    Effect.map(viewer.reach(live), (reach) => reach !== "none"),
+  );
+};
+
+const isUnitInput = Schema.is(Schema.Struct({ unitId: Ids.UnitId }));
+
+/**
+ * Whether `operation` deleted the server it names: the grant its starter held it through went
+ * with it, and they still read how the delete went.
+ */
+const deletedItsServer = (operation: Journal.OperationRecord) => {
+  const input = operation.steps[0]?.checkpoint.input;
+  return operation.kind === "unit.delete" && isUnitInput(input)
+    ? Effect.map(deletedUnitProject(input.unitId), Option.isSome)
+    : Effect.succeed(false);
+};
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
 
@@ -381,8 +409,11 @@ const make = Effect.gen(function* () {
     const operation = yield* readOperation(id);
     // Whoever started an operation follows how it goes, and no more: deleting a server, or the
     // work on a volume several servers share, is filed on the project, which someone holding only
-    // those servers cannot read.
-    const own = operation.actor === PrincipalLoader.actorKey(viewer.actor);
+    // those servers cannot read. Only while they still hold something there: a member removed, or
+    // a token narrowed away, has nothing left to follow.
+    const own =
+      operation.actor === PrincipalLoader.actorKey(viewer.actor) &&
+      ((yield* stillHolds(viewer, operation.scope)) || (yield* deletedItsServer(operation)));
     if (!own && !(yield* readsOperationsOn(viewer, operation.scope))) {
       return yield* NotFound.make({ resource: id });
     }
