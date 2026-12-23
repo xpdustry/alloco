@@ -356,11 +356,13 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           },
         ];
 
+  // One snapshot: read apart, an operation that applies the limits in between would leave the
+  // container's old limits beside a finished step, and read as limits Docker refused.
   const answer = (unitId: Ids.UnitId, operationId: Ids.OperationId | null) =>
-    Effect.map(readDb.read(fetchUnit(unitId)), (located): Catalog.UnitChange => ({
-      unit: located.unit,
-      operationId,
-    }));
+    Effect.map(
+      readDb.read(SqlClient.SqlClient.use((sql) => sql.withTransaction(fetchUnit(unitId)))),
+      (located): Catalog.UnitChange => ({ unit: located.unit, operationId }),
+    );
 
   /**
    * Reads what a new server runs before its commit; safe because recipe revisions are immutable.
@@ -702,7 +704,8 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           };
     const settings = { scope: Access.unitScope(unitId) };
     // Only a change: limits sent back as they are, as the panel and deploys do, resize nothing.
-    const resized = input.limits !== undefined && !UnitEdits.sameLimits(input.limits, located.unit.limits);
+    const resized =
+      input.limits !== undefined && !UnitEdits.sameLimits(input.limits, located.unit.limits);
     const checks: ReadonlyArray<Check> = [
       ...when(resized, [{ action: "unit.resize" as const, targets: { unit: unitId } }]),
       ...when(plan.moved, [{ action: "config.write" as const, targets: settings }]),
