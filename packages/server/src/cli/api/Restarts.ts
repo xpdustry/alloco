@@ -1,4 +1,4 @@
-import type { Catalog, Ids } from "@alloco/contract";
+import { Answers, type Catalog, type Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
@@ -20,10 +20,7 @@ export const note = Effect.fn("Restarts.note")(
       "unitId" in place
         ? [(yield* api.catalog.getUnit({ params: place })).unit]
         : (yield* api.catalog.listUnits({ params: place })).units;
-    const waiting = Arr.filter(
-      units,
-      (unit) => unit.config?.pendingRestartReasons.includes(reason) === true,
-    );
+    const waiting = Answers.awaitingRestart(units, reason);
     const [only] = waiting;
     if (only === undefined) return;
     yield* Render.err(

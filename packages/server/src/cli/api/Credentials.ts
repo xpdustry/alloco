@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- lstat ownership/mode verification and exclusive O_NOFOLLOW opens for private credential writes.
 import * as NodeFSP from "node:fs/promises";
 
-import { type Access, FileMode } from "@alloco/contract";
+import { type Access, Answers, FileMode } from "@alloco/contract";
 import { MissingRights } from "@alloco/contract/pure";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -197,11 +197,7 @@ export const adviceOn = (missing: ReadonlyArray<Access.MissingRight>) =>
  * address, for the client to resolve against the node it called.
  */
 export const absoluteLink = (link: string) =>
-  Effect.map(Settings.Resolved, (resolved) =>
-    resolved?.origin === undefined || !link.startsWith("/")
-      ? link
-      : new URL(link, resolved.origin).href,
-  );
+  Effect.map(Settings.Resolved, (resolved) => Answers.absoluteLink(link, resolved?.origin));
 
 /**
  * Resolves the server URL and credential in precedence order: flags, environment variables, then

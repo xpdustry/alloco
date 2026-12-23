@@ -1,9 +1,9 @@
-import { Access, Ids, Refusals, Runtime } from "@alloco/contract";
+import { type Access, Answers, Ids, Refusals, Runtime } from "@alloco/contract";
 import { MissingRights } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Duration from "effect/Duration";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -27,7 +27,6 @@ export interface Refusal {
   readonly lines: ReadonlyArray<string>;
 }
 
-const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
 const decodeLocks = Schema.decodeUnknownOption(Schema.Array(Schema.String));
 const decodeIssues = Schema.decodeUnknownOption(
   Schema.Array(
@@ -85,7 +84,7 @@ const fromProblem = Effect.fn("Calls.fromProblem")(function* (
     Predicate.isString(extendUrl) && extendUrl !== ""
       ? yield* Credentials.absoluteLink(extendUrl)
       : undefined;
-  const missing = Option.getOrElse(decodeMissing(problem["missing"]), () => []);
+  const missing = Answers.missingOf(problem);
   const advice = link === undefined ? yield* Credentials.adviceOn(missing) : "";
   const given = Arr.filter([advice, hints[problem.status] ?? ""], (hint) => hint !== "");
   const refusal: Refusal = {
@@ -177,7 +176,6 @@ export const read = <A, E, R, R2>(
     Effect.flatMap(show),
   );
 
-const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
 const DONE: ReadonlySet<string> = new Set(["done"]);
 /** Cancellation succeeds once no more work or manual intervention is required. */
 const STOPPED: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
@@ -193,18 +191,6 @@ export const PollInterval = Context.Reference<Duration.Input>("alloco/cli/api/Ca
 export const PollPatience = Context.Reference<Duration.Input>("alloco/cli/api/Calls/PollPatience", {
   defaultValue: () => "1 minute",
 });
-
-const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
-
-/** No answer, or a proxy that lost the node: worth reading again shortly. */
-const transient = (error: unknown) =>
-  Effect.map(
-    Refusals.read(error),
-    (refused) =>
-      refused._tag === "unreachable" ||
-      ((refused._tag === "status" || refused._tag === "problem") &&
-        TRANSIENT_STATUSES.has(refused.status)),
-  );
 
 /** One refusal of a transient kind in a few words: the node unreachable, or a proxy's status. */
 const messageOf = (refused: Refusals.Refusal) =>
@@ -293,7 +279,7 @@ export const watched = Effect.fn("Calls.watched")(function* <A, E, R>(
   const last = Effect.map(Ref.get(seen), Option.getOrNull);
   // A read that failed for good: for an accepted change its end is unknown, whatever the reason.
   const failed = Effect.fn("Calls.failed")(function* (error: unknown) {
-    const gone = yield* transient(error);
+    const gone = yield* Answers.transient(error);
     const refused = yield* Refusals.read(error);
     if (watch.accepted !== undefined) {
       const own = yield* refusalOf(error, {});
@@ -317,15 +303,7 @@ export const watched = Effect.fn("Calls.watched")(function* <A, E, R>(
     });
   });
   const poll = read.pipe(
-    Loops.retry({
-      while: transient,
-      schedule: Schedule.exponential(interval).pipe(
-        Schedule.modifyDelay(({ duration }) =>
-          Effect.succeed(Duration.min(duration, Duration.seconds(5))),
-        ),
-        Schedule.upTo({ duration: patience }),
-      ),
-    }),
+    Loops.retry({ while: Answers.transient, schedule: Answers.backoff(interval, patience) }),
     Effect.catchIf((error) => !isCliExit(error), failed),
     Effect.tap((value) => Ref.set(seen, Option.some(value))),
   );
@@ -396,7 +374,7 @@ export const operationEnd = (
       ({ operation }) => operation,
     ),
     {
-      settled: (operation) => FINISHED.has(operation.state),
+      settled: (operation) => Answers.FINISHED.has(operation.state),
       waitingFor: (operation) =>
         `Waiting for ${operation.kind} ${operationId} to end; Ctrl-C stops waiting, not the operation.`,
       keepsGoing: `operation ${operationId} keeps going`,
@@ -507,19 +485,8 @@ export const awaitOperation = (
 /** Whether this command waits for what it starts: always, unless `--no-wait`. */
 export const waiting = waits;
 
-const isOperationId = Schema.is(Ids.OperationId);
 const isBuildId = Schema.is(Ids.BuildId);
 const isUnitId = Schema.is(Ids.UnitId);
-
-/** The operation an answer names: its `operationId`, or its own `id` when it is one. */
-const operationNamed = (answer: unknown) => {
-  if (Predicate.hasProperty(answer, "operationId") && isOperationId(answer.operationId)) {
-    return Option.some(answer.operationId);
-  }
-  return Predicate.hasProperty(answer, "id") && isOperationId(answer.id)
-    ? Option.some(answer.id)
-    : Option.none();
-};
 
 /** The server or build an answer acts on, to name when its wait ends badly. */
 const handlesOf = (answer: unknown): Handles => {
@@ -620,7 +587,7 @@ export const followed = Effect.fn("Calls.followed")(function* <A, E = never, R =
   answer: A,
   follow: Follow<A, E, R> = {},
 ) {
-  const named = operationNamed(answer);
+  const named = Answers.operationNamed(answer);
   if (Option.isNone(named) || follow.over?.(answer) === true || !(yield* waits)) {
     const unfollowed: Outcome<A> = { answer, operation: null };
     return unfollowed;

@@ -64,8 +64,10 @@ const showUsage = Render.answer(Runtime.VolumeUsageSnapshot, ({ usage: used }) =
 
 const capMiB = Args.count("cap-mib", "Maximum volume size in MiB");
 
-const volumeList = Command.make("list", { project: Args.projectFlag }, ({ project }) =>
-  Calls.read((api) => api.storage.listVolumes({ params: { projectId: project } }), showVolumes),
+const volumeList = Command.make("list", Args.projectEither, (given) =>
+  Effect.flatMap(Args.theProject(given), (projectId) =>
+    Calls.read((api) => api.storage.listVolumes({ params: { projectId } }), showVolumes),
+  ),
 ).pipe(Command.withDescription("List volumes in a project"));
 
 const volumeGet = Command.make("get", { volume: Args.volume }, ({ volume }) =>

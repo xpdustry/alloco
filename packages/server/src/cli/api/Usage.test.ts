@@ -1,8 +1,10 @@
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 
 import * as Commands from "./Commands.ts";
 import { run } from "./Exit.ts";
@@ -181,6 +183,25 @@ describe("cli/api/Usage", () => {
       assert.notInclude(claim.out.join("\n"), "(required)");
       const create = yield* alloco(["unit", "create", "--help"]);
       assert.include(create.out.join("\n"), "EXAMPLES");
+    }),
+  );
+
+  it.effect("opens help with a guide for agents whose every command exists", () =>
+    Effect.gen(function* () {
+      const ran = yield* alloco(["--help"]);
+      assert.strictEqual(ran.code, 0);
+      const help = ran.out.join("\n");
+      assert.include(help, "For agents:");
+      assert.isBelow(help.indexOf("For agents:"), help.indexOf("USAGE"));
+      const named = Arr.filterMap(help.split("\n"), (line) => {
+        const words = /^ {2}alloco ((?:[a-z][a-z-]* ?)+)/u.exec(line)?.[1];
+        return words === undefined ? Result.failVoid : Result.succeed(words.trim().split(" "));
+      });
+      assert.isAtLeast(named.length, 6);
+      for (const words of named) {
+        const own = yield* alloco([...words, "--help"]);
+        assert.strictEqual(own.code, 0, Arr.join(words, " "));
+      }
     }),
   );
 

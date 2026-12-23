@@ -211,6 +211,40 @@ const NODE_READ = { kind: "permission", permission: "node.read", scope: "node" }
 const NODE_ORGS = { kind: "permission", permission: "node.orgs", scope: "node" } as const;
 const EXTEND_URL = `${ORIGIN}/account/tokens/${TOKEN}?add=power.control%3A${UNIT}`;
 
+/** A running server whose saved variables wait for a restart. */
+const PAPER_WAITING = {
+  id: UNIT,
+  projectId: PROJECT,
+  name: "paper",
+  kind: "game",
+  recipeId: null,
+  bridgeIp: "10.80.0.2",
+  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
+  wantedState: "running",
+  observedState: "running",
+  runtime: {
+    cause: null,
+    runId: null,
+    startedAt: null,
+    observedAt: null,
+    ready: true,
+    readyAt: null,
+    readinessProbe: null,
+  },
+  setup: null,
+  startsAfter: [],
+  revision: 4,
+  createdAt: "2026-12-06T12:00:00.000Z",
+  config: {
+    process: null,
+    pinnedRecipeRevisionId: null,
+    mounts: [],
+    pendingRestart: true,
+    pendingRestartReasons: ["variables"],
+    restartNotes: [],
+  },
+};
+
 describe("mcp/Handlers", () => {
   describe("access", () => {
     it.effect("lists node roles and invites only when explicitly asked for the node", () =>
@@ -316,6 +350,15 @@ describe("mcp/Handlers", () => {
         const failed = yield* deleting([operation("failed")]);
         assert.deepStrictEqual(failed.operation, { state: "failed" });
         assert.include(failed.next ?? "", "failed");
+      }),
+    );
+
+    it.live("reads on while the node briefly stops answering, as when it restarts", () =>
+      Effect.gen(function* () {
+        const back = yield* deleting([operation("running"), [503, {}], operation("done")]);
+        assert.deepStrictEqual(back.operation, { state: "done" });
+        assert.isUndefined(back.next);
+        assert.deepStrictEqual(back.sent, [DELETE, READ, READ, READ]);
       }),
     );
 
@@ -833,41 +876,9 @@ describe("mcp/Handlers", () => {
 
   it.effect("names the servers a saved change waits on, true after a delete too", () =>
     Effect.gen(function* () {
-      const waiting = {
-        id: UNIT,
-        projectId: PROJECT,
-        name: "paper",
-        kind: "game",
-        recipeId: null,
-        bridgeIp: "10.80.0.2",
-        limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-        wantedState: "running",
-        observedState: "running",
-        runtime: {
-          cause: null,
-          runId: null,
-          startedAt: null,
-          observedAt: null,
-          ready: true,
-          readyAt: null,
-          readinessProbe: null,
-        },
-        setup: null,
-        startsAfter: [],
-        revision: 4,
-        createdAt: "2026-12-06T12:00:00.000Z",
-        config: {
-          process: null,
-          pinnedRecipeRevisionId: null,
-          mounts: [],
-          pendingRestart: true,
-          pendingRestartReasons: ["variables"],
-          restartNotes: [],
-        },
-      };
       const node = over({
         [`POST /v1/projects/${PROJECT}/variables`]: [200, []],
-        [`GET /v1/projects/${PROJECT}/units`]: [200, { cursor: "boot1:7", units: [waiting] }],
+        [`GET /v1/projects/${PROJECT}/units`]: [200, { cursor: "boot1:7", units: [PAPER_WAITING] }],
       });
       const [deleted] = yield* node.handle("alloco_variables_edit", {
         projectId: PROJECT,
@@ -878,6 +889,205 @@ describe("mcp/Handlers", () => {
       });
     }),
   );
+
+  describe("restart: true", () => {
+    const RESTART = `POST /v1/units/${UNIT}/actions/restart`;
+    const READ = `GET /v1/units/${UNIT}`;
+    const ready = {
+      ...PAPER_WAITING,
+      runtime: { ...PAPER_WAITING.runtime, runId: RUN, ready: true },
+      config: { ...PAPER_WAITING.config, pendingRestart: false, pendingRestartReasons: [] },
+    };
+    const restarted = [
+      { unitId: UNIT, name: "paper", restart: "ready", observedState: "running", cause: null },
+    ];
+    const EDIT = `POST /v1/units/${UNIT}/variables`;
+    const edits = [{ op: "remove", key: "MOTD", revision: 2 }] as const;
+    /**
+     * A node whose server reads as `first` (waiting for a restart) until it restarted, then as
+     * `after`; `more` adds or replaces routes, `slow` delays them.
+     */
+    const node = (
+      more: Readonly<Record<string, Answer>>,
+      options: {
+        readonly first?: unknown;
+        readonly after?: Answer;
+        readonly slow?: Readonly<Record<string, Duration.Input>>;
+      } = {},
+    ) => {
+      let reads = 0;
+      const routes: Record<string, Answer> = {
+        [RESTART]: [200, { unitId: UNIT, action: "restart", state: "running", runId: RUN }],
+        ...more,
+      };
+      Object.defineProperty(routes, READ, {
+        get: (): Answer =>
+          reads++ === 0
+            ? [200, { cursor: "boot1:7", unit: options.first ?? PAPER_WAITING }]
+            : (options.after ?? [200, { cursor: "boot1:7", unit: ready }]),
+      });
+      return over(routes, options.slow);
+    };
+    const routesOf = (sent: ReadonlyArray<Request>) => Arr.map(sent, (request) => request.route);
+    const decodeRestarted = Schema.decodeUnknownEffect(
+      Schema.Struct({
+        next: Schema.optionalKey(Schema.String),
+        restarted: Schema.Array(
+          Schema.Struct({
+            restart: Schema.String,
+            observedState: Schema.NullOr(Schema.String),
+            extendUrl: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      }),
+    );
+
+    it.effect("restarts nothing while the edit's own operation still runs", () =>
+      Effect.gen(function* () {
+        const staged = node({
+          [`PATCH /v1/units/${UNIT}`]: [200, { unit: PAPER_WAITING, operationId: OPERATION }],
+        });
+        const [unit] = yield* staged.handle("alloco_unit_edit", {
+          unitId: UNIT,
+          revision: 4,
+          name: "paper",
+          restart: true,
+          waitMs: 0,
+        });
+        assert.notInclude(routesOf(staged.sent), RESTART);
+        const { next } = yield* decodeAsked(unit);
+        assert.include(next, OPERATION);
+      }),
+    );
+
+    it.effect("never reports a restarted server as it was before the restart", () =>
+      Effect.gen(function* () {
+        const lost = node({ [EDIT]: [200, []] }, { after: [404, {}] });
+        const [saved] = yield* lost.handle("alloco_variables_edit", {
+          unitId: UNIT,
+          edits,
+          restart: true,
+        });
+        const answer = yield* decodeRestarted(saved);
+        assert.deepStrictEqual(answer.restarted, [{ restart: "unknown", observedState: null }]);
+        assert.include(answer.next, "alloco_unit_get");
+      }),
+    );
+
+    it.effect("answers within waitMs in all, even while the restart call is slower", () =>
+      Effect.gen(function* () {
+        const slow = node({ [EDIT]: [200, []] }, { slow: { [RESTART]: "30 seconds" } });
+        const asked = yield* Effect.forkChild(
+          slow.handle("alloco_variables_edit", {
+            unitId: UNIT,
+            edits,
+            restart: true,
+            waitMs: 1000,
+          }),
+        );
+        yield* TestClock.adjust("1 second");
+        assert.isDefined(asked.pollUnsafe(), "answered once waitMs passed");
+        const [saved] = yield* Fiber.join(asked);
+        const answer = yield* decodeRestarted(saved);
+        assert.deepStrictEqual(answer.restarted, [{ restart: "unknown", observedState: null }]);
+        assert.include(answer.next, "alloco_unit_get");
+      }),
+    );
+
+    it.effect(
+      "says a refused restart leaves the edit saved, and what to retry after approval",
+      () =>
+        Effect.gen(function* () {
+          const refused = node({
+            [EDIT]: [200, []],
+            [RESTART]: [403, forbidden([POWER_CONTROL], EXTEND_URL)],
+          });
+          const [saved] = yield* refused.handle("alloco_variables_edit", {
+            unitId: UNIT,
+            edits,
+            restart: true,
+          });
+          const answer = yield* decodeRestarted(saved);
+          assert.deepStrictEqual(answer.restarted, [
+            { restart: "refused", observedState: null, extendUrl: EXTEND_URL },
+          ]);
+          assert.include(answer.next, "saved");
+          assert.include(answer.next, "alloco_unit_power");
+          assert.notInclude(answer.next, "alloco_variables_edit");
+        }),
+    );
+
+    it.effect("leaves a server someone is stopping stopped", () =>
+      Effect.gen(function* () {
+        const stopping = node(
+          { [EDIT]: [200, []] },
+          { first: { ...PAPER_WAITING, wantedState: "stopped", observedState: "stopping" } },
+        );
+        const [saved] = yield* stopping.handle("alloco_variables_edit", {
+          unitId: UNIT,
+          edits,
+          restart: true,
+        });
+        assert.notInclude(routesOf(stopping.sent), RESTART);
+        assert.deepNestedInclude(saved, { restarted: [] });
+      }),
+    );
+
+    it.effect("restarts the servers a saved edit leaves waiting, answering how they stand", () =>
+      Effect.gen(function* () {
+        const variables = node({
+          [`POST /v1/units/${UNIT}/variables`]: [200, []],
+        });
+        const [saved] = yield* variables.handle("alloco_variables_edit", {
+          unitId: UNIT,
+          edits: [{ op: "remove", key: "MOTD", revision: 2 }],
+          restart: true,
+        });
+        assert.deepNestedInclude(saved, { restarted });
+        assert.notProperty(saved, "next");
+        assert.strictEqual(variables.sent.filter((sent) => sent.route === RESTART).length, 1);
+
+        const edited = node({
+          [`PATCH /v1/units/${UNIT}`]: [200, { unit: PAPER_WAITING, operationId: null }],
+        });
+        const [unit] = yield* edited.handle("alloco_unit_edit", {
+          unitId: UNIT,
+          revision: 4,
+          name: "paper",
+          restart: true,
+        });
+        assert.deepNestedInclude(unit, { restarted });
+      }),
+    );
+
+    it.effect("restarts nothing unless asked, nor a server that does not wait for it", () =>
+      Effect.gen(function* () {
+        const unasked = node({ [`POST /v1/units/${UNIT}/variables`]: [200, []] });
+        yield* unasked.handle("alloco_variables_edit", {
+          unitId: UNIT,
+          edits: [{ op: "remove", key: "MOTD", revision: 2 }],
+        });
+        assert.notInclude(
+          Arr.map(unasked.sent, (sent) => sent.route),
+          RESTART,
+        );
+        const settled = over({
+          [`POST /v1/units/${UNIT}/variables`]: [200, []],
+          [READ]: [200, { cursor: "boot1:7", unit: ready }],
+        });
+        const [saved] = yield* settled.handle("alloco_variables_edit", {
+          unitId: UNIT,
+          edits: [{ op: "remove", key: "MOTD", revision: 2 }],
+          restart: true,
+        });
+        assert.deepNestedInclude(saved, { restarted: [] });
+        assert.notInclude(
+          Arr.map(settled.sent, (sent) => sent.route),
+          RESTART,
+        );
+      }),
+    );
+  });
 
   it.effect("takes a list's place as the IDs every other tool takes, never a scope string", () =>
     Effect.gen(function* () {
@@ -1633,6 +1843,69 @@ describe("mcp/Handlers", () => {
         assert.nestedPropertyVal(raw, "lines[0].text", coloured);
         assert.notInclude(node.sent.at(-1)?.route, "raw", "`raw` stays in the tool");
       }),
+    );
+
+    it.effect("reads the latest run that kept output when no run is named", () =>
+      Effect.gen(function* () {
+        const NEWER = "run_01m83gn9e8ef7bz15dxksj99sw";
+        const run = (id: string, hasLogs: boolean) => ({
+          id,
+          startedAt: AT,
+          exitedAt: null,
+          exitCode: null,
+          cause: null,
+          hasLogs,
+        });
+        const node = over({
+          [`GET /v1/units/${UNIT}/runs`]: [
+            200,
+            { cursor: "boot1:7", runs: [run(NEWER, false), run(RUN, true)], nextBefore: null },
+          ],
+          [`GET /v1/units/${UNIT}/runs/${RUN}/logs?limit=200`]: [
+            200,
+            { lines: [line(1, "crashed")], truncated: false, available: true },
+          ],
+        });
+        const [logs] = yield* node.handle("alloco_run_logs", { unitId: UNIT });
+        assert.deepNestedInclude(logs, { runId: RUN, "lines[0].text": "crashed" });
+        const never = over({
+          [`GET /v1/units/${UNIT}/runs`]: [200, { cursor: "boot1:7", runs: [], nextBefore: null }],
+        });
+        const [none] = yield* never.handle("alloco_run_logs", { unitId: UNIT });
+        assert.deepInclude(none, { runId: null, lines: [] });
+      }),
+    );
+
+    it.effect(
+      "stops looking at the first run whose output aged out, and says nothing recent has any",
+      () =>
+        Effect.gen(function* () {
+          const runs = Arr.map(["s1", "s2", "s3"], (suffix) => ({
+            id: `run_01m83gn9e8ef7bz15dxksj99${suffix}`,
+            startedAt: AT,
+            exitedAt: AT,
+            exitCode: 1,
+            cause: "crash",
+            hasLogs: true,
+          }));
+          const aged: Answer = [200, { lines: [], truncated: false, available: false }];
+          const node = over({
+            [`GET /v1/units/${UNIT}/runs`]: [200, { cursor: "boot1:7", runs, nextBefore: null }],
+            ...Object.fromEntries(
+              Arr.map(runs, (run) => [`GET /v1/units/${UNIT}/runs/${run.id}/logs?limit=200`, aged]),
+            ),
+          });
+          const [logs] = yield* node.handle("alloco_run_logs", { unitId: UNIT });
+          assert.strictEqual(
+            node.sent.filter((sent) => sent.route.endsWith("limit=200")).length,
+            1,
+          );
+          assert.deepNestedInclude(logs, {
+            runId: runs[0]?.id,
+            lines: [],
+            note: "No recent run kept output the console still holds: the newest run with a log is shown, empty.",
+          });
+        }),
     );
 
     it.effect("bounds run logs, build logs, metrics and builds to one context-sized answer", () =>

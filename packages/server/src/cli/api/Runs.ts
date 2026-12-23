@@ -1,4 +1,4 @@
-import { Gateway, Ids, Runtime } from "@alloco/contract";
+import { Answers, Gateway, Ids, Runtime } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
@@ -37,10 +37,16 @@ const logLines = (logs: Runtime.RunLogs) => [
   ),
 ];
 
-const UnitLogs = Schema.Struct({ runId: Schema.NullOr(Ids.RunId), ...Runtime.RunLogs.fields });
+const UnitLogs = Schema.Struct({
+  runId: Schema.NullOr(Ids.RunId),
+  ...Runtime.RunLogs.fields,
+  note: Schema.optionalKey(Schema.String),
+});
 
 const showUnitLogs = Render.answer(UnitLogs, (logs) =>
-  logs.runId === null ? ["(this unit has not run yet)"] : logLines(logs),
+  logs.runId === null
+    ? ["(this unit has not run yet)"]
+    : [...(logs.note === undefined ? [] : [`(${logs.note})`]), ...logLines(logs)],
 );
 
 export const runsCommand = Command.make(
@@ -87,45 +93,7 @@ export const logsCommand = Command.make(
           });
           return { runId: run.value, ...logs };
         }
-        let fallback: {
-          readonly runId: Ids.RunId;
-          readonly lines: Runtime.RunLogs["lines"];
-          readonly truncated: boolean;
-          readonly available: boolean;
-        } | null = null;
-        let before: Ids.RunId | undefined = undefined;
-        let newestWithoutLogs: Ids.RunId | null = null;
-        for (;;) {
-          const page: {
-            readonly runs: ReadonlyArray<Runtime.UnitRun>;
-            readonly nextBefore: Ids.RunId | null;
-          } = yield* api.runtime.listUnitRuns({
-            params: { unitId: unit },
-            query: before === undefined ? {} : { before },
-          });
-          if (newestWithoutLogs === null && page.runs[0] !== undefined) {
-            newestWithoutLogs = page.runs[0].id;
-          }
-          for (const candidate of Arr.filter(page.runs, (each) => each.hasLogs)) {
-            const logs = yield* api.runtime.readRunLogs({
-              params: { unitId: unit, runId: candidate.id },
-              query: Args.some("limit", limit),
-            });
-            if (logs.lines.length > 0) return { runId: candidate.id, ...logs };
-            fallback ??= { runId: candidate.id, ...logs };
-          }
-          if (page.nextBefore === null) break;
-          before = page.nextBefore;
-        }
-        if (fallback !== null) return fallback;
-        if (newestWithoutLogs === null) {
-          return { runId: null, lines: [], truncated: false, available: true };
-        }
-        const logs = yield* api.runtime.readRunLogs({
-          params: { unitId: unit, runId: newestWithoutLogs },
-          query: Args.some("limit", limit),
-        });
-        return { runId: newestWithoutLogs, ...logs };
+        return yield* Answers.latestRunLogs(api, unit, Option.getOrUndefined(limit));
       }),
       showUnitLogs,
     ),
