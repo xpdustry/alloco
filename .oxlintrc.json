@@ -243,6 +243,13 @@
     },
     {
       "files": ["packages/server/src/**/*.ts"],
+      "excludeFiles": ["packages/server/src/**/*.test.ts"],
+      "rules": {
+        "alloco/no-raw-lock": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/**/*.ts"],
       "excludeFiles": ["packages/server/src/**/*.test.ts", "packages/server/src/events/Drafts.ts"],
       "rules": {
         "alloco/no-raw-resource-event": "error"

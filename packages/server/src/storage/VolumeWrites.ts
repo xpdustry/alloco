@@ -14,7 +14,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import * as KeyedLock from "#locks/KeyedLock.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { OperationBusy } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -60,11 +60,8 @@ export class VolumeWrites extends Context.Service<VolumeWrites, Shape>()(
 
 const make = Effect.fn("VolumeWrites.make")(function* () {
   const readDb = yield* ReadDb;
-  const gates = KeyedLock.make<Ids.VolumeId>({
-    lock: LockOrder.Locks.volumeWrites,
-    permits: DIRECT_WRITERS,
-  });
-  const serials = KeyedLock.make<Ids.VolumeId>({ lock: LockOrder.Locks.serialWrites });
+  const gates = Lease.keyed(LockOrder.Locks.volumeWrites, { permits: DIRECT_WRITERS });
+  const serials = Lease.keyed(LockOrder.Locks.serialWrites);
 
   const busy = (volume: Ids.VolumeId) => OperationBusy.make({ locks: [Locks.volumeLock(volume)] });
 
@@ -85,9 +82,10 @@ const make = Effect.fn("VolumeWrites.make")(function* () {
       if (held.length > 0) return yield* busy(volume);
       return yield* write;
     });
-    const ran = yield* (
-      options?.serial === true ? serials.withKey(volume, unlocked) : unlocked
-    ).pipe(gates.withPermitsIfAvailable(volume, 1));
+    const ran = yield* gates.tryKey(
+      volume,
+      options?.serial === true ? serials.withKey(volume, unlocked) : unlocked,
+    );
     if (Option.isNone(ran)) return yield* busy(volume);
     return ran.value;
   });

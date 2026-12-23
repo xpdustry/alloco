@@ -25,6 +25,7 @@ import { noRawBytesUnits } from "./noRawBytesUnits.ts";
 import { noRawEngineUrl } from "./noRawEngineUrl.ts";
 import { noRawContextCapture, noRawFork, noRawLoop } from "./noRawFibers.ts";
 import { noRawFileMode } from "./noRawFileMode.ts";
+import { noRawLock } from "./noRawLock.ts";
 import { noRawResizeObserver } from "./noRawResizeObserver.ts";
 import { noRawResourceEvent } from "./noRawResourceEvent.ts";
 import { noRawWriteTx } from "./noRawWriteTx.ts";
@@ -86,6 +87,7 @@ export default definePlugin({
     "no-raw-engine-url": noRawEngineUrl,
     "no-raw-file-mode": noRawFileMode,
     "no-raw-fork": noRawFork,
+    "no-raw-lock": noRawLock,
     "no-raw-loop": noRawLoop,
     "no-raw-resize-observer": noRawResizeObserver,
     "no-raw-resource-event": noRawResourceEvent,

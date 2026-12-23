@@ -8,7 +8,6 @@
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Semaphore from "effect/Semaphore";
 
 export interface Lock {
   readonly name: string;
@@ -132,15 +131,3 @@ export const detached = <A, E, R>(
 /** Drops the held locks from a captured context, so replaying it later holds none. */
 export const forget = <R>(context: Context.Context<R>): Context.Context<Exclude<R, Lifetime>> =>
   Context.omit(HeldLocks)(context);
-
-export interface Mutex {
-  readonly withPermit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-}
-
-export const mutexUnsafe = (lock: Lock, key?: string): Mutex => {
-  const semaphore = Semaphore.makeUnsafe(1);
-  return { withPermit: (effect) => holding(lock, key)(semaphore.withPermit(effect)) };
-};
-
-export const mutex = (lock: Lock, key?: string): Effect.Effect<Mutex> =>
-  Effect.sync(() => mutexUnsafe(lock, key));

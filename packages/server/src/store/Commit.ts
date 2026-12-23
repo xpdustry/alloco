@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as TxScope from "#locks/TxScope.ts";
 import * as Metrics from "#observability/Metrics.ts";
@@ -96,7 +97,7 @@ const make = Effect.gen(function* () {
   const writeDb = yield* WriteDb;
   const failpoints = yield* Failpoints;
   const hooks = yield* CommitHooks;
-  const lock = yield* LockOrder.mutex(LockOrder.Locks.commit);
+  const lock = yield* Lease.mutex(LockOrder.Locks.commit);
   /** Closed just before `COMMIT` and reopened after commit hooks publish events. */
   const publication = Latch.makeUnsafe(true);
   const sql = writeDb.sql;
@@ -186,7 +187,7 @@ const make = Effect.gen(function* () {
         Option.isSome(open)
           ? Effect.die("CommitCoordinator.commit was called from inside a commit body")
           : Effect.flatMap(Clock.currentTimeNanos, (asked) =>
-              lock.withPermit(
+              lock.use(() =>
                 Metrics.since(Metrics.commitWait, asked).pipe(
                   Effect.andThen(run(body)),
                   Metrics.timed(Metrics.commitDuration),

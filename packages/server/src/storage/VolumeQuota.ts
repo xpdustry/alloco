@@ -10,7 +10,7 @@ import type { QuotaError } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
 import { inodeCapOf, lowestFree } from "#host/ProjectQuota.ts";
 import { QuotaGuard } from "#host/QuotaGuard.ts";
-import * as KeyedLock from "#locks/KeyedLock.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import type { StoreFailure } from "#store/Errors.ts";
@@ -109,9 +109,14 @@ export const make = Effect.gen(function* () {
   const host = yield* Host;
   const quotaGuard = yield* QuotaGuard;
 
-  const quotaLocks = KeyedLock.make<Ids.VolumeId>({ lock: LockOrder.Locks.volumeQuota });
+  const quotaLocks = Lease.keyed(LockOrder.Locks.volumeQuota);
 
-  const applyQuota = Effect.fn("Volumes.applyQuota")(function* (state: QuotaState) {
+  /** Applies a cap to the volume whose quota lock `locked` lends. */
+  const applyQuota = Effect.fn("Volumes.applyQuota")(function* <S>(
+    locked: Lease.Locked<typeof LockOrder.Locks.volumeQuota, Ids.VolumeId, S>,
+    state: QuotaState,
+  ) {
+    yield* locked.value;
     if (state.quota_project_id === null || !(yield* quotaGuard.hardQuotasAllowed)) return;
     const applied = yield* host
       .setVolumeQuota(state.directory, {
@@ -134,8 +139,7 @@ export const make = Effect.gen(function* () {
   });
 
   const reconcileQuota = (volume: Ids.VolumeId): Effect.Effect<void, QuotaFailure> =>
-    quotaLocks.withKey(
-      volume,
+    quotaLocks.withKey(volume, (locked) =>
       Effect.gen(function* () {
         // Loop until no newer cap revision commits while the kernel call is in flight.
         let previousRevision: number | undefined;
@@ -145,7 +149,7 @@ export const make = Effect.gen(function* () {
             return;
           }
           previousRevision = state.revision;
-          yield* applyQuota(state);
+          yield* applyQuota(locked, state);
         }
       }),
     );

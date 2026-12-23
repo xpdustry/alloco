@@ -17,6 +17,7 @@ import type { EngineFailure } from "#engine/Errors.ts";
 import type { AttachSession, ContainerId, OutputChunk } from "#engine/Objects.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as TxScope from "#locks/TxScope.ts";
 
@@ -144,9 +145,9 @@ interface UnitState {
   run: Run | undefined;
   readonly lines: PubSub.PubSub<Ring.ConsoleLine>;
   /** Serializes attach, detach, and release; never held across stdin writes. */
-  readonly lock: LockOrder.Mutex;
+  readonly lock: Lease.Mutex<typeof LockOrder.Locks.consoleAttach>;
   /** Serializes stdin writes so commands reach the container in echo `seq` order. */
-  readonly stdin: LockOrder.Mutex;
+  readonly stdin: Lease.Mutex<typeof LockOrder.Locks.consoleStdin>;
   subscribers: number;
 }
 
@@ -169,8 +170,8 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     const state: UnitState = {
       run: undefined,
       lines: yield* PubSub.sliding<Ring.ConsoleLine>(capacity),
-      lock: yield* LockOrder.mutex(LockOrder.Locks.consoleAttach, unitId),
-      stdin: yield* LockOrder.mutex(LockOrder.Locks.consoleStdin, unitId),
+      lock: yield* Lease.mutex(LockOrder.Locks.consoleAttach, unitId),
+      stdin: yield* Lease.mutex(LockOrder.Locks.consoleStdin, unitId),
       subscribers: 0,
     };
     const raced = units.get(unitId);
@@ -193,7 +194,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
   ): Effect.Effect<A, E, R> =>
     Effect.flatMap(stateOf(unitId), (state) =>
       state.lock
-        .withPermit(
+        .use(
           Effect.suspend(() =>
             units.get(unitId) === state ? Effect.asSome(use(state)) : Effect.succeedNone,
           ),
@@ -222,7 +223,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
             Effect.sync(() => {
               state.subscribers -= 1;
             }),
-            state.lock.withPermit(forgetIfIdle(unitId, state)),
+            state.lock.use(() => forgetIfIdle(unitId, state)),
           ),
       ),
     );
@@ -334,7 +335,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     });
 
   const release = (unitId: string, state: UnitState, run: Run) =>
-    state.lock.withPermit(
+    state.lock.use(() =>
       Effect.suspend(() =>
         state.run === run
           ? Effect.andThen(closeRun(state), forgetIfIdle(unitId, state))
@@ -387,7 +388,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
       const state = units.get(unitId);
       return state === undefined
         ? Effect.void
-        : state.lock.withPermit(Effect.andThen(closeRun(state), forgetIfIdle(unitId, state)));
+        : state.lock.use(() => Effect.andThen(closeRun(state), forgetIfIdle(unitId, state)));
     });
 
   const active: Shape["active"] = (unitId) =>
@@ -426,7 +427,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     Effect.suspend(() => {
       const state = units.get(unitId);
       if (state === undefined) return Effect.fail(ConsoleNotAttached.make({ unitId }));
-      return state.stdin.withPermit(
+      return state.stdin.use(() =>
         Effect.gen(function* () {
           const sent = yield* onSend;
           // Read after `onSend`: the server may restart while it is weighed.

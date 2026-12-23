@@ -37,7 +37,7 @@ import { EventBus, type Signal } from "#events/EventBus.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
-import * as KeyedLock from "#locks/KeyedLock.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Invalid, NotFound } from "#store/Errors.ts";
@@ -317,7 +317,7 @@ const make = Effect.gen(function* () {
   /** URLs whose last summary Discord refused: their new problems go out one by one. */
   const oneByOne = new Set<Ids.SecretVersionId>();
   /** One send at a time per webhook, passes and tests alike. */
-  const webhooks = KeyedLock.make<Ids.IntegrationId>({ lock: LockOrder.Locks.discordWebhook });
+  const webhooks = Lease.keyed(LockOrder.Locks.discordWebhook);
 
   const webhookOf = Effect.fn("DiscordDelivery.webhookOf")(function* (
     credential: Ids.SecretVersionId,
@@ -562,17 +562,19 @@ const make = Effect.gen(function* () {
     yield* Effect.forEach(
       active,
       (hook) =>
-        webhooks.withKey(hook.id, serve(settings.panelHostname, now)(hook.id)).pipe(
-          // One webhook's defect never stops another's sends: it backs off like a failure.
-          Effect.catchCause((cause) =>
-            Effect.andThen(
-              Effect.sync(() =>
-                backoff.set(hook.credential, { until: now + BACKOFF_FIRST, failures: 1 }),
+        webhooks
+          .withKey(hook.id, () => serve(settings.panelHostname, now)(hook.id))
+          .pipe(
+            // One webhook's defect never stops another's sends: it backs off like a failure.
+            Effect.catchCause((cause) =>
+              Effect.andThen(
+                Effect.sync(() =>
+                  backoff.set(hook.credential, { until: now + BACKOFF_FIRST, failures: 1 }),
+                ),
+                Effect.logWarning("Discord delivery failed", cause),
               ),
-              Effect.logWarning("Discord delivery failed", cause),
             ),
           ),
-        ),
       { concurrency: 4, discard: true },
     );
   }).pipe(
@@ -621,8 +623,7 @@ const make = Effect.gen(function* () {
         detail: "Only Discord integrations send a test.",
       });
     }
-    yield* webhooks.withKey(
-      id,
+    yield* webhooks.withKey(id, () =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const current = yield* hookNow(id);

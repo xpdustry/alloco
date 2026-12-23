@@ -22,6 +22,7 @@ import type * as Ring from "#console/Ring.ts";
 import type { Signal } from "#events/EventBus.ts";
 import * as Loops from "#fibers/Loops.ts";
 import * as Spans from "#fibers/Spans.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 
 import { lineOf, readPage } from "./Console.ts";
@@ -105,7 +106,7 @@ export const serve = Effect.fnUntraced(function* (
   const lastSent = yield* Ref.make(0);
   const ended = yield* Ref.make<Ending | undefined>(undefined);
   // Serializes signal settlement and outbound frame writes so neither overtakes the other.
-  const lock = yield* LockOrder.mutex(LockOrder.Locks.consoleSession);
+  const lock = yield* Lease.mutex(LockOrder.Locks.consoleSession);
   // Blocks inbound commands until replay finishes and the `ready` frame is sent.
   const readied = yield* Deferred.make<void>();
 
@@ -143,7 +144,7 @@ export const serve = Effect.fnUntraced(function* (
   });
 
   const send = (frame: Console.ConsoleServerFrame) =>
-    lock.withPermit(
+    lock.use(() =>
       guard.pipe(Effect.andThen(Effect.orDie(encodeFrame(frame))), Effect.flatMap(writer.write)),
     );
 
@@ -176,7 +177,7 @@ export const serve = Effect.fnUntraced(function* (
   const output = replay.pipe(Effect.andThen(Loops.each(session.lines, onLine)));
 
   const watch = Queue.take(session.signals).pipe(
-    Effect.flatMap((signal) => lock.withPermit(Effect.andThen(onSignal(signal), settle))),
+    Effect.flatMap((signal) => lock.use(() => Effect.andThen(onSignal(signal), settle))),
     Effect.andThen(Ref.get(ended)),
     Loops.repeat({ until: (ending) => ending !== undefined }),
     Effect.catchTags({ Done: () => Effect.never }),
@@ -209,7 +210,7 @@ export const serve = Effect.fnUntraced(function* (
    * Settles queued signals, checks expiry, and re-verifies write permission under the session
    * lock so no in-flight revocation or expiry can slip past before writing to stdin.
    */
-  const admit = lock.withPermit(Effect.andThen(guard, mayWrite));
+  const admit = lock.use(() => Effect.andThen(guard, mayWrite));
 
   // Each command a session sends starts its own trace: the session's lasts as long as it is open.
   const onCommand = Effect.fnUntraced(function* (text: string) {
@@ -257,13 +258,15 @@ export const serve = Effect.fnUntraced(function* (
   });
 
   // Check for signals or expiry that arrived during admission before reading from disk or sending frames.
-  yield* lock.withPermit(guard).pipe(
-    Effect.andThen(Effect.raceAllFirst([output, commands, watch, expiry])),
-    Effect.catchTags({
-      Stopped: () => Effect.void,
-      SocketError: () => end("left"),
-    }),
-  );
+  yield* lock
+    .use(() => guard)
+    .pipe(
+      Effect.andThen(Effect.raceAllFirst([output, commands, watch, expiry])),
+      Effect.catchTags({
+        Stopped: () => Effect.void,
+        SocketError: () => end("left"),
+      }),
+    );
   const ending = (yield* Ref.get(ended)) ?? "left";
   if (ending !== "left") yield* writer.write(CLOSES[ending]).pipe(Effect.ignore);
 }, Spans.apart);

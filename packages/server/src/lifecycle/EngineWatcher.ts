@@ -24,6 +24,7 @@ import { Engine } from "#engine/Engine.ts";
 import { EngineOffline } from "#engine/Errors.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -181,12 +182,12 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
     yield* step("fileRedactions", redactDropped);
   });
 
-  const mutex = yield* LockOrder.mutex(LockOrder.Locks.engineRecovery);
+  const mutex = yield* Lease.mutex(LockOrder.Locks.engineRecovery);
   const due = yield* Ref.make<"none" | "light" | "full">("none");
   const trigger = (full: boolean) =>
     Effect.andThen(
       Ref.update(due, (current) => (full || current === "full" ? "full" : "light")),
-      mutex.withPermit(
+      mutex.use(() =>
         Effect.flatMap(Ref.getAndSet(due, "none"), (kind) =>
           kind === "none" ? Effect.void : pass(kind === "full"),
         ),
