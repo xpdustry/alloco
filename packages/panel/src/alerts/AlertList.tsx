@@ -104,7 +104,7 @@ function OpenButton({
 }
 
 function ChangeMemory({ org, unit, name, onNavigate }: Act & DrawerUnit) {
-  const edit = useCapability({ action: "config.write", targets: { scope: `unit:${unit}` } });
+  const edit = useCapability({ action: "unit.resize", targets: { unit } });
   if (!edit.allowed)
     return (
       <OpenButton to={paths.server(org, unit)} label={`Open ${name}`} onNavigate={onNavigate} />

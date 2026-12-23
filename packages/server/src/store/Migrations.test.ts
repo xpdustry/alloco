@@ -18,6 +18,11 @@ const HostnamesJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeHostnames = Schema.encodeEffect(HostnamesJson);
 const decodeHostnames = Schema.decodeUnknownEffect(HostnamesJson);
 
+/** What a role holds, as it is stored. */
+const decodePermissions = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+
 /** Migrations `1` to `last`. */
 const through = (last: number) => Array.from({ length: last }, (_, index) => index + 1);
 
@@ -1453,7 +1458,8 @@ keyPatches:
       const ada = "per_00000000000000000000000001";
       const role = (id: string, permissions: ReadonlyArray<string>) =>
         `INSERT INTO role (id, organisation_id, name, permissions_json, created_at, updated_at)
-           VALUES ('${id}', '${acme}', '${id}', '${JSON.stringify(permissions)}', 1, 1)`;
+           VALUES ('${id}', '${acme}', '${id}', '[${permissions.map((each) => `"${each}"`).join(",")}]',
+             1, 1)`;
       withFile(file, (db) => {
         for (const statement of SEED) db.exec(statement);
         db.exec(role("rol_00000000000000000000000020", ["settings.read", "settings.write"]));
@@ -1468,18 +1474,19 @@ keyPatches:
       yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
 
       const stored = (id: string) =>
-        JSON.parse(
-          String(rowsOf(file, `SELECT permissions_json FROM role WHERE id = '${id}'`)[0]?.["permissions_json"]),
+        decodePermissions(
+          rowsOf(file, `SELECT permissions_json FROM role WHERE id = '${id}'`)[0]?.[
+            "permissions_json"
+          ],
         );
-      assert.deepStrictEqual(stored("rol_00000000000000000000000020"), [
-        "settings.read",
-        "settings.write",
-        "servers.resize",
-      ]);
-      assert.deepStrictEqual(stored("rol_00000000000000000000000021"), ["settings.read"]);
+      const editing = yield* stored("rol_00000000000000000000000020");
+      assert.deepStrictEqual(editing, ["settings.read", "settings.write", "servers.resize"]);
+      const reading = yield* stored("rol_00000000000000000000000021");
+      assert.deepStrictEqual(reading, ["settings.read"]);
       // Each built-in role is stored as the code says it is: Maintainer without it.
       for (const builtIn of BuiltInRoles.ALL_ROLES) {
-        assert.deepStrictEqual(stored(builtIn.id), [...builtIn.permissions], builtIn.name);
+        const held = yield* stored(builtIn.id);
+        assert.deepStrictEqual(held, [...builtIn.permissions], builtIn.name);
       }
       assert.deepStrictEqual(
         rowsOf(
@@ -1487,7 +1494,11 @@ keyPatches:
           `SELECT permission FROM token_grant WHERE token_id = 'tok_00000000000000000000000009'
            ORDER BY permission`,
         ),
-        [{ permission: "files.read" }, { permission: "servers.resize" }, { permission: "settings.write" }],
+        [
+          { permission: "files.read" },
+          { permission: "servers.resize" },
+          { permission: "settings.write" },
+        ],
       );
     }),
   );

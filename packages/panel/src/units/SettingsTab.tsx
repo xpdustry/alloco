@@ -59,7 +59,7 @@ function Runtime({ unit }: { readonly unit: Unit }) {
 }
 
 function Resources({ org, unit }: { readonly org: string; readonly unit: Unit }) {
-  const write = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
+  const write = useCapability({ action: "unit.resize", targets: { unit: unit.id } });
   const [editing, setEditing] = useState(false);
   return (
     <Group

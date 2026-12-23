@@ -178,7 +178,7 @@ function SetupAlert({ org, unit }: { readonly org: string; readonly unit: Unit }
 }
 
 function MemoryAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
-  const edit = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
+  const edit = useCapability({ action: "unit.resize", targets: { unit: unit.id } });
 
   const limit = Bytes.format(unit.limits.memoryMiB * Bytes.MiB);
   return (

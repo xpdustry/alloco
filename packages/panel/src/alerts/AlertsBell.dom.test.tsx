@@ -228,7 +228,7 @@ describe("AlertsBell", () => {
   it("opens a row's drawer with the reason, the fix and Acknowledge, then acknowledges", async () => {
     const bell = await mount({
       alerts: [HALTED],
-      allowed: ["alert.update", "config.write"],
+      allowed: ["alert.update", "unit.resize"],
       runs: [OOM_RUN],
     });
     await bell.open();
