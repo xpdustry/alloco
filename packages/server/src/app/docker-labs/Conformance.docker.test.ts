@@ -5,6 +5,7 @@
  * Alpine and are told what to do through the backend. Everything a case made is removed after
  * it, pass or fail, and before it, should a killed run have left any.
  */
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -27,17 +28,16 @@ const required = Arr.filter(
   (each) => target === undefined || TestConformance.requiredOn(each, { target }),
 );
 
-layer(Layer.provideMerge(engine, Backend.layer), { excludeTestServices: true })(
-  "engine conformance: Docker",
-  (it) => {
-    it.effect.each(required)("$name", (each) =>
-      Effect.gen(function* () {
-        const backend = yield* Backend.Backend;
-        const cleanUp = backend.cleanUp(INSTALLATION, PREFIX);
-        yield* cleanUp;
-        const subject = yield* backend.subject(PREFIX);
-        yield* TestConformance.qualify(each, subject).pipe(Effect.ensuring(cleanUp));
-      }),
-    );
-  },
-);
+layer(Layer.provideMerge(engine, Backend.layer).pipe(Layer.provide(NodeFileSystem.layer)), {
+  excludeTestServices: true,
+})("engine conformance: Docker", (it) => {
+  it.effect.each(required)("$name", (each) =>
+    Effect.gen(function* () {
+      const backend = yield* Backend.Backend;
+      const cleanUp = backend.cleanUp(INSTALLATION, PREFIX);
+      yield* cleanUp;
+      const subject = yield* backend.subject(PREFIX);
+      yield* TestConformance.qualify(each, subject).pipe(Effect.ensuring(cleanUp));
+    }),
+  );
+});

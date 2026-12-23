@@ -5,14 +5,19 @@
  * kernel, I/O). Each case names what it needs from a backend and where it must pass: a backend it
  * must pass on that lacks a need fails the case, it never skips it.
  */
-import { Ownership } from "@alloco/contract";
+import { FileMode, Ownership } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
 
 import { Engine } from "./Engine.ts";
 import type { EngineFailure } from "./Errors.ts";
@@ -22,9 +27,9 @@ import type {
   ContainerId,
   ContainerInspect,
   EngineEvent,
-  Mount,
   OutputChunk,
 } from "./Objects.ts";
+import * as Policy from "./Policy.ts";
 
 export interface Processes {
   /** Waits until PID 1 installs its signal trap; Linux drops unhandled signals to PID 1. */
@@ -46,6 +51,35 @@ export interface Observers {
     readonly oomKilled: boolean;
     readonly actions: ReadonlyArray<string>;
   }>;
+  /** The output the backend persisted for `id`, wherever it keeps it; `null` when it kept none. */
+  readonly storedLog: (id: ContainerId) => Effect.Effect<string | null>;
+  /** A host file as this process sees it; `null` when there is none. */
+  readonly hostFile: (path: string) => Effect.Effect<HostFile | null>;
+}
+
+export interface HostFile {
+  readonly uid: number;
+  readonly gid: number;
+  readonly text: string;
+}
+
+/** What a case sets up beside the engine under test. */
+export interface Fixtures {
+  /** A registry that counts what it is asked, at `host` (`host:port`), for the scope. */
+  readonly registry: Effect.Effect<
+    { readonly host: string; readonly requests: Effect.Effect<number> },
+    never,
+    Scope.Scope
+  >;
+  /** An image of `Subject.image`'s files that declares `config`, by a reference the engine holds. */
+  readonly imageWith: (config: {
+    readonly volumes?: ReadonlyArray<string>;
+    readonly stopSignal?: string;
+  }) => Effect.Effect<string>;
+  /** A running container the engine under test did not make, carrying `labels`. */
+  readonly foreignContainer: (name: string, labels: Labels) => Effect.Effect<ContainerId>;
+  /** A directory anyone may write, seen at one path by this process and by containers. */
+  readonly hostDir: Effect.Effect<string, never, Scope.Scope>;
 }
 
 /** What a case does to a container behind the engine's back. */
@@ -67,15 +101,23 @@ export interface Subject {
   readonly target: Target;
   readonly capabilities: ReadonlySet<Need>;
   readonly image: string;
+  /** An image the engine holds besides `image`: Alpine's files with `git` installed. */
+  readonly otherImage: string;
   readonly prefix: string;
   readonly processes: Processes;
   readonly observe: Observers;
   readonly faults: Faults;
+  readonly fixtures: Fixtures;
 }
 
 export const CONTROL_FILE = "/tmp/conformance";
+// How `PROGRAM` says which signal stopped it.
+const USR1_EXIT = 110;
+const USR2_EXIT = 112;
 
 const PROGRAM = `trap 'exit 143' TERM
+trap 'exit ${USR1_EXIT}' USR1
+trap 'exit ${USR2_EXIT}' USR2
 while :; do
   if [ -e ${CONTROL_FILE} ]; then
     read -r verb arg < ${CONTROL_FILE}
@@ -94,7 +136,7 @@ while :; do
 done`;
 
 const MiB = 1024 * 1024;
-const ABSENT_IMAGE = "alloco.invalid/conformance-absent:never";
+const ABSENT_IMAGE = "conformance-absent:never";
 const TERM_EXIT = 143;
 const KILL_EXIT = 137;
 const PATIENCE = "30 seconds";
@@ -108,10 +150,26 @@ const tagOf = ({ subject, scope }: Made): Labels => ({
   [Label.unit]: `${subject.prefix}-${scope}`,
 });
 
+type SpecOptions = Partial<
+  Pick<
+    ContainerCreateSpec,
+    | "image"
+    | "user"
+    | "entrypoint"
+    | "env"
+    | "stopSignal"
+    | "tmpfs"
+    | "shmSizeBytes"
+    | "mounts"
+    | "console"
+    | "streamsOutput"
+  >
+> & { readonly memoryBytes?: number; readonly pidsLimit?: number };
+
 const specOf = (
   made: Made,
   name: string,
-  options: { readonly mounts?: ReadonlyArray<Mount>; readonly memoryBytes?: number } = {},
+  { memoryBytes, pidsLimit, ...options }: SpecOptions = {},
 ): ContainerCreateSpec => ({
   name: `${made.subject.prefix}-${made.scope}-${name}`,
   kind: "server",
@@ -119,9 +177,13 @@ const specOf = (
   image: made.subject.image,
   user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
   entrypoint: ["sh", "-c", PROGRAM],
-  resources: { cpuMillis: 250, memoryBytes: options.memoryBytes ?? 64 * MiB },
+  resources: {
+    cpuMillis: 250,
+    memoryBytes: memoryBytes ?? 64 * MiB,
+    ...(pidsLimit === undefined ? {} : { pidsLimit }),
+  },
   network: { mode: "none" },
-  ...(options.mounts === undefined ? {} : { mounts: options.mounts }),
+  ...options,
 });
 
 const create = Effect.fnUntraced(function* (
@@ -133,9 +195,9 @@ const create = Effect.fnUntraced(function* (
   return yield* engine.createContainer(specOf(made, name, options));
 });
 
-const running = Effect.fnUntraced(function* (made: Made, name: string) {
+const running = Effect.fnUntraced(function* (made: Made, name: string, options?: SpecOptions) {
   const engine = yield* Engine;
-  const id = yield* create(made, name);
+  const id = yield* create(made, name, options);
   yield* engine.startContainer(id);
   yield* made.subject.processes.ready(id);
   return id;
@@ -218,6 +280,98 @@ const textOn = (chunks: ReadonlyArray<OutputChunk>, stream: OutputChunk["stream"
   );
 };
 
+/** `script` run by `sh` in `id` to its end: what it printed on each stream, and its exit code. */
+const shell = (id: ContainerId, script: string) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const engine = yield* Engine;
+      const session = yield* engine.exec(id, { cmd: ["sh", "-c", script] });
+      const chunks = yield* Stream.runCollect(session.output).pipe(Effect.timeout(PATIENCE));
+      // The output can end a moment before the engine records the exit.
+      const state = yield* session.inspect.pipe(
+        Effect.repeat({
+          until: (each) => each.exitCode !== null,
+          schedule: Schedule.spaced("50 millis"),
+        }),
+        Effect.timeout(PATIENCE),
+      );
+      return {
+        stdout: textOn(chunks, "stdout"),
+        stderr: textOn(chunks, "stderr"),
+        exitCode: state.exitCode,
+      };
+    }),
+  );
+
+/** What `output` carried until its text held `expected`. */
+const readUntil = (output: Stream.Stream<OutputChunk, EngineFailure>, expected: string) =>
+  output.pipe(
+    Stream.mapAccum(
+      () => "",
+      (seen, chunk) => {
+        const text = seen + new TextDecoder().decode(chunk.chunk);
+        return [text, [text]];
+      },
+    ),
+    Stream.takeUntil((text) => text.includes(expected)),
+    Stream.runLast,
+    Effect.timeout(PATIENCE),
+  );
+
+/** The kernel's mount options for `path` inside `id`, as `/proc/mounts` lists them. */
+const mountOptions = Effect.fnUntraced(function* (id: ContainerId, path: string) {
+  const mounts = yield* shell(id, "cat /proc/mounts");
+  const line = Arr.findFirst(Str.split(mounts.stdout, "\n"), (each) =>
+    Str.includes(` ${path} `)(each),
+  );
+  assert.isTrue(Option.isSome(line), `${path} is mounted:\n${mounts.stdout}`);
+  return Str.split(Option.getOrElse(line, () => "").split(" ")[3] ?? "", ",");
+});
+
+/**
+ * Starts 64 sleeps in a subshell, since ash gives up on a fork it cannot make, then counts and
+ * kills them with builtins alone: past the pids limit, a `pgrep` or `pkill` could not fork either.
+ */
+const PAST_PIDS = `(for i in $(seq 64); do sleep 30 & done) 2>/dev/null
+sleep 1
+n=0; pids=
+for f in /proc/[0-9]*/comm; do
+  read -r c < "$f" 2>/dev/null && [ "$c" = sleep ] && n=$((n + 1)) && pids="$pids \${f#/proc/}"
+done
+echo "$n"
+for p in $pids; do kill "\${p%/comm}" 2>/dev/null; done; true`;
+
+/** `0750`: a tmpfs mode no default has. */
+const OWNER_AND_GROUP = {
+  owner: { r: true, w: true, x: true },
+  group: { r: true, x: true },
+  other: {},
+};
+
+const EVERY = { r: true, w: true, x: true } as const;
+const TMPFS_DEFAULT_MODE = FileMode.tmpfsOf({
+  owner: EVERY,
+  group: EVERY,
+  other: EVERY,
+  sticky: true,
+});
+
+/** Linux capability numbers, for the ones the cases grant. */
+const CAPABILITIES: Readonly<Record<string, bigint>> = { NET_BIND_SERVICE: 10n };
+
+/** The capability mask `names` make, as `/proc/<pid>/status` spells it. */
+const capabilityMask = (names: ReadonlyArray<string>) =>
+  Arr.reduce(names, 0n, (bits, name) => {
+    const bit = CAPABILITIES[name];
+    assert.isDefined(bit, `the number of ${name}`);
+    return bits | (1n << (bit ?? 0n));
+  })
+    .toString(16)
+    .padStart(16, "0");
+
+/** The secret a case hands the engine; it must never come back in an error. */
+const SECRET = "conformance-secret-6c1f";
+
 type CaseError = EngineFailure | Cause.TimeoutError;
 
 export interface Case {
@@ -231,6 +385,8 @@ export interface Case {
 
 /** Both: the fake models it, so running it there keeps the fake from drifting off the engine. */
 const EVERYWHERE: ReadonlyArray<Target> = ["fake", "docker"];
+/** Only where a real runtime runs it: the fake has no kernel, mounts or processes. */
+const REAL: ReadonlyArray<Target> = ["docker"];
 
 /** Whether `subject` must pass `each`; one it must pass, it runs, whatever it lacks. */
 export const requiredOn = (each: Case, subject: Pick<Subject, "target">) =>
@@ -261,14 +417,18 @@ const apiCases: ReadonlyArray<Case> = [
     run: scoped("absent", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
-        const spec = { ...specOf(made, "c"), image: ABSENT_IMAGE };
+        const registry = yield* made.subject.fixtures.registry;
+        const absent = `${registry.host}/${ABSENT_IMAGE}`;
+        const spec = { ...specOf(made, "c"), image: absent };
         yield* refused("create", engine.createContainer(spec), {
           _tag: "EngineNotFound",
           kind: "image",
         });
         const listed = yield* engine.listContainers(tagOf(made));
         assert.deepStrictEqual(listed, []);
-        yield* refused("inspect", engine.inspectImage(ABSENT_IMAGE), { _tag: "EngineNotFound" });
+        yield* refused("inspect", engine.inspectImage(absent), { _tag: "EngineNotFound" });
+        const asked = yield* registry.requests;
+        assert.strictEqual(asked, 0, "the registry was never asked");
       }),
     ),
   },
@@ -592,6 +752,92 @@ const apiCases: ReadonlyArray<Case> = [
       }),
     ),
   },
+  {
+    name: "answers a container of another installation or kind as not found, lists it nowhere and leaves it be",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
+    run: scoped("foreign", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const tag = tagOf(made);
+        const planted = [
+          [
+            "installation",
+            {
+              ...tag,
+              [Label.installation]: `${engine.installation}-elsewhere`,
+              [Label.kind]: "server",
+            },
+          ],
+          ["kind", { ...tag, [Label.installation]: engine.installation, [Label.kind]: "volume" }],
+        ] as const;
+        for (const [what, labels] of planted) {
+          const name = `${made.subject.prefix}-${made.scope}-${what}`;
+          const id = yield* made.subject.fixtures.foreignContainer(name, labels);
+          const calls: ReadonlyArray<readonly [string, Effect.Effect<unknown, EngineFailure>]> = [
+            ["inspect", engine.inspectContainer(id)],
+            ["start", engine.startContainer(id)],
+            ["stop", engine.stopContainer(id)],
+            ["kill", engine.killContainer(id)],
+            ["pause", engine.pauseContainer(id)],
+            ["unpause", engine.unpauseContainer(id)],
+            ["update", engine.updateContainer(id, { cpuMillis: 250, memoryBytes: 64 * MiB })],
+            ["remove", engine.removeContainer(id)],
+            ["remove --force", engine.removeContainer(id, { force: true })],
+            ["wait", engine.waitContainer(id)],
+            ["stats", engine.stats(id)],
+            ["logs", Stream.runDrain(engine.logs(id))],
+            // A session opened would run in, or read from, a container that is not ours.
+            ["attach", Effect.scoped(engine.attach(id))],
+            ["exec", Effect.scoped(engine.exec(id, { cmd: ["true"] }))],
+          ];
+          yield* Effect.forEach(
+            calls,
+            ([call, effect]) =>
+              refused(`${what}: ${call}`, effect, { _tag: "EngineNotFound", kind: "container" }),
+            { concurrency: 1, discard: true },
+          );
+          const listed = yield* engine.listContainers();
+          assert.notInclude(
+            Arr.map(listed, (each) => each.id),
+            id,
+            `${what}: listed`,
+          );
+          // Every unowned live container shows here, so a stop, a pause or a removal would too.
+          const live = yield* engine.listLiveMounters;
+          assert.deepInclude(
+            Arr.map(live, (each) => [each.id, each.state]),
+            [id, "running"],
+            `${what}: left running`,
+          );
+        }
+      }),
+    ),
+  },
+  {
+    name: "refuses a create that leaves a VOLUME of its image uncovered",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
+    run: scoped("uncovered", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const image = yield* made.subject.fixtures.imageWith({ volumes: ["/data"] });
+        yield* refused("uncovered", engine.createContainer(specOf(made, "bare", { image })), {
+          _tag: "EngineBadRequest",
+        });
+        const listed = yield* engine.listContainers(tagOf(made));
+        assert.deepStrictEqual(listed, []);
+        const volume = `${made.subject.prefix}-${made.scope}`;
+        yield* engine.createVolume({ name: volume, kind: "volume", labels: tagOf(made) });
+        yield* create(made, "covered", {
+          image,
+          mounts: [{ type: "volume", name: volume, target: "/data" }],
+        });
+      }),
+    ),
+  },
 ];
 
 /** Signals, kernel and I/O: every one the fake models today stays on it too. */
@@ -857,6 +1103,346 @@ const runtimeCases: ReadonlyArray<Case> = [
           textOn(after, "stdout"),
           "before\nduring\n",
           "an exited one ends at once",
+        );
+      }),
+    ),
+  },
+  {
+    name: "lets a process that ignores SIGTERM run out a grace of seconds, then kills it",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("grace-seconds", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const id = yield* running(made, "c");
+        yield* made.subject.processes.ignoreTerm(id);
+        const before = yield* Clock.currentTimeMillis;
+        const stopping = yield* Effect.forkChild(engine.stopContainer(id, { timeoutSeconds: 4 }), {
+          startImmediately: true,
+        });
+        // Read well inside the grace, so a slow engine is not mistaken for an early kill.
+        yield* Effect.sleep("1 second");
+        yield* stateIs(id, { running: true }, "still running within its grace");
+        yield* Fiber.join(stopping);
+        const after = yield* Clock.currentTimeMillis;
+        assert.isAtLeast(after - before, 4000, "not killed before its grace ran out");
+        // Docker's own default grace is 10 s: an engine ignoring the request waits that long.
+        assert.isBelow(after - before, 8000, "killed once the requested grace ran out");
+        yield* stateIs(id, { running: false, exitCode: KILL_EXIT });
+      }),
+    ),
+  },
+  {
+    name: "stops with the spec's signal over the image's STOPSIGNAL, and that over SIGTERM",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("stop-signal", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const image = yield* made.subject.fixtures.imageWith({ stopSignal: "SIGUSR1" });
+        const stopped = Effect.fnUntraced(function* (name: string, options: SpecOptions) {
+          const id = yield* running(made, name, options);
+          yield* engine.stopContainer(id, { timeoutSeconds: 10 });
+          const exit = yield* waited(id);
+          return exit.exitCode;
+        });
+        const plain = yield* stopped("plain", {});
+        const fromImage = yield* stopped("image", { image });
+        const fromSpec = yield* stopped("spec", { image, stopSignal: "SIGUSR2" });
+        assert.strictEqual(plain, TERM_EXIT, "SIGTERM by default");
+        assert.strictEqual(fromImage, USR1_EXIT, "the image's");
+        assert.strictEqual(fromSpec, USR2_EXIT, "the spec's");
+      }),
+    ),
+  },
+  {
+    name: "refuses writes on a read-only mount, and lands others on the host as the container's user",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("binds", (made) =>
+      Effect.gen(function* () {
+        const dir = yield* made.subject.fixtures.hostDir;
+        const id = yield* running(made, "c", {
+          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1001) },
+          mounts: [
+            { type: "folder", source: dir, target: "/rw" },
+            { type: "folder", source: dir, target: "/ro", readOnly: true },
+          ],
+        });
+        const wrote = yield* shell(id, "echo kept > /rw/kept && echo lost > /ro/lost");
+        assert.notStrictEqual(wrote.exitCode, 0, "the read-only write fails");
+        assert.include(wrote.stderr, "Read-only file system");
+        const kept = yield* made.subject.observe.hostFile(`${dir}/kept`);
+        assert.deepStrictEqual(kept, { uid: 1000, gid: 1001, text: "kept\n" });
+        const lost = yield* made.subject.observe.hostFile(`${dir}/lost`);
+        assert.isNull(lost);
+      }),
+    ),
+  },
+  {
+    name: "mounts each tmpfs and /dev/shm with the size, mode and flags its policy resolves",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("tmpfs", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const options: SpecOptions = {
+          tmpfs: [
+            { path: "/scratch", sizeBytes: 8 * MiB, mode: FileMode.tmpfsOf(OWNER_AND_GROUP) },
+          ],
+          // Not the runtime's own 64 MiB default, so an engine ignoring it shows.
+          shmSizeBytes: 24 * MiB,
+        };
+        const resolved = Policy.resolve(specOf(made, "c", options), {
+          installation: engine.installation,
+          lsm: "none",
+        });
+        const id = yield* running(made, "c", options);
+        for (const tmpfs of resolved.tmpfs) {
+          const found = yield* mountOptions(id, tmpfs.path);
+          const expected = [
+            `size=${tmpfs.bytes / 1024}k`,
+            // The kernel lists a tmpfs mode only when it is not its default, 1777.
+            ...(tmpfs.mode === TMPFS_DEFAULT_MODE ? [] : [`mode=${tmpfs.mode.toString(8)}`]),
+            "nosuid",
+            "nodev",
+            ...(tmpfs.exec ? [] : ["noexec"]),
+          ];
+          assert.includeMembers(found, expected, tmpfs.path);
+          if (tmpfs.exec) assert.notInclude(found, "noexec", tmpfs.path);
+          if (tmpfs.mode === TMPFS_DEFAULT_MODE) {
+            const modes = Arr.filter(found, Str.startsWith("mode="));
+            assert.deepStrictEqual(modes, [], `${tmpfs.path}: the default 1777`);
+          }
+        }
+        const shm = yield* mountOptions(id, "/dev/shm");
+        assert.include(shm, `size=${resolved.shmBytes / 1024}k`);
+      }),
+    ),
+  },
+  {
+    name: "mounts an image read-only, holding the image's files",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("image-mount", (made) =>
+      Effect.gen(function* () {
+        // Another image than the one it runs, as root: only the mount stands in the way.
+        const id = yield* running(made, "c", {
+          user: { uid: Ownership.containerUid(0), gid: Ownership.containerGid(0) },
+          mounts: [{ type: "image", source: made.subject.otherImage, target: "/image" }],
+        });
+        const own = yield* shell(id, "cat /lib/apk/db/installed");
+        const mounted = yield* shell(id, "cat /image/lib/apk/db/installed");
+        assert.notInclude(own.stdout, "\nP:git\n", "the running image has no git");
+        assert.include(mounted.stdout, "\nP:git\n", "the mounted image's own files");
+        const wrote = yield* shell(id, "touch /image/written");
+        assert.include(wrote.stderr, "Read-only file system", "the image mount refuses writes");
+      }),
+    ),
+  },
+  {
+    name: "keeps a bound volume's directory and data when the volume is removed",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("bound-volume", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const dir = yield* made.subject.fixtures.hostDir;
+        const name = `${made.subject.prefix}-${made.scope}`;
+        yield* engine.createVolume({ name, kind: "volume", labels: tagOf(made), device: dir });
+        const id = yield* running(made, "c", {
+          mounts: [{ type: "volume", name, target: "/data" }],
+        });
+        yield* shell(id, "echo kept > /data/kept");
+        yield* engine.removeContainer(id, { force: true });
+        yield* engine.removeVolume(name);
+        const kept = yield* made.subject.observe.hostFile(`${dir}/kept`);
+        assert.strictEqual(kept?.text, "kept\n");
+      }),
+    ),
+  },
+  {
+    name: "confines every kind as resolved: read-only root, no mount or user namespace, its capabilities, no_new_privs, seccomp and pids",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("confined", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        // As root inside, so only the policy stands between the process and the host.
+        const base = {
+          labels: tagOf(made),
+          image: made.subject.image,
+          user: { uid: Ownership.containerUid(0), gid: Ownership.containerGid(0) },
+          entrypoint: ["sh", "-c", PROGRAM],
+          resources: { cpuMillis: 250, memoryBytes: 64 * MiB, pidsLimit: 32 },
+          network: { mode: "none" },
+        } as const;
+        const named = (i: number) => `${made.subject.prefix}-${made.scope}-${i}`;
+        const kinds: ReadonlyArray<ContainerCreateSpec> = [
+          { ...base, name: named(0), kind: "server", capAdd: ["NET_BIND_SERVICE"] },
+          { ...base, name: named(1), kind: "installer" },
+          { ...base, name: named(2), kind: "helper" },
+          { ...base, name: named(3), kind: "gateway", capAdd: ["NET_BIND_SERVICE"] },
+          { ...base, name: named(4), kind: "builder" },
+          { ...base, name: named(5), kind: "builder", userNamespaces: true },
+        ];
+        for (const spec of kinds) {
+          const what = `${spec.kind}${spec.userNamespaces === true ? " (nested)" : ""}`;
+          const resolved = Policy.resolve(spec, { installation: engine.installation, lsm: "none" });
+          const id = yield* engine.createContainer(spec);
+          yield* engine.startContainer(id);
+          yield* made.subject.processes.ready(id);
+          const status = yield* shell(
+            id,
+            "grep -E '^(CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/self/status",
+          );
+          const hex = capabilityMask(resolved.capabilities);
+          assert.strictEqual(
+            status.stdout.replace(/[ \t]+/gu, " "),
+            `CapEff: ${hex}\nCapBnd: ${hex}\nNoNewPrivs: ${resolved.noNewPrivileges ? 1 : 0}\nSeccomp: ${resolved.seccomp === "alloco" ? 2 : 0}\n`,
+            what,
+          );
+          const root = yield* shell(id, "touch /written");
+          assert.include(root.stderr, "Read-only file system", `${what}: root`);
+          const mount = yield* shell(id, "mkdir -p /tmp/m && mount -t tmpfs t /tmp/m");
+          assert.notStrictEqual(mount.exitCode, 0, `${what}: mount`);
+          if (!resolved.noNewPrivileges) continue;
+          const unshare = yield* shell(
+            id,
+            "command -v unshare >/dev/null || exit 127; unshare -U true",
+          );
+          assert.notStrictEqual(unshare.exitCode, 127, "unshare is there to try");
+          assert.notStrictEqual(unshare.exitCode, 0, `${what}: a nested user namespace`);
+        }
+        // Past its pids limit a fork fails inside, and the container lives on.
+        const id = yield* running(made, "pids", { pidsLimit: 32 });
+        const forked = yield* shell(id, PAST_PIDS);
+        const sleeps = Str.trim(forked.stdout);
+        assert.match(sleeps, /^\d+$/u, `a count of sleeps: ${forked.stdout}${forked.stderr}`);
+        assert.isAbove(Number(sleeps), 0, "some forks ran");
+        assert.isBelow(Number(sleeps), 32, "the rest were refused");
+        yield* stateIs(id, { running: true }, "the container survives");
+      }),
+    ),
+  },
+  {
+    name: "keeps a streamed container's output out of every log, while logging the others",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("streamed", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const logged = yield* running(made, "logged");
+        const streamed = yield* running(made, "streamed", { streamsOutput: true });
+        for (const id of [logged, streamed])
+          yield* made.subject.processes.print(id, "stdout", "printed");
+        const kept = yield* made.subject.observe.storedLog(logged);
+        assert.include(kept ?? "", "printed", "the logged one is kept");
+        const none = yield* made.subject.observe.storedLog(streamed);
+        assert.isNull(none, "nothing persisted");
+        // Docker refuses to read logs it never kept rather than answer nothing: under the `none`
+        // driver it answers 501, "configured logging driver does not support reading".
+        // What the read emitted before it ended or failed, so a failure cannot hide a leak.
+        const read = yield* engine.logs(streamed).pipe(
+          Stream.catchCause(() => Stream.empty),
+          Stream.runCollect,
+          Effect.timeout(PATIENCE),
+        );
+        assert.notInclude(textOn(read, "stdout") + textOn(read, "stderr"), "printed");
+      }),
+    ),
+  },
+  {
+    name: "refuses to remove an image a container uses",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("image-in-use", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const image = yield* made.subject.fixtures.imageWith({});
+        yield* create(made, "c", { image });
+        yield* refused("in use", engine.removeImage(image), { _tag: "EngineConflict" });
+        yield* engine.inspectImage(image);
+      }),
+    ),
+  },
+  {
+    name: "fails a create without echoing a secret value back",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("secret", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        // A nameless variable makes Docker answer 400 quoting the line, value and all.
+        const spec = specOf(made, "c", {
+          env: { "": { secret: Redacted.make(SECRET), version: "1" } },
+        });
+        const failed = yield* engine.createContainer(spec).pipe(
+          Effect.match({
+            onFailure: (error) => error,
+            onSuccess: () => assert.fail("the engine accepted a nameless variable"),
+          }),
+        );
+        assert.strictEqual(failed._tag, "EngineBadRequest", failed.message);
+        assert.notInclude(failed.message, SECRET);
+        if (failed._tag === "EngineBadRequest") assert.notInclude(failed.detail, SECRET);
+      }),
+    ),
+  },
+  {
+    name: "attaches to a container before it starts from its first byte, beside a log follower, and again after a restart",
+    suite: "runtime",
+    needs: [],
+    mustPass: REAL,
+    run: scoped("attach", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const id = yield* create(made, "c", {
+          console: true,
+          entrypoint: ["sh", "-c", 'echo first; while read -r line; do echo "got $line"; done'],
+        });
+        const session = yield* engine.attach(id);
+        const attached = yield* Effect.forkChild(readUntil(session.output, "got ping\n"), {
+          startImmediately: true,
+        });
+        yield* engine.startContainer(id);
+        // Docker ends a follow on a container never started at once, so follow once it runs.
+        const following = yield* Effect.forkChild(
+          readUntil(engine.logs(id, { follow: true }), "got ping\n"),
+          { startImmediately: true },
+        );
+        yield* session.write(new TextEncoder().encode("ping\n"));
+        const read = yield* Fiber.join(attached);
+        const followed = yield* Fiber.join(following);
+        assert.deepStrictEqual(read, Option.some("first\ngot ping\n"));
+        assert.deepStrictEqual(followed, Option.some("first\ngot ping\n"));
+
+        yield* engine.stopContainer(id, { timeoutSeconds: 1 });
+        const again = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const next = yield* engine.attach(id);
+            const read = yield* Effect.forkChild(readUntil(next.output, "got pong\n"), {
+              startImmediately: true,
+            });
+            yield* engine.startContainer(id);
+            yield* next.write(new TextEncoder().encode("pong\n"));
+            return yield* Fiber.join(read);
+          }),
+        );
+        assert.deepStrictEqual(
+          again,
+          Option.some("first\ngot pong\n"),
+          "a new run, read from its start",
         );
       }),
     ),
