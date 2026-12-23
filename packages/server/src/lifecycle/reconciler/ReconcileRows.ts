@@ -5,6 +5,7 @@
 import { Access, Catalog, Events, Ids } from "@alloco/contract";
 import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -504,23 +505,31 @@ const closeRun = (close: Decisions.Closing, span: RunSpan | null) =>
     `.pipe(Effect.asVoid),
   );
 
-/** Updates console line bounds on an existing run row; unrecorded runs pick them up when opened. */
-export const placeRunLines = (lines: {
-  readonly unitId: string;
+/**
+ * Updates console line bounds on an existing run row; unrecorded runs pick them up when opened. A
+ * run that learns where its saved logs start says so: its list showed it without any.
+ */
+export const placeRunLines = Effect.fn("ReconcileRows.placeRunLines")(function* (lines: {
+  readonly unitId: Ids.UnitId;
   readonly containerId: string;
   readonly generation: number;
   readonly span: RunSpan;
-}) =>
-  SqlClient.SqlClient.use((sql) =>
-    sql`
-      UPDATE run SET
-        first_seq = coalesce(first_seq, ${lines.span.firstSeq}),
-        last_seq = CASE WHEN ${lines.span.lastSeq} IS NULL THEN last_seq
-          ELSE max(coalesce(last_seq, 0), ${lines.span.lastSeq}) END
-      WHERE unit_id = ${lines.unitId} AND container_id = ${lines.containerId}
-        AND generation = ${lines.generation}
-    `.pipe(Effect.asVoid),
-  );
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const run = sql`unit_id = ${lines.unitId} AND container_id = ${lines.containerId}
+    AND generation = ${lines.generation}`;
+  const unplaced = yield* sql`SELECT 1 FROM run WHERE ${run} AND first_seq IS NULL`;
+  yield* sql`
+    UPDATE run SET
+      first_seq = coalesce(first_seq, ${lines.span.firstSeq}),
+      last_seq = CASE WHEN ${lines.span.lastSeq} IS NULL THEN last_seq
+        ELSE max(coalesce(last_seq, 0), ${lines.span.lastSeq}) END
+    WHERE ${run}
+  `;
+  const now = yield* Clock.currentTimeMillis;
+  const events = unplaced.length === 0 ? [] : [unitChanged(lines.unitId, now)];
+  return { result: undefined, events };
+});
 
 export const recordStopIntent = (
   unitId: Ids.UnitId,

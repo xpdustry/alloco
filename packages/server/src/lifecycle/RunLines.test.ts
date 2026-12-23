@@ -1,7 +1,9 @@
 import type { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -9,9 +11,11 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Units } from "#catalog/Units.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import * as EventBus from "#events/EventBus.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import * as RunHistoryLayer from "./RunHistory.ts";
 import { RunHistory } from "./RunHistory.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
@@ -116,6 +120,65 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/RunLines", (it) => 
           ]);
         }),
       ),
+  );
+
+  it.effect("tells the stream once a run's saved logs start after its row was written", () =>
+    TestLifecycle.world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const project = yield* (yield* Projects).create(admin, org, { name: "games" });
+        const unit = yield* (yield* Units).create(admin, project.id, {
+          name: "survival",
+          kind: "game",
+          limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
+        });
+        yield* TestLifecycle.desire(unit.id);
+        const history = yield* Effect.provide(Effect.service(RunHistory), RunHistoryLayer.layer);
+        yield* TestLifecycle.startNow(unit.id);
+        yield* TestLifecycle.started(unit.id);
+        yield* TestLifecycle.consoleAttached(unit.id);
+        yield* printed(unit.id, "booting\n", "booting");
+        yield* TestLifecycle.recorded;
+        yield* spansAre(unit.id, [[1, 1, null]]);
+        // As an attach that opened after the run's row was written, while its list was on screen.
+        yield* (yield* CommitCoordinator).commit(
+          Effect.as(
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE run SET first_seq = NULL WHERE unit_id = ${unit.id}`,
+            ),
+            { result: undefined },
+          ),
+        );
+        const [shown] = (yield* history.list(admin, unit.id, { limit: 1 })).value.runs;
+        assert.strictEqual(shown?.hasLogs, false);
+        const live = yield* (yield* EventBus.EventBus).subscribe({});
+        const [run] =
+          yield* TestAccess.select`SELECT container_id FROM run WHERE unit_id = ${unit.id}`;
+        yield* (yield* CommitCoordinator).commit(
+          ReconcileRows.placeRunLines({
+            unitId: unit.id,
+            containerId: String(run?.[0]),
+            generation: 1,
+            span: { firstSeq: 1, lastSeq: null },
+          }),
+        );
+        const signals = yield* Queue.clear(live);
+        const told = Arr.flatMap(signals, (signal) =>
+          signal._tag === "event" && signal.event.resourceId === unit.id ? [signal.event.type] : [],
+        );
+        assert.deepStrictEqual(told, ["resource.changed"]);
+        // Placed again, as the stream drains: nothing new on screen, nothing told.
+        yield* (yield* CommitCoordinator).commit(
+          ReconcileRows.placeRunLines({
+            unitId: unit.id,
+            containerId: String(run?.[0]),
+            generation: 1,
+            span: { firstSeq: 1, lastSeq: 1 },
+          }),
+        );
+        const after = yield* Queue.clear(live);
+        assert.deepStrictEqual(after, []);
+      }),
+    ),
   );
 
   it.effect("ends a run that ended unseen where the next run's own lines start", () =>
