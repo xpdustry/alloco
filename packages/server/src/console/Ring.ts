@@ -13,6 +13,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 
 import { ConsoleRingError } from "./Errors.ts";
@@ -91,7 +92,7 @@ interface UnitRing {
   readonly segments: Array<Segment>;
   nextSeq: number;
   lastAt: number;
-  readonly lock: LockOrder.Mutex;
+  readonly lock: Lease.Mutex<typeof LockOrder.Locks.ringUnit>;
   /** Set when the ring directory failed to open; lines continue numbering in memory only. */
   readonly broken: ConsoleRingError | undefined;
 }
@@ -170,7 +171,7 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const segmentBytes = Math.min(options.segmentBytes ?? DEFAULT_SEGMENT_BYTES, maxBytes);
   const units = new Map<string, UnitRing>();
-  const opening = yield* LockOrder.mutex(LockOrder.Locks.ringOpening);
+  const opening = yield* Lease.mutex(LockOrder.Locks.ringOpening);
 
   const failure =
     (unitId: string, operation: string) =>
@@ -224,13 +225,13 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     const resumed =
       last === undefined ? { nextSeq: 1, lastAt: 0 } : yield* recover(unitId, dir, last);
     if (last !== undefined) last.lastAt = resumed.lastAt;
-    const lock = yield* LockOrder.mutex(LockOrder.Locks.ringUnit, unitId);
+    const lock = yield* Lease.mutex(LockOrder.Locks.ringUnit, unitId);
     const unit: UnitRing = { dir, segments, ...resumed, lock, broken: undefined };
     return unit;
   });
 
   const unopened = (unitId: string, broken: ConsoleRingError) =>
-    Effect.map(LockOrder.mutex(LockOrder.Locks.ringUnit, unitId), (lock): UnitRing => ({
+    Effect.map(Lease.mutex(LockOrder.Locks.ringUnit, unitId), (lock): UnitRing => ({
       dir: `${options.dir}/${unitId}`,
       segments: [],
       nextSeq: 1,
@@ -240,7 +241,7 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     }));
 
   const unitOf = (unitId: string) =>
-    opening.withPermit(
+    opening.use(() =>
       Effect.suspend(() => {
         const known = units.get(unitId);
         if (known !== undefined) return Effect.succeed(known);
@@ -390,7 +391,7 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
 
   const append: Ring["append"] = (unitId, drafts) =>
     Effect.flatMap(unitOf(unitId), (unit) =>
-      unit.lock.withPermit(
+      unit.lock.use(() =>
         Effect.gen(function* () {
           if (drafts.length === 0) return { lines: [], failure: undefined };
           const at = yield* Clock.currentTimeMillis;
@@ -448,7 +449,7 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     ) => Effect.Effect<A, ConsoleRingError, never>,
   ) =>
     Effect.flatMap(Effect.flatMap(unitOf(unitId), usable), (unit) =>
-      unit.lock.withPermit(
+      unit.lock.use(() =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           yield* pruneLocked(unitId, unit, now);
@@ -520,20 +521,20 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
 
   const prune: Ring["prune"] = (unitId) =>
     Effect.flatMap(Effect.flatMap(unitOf(unitId), usable), (unit) =>
-      unit.lock.withPermit(
+      unit.lock.use(() =>
         Effect.flatMap(Clock.currentTimeMillis, (now) => pruneLocked(unitId, unit, now)),
       ),
     );
 
   const removeRing = (unitId: string) =>
-    opening.withPermit(
+    opening.use(() =>
       Effect.gen(function* () {
         const remove = fs
           .remove(`${options.dir}/${unitId}`, { recursive: true, force: true })
           .pipe(Effect.mapError(failure(unitId, "prune")));
         const known = units.get(unitId);
         if (known === undefined) return yield* remove;
-        yield* known.lock.withPermit(remove);
+        yield* known.lock.use(() => remove);
         units.delete(unitId);
       }),
     );
