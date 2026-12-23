@@ -80,13 +80,17 @@ function BannerCounts({ summaries }: { readonly summaries: ReadonlyArray<Summary
   const running = units.filter(isRunning).length;
   const issues = units.filter(needsAttention);
   const stopped = units.filter(stoppedOnPurpose).length;
+  // The total only when the counts shown leave some servers out, building or stopped among issues.
+  const shown = running + (issues.length > 0 ? issues.length : stopped);
+  const of = shown < units.length ? ` of ${units.length}` : "";
   if (units.length === 0 && failed === 0 && loading === 0) return "No servers yet";
   return (
     <>
       {units.length > 0 ? (
         <span className="inline-flex items-center gap-1.5">
           <StatusDot tone={running > 0 ? "ok" : "idle"} className="size-1.5" />
-          {running} of {units.length} running
+          {running}
+          {of} running
         </span>
       ) : null}
       {issues.length > 0 ? (
