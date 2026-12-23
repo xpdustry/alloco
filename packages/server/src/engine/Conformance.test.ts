@@ -3,6 +3,7 @@
  * runs. Its other half runs the same cases over Docker (`app/docker-labs/Conformance.docker.test.ts`).
  */
 import { layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import * as FakeEngine from "./FakeEngine.ts";
@@ -16,6 +17,8 @@ const subject = Effect.gen(function* () {
   const control = yield* FakeEngine.FakeEngineControl;
   yield* control.addImage(IMAGE);
   return {
+    target: "fake",
+    capabilities: new Set(["evidence", "replay", "restartingState"]),
     image: IMAGE,
     prefix: "conformance",
     processes: {
@@ -25,12 +28,21 @@ const subject = Effect.gen(function* () {
       print: (id, stream, text) =>
         control.writeOutput(id, { stream, chunk: encoder.encode(`${text}\n`) }),
       exhaustMemory: (id) => control.exit(id, { exitCode: 137, oomKilled: true }),
-      reportedOom: () => Effect.succeed({ oomKilled: true, actions: ["oom", "die"] }),
-      restart: control.restart,
     },
+    observe: {
+      reportedOom: () => Effect.succeed({ oomKilled: true, actions: ["oom", "die"] }),
+    },
+    faults: { restart: control.restart },
   } satisfies TestConformance.Subject;
 });
 
+// A case the fake need not pass is not registered: nothing here may pass by skipping.
+const required = Arr.filter(TestConformance.cases, (each) =>
+  TestConformance.requiredOn(each, { target: "fake" }),
+);
+
 layer(FakeEngine.layer(), { buildPerTest: true })("engine conformance: FakeEngine", (it) => {
-  it.effect.each(TestConformance.cases)("$name", (each) => Effect.flatMap(subject, each.run));
+  it.effect.each(required)("$name", (each) =>
+    Effect.flatMap(subject, (made) => TestConformance.qualify(each, made)),
+  );
 });
