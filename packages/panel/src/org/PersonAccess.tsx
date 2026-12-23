@@ -1,5 +1,5 @@
 import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
-import { Box, Building2, Folder, Server } from "lucide-react";
+import { Box, Building2, ChevronRight, Folder, Server } from "lucide-react";
 import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -63,20 +63,29 @@ export function GrantRole({ grant }: { readonly grant: Grant }) {
   );
 }
 
-/** A grant's role by name, leading to it for whoever may read the roles of where it is held. */
+/** A grant's role by icon and name, leading to it for whoever may read the roles of where it is held. */
 function RoleName({ grant }: { readonly grant: Grant }) {
   const home = grant.place.kind === "node" ? NODE_HOME : grant.place.org;
   const read = useCapability({ action: "role.list", targets: homeTargets(home) });
   // A role the list does not name is gone: there is nothing to open.
   if (grant.role === undefined || !read.allowed) {
-    return <span className="min-w-0 wrap-anywhere">{roleName(grant)}</span>;
+    return (
+      <>
+        <GrantRole grant={grant} />
+        <span className="min-w-0 wrap-anywhere">{roleName(grant)}</span>
+      </>
+    );
   }
   return (
     <Link
       to={rolePath(home, grant.membership.roleId)}
-      className="touch-pad min-w-0 rounded-sm wrap-anywhere underline decoration-muted-foreground/50 underline-offset-4 focus-ring hover:decoration-foreground"
+      className="group/role touch-pad flex min-w-0 items-center gap-1.5 rounded-sm focus-ring"
     >
-      {roleName(grant)}
+      <GrantRole grant={grant} />
+      <span className="min-w-0 wrap-anywhere underline-offset-2 group-hover/role:underline">
+        {roleName(grant)}
+      </span>
+      <ChevronRight aria-hidden className="-ml-1 size-3.5 shrink-0 text-muted-foreground" />
     </Link>
   );
 }
@@ -150,7 +159,6 @@ export function PersonAccess({
                   </span>
                   {/* A long role goes under a long place on a narrow screen, rather than squeeze it. */}
                   <span className="flex min-w-0 items-center gap-1.5 text-xs @max-md/person:basis-full @md/person:ml-auto">
-                    <GrantRole grant={grant} />
                     <RoleName grant={grant} />
                   </span>
                 </span>
@@ -244,7 +252,7 @@ function Holds({
           )}
         </p>
         {count === total ? null : (
-          <Button size="sm" className="shrink-0" onClick={() => setAll(!all)}>
+          <Button size="toolbar" className="touch-target shrink-0" onClick={() => setAll(!all)}>
             {all ? "Show held only" : "Show all"}
           </Button>
         )}
