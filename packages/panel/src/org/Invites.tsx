@@ -752,12 +752,11 @@ function InviteForm({
     mode,
     activeScopes,
   } = useInviteSelection(home, fixedScope);
-  // Asked where the invite lands first: each other place still answers for itself below.
-  const lands = activeScopes[0] ?? homeScope(home);
+  const lands = activeScopes.length === 0 ? [homeScope(home)] : activeScopes;
   const roles =
     useGrantable(
       listed,
-      (role) => ({ action: "invite.create", targets: { scope: lands, role } }),
+      (role) => lands.map((scope) => ({ action: "invite.create", targets: { scope, role } })),
       roleId,
     ) ?? listed;
   const current = roles.find((role) => role.id === roleId);

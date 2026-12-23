@@ -61,7 +61,7 @@ export function AddMemberDialog({
   const roles =
     useGrantable(
       assignable,
-      (each) => ({ action: "member.grant", targets: { scope, role: each } }),
+      (each) => [{ action: "member.grant", targets: { scope, role: each } }],
       roleId,
     ) ?? [];
   const picked = roles.find((item) => item.id === roleId);

@@ -280,6 +280,48 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
     ),
   );
 
+  it.effect("refuses limits checked as unchanged once someone else has lowered them", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const paper = yield* created(node, { ...game(node), start: false });
+        if (paper.recipeId === null) return yield* Effect.die("a game from a recipe");
+        const { next } = yield* moreRecipes(node, paper.recipeId);
+        const minted = yield* node
+          .send("/v1/me/tokens", {
+            method: "POST",
+            cookie: node.cookie,
+            json: {
+              expiresAt: null,
+              name: "editor",
+              grants: Arr.map(["settings.write", "power.update"], (permission) => ({
+                scope: Access.unitScope(paper.id),
+                permission,
+              })),
+            },
+          })
+          .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+        const lowered = { ...paper.limits, cpuMillis: 250 };
+        const changes = yield* UnitChanges;
+        // Asks for the revision the owner is about to make, with the limits as they are now.
+        const raced = yield* changes
+          .update(
+            { kind: "token", id: minted.token.id },
+            paper.id,
+            { revision: paper.revision + 1, recipeRevisionId: next, limits: paper.limits },
+            () =>
+              changes
+                .update(node.admin, paper.id, { revision: paper.revision, limits: lowered })
+                .pipe(Effect.orDie, Effect.asVoid),
+          )
+          .pipe(Effect.flip);
+        assert.strictEqual(raced._tag, "Conflict");
+        const after = yield* unitOf(node, paper.id);
+        assert.deepStrictEqual(after.limits, lowered);
+      }),
+    ),
+  );
+
   it.effect("keeps a Safe Host on a project at most what it holds, on itself and on others", () =>
     booted(
       Effect.gen(function* () {

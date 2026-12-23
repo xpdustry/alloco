@@ -12,12 +12,13 @@ import * as Rows from "../Rows.ts";
  *   take it away now, alone.
  * - Maintainer does not: it is for looking after someone else's servers, and what spends their
  *   budget was always to stay the owner's.
- * - A token granted settings on a place, with no role, holds `servers.resize` there too. One that
- *   follows a role holds what the role does.
+ * - A token granted settings on a place, with no role, holds `servers.resize` there too: by name,
+ *   or by `console.exec`, which brings them. One that follows a role holds what the role does.
  *
  * Frozen as the catalog stood: a later change to it must not rewrite what a grant of this time held.
  */
 const WRITE = "settings.write";
+const EXEC = "console.exec";
 const RESIZE = "servers.resize";
 const MAINTAINER_ROLE_ID = "rol_00000000000000000000000008";
 
@@ -83,6 +84,7 @@ export const migration = Effect.gen(function* () {
   }
   yield* sql`
     INSERT OR IGNORE INTO token_grant (token_id, scope, permission, created_at)
-    SELECT token_id, scope, ${RESIZE}, created_at FROM token_grant WHERE permission = ${WRITE}
+    SELECT token_id, scope, ${RESIZE}, created_at FROM token_grant
+    WHERE permission IN (${WRITE}, ${EXEC})
   `;
 });

@@ -27,7 +27,7 @@ import * as BuildRows from "#builds/BuildRows.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
 import { fetchProject } from "#catalog/Projects.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
-import { callerSees, insertPort, insertUnit, refuseDependants } from "#catalog/Units.ts";
+import { callerSees, insertPort, insertUnit, refuseDependants, staleUnit } from "#catalog/Units.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import type { EngineOffline } from "#engine/Errors.ts";
@@ -612,12 +612,17 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
 
   const applyFresh = Effect.fn("UnitChanges.applyFresh")(function* (
     principal: PrincipalLoader.Principal,
-    unitId: Ids.UnitId,
+    checked: Catalog.Unit,
     input: Catalog.UnitUpdate,
     values: ReadonlyArray<StoredVariable>,
     operationId: Ids.OperationId | null,
   ) {
-    const current = yield* fetchUnit(unitId);
+    const current = yield* fetchUnit(checked.id);
+    // What the edit takes was read off `checked`: limits it leaves alone there may be a resize
+    // of the server as someone else has saved it since.
+    if (current.unit.revision !== checked.revision) {
+      return yield* staleUnit(current.unit, checked.revision);
+    }
     const plan = yield* UnitEdits.planEdit(current, input, values);
     const now = yield* Clock.currentTimeMillis;
     const { actor } = yield* PrincipalLoader.loadSubject(principal, now);
@@ -784,10 +789,13 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         steps,
         write: (operationId) =>
           staged
-            ? Effect.as(checkOnly(applyFresh(principal, unitId, request, values, operationId)), [])
+            ? Effect.as(
+                checkOnly(applyFresh(principal, located.unit, request, values, operationId)),
+                [],
+              )
             : Effect.andThen(
                 Locks.assertUnlocked(volumeLocks),
-                applyFresh(principal, unitId, request, values, operationId),
+                applyFresh(principal, located.unit, request, values, operationId),
               ),
       },
       ready,

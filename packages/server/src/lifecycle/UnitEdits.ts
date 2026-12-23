@@ -22,7 +22,13 @@ import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/Organisation
 import { checkedBy } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located, processInput, sameProcess } from "#catalog/UnitRows.ts";
-import { type RecordUpdate, type Sees, staleUnit, updateRecord } from "#catalog/Units.ts";
+import {
+  type RecordUpdate,
+  sameUnits,
+  type Sees,
+  staleUnit,
+  updateRecord,
+} from "#catalog/Units.ts";
 import { resourceChanged } from "#events/Drafts.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
@@ -465,8 +471,8 @@ const limitsDetail = (was: Catalog.UnitLimits, now: Catalog.UnitLimits | undefin
 };
 
 /**
- * What an edit changed, for history: names, limits, revisions and the image as they were and are,
- * and only that the rest changed. Never a value: those may be secret.
+ * What an edit changed, for history: names, limits and revisions as they were and are, and only
+ * that the rest changed. Activity is read without `settings.read`: no image, and never a value.
  */
 const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
   plan: EditPlan,
@@ -489,11 +495,12 @@ const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
     // A move brings its revision's process: the revision says it.
     if (!plan.moved) detail["process"] = true;
     if (image !== null && plan.before !== null && image !== plan.before.image) {
-      detail["image"] = image;
-      detail["wasImage"] = plan.before.image;
+      detail["image"] = true;
     }
   }
-  if (input.startsAfter !== undefined) detail["startOrder"] = true;
+  if (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter)) {
+    detail["startOrder"] = true;
+  }
   if (plan.mounts !== null) detail["mounts"] = true;
   return detail;
 });

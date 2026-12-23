@@ -37,7 +37,7 @@ function EditAccess({
   const grantable =
     useGrantable(
       roles,
-      (role) => ({ action: "member.update", targets: { resource: membership.id, role, scope } }),
+      (role) => [{ action: "member.update", targets: { resource: membership.id, role, scope } }],
       roleId,
     ) ?? roles;
   return (

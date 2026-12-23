@@ -277,6 +277,12 @@ describe("PeopleTab", () => {
       if (found === undefined) throw new Error("no option yet");
       return found;
     });
+    // The node refuses this reader every role: only the one held is still named.
+    await until(() =>
+      expect(
+        [...document.body.querySelectorAll("[role=option]")].map((each) => each.textContent),
+      ).toEqual(["No node role", "Access keeper"]),
+    );
     await act(async () => option.click());
     await until(() => expect(dialog()?.textContent).toContain(none));
   });

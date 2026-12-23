@@ -498,7 +498,7 @@ export interface RecordUpdate {
 const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
   a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
 
-const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) => {
+export const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) => {
   const left = Arr.dedupe(a);
   const right = Arr.dedupe(b);
   return left.length === right.length && Arr.every(left, (unit) => right.includes(unit));

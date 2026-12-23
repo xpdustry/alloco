@@ -34,17 +34,23 @@ export const useAssignable = (
 };
 
 /**
- * Of `roles`, those the node lets the reader give where `checkOf` asks: nobody hands out more than
- * they hold, so a role above theirs is not offered. All of them until the node answers, so the
+ * Of `roles`, those the node lets the reader give everywhere `checksOf` asks: nobody hands out more
+ * than they hold, so a role above theirs is not offered. All of them until the node answers, so the
  * field never empties while it does; `picked` stays, so the field still names what is chosen.
  */
 export const useGrantable = <R extends Named>(
   roles: ReadonlyArray<R> | undefined,
-  checkOf: (role: string) => Schemas["Check"],
+  checksOf: (role: string) => ReadonlyArray<Schemas["Check"]>,
   picked: string,
 ): ReadonlyArray<R> | undefined => {
-  const gates = useCapabilities((roles ?? []).map((role) => checkOf(role.id)));
-  return roles?.filter((role, index) => role.id === picked || gates[index]?.state !== "denied");
+  const asked = (roles ?? []).flatMap((role) =>
+    checksOf(role.id).map((check) => ({ role: role.id, check })),
+  );
+  const gates = useCapabilities(asked.map(({ check }) => check));
+  const refused = new Set(
+    asked.flatMap(({ role }, index) => (gates[index]?.state === "denied" ? [role] : [])),
+  );
+  return roles?.filter((role) => role.id === picked || !refused.has(role.id));
 };
 
 export const roleOptions = (roles: ReadonlyArray<Named>, home: RoleHome = "org"): Options =>

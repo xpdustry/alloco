@@ -119,6 +119,14 @@ const limitLine = (label: string, was: unknown, now: unknown, shown: (value: num
   return from === null || to === null ? [] : [`${label} ${shown(from)} → ${shown(to)}`];
 };
 
+/** Sizes as they read everywhere, or in whole MiB where that would show no change. */
+const memoryOf = (detail: Detail) => {
+  const rounded = (mib: number) => Bytes.format(mib * Bytes.MiB);
+  const same =
+    rounded(count(detail["wasMemoryMiB"]) ?? 0) === rounded(count(detail["memoryMiB"]) ?? 0);
+  return same ? (mib: number) => `${mib} MiB` : rounded;
+};
+
 const coresOf = (millis: number) => {
   const cores = millis / 1000;
   return `${cores} ${cores === 1 ? "core" : "cores"}`;
@@ -128,8 +136,6 @@ const coresOf = (millis: number) => {
 const updateNote = (detail: Detail) => {
   const name = text(detail["name"]);
   const wasName = text(detail["wasName"]);
-  const image = text(detail["image"]);
-  const wasImage = text(detail["wasImage"]);
   const revision = count(detail["revision"]);
   const wasRevision = count(detail["wasRevision"]);
   const lines = [
@@ -137,9 +143,7 @@ const updateNote = (detail: Detail) => {
       ? []
       : [wasName === null ? `Renamed to ${name}` : `Renamed from ${wasName} to ${name}`]),
     ...limitLine("CPU", detail["wasCpuMillis"], detail["cpuMillis"], coresOf),
-    ...limitLine("Memory", detail["wasMemoryMiB"], detail["memoryMiB"], (mib) =>
-      Bytes.format(mib * Bytes.MiB),
-    ),
+    ...limitLine("Memory", detail["wasMemoryMiB"], detail["memoryMiB"], memoryOf(detail)),
     ...limitLine("Processes", detail["wasPidsLimit"], detail["pidsLimit"], String),
     ...(revision === null
       ? []
@@ -148,8 +152,8 @@ const updateNote = (detail: Detail) => {
             ? `Moved to revision ${revision}`
             : `Moved from revision ${wasRevision} to ${revision}`,
         ]),
-    ...(image !== null && wasImage !== null
-      ? [`Image ${wasImage} → ${image}`]
+    ...(detail["image"] === true
+      ? ["Changed its image"]
       : detail["process"] === true
         ? ["Changed its process"]
         : []),

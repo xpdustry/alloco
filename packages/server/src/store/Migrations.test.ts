@@ -1468,7 +1468,8 @@ keyPatches:
           VALUES ('tok_00000000000000000000000009', '${ada}', 'ci', 'h', 1, NULL)`);
         db.exec(`INSERT INTO token_grant (token_id, scope, permission, created_at)
           VALUES ('tok_00000000000000000000000009', 'org:${acme}', 'settings.write', 1),
-            ('tok_00000000000000000000000009', 'org:${acme}', 'files.read', 1)`);
+            ('tok_00000000000000000000000009', 'org:${acme}', 'files.read', 1),
+            ('tok_00000000000000000000000009', 'node', 'console.exec', 1)`);
       });
 
       yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
@@ -1491,13 +1492,15 @@ keyPatches:
       assert.deepStrictEqual(
         rowsOf(
           file,
-          `SELECT permission FROM token_grant WHERE token_id = 'tok_00000000000000000000000009'
-           ORDER BY permission`,
+          `SELECT scope, permission FROM token_grant
+           WHERE token_id = 'tok_00000000000000000000000009' ORDER BY scope, permission`,
         ),
         [
-          { permission: "files.read" },
-          { permission: "servers.resize" },
-          { permission: "settings.write" },
+          { scope: "node", permission: "console.exec" },
+          { scope: "node", permission: "servers.resize" },
+          { scope: `org:${acme}`, permission: "files.read" },
+          { scope: `org:${acme}`, permission: "servers.resize" },
+          { scope: `org:${acme}`, permission: "settings.write" },
         ],
       );
     }),
