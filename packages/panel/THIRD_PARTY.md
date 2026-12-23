@@ -55,11 +55,21 @@ SOFTWARE.
 ## Simple Icons
 
 `src/ui/BrandIcons.tsx` carries the marks of Cloudflare, Discord, Git, GitHub, GitLab, Codeberg, Docker, the
-Open Containers Initiative, MinIO, Backblaze, MariaDB, PostgreSQL and Uptime Kuma as drawn by Simple Icons 16.41.0
+Open Containers Initiative, MinIO, Backblaze, MariaDB and Uptime Kuma as drawn by Simple Icons 16.41.0
 (https://simpleicons.org, https://github.com/simple-icons/simple-icons), released under CC0 1.0
 Universal. The Git logo is by Jason Long, licensed under CC BY 3.0
 (https://creativecommons.org/licenses/by/3.0/). The marks are trademarks of their owners and name
 the service an integration connects to or the software a recipe runs; they imply no endorsement.
+
+## PostgreSQL logo
+
+`src/recipes/marks/postgresql.svg` is the Slonik in its colour form, `PostgreSQL_logo.3colors.svg`
+from https://wiki.postgresql.org/wiki/Logo, unmodified. It is not under this repository's licence
+but under the PostgreSQL trademark policy (https://www.postgresql.org/about/policies/trademarks/),
+which asks that it is not modified. Keep the file as it is.
+
+Postgres, PostgreSQL and the Slonik Logo are trademarks or registered trademarks of the PostgreSQL
+Community Association of Canada, and used with their permission.
 
 ## PaperMC logos
 

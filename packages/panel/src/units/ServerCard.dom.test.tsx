@@ -108,6 +108,46 @@ describe("ServerCard", () => {
     expect(primaryAddress([domain, redirect])).toBe(redirect);
   });
 
+  it("shows the icon its recipe names, and the kind's look for none, a newer one or a hidden recipe", async () => {
+    const recipe = (id: string, icon: string): Schemas["Recipe"] => ({
+      id,
+      slug: id,
+      name: id,
+      shareGroups: [],
+      builtIn: true,
+      latestRevision: {
+        id: `rev_${id}`,
+        recipeId: id,
+        number: 1,
+        hash: "h1",
+        createdAt: "2026-12-01T00:00:00Z",
+        yaml: `slug: ${id}\nname: ${id}\nicon: ${icon}\n`,
+      },
+      revision: 1,
+      createdAt: "2026-12-01T00:00:00Z",
+    });
+    const client = createQueryClient({ retryDelay: 0 });
+    client.setQueryData(keys.recipes, {
+      cursor: "c1",
+      recipes: [recipe("rcp_terraria", "terraria"), recipe("rcp_newer", "from-a-newer-panel")],
+    });
+    const cards = ["rcp_terraria", "rcp_newer", "rcp_hidden", null].map((recipeId) =>
+      server(`unt_${recipeId}`, { kind: "game", recipeId }),
+    );
+    const host = await mount(
+      <>
+        {cards.map((unit) => (
+          <ServerCard key={unit.id} org={ORG} unit={unit} />
+        ))}
+      </>,
+      client,
+    );
+    expect([...host.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual([
+      expect.stringContaining("terraria"),
+    ]);
+    expect(host.querySelectorAll('[class~="bg-tone-game/12"]')).toHaveLength(3);
+  });
+
   it("emphasises high CPU and memory independently in compact rows until usage drops", async () => {
     const unit = server("unt_pressure");
     feed(unit.id, 0, { cpuCores: 1.5, memoryBytes: 1.9 * Bytes.GiB });

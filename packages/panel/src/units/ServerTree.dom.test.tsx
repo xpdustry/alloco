@@ -1,6 +1,8 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { createQueryClient } from "../api/queryClient.ts";
 import { press, rooted, setMobile, typed, unmountRoots } from "../test/dom.ts";
 import { projectRow, testUnit } from "../test/fixtures.ts";
 import { ServerTree } from "./ServerTree.tsx";
@@ -28,7 +30,13 @@ const mount = async (start: ReadonlyArray<string>, shown = groups) => {
     );
   }
   const host = document.body.appendChild(document.createElement("div"));
-  await act(async () => rooted(host).render(<Harness />));
+  await act(async () =>
+    rooted(host).render(
+      <QueryClientProvider client={createQueryClient()}>
+        <Harness />
+      </QueryClientProvider>,
+    ),
+  );
   const fold = (project: string) =>
     [...host.querySelectorAll("button[aria-expanded]")].find((each) =>
       each.textContent?.startsWith(project),
