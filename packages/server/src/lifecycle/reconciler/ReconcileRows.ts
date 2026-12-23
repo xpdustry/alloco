@@ -558,6 +558,15 @@ export interface ObservedState {
   readonly runId?: Ids.RunId | null | undefined;
 }
 
+const stateEvent = (observed: ObservedState): Events.EventDraft => ({
+  type: "unit.state",
+  at: DateTime.makeUnsafe(observed.at),
+  scope: Access.unitScope(observed.unitId),
+  resourceId: observed.unitId,
+  revision: null,
+  data: { state: observed.state, cause: observed.cause },
+});
+
 export const writeState = Effect.fn("ReconcileRows.writeState")(function* (
   observed: ObservedState,
 ) {
@@ -568,15 +577,7 @@ export const writeState = Effect.fn("ReconcileRows.writeState")(function* (
       observed_run_id = ${observed.runId === undefined ? sql`observed_run_id` : observed.runId}
     WHERE id = ${observed.unitId}
   `;
-  const event: Events.EventDraft = {
-    type: "unit.state",
-    at: DateTime.makeUnsafe(observed.at),
-    scope: Access.unitScope(observed.unitId),
-    resourceId: observed.unitId,
-    revision: null,
-    data: { state: observed.state, cause: observed.cause },
-  };
-  return event;
+  return stateEvent(observed);
 });
 
 const CurrentState = Schema.Struct({
@@ -774,6 +775,8 @@ export const record = Effect.fn("ReconcileRows.record")(function* (recording: Re
     yield* SqlClient.SqlClient.use(
       (sql) => sql`UPDATE unit SET observed_unconfirmed = 0 WHERE id = ${unitId}`,
     );
+    // Readers showed it unknown since boot: confirmed, it reads as its state again.
+    events.push(stateEvent({ unitId, state: before.rows.state, cause: before.rows.cause, at }));
   }
   if (plan.wanted !== null) yield* setWanted(unitId, plan.wanted, at);
   if (plan.closeIntent) yield* endStopIntents(unitId, at);
