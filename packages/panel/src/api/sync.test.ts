@@ -1,0 +1,380 @@
+/**
+ * What the event stream promises a screen, checked against a fake node whose every read answers
+ * with the cursor it was read at: once the events, reads and clicks stop, every query on screen
+ * holds data read at or after the newest event aimed at it, and no Load more is lost.
+ */
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Schemas } from "./client.ts";
+import { applyEvent } from "./events.ts";
+import { keys } from "./keys.ts";
+
+const UNIT = "unt_01";
+const PROJECT = "prj_01";
+const AT = "2026-12-20T00:00:00.000Z";
+
+/** The views of one server a screen can hold, and whether each is a list of pages. */
+const VIEWS = {
+  unit: { key: keys.unit(UNIT), paged: false },
+  list: { key: keys.units(PROJECT), paged: false },
+  runs: { key: keys.unitRuns(UNIT), paged: true },
+  operations: { key: [...keys.operations(`unit:${UNIT}`), "all"], paged: true },
+  stuck: { key: [...keys.operations(`project:${PROJECT}`), "needs_attention"], paged: true },
+  history: { key: [...keys.history(`unit:${UNIT}`), {}], paged: true },
+} as const satisfies Record<string, { readonly key: QueryKey; readonly paged: boolean }>;
+type View = keyof typeof VIEWS;
+const NAMES: ReadonlyArray<View> = ["unit", "list", "runs", "operations", "stuck", "history"];
+
+const PAGES = 3;
+
+const KINDS = ["unit.state", "operation.changed", "operation.failed", "history.appended"] as const;
+type Kind = (typeof KINDS)[number];
+
+/** The views each event changes on the node: what the panel must show at or past it. */
+const AIMED: Readonly<Record<Kind, ReadonlyArray<View>>> = {
+  "unit.state": ["unit", "list", "runs"],
+  "operation.changed": ["unit", "list", "operations", "stuck"],
+  "operation.failed": ["unit", "list", "operations", "stuck"],
+  "history.appended": ["history"],
+};
+
+const eventOf = (kind: Kind, seq: number): Extract<Schemas["Event"], { readonly id: string }> => {
+  const common = { id: `b1:${seq}`, at: AT, revision: null } as const;
+  switch (kind) {
+    case "unit.state":
+      return {
+        ...common,
+        type: "unit.state",
+        resourceId: UNIT,
+        scope: `unit:${UNIT}`,
+        data: { state: "running", cause: null },
+      };
+    case "operation.changed":
+    case "operation.failed":
+      return {
+        ...common,
+        type: "operation.changed",
+        resourceId: "op_01",
+        scope: `unit:${UNIT}`,
+        data: {
+          state: kind === "operation.failed" ? "failed" : "done",
+          currentStep: null,
+          steps: [],
+        },
+      };
+    case "history.appended":
+      return {
+        ...common,
+        type: "history.appended",
+        resourceId: null,
+        scope: `unit:${UNIT}`,
+        data: { entryId: "his_01" },
+      };
+  }
+};
+
+interface Read {
+  readonly view: View;
+  readonly page: number;
+  /** The node's newest event when the request left: its answer is read at or after it. */
+  readonly from: number;
+  readonly answer: (at: number) => void;
+}
+
+interface Page {
+  readonly cursor: string;
+  readonly page: number;
+  readonly nextBefore: number | null;
+}
+
+const seqOf = (cursor: string) => Number(cursor.slice(cursor.indexOf(":") + 1));
+
+/** A node, a panel's query cache and the observers of the views on its screen. */
+const panel = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
+  });
+  const node = { seq: 1, aborted: 0, requests: 0 };
+  const waiting: Array<Read> = [];
+  const newest = new Map<View, number>();
+  const clicks = new Map<View, number>();
+  const observers = new Map<View, QueryObserver<Page>>();
+  const lists = new Map<
+    View,
+    InfiniteQueryObserver<Page, Error, { pages: Array<Page> }, QueryKey, number>
+  >();
+  const stops: Array<() => void> = [];
+
+  const drop = (read: Read) => {
+    const at = waiting.indexOf(read);
+    if (at !== -1) waiting.splice(at, 1);
+  };
+
+  const ask =
+    (view: View) =>
+    ({ signal, pageParam }: { signal: AbortSignal; pageParam?: unknown }) =>
+      new Promise<Page>((resolve, reject) => {
+        node.requests += 1;
+        const page = typeof pageParam === "number" ? pageParam : 1;
+        const read: Read = {
+          view,
+          page,
+          from: node.seq,
+          answer: (at) =>
+            resolve({ cursor: `b1:${at}`, page, nextBefore: page < PAGES ? page + 1 : null }),
+        };
+        waiting.push(read);
+        signal.addEventListener("abort", () => {
+          node.aborted += 1;
+          drop(read);
+          reject(signal.reason);
+        });
+      });
+
+  const mount = (view: View) => {
+    if (observers.has(view) || lists.has(view)) return;
+    const { key, paged } = VIEWS[view];
+    if (paged) {
+      const list = new InfiniteQueryObserver<Page, Error, { pages: Array<Page> }, QueryKey, number>(
+        client,
+        {
+          queryKey: key,
+          initialPageParam: 1,
+          getNextPageParam: (last) => last.nextBefore ?? undefined,
+          queryFn: ask(view),
+        },
+      );
+      lists.set(view, list);
+      stops.push(list.subscribe(() => undefined));
+    } else {
+      const observer = new QueryObserver<Page>(client, { queryKey: key, queryFn: ask(view) });
+      observers.set(view, observer);
+      stops.push(observer.subscribe(() => undefined));
+    }
+  };
+
+  const emit = (kind: Kind) => {
+    node.seq += 1;
+    for (const view of AIMED[kind]) newest.set(view, node.seq);
+    const event = eventOf(kind, node.seq);
+    applyEvent(client, event.type, event);
+  };
+
+  /** Load more on a list that shows the button, as the screen does: it hides while a page loads. */
+  const click = (view: View) => {
+    const list = lists.get(view);
+    if (list === undefined) return false;
+    const result = list.getCurrentResult();
+    if (!result.hasNextPage || result.isFetchingNextPage || result.data === undefined) return false;
+    clicks.set(view, Math.max(clicks.get(view) ?? 1, result.data.pages.length + 1));
+    void list.fetchNextPage();
+    return true;
+  };
+
+  const land = async (read: Read, at: number) => {
+    drop(read);
+    read.answer(at);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  /** Answers everything still asked, read now, and lets every timer run, until nothing moves. */
+  const settle = async () => {
+    for (let round = 0; round < 200; round += 1) {
+      await vi.advanceTimersByTimeAsync(1000);
+      if (waiting.length === 0) return;
+      // Landing a read takes it off the list, so walk a copy.
+      for (const read of waiting.slice()) await land(read, node.seq);
+    }
+    throw new Error("the panel never stops reading");
+  };
+
+  const cursorsOf = (view: View): ReadonlyArray<number> => {
+    const list = lists.get(view)?.getCurrentResult().data;
+    const one = observers.get(view)?.getCurrentResult().data;
+    const pages = list === undefined ? (one === undefined ? [] : [one]) : list.pages;
+    return pages.map((page) => seqOf(page.cursor));
+  };
+
+  /** Every view on screen read at or past the newest event aimed at it, with every page asked for. */
+  const problems = () => {
+    const found: Array<string> = [];
+    for (const view of mounted()) {
+      const cursors = cursorsOf(view);
+      const oldest = Math.min(...cursors);
+      const wanted = newest.get(view) ?? 0;
+      if (cursors.length === 0) found.push(`${view} holds nothing`);
+      else if (oldest < wanted) found.push(`${view} read at ${oldest}, behind event ${wanted}`);
+      const asked = clicks.get(view) ?? 1;
+      if (cursors.length < Math.min(asked, PAGES)) {
+        found.push(`${view} shows ${cursors.length} pages of the ${asked} asked for`);
+      }
+    }
+    return found;
+  };
+
+  const mounted = () => [...observers.keys(), ...lists.keys()];
+
+  const end = () => {
+    for (const stop of stops) stop();
+    client.clear();
+  };
+
+  return {
+    client,
+    node,
+    waiting,
+    mounted,
+    mount,
+    emit,
+    click,
+    land,
+    settle,
+    cursorsOf,
+    problems,
+    end,
+  };
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("a screen kept by the stream", () => {
+  it("reads a server's list again for an operation whatever its kind, as a backup that clears a failed setup", async () => {
+    const screen = panel();
+    screen.mount("list");
+    await screen.settle();
+    screen.emit("operation.changed");
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    screen.end();
+  });
+
+  it("reads again a filtered operation list whose first read was out when the operation changed", async () => {
+    const screen = panel();
+    screen.mount("stuck");
+    const first = screen.waiting[0];
+    screen.emit("operation.changed");
+    if (first !== undefined) await screen.land(first, first.from);
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    screen.end();
+  });
+
+  it("reads a server's views again when its setup fails a second time, with another reason", async () => {
+    const screen = panel();
+    screen.mount("unit");
+    screen.mount("list");
+    await screen.settle();
+    screen.emit("operation.failed");
+    await screen.settle();
+    screen.emit("operation.failed");
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    screen.end();
+  });
+
+  it("reads again a first load that left before the event and answers after it", async () => {
+    const screen = panel();
+    screen.mount("unit");
+    const first = screen.waiting[0];
+    screen.emit("unit.state");
+    if (first !== undefined) await screen.land(first, first.from);
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    expect(screen.cursorsOf("unit")).toEqual([2]);
+    screen.end();
+  });
+
+  it("keeps the page asked for and reads every page anew, for an event during Load more", async () => {
+    const screen = panel();
+    screen.mount("runs");
+    await screen.settle();
+    expect(screen.click("runs")).toBe(true);
+    const more = screen.waiting[0];
+    screen.emit("unit.state");
+    if (more !== undefined) await screen.land(more, more.from);
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    expect(screen.cursorsOf("runs")).toHaveLength(2);
+    screen.end();
+  });
+
+  it("reads the first pages anew when Load more cuts short the refetch an event started", async () => {
+    const screen = panel();
+    screen.mount("runs");
+    await screen.settle();
+    screen.emit("unit.state");
+    expect(screen.click("runs")).toBe(true);
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    expect(screen.cursorsOf("runs")).toHaveLength(2);
+    screen.end();
+  });
+});
+
+/** Mulberry32: the same seed always plays the same story, so a failure names one to replay. */
+const random = (seed: number) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+};
+
+const pick = <T>(next: () => number, from: ReadonlyArray<T>): T | undefined =>
+  from[Math.floor(next() * from.length)];
+
+/** One random story: mounts, events, answers read at any moment since their request, clicks, time. */
+const play = async (seed: number) => {
+  const next = random(seed);
+  const screen = panel();
+  for (let step = 0; step < 60; step += 1) {
+    const roll = next();
+    if (roll < 0.15) {
+      const view = pick(next, NAMES);
+      if (view !== undefined) screen.mount(view);
+    } else if (roll < 0.4) {
+      const kind = pick(next, KINDS);
+      if (kind !== undefined) screen.emit(kind);
+    } else if (roll < 0.75) {
+      const read = pick(next, screen.waiting);
+      if (read !== undefined) {
+        await screen.land(read, read.from + Math.floor(next() * (screen.node.seq - read.from + 1)));
+      }
+    } else if (roll < 0.85) {
+      const view = pick(next, screen.mounted());
+      if (view !== undefined) screen.click(view);
+    } else {
+      await vi.advanceTimersByTimeAsync(Math.floor(next() * 150));
+    }
+  }
+  await screen.settle();
+  const found = screen.problems();
+  const { aborted, requests } = screen.node;
+  screen.end();
+  return { found, aborted, requests };
+};
+
+describe("any interleaving of events, reads and clicks", () => {
+  it("leaves every view on screen at or past the newest event aimed at it, and every page asked for", async () => {
+    const failures: Array<string> = [];
+    for (let seed = 1; seed <= 400; seed += 1) {
+      const { found } = await play(seed);
+      if (found.length > 0) failures.push(`seed ${seed}: ${found.join("; ")}`);
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+  });
+});
