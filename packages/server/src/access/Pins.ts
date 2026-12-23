@@ -37,6 +37,11 @@ const PinRow = Schema.Struct({
   path: Schema.NullOr(Schema.String),
 });
 
+/** Whether `actor` has pins: a signed-in person does, a token none. */
+export const hasPins = (
+  actor: PrincipalLoader.Caller,
+): actor is Extract<PrincipalLoader.Caller, { readonly kind: "person" }> => actor.kind === "person";
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
 
@@ -44,7 +49,7 @@ const make = Effect.gen(function* () {
     authorizer.read(
       principal,
       Effect.fn("Pins.list")(function* ({ actor }) {
-        if (actor.kind !== "person") {
+        if (!hasPins(actor)) {
           return yield* Forbidden.make({
             action: "pin.list",
             reason: "Sign in to see your pins. Tokens have none.",

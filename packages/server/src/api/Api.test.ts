@@ -1,4 +1,4 @@
-import { Access, Backups, Catalog, Events, Ids, Runtime } from "@alloco/contract";
+import { Access, Backups, Catalog, Events, History, Ids, Runtime } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
@@ -28,6 +28,7 @@ import { recipeYaml } from "#catalog/TestRecipes.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
 import { EventBus } from "#events/EventBus.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -39,6 +40,7 @@ import {
   asUnit,
   bodyAs,
   Created,
+  elsewhere,
   encodeJson,
   framesOf,
   harness,
@@ -66,6 +68,66 @@ import {
   withApi,
   withSeed,
 } from "./TestHttp.ts";
+
+/** Commits `drafts` as the work that files them would. */
+const publish = (...drafts: ReadonlyArray<Events.EventDraft>) =>
+  CommitCoordinator.use((commits) =>
+    commits.commit(Effect.succeed({ result: undefined, events: drafts })),
+  );
+
+/** Raises a token's expiry alert on its owner's account, as `TokenExpiry` does. */
+const expiring = (person: Ids.PersonId, token: Ids.TokenId) =>
+  CommitCoordinator.use((commits) =>
+    commits.commit(
+      Effect.map(
+        Alerts.raise({
+          kind: "token_expiring",
+          severity: "warning",
+          scope: `person:${person}`,
+          subject: `token:${token}`,
+          summary: "expires soon",
+          detail: {},
+          at: 0,
+        }),
+        (raised) => ({ result: String(raised.resourceId), events: [raised] }),
+      ),
+    ),
+  );
+
+/** A start of `unit` by `person` that failed, as its person is told. */
+const startFailed = (person: Ids.PersonId, unit: Ids.UnitId) =>
+  publish({
+    type: "unit.start.failed",
+    at: DateTime.makeUnsafe(0),
+    scope: `person:${person}`,
+    resourceId: unit,
+    revision: null,
+    data: { reason: "it fell over", actor: `person:${person}` },
+  });
+
+const pinsOf = (person: Ids.PersonId) =>
+  publish(
+    resourceChanged({
+      scope: `person:${person}`,
+      resourceId: null,
+      revision: null,
+      kind: "pins",
+      now: 0,
+    }),
+  );
+
+/** The frames `live` sends up to and with the first that includes `last`. */
+const framesUntil = Effect.fn("Api.framesUntil")(function* (
+  live: { readonly next: Effect.Effect<string> },
+  last: string,
+) {
+  const frames: Array<string> = [];
+  while (!frames.some((frame) => frame.includes(last))) {
+    const next = yield* live.next;
+    frames.push(next);
+  }
+  return frames;
+});
 
 /** What is left of a paused stream, read only now. */
 const restOf = (pull: Effect.Effect<Arr.NonEmptyReadonlyArray<string>, Cause.Done>) =>
@@ -1224,6 +1286,181 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
+      "brings builds, variable changes and history only to whoever reads them over REST",
+      withSeed(function* ({ send, cookie, project, first }, { org }) {
+        yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.VIEWER_ROLE_ID);
+        const reader = yield* send
+          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Reader", permissions: ["settings.read"] })
+          .pipe(bodyAs(Access.Role));
+        const cids = yield* inviteBob(send, cookie, Access.orgScope(org), reader.id, "cid");
+        const bob = yield* signIn(send, "bob");
+        const cid = yield* signIn(send, "cid");
+        const open = (who: string, scope: string) =>
+          Effect.flatMap(send.get(`/v1/events?scope=${scope}`, who), (opened) =>
+            Effect.tap(watch(opened), (live) => live.next),
+          );
+        const onProject = `project:${project.id}`;
+        const streams = {
+          bobProject: yield* open(bob, onProject),
+          bobOrg: yield* open(bob, `org:${org}`),
+          cidOrg: yield* open(cid, `org:${org}`),
+          adminProject: yield* open(cookie, onProject),
+        };
+
+        const build = Ids.BuildId.make(`bld_${NOWHERE}`);
+        const entry = Ids.HistoryEntryId.make(`aud_${NOWHERE}`);
+        yield* publish(
+          resourceChanged({
+            scope: onProject,
+            resourceId: build,
+            revision: null,
+            kind: "build",
+            now: 0,
+          }),
+          resourceChanged({
+            scope: onProject,
+            resourceId: project.id,
+            revision: null,
+            kind: "variables",
+            now: 0,
+          }),
+          {
+            type: "history.appended",
+            at: DateTime.makeUnsafe(0),
+            scope: onProject,
+            resourceId: entry,
+            revision: null,
+            data: { entryId: entry },
+          },
+        );
+        // Filed on the organisation: a project made, and a grant only a member lister reads.
+        yield* send.post(`/v1/orgs/${org}/projects`, cookie, { name: "later" });
+        yield* send.post("/v1/memberships", cookie, {
+          personId: cids.person.id,
+          scope: onProject,
+          roleId: Access.VIEWER_ROLE_ID,
+        });
+        const { entries } = yield* send
+          .get(`/v1/history?scope=org:${org}&category=access`, cookie)
+          .pipe(bodyAs(History.HistoryPage));
+        const granted = entries[0]?.id ?? assert.fail("the grant is in history");
+        const sentinel = Ids.UnitId.make(first.id);
+        yield* publish(
+          resourceChanged({
+            scope: Access.unitScope(sentinel),
+            resourceId: sentinel,
+            revision: null,
+            kind: "unit",
+            now: 0,
+          }),
+        );
+        const heard = (frames: ReadonlyArray<string>) =>
+          Arr.flatMap(frames, (frame) => {
+            const kind = /"kind":"(build|variables)"/u.exec(frame)?.[1];
+            if (typeOf(frame) === "history.appended") {
+              return [
+                frame.includes(entry)
+                  ? "project history"
+                  : frame.includes(granted)
+                    ? "grant"
+                    : "org history",
+              ];
+            }
+            return kind === undefined ? [] : [kind];
+          });
+        const told = {
+          bobProject: heard(yield* framesUntil(streams.bobProject, `"resourceId":"${sentinel}"`)),
+          bobOrg: heard(yield* framesUntil(streams.bobOrg, `"resourceId":"${sentinel}"`)),
+          cidOrg: heard(yield* framesUntil(streams.cidOrg, `"resourceId":"${sentinel}"`)),
+          adminProject: heard(
+            yield* framesUntil(streams.adminProject, `"resourceId":"${sentinel}"`),
+          ),
+        };
+        assert.deepStrictEqual(told, {
+          bobProject: [],
+          bobOrg: [],
+          cidOrg: ["build", "variables", "project history", "org history"],
+          adminProject: ["build", "variables", "project history"],
+        });
+      }),
+    );
+
+    it.effect(
+      "brings to a me stream only what the REST reads give its credential",
+      withSeed(function* ({ send, cookie, first }) {
+        const other = yield* elsewhere(send, cookie);
+        const owner = Access.OWNER_ROLE_ID;
+        const bobs = yield* inviteBob(send, cookie, Access.orgScope(other.org.id), owner);
+        const bobId = bobs.person.id;
+        yield* send.post("/v1/memberships", cookie, {
+          personId: bobId,
+          scope: Access.unitScope(first.id),
+          roleId: owner,
+        });
+        const bob = yield* signIn(send, "bob");
+        const mint = (name: string) =>
+          send
+            .post("/v1/me/tokens", bob, {
+              expiresAt: null,
+              name,
+              grants: [{ scope: Access.orgScope(other.org.id), roleId: Access.VIEWER_ROLE_ID }],
+            })
+            .pipe(bodyAs(Created));
+        const narrow = yield* mint("narrow");
+        const sibling = yield* mint("sibling");
+        const open = (
+          request: { readonly cookie: string } | { readonly bearer: string },
+          after = "",
+        ) =>
+          Effect.flatMap(send(`/v1/events?scope=me${after}`, request), (opened) =>
+            Effect.tap(watch(opened), (live) => live.next),
+          );
+
+        // A token narrowed to elsewhere: its own alert and elsewhere's server, nothing else.
+        const asToken = yield* open({ bearer: narrow.secret });
+        const own = yield* expiring(bobId, narrow.token.id);
+        yield* startFailed(bobId, first.id);
+        yield* pinsOf(bobId);
+        const theirs = yield* expiring(bobId, sibling.token.id);
+        yield* startFailed(bobId, other.unit.id);
+        const told = yield* framesUntil(asToken, `"resourceId":"${other.unit.id}"`);
+        assert.deepStrictEqual(
+          Arr.map(told, typeOf),
+          ["alert.changed", "unit.start.failed"],
+          "its own alert, and a server it reads",
+        );
+        assert.include(told[0], own);
+        assert.notInclude(Arr.join(told, ""), theirs);
+        // Replayed after its own alert, the same.
+        const cursor = Str.split(told[0] ?? "", "\n")[0]?.slice("id: ".length) ?? "";
+        const replayed = yield* open({ bearer: narrow.secret }, `&after=${cursor}`);
+        const again = yield* framesUntil(replayed, `"resourceId":"${other.unit.id}"`);
+        assert.deepStrictEqual(Arr.map(again, typeOf), ["unit.start.failed"]);
+
+        // Bob himself, signed in, until his server is taken from him.
+        const asBob = yield* open({ cookie: bob });
+        const membership = yield* send
+          .get(`/v1/memberships?scope=${Access.unitScope(first.id)}`, cookie)
+          .pipe(bodyAs(Access.MembershipList));
+        const held = Arr.findFirst(membership.memberships, (each) => each.person.id === bobId);
+        if (Option.isNone(held)) return assert.fail("bob holds the first server");
+        yield* answers(send.delete(`/v1/memberships/${held.value.id}`, cookie), 204);
+        yield* startFailed(bobId, first.id);
+        yield* pinsOf(bobId);
+        const removed = yield* framesUntil(asBob, '"kind":"pins"');
+        assert.notInclude(Arr.join(removed, ""), "unit.start.failed", "a server he reads no more");
+
+        // The admin seeing the node as Bob: his pins, as `/v1/me/pins` gives, not his alerts.
+        yield* answers(send.post(`/v1/people/${bobId}/view`, cookie), 204);
+        const viewing = yield* open({ cookie });
+        yield* expiring(bobId, sibling.token.id);
+        yield* pinsOf(bobId);
+        const seen = yield* framesUntil(viewing, '"kind":"pins"');
+        assert.notInclude(Arr.join(seen, ""), "alert.changed", "his own alerts are his");
+      }),
+    );
+
+    it.effect(
       "authorizes before replay: 401 without a credential, 403/404 for unseen scopes",
       withAdmin(function* ({ send, cookie }, { admin: _admin, org }) {
         yield* answersProblem(send(`/v1/events?scope=org:${org}`), 401);
@@ -1592,10 +1829,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const next = yield* live.next;
           seen.push(next);
         }
+        // The deletion's History is the organisation's, which `/v1/history` shows a reader of it.
         assert.deepStrictEqual(Arr.map(seen, typeOf), [
           "capabilities.invalidated",
           "resource.deleted",
-          "history.appended",
           "resource.changed",
         ]);
         assert.include(seen[1], deleted.id);
@@ -1758,8 +1995,8 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const build = yield* Ids.make("bld");
         const commits = yield* CommitCoordinator;
         /**
-         * A backup, a backup deletion, a domain change, a change to a volume no one reaches but
-         * whoever reads the project, then a build change anyone sees.
+         * A backup, a backup deletion, a domain change, a change to a volume and a build no one
+         * reaches but whoever reads the project, then a change of a server anyone sees.
          */
         const drafts = (now: number): ReadonlyArray<Events.EventDraft> => [
           {
@@ -1793,13 +2030,20 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             kind: "build",
             now,
           }),
+          resourceChanged({
+            scope: Access.unitScope(first.id),
+            resourceId: first.id,
+            revision: null,
+            kind: "unit",
+            now,
+          }),
         ];
         const announce = Effect.flatMap(Clock.currentTimeMillis, (now) =>
           commits.commit(Effect.succeed({ result: undefined, events: drafts(now) })),
         );
-        const untilBuild = Effect.gen(function* () {
+        const untilServer = Effect.gen(function* () {
           const seen: Array<string> = [];
-          while (!Str.includes(build)(seen.at(-1) ?? "")) {
+          while (!Str.includes(`"resourceId":"${first.id}"`)(seen.at(-1) ?? "")) {
             const next = yield* stream.next;
             seen.push(next);
           }
@@ -1814,7 +2058,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           .pipe(bodyAs(Backups.BackupList));
         assert.deepStrictEqual(listed.backups, []);
         yield* announce;
-        const hidden = yield* untilBuild;
+        const hidden = yield* untilServer;
         assert.deepStrictEqual(hidden, ["domain.changed", "resource.changed"]);
 
         yield* send.patch(`/v1/memberships/${membership.id}`, cookie, {
@@ -1823,11 +2067,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const invalidated = yield* stream.next;
         assert.strictEqual(typeOf(invalidated), "capabilities.invalidated");
         yield* announce;
-        const shown = yield* untilBuild;
+        const shown = yield* untilServer;
         assert.deepStrictEqual(shown, [
           "backup.changed",
           "resource.deleted",
           "domain.changed",
+          "resource.changed",
           "resource.changed",
           "resource.changed",
         ]);

@@ -83,7 +83,7 @@ type Personal = Extract<Wire.AlertScope, `person:${string}`>;
 const isPersonal = (scope: string): scope is Personal => scope.startsWith("person:");
 
 /** Whether `viewer` reads the alert about `subject` filed on `scope`, a person's own account. */
-const readsPersonal = (viewer: Viewer, scope: string, subject: string) =>
+export const readsPersonal = (viewer: Viewer, scope: string, subject: string) =>
   scope === ownScope(viewer) &&
   (viewer.actor.kind === "person" || subject === `token:${viewer.actor.tokenId}`);
 
