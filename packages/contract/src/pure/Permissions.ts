@@ -125,6 +125,14 @@ const CATALOG = [
     warns: "Can expose secrets.",
     reach: "project",
   },
+  // Limits spend the organisation's budget, as creating a server does: editing the rest of its
+  // settings does not, so a role can be given those without these.
+  {
+    id: "servers.resize",
+    group: "servers",
+    label: "Change CPU, memory and process limits",
+    includes: ["settings.write"],
+  },
   { id: "servers.delete", group: "servers", label: "Delete servers" },
   { id: "projects.manage", group: "servers", label: "Create and delete projects", reach: "org" },
   { id: "network.manage", group: "network", label: "Manage ports and domains" },

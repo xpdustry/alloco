@@ -71,6 +71,7 @@ const entryOf = (row: EntryRow): History.HistoryEntry => ({
 // Also accept the words people see in Activity, not only the journal verb.
 const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "unit.created": "created server with auto-start",
+  "unit.updated": "changed settings of resized renamed moved revision process",
   "unit.start": "requested start of started",
   "unit.start.now": "started without waiting for dependencies",
   "unit.start.waitTimedOut": "started without dependencies not ready in time",

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
@@ -7,7 +7,7 @@ import type { Schemas } from "../api/client.ts";
 import { membershipsQuery, useDeleteRole, useUpdateRole } from "../api/orgAdmin.ts";
 import { usePinned } from "../api/seen.ts";
 import { Link } from "../navigation/Link.tsx";
-import { guarded, paths } from "../navigation/router.ts";
+import { guarded, navigate, paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { countOf } from "../ui/count.ts";
@@ -28,6 +28,7 @@ import {
   inRoleOrder,
   NODE_HOME,
   type RoleHome,
+  rolePath,
 } from "./roles.ts";
 import { RoleSheet } from "./RoleSheet.tsx";
 import { findIn, RolesList } from "./RolesList.tsx";
@@ -242,32 +243,66 @@ const NOBODY: Holding = { people: 0, memberships: 0 };
 export const ROLES_NOTE = `${FLOOR_NOTE} Built-in roles are fixed: duplicate one to customise it.`;
 
 /**
- * The roles of `home`: an organisation's id, or `"node"` for the node's own roles. Each is a row
- * that unfolds onto what it holds, and opens to be read in full or changed.
+ * The role a sheet shows: picked from the list, or named by the address once the list holds it,
+ * and kept up with the list while open. Closing one the address named takes it off the address.
  */
-export function RolesTab({ home }: { readonly home: RoleHome }) {
-  const roles = useQuery(rolesQuery(home));
-  const counts = useMemberCounts(home);
-  const create = useCapability({ action: "role.create", targets: homeTargets(home) });
-  const [drafting, setDrafting] = useState<Seed | null>(null);
-  const [query, setQuery] = useState("");
+const useOpened = (
+  home: RoleHome,
+  roles: UseQueryResult<Schemas["RoleList"]>,
+  role: string | null,
+) => {
   const [open, setOpen] = useState<Opened | null>(null);
-  const [asking, setAsking] = useState<{
-    readonly role: Role;
-    readonly asking: keyof typeof ASKED;
-  } | null>(null);
-  const live = open === null ? undefined : roles.data?.roles.find((role) => role.id === open.id);
+  const live = open === null ? undefined : roles.data?.roles.find((each) => each.id === open.id);
   // Kept up with the list, so a role renamed and then deleted elsewhere shows as it last was.
   if (open !== null && live !== undefined && live !== open.role) setOpen({ ...open, role: live });
   // A role the list has stopped holding since it opened was deleted by someone else: it stays in
   // view, as last seen, so a draft is not swept away unexplained.
   const gone = open !== null && live === undefined && roles.dataUpdatedAt > open.at;
-  const opened = live ?? (gone ? open.role : undefined);
-  const openRole = (role: Role) => setOpen({ id: role.id, role, at: Date.now() });
+  // The address asks for a role once per role: closing it leaves the list, as it would anyway.
+  const [asked, setAsked] = useState<string | null>(null);
+  if (role !== asked && (role === null || roles.data !== undefined)) {
+    setAsked(role);
+    const named = roles.data?.roles.find((each) => each.id === role);
+    if (named !== undefined) setOpen({ id: named.id, role: named, at: roles.dataUpdatedAt });
+  }
+  return {
+    opened: live ?? (gone ? open.role : undefined),
+    gone,
+    openRole: (picked: Role) => setOpen({ id: picked.id, role: picked, at: Date.now() }),
+    close: () => {
+      setOpen(null);
+      // The sheet asked about its draft already: only the address is left to tidy.
+      if (role !== null) navigate(rolePath(home, null), { replace: true, unguarded: true });
+    },
+  };
+};
+
+/**
+ * The roles of `home`: an organisation's id, or `"node"` for the node's own roles. Each is a row
+ * that unfolds onto what it holds, and opens to be read in full or changed. `role`, from the
+ * address, opens once the list holds it: where a member's access links to the role they hold.
+ */
+export function RolesTab({
+  home,
+  role = null,
+}: {
+  readonly home: RoleHome;
+  readonly role?: string | null;
+}) {
+  const roles = useQuery(rolesQuery(home));
+  const counts = useMemberCounts(home);
+  const create = useCapability({ action: "role.create", targets: homeTargets(home) });
+  const [drafting, setDrafting] = useState<Seed | null>(null);
+  const [query, setQuery] = useState("");
+  const [asking, setAsking] = useState<{
+    readonly role: Role;
+    readonly asking: keyof typeof ASKED;
+  } | null>(null);
+  const { opened, gone, openRole, close } = useOpened(home, roles, role);
   // A copy of an edited role starts once its draft is let go: the sheet asks first.
   const draft = (seed: Seed) =>
     guarded(() => {
-      setOpen(null);
+      close();
       setDrafting(seed);
     });
   const found = keptOf(roles.data?.roles, home, query);
@@ -331,7 +366,7 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
               />
             )
           }
-          onClose={() => setOpen(null)}
+          onClose={close}
         />
       )}
       {drafting === null ? null : (
@@ -345,7 +380,7 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
           onClose={() => setAsking(null)}
           onDeleted={() => {
             setAsking(null);
-            setOpen(null);
+            close();
           }}
         />
       )}

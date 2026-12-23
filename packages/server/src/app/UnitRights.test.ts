@@ -1,4 +1,4 @@
-import { Access, Catalog, Ids } from "@alloco/contract";
+import { Access, Catalog, History, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -82,6 +82,32 @@ const onlyRecipes = (commits: CommitCoordinator["Service"], org: Ids.OrgId) =>
     .pipe(Effect.orDie);
 
 const APP = { kind: "app", process: { image: IMAGE, user: { uid: 1000, gid: 1000 } } } as const;
+
+/** The role as a node in production has it: Maintainer, nearly, with no updates. */
+const safeHostOf = (node: Node) =>
+  node
+    .send(`/v1/orgs/${node.org}/roles`, {
+      method: "POST",
+      cookie: node.cookie,
+      json: {
+        name: "Safe Host",
+        permissions: [
+          "console.read",
+          "console.send",
+          "power.control",
+          "files.read",
+          "files.write",
+          "backups.manage",
+          "settings.read",
+          "settings.write",
+          "secrets.manage",
+          "network.forward",
+          "members.read",
+          "members.manage",
+        ],
+      },
+    })
+    .pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
 
 const Refused = Schema.Struct({
   detail: Schema.String,
@@ -205,6 +231,128 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
         const stopped = yield* app("lobby", false);
         const stoppedBody = yield* jsonText(stopped.json);
         assert.strictEqual(stopped.status, 201, stoppedBody);
+      }),
+    ),
+  );
+
+  it.effect("resizes a server only with servers.resize, and edits the rest without it", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const unit = yield* created(node, { name: "lobby", ...APP });
+        // Maintainer edits settings, never what spends the budget.
+        const agent = yield* tokenFor(node, [
+          { scope: Access.unitScope(unit.id), roleId: Access.MAINTAINER_ROLE_ID },
+        ]);
+        const patch = (json: Readonly<Record<string, unknown>>) =>
+          Effect.flatMap(unitOf(node, unit.id), ({ revision }) =>
+            node.send(`/v1/units/${unit.id}`, {
+              method: "PATCH",
+              bearer: agent,
+              json: { revision, ...json },
+            }),
+          );
+        const grown = { ...unit.limits, memoryMiB: unit.limits.memoryMiB * 2 };
+        const resized = yield* forbidden(patch({ limits: grown }));
+        assert.deepStrictEqual(resized.missing, [
+          { kind: "permission", permission: "servers.resize", scope: Access.unitScope(unit.id) },
+        ]);
+        assert.isDefined(resized.extendUrl, "its owner holds servers.resize there");
+        // The panel sends the limits back as they are with every save.
+        const renamed = yield* patch({ name: "hub", limits: unit.limits });
+        const renamedBody = yield* jsonText(renamed.json);
+        assert.strictEqual(renamed.status, 200, renamedBody);
+        const after = yield* unitOf(node, unit.id);
+        assert.strictEqual(after.name, "hub");
+        assert.deepStrictEqual(after.limits, unit.limits);
+        // Host holds it, as the owner does.
+        const host = yield* tokenFor(node, [
+          { scope: Access.unitScope(unit.id), roleId: Access.HOST_ROLE_ID },
+        ]);
+        const grew = yield* node.send(`/v1/units/${unit.id}`, {
+          method: "PATCH",
+          bearer: host,
+          json: { revision: after.revision, limits: grown },
+        });
+        const grewBody = yield* jsonText(grew.json);
+        assert.strictEqual(grew.status, 200, grewBody);
+      }),
+    ),
+  );
+
+  it.effect("refuses limits checked as unchanged once someone else has lowered them", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const paper = yield* created(node, { ...game(node), start: false });
+        if (paper.recipeId === null) return yield* Effect.die("a game from a recipe");
+        const { next } = yield* moreRecipes(node, paper.recipeId);
+        const minted = yield* node
+          .send("/v1/me/tokens", {
+            method: "POST",
+            cookie: node.cookie,
+            json: {
+              expiresAt: null,
+              name: "editor",
+              grants: Arr.map(["settings.write", "power.update"], (permission) => ({
+                scope: Access.unitScope(paper.id),
+                permission,
+              })),
+            },
+          })
+          .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+        const lowered = { ...paper.limits, cpuMillis: 250 };
+        const changes = yield* UnitChanges;
+        // Asks for the revision the owner is about to make, with the limits as they are now.
+        const raced = yield* changes
+          .update(
+            { kind: "token", id: minted.token.id },
+            paper.id,
+            { revision: paper.revision + 1, recipeRevisionId: next, limits: paper.limits },
+            () =>
+              changes
+                .update(node.admin, paper.id, { revision: paper.revision, limits: lowered })
+                .pipe(Effect.orDie, Effect.asVoid),
+          )
+          .pipe(Effect.flip);
+        assert.strictEqual(raced._tag, "Conflict");
+        const after = yield* unitOf(node, paper.id);
+        assert.deepStrictEqual(after.limits, lowered);
+      }),
+    ),
+  );
+
+  it.effect("keeps a Safe Host on a project at most what it holds, on itself and on others", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const safeHost = yield* safeHostOf(node);
+        const project = Access.projectScope(node.project.id);
+        const membership = yield* inviteBob(node.send, node.cookie, project, safeHost.id);
+        const bob = yield* signIn(node.send, "bob");
+        const moveSelf = (json: typeof Access.MembershipUpdate.Type) =>
+          node.send(`/v1/memberships/${membership.id}`, { method: "PATCH", cookie: bob, json });
+        for (const roleId of [Access.OWNER_ROLE_ID, Access.HOST_ROLE_ID]) {
+          const sent = yield* moveSelf({ roleId });
+          const body = yield* jsonText(sent.json);
+          assert.strictEqual(sent.status, 403, `to ${roleId}: ${body}`);
+        }
+        const wider = yield* moveSelf({ scope: Access.orgScope(node.org) });
+        const widerBody = yield* jsonText(wider.json);
+        assert.strictEqual(wider.status, 403, widerBody);
+        const invited = yield* node.send("/v1/invites", {
+          method: "POST",
+          cookie: bob,
+          json: { scope: project, roleId: Access.OWNER_ROLE_ID },
+        });
+        const invitedBody = yield* jsonText(invited.json);
+        assert.strictEqual(invited.status, 403, invitedBody);
+        // Down is fine: nobody is kept from holding less.
+        const down = yield* moveSelf({ roleId: Access.VIEWER_ROLE_ID });
+        const downBody = yield* jsonText(down.json);
+        assert.strictEqual(down.status, 200, downBody);
+        const after = yield* moveSelf({ roleId: safeHost.id });
+        assert.strictEqual(after.status, 403, "a Viewer cannot give itself its old role back");
       }),
     ),
   );
@@ -467,6 +615,51 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
           }
         }),
       ),
+  );
+
+  it.effect("moves a recipe server only with power.update, and files what each edit changed", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const paper = yield* created(node, game(node));
+        if (paper.recipeId === null) return yield* Effect.die("a game from a recipe");
+        const { next } = yield* moreRecipes(node, paper.recipeId);
+        const scope = Access.unitScope(paper.id);
+        // Safe Host edits settings, but updates nothing: another revision is an update.
+        const safeHost = yield* safeHostOf(node);
+        const agent = yield* tokenFor(node, [{ scope, roleId: safeHost.id }]);
+        const moved = yield* forbidden(
+          node.send(`/v1/units/${paper.id}`, {
+            method: "PATCH",
+            bearer: agent,
+            json: { revision: paper.revision, recipeRevisionId: next },
+          }),
+        );
+        assert.deepStrictEqual(moved.missing, [
+          { kind: "permission", permission: "power.update", scope },
+        ]);
+
+        const grown = { ...paper.limits, memoryMiB: paper.limits.memoryMiB * 2 };
+        yield* edited(node, paper.id, {
+          recipeRevisionId: next,
+          name: "paper-next",
+          limits: grown,
+        });
+        const sent = yield* node.send(`/v1/history?scope=${scope}`, { cookie: node.cookie });
+        const page = yield* as(History.HistoryPage)(sent.json);
+        const filed = page.entries.filter((entry) => entry.verb === "unit.updated");
+        assert.strictEqual(filed.length, 1);
+        assert.deepStrictEqual(filed[0]?.detail, {
+          memoryMiB: grown.memoryMiB,
+          wasMemoryMiB: paper.limits.memoryMiB,
+          name: "paper-next",
+          wasName: "paper",
+          revision: 2,
+          wasRevision: 1,
+        });
+        assert.notStrictEqual(filed[0]?.actor, "system", "filed under whoever asked");
+      }),
+    ),
   );
 
   it.effect("runs only the recipes an organisation allows, and keeps what already runs", () =>

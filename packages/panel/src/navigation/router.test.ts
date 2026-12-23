@@ -799,15 +799,23 @@ describe("organisation page routes", () => {
     }
   });
 
-  it("narrows Members to one role's holders, and only Members", () => {
-    expect(parseRoute(paths.org("org_1", "members", "rol_1"))).toEqual({
-      page: "org",
-      org: "org_1",
-      tab: "members",
+  it("narrows Members to one role's holders, and opens one role in Roles", () => {
+    for (const tab of ["members", "roles"] as const) {
+      expect(parseRoute(paths.org("org_1", tab, "rol_1"))).toEqual({
+        page: "org",
+        org: "org_1",
+        tab,
+        role: "rol_1",
+      });
+      expect(parseRoute(`/o/org_1/${tab}/rol_1/extra`)).toEqual({ page: "not-found" });
+    }
+    expect(parseRoute("/o/org_1/budget/rol_1")).toEqual({ page: "not-found" });
+    expect(parseRoute(paths.node("roles", "rol_1"))).toEqual({
+      page: "node",
+      tab: "roles",
       role: "rol_1",
     });
-    expect(parseRoute("/o/org_1/roles/rol_1")).toEqual({ page: "not-found" });
-    expect(parseRoute("/o/org_1/members/rol_1/extra")).toEqual({ page: "not-found" });
+    expect(parseRoute("/node/people/rol_1")).toEqual({ page: "not-found" });
   });
 
   it("opens one token of the account, and nothing deeper", () => {
@@ -853,7 +861,11 @@ describe("organisation page routes", () => {
     expect(parseRoute(paths.orgs)).toEqual({ page: "orgs" });
     expect(parseRoute("/orgs/org_1")).toEqual({ page: "not-found" });
     expect(paths.node("history")).toBe("/node/history");
-    expect(parseRoute(paths.node("history"))).toEqual({ page: "node", tab: "history" });
+    expect(parseRoute(paths.node("history"))).toEqual({
+      page: "node",
+      tab: "history",
+      role: null,
+    });
   });
 
   it("keeps the node's recipes outside any organisation", () => {

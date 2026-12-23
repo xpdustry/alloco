@@ -49,14 +49,24 @@ const LIST: Schemas["MembershipList"] = {
   ],
 };
 
-/** `listsRoles`: whoever looks may list the organisation's roles, or manages only a part of it. */
-const node = ({ list = LIST, listsRoles = true } = {}) => {
+/**
+ * `listsRoles`: whoever looks may list the organisation's roles, or manages only a part of it.
+ * `refuses`: what else the node refuses them, as handing out more than they hold.
+ */
+const node = ({
+  list = LIST,
+  listsRoles = true,
+  refuses = (_check: Schemas["Check"]): boolean => false,
+} = {}) => {
   const sent: Array<string> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (request.method !== "GET" && path !== "/v1/checks") sent.push(`${request.method} ${path}`);
     if (path === "/v1/checks") {
-      return answerChecks(request, (check) => listsRoles || check.action !== "role.list");
+      return answerChecks(
+        request,
+        (check) => (listsRoles || check.action !== "role.list") && !refuses(check),
+      );
     }
     if (path === "/v1/memberships") return json(list);
     if (path.startsWith("/v1/memberships/") && request.method === "DELETE") {
@@ -244,6 +254,24 @@ describe("MembersTab", () => {
     await act(async () => choices.find((each) => shownText(each) === name)?.click());
   };
 
+  it("offers only the roles the node lets them give, as a Safe Host on a project sees", async () => {
+    const above = new Set<string>([BuiltInRoles.OWNER_ROLE_ID, BuiltInRoles.HOST_ROLE_ID]);
+    await openOnProject({
+      refuses: (check) => check.action === "member.grant" && above.has(check.targets.role ?? ""),
+    });
+    await choicesOf("Role");
+    // Open, the list follows the node's answers as they come.
+    const offered = () =>
+      [
+        ...document.body.querySelectorAll<HTMLElement>(
+          '[data-slot="select-content"][data-open] [role=option]',
+        ),
+      ].map(shownText);
+    await until(() => expect(offered()).not.toContain("Owner"));
+    expect(offered()).not.toContain("Host");
+    expect(offered()).toContain("Operator");
+  });
+
   it("says who already holds a role on the place, rather than asking for a refusal", async () => {
     const sent = await openOnProject();
     expect(dialog()?.textContent).not.toContain("replaces");
@@ -279,9 +307,9 @@ describe("MembersTab", () => {
     await choose("Role", "Owner");
     await until(() => expect(groups()).toContain("Power, 2 of 2"));
     // Creating projects is the organisation's: it shows, and counts, only there.
-    expect(groups()).toContain("Servers and projects, 3 of 3");
+    expect(groups()).toContain("Servers and projects, 4 of 4");
     await choose("Scope", "Entire organisation");
-    await until(() => expect(groups()).toContain("Servers and projects, 4 of 4"));
+    await until(() => expect(groups()).toContain("Servers and projects, 5 of 5"));
   });
 
   it("offers the built-in roles and those in use to whoever may not list the organisation's", async () => {

@@ -97,6 +97,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "unit.create": ["project = servers.create"],
   "unit.custom": ["project = servers.custom"],
   "unit.update": ["target = settings.write"],
+  "unit.resize": ["target = servers.resize"],
   "unit.delete": ["target = servers.delete"],
   "unit.forward": ["target = network.forward"],
   "volume.create": ["project = volumes.manage"],

@@ -22,7 +22,13 @@ import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/Organisation
 import { checkedBy } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located, processInput, sameProcess } from "#catalog/UnitRows.ts";
-import { type RecordUpdate, type Sees, staleUnit, updateRecord } from "#catalog/Units.ts";
+import {
+  type RecordUpdate,
+  sameUnits,
+  type Sees,
+  staleUnit,
+  updateRecord,
+} from "#catalog/Units.ts";
 import { resourceChanged } from "#events/Drafts.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
@@ -35,6 +41,7 @@ import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
+import { appendHistory } from "./reconciler/ReconcileRows.ts";
 import { writeDesired } from "./UnitContainers.ts";
 import {
   type AskedSpec,
@@ -80,6 +87,8 @@ export interface EditPlan {
   readonly fromRecipe: Recipe | undefined;
   readonly toRecipe: Recipe | undefined;
   readonly moved: boolean;
+  /** The revision it ran before the edit, if it runs a recipe. */
+  readonly from: Ids.RecipeRevisionId | null;
   readonly spec: Option.Option<AskedSpec>;
   readonly recipeRevisionId: Ids.RecipeRevisionId | null;
   /** What `values` sets on the server's own variables with a move. */
@@ -94,8 +103,15 @@ export interface Pinned {
   readonly imageDigest: string;
 }
 
+/** Who an edit is filed under in history, and the operation that saved it, if one did. */
+export interface FiledAs {
+  readonly actor: string;
+  readonly operationId: Ids.OperationId | null;
+}
+
 export interface Applying {
   readonly sees: Sees;
+  readonly filedAs: FiledAs;
   readonly secrets: Secrets["Service"];
   /** `null` during pre-step dry-run validation before the image is pinned. */
   readonly pinned: Pinned | null;
@@ -142,7 +158,7 @@ export const projectVolume = Effect.fn("UnitEdits.projectVolume")(function* (
   return volume;
 });
 
-const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
+export const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
   a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
 
 const movedTo = Effect.fn("UnitEdits.movedTo")(function* (
@@ -319,6 +335,7 @@ export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
     fromRecipe,
     toRecipe,
     moved,
+    from,
     spec: Option.fromNullishOr(wanted),
     recipeRevisionId: moved ? target : from,
     values,
@@ -427,6 +444,67 @@ const writeEditedMounts = Effect.fn("UnitEdits.writeEditedMounts")(function* (
  * Optimistic revision checking rejects concurrent modifications; dropped secret managed files are
  * recorded for redaction in the same commit.
  */
+const RevisionNumber = Schema.Struct({ number: Schema.Int });
+
+const revisionNumber = (id: Ids.RecipeRevisionId | null) =>
+  id === null
+    ? Effect.succeed(null)
+    : SqlClient.SqlClient.use((sql) =>
+        sql`SELECT number FROM recipe_revision WHERE id = ${id}`.pipe(
+          Rows.oneOption(RevisionNumber),
+          Effect.map(Option.match({ onNone: () => null, onSome: (row) => row.number })),
+        ),
+      );
+
+type Detail = Record<string, string | number | boolean>;
+
+/** Each limit that changed, as it was and as it is: a resize is the one edit that spends budget. */
+const limitsDetail = (was: Catalog.UnitLimits, now: Catalog.UnitLimits | undefined): Detail => {
+  if (now === undefined) return {};
+  const detail: Detail = {};
+  for (const key of ["cpuMillis", "memoryMiB", "pidsLimit"] as const) {
+    if (was[key] === now[key]) continue;
+    detail[key] = now[key];
+    detail[`was${key[0]?.toUpperCase() ?? ""}${key.slice(1)}`] = was[key];
+  }
+  return detail;
+};
+
+/**
+ * What an edit changed, for history: names, limits and revisions as they were and are, and only
+ * that the rest changed. Activity is read without `settings.read`: no image, and never a value.
+ */
+const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
+  plan: EditPlan,
+  input: Catalog.UnitUpdate,
+  image: string | null,
+) {
+  const { unit } = plan.located;
+  const detail: Detail = limitsDetail(unit.limits, input.limits);
+  if (input.name !== undefined && input.name !== unit.name) {
+    detail["name"] = input.name;
+    detail["wasName"] = unit.name;
+  }
+  if (plan.moved) {
+    const revision = yield* revisionNumber(plan.recipeRevisionId);
+    const was = yield* revisionNumber(plan.from);
+    if (revision !== null) detail["revision"] = revision;
+    if (was !== null) detail["wasRevision"] = was;
+  }
+  if (Option.isSome(plan.spec)) {
+    // A move brings its revision's process: the revision says it.
+    if (!plan.moved) detail["process"] = true;
+    if (image !== null && plan.before !== null && image !== plan.before.image) {
+      detail["image"] = true;
+    }
+  }
+  if (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter)) {
+    detail["startOrder"] = true;
+  }
+  if (plan.mounts !== null) detail["mounts"] = true;
+  return detail;
+});
+
 export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
   plan: EditPlan,
   input: Catalog.UnitUpdate,
@@ -484,6 +562,14 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
   yield* recordRedactions(unitId, before);
   const updated = yield* fetchUnit(unitId);
   const settled = input.startsAfter === undefined ? [] : yield* Alerts.settleWaits(now);
+  const filed = yield* appendHistory({
+    unitId,
+    actor: applying.filedAs.actor,
+    verb: "unit.updated",
+    detail: yield* changesOf(plan, input, spec?.image ?? null),
+    at: now,
+    operationId: applying.filedAs.operationId,
+  });
   const events: ReadonlyArray<Events.EventDraft> = [
     resourceChanged({
       scope: Access.unitScope(unitId),
@@ -495,6 +581,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
     ...written.events,
     ...adopted,
     ...settled,
+    filed,
   ];
   return events;
 });

@@ -130,7 +130,7 @@ export const definitions = [
     success: started(Catalog.UnitChange),
   }),
   tool("alloco_unit_edit", CHANGES, {
-    description: `Edit a server using its \`revision\` from alloco_unit_get. A stale revision returns \`stale_revision\` without changes. Set the name, limits, \`startsAfter\` or complete mount list. In \`process\`, omitted fields keep their values, lists replace whole lists and \`null\` resets a field. To switch recipe revisions, send \`recipeRevisionId\` and any required \`values\` together. They replace the server's own values for those keys. alloco tries to apply limits immediately. Check \`config.pendingRestart\` for changes that need a restart, including process, recipe and mount changes, or pass \`restart: true\` to restart once saved. ${READINESS} ${WAITS}`,
+    description: `Edit a server using its \`revision\` from alloco_unit_get. A stale revision returns \`stale_revision\` without changes. Set the name, limits, \`startsAfter\` or complete mount list. In \`process\`, omitted fields keep their values, lists replace whole lists and \`null\` resets a field. To switch recipe revisions, send \`recipeRevisionId\` and any required \`values\` together. They replace the server's own values for those keys. Besides \`settings.write\`, changing limits needs \`servers.resize\` and switching revisions needs \`power.update\`. alloco tries to apply limits immediately. Check \`config.pendingRestart\` for changes that need a restart, including process, recipe and mount changes, or pass \`restart: true\` to restart once saved. ${READINESS} ${WAITS}`,
     parameters: awaitable({
       ...UnitParams,
       ...Catalog.UnitUpdate.fields,

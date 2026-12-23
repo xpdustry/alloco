@@ -51,7 +51,7 @@ import {
 } from "./invites.ts";
 import { inviteLinkOf, visibleInvites } from "./members.ts";
 import { RoleIcon, RolePreview } from "./RoleAccess.tsx";
-import { roleOptions } from "./RoleFields.tsx";
+import { roleOptions, useGrantable } from "./RoleFields.tsx";
 import {
   builtInRolesOf,
   homeScope,
@@ -721,7 +721,7 @@ const useInviteSelection = (home: RoleHome, fixedScope: string | undefined) => {
 function InviteForm({
   home,
   fixedScope,
-  roles,
+  roles: listed,
   roleGate,
   rolesError,
   onRetryRoles,
@@ -752,6 +752,13 @@ function InviteForm({
     mode,
     activeScopes,
   } = useInviteSelection(home, fixedScope);
+  const lands = activeScopes.length === 0 ? [homeScope(home)] : activeScopes;
+  const roles =
+    useGrantable(
+      listed,
+      (role) => lands.map((scope) => ({ action: "invite.create", targets: { scope, role } })),
+      roleId,
+    ) ?? listed;
   const current = roles.find((role) => role.id === roleId);
   const previewScope = previewScopeKindOf(activeScopes, homeScope(home));
   const { grant, deniedScopes } = useInviteChecks(activeScopes, current, choices);

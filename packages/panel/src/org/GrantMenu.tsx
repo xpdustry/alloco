@@ -8,7 +8,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import type { Grant } from "./nearest.ts";
-import { PlaceAndRole, useAssignable } from "./RoleFields.tsx";
+import { PlaceAndRole, useAssignable, useGrantable } from "./RoleFields.tsx";
 import { ScopeName } from "./ScopeName.tsx";
 
 type Membership = Schemas["Membership"];
@@ -34,6 +34,12 @@ function EditAccess({
     action: "member.update",
     targets: { resource: membership.id, role: roleId, scope },
   });
+  const grantable =
+    useGrantable(
+      roles,
+      (role) => [{ action: "member.update", targets: { resource: membership.id, role, scope } }],
+      roleId,
+    ) ?? roles;
   return (
     <FormDialog
       title={`Edit access for ${membership.person.username}`}
@@ -45,7 +51,7 @@ function EditAccess({
       ready={
         !moved &&
         (scope !== basis.scope || roleId !== basis.roleId) &&
-        roles.some((role) => role.id === roleId)
+        grantable.some((role) => role.id === roleId)
       }
       onSubmit={() =>
         update.mutate(
@@ -57,7 +63,7 @@ function EditAccess({
     >
       <PlaceAndRole
         org={org}
-        roles={roles}
+        roles={grantable}
         scope={scope}
         roleId={roleId}
         onScope={setScope}

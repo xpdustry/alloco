@@ -27,7 +27,7 @@ import * as BuildRows from "#builds/BuildRows.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
 import { fetchProject } from "#catalog/Projects.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
-import { callerSees, insertPort, insertUnit, refuseDependants } from "#catalog/Units.ts";
+import { callerSees, insertPort, insertUnit, refuseDependants, staleUnit } from "#catalog/Units.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import type { EngineOffline } from "#engine/Errors.ts";
@@ -356,11 +356,13 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           },
         ];
 
+  // One snapshot: read apart, an operation that applies the limits in between would leave the
+  // container's old limits beside a finished step, and read as limits Docker refused.
   const answer = (unitId: Ids.UnitId, operationId: Ids.OperationId | null) =>
-    Effect.map(readDb.read(fetchUnit(unitId)), (located): Catalog.UnitChange => ({
-      unit: located.unit,
-      operationId,
-    }));
+    Effect.map(
+      readDb.read(SqlClient.SqlClient.use((sql) => sql.withTransaction(fetchUnit(unitId)))),
+      (located): Catalog.UnitChange => ({ unit: located.unit, operationId }),
+    );
 
   /**
    * Reads what a new server runs before its commit; safe because recipe revisions are immutable.
@@ -608,23 +610,30 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     return change;
   });
 
-  const applyFresh = (
+  const applyFresh = Effect.fn("UnitChanges.applyFresh")(function* (
     principal: PrincipalLoader.Principal,
-    unitId: Ids.UnitId,
+    checked: Catalog.Unit,
     input: Catalog.UnitUpdate,
     values: ReadonlyArray<StoredVariable>,
-  ) =>
-    fetchUnit(unitId).pipe(
-      Effect.flatMap((current) => UnitEdits.planEdit(current, input, values)),
-      Effect.flatMap((plan) =>
-        UnitEdits.applyEdit(plan, input, {
-          sees: callerSees(principal),
-          secrets,
-          pinned: null,
-          values,
-        }),
-      ),
-    );
+    operationId: Ids.OperationId | null,
+  ) {
+    const current = yield* fetchUnit(checked.id);
+    // What the edit takes was read off `checked`: limits it leaves alone there may be a resize
+    // of the server as someone else has saved it since.
+    if (current.unit.revision !== checked.revision) {
+      return yield* staleUnit(current.unit, checked.revision);
+    }
+    const plan = yield* UnitEdits.planEdit(current, input, values);
+    const now = yield* Clock.currentTimeMillis;
+    const { actor } = yield* PrincipalLoader.loadSubject(principal, now);
+    return yield* UnitEdits.applyEdit(plan, input, {
+      sees: callerSees(principal),
+      filedAs: { actor: PrincipalLoader.actorKey(actor), operationId },
+      secrets,
+      pinned: null,
+      values,
+    });
+  });
 
   /**
    * Seals the secrets a move sets, in a commit of their own, so no plaintext reaches the journal.
@@ -701,8 +710,16 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
               (yield* readDb.read(MovedValues.replacesSecret(unitId, plan.values))),
           };
     const settings = { scope: Access.unitScope(unitId) };
+    // Only a change: limits sent back as they are, as the panel and deploys do, resize nothing.
+    const resized =
+      input.limits !== undefined && !UnitEdits.sameLimits(input.limits, located.unit.limits);
     const checks: ReadonlyArray<Check> = [
-      ...when(plan.moved, [{ action: "config.write" as const, targets: settings }]),
+      ...when(resized, [{ action: "unit.resize" as const, targets: { unit: unitId } }]),
+      ...when(plan.moved, [
+        { action: "config.write" as const, targets: settings },
+        // Another revision is another version of what runs: an update, as running one is.
+        { action: "power.update" as const, targets: { unit: unitId } },
+      ]),
       ...when(sent?.secret === true, [{ action: "secret.write" as const, targets: settings }]),
       ...when(pinning && located.unit.recipeId === null, [
         { action: "unit.custom" as const, targets: { project: located.unit.projectId } },
@@ -770,12 +787,15 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         // unlocked while saving.
         locks: staged ? [Locks.unitLock(unitId), ...volumeLocks] : [Locks.unitLock(unitId)],
         steps,
-        write: () =>
+        write: (operationId) =>
           staged
-            ? Effect.as(checkOnly(applyFresh(principal, unitId, request, values)), [])
+            ? Effect.as(
+                checkOnly(applyFresh(principal, located.unit, request, values, operationId)),
+                [],
+              )
             : Effect.andThen(
                 Locks.assertUnlocked(volumeLocks),
-                applyFresh(principal, unitId, request, values),
+                applyFresh(principal, located.unit, request, values, operationId),
               ),
       },
       ready,

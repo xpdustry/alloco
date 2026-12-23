@@ -57,9 +57,12 @@ export const useStanding = (unit: Unit) => {
   };
 };
 
-/** Shown to whoever may change the server's configuration: the right the node checks on a move. */
-export const useCanSwitch = (unit: Unit) =>
-  useCapability({ action: "unit.update", targets: { unit: unit.id } }).allowed;
+/** Shown to whoever may change the server's configuration and update it: what a move takes. */
+export const useCanSwitch = (unit: Unit) => {
+  const edit = useCapability({ action: "unit.update", targets: { unit: unit.id } });
+  const update = useCapability({ action: "power.update", targets: { unit: unit.id } });
+  return edit.allowed && update.allowed;
+};
 
 /** The node names the variable it refuses first: `KEY is required`, `KEY must be…`. */
 const refusedKey = (error: unknown, keys: ReadonlyArray<string>) => {

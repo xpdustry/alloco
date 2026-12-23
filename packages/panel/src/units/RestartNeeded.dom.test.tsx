@@ -78,7 +78,7 @@ describe("RestartNotes", () => {
     );
     const note = view.host.querySelector('[role="status"]');
     expect(note?.textContent).toBe(
-      "The new memory limit is live. Temporary storage in /tmp keeps its 512 MiB cap until the next restart, which grows it to 1 GiB.",
+      "The new memory limit is live. Temporary storage keeps its 512 MiB cap until the next restart, which grows it to 1 GiB.",
     );
     expect(view.host.querySelector('[role="alert"]')).toBeNull();
     await view.unmount();

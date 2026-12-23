@@ -27,7 +27,7 @@ import { InviteDialog, InvitesCard } from "../org/Invites.tsx";
 import { NODE, namesOf, peopleAt } from "../org/nearest.ts";
 import { PersonAccess } from "../org/PersonAccess.tsx";
 import { RoleHolds, RoleIcon } from "../org/RoleAccess.tsx";
-import { roleOptions } from "../org/RoleFields.tsx";
+import { roleOptions, useGrantable } from "../org/RoleFields.tsx";
 import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleOf, roleSummaryOf } from "../org/roles.ts";
 import { useFolds } from "../org/useFolds.ts";
 import { Badge } from "../ui/Badge.tsx";
@@ -256,10 +256,20 @@ const without = (leaves: boolean) =>
 
 /** Grants, changes or removes the one role a person holds on the node. */
 function NodeRoleDialog({ person, me, onClose }: AskProps) {
-  const roles: ReadonlyArray<Pick<Schemas["Role"], "id" | "name">> =
+  const listed: ReadonlyArray<Pick<Schemas["Role"], "id" | "name">> =
     useNodeRoles() ?? NODE_BUILT_IN_ROLES;
   const held = person.nodeMembership;
   const [roleId, setRoleId] = useState(held?.roleId ?? NO_ROLE);
+  const roles =
+    useGrantable(
+      listed,
+      (role) => [
+        held === null
+          ? { action: "member.grant", targets: { scope: "node", role } }
+          : { action: "member.update", targets: { resource: held.id, scope: "node", role } },
+      ],
+      roleId,
+    ) ?? listed;
   const grant = useGrantMembership();
   const change = useUpdateMembership();
   const remove = useRemoveMembership();

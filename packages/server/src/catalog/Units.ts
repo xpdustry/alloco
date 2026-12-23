@@ -4,11 +4,13 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
 import {
   Authorizer,
+  type Need,
   type ReadFailure,
   type RunFailure,
   type Seen,
@@ -496,7 +498,7 @@ export interface RecordUpdate {
 const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
   a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
 
-const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) => {
+export const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) => {
   const left = Arr.dedupe(a);
   const right = Arr.dedupe(b);
   return left.length === right.length && Arr.every(left, (unit) => right.includes(unit));
@@ -713,11 +715,24 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  /** An edit, and resizing too where it changes the limits: they spend the budget. */
+  const editNeeds = (unit: Ids.UnitId, input: RecordUpdate) =>
+    Effect.map(
+      Effect.option(fetchUnit(unit)),
+      (current): Arr.NonEmptyReadonlyArray<Need<"unit.update" | "unit.resize">> => {
+        const edit = { action: "unit.update", targets: { unit } } as const;
+        const resized =
+          input.limits !== undefined &&
+          Option.isSome(current) &&
+          !sameLimits(input.limits, current.value.unit.limits);
+        return resized ? [edit, { action: "unit.resize", targets: { unit } }] : [edit];
+      },
+    );
+
   const update: Shape["update"] = (principal, unit, input) =>
-    authorizer.run(
+    authorizer.runNeeding(
       principal,
-      "unit.update",
-      { unit },
+      () => editNeeds(unit, input),
       Effect.fn("Units.update")(function* (proof) {
         const current = yield* fetchUnit(proof.targets.unit);
         yield* Locks.assertUnlocked([Locks.unitLock(current.unit.id)]);

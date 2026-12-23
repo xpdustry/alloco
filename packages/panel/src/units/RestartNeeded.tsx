@@ -5,13 +5,16 @@ import { BulletList } from "../ui/BulletList.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { Badge } from "../ui/reui/badge.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import {
   restartAreas,
   restartHint,
+  notePaths,
   restartLabel,
   restartNoteText,
   restartSummary,
+  TEMPORARY_STORAGE,
 } from "./restart.ts";
 
 type Unit = Pick<Schemas["Unit"], "id" | "name" | "config">;
@@ -94,12 +97,36 @@ export function RestartBadge({
   );
 }
 
+/** "Temporary storage", with the paths it is behind a hover or a tap: few need them. */
+function StoragePaths({ paths }: { readonly paths: string }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={250}
+        className="touch-target cursor-help rounded-sm underline decoration-current/50 decoration-dotted underline-offset-4 focus-ring"
+        aria-description={paths}
+      >
+        {TEMPORARY_STORAGE}
+      </PopoverTrigger>
+      <PopoverContent side="top" size="note">
+        <span className="font-mono text-xs">{paths}</span>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /** Advisories the next restart settles on its own: never a warning, and never an alert. */
 export function RestartNotes({ unit }: { readonly unit: Unit }) {
   const notes = unit.config?.restartNotes ?? [];
-  return notes.map((note) => (
-    <Callout key={note.code} tone="info">
-      {restartNoteText(note)}
-    </Callout>
-  ));
+  return notes.map((note) => {
+    const [before = "", after = ""] = restartNoteText(note).split(TEMPORARY_STORAGE);
+    return (
+      <Callout key={note.code} tone="info">
+        {before}
+        <StoragePaths paths={notePaths(note)} />
+        {after}
+      </Callout>
+    );
+  });
 }

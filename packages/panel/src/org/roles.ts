@@ -5,10 +5,15 @@
 import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
+import { paths } from "../navigation/router.ts";
 
 /** Whose roles: an organisation's (its id), or the node's own. */
 export type RoleHome = string;
 export const NODE_HOME = "node";
+
+/** Where a role of `home` is open, or its roles listed when `role` is `null`. */
+export const rolePath = (home: RoleHome, role: string | null) =>
+  home === NODE_HOME ? paths.node("roles", role) : paths.org(home, "roles", role);
 
 /** What a capability check on `home`'s roles or invites names. */
 export const homeTargets = (home: RoleHome) =>

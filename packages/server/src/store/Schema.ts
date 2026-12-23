@@ -40,6 +40,7 @@ import * as Migration0029 from "./migrations/0029_role_permissions.ts";
 import * as Migration0030 from "./migrations/0030_console_exec.ts";
 import * as Migration0031 from "./migrations/0031_maintainer_role.ts";
 import * as Migration0032 from "./migrations/0032_personal_alerts.ts";
+import * as Migration0033 from "./migrations/0033_servers_resize.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -84,6 +85,7 @@ const MIGRATIONS = {
   "0030_console_exec": Migration0030.migration,
   "0031_maintainer_role": Migration0031.migration,
   "0032_personal_alerts": Migration0032.migration,
+  "0033_servers_resize": Migration0033.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);
