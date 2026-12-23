@@ -132,7 +132,15 @@ const mcp = Command.make(
       ),
       Effect.flatMap((connection) =>
         Effect.flatMap(Client.make(connection), (api) =>
-          served(McpServer.stdio(api, connection.server.origin)),
+          served(
+            McpServer.stdio(
+              api,
+              connection.server.origin,
+              Option.exists(connection.credential, ({ kind }) => kind === "session")
+                ? "person"
+                : "token",
+            ),
+          ),
         ),
       ),
       Effect.provideService(Logger.LogToStderr, true),

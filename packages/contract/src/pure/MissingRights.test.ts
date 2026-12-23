@@ -70,9 +70,20 @@ describe("MissingRights", () => {
       advice([inside, person], "token"),
       /^Ask the token's owner to sign in and do this\./u,
     );
-    const many = Array.from({ length: MAX_ADDITIONS + 1 }, () => inside);
-    assert.match(advice(many, "token"), /^That is more than one approval link carries/u);
+    const many = Array.from({ length: MAX_ADDITIONS + 1 }, (_, index) => ({
+      ...inside,
+      scope: `unit:unt_${String(index).padStart(6, "0")}`,
+    }));
+    // The node sends no link for these whether or not the owner holds them: if not, editing the
+    // token does nothing, and someone must give them to the owner first.
+    assert.strictEqual(
+      advice(many, "token"),
+      "That is more than one approval link carries, whether or not the token's owner holds them. If possible, ask for fewer places or permissions in one call. If the owner holds them, they can also edit the token; if not, ask someone who holds “Invite, change and remove members” there to give them to the owner first.",
+    );
     assert.notInclude(advice(many.slice(1), "token"), "more than one approval link");
+    // A link carries each permission once on each place, however often it was asked.
+    const again = Array.from({ length: MAX_ADDITIONS + 1 }, () => inside);
+    assert.notInclude(advice(again, "token"), "more than one approval link");
     assert.notInclude(advice(many, "person"), "link", "a person has no token to add to");
   });
 });

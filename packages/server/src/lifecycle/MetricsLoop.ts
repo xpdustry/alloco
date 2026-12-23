@@ -87,6 +87,8 @@ const SAMPLE_TIMEOUT = Duration.seconds(10);
  * minute anyway, so checking on every sample only repeated the same queries.
  */
 const DISK_CHECK_INTERVAL_MS = 30_000;
+/** How often old rollups are dropped while there is no new one to write. */
+const IDLE_PRUNE_EVERY_MS = 3_600_000;
 /** Bounded concurrency so a soft-limit graceful stop does not stall sampling other units. */
 const SAMPLE_CONCURRENCY = 8;
 const NANOS_PER_MILLI = 1_000_000;
@@ -267,6 +269,8 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     { readonly runId: Ids.RunId; readonly nanos: number; readonly at: number }
   >();
   const flushedThrough = new Map<Ids.UnitId, number>();
+  /** When the last flush dropped the buckets past retention. */
+  let prunedAt = Number.NEGATIVE_INFINITY;
   const exported = new Map<Ids.UnitId, Exported>();
 
   const append = (unitId: Ids.UnitId, sample: Sample) => {
@@ -630,6 +634,13 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const flushRollups: Shape["flushRollups"] = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const pending = pendingRollups(now);
+    // With no server running there is nothing to write each minute, only old buckets to drop, and
+    // dropping those an hour late changes nothing. While the store refuses writes, this commit is
+    // what tells readiness it writes again.
+    const refusing = yield* commits.refusing;
+    if (pending.length === 0 && Option.isNone(refusing) && now - prunedAt < IDLE_PRUNE_EVERY_MS) {
+      return;
+    }
     yield* commits.commit(
       SqlClient.SqlClient.use((sql) =>
         Effect.gen(function* () {
@@ -653,6 +664,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
         }),
       ),
     );
+    prunedAt = now;
     for (const { unitId, rollup } of pending) {
       flushedThrough.set(unitId, Math.max(flushedThrough.get(unitId) ?? 0, rollup.bucket));
     }

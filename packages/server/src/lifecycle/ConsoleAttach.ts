@@ -161,10 +161,9 @@ const follow = Effect.fnUntraced(function* (options: Options) {
       return Effect.asVoid(Background.forkIn(scope)(guarded));
     });
 
-  const reconcile = Effect.fn(
-    "ConsoleAttach.reconcile",
-    OWN_TRACE,
-  )(function* (views: ReadonlyMap<Ids.UnitId, UnitView>) {
+  // Untraced: it runs a few times every 30 s and almost always finds every console as it should
+  // be. What it kicks off traces itself (`settleUnit`).
+  const reconcile = Effect.fnUntraced(function* (views: ReadonlyMap<Ids.UnitId, UnitView>) {
     for (const [unitId, unit] of views) {
       if (starting(unit)) continue;
       const run = unit.run;

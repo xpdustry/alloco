@@ -1,5 +1,6 @@
 /** The CLI (stdio) and the node (Streamable HTTP) share the same tools and instructions. */
 import { VERSION } from "@alloco/contract";
+import type { MissingRights } from "@alloco/contract/pure";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -32,9 +33,13 @@ const PROTOCOLS = [
 ] as const;
 
 /** Resolve relative links against the node the client used. */
-const registrations = (api: Handlers.V1, origin: string | Effect.Effect<string>) =>
+const registrations = (
+  api: Handlers.V1,
+  origin: string | Effect.Effect<string>,
+  caller?: MissingRights.Caller,
+) =>
   Layer.merge(
-    McpServer.toolkit(tools).pipe(Layer.provide(Handlers.layer(api, origin))),
+    McpServer.toolkit(tools).pipe(Layer.provide(Handlers.layer(api, origin, caller))),
     Skills.layer,
   );
 
@@ -45,9 +50,9 @@ const SERVER = {
   protocols: PROTOCOLS,
 };
 
-/** Serves the tools over `api`, a client of the node at `origin`. */
-export const stdio = (api: Handlers.V1, origin: string) =>
-  McpServer.layerStdio({ ...SERVER, registrations: registrations(api, origin) }).pipe(
+/** Serves the tools over `api`, a client of the node at `origin`, as `caller`. */
+export const stdio = (api: Handlers.V1, origin: string, caller: MissingRights.Caller) =>
+  McpServer.layerStdio({ ...SERVER, registrations: registrations(api, origin, caller) }).pipe(
     Layer.provide(Framing.layer),
   );
 

@@ -980,8 +980,10 @@ export const definitions = [
             "`<permission>[:<id>]`: a permission ID such as `power.control` or `files.read`, as `missing` names it; id an org_, prj_ or unt_ ID, or none for the whole node (`node.*`, `people.*` and `node.access` only ever on the whole node).",
         }),
       )
-        .check(Schema.isMinLength(1), Schema.isMaxLength(TokenExtension.MAX_ADDITIONS))
-        .annotate({ description: "The grants to ask for." }),
+        .check(Schema.isMinLength(1))
+        .annotate({
+          description: `The grants to ask for: at most ${TokenExtension.MAX_ADDITIONS}, each counted once.`,
+        }),
       reason: Schema.optionalKey(
         Schema.String.annotate({
           description: `Why, shown to the owner on one line (at most ${TokenExtension.MAX_REASON_LENGTH} characters).`,

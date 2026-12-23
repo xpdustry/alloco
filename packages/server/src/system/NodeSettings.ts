@@ -538,7 +538,15 @@ export const layer = (options: Options) => Layer.effect(NodeSettings, make(optio
 /** A node whose launch.json set none of them, as tests and the fake node run. */
 export const defaults = layer({ env: {}, hostName: "alloco" });
 
-const APPLIED_LOOK_EVERY = Duration.seconds(2);
+/**
+ * How often to look whether the gateway serves: every 2 s for its first minute, then every 10 s
+ * for a gateway that does not come up, which may take until someone fixes it. Soon enough that an
+ * update started right after it recovers rolls back to what it now runs.
+ */
+const APPLIED_LOOKS = Schedule.concat(
+  Schedule.spaced(Duration.seconds(2)).pipe(Schedule.upTo({ times: 30 })),
+  Schedule.spaced(Duration.seconds(10)),
+);
 
 /**
  * Records what this boot runs with once the gateway runs to its spec and Caddy was read running
@@ -549,10 +557,9 @@ export const recordApplied = Effect.gen(function* () {
   const caddyContainer = yield* CaddyContainer;
   const settings = yield* NodeSettings;
   yield* caddyContainer.serving.pipe(
-    Loops.repeat({
-      until: (serving) => serving,
-      schedule: Schedule.spaced(APPLIED_LOOK_EVERY),
-    }),
+    // A look that finds it not yet serving would only add noise.
+    Effect.withTracerEnabled(false),
+    Loops.repeat({ until: (serving) => serving, schedule: APPLIED_LOOKS }),
     Effect.andThen(settings.markApplied),
     Background.forkScoped,
   );

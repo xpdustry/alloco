@@ -37,7 +37,7 @@ describe("access/Policy", () => {
     assert.isNull(tooMany.extendUrl);
     assert.strictEqual(
       tooMany.reason,
-      `${REASON} They are more than one approval link carries: ask for fewer places at once, or the owner can edit the token.`,
+      `${REASON} They are more than one approval link carries: if possible, ask for fewer places at once, or the owner can edit the token.`,
     );
   });
 });

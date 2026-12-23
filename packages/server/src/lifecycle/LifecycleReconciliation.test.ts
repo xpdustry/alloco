@@ -1537,6 +1537,21 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       ),
   );
 
+  it.effect("says the store writes again at the next minute's rollups, with none to write", () =>
+    onNode(function* () {
+      const failpoints = yield* Failpoints;
+      const commits = yield* CommitCoordinator;
+      const metrics = yield* MetricsLoop;
+      yield* metrics.flushRollups;
+      yield* failpoints.armHere("sqliteFull");
+      yield* Effect.flip(commits.commit(Effect.succeed({ result: undefined })));
+      assert.isTrue(Option.isSome(yield* commits.refusing));
+      // The disk has room again, and readiness says so once a write succeeds.
+      yield* metrics.flushRollups;
+      assert.isTrue(Option.isNone(yield* commits.refusing));
+    }),
+  );
+
   it.effect("rolls up the traffic of every run in a minute: 100 then 50 bytes make 150", () =>
     Effect.flatMap(toMinuteBoundary, (minute) =>
       onNode(function* (scene) {
