@@ -358,11 +358,13 @@ const sentOf = (sample: Sample | undefined) => {
   if (rx + tx === 0) return { detail: "in + out", note: undefined };
   return {
     detail: (
-      <>
-        {Bytes.format(rx + tx)}
-        {/* The narrowest phones have no room for the word beside the label. */}
-        <span className="max-[22.5rem]:sr-only"> total</span>
-      </>
+      // A narrow card has no room for the word beside a four-digit total: it wraps onto a line the
+      // row never shows, and the figure stays whole.
+      <span className="flex h-lh flex-wrap justify-end overflow-hidden">
+        <span>{Bytes.format(rx + tx)}</span>
+        {/* The space stays in the text, for screen readers and copies alike. */}
+        <span className="whitespace-pre"> total</span>
+      </span>
     ),
     note: `Since start: ${Bytes.format(rx)} in, ${Bytes.format(tx)} out`,
   };

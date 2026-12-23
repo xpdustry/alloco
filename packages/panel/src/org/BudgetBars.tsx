@@ -1,6 +1,8 @@
 import { ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
 
+import type { Schemas } from "../api/client.ts";
+import { useLatestSamples } from "../api/events.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
@@ -50,12 +52,25 @@ export const inkAt = (index: number): Ink => INKS[index % INKS.length] ?? INKS[0
 
 const percent = (share: number) => `${share * 100}%`;
 
+type Samples = ReadonlyMap<string, Schemas["MetricSample"]>;
+
+/** A resource's summary as of some readings: the bar's shape holds without any, what is used needs them. */
+export type SummaryAt = (samples: Samples) => ResourceSummary;
+
+const segmentAt = (summary: ResourceSummary, id: string) =>
+  summary.bar.segments.find((segment) => segment.id === id);
+
+/** A figure as of the latest reading, read here so a reading renders this alone. */
+function Live({ read }: { readonly read: (samples: Samples) => string }) {
+  return read(useLatestSamples());
+}
+
 function Figures({
   title,
   rows,
 }: {
   readonly title: string;
-  readonly rows: ReadonlyArray<readonly [string, string]>;
+  readonly rows: ReadonlyArray<readonly [string, ReactNode]>;
 }) {
   return (
     <div className="flex flex-col gap-1">
@@ -119,11 +134,45 @@ interface ResourceBarProps {
   readonly org: string;
   readonly resource: Resource;
   readonly bar: Bar;
+  readonly summaryAt: SummaryAt;
   readonly inkOf: (project: string) => Ink;
 }
 
+/** How much of a segment is used, and its name over it, the only part of the bar a reading moves. */
+function SegmentFill({
+  id,
+  label,
+  share,
+  ink,
+  summaryAt,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly share: number;
+  readonly ink: string;
+  readonly summaryAt: SummaryAt;
+}) {
+  const fill = segmentAt(summaryAt(useLatestSamples()), id)?.fill ?? 0;
+  return (
+    <>
+      <span className={cn("absolute inset-y-0 left-0", ink)} style={{ width: percent(fill) }} />
+      {share > MIN_LABELLED ? (
+        <span
+          className={cn(
+            "relative block truncate px-1.5 text-2xs leading-8 font-medium",
+            fill >= 0.5 ? "text-primary-foreground/80" : "text-foreground/85",
+            share <= MIN_LABELLED_PHONE && "max-sm:hidden",
+          )}
+        >
+          {label}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 /** The same values as the chart, including slices that are too small to tap. */
-export function ResourceBreakdown({ org, resource, bar, inkOf }: ResourceBarProps) {
+export function ResourceBreakdown({ org, resource, bar, summaryAt, inkOf }: ResourceBarProps) {
   const title = RESOURCE_WORD[resource];
   const label = (
     <>
@@ -178,7 +227,13 @@ export function ResourceBreakdown({ org, resource, bar, inkOf }: ResourceBarProp
                     )}
                   </span>
                 </th>
-                <td className="pl-2 whitespace-nowrap">{usedOf(resource, segment.fig.used)}</td>
+                <td className="pl-2 whitespace-nowrap">
+                  <Live
+                    read={(samples) =>
+                      usedOf(resource, segmentAt(summaryAt(samples), segment.id)?.fig.used ?? null)
+                    }
+                  />
+                </td>
                 <td className="pl-2 whitespace-nowrap">{amountOf(resource, segment.fig.active)}</td>
               </tr>
             ))}
@@ -194,7 +249,7 @@ export function ResourceBreakdown({ org, resource, bar, inkOf }: ResourceBarProp
   );
 }
 
-export function BudgetBar({ org, resource, bar, inkOf }: ResourceBarProps) {
+export function BudgetBar({ org, resource, bar, summaryAt, inkOf }: ResourceBarProps) {
   return (
     <div className="relative">
       <div
@@ -220,9 +275,13 @@ export function BudgetBar({ org, resource, bar, inkOf }: ResourceBarProps) {
                   rows={[
                     [
                       "Used",
-                      segment.fig.used === null
-                        ? "Unknown"
-                        : amountWithUnit(resource, segment.fig.used),
+                      <Live
+                        key="used"
+                        read={(samples) => {
+                          const used = segmentAt(summaryAt(samples), segment.id)?.fig.used ?? null;
+                          return used === null ? "Unknown" : amountWithUnit(resource, used);
+                        }}
+                      />,
                     ],
                     [
                       resource === "disk" ? "Allocated" : "Reserved",
@@ -242,21 +301,13 @@ export function BudgetBar({ org, resource, bar, inkOf }: ResourceBarProps) {
                 )
               }
             >
-              <span
-                className={cn("absolute inset-y-0 left-0", ink.solid)}
-                style={{ width: percent(segment.fill) }}
+              <SegmentFill
+                id={segment.id}
+                label={segment.label}
+                share={segment.active}
+                ink={ink.solid}
+                summaryAt={summaryAt}
               />
-              {segment.active > MIN_LABELLED ? (
-                <span
-                  className={cn(
-                    "relative block truncate px-1.5 text-2xs leading-8 font-medium",
-                    segment.fill >= 0.5 ? "text-primary-foreground/80" : "text-foreground/85",
-                    segment.active <= MIN_LABELLED_PHONE && "max-sm:hidden",
-                  )}
-                >
-                  {segment.label}
-                </span>
-              ) : null}
             </Hinted>
           );
         })}
@@ -295,7 +346,7 @@ function Legend({
 }: {
   readonly swatch: string;
   readonly label: string;
-  readonly value: string;
+  readonly value: ReactNode;
 }) {
   return (
     <span className="flex items-center gap-1.5 whitespace-nowrap">
@@ -309,14 +360,20 @@ function Legend({
 export function BarLegend({
   resource,
   summary,
+  summaryAt,
 }: {
   readonly resource: Resource;
   readonly summary: ResourceSummary;
+  readonly summaryAt: SummaryAt;
 }) {
   const free = summary.budget === null ? null : summary.budget - summary.held;
   return (
     <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs sm:flex sm:flex-wrap sm:gap-x-5">
-      <Legend swatch="bg-foreground/85" label="Used" value={usedOf(resource, summary.used)} />
+      <Legend
+        swatch="bg-foreground/85"
+        label="Used"
+        value={<Live read={(samples) => usedOf(resource, summaryAt(samples).used)} />}
+      />
       {resource === "disk" ? null : (
         <Legend
           swatch="bg-foreground/30"

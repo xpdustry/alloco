@@ -39,6 +39,7 @@
     "serve:fake": "pnpm build:panel && node packages/server/src/app/ServeFake.ts",
     "alloco": "node packages/server/src/app/Cli.ts",
     "check": "node packages/panel/genApi.ts && pnpm run --no-bail --aggregate-output \"/^(format:check|gen:api:check|lint|typecheck|fallow|test)$/\"",
+    "check:bundle": "node packages/panel/scripts/bundleBudget.ts",
     "check:static": "node packages/panel/genApi.ts && pnpm run --no-bail --aggregate-output \"/^(format:check|gen:api:check|lint|typecheck|fallow)$/\"",
     "print:version": "node packages/server/src/app/PrintVersion.ts",
     "screenshots": "pnpm build:panel && pnpm --filter @alloco/marketing screenshots",

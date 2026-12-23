@@ -203,6 +203,11 @@ jobs:
         if: matrix.shard != 'touch'
         run: pnpm test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
 
+      # The panel that suite built stays within its size budget.
+      - name: Bundle size
+        if: matrix.shard != 'touch'
+        run: pnpm check:bundle
+
       # The touch contract on an iPhone, and what the panel does left alone in Firefox.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard == 'touch'

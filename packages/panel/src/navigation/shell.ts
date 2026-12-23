@@ -12,10 +12,24 @@ const root = () => document.documentElement;
 
 const read = (): Shell => (root().dataset["shell"] === "phone" ? "phone" : "desktop");
 
+// One observer for every component that asks, rather than one each.
+const listeners = new Set<() => void>();
+let observer: MutationObserver | undefined;
+
 const subscribe = (onChange: () => void) => {
-  const observer = new MutationObserver(onChange);
-  observer.observe(root(), { attributes: true, attributeFilter: ["data-shell"] });
-  return () => observer.disconnect();
+  listeners.add(onChange);
+  if (observer === undefined) {
+    observer = new MutationObserver(() => {
+      for (const notify of listeners) notify();
+    });
+    observer.observe(root(), { attributes: true, attributeFilter: ["data-shell"] });
+  }
+  return () => {
+    listeners.delete(onChange);
+    if (listeners.size > 0) return;
+    observer?.disconnect();
+    observer = undefined;
+  };
 };
 
 export const useShell = (): Shell => useSyncExternalStore(subscribe, read);

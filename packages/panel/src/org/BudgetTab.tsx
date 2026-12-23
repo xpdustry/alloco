@@ -25,6 +25,7 @@ import {
   ResourceBreakdown,
   RESOURCE_WORD,
   type Ink,
+  type SummaryAt,
 } from "./BudgetBars.tsx";
 import { BudgetFields } from "./BudgetFields.tsx";
 import { holdersOf, isOver, shortfallOf, suggestedStops } from "./budgetStop.ts";
@@ -41,9 +42,10 @@ import {
   type SpecialHold,
   unreadTitle,
 } from "./usage.ts";
-import { useOrgUsage, type Gap, type ProjectUsage } from "./useOrgUsage.ts";
+import { NO_SAMPLES, useOrgUsage, type Gap, type ProjectUsage } from "./useOrgUsage.ts";
 
 type Organisation = Schemas["Organisation"];
+type HoldingsAt = (samples: typeof NO_SAMPLES) => ReadonlyArray<ProjectUsage>;
 
 const useStopToFit = (org: string, budget: Schemas["Budget"] | null) => {
   const usage = useQuery(orgUsageQuery(org)).data?.usage;
@@ -160,28 +162,41 @@ function ResourceSection({
   org,
   resource,
   usage,
-  holdings,
+  holdingsAt,
   projectsRead,
   inkOf,
 }: {
   readonly org: string;
   readonly resource: Resource;
   readonly usage: OrgUsage;
-  readonly holdings: ReadonlyArray<ProjectUsage>;
+  readonly holdingsAt: HoldingsAt;
   readonly projectsRead: boolean;
   readonly inkOf: (project: string) => Ink;
 }) {
-  const parts = holdings.map((holding) => ({
-    id: holding.project.id,
-    label: holding.name,
-    fig: holding.figs[resource],
-  }));
-  const summary = resourceSummaryOf(resource, usage, parts, projectsRead);
+  const summaryAt: SummaryAt = (samples) =>
+    resourceSummaryOf(
+      resource,
+      usage,
+      holdingsAt(samples).map((holding) => ({
+        id: holding.project.id,
+        label: holding.name,
+        fig: holding.figs[resource],
+      })),
+      projectsRead,
+    );
+  // Only what is used moves with a reading, and the parts below that show it read it themselves.
+  const summary = summaryAt(NO_SAMPLES);
   return (
     <section className="flex flex-col gap-2.5" aria-label={RESOURCE_WORD[resource]}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="text-sm font-medium">
-          <ResourceBreakdown org={org} resource={resource} bar={summary.bar} inkOf={inkOf} />
+          <ResourceBreakdown
+            org={org}
+            resource={resource}
+            bar={summary.bar}
+            summaryAt={summaryAt}
+            inkOf={inkOf}
+          />
         </h3>
         <span className="text-sm tabular-nums">
           <span className="text-lg font-medium">{amountOf(resource, summary.held)}</span>
@@ -191,8 +206,14 @@ function ResourceSection({
           </span>
         </span>
       </div>
-      <BudgetBar org={org} resource={resource} bar={summary.bar} inkOf={inkOf} />
-      <BarLegend resource={resource} summary={summary} />
+      <BudgetBar
+        org={org}
+        resource={resource}
+        bar={summary.bar}
+        summaryAt={summaryAt}
+        inkOf={inkOf}
+      />
+      <BarLegend resource={resource} summary={summary} summaryAt={summaryAt} />
     </section>
   );
 }
@@ -256,7 +277,7 @@ function SpecialHolds({
 function BudgetCard({
   organisation,
   usageRead,
-  holdings,
+  holdingsAt,
   gaps,
   special,
   projectsRead,
@@ -265,7 +286,7 @@ function BudgetCard({
 }: {
   readonly organisation: Organisation;
   readonly usageRead: RemoteData<OrgUsage>;
-  readonly holdings: ReadonlyArray<ProjectUsage>;
+  readonly holdingsAt: HoldingsAt;
   readonly gaps: ReadonlyArray<Gap>;
   readonly special: ReadonlyArray<SpecialHold>;
   readonly projectsRead: boolean;
@@ -305,7 +326,7 @@ function BudgetCard({
                 org={organisation.id}
                 resource={resource}
                 usage={usageRead.data}
-                holdings={holdings}
+                holdingsAt={holdingsAt}
                 projectsRead={projectsRead}
                 inkOf={inkOf}
               />
@@ -324,7 +345,7 @@ function BudgetCard({
 const NO_PROJECTS: ReadonlyArray<Schemas["Project"]> = [];
 
 export function BudgetTab({ organisation }: { readonly organisation: Organisation }) {
-  const { projects, usageRead, holdings, gaps, special, breakdownSettled } = useOrgUsage(
+  const { projects, usageRead, holdingsAt, gaps, special, breakdownSettled } = useOrgUsage(
     organisation.id,
   );
   const order = (projects.data?.projects ?? NO_PROJECTS).map((project) => project.id);
@@ -334,7 +355,7 @@ export function BudgetTab({ organisation }: { readonly organisation: Organisatio
       <BudgetCard
         organisation={organisation}
         usageRead={usageRead}
-        holdings={holdings}
+        holdingsAt={holdingsAt}
         gaps={gaps}
         special={special}
         projectsRead={projects.data !== undefined}
