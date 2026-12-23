@@ -23,7 +23,7 @@ import { canonicalJson } from "#engine/CanonicalJson.ts";
 import * as Spans from "#fibers/Spans.ts";
 import { Host } from "#host/Host.ts";
 import { HOST_ROOT_GID, HOST_ROOT_UID } from "#host/Ownership.ts";
-import * as KeyedLock from "#locks/KeyedLock.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { OperationBusy, StepRefused } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -365,7 +365,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
   const { locate, authorizeAt, guarded, checkRoom, checkParent, checkBase, replacedOf } = access;
   const { stagingOf, stagedFor, whole } = yield* assembly(access, uploadsRoot, chunkBytes);
 
-  const uploads = KeyedLock.make<Ids.UploadId>({ lock: LockOrder.Locks.upload });
+  const uploads = Lease.keyed(LockOrder.Locks.upload);
 
   const uploadChange = <L, C, E, R, E2>(
     principal: Principal,
@@ -557,8 +557,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
    */
   const completeUpload = (principal: Principal, id: Ids.UploadId) =>
     uploads
-      .withKey(
-        id,
+      .withKey(id, () =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           const row = yield* readDb.read(findUpload(id, now));
@@ -618,8 +617,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
    * parts before the DB row so a failed removal leaves the upload eligible for the next prune pass.
    */
   const prune = (id: Ids.UploadId) =>
-    uploads.withKey(
-      id,
+    uploads.withKey(id, () =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const still = yield* readDb.read(
@@ -662,8 +660,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
    * Once the directory is a day old, no in-flight create can still commit it.
    */
   const pruneUnrecorded = (id: Ids.UploadId) =>
-    uploads.withKey(
-      id,
+    uploads.withKey(id, () =>
       Effect.gen(function* () {
         const recorded = yield* readDb.read(
           SqlClient.SqlClient.use((sql) =>
