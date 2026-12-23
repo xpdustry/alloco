@@ -30,6 +30,7 @@ import { SelfContainers } from "#engine/SelfContainers.ts";
 import { EventBus } from "#events/EventBus.ts";
 import * as Spans from "#fibers/Spans.ts";
 import { Host } from "#host/Host.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import { OperationBusy } from "#ops/Errors.ts";
@@ -189,7 +190,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const bus = yield* EventBus;
   const context = yield* Spans.services<HttpClient.HttpClient>();
   const checked = yield* Ref.make(Option.none<Checked>());
-  const starting = yield* LockOrder.mutex(LockOrder.Locks.selfUpdate);
+  const starting = yield* Lease.mutex(LockOrder.Locks.selfUpdate);
   const { dataDir } = options;
   const manifestUrl = options.manifestUrl ?? Releases.DEFAULT_MANIFEST_URL;
   const running = { version: VERSION, digest: options.imageDigest };
@@ -394,7 +395,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   });
 
   const start: Shape["start"] = Effect.fn("SelfUpdate.start")(function* (principal, input) {
-    return yield* starting.withPermit(
+    return yield* starting.use(() =>
       Effect.gen(function* () {
         const proof = yield* authorizer.authorize(principal, "system.update", {});
         const settings = yield* launch;
@@ -498,7 +499,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   });
 
   const restart: Shape["restart"] = Effect.fn("SelfUpdate.restart")(function* (principal) {
-    return yield* starting.withPermit(
+    return yield* starting.use(() =>
       Effect.gen(function* () {
         const proof = yield* authorizer.authorize(principal, "system.update", {});
         const settings = yield* launchFor("restart");
