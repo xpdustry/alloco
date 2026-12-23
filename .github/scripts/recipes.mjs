@@ -17,8 +17,8 @@ const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 export const RECIPE_SUFFIX = ".recipes.test.ts";
 export const recipeShards = ["1/3", "2/3", "3/3"];
 
-// Approximate seconds per file, so Satisfactory keeps a runner of its own.
-const WEIGHTS = { Satisfactory: 170, ShippedRecipes: 75, Catalogue: 70 };
+// Approximate seconds per file, so Satisfactory and Palworld keep a runner each.
+const WEIGHTS = { Satisfactory: 170, Palworld: 300, ShippedRecipes: 75, Catalogue: 70 };
 const weightOf = (file) => WEIGHTS[NodePath.basename(file, RECIPE_SUFFIX)] ?? 60;
 
 export function recipeFiles() {

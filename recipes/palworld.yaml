@@ -1,0 +1,97 @@
+# A Palworld dedicated server through SteamCMD, signed in anonymously. Palworld runs on amd64 only.
+# It saves the world every 30 seconds (AutoSaveSpan); a stop, by either signal, saves nothing, so
+# it loses up to 30 seconds. An update fetches the latest release from Steam.
+#
+# ipv4Only: the game listens on IPv4 only. With IPv6 off inside, players over IPv6 still reach it,
+# through a proxy on the node, and the game sees the node's address for them. Those players come in
+# through the node's own firewall, so it must let 8211/udp in over IPv6 (UFW, for one, does not by
+# default). Players over IPv4 are not affected.
+#
+# Players need 8211/udp only. Steam's query port, 27015/udp, stays private: players join by
+# address. So do the REST API and RCON, which are off unless PalWorldSettings.ini turns them on:
+# Pocketpair says not to put the REST API on the internet.
+#
+# The world and its settings live inside the install, under server/Pal/Saved, so a reinstall
+# wipes nothing: it checks every file against Steam instead.
+#
+# The game rewrites PalWorldSettings.ini when it stops, keeping only what differs from its
+# defaults: a file of defaults comes back empty, and an edit made while it runs is lost. start.sh
+# writes every key back from DefaultPalWorldSettings.ini when the file has none, then sets
+# ServerPassword from JOIN_PASSWORD; the rest is the owner's. The password is in the file, and so
+# in the volume's backups. -players sets the player limit over the file's own. Both read the
+# environment, so a value removed or left empty falls back to the default.
+#
+# start.sh runs the game itself, not PalServer.sh: its shell would keep the stop signal from the
+# game. It copies Steam's client library beside the game, as PalServer.sh does. The -ini option
+# turns off the game's Sentry reporter, which prints its every upload to the console, hundreds of
+# lines a minute.
+slug: palworld
+name: Palworld
+icon: palworld
+description: Run a persistent Palworld world for friends. Catch Pals, build bases and explore an open world together.
+notes: |
+  Set a join password, or anyone with the address can join.
+  Edit the other world settings in PalWorldSettings.ini, under server/Pal/Saved/Config/LinuxServer, only while the server is stopped: the game rewrites the file when it stops.
+  Give the server 8 GiB of memory, or 16 GiB for many players or a long-running world, as Pocketpair recommends.
+  The world saves every 30 seconds, and stopping the server can lose up to 30 seconds of progress.
+architectures: [ amd64 ]
+runtime:
+  image: buildpack-deps:trixie-curl
+  user: { uid: 1000, gid: 1000 }
+  cmd: [ /data/start.sh ]
+  workingDir: /data/server
+  stopGraceSeconds: 30
+  ipv4Only: true
+  env: { HOME: /data }
+limits: { cpuMillis: 4000, memoryMiB: 8192 }
+ports:
+  - { name: game, containerPort: 8211, protocol: udp }
+volumes:
+  - { name: data, target: /data, sizeGiB: 20 }
+variables:
+  MAX_PLAYERS:
+    description: How many players can be on the server at once, from 1 to 32.
+    type: integer
+    min: 1
+    max: 32
+    default: "8"
+  JOIN_PASSWORD:
+    description: Password for joining the server, without double quotes or backslashes. Leave blank to let anyone join.
+    secret: true
+managedFiles:
+  - target: /data/start.sh
+    executable: true
+    content: |
+      #!/bin/sh
+      set -e
+      cd /data/server
+      settings=Pal/Saved/Config/LinuxServer/PalWorldSettings.ini
+      if ! grep -qs '^OptionSettings=' "$settings"; then
+        mkdir -p "${settings%/*}"
+        grep -v '^;' DefaultPalWorldSettings.ini > "$settings"
+      fi
+      awk '
+        BEGIN {
+          password = ENVIRON["JOIN_PASSWORD"]
+          if (password ~ /["\\\n]/) {
+            print "JOIN_PASSWORD cannot hold a double quote, a backslash or a line break" > "/dev/stderr"
+            exit 1
+          }
+        }
+        /^OptionSettings=/ && (at = index($0, "ServerPassword=\"")) {
+          rest = substr($0, at + 16)
+          $0 = substr($0, 1, at + 15) password substr(rest, index(rest, "\""))
+        }
+        { print }
+      ' "$settings" > "$settings.new"
+      mv -f "$settings.new" "$settings"
+      cp -f linux64/steamclient.so Pal/Binaries/Linux/steamclient.so
+      exec /data/server/Pal/Binaries/Linux/PalServer-Linux-Shipping Pal -port=8211 -players="${MAX_PLAYERS:-8}" \
+        '-ini:Engine:[/Script/Sentry.SentrySettings]:InitAutomatically=False'
+readiness: { type: console, doneLine: Running Palworld, timeoutSeconds: 600 }
+install:
+  - name: Download the server
+    steamcmd: { appId: 2394010, installDir: /data/server }
+reinstall:
+  - name: Check the server against Steam
+    steamcmd: { appId: 2394010, installDir: /data/server, validate: true }

@@ -21,6 +21,7 @@ import {
   Music,
   Network,
   Package,
+  PawPrint,
   Shield,
   Swords,
   Terminal,
@@ -31,6 +32,7 @@ import {
 import type { Brand } from "../ui/BrandIcons.tsx";
 import { type Category, categoryOf, recipeTerms } from "./categories.ts";
 import mindustry from "./marks/mindustry.webp?no-inline";
+import palworld from "./marks/palworld.webp?no-inline";
 import papermc from "./marks/papermc.svg?no-inline";
 import satisfactory from "./marks/satisfactory.webp?no-inline";
 import terraria from "./marks/terraria.webp?no-inline";
@@ -67,6 +69,7 @@ interface Named extends RecipeArt {
 export const RECIPE_ICONS: ReadonlyArray<Named> = [
   { id: "mariadb", label: "MariaDB", tone: "light", mark: { brand: "mariadb" } },
   { id: "mindustry", label: "Mindustry", tone: "plain", mark: { image: mindustry } },
+  { id: "palworld", label: "Palworld", tone: "plain", mark: { image: palworld } },
   // PaperMC's terms for both of its logos: no recolouring, so they are files, not `BrandIcons`.
   { id: "paper", label: "Paper", tone: "plain", mark: { image: papermc } },
   { id: "postgresql", label: "PostgreSQL", tone: "light", mark: { brand: "postgresql" } },
@@ -105,6 +108,7 @@ const GAMES: ReadonlyArray<readonly [string, LucideIcon]> = [
   ["paper", Box],
   ["minecraft", Box],
   ["mindustry", Hexagon],
+  ["palworld", PawPrint],
   ["satisfactory", Factory],
   ["terraria", Trees],
   ["velocity", Network],

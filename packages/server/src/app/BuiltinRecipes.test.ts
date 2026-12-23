@@ -28,6 +28,7 @@ const slugsOf = (recipes: ReadonlyArray<{ readonly slug: string }>) =>
 const SHIPPED = [
   "mariadb",
   "mindustry",
+  "palworld",
   "paper",
   "postgresql",
   "satisfactory",
@@ -179,6 +180,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
             assert.deepStrictEqual(seen, [
               fresh("mariadb", "MariaDB"),
               { slug: "mindustry", name: "Mindustry", builtIn: false, revision: 2 },
+              fresh("palworld", "Palworld"),
               // Unedited: brought up to today's Paper once it differs from the released one.
               { ...fresh("paper", "Paper"), revision: paper === shipped ? 1 : 2 },
               { slug: "postgresql", name: "Our database", builtIn: false, revision: 1 },
