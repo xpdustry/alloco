@@ -130,9 +130,16 @@ const READS = [
   { name: "the budget", path: "budget", reads: 28 },
 ] as const;
 
-test.describe("on a node whose servers restart", () => {
+/**
+ * Reads the home screen may make in the ten seconds after every volume starts a backup: a node
+ * busy with backups changes something every few milliseconds. Paced per query it makes 38 to 42;
+ * read for every event, 112.
+ */
+const BACKUP_READS = 50;
+
+test.describe("on a node whose servers restart and back up", () => {
   test.use({ baseURL: LIVELY.url });
-  // One screen at a time: each leaves every server running again for the next.
+  // One test at a time: each leaves every server running and no backup running for the next.
   test.describe.configure({ mode: "serial" });
 
   for (const screen of READS) {
@@ -165,4 +172,65 @@ test.describe("on a node whose servers restart", () => {
       await pathsOf(page.request);
     });
   }
+
+  test("keeps the home screen's reads paced @idle", async ({ page }, info) => {
+    test.skip(info.project.name !== "desktop", "the reads are the panel's, whatever the browser");
+    test.setTimeout(180_000);
+    const signedIn = await page.request.post("/v1/auth/login", {
+      data: ADMIN,
+      headers: { origin: LIVELY.url },
+    });
+    expect(signedIn.ok(), `${signedIn.status()} sign in`).toBe(true);
+    const paths = await pathsOf(page.request);
+    const { organisations } = (await (await page.request.get("/v1/orgs")).json()) as {
+      organisations: ReadonlyArray<Named>;
+    };
+    const org = organisations[0]!.id;
+    const { projects } = (await (await page.request.get(`/v1/orgs/${org}/projects`)).json()) as {
+      projects: ReadonlyArray<Named>;
+    };
+    const volumes = (
+      await Promise.all(
+        projects.map(
+          async (project) =>
+            (
+              (await (await page.request.get(`/v1/projects/${project.id}/volumes`)).json()) as {
+                volumes: ReadonlyArray<Named>;
+              }
+            ).volumes,
+        ),
+      )
+    ).flat();
+    const idle = await watchIdle(page);
+    await page.goto(paths.home);
+    await expect(page.getByRole("main")).toBeVisible();
+    await expect
+      .poll(async () => (await idle(2000)).requests, { message: "a quiet page", timeout: 20_000 })
+      .toBe(0);
+
+    const watching = idle(WATCH_MS);
+    let started = 0;
+    for (const volume of volumes) {
+      const asked = await page.request.post(`/v1/volumes/${volume.id}/backups`, {
+        headers: { origin: LIVELY.url },
+      });
+      // A volume already busy says so; the others are plenty.
+      if (asked.ok()) started += 1;
+    }
+    const did = await watching;
+    expect(started, "backups started").toBeGreaterThanOrEqual(10);
+    expect.soft(did.requests, "requests").toBeLessThanOrEqual(BACKUP_READS);
+    // Every backup over, for whatever runs on this node next.
+    await expect
+      .poll(
+        async () =>
+          (
+            (await (
+              await page.request.get(`/v1/operations?scope=org:${org}&state=running&limit=1`)
+            ).json()) as { operations: ReadonlyArray<unknown> }
+          ).operations.length,
+        { message: "backups still running", timeout: 120_000 },
+      )
+      .toBe(0);
+  });
 });

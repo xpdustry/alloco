@@ -16,7 +16,7 @@ import {
 } from "./events.ts";
 import { keys } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
-import { cursorOf, readBefore } from "./sync.ts";
+import { cursorOf, readBefore, SPELL_MS } from "./sync.ts";
 import { variablesQuery } from "./variables.ts";
 
 type Me = Schemas["Me"];
@@ -247,9 +247,9 @@ describe("panel SSE cache refresh", () => {
 
     answers[0]?.resolve({ cursor: "1:2" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(calls).toBe(2);
+    expect(calls, "the rest of the burst, read once the first read lands").toBe(2);
     answers[1]?.resolve({ cursor: "1:6" });
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(SPELL_MS);
     expect(observer.getCurrentResult().data).toEqual({ cursor: "1:6" });
     expect(aborted).toEqual([]);
 
@@ -324,7 +324,7 @@ describe("panel SSE cache refresh", () => {
       unitState(client, 2);
       void observer.fetchNextPage();
       await answer("new");
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(SPELL_MS);
       await answer("new");
       await answer("new");
       expect(pages()).toEqual(["1:new", "2:new"]);

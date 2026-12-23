@@ -80,10 +80,30 @@ const newer = (at: string, than: string | undefined) =>
     ? than
     : at;
 
+/**
+ * How often a query events keep behind is read. After a quiet spell its first few events are read
+ * at once (`BURST`: a start's "starting" and "running"); while events keep coming, one read per
+ * spell, at its end, carries everything that came in it. A node busy with backups changes something
+ * every few milliseconds: reading each change read the same list a hundred times a second.
+ */
+export const SPELL_MS = 500;
+const BURST = 3;
+
 interface Follower {
   readonly wanted: Map<Query, Wanted>;
+  /** A read waiting for the end of its query's spell. */
+  readonly due: Map<Query, ReturnType<typeof setTimeout>>;
   stop: (() => void) | undefined;
 }
+
+/** The reads each query may still start at once, as of `at`, a monotonic time; kept past settling. */
+const allowance = new WeakMap<Query, { readonly reads: number; readonly at: number }>();
+
+/** A token bucket: `BURST` reads, refilled one per spell. */
+const allowanceOf = (query: Query, now: number) => {
+  const last = allowance.get(query);
+  return last === undefined ? BURST : Math.min(BURST, last.reads + (now - last.at) / SPELL_MS);
+};
 
 const followers = new WeakMap<QueryClient, Follower>();
 
@@ -110,13 +130,15 @@ const stillBehind = (query: Query, wanted: Wanted, paged: boolean) => {
 const followerOf = (client: QueryClient): Follower => {
   const known = followers.get(client);
   if (known !== undefined) return known;
-  const follower: Follower = { wanted: new Map(), stop: undefined };
+  const follower: Follower = { wanted: new Map(), due: new Map(), stop: undefined };
   followers.set(client, follower);
   return follower;
 };
 
 const settle = (follower: Follower, query: Query) => {
   follower.wanted.delete(query);
+  clearTimeout(follower.due.get(query));
+  follower.due.delete(query);
   if (follower.wanted.size > 0) return;
   follower.stop?.();
   follower.stop = undefined;
@@ -140,8 +162,28 @@ const listen = (client: QueryClient, follower: Follower) => {
     if (!paged && wanted.followed) return settle(follower, event.query);
     if (!paged) wanted.followed = true;
     Object.assign(wanted, { blindEarly: false, eventEarly: false });
-    void reread(client, new Set([event.query]));
+    if (wanted.blind) void reread(client, new Set([event.query]));
+    else pace(client, follower, event.query);
   });
+};
+
+/**
+ * Reads `query` again for the events it is behind: at once after a quiet spell, else once at the
+ * spell's end, when it reads whatever came meanwhile. A read in flight is left to land: its landing
+ * paces the next one.
+ */
+const pace = (client: QueryClient, follower: Follower, query: Query) => {
+  if (follower.due.has(query) || query.state.fetchStatus !== "idle") return;
+  const reads = allowanceOf(query, performance.now());
+  const start = () => {
+    follower.due.delete(query);
+    if (!follower.wanted.has(query)) return;
+    const now = performance.now();
+    allowance.set(query, { reads: allowanceOf(query, now) - 1, at: now });
+    void reread(client, new Set([query]));
+  };
+  if (reads >= 1) return start();
+  follower.due.set(query, setTimeout(start, (1 - reads) * SPELL_MS));
 };
 
 /**
@@ -172,6 +214,15 @@ const nextRead = (client: QueryClient, query: Query) =>
     };
   });
 
+/** What a query is owed once aimed at `at`, on top of what it was owed already. */
+const owed = (wanted: Wanted | undefined, at: string | null, fetching: boolean): Wanted => ({
+  at: at === null ? wanted?.at : newer(at, wanted?.at),
+  blind: at === null || (wanted?.blind ?? false),
+  blindEarly: (at === null && fetching) || (wanted?.blindEarly ?? false),
+  eventEarly: (at !== null && fetching) || (wanted?.eventEarly ?? false),
+  followed: false,
+});
+
 /**
  * Re-reads the queries matching `filters` whose data predates the event at `at`, and follows each
  * until a read lands at or past it. Without `at` (a reset, a reconnect), every match is read again,
@@ -182,23 +233,20 @@ export const aim = (client: QueryClient, filters: QueryFilters, event: string | 
   const at = event !== null && CURSOR.test(event) ? event : null;
   const follower = followerOf(client);
   const behind = new Set<Query>();
+  const paced: Array<Query> = [];
   const out: Array<Query> = [];
   for (const query of client.getQueryCache().findAll(filters)) {
     const cursor = cursorOf(query.state.data);
     if (at !== null && cursor !== undefined && !readBefore(cursor, at, true)) continue;
-    const wanted = follower.wanted.get(query);
     const fetching = query.state.fetchStatus !== "idle";
     if (at === null && fetching) out.push(query);
-    follower.wanted.set(query, {
-      at: at === null ? wanted?.at : newer(at, wanted?.at),
-      blind: at === null || (wanted?.blind ?? false),
-      blindEarly: (at === null && fetching) || (wanted?.blindEarly ?? false),
-      eventEarly: (at !== null && fetching) || (wanted?.eventEarly ?? false),
-      followed: false,
-    });
-    behind.add(query);
+    follower.wanted.set(query, owed(follower.wanted.get(query), at, fetching));
+    // An event's read on screen is paced; one off screen is only marked, for when it shows.
+    if (at !== null && query.isActive()) paced.push(query);
+    else behind.add(query);
   }
   if (follower.wanted.size > 0) listen(client, follower);
+  for (const query of paced) pace(client, follower, query);
   // Without an event, a change made here: its caller may look for it in what lands next, so it
   // waits for a read that left after it, not for the one already out.
   const following = out.map((query) => nextRead(client, query));

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "./client.ts";
 import { applyEvent } from "./events.ts";
 import { keys } from "./keys.ts";
-import { aimAt } from "./sync.ts";
+import { aimAt, SPELL_MS } from "./sync.ts";
 
 const UNIT = "unt_01";
 const PROJECT = "prj_01";
@@ -473,6 +473,51 @@ describe("a change made here, then heard on the stream", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(shown).toEqual([screen.node.seq]);
     expect(screen.node.aborted).toBe(0);
+    screen.end();
+  });
+});
+
+describe("a node that changes something every few milliseconds", () => {
+  it("reads a list about once per spell, the first events at once and the last one always", async () => {
+    const screen = panel();
+    screen.mount("list");
+    await screen.settle();
+    // Quiet for a while: the first event is read at once.
+    await vi.advanceTimersByTimeAsync(SPELL_MS);
+    const before = screen.node.requests;
+    screen.emit("unit.state");
+    expect(screen.node.requests - before).toBe(1);
+    // Then an event every 20 ms for two seconds, on a node that answers within 5 ms.
+    for (let tick = 0; tick < 100; tick += 1) {
+      await vi.advanceTimersByTimeAsync(5);
+      for (const read of screen.waiting.slice()) await screen.land(read, screen.node.seq);
+      await vi.advanceTimersByTimeAsync(15);
+      screen.emit("unit.state");
+    }
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    // A few at once after the quiet spell, then one per spell.
+    expect(screen.node.requests - before).toBeLessThanOrEqual(2000 / SPELL_MS + 4);
+    screen.end();
+  });
+});
+
+describe("a wall clock stepped back while events keep coming", () => {
+  it("keeps reading a list about once per spell", async () => {
+    const screen = panel();
+    screen.mount("list");
+    await screen.settle();
+    // A burst uses every read the list may start at once.
+    for (let event = 0; event < 3; event += 1) {
+      screen.emit("unit.state");
+      for (const read of screen.waiting.slice()) await screen.land(read, screen.node.seq);
+    }
+    // The machine's clock is set ten minutes back, as a time sync does.
+    vi.setSystemTime(Date.now() - 10 * 60_000);
+    const before = screen.node.requests;
+    screen.emit("unit.state");
+    await vi.advanceTimersByTimeAsync(SPELL_MS);
+    expect(screen.node.requests - before).toBe(1);
     screen.end();
   });
 });
