@@ -40,7 +40,7 @@ import { noUnscopedHas } from "./noUnscopedHas.ts";
 import { noWallClockInTests } from "./noWallClockInTests.ts";
 import { noWidthKeyedTargetSize } from "./noWidthKeyedTargetSize.ts";
 import { panelButton } from "./panelButton.ts";
-import { noEmDashCopy, noMiddleDotCopy } from "./panelCopy.ts";
+import { noCopyMarks } from "./panelCopy.ts";
 import { panelCopyValue } from "./panelCopyValue.ts";
 import { panelDialog } from "./panelDialog.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
@@ -65,12 +65,11 @@ export default definePlugin({
     "namespace-node-imports": namespaceNodeImports,
     "no-authorized-assertion": noAuthorizedAssertion,
     "no-callback-into-tx": noCallbackIntoTx,
+    "no-copy-marks": noCopyMarks,
     "no-direct-caddy-load": noDirectCaddyLoad,
     "no-direct-fetch-in-ui": noDirectFetchInUi,
     "no-dom-test-environment": noDomTestEnvironment,
-    "no-em-dash-copy": noEmDashCopy,
     "no-empty-query-fallback": noEmptyQueryFallback,
-    "no-middle-dot-copy": noMiddleDotCopy,
     "no-global-process-runtime": noGlobalProcessRuntime,
     "no-hookless-use-function": noHooklessUseFunction,
     "no-inline-schema-compile": noInlineSchemaCompile,
