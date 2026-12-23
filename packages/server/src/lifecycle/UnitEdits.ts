@@ -142,7 +142,7 @@ export const projectVolume = Effect.fn("UnitEdits.projectVolume")(function* (
   return volume;
 });
 
-const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
+export const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
   a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
 
 const movedTo = Effect.fn("UnitEdits.movedTo")(function* (

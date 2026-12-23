@@ -1443,4 +1443,52 @@ keyPatches:
         ]);
       }),
   );
+
+  it.effect("lets every role that edits settings resize servers still, but Maintainer", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 32);
+      const acme = "org_00000000000000000000000001";
+      const ada = "per_00000000000000000000000001";
+      const role = (id: string, permissions: ReadonlyArray<string>) =>
+        `INSERT INTO role (id, organisation_id, name, permissions_json, created_at, updated_at)
+           VALUES ('${id}', '${acme}', '${id}', '${JSON.stringify(permissions)}', 1, 1)`;
+      withFile(file, (db) => {
+        for (const statement of SEED) db.exec(statement);
+        db.exec(role("rol_00000000000000000000000020", ["settings.read", "settings.write"]));
+        db.exec(role("rol_00000000000000000000000021", ["settings.read"]));
+        db.exec(`INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
+          VALUES ('tok_00000000000000000000000009', '${ada}', 'ci', 'h', 1, NULL)`);
+        db.exec(`INSERT INTO token_grant (token_id, scope, permission, created_at)
+          VALUES ('tok_00000000000000000000000009', 'org:${acme}', 'settings.write', 1),
+            ('tok_00000000000000000000000009', 'org:${acme}', 'files.read', 1)`);
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      const stored = (id: string) =>
+        JSON.parse(
+          String(rowsOf(file, `SELECT permissions_json FROM role WHERE id = '${id}'`)[0]?.["permissions_json"]),
+        );
+      assert.deepStrictEqual(stored("rol_00000000000000000000000020"), [
+        "settings.read",
+        "settings.write",
+        "servers.resize",
+      ]);
+      assert.deepStrictEqual(stored("rol_00000000000000000000000021"), ["settings.read"]);
+      // Each built-in role is stored as the code says it is: Maintainer without it.
+      for (const builtIn of BuiltInRoles.ALL_ROLES) {
+        assert.deepStrictEqual(stored(builtIn.id), [...builtIn.permissions], builtIn.name);
+      }
+      assert.deepStrictEqual(
+        rowsOf(
+          file,
+          `SELECT permission FROM token_grant WHERE token_id = 'tok_00000000000000000000000009'
+           ORDER BY permission`,
+        ),
+        [{ permission: "files.read" }, { permission: "servers.resize" }, { permission: "settings.write" }],
+      );
+    }),
+  );
 });

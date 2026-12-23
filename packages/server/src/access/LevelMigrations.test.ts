@@ -2,7 +2,7 @@
  * Migrations 28 and 29 against the levels they replace: each token level grant and each role turns
  * into the permissions its levels came to. The levels are gone from everything else: what they
  * were lives here, frozen, as the oracle both are checked against. Each runs through 29 alone:
- * `console.exec` was no level, and migration 30 is checked against these permissions on its own.
+ * `console.exec` and `servers.resize` were no level: migrations 30 and 33 made them later.
  */
 import * as NodeSqlite from "node:sqlite";
 
@@ -19,13 +19,14 @@ const SEEDED_BY_30 = BuiltInRoles.ALL_ROLES.filter(
   (role) => role.id !== BuiltInRoles.MAINTAINER_ROLE_ID,
 );
 
-/** What a level could come to: every permission but the one migration 30 made of four. */
-type Permission = Exclude<Permissions.PermissionId, "console.exec">;
+/** What a level could come to: every permission but those later migrations made. */
+type Later = "console.exec" | "servers.resize";
+type Permission = Exclude<Permissions.PermissionId, Later>;
 
-const LEVELLED: ReadonlyArray<Permission> = Arr.filter(
-  Permissions.PERMISSION_IDS,
-  (id): id is Permission => id !== "console.exec",
-);
+const isLevelled = (id: Permissions.PermissionId): id is Permission =>
+  id !== "console.exec" && id !== "servers.resize";
+
+const LEVELLED: ReadonlyArray<Permission> = Arr.filter(Permissions.PERMISSION_IDS, isLevelled);
 
 const CATEGORIES = ["console", "power", "data", "config", "network", "access", "node"] as const;
 type Category = (typeof CATEGORIES)[number];
@@ -608,8 +609,8 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
         assert.deepStrictEqual(only({ network: "write" }), ["network.manage", "network.forward"]);
         assert.deepStrictEqual(only({ node: "write" }), ["node.read", "node.orgs", "node.recipes"]);
         for (const role of SEEDED_BY_30) {
-          // What it holds but what migration 30 adds.
-          const levelled = Arr.filter(role.permissions, (id) => id !== "console.exec");
+          // What it holds but what migrations 30 and 33 add.
+          const levelled = Arr.filter(role.permissions, isLevelled);
           assert.deepStrictEqual(storedOf(role.id), levelled, role.name);
           // Each built-in role's list is what its levels came to, inside an organisation for the
           // organisation's own.

@@ -953,6 +953,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             "volumes.manage",
             "settings.write",
             "secrets.manage",
+            "servers.resize",
             "servers.delete",
             "network.manage",
             "network.forward",

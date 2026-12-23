@@ -203,6 +203,8 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "unit.create": on("servers.create", "project"),
   "unit.custom": { ...on("servers.custom", "project"), custom: true },
   "unit.update": onUnit("settings.write"),
+  // Checked beside `unit.update` when an edit changes the limits: they spend the budget.
+  "unit.resize": onUnit("servers.resize"),
   "unit.delete": onUnit("servers.delete"),
   "unit.forward": onUnit("network.forward"),
   "volume.create": on("volumes.manage", "project"),

@@ -209,6 +209,51 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
     ),
   );
 
+  it.effect("resizes a server only with servers.resize, and edits the rest without it", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const unit = yield* created(node, { name: "lobby", ...APP });
+        // Maintainer edits settings, never what spends the budget.
+        const agent = yield* tokenFor(node, [
+          { scope: Access.unitScope(unit.id), roleId: Access.MAINTAINER_ROLE_ID },
+        ]);
+        const patch = (json: Readonly<Record<string, unknown>>) =>
+          Effect.flatMap(unitOf(node, unit.id), ({ revision }) =>
+            node.send(`/v1/units/${unit.id}`, {
+              method: "PATCH",
+              bearer: agent,
+              json: { revision, ...json },
+            }),
+          );
+        const grown = { ...unit.limits, memoryMiB: unit.limits.memoryMiB * 2 };
+        const resized = yield* forbidden(patch({ limits: grown }));
+        assert.deepStrictEqual(resized.missing, [
+          { kind: "permission", permission: "servers.resize", scope: Access.unitScope(unit.id) },
+        ]);
+        assert.isDefined(resized.extendUrl, "its owner holds servers.resize there");
+        // The panel sends the limits back as they are with every save.
+        const renamed = yield* patch({ name: "hub", limits: unit.limits });
+        const renamedBody = yield* jsonText(renamed.json);
+        assert.strictEqual(renamed.status, 200, renamedBody);
+        const after = yield* unitOf(node, unit.id);
+        assert.strictEqual(after.name, "hub");
+        assert.deepStrictEqual(after.limits, unit.limits);
+        // Host holds it, as the owner does.
+        const host = yield* tokenFor(node, [
+          { scope: Access.unitScope(unit.id), roleId: Access.HOST_ROLE_ID },
+        ]);
+        const grew = yield* node.send(`/v1/units/${unit.id}`, {
+          method: "PATCH",
+          bearer: host,
+          json: { revision: after.revision, limits: grown },
+        });
+        const grewBody = yield* jsonText(grew.json);
+        assert.strictEqual(grew.status, 200, grewBody);
+      }),
+    ),
+  );
+
   it.effect("authorizes a safety backup through every server that uses the volume it copies", () =>
     booted(
       Effect.gen(function* () {

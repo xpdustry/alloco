@@ -701,7 +701,10 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
               (yield* readDb.read(MovedValues.replacesSecret(unitId, plan.values))),
           };
     const settings = { scope: Access.unitScope(unitId) };
+    // Only a change: limits sent back as they are, as the panel and deploys do, resize nothing.
+    const resized = input.limits !== undefined && !UnitEdits.sameLimits(input.limits, located.unit.limits);
     const checks: ReadonlyArray<Check> = [
+      ...when(resized, [{ action: "unit.resize" as const, targets: { unit: unitId } }]),
       ...when(plan.moved, [{ action: "config.write" as const, targets: settings }]),
       ...when(sent?.secret === true, [{ action: "secret.write" as const, targets: settings }]),
       ...when(pinning && located.unit.recipeId === null, [

@@ -67,6 +67,7 @@ export type ActionTargets = {
   readonly "unit.create": Project;
   readonly "unit.custom": Project;
   readonly "unit.update": Unit;
+  readonly "unit.resize": Unit;
   readonly "unit.delete": Unit;
   readonly "unit.forward": Unit;
   readonly "volume.create": Project;

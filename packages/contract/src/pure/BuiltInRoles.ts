@@ -56,6 +56,7 @@ const HOST: ReadonlyArray<PermissionId> = [
   "volumes.manage",
   "volumes.delete",
   "servers.create",
+  "servers.resize",
   "servers.delete",
   "network.manage",
   "network.forward",

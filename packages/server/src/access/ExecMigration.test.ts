@@ -333,7 +333,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/ExecMigration", (it) =
       assert.deepStrictEqual(storedOf(file, NODE_SENDS), stored(["console.send", "files.write"]));
       assert.deepStrictEqual(storedOf(file, DELETED_FOUR), stored(FOUR), "nothing reads it");
       for (const role of SEEDED_BY_30) {
-        assert.deepStrictEqual(storedOf(file, role.id), [...role.permissions], role.name);
+        // What it holds but what migration 33 adds.
+        const before33 = Arr.filter(role.permissions, (id) => id !== "servers.resize");
+        assert.deepStrictEqual(storedOf(file, role.id), before33, role.name);
       }
       assert.deepStrictEqual(
         Arr.filter(BuiltInRoles.ALL_ROLES, (role) => role.permissions.includes(EXEC)).map(
