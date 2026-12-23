@@ -7,7 +7,7 @@ import { expect, test, type APIRequestContext } from "@playwright/test";
 
 import { ADMIN } from "./harness.ts";
 import { watchIdle } from "./idle.ts";
-import { BUSY } from "./nodes.ts";
+import { BUSY, LIVELY } from "./nodes.ts";
 
 /** Five readings' worth. */
 const WATCH_MS = 10_000;
@@ -74,40 +74,95 @@ const pathsOf = async (api: APIRequestContext) => {
     project: `${home}/projects/${fullest.project}`,
     server: `${home}/servers/${fullest.running[0]!.id}`,
     budget: `${home}/budget`,
+    running: fullest.running.map((unit) => unit.id),
   };
 };
 
-test.use({ baseURL: BUSY.url });
+test.describe("on a node nobody changes", () => {
+  test.use({ baseURL: BUSY.url });
 
-for (const screen of SCREENS) {
-  test(`keeps ${screen.name} quiet while nobody touches it @idle`, async ({ page }) => {
-    test.setTimeout(90_000);
-    const signedIn = await page.request.post("/v1/auth/login", {
-      data: ADMIN,
-      headers: { origin: BUSY.url },
+  for (const screen of SCREENS) {
+    test(`keeps ${screen.name} quiet while nobody touches it @idle`, async ({ page }) => {
+      test.setTimeout(90_000);
+      const signedIn = await page.request.post("/v1/auth/login", {
+        data: ADMIN,
+        headers: { origin: BUSY.url },
+      });
+      expect(signedIn.ok(), `${signedIn.status()} sign in`).toBe(true);
+      const paths = await pathsOf(page.request);
+      const idle = await watchIdle(page);
+      await page.goto(paths[screen.path]);
+      await expect(page.getByRole("main")).toBeVisible();
+      // The busy node changes nothing once the tests start (see playwright.config.ts): idle starts
+      // once the page's own loading is done, two seconds without a request.
+      await expect
+        .poll(async () => (await idle(2000)).requests, {
+          message: "a quiet page: the busy node is still writing its history, or the page polls",
+          timeout: 20_000,
+        })
+        .toBe(0);
+
+      const did = await idle(WATCH_MS);
+
+      expect.soft(did.endless, "animations that never end").toEqual([]);
+      expect.soft(did.frames, "frame callbacks").toBeLessThanOrEqual(5);
+      expect.soft(did.requests, "requests").toBeLessThanOrEqual(2);
+      expect.soft(did.commits, "commits").toBeLessThanOrEqual(COMMITS);
+      // A screen that never loaded, or readings that never came, would pass every budget here.
+      expect.soft(did.commits, "readings shown").toBeGreaterThanOrEqual(2);
+      expect.soft(did.rendered, "components rendered").toBeLessThanOrEqual(screen.rendered);
     });
-    expect(signedIn.ok(), `${signedIn.status()} sign in`).toBe(true);
-    const paths = await pathsOf(page.request);
-    const idle = await watchIdle(page);
-    await page.goto(paths[screen.path]);
-    await expect(page.getByRole("main")).toBeVisible();
-    // The busy node changes nothing once the tests start (see playwright.config.ts): idle starts
-    // once the page's own loading is done, two seconds without a request.
-    await expect
-      .poll(async () => (await idle(2000)).requests, {
-        message: "a quiet page: the busy node is still writing its history, or the page polls",
-        timeout: 20_000,
-      })
-      .toBe(0);
+  }
+});
 
-    const did = await idle(WATCH_MS);
+/** Servers of one project restarted at once, as a deploy or a reconcile after a reboot does. */
+const RESTARTS = 6;
 
-    expect.soft(did.endless, "animations that never end").toEqual([]);
-    expect.soft(did.frames, "frame callbacks").toBeLessThanOrEqual(5);
-    expect.soft(did.requests, "requests").toBeLessThanOrEqual(2);
-    expect.soft(did.commits, "commits").toBeLessThanOrEqual(COMMITS);
-    // A screen that never loaded, or readings that never came, would pass every budget here.
-    expect.soft(did.commits, "readings shown").toBeGreaterThanOrEqual(2);
-    expect.soft(did.rendered, "components rendered").toBeLessThanOrEqual(screen.rendered);
-  });
-}
+/**
+ * `reads` is the requests a screen may make over the ten seconds after those restarts: about twice
+ * what it makes today (7, 7, 11 to 14, 12 to 14). Reading whole families, cancelled and spaced, it
+ * made 18, 18 to 27, 35 and 20 to 30.
+ */
+const READS = [
+  { name: "the home screen", path: "home", reads: 16 },
+  { name: "a project's servers", path: "project", reads: 16 },
+  { name: "a server's overview", path: "server", reads: 28 },
+  { name: "the budget", path: "budget", reads: 28 },
+] as const;
+
+test.describe("on a node whose servers restart", () => {
+  test.use({ baseURL: LIVELY.url });
+  // One screen at a time: each leaves every server running again for the next.
+  test.describe.configure({ mode: "serial" });
+
+  for (const screen of READS) {
+    test(`reads ${screen.name} again only for what changed @idle`, async ({ page }, info) => {
+      test.skip(info.project.name !== "desktop", "the reads are the panel's, whatever the browser");
+      test.setTimeout(120_000);
+      const signedIn = await page.request.post("/v1/auth/login", {
+        data: ADMIN,
+        headers: { origin: LIVELY.url },
+      });
+      expect(signedIn.ok(), `${signedIn.status()} sign in`).toBe(true);
+      const paths = await pathsOf(page.request);
+      const idle = await watchIdle(page);
+      await page.goto(paths[screen.path]);
+      await expect(page.getByRole("main")).toBeVisible();
+      await expect
+        .poll(async () => (await idle(2000)).requests, { message: "a quiet page", timeout: 20_000 })
+        .toBe(0);
+
+      const watching = idle(WATCH_MS);
+      for (const unit of paths.running.slice(0, RESTARTS)) {
+        const restarted = await page.request.post(`/v1/units/${unit}/actions/restart`, {
+          headers: { origin: LIVELY.url },
+        });
+        expect(restarted.ok(), `${restarted.status()} restart`).toBe(true);
+      }
+      const did = await watching;
+      expect.soft(did.requests, "requests").toBeLessThanOrEqual(screen.reads);
+      // Every server running again, for the next screen.
+      await pathsOf(page.request);
+    });
+  }
+});

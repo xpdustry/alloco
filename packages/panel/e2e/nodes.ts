@@ -17,3 +17,9 @@ export const nodeOf = (index: number) => ({
  * every two seconds. What the panel does per server shows here and nowhere else.
  */
 export const BUSY = nodeOf(WORKERS);
+
+/**
+ * As full as the busy node, and changed by one test only, one screen at a time: what the panel
+ * reads again while servers restart around it.
+ */
+export const LIVELY = nodeOf(WORKERS + 1);

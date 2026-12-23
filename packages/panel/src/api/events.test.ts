@@ -54,6 +54,46 @@ describe("panel SSE cache refresh", () => {
     },
   );
 
+  it("reads again only the server's own views on unit.state, found from the event's path", () => {
+    const client = new QueryClient();
+    const path = { orgId: "org_01", projectId: "prj_01", unitId: "unt_01" };
+    const own = [
+      keys.unit("unt_01"),
+      keys.units("prj_01"),
+      keys.unitRuns("unt_01"),
+      keys.orgUsage("org_01"),
+    ];
+    const others = [
+      keys.unit("unt_02"),
+      keys.units("prj_02"),
+      keys.unitRuns("unt_02"),
+      keys.orgUsage("org_02"),
+      [...keys.operations("project:prj_01"), "all"],
+      [...keys.history("unit:unt_01"), {}],
+    ];
+    for (const key of [...own, ...others]) client.setQueryData(key, { cursor: "1:1" });
+    const changed = (with_path: boolean) =>
+      applyEvent(client, "unit.state", {
+        id: "1:2",
+        type: "unit.state",
+        resourceId: "unt_01",
+        scope: "unit:unt_01",
+        ...(with_path ? { path } : {}),
+        at: "2026-11-23T00:00:00.000Z",
+        revision: null,
+        data: { state: "running", cause: null },
+      });
+    const stale = (keys: ReadonlyArray<ReadonlyArray<unknown>>) =>
+      keys.map((key) => client.getQueryState(key)?.isInvalidated);
+    changed(true);
+    expect(stale(own)).toEqual([true, true, true, true]);
+    expect(stale(others)).toEqual([false, false, false, false, false, false]);
+    // From a node that does not name it: every server and usage view, as before paths.
+    changed(false);
+    expect(stale(others)).toEqual([true, true, false, true, false, false]);
+    client.clear();
+  });
+
   it("refreshes a server's configuration, managed keys, mounts and runs when its unit changes", () => {
     const client = new QueryClient();
     const unit = "unt_01";

@@ -17,6 +17,7 @@ import { keys } from "./keys.ts";
 
 const UNIT = "unt_01";
 const PROJECT = "prj_01";
+const PATH = { orgId: "org_01", projectId: PROJECT, unitId: UNIT };
 const AT = "2026-12-20T00:00:00.000Z";
 
 /** The views of one server a screen can hold, and whether each is a list of pages. */
@@ -27,9 +28,20 @@ const VIEWS = {
   operations: { key: [...keys.operations(`unit:${UNIT}`), "all"], paged: true },
   stuck: { key: [...keys.operations(`project:${PROJECT}`), "needs_attention"], paged: true },
   history: { key: [...keys.history(`unit:${UNIT}`), {}], paged: true },
+  // A file listing says nothing of when it was read: only timing can keep it.
+  files: { key: keys.files(UNIT, "/data"), paged: false },
 } as const satisfies Record<string, { readonly key: QueryKey; readonly paged: boolean }>;
 type View = keyof typeof VIEWS;
-const NAMES: ReadonlyArray<View> = ["unit", "list", "runs", "operations", "stuck", "history"];
+const NAMES: ReadonlyArray<View> = [
+  "unit",
+  "list",
+  "runs",
+  "operations",
+  "stuck",
+  "history",
+  "files",
+];
+const CURSORLESS: ReadonlySet<View> = new Set(["files"]);
 
 const PAGES = 3;
 
@@ -39,13 +51,18 @@ type Kind = (typeof KINDS)[number];
 /** The views each event changes on the node: what the panel must show at or past it. */
 const AIMED: Readonly<Record<Kind, ReadonlyArray<View>>> = {
   "unit.state": ["unit", "list", "runs"],
-  "operation.changed": ["unit", "list", "operations", "stuck"],
-  "operation.failed": ["unit", "list", "operations", "stuck"],
+  "operation.changed": ["unit", "list", "operations", "stuck", "files"],
+  "operation.failed": ["unit", "list", "operations", "stuck", "files"],
   "history.appended": ["history"],
 };
 
-const eventOf = (kind: Kind, seq: number): Extract<Schemas["Event"], { readonly id: string }> => {
-  const common = { id: `b1:${seq}`, at: AT, revision: null } as const;
+/** `pathed`: from a node that names the event's path, so the panel can aim at exact queries. */
+const eventOf = (
+  kind: Kind,
+  seq: number,
+  pathed = true,
+): Extract<Schemas["Event"], { readonly id: string }> => {
+  const common = { id: `b1:${seq}`, at: AT, revision: null, ...(pathed ? { path: PATH } : {}) };
   switch (kind) {
     case "unit.state":
       return {
@@ -88,12 +105,12 @@ interface Read {
 }
 
 interface Page {
-  readonly cursor: string;
+  readonly cursor?: string;
+  /** When the fake node read it, whether or not the answer says so. */
+  readonly readAt: number;
   readonly page: number;
   readonly nextBefore: number | null;
 }
-
-const seqOf = (cursor: string) => Number(cursor.slice(cursor.indexOf(":") + 1));
 
 /** A node, a panel's query cache and the observers of the views on its screen. */
 const panel = () => {
@@ -129,7 +146,12 @@ const panel = () => {
           page,
           from: node.seq,
           answer: (at) =>
-            resolve({ cursor: `b1:${at}`, page, nextBefore: page < PAGES ? page + 1 : null }),
+            resolve({
+              ...(CURSORLESS.has(view) ? {} : { cursor: `b1:${at}` }),
+              readAt: at,
+              page,
+              nextBefore: page < PAGES ? page + 1 : null,
+            }),
         };
         waiting.push(read);
         // A list's pages share one signal: only a read still out is cut short.
@@ -161,10 +183,10 @@ const panel = () => {
     }
   };
 
-  const emit = (kind: Kind) => {
+  const emit = (kind: Kind, pathed = true) => {
     node.seq += 1;
     for (const view of AIMED[kind]) newest.set(view, node.seq);
-    const event = eventOf(kind, node.seq);
+    const event = eventOf(kind, node.seq, pathed);
     applyEvent(client, event.type, event);
   };
 
@@ -202,7 +224,7 @@ const panel = () => {
     const list = lists.get(view)?.getCurrentResult().data;
     const one = observers.get(view)?.getCurrentResult().data;
     const pages = list === undefined ? (one === undefined ? [] : [one]) : list.pages;
-    return pages.map((page) => seqOf(page.cursor));
+    return pages.map((page) => page.readAt);
   };
 
   /** Every view on screen read at or past the newest event aimed at it, with every page asked for. */
@@ -352,7 +374,8 @@ const play = async (seed: number) => {
       if (view !== undefined) screen.mount(view);
     } else if (roll < 0.4) {
       const kind = pick(next, KINDS);
-      if (kind !== undefined) screen.emit(kind);
+      // Now and then from a node too old to name the path.
+      if (kind !== undefined) screen.emit(kind, next() < 0.8);
     } else if (roll < 0.75) {
       const read = pick(next, screen.waiting);
       if (read !== undefined) {

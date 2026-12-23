@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-import { BUSY, nodeOf, WORKERS } from "./e2e/nodes.ts";
+import { BUSY, LIVELY, nodeOf, WORKERS } from "./e2e/nodes.ts";
 
 /**
  * WebKit needs system libraries some hosts lack. Point this at a Playwright server that has them,
@@ -38,23 +38,26 @@ export default defineConfig({
   ],
   // The built panel served by the node over fakes (`pnpm serve:fake`), on loopback only. Started
   // one after another: the first builds the panel the others serve.
-  webServer: [...Array.from({ length: WORKERS }, (_, index) => nodeOf(index)), BUSY].map(
-    (node, index) => ({
-      command:
-        index === 0
-          ? "pnpm build && exec node ../server/src/app/ServeFake.ts"
-          : "exec node ../server/src/app/ServeFake.ts",
-      // The busy node answers before it has written its months of history: it says who to sign in
-      // as once it has, and nothing changes on it after. Playwright goes on at the first of `url`
-      // and `wait`, so the busy node has only the line to wait on.
-      ...(node === BUSY ? { wait: { stdout: /sign in as/u } } : { url: `${node.url}/v1/healthz` }),
-      timeout: 180_000,
-      reuseExistingServer: false,
-      gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
-      env: {
-        ALLOCO_PORT: String(node.port),
-        ...(node === BUSY ? { ALLOCO_FAKE_SEED: "showcase" } : {}),
-      },
-    }),
+  webServer: [...Array.from({ length: WORKERS }, (_, index) => nodeOf(index)), BUSY, LIVELY].map(
+    (node, index) => {
+      const full = node === BUSY || node === LIVELY;
+      return {
+        command:
+          index === 0
+            ? "pnpm build && exec node ../server/src/app/ServeFake.ts"
+            : "exec node ../server/src/app/ServeFake.ts",
+        // The busy node answers before it has written its months of history: it says who to sign in
+        // as once it has, and nothing changes on it after. Playwright goes on at the first of `url`
+        // and `wait`, so the busy node has only the line to wait on.
+        ...(full ? { wait: { stdout: /sign in as/u } } : { url: `${node.url}/v1/healthz` }),
+        timeout: 180_000,
+        reuseExistingServer: false,
+        gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
+        env: {
+          ALLOCO_PORT: String(node.port),
+          ...(full ? { ALLOCO_FAKE_SEED: "showcase" } : {}),
+        },
+      };
+    },
   ),
 });
