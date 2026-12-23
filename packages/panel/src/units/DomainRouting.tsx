@@ -33,7 +33,7 @@ const PATH_MARK = { "data-route-path": "" } as const;
  */
 export const useRouteTargets = (unit: Unit, domain: HttpDomain, scope: "project" | "linked") => {
   const units = useQuery(unitsQuery(unit.projectId));
-  // oxlint-disable-next-line alloco/no-empty-query-fallback -- until the project's servers load, only the routes the domain holds are offered.
+  // oxlint-disable-next-line alloco/no-empty-query-fallback -- until the project's servers load, only the routes the domain holds are offered; `failed` says when they cannot.
   const all = units.data?.units ?? [];
   const listed =
     scope === "project"
@@ -43,8 +43,9 @@ export const useRouteTargets = (unit: Unit, domain: HttpDomain, scope: "project"
     queries: listed.map((each) => ({ ...portsQuery(each.id), retry: false })),
     combine: (results) => ({
       pending: results.some((result) => result.isPending),
+      failed: results.some((result) => result.isError),
       targets: results.flatMap((result, index) =>
-        // oxlint-disable-next-line alloco/no-empty-query-fallback -- a server whose ports cannot be read offers none.
+        // oxlint-disable-next-line alloco/no-empty-query-fallback -- a server whose ports cannot be read offers none; `failed` says so.
         (result.data?.ports ?? [])
           .filter((port) => port.http && port.protocol === "tcp" && port.id !== domain.portId)
           .map((port) => ({
@@ -59,18 +60,25 @@ export const useRouteTargets = (unit: Unit, domain: HttpDomain, scope: "project"
     .map((route) => ({ value: route.portId, label: `${route.portId} (${route.unitId})` }));
   return {
     loading: units.isPending || ports.pending,
+    failed: units.isError || ports.failed,
     targets: [...ports.targets, ...elsewhere],
   };
 };
 
-const targetPlaceholder = (loading: boolean, targets: ReadonlyArray<Target>) =>
-  targets.length > 0 ? "Pick an HTTP port" : loading ? "Loading ports…" : "No other HTTP ports";
+const targetPlaceholder = (
+  targets: ReadonlyArray<Target>,
+  read: { readonly loading: boolean; readonly failed: boolean },
+) => {
+  if (targets.length > 0) return "Pick an HTTP port";
+  if (read.loading) return "Loading ports…";
+  return read.failed ? "Ports could not be loaded" : "No other HTTP ports";
+};
 
 function RouteRow({
   index,
   route,
   targets,
-  loading,
+  read,
   error,
   onChange,
   onRemove,
@@ -78,7 +86,7 @@ function RouteRow({
   readonly index: number;
   readonly route: RouteDraft;
   readonly targets: ReadonlyArray<Target>;
-  readonly loading: boolean;
+  readonly read: { readonly loading: boolean; readonly failed: boolean };
   readonly error: { readonly field: "path" | "portId"; readonly detail: string } | null;
   readonly onChange: (route: RouteDraft) => void;
   readonly onRemove: () => void;
@@ -118,7 +126,7 @@ function RouteRow({
               id={id}
               aria-describedby={describedBy}
               aria-invalid={error?.field === "portId" || undefined}
-              placeholder={targetPlaceholder(loading, targets)}
+              placeholder={targetPlaceholder(targets, read)}
               disabled={targets.length === 0}
               options={targets}
               value={route.portId}
@@ -189,7 +197,7 @@ function PathRoutes({
   readonly problem: { readonly pointer: string; readonly detail: string } | null;
   readonly onChange: (draft: RoutingDraft) => void;
 }) {
-  const { targets, loading } = useRouteTargets(unit, domain, "project");
+  const { targets, ...read } = useRouteTargets(unit, domain, "project");
   const focus = useRowFocus();
   const listProblem = problem?.pointer === "/routes" ? problem.detail : null;
   const full = draft.routes.length >= DomainRouting.MAX_ROUTES;
@@ -221,7 +229,7 @@ function PathRoutes({
               index={index}
               route={route}
               targets={targets}
-              loading={loading}
+              read={read}
               error={routeError(index, problem)}
               onChange={(next) =>
                 onChange({

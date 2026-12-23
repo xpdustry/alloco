@@ -95,4 +95,30 @@ describe("DomainRoutingFields", () => {
     expect(expanded()).toBe("false");
     await act(async () => root.unmount());
   });
+
+  it("says the ports could not be loaded, not that there are none, when the servers fail to load", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 503 }));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const client = createQueryClient({ retryDelay: 0 });
+    const route = { key: "api", path: "/api/*", portId: "", stripPrefix: false };
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <DomainRoutingFields
+            unit={unit}
+            domain={domain}
+            draft={{ ...routingDraftOf(domain), routes: [route] }}
+            problem={null}
+            onChange={() => {}}
+          />
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click());
+
+    await vi.waitFor(() => expect(host.textContent).toContain("Ports could not be loaded"));
+    expect(host.textContent).not.toContain("No other HTTP ports");
+    await act(async () => root.unmount());
+  });
 });
