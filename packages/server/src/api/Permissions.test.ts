@@ -6,6 +6,7 @@ import {
   Files,
   Gateway,
   Ids as ContractIds,
+  Pairings,
   type Principal,
   Runtime,
   System,
@@ -30,6 +31,7 @@ import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import { type Admission, NAMED } from "./Named.ts";
 import { operations } from "./TestContract.ts";
 import {
   answers,
@@ -39,6 +41,7 @@ import {
   bodyAs,
   Created,
   encodeJson,
+  headerLines,
   inviteBob,
   makeVolume,
   MiB,
@@ -78,13 +81,19 @@ type IdName =
   | "systemBackupId"
   | "recipeId"
   | "revisionId"
-  | "inviteCode";
+  | "runId"
+  | "inviteCode"
+  | "pairingCode";
 
 /** One of Org A's ids for every name a route or body gives one. */
 type Ids = Readonly<Record<IdName, string>>;
 
+/** Codes a person types, not ids: the same in both walks, as no organisation owns one. */
+const CODES: ReadonlySet<IdName> = new Set(["inviteCode", "pairingCode"]);
+
 /** The same ids, each one that never existed: its prefix, then all zeros. */
-const unseen = (ids: Ids): Ids => Rec.map(ids, (id) => `${Str.split(id, "_")[0] ?? ""}_${NOWHERE}`);
+const unseen = (ids: Ids): Ids =>
+  Rec.map(ids, (id, name) => (CODES.has(name) ? id : `${Str.split(id, "_")[0] ?? ""}_${NOWHERE}`));
 
 /**
  * Who a refusal is proven against, each holding everything but the operation's grant:
@@ -207,11 +216,12 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   },
   "auth.previewPairing": { ...MINE, request: body({ code: "BCDF-GHJK" }) },
   "auth.denyPairing": { ...MINE, request: body({ code: "BCDF-GHJK" }) },
+  // A live code, so the grants it would give are weighed: a stranger finds no Org A to give.
   "auth.approvePairing": {
-    ...MINE,
+    refused: HUMAN,
     request: (ids) => ({
       json: {
-        code: "BCDF-GHJK",
+        code: ids.pairingCode,
         token: {
           name: "agent",
           grants: [{ scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID }],
@@ -379,7 +389,11 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     }),
   },
   "catalog.revealUnitSecret": { ...REVEAL, params: () => ({ key: "SECRET" }) },
-  "catalog.listRecipes": RECIPE_READ,
+  // Org A's recipe policy: a stranger finds no such organisation, as for an unseen one.
+  "catalog.listRecipes": {
+    query: (ids) => `?organisationId=${ids.orgId}`,
+    refused: SIGNED_IN,
+  },
   "catalog.createRecipe": {
     ...RECIPE_WRITE,
     request: body({ ...RECIPE, slug: "x", name: "x" }),
@@ -444,7 +458,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "runtime.getUnitMetrics": SERVER_READ,
   "runtime.listUnitRuns": SERVER_READ,
   // The unit is looked up first: a stranger never learns whether the run exists.
-  "runtime.readRunLogs": { params: () => ({ runId: `run_${NOWHERE}` }) },
+  "runtime.readRunLogs": {},
   "runtime.getOrganisationUsage": {},
   "runtime.recheckNodeHealth": NODE,
   "operations.listOperations": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
@@ -692,6 +706,7 @@ const oracle = Effect.fn("Permissions.oracle")(function* <C extends Call>(
           key: endpoint.key,
           asked: mask(given, `${endpoint.method} ${route} ${named}`),
           answer: mask(given, `${sent.status} ${answer}`),
+          headers: mask(given, headerLines(sent)),
           status: sent.status,
         };
       }),
@@ -856,6 +871,22 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
   const systemBackup = yield* post("/v1/system/backups", undefined).pipe(
     bodyAs(System.SystemBackup),
   );
+  const runId = yield* ContractIds.make("run");
+  yield* (yield* CommitCoordinator).commit(
+    SqlClient.SqlClient.use((sql) =>
+      Effect.as(
+        sql`
+          INSERT INTO run (id, unit_id, container_id, generation, started_at, engine_started_at)
+          VALUES (${runId}, ${unit.id}, 'c0ffee', 1, 1, '1')
+        `,
+        { result: undefined },
+      ),
+    ),
+  );
+  const pairing = yield* send("/v1/auth/pairings", {
+    method: "POST",
+    json: { name: "agent" },
+  }).pipe(bodyAs(Pairings.PairingStarted));
   const operationId = yield* TestLifecycle.stuckOperation(admin, unit.id);
   const alertId = yield* TestOps.alerted(Access.unitScope(unit.id), `unit:${unit.id}`);
   const recipe = yield* post("/v1/recipes", { ...RECIPE, slug: "paper", name: "Paper" }).pipe(
@@ -891,7 +922,9 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     systemBackupId: systemBackup.id,
     recipeId: recipe.id,
     revisionId: Arr.getUnsafe(revisions.revisions, 0).id,
+    runId,
     inviteCode: invite.code,
+    pairingCode: pairing.code,
   };
   return ids;
 });
@@ -925,6 +958,20 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
       operations.map(({ id }) => id).toSorted(),
       [...Object.keys(CASES), "events.stream", "console.connect"].toSorted(),
     );
+  });
+
+  it("lets no endpoint classified as naming no organisation take one of its ids", () => {
+    // `node` and `cursor` ids name no organisation; every other admission is a tenant's id.
+    const named: Readonly<Record<string, Readonly<Record<string, Admission>>>> = NAMED;
+    const tenanted = Arr.flatMap(Rec.toEntries(CASES), ([key, entry]) => {
+      const fields = Object.entries(named[key] ?? {});
+      return isUntenanted(entry)
+        ? Arr.flatMap(fields, ([field, admission]) =>
+            admission === "node" || admission === "cursor" ? [] : [`${key} ${field}`],
+          )
+        : [];
+    });
+    assert.deepStrictEqual(tenanted, []);
   });
 
   it.effect(
@@ -1001,19 +1048,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
     "names the parent of every kind of child ID to who may list it",
     withAdmin(function* ({ send, cookie }, { admin, org }) {
       const ids = yield* orgA(send, cookie, admin, org);
-      const run = yield* ContractIds.make("run");
-      yield* (yield* CommitCoordinator).commit(
-        SqlClient.SqlClient.use((sql) =>
-          Effect.as(
-            sql`
-                INSERT INTO run
-                  (id, unit_id, container_id, generation, started_at, engine_started_at)
-                VALUES (${run}, ${ids.unitId}, 'c0ffee', 1, 1, '1')
-              `,
-            { result: undefined },
-          ),
-        ),
-      );
+      const run = ids.runId;
       const parentOf = (id: string, who = cookie) => send.get(`/v1/resources/${id}/parent`, who);
       for (const [id, parentId] of [
         [ids.portId, ids.unitId],
@@ -1149,7 +1184,13 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           );
           const told = (seen: typeof ready.concealed) =>
             Arr.map(seen, (one) => `${one.key}: ${one.asked} → ${one.answer}`);
-          assert.deepStrictEqual(told(ready.concealed), told(never), "a stranger learns nothing");
+          const headed = (seen: typeof ready.concealed) =>
+            Arr.map(seen, (one) => `${one.key}: ${one.answer}\n${one.headers}`);
+          assert.deepStrictEqual(
+            headed(ready.concealed),
+            headed(never),
+            "a stranger learns nothing",
+          );
           assert.deepStrictEqual(
             unexpected(ready.concealed, (index) => Arr.getUnsafe(probed, index)[1].status ?? 404),
             [],

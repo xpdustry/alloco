@@ -340,6 +340,21 @@ export const socketPair = Effect.fn("Api.socketPair")(function* (capacity?: numb
   return { upgrade: Effect.as(Deferred.succeed(opened, undefined), socket), opened, end };
 });
 
+/**
+ * Response headers that differ between any two answers: when it was sent, which request it was,
+ * and the length of a body naming IDs of other lengths. Anything else two answers differ in tells.
+ */
+const VARYING_HEADERS: ReadonlySet<string> = new Set(["date", "x-request-id", "content-length"]);
+
+/** `sent`'s headers but the varying ones, sorted, one `name: value` per line. */
+export const headerLines = (sent: Sent) =>
+  Arr.join(
+    Arr.flatMap(Object.keys(sent.headers).toSorted(), (name) =>
+      VARYING_HEADERS.has(name) ? [] : [`${name}: ${sent.headers[name] ?? ""}`],
+    ),
+    "\n",
+  );
+
 export const answers = <E, R>(call: Effect.Effect<Sent, E, R>, status: number) =>
   Effect.map(call, (sent) => assert.strictEqual(sent.status, status));
 
