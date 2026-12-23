@@ -254,6 +254,64 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
     ),
   );
 
+  it.effect("keeps a Safe Host on a project at most what it holds, on itself and on others", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        // The role as a node in production has it: Maintainer, nearly, with no redeploys.
+        const safeHost = yield* node
+          .send(`/v1/orgs/${node.org}/roles`, {
+            method: "POST",
+            cookie: node.cookie,
+            json: {
+              name: "Safe Host",
+              permissions: [
+                "console.read",
+                "console.send",
+                "power.control",
+                "files.read",
+                "files.write",
+                "backups.manage",
+                "settings.read",
+                "settings.write",
+                "secrets.manage",
+                "network.forward",
+                "members.read",
+                "members.manage",
+              ],
+            },
+          })
+          .pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
+        const project = Access.projectScope(node.project.id);
+        const membership = yield* inviteBob(node.send, node.cookie, project, safeHost.id);
+        const bob = yield* signIn(node.send, "bob");
+        const moveSelf = (json: typeof Access.MembershipUpdate.Type) =>
+          node.send(`/v1/memberships/${membership.id}`, { method: "PATCH", cookie: bob, json });
+        for (const roleId of [Access.OWNER_ROLE_ID, Access.HOST_ROLE_ID]) {
+          const sent = yield* moveSelf({ roleId });
+          const body = yield* jsonText(sent.json);
+          assert.strictEqual(sent.status, 403, `to ${roleId}: ${body}`);
+        }
+        const wider = yield* moveSelf({ scope: Access.orgScope(node.org) });
+        const widerBody = yield* jsonText(wider.json);
+        assert.strictEqual(wider.status, 403, widerBody);
+        const invited = yield* node.send("/v1/invites", {
+          method: "POST",
+          cookie: bob,
+          json: { scope: project, roleId: Access.OWNER_ROLE_ID },
+        });
+        const invitedBody = yield* jsonText(invited.json);
+        assert.strictEqual(invited.status, 403, invitedBody);
+        // Down is fine: nobody is kept from holding less.
+        const down = yield* moveSelf({ roleId: Access.VIEWER_ROLE_ID });
+        const downBody = yield* jsonText(down.json);
+        assert.strictEqual(down.status, 200, downBody);
+        const after = yield* moveSelf({ roleId: safeHost.id });
+        assert.strictEqual(after.status, 403, "a Viewer cannot give itself its old role back");
+      }),
+    ),
+  );
+
   it.effect("authorizes a safety backup through every server that uses the volume it copies", () =>
     booted(
       Effect.gen(function* () {

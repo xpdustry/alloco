@@ -16,7 +16,7 @@ import { FormDialog } from "./FormDialog.tsx";
 import { namesOf } from "./nearest.ts";
 import { nameIn } from "./PersonAccess.tsx";
 import { RolePreview } from "./RoleAccess.tsx";
-import { PlaceAndRole, useAssignable } from "./RoleFields.tsx";
+import { PlaceAndRole, useAssignable, useGrantable } from "./RoleFields.tsx";
 import { viewerRoleOf } from "./roles.ts";
 
 /** The role `person` holds on exactly `scope`, and what both are called; `undefined` without one. */
@@ -49,7 +49,7 @@ export function AddMemberDialog({
   const people = remoteOf(useQuery(peopleQuery), (data) =>
     data.people.filter((each) => !each.disabled),
   );
-  const roles = useAssignable(org, useQuery(membershipsQuery(at)).data?.roles) ?? [];
+  const assignable = useAssignable(org, useQuery(membershipsQuery(at)).data?.roles);
   const grant = useGrantMembership();
   const [person, setPerson] = useState("");
   const [scope, setScope] = useState(at);
@@ -58,6 +58,12 @@ export function AddMemberDialog({
   const active = answered(people) ? people.data : [];
   const personId = active.some((item) => item.id === person) ? person : "";
   const roleId = role || viewerRoleOf(org);
+  const roles =
+    useGrantable(
+      assignable,
+      (each) => ({ action: "member.grant", targets: { scope, role: each } }),
+      roleId,
+    ) ?? [];
   const picked = roles.find((item) => item.id === roleId);
   // Someone holds one role on a place: the node refuses a second, so it is said before asking.
   const already = heldOn(members.data, personId, scope);

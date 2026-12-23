@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { rolesQuery } from "../api/auth.ts";
-import { useCapability } from "../api/capabilities.ts";
+import { useCapabilities, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { Field, Select } from "../ui/Field.tsx";
 import type { Options } from "../ui/options.ts";
@@ -31,6 +31,20 @@ export const useAssignable = (
   if (gate.state === "checking") return undefined;
   const isBuiltIn = (role: Named) => BUILT_IN_ROLES.some((each) => each.id === role.id);
   return [...BUILT_IN_ROLES, ...(named?.filter((role) => !isBuiltIn(role)) ?? [])];
+};
+
+/**
+ * Of `roles`, those the node lets the reader give where `checkOf` asks: nobody hands out more than
+ * they hold, so a role above theirs is not offered. All of them until the node answers, so the
+ * field never empties while it does; `picked` stays, so the field still names what is chosen.
+ */
+export const useGrantable = <R extends Named>(
+  roles: ReadonlyArray<R> | undefined,
+  checkOf: (role: string) => Schemas["Check"],
+  picked: string,
+): ReadonlyArray<R> | undefined => {
+  const gates = useCapabilities((roles ?? []).map((role) => checkOf(role.id)));
+  return roles?.filter((role, index) => role.id === picked || gates[index]?.state !== "denied");
 };
 
 export const roleOptions = (roles: ReadonlyArray<Named>, home: RoleHome = "org"): Options =>
