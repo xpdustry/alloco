@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
+import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
@@ -214,6 +215,8 @@ function Process({
   readonly process: Schemas["UnitProcess"];
 }) {
   const [editing, setEditing] = useState(false);
+  // A recipe's process is changed in the recipe, by whoever edits recipes: then moved onto.
+  const recipes = useHoldsOnNode("node.recipes");
   const write = allOf([
     useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } }),
     useCapability({ action: "unit.custom", targets: { project: unit.projectId } }),
@@ -225,6 +228,11 @@ function Process({
       actions={
         unit.recipeId === null ? (
           <EditSetting label="Edit process" gate={write} onClick={() => setEditing(true)} />
+        ) : recipes ? (
+          <Button nativeButton={false} render={<Link to={paths.recipe(unit.recipeId)} />}>
+            <Icon name="edit" />
+            Edit recipe
+          </Button>
         ) : (
           <Badge tone="outline">Managed by recipe</Badge>
         )
