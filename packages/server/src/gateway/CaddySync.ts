@@ -25,6 +25,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { CommitCoordinator, type CommitFailure } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
@@ -373,7 +374,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     ReadonlyMap<string, { readonly detail: string; readonly at: number }>
   >(new Map());
   const rendered = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
-  const lock = yield* LockOrder.mutex(LockOrder.Locks.gatewayDriver);
+  const lock = yield* Lease.mutex(LockOrder.Locks.gatewayDriver);
   const pending = yield* Ref.make(false);
   const forced = yield* Ref.make(false);
   const served = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -977,7 +978,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     (force ? Ref.set(forced, true) : Effect.void).pipe(
       Effect.andThen(Ref.set(pending, true)),
       Effect.andThen(
-        lock.withPermit(
+        lock.use(() =>
           Effect.gen(function* () {
             const mustReload = yield* Ref.getAndSet(forced, false);
             const due = yield* Ref.getAndSet(pending, false);

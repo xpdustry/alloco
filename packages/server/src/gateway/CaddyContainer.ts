@@ -32,6 +32,7 @@ import type {
 } from "#engine/Objects.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 
@@ -235,7 +236,9 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   const spec = specOf(engine.installation, options);
   const specLabel = specHash(spec);
   const volumes = volumeNames(engine.installation);
-  const changing = yield* LockOrder.mutex(LockOrder.Locks.gatewayRuntime);
+  const changing = yield* Lease.mutex(LockOrder.Locks.gatewayRuntime);
+  /** What only runs while holding `changing`. */
+  type Changing<S> = Lease.Locked<typeof LockOrder.Locks.gatewayRuntime, void, S>;
   const lastRestart = yield* Ref.make<System.GatewayRestart | null>(null);
   const adminRestarts = yield* Ref.make(ARMED);
   const heldSince = Effect.map(Ref.get(adminRestarts), ({ heldSince: held }) =>
@@ -404,9 +407,11 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   const wanted = yield* Ref.make(false);
 
   /** Checks `wanted` under the mutex so a heal queued behind `stop` observes `wanted === false`. */
-  const convergeLocked = Effect.fn("CaddyContainer.convergeLocked")(function* (
+  const convergeLocked = Effect.fn("CaddyContainer.convergeLocked")(function* <S>(
+    lease: Changing<S>,
     onlyIfWanted: boolean,
   ) {
+    yield* lease.value;
     if (onlyIfWanted && !(yield* Ref.get(wanted))) return yield* status;
     const existing = yield* single;
     if (existing === undefined) return yield* create;
@@ -421,25 +426,35 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     );
   });
 
-  const locked = <A, R>(effect: Effect.Effect<A, EngineFailure | GatewayRuntimeFailed, R>) =>
+  const locked = <A>(
+    use: Lease.Use<
+      typeof LockOrder.Locks.gatewayRuntime,
+      void,
+      A,
+      EngineFailure | GatewayRuntimeFailed
+    >,
+  ) =>
     changing
-      .withPermit(effect)
+      .use(use)
       .pipe(
         Effect.mapError((error): GatewayRuntimeFailed =>
           error._tag === "GatewayRuntimeFailed" ? error : refused(error),
         ),
       );
 
-  const converge = (onlyIfWanted: boolean) => locked(convergeLocked(onlyIfWanted));
+  const converge = (onlyIfWanted: boolean) =>
+    locked((lease) => convergeLocked(lease, onlyIfWanted));
 
   /**
    * Stops and starts a gateway whose admin socket went silent at `unreachableSince`, counting the
    * restart. The config push is the caller's.
    */
-  const restartSilent = Effect.fn("CaddyContainer.restartSilent")(function* (
+  const restartSilent = Effect.fn("CaddyContainer.restartSilent")(function* <S>(
+    lease: Changing<S>,
     id: ContainerId,
     unreachableSince: number,
   ) {
+    yield* lease.value;
     const now = yield* Clock.currentTimeMillis;
     const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
     yield* Ref.set(lastRestart, {
@@ -464,7 +479,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
    */
   const ensureRunning: Shape["ensureRunning"] = Ref.set(wanted, true).pipe(
     Effect.andThen(
-      locked(
+      locked((lease) =>
         Effect.gen(function* () {
           const before = yield* Ref.getAndSet(adminRestarts, ARMED);
           if (before.heldSince !== null) {
@@ -476,18 +491,18 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
               found.labels[Label.spec] === specLabel &&
               stateOf(found) === "running"
             ) {
-              yield* restartSilent(found.id, unreachableSince);
+              yield* restartSilent(lease, found.id, unreachableSince);
               return yield* describe(found.id);
             }
           }
-          return yield* convergeLocked(false);
+          return yield* convergeLocked(lease, false);
         }),
       ),
     ),
   );
 
   const stop: Shape["stop"] = changing
-    .withPermit(
+    .use(() =>
       Ref.set(wanted, false).pipe(
         Effect.andThen(current),
         Effect.flatMap((found) =>
@@ -551,40 +566,46 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
    * serving traffic is not cut off forever for a socket a restart does not fix. Decides and
    * restarts under `changing`, so a Sync gateway's rearm is never overwritten by a stale count.
    */
-  const restartUnresponsive = Effect.gen(function* () {
-    const { unreachableSince, answeringSince } = yield* caddySync.status;
-    const now = yield* Clock.currentTimeMillis;
-    if (unreachableSince === null) {
-      const recovered =
-        answeringSince !== null &&
-        !Duration.isLessThan(Duration.millis(now - answeringSince), RECOVERED_AFTER);
-      if (recovered) yield* Ref.set(adminRestarts, ARMED);
-      return;
-    }
-    const { inRow, heldSince: held } = yield* Ref.get(adminRestarts);
-    if (held !== null) return;
-    if (Duration.isLessThan(Duration.millis(now - unreachableSince), UNRESPONSIVE_AFTER)) return;
-    const previous = yield* Ref.get(lastRestart);
-    if (
-      inRow > 0 &&
-      previous !== null &&
-      Duration.isLessThan(
-        Duration.millis(now - DateTime.toEpochMillis(previous.at)),
-        restartWait(inRow),
-      )
-    ) {
-      return;
-    }
-    if (inRow >= MAX_ADMIN_RESTARTS) {
-      yield* Ref.set(adminRestarts, { inRow, heldSince: now });
-      const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
-      return yield* logger.emit("gateway.admin.restarts_held", { since, restarts: inRow }, "warn");
-    }
-    const found = yield* single;
-    if (found === undefined || stateOf(found) !== "running") return;
-    yield* restartSilent(found.id, unreachableSince);
-    yield* caddySync.resync;
-  }).pipe(changing.withPermit);
+  const restartUnresponsive = changing.use((lease) =>
+    Effect.gen(function* () {
+      const { unreachableSince, answeringSince } = yield* caddySync.status;
+      const now = yield* Clock.currentTimeMillis;
+      if (unreachableSince === null) {
+        const recovered =
+          answeringSince !== null &&
+          !Duration.isLessThan(Duration.millis(now - answeringSince), RECOVERED_AFTER);
+        if (recovered) yield* Ref.set(adminRestarts, ARMED);
+        return;
+      }
+      const { inRow, heldSince: held } = yield* Ref.get(adminRestarts);
+      if (held !== null) return;
+      if (Duration.isLessThan(Duration.millis(now - unreachableSince), UNRESPONSIVE_AFTER)) return;
+      const previous = yield* Ref.get(lastRestart);
+      if (
+        inRow > 0 &&
+        previous !== null &&
+        Duration.isLessThan(
+          Duration.millis(now - DateTime.toEpochMillis(previous.at)),
+          restartWait(inRow),
+        )
+      ) {
+        return;
+      }
+      if (inRow >= MAX_ADMIN_RESTARTS) {
+        yield* Ref.set(adminRestarts, { inRow, heldSince: now });
+        const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
+        return yield* logger.emit(
+          "gateway.admin.restarts_held",
+          { since, restarts: inRow },
+          "warn",
+        );
+      }
+      const found = yield* single;
+      if (found === undefined || stateOf(found) !== "running") return;
+      yield* restartSilent(lease, found.id, unreachableSince);
+      yield* caddySync.resync;
+    }),
+  );
 
   const recheck = Effect.gen(function* () {
     if (!(yield* Ref.get(wanted))) return;
