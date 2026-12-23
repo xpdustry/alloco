@@ -297,8 +297,12 @@
                 "message": "The contract runs in the browser too: no Node."
               },
               {
-                "group": ["@alloco/server", "@alloco/server/*", "#*"],
+                "group": ["@alloco/server", "@alloco/server/*"],
                 "message": "The contract imports nothing from the server."
+              },
+              {
+                "regex": "^#",
+                "message": "The contract imports nothing from the server. A regex: a group reads a leading # as a comment."
               }
             ]
           }
