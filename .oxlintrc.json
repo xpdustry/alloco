@@ -348,6 +348,22 @@
       }
     },
     {
+      "files": ["packages/server/src/mcp/**/*.ts"],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(#([^m]|m[^c]|mc[^p]|mcp[^/])|\\.\\./)",
+                "message": "An MCP tool calls the HTTP API with its caller's own token, so the API's rights checks decide what it may do. Reaching into the server would skip them: add or extend an API route instead. Files under mcp/ reach each other through ./ or #mcp/…, never ../."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["packages/server/src/worker/contained/**/*.ts"],
       "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
       "rules": {
