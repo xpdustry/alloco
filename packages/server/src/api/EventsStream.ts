@@ -24,8 +24,10 @@ import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
 import { type Check, Authorizer, type Viewer } from "#access/Authorizer.ts";
+import { hasPins } from "#access/Pins.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { EventBus, type Signal } from "#events/EventBus.ts";
+import { readsPersonal } from "#ops/AlertQueries.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as Rows from "#store/Rows.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
@@ -366,6 +368,39 @@ const visible = Effect.fn("EventsStream.visible")(function* (viewer: Viewer, sco
   }
 });
 
+const isPersonal = Str.startsWith("person:");
+const isUnitId = Schema.is(Ids.UnitId);
+const SubjectRow = Schema.Struct({ subject: Schema.String });
+
+/**
+ * Whether `viewer` reads an event filed on a person's own account as the REST reads answer it: an
+ * alert as `/v1/alerts` lists it, pins as `/v1/me/pins` gives them, and a failed start of a server
+ * it may read now. Anything else there is the person's own, signed in as themselves.
+ */
+const readsPersonalEvent = Effect.fn("EventsStream.readsPersonalEvent")(function* (
+  viewer: Viewer,
+  event: Events.CommittedEvent,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  if (event.type === "alert.changed") {
+    const alert = yield* sql`SELECT subject FROM alert WHERE id = ${event.resourceId}`.pipe(
+      Rows.oneOption(SubjectRow),
+    );
+    return Option.isSome(alert) && readsPersonal(viewer, event.scope, alert.value.subject);
+  }
+  if (event.type === "unit.start.failed") {
+    if (!isUnitId(event.resourceId)) return false;
+    const read = yield* viewer.decide({
+      action: "power.read",
+      targets: { unit: event.resourceId },
+    });
+    return read.status === "allow";
+  }
+  return event.type === "resource.changed" && event.data.kind === "pins"
+    ? hasPins(viewer.actor)
+    : viewer.actor.kind === "person" && viewer.viewing === null;
+});
+
 const isVolumeId = Schema.is(Ids.VolumeId);
 const isBackupId = Schema.is(Ids.BackupId);
 
@@ -601,7 +636,20 @@ export const layer = HttpRouter.use(
           );
       };
 
+      /** Sends a personal `event` if the REST reads would give it to the caller now. */
+      const personalNow = (event: Events.CommittedEvent) =>
+        authorizer
+          .read(principal, (viewer) => readsPersonalEvent(viewer, event))
+          .pipe(
+            Effect.flatMap(({ value }) => (value ? send(event) : Effect.succeed(SILENT))),
+            Effect.orElseSucceed(() => CLOSED),
+            Effect.withSpan("EventsStream.personalNow", OWN_TRACE),
+          );
+
       const committed = (event: Events.CommittedEvent, commit: number, ended: Ended) => {
+        if (isPersonal(event.scope)) {
+          return standing.scopes.has(event.scope) ? personalNow(event) : Effect.succeed(SILENT);
+        }
         if (endedWith(event, commit, standing, ended)) return send(event);
         if (decidedOnDelivery(event, standing)) return reachedNow(event);
         if (!standing.scopes.has(event.scope) || hiddenDeletion(event, standing, ended)) {
