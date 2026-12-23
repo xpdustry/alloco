@@ -19,11 +19,13 @@ import * as TestStore from "#store/TestStore.ts";
 import {
   answers,
   answersProblem,
+  asUnit,
   bodyAs,
   Created,
   done,
   elsewhere,
   inviteBob,
+  refused,
   seed,
   type Send,
   signIn,
@@ -144,6 +146,39 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         frame = yield* live.next;
       }
       yield* done(send, admin, send.delete(`/v1/units/${first.id}`, admin));
+    }),
+  );
+
+  it.effect(
+    "name in a start order loop only the servers the caller sees, and count the rest",
+    withApi(function* ({ send }, { org }) {
+      const { admin, first, other } = yield* shared(send, org);
+      // Elsewhere shares its server back; behind it, one it shares with nobody closes the loop.
+      yield* send.post("/v1/shares", admin, {
+        scope: Access.unitScope(other.unit.id),
+        receivingOrgId: org,
+      });
+      const hidden = yield* send
+        .post(`/v1/projects/${other.project.id}/units`, admin, { name: "hidden", kind: "game" })
+        .pipe(asUnit);
+      yield* startsAfter(other.unit.id, hidden.id);
+      yield* startsAfter(hidden.id, first.id);
+      yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID, "cid");
+      const cid = yield* signIn(send, "cid");
+      const { unit } = yield* send
+        .get(`/v1/units/${first.id}`, cid)
+        .pipe(bodyAs(Catalog.UnitSnapshot));
+      const looped = yield* refused(
+        send.patch(`/v1/units/${first.id}`, cid, {
+          revision: unit.revision,
+          startsAfter: [other.unit.id],
+        }),
+        422,
+      );
+      assert.deepStrictEqual(looped, {
+        code: "dependency_cycle",
+        detail: `The start order would loop: ${first.id} → 2 other servers → ${first.id}.`,
+      });
     }),
   );
 

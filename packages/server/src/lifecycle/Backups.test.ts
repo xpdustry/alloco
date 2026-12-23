@@ -669,6 +669,18 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       assert.deepStrictEqual(refusals, ["Forbidden", "Forbidden"]);
       const full = yield* Effect.flip(backups.backup(scene.admin, scene.volume.id));
       assert.include(full, { _tag: "Conflict", code: "node_disk_full" });
+      assert.include(full.message, "reserved for the host");
+      // Her organisation's owner may back it up, but the host's disk is Node Health's to tell.
+      const owner = yield* TestAccess.join(
+        scene.admin,
+        "lena",
+        Access.orgScope(scene.org),
+        Access.OWNER_ROLE_ID,
+      );
+      const told = yield* Effect.flip(backups.backup(owner.principal, scene.volume.id));
+      assert.include(told, { _tag: "Conflict", code: "node_disk_full" });
+      assert.match(told.message, /more than the node has room for now\. Free up space/u);
+      assert.notInclude(told.message, "reserved");
     }),
   );
 

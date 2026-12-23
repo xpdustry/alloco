@@ -46,6 +46,7 @@ import * as Hostnames from "./Hostnames.ts";
 import { fetchIntegration } from "./Integrations.ts";
 import { NodeIdentity } from "./NodeIdentity.ts";
 import { fetchUnit, selectPorts, unitIn } from "./UnitRows.ts";
+import { callerReaches } from "./Units.ts";
 import * as Zones from "./Zones.ts";
 
 /** Tracks changes to a unit's primary domain (`ALLOCO_DOMAIN` / `ALLOCO_URL`), which require a restart. */
@@ -56,6 +57,9 @@ interface PrimaryChange {
 }
 
 type ClaimFailure = Conflict | NotFound | Invalid;
+
+/** Whether the caller sees a place, as `callerReaches` decides. */
+type Sees = ReturnType<typeof callerReaches>;
 
 interface Shape {
   readonly list: (
@@ -284,6 +288,7 @@ const PanelOverlapRow = Schema.Struct({
 const OverlapRow = Schema.Struct({
   id: Ids.DomainClaimId,
   unit_id: Ids.UnitId,
+  project_id: Ids.ProjectId,
   kind: Schema.Literals(["http", "direct"]),
   hostname: Schema.String,
   created_at: Schema.Int,
@@ -711,7 +716,7 @@ const overlapping = (hostname: string, project: Ids.ProjectId, held: boolean) =>
     const name = Hostnames.withoutWildcard(hostname);
     const coveringWildcards = Arr.map(Hostnames.ancestry(name), (zone) => `*.${zone}`);
     return sql`
-      SELECT d.id, p.unit_id, d.kind, d.hostname, d.created_at FROM domain_claim d
+      SELECT d.id, p.unit_id, u.project_id, d.kind, d.hostname, d.created_at FROM domain_claim d
       JOIN unit_port p ON p.id = d.port_id
       JOIN unit u ON u.id = p.unit_id
       WHERE u.project_id != ${project}
@@ -745,27 +750,37 @@ const fencedOverlap = (hostname: string) =>
     `.pipe(Rows.all(HostnameRow));
   });
 
-/** Refuses overlaps with what other projects hold: verified claims, and `direct` domains whose zone was active. */
+/**
+ * Refuses overlaps with what other projects hold: verified claims, and `direct` domains whose zone
+ * was active. Another project's domain is named only to whoever `sees` that project.
+ */
 const refuseOverlap = Effect.fn("Domains.refuseOverlap")(function* (
   hostname: string,
   project: Ids.ProjectId,
+  sees: Sees,
 ) {
   const [found] = yield* overlapping(hostname, project, true);
-  if (found !== undefined) {
+  if (found === undefined) return;
+  if (found.hostname === hostname) {
     return yield* Conflict.make({
       code: "hostname_taken",
-      detail:
-        found.hostname === hostname
-          ? `${hostname} is already claimed on this node.`
-          : `${hostname} overlaps ${found.hostname} in another project. Choose a different domain.`,
+      detail: `${hostname} is already claimed on this node.`,
     });
   }
+  const held = (yield* sees(Access.projectScope(found.project_id)))
+    ? `${found.hostname} in another project`
+    : "a domain held elsewhere on this node";
+  return yield* Conflict.make({
+    code: "hostname_taken",
+    detail: `${hostname} overlaps ${held}. Choose a different domain.`,
+  });
 });
 
 /** Rejects duplicate claims within `project` or overlaps with what other projects hold. */
 const refuseTaken = Effect.fn("Domains.refuseTaken")(function* (
   hostname: string,
   project: Ids.ProjectId,
+  sees: Sees,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const own = yield* sql`
@@ -780,7 +795,7 @@ const refuseTaken = Effect.fn("Domains.refuseTaken")(function* (
       detail: `${hostname} is already claimed in this project.`,
     });
   }
-  yield* refuseOverlap(hostname, project);
+  yield* refuseOverlap(hostname, project, sees);
 });
 
 /**
@@ -1110,6 +1125,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   const checkHttpClaim = Effect.fn("Domains.checkHttpClaim")(function* (
     located: { readonly organisationId: Ids.OrgId; readonly projectId: Ids.ProjectId },
     input: Gateway.DomainClaim,
+    sees: Sees,
   ) {
     const checked = Hostnames.check(input.hostname);
     if ("problem" in checked) return yield* invalid(input.hostname, checked.problem);
@@ -1143,7 +1159,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       proxied: input.proxied === true,
     });
     yield* refuseReserved(hostname, wildcard, configured);
-    yield* refuseTaken(hostname, located.projectId);
+    yield* refuseTaken(hostname, located.projectId, sees);
     return { hostname, integration };
   });
 
@@ -1151,6 +1167,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     located: { readonly organisationId: Ids.OrgId; readonly projectId: Ids.ProjectId },
     port: Catalog.UnitPort,
     input: Gateway.DomainClaim,
+    sees: Sees,
   ) {
     const checked = Hostnames.check(input.hostname);
     if ("problem" in checked) return yield* invalid(input.hostname, checked.problem);
@@ -1171,7 +1188,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     }
     yield* requireDnsIntegration(located.organisationId, integration, hostname, "direct");
     yield* refuseReserved(hostname, false, configured);
-    yield* refuseTaken(hostname, located.projectId);
+    yield* refuseTaken(hostname, located.projectId, sees);
     const proven = yield* provenElsewhere(located.organisationId, hostname, integration);
     if (proven !== null) return yield* Conflict.make({ code: "hostname_taken", detail: proven });
     return { hostname, integration };
@@ -1221,7 +1238,11 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           if (port.protocol !== "tcp") {
             return yield* invalid(input.hostname, "Domains route to a TCP port marked as HTTP.");
           }
-          const { hostname, integration } = yield* checkHttpClaim(place, input);
+          const { hostname, integration } = yield* checkHttpClaim(
+            place,
+            input,
+            callerReaches(principal),
+          );
           routing = yield* DomainRoutes.check(
             place.organisationId,
             hostname,
@@ -1241,7 +1262,12 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           yield* DomainRoutes.write(id, DomainRoutes.PROXIED, routing);
           approved = yield* approveAtClaim(id, actorKey(proof.actor), now);
         } else {
-          const { hostname, integration } = yield* checkDirectClaim(place, port, input);
+          const { hostname, integration } = yield* checkDirectClaim(
+            place,
+            port,
+            input,
+            callerReaches(principal),
+          );
           yield* sql`
             INSERT INTO domain_claim
               (id, port_id, kind, hostname, dns_integration_id, dns_provision, dns_state,

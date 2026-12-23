@@ -524,12 +524,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         : backupClaims(scratchRoot, backupsDir, copied, archive.value)),
       ...(restored > 0 ? [{ path: scratchRoot, bytes: restored }] : []),
     ];
-    yield* room.check(what, claims).pipe(
-      Effect.catchTags({
-        NoDiskRoom: (refusal) => Conflict.make({ code: "node_disk_full", detail: refusal.message }),
-        HostFsError: Effect.die,
-      }),
-    );
+    yield* room.check(what, claims).pipe(Effect.catchTags({ HostFsError: Effect.die }));
   });
 
   const backupSubmission = Effect.fn("Backups.backupSubmission")(function* (
@@ -766,7 +761,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       volumeId,
       destination,
       0,
-    );
+    ).pipe(Effect.catchTags({ NoDiskRoom: DiskRoom.refusedFor(authorizer, principal) }));
     const operationId = yield* operationRunner.submit(
       principal,
       "backup.create",
@@ -784,7 +779,9 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
 
   const scheduled = Effect.fn("Backups.scheduled")(function* (volumeId: Ids.VolumeId) {
     const { submission, destination } = yield* backupSubmission(volumeId, "scheduled");
-    yield* refuseWithoutRoom("this backup", volumeId, destination, 0);
+    yield* refuseWithoutRoom("this backup", volumeId, destination, 0).pipe(
+      Effect.catchTags({ NoDiskRoom: DiskRoom.refusedInGeneral }),
+    );
     return yield* operationRunner.submitSystem(
       "backup policy",
       "backup.create",
@@ -814,7 +811,9 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       restoreSteps(backupId, input.keepStopped, options.workerImage, input.volumeId),
     );
     yield* refuseLargerThan(volume, archiveBytes);
-    yield* refuseWithoutRoom("this restore", volume.id, safetyDestination, archiveBytes);
+    yield* refuseWithoutRoom("this restore", volume.id, safetyDestination, archiveBytes).pipe(
+      Effect.catchTags({ NoDiskRoom: DiskRoom.refusedFor(authorizer, principal) }),
+    );
     return yield* operationRunner.submit(
       principal,
       "volume.restore",
@@ -1239,8 +1238,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       Effect.gen(function* () {
         yield* room.admit("this upload", [{ path: backupsDir, bytes: declared }]).pipe(
           Effect.catchTags({
-            NoDiskRoom: (refusal) =>
-              Conflict.make({ code: "node_disk_full", detail: refusal.message }),
+            NoDiskRoom: DiskRoom.refusedFor(authorizer, principal),
             HostFsError: Effect.die,
           }),
         );
