@@ -55,7 +55,7 @@ describe("panel SSE cache refresh", () => {
     },
   );
 
-  it("refreshes a server's configuration, managed keys and mounts when its unit changes", () => {
+  it("refreshes a server's configuration, managed keys, mounts and runs when its unit changes", () => {
     const client = new QueryClient();
     const unit = "unt_01";
     const watched = [
@@ -63,6 +63,8 @@ describe("panel SSE cache refresh", () => {
       keys.managedFiles(unit),
       keys.keyPatches(unit),
       keys.volumes("prj_01"),
+      // A run learns where its saved logs start after its row was written.
+      keys.unitRuns(unit),
     ];
     for (const key of watched) client.setQueryData(key, { cursor: "1:1" });
     client.setQueryData(keys.recipes, { cursor: "1:1" });
@@ -78,7 +80,7 @@ describe("panel SSE cache refresh", () => {
     });
 
     const stale = (key: ReadonlyArray<unknown>) => client.getQueryState(key)?.isInvalidated;
-    expect(watched.map(stale)).toEqual([true, true, true, true]);
+    expect(watched.map(stale)).toEqual([true, true, true, true, true]);
     expect(stale(keys.recipes)).toBe(false);
     client.clear();
   });

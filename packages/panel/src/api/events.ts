@@ -31,8 +31,9 @@ type Sample = Schemas["MetricSample"];
 const RESOURCE_ROOTS: Readonly<Record<Schemas["ResourceKind"], ReadonlyArray<QueryKey>>> = {
   organisation: [roots.orgs, roots.orgUsage, roots.units],
   project: [roots.projects, roots.units],
-  // Managed files, key patches, and mounts are unit configuration, so changes emit a unit event.
-  unit: [roots.units, roots.managedFiles, roots.keyPatches, roots.volumes],
+  // Managed files, key patches, and mounts are unit configuration, so changes emit a unit event; so
+  // does a run once it knows where its saved logs start.
+  unit: [roots.units, roots.managedFiles, roots.keyPatches, roots.volumes, roots.runs],
   // A port's direct domains follow it when it moves, and go when it is unpublished.
   port: [roots.ports, roots.domains, roots.units],
   variables: [roots.units],

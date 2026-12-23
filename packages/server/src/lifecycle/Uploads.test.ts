@@ -2,11 +2,13 @@ import * as NodeFSP from "node:fs/promises";
 
 import { Access } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
@@ -16,6 +18,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { sha256Hex } from "#crypto/Crypto.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import * as EventBus from "#events/EventBus.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Conflict } from "#store/Errors.ts";
 import { Failpoints } from "#store/Failpoints.ts";
@@ -99,8 +102,18 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
       );
       yield* expectValue(storedOf(scene), [key.slice(key.indexOf("/") + 1)]);
 
+      const live = yield* (yield* EventBus.EventBus).subscribe({});
       const operation = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
       assert.strictEqual(operation.state, "done", operation.error ?? "");
+      // Its Expires line on the volume's backups goes: whoever lists them hears of it.
+      const told = Arr.flatMap(yield* Queue.clear(live), (signal) =>
+        signal._tag === "event" &&
+        signal.event.type === "backup.changed" &&
+        signal.event.resourceId === record.id
+          ? [signal.event.data]
+          : [],
+      );
+      assert.deepStrictEqual(told, [{ state: "done", sizeBytes: ARCHIVE.byteLength }]);
       const checks = yield* Ref.get(scene.script.checkJobs);
       assert.lengthOf(checks, 1);
       assert.deepInclude(checks[0], { source: "upload", archive: "/in/restore.archive" });

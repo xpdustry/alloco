@@ -2279,12 +2279,20 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           ...found,
           memory: { ...found.memory, swapMax: "max" },
         }));
+        const live = yield* (yield* EventBus.EventBus).subscribe({});
         yield* metrics.tickOnce;
         yield* check(control.calls, (actual) => assert.include(actual, "update container"));
         const limits = yield* control.limitsOf(container);
         assert.strictEqual(limits.swapBytes, 0);
         assert.strictEqual(limits.memoryBytes, 2048 * MiB);
         yield* expectValue(behind, false);
+        // The server's page said its limits had not applied: whoever shows it hears they now have.
+        const told = Arr.flatMap(yield* Queue.clear(live), (signal) =>
+          signal._tag === "event" && signal.event.resourceId === paper.id
+            ? [signal.event.type]
+            : [],
+        );
+        assert.deepStrictEqual(told, ["resource.changed"]);
         yield* check(scene.logged, (actual) => assert.include(actual, "unit.swap.rezeroed"));
       }),
   );

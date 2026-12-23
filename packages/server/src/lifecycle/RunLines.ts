@@ -1,4 +1,5 @@
 /** Records console line sequence bounds on unit run rows as attaches open and drain. */
+import { Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -20,15 +21,12 @@ const follow = Effect.gen(function* () {
   const place = (lines: RunLines) =>
     commits
       .commit(
-        Effect.as(
-          ReconcileRows.placeRunLines({
-            unitId: lines.unitId,
-            containerId: lines.containerId,
-            generation: lines.generation,
-            span: { firstSeq: lines.firstSeq, lastSeq: lines.lastSeq },
-          }),
-          { result: undefined },
-        ),
+        ReconcileRows.placeRunLines({
+          unitId: Ids.UnitId.make(lines.unitId),
+          containerId: lines.containerId,
+          generation: lines.generation,
+          span: { firstSeq: lines.firstSeq, lastSeq: lines.lastSeq },
+        }),
       )
       .pipe(
         Effect.catch((error) =>

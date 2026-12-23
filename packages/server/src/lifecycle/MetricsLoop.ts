@@ -37,6 +37,7 @@ import { Host } from "#host/Host.ts";
 import type { CgroupMetrics } from "#host/Results.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as Metrics from "#observability/Metrics.ts";
+import { unitChanged } from "#storage/UnitConfigAccess.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import type { NotFound } from "#store/Errors.ts";
@@ -324,8 +325,12 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
             found.limits.memoryMiB === applied.memoryMiB &&
             found.limits.pidsLimit === applied.pidsLimit,
         );
-        if (still) yield* UnitConfig.recordAppliedLimits(unit.unitId);
-        return { result: undefined };
+        if (!still) return { result: undefined };
+        // Limits that had failed to apply now have: the server's page stops saying otherwise.
+        const behind = yield* UnitConfig.limitsBehind(unit.unitId);
+        yield* UnitConfig.recordAppliedLimits(unit.unitId);
+        const at = yield* Clock.currentTimeMillis;
+        return { result: undefined, events: behind ? [unitChanged(unit.unitId, at)] : [] };
       }),
     );
     yield* logger.emit("unit.swap.rezeroed", { unitId: unit.unitId, swapMax }, "debug");

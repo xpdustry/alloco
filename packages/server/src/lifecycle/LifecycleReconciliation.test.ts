@@ -1016,6 +1016,33 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
+  it.effect("tells the stream once a pass confirms a server the node last saw running", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const paper = yield* runningServer(scene, "paper");
+      // As a boot leaves it: running before the restart, unknown until Docker is inspected.
+      yield* write(
+        SqlClient.SqlClient.use(
+          (sql) => sql`UPDATE unit SET observed_unconfirmed = 1 WHERE id = ${paper.id}`,
+        ),
+      );
+      const live = yield* (yield* EventBus.EventBus).subscribe({});
+      yield* supervisor.reconcileAll;
+      yield* expectValue(
+        TestAccess.select`SELECT observed_unconfirmed FROM unit WHERE id = ${paper.id}`,
+        [[0]],
+      );
+      const told = Arr.flatMap(yield* Queue.clear(live), (signal) =>
+        signal._tag === "event" &&
+        signal.event.type === "unit.state" &&
+        signal.event.resourceId === paper.id
+          ? [signal.event.data]
+          : [],
+      );
+      assert.deepStrictEqual(told, [{ state: "running", cause: null }]);
+    }),
+  );
+
   it.effect(
     "cancels and joins a start blocked in docker start before Stop returns: nothing runs, nothing stays reserved",
     () =>
