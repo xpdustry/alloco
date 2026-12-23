@@ -48,7 +48,7 @@ export const keyFile = (directory: string) => `${directory}/master.key`;
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
 /** Runs the migrations up to `id` that the database file in `directory` has not run yet. */
-export const migrateThrough = (directory: string, id: number) =>
+const migrateThrough = (directory: string, id: number) =>
   Effect.scoped(
     Effect.gen(function* () {
       const sql = yield* SqliteClient.make({ filename: databaseFile(directory) });

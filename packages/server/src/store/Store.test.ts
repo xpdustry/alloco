@@ -1,6 +1,7 @@
 import * as NodeUtil from "node:util";
 
 import { Access, Ids } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -547,6 +548,73 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           build(null, `md5:${"0".repeat(67)}`),
         ]);
         assert.deepStrictEqual(kept, [true, true, true, true, false, false, false, false, false]);
+      }),
+    ),
+  );
+
+  it.effect("keeps the node's own permissions on the node, in roles and in token grants", () =>
+    store(
+      Effect.gen(function* () {
+        const org = yield* Ids.make("org");
+        const person = yield* Ids.make("per");
+        const token = yield* Ids.make("tok");
+        const role = (name: string, owner: string | null, permissions: string) =>
+          SqlClient.SqlClient.use((sql) =>
+            Effect.flatMap(
+              Ids.make("rol"),
+              (id) => sql`
+                INSERT INTO role (id, organisation_id, name, permissions_json, created_at,
+                  updated_at)
+                VALUES (${id}, ${owner}, ${name}, ${permissions}, 0, 0)
+              `,
+            ),
+          );
+        const grant = (scope: string, permission: string) =>
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO token_grant (token_id, scope, permission, created_at)
+              VALUES (${token}, ${scope}, ${permission}, 0)
+            `,
+          );
+        const placed = yield* outcomes([
+          TestStore.insertOrganisation(org, "acme"),
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO person (id, username, password_hash, created_at, updated_at)
+              VALUES (${person}, 'ada', 'hash', 0, 0)
+            `,
+          ),
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
+              VALUES (${token}, ${person}, 'ci', 'h', 0, 9)
+            `,
+          ),
+        ]);
+        assert.deepStrictEqual(placed, [true, true, true]);
+        const roles = yield* outcomes([
+          role("check 1", org, `["files.read","members.read"]`),
+          role("check 2", null, `["node.read","people.manage"]`),
+          role("check 3", org, `["files.read","node.read"]`),
+          role("check 4", org, `["people.manage"]`),
+          // A list, of JSON.
+          role("check 5", org, `{"files.read":true}`),
+          role("check 6", org, `files.read`),
+        ]);
+        assert.deepStrictEqual(roles, [true, true, false, false, false, false]);
+        const grants = yield* outcomes([
+          grant("node", "node.access"),
+          grant(`org:${org}`, "files.read"),
+          grant(`org:${org}`, "people.manage"),
+          // Each permission once on a place.
+          grant(`org:${org}`, "files.read"),
+        ]);
+        assert.deepStrictEqual(grants, [true, true, false, false]);
+        // The tables tell the node's own permissions by their names: the catalog must keep to it.
+        assert.deepStrictEqual(
+          Arr.filter(Permissions.PERMISSION_IDS, (each) => /^(?:node|people)\./u.test(each)),
+          Permissions.sorted(Permissions.NODE_ONLY),
+        );
       }),
     ),
   );
