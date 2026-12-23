@@ -14,6 +14,7 @@ import { confirmDeleted, deleting, giveBack } from "./gone.ts";
 import { keys } from "./keys.ts";
 import { isStale, ProblemError } from "./problem.ts";
 import type { components, paths } from "./schema.d.ts";
+import { aimAt } from "./sync.ts";
 import { heldBack } from "./viewing.ts";
 import { isObject } from "./wire.ts";
 
@@ -171,14 +172,15 @@ export const useAction = <V = void, D = unknown>(
         ...(stale ? (options.outdates ?? []) : []),
         ...(forbidden ? (options.refused ?? []) : []),
       ];
-      for (const queryKey of keysToRefresh) void client.invalidateQueries({ queryKey });
+      void aimAt(client, keysToRefresh, null);
     },
     onSuccess: async (data, variables) => {
       const id = options.deletes?.(variables);
       if (id !== undefined) confirmDeleted(client, id);
       options.landed?.(data, variables, client);
-      const keys = options.invalidates?.(variables, data) ?? [];
-      await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })));
+      // As an event does, and whichever lands first: never cancel the other's read, and read
+      // once more what was already being read when the change landed.
+      await aimAt(client, options.invalidates?.(variables, data) ?? [], null);
       await options.after?.(data, variables);
     },
   });

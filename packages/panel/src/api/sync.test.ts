@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "./client.ts";
 import { applyEvent } from "./events.ts";
 import { keys } from "./keys.ts";
+import { aimAt } from "./sync.ts";
 
 const UNIT = "unt_01";
 const PROJECT = "prj_01";
@@ -183,8 +184,9 @@ const panel = () => {
     }
   };
 
-  const emit = (kind: Kind, pathed = true) => {
-    node.seq += 1;
+  /** `heard`: the event of a commit the node already made, rather than of a new one. */
+  const emit = (kind: Kind, pathed = true, heard = false) => {
+    if (!heard) node.seq += 1;
     for (const view of AIMED[kind]) newest.set(view, node.seq);
     const event = eventOf(kind, node.seq, pathed);
     applyEvent(client, event.type, event);
@@ -363,30 +365,53 @@ const random = (seed: number) => {
 const pick = <T>(next: () => number, from: ReadonlyArray<T>): T | undefined =>
   from[Math.floor(next() * from.length)];
 
+type Screen = ReturnType<typeof panel>;
+
+/** A change made here: its answer and its event, in either order. */
+const changeHere = (screen: Screen, kind: Kind, answerFirst: boolean) => {
+  screen.node.seq += 1;
+  const answered = () =>
+    void aimAt(
+      screen.client,
+      AIMED[kind].map((view) => VIEWS[view].key),
+      null,
+    );
+  if (answerFirst) answered();
+  screen.emit(kind, true, true);
+  if (!answerFirst) answered();
+};
+
+/** What may happen next, and how often, out of 100. */
+const STEPS: ReadonlyArray<readonly [number, (screen: Screen, next: () => number) => unknown]> = [
+  [15, (screen, next) => mapped(pick(next, NAMES), screen.mount)],
+  // Now and then from a node too old to name the path.
+  [20, (screen, next) => mapped(pick(next, KINDS), (kind) => screen.emit(kind, next() < 0.8))],
+  [
+    5,
+    (screen, next) => mapped(pick(next, KINDS), (kind) => changeHere(screen, kind, next() < 0.5)),
+  ],
+  [
+    35,
+    (screen, next) =>
+      mapped(pick(next, screen.waiting), (read) =>
+        screen.land(read, read.from + Math.floor(next() * (screen.node.seq - read.from + 1))),
+      ),
+  ],
+  [10, (screen, next) => mapped(pick(next, screen.mounted()), screen.click)],
+  [15, (_, next) => vi.advanceTimersByTimeAsync(Math.floor(next() * 150))],
+];
+
+const mapped = <T>(value: T | undefined, f: (value: T) => unknown) =>
+  value === undefined ? undefined : f(value);
+
 /** One random story: mounts, events, answers read at any moment since their request, clicks, time. */
 const play = async (seed: number) => {
   const next = random(seed);
   const screen = panel();
   for (let step = 0; step < 60; step += 1) {
-    const roll = next();
-    if (roll < 0.15) {
-      const view = pick(next, NAMES);
-      if (view !== undefined) screen.mount(view);
-    } else if (roll < 0.4) {
-      const kind = pick(next, KINDS);
-      // Now and then from a node too old to name the path.
-      if (kind !== undefined) screen.emit(kind, next() < 0.8);
-    } else if (roll < 0.75) {
-      const read = pick(next, screen.waiting);
-      if (read !== undefined) {
-        await screen.land(read, read.from + Math.floor(next() * (screen.node.seq - read.from + 1)));
-      }
-    } else if (roll < 0.85) {
-      const view = pick(next, screen.mounted());
-      if (view !== undefined) screen.click(view);
-    } else {
-      await vi.advanceTimersByTimeAsync(Math.floor(next() * 150));
-    }
+    let roll = next() * 100;
+    const chosen = STEPS.find(([weight]) => (roll -= weight) < 0) ?? STEPS[0];
+    if (chosen !== undefined) await chosen[1](screen, next);
   }
   await screen.settle();
   const found = screen.problems();
@@ -394,6 +419,63 @@ const play = async (seed: number) => {
   screen.end();
   return { found, aborted: aborted - clicked, requests };
 };
+
+describe("a change made here, then heard on the stream", () => {
+  it("reads the list once when the change is answered before its event", async () => {
+    const screen = panel();
+    screen.mount("list");
+    await screen.settle();
+    const before = screen.node.requests;
+    // The node commits the change and answers; its event follows on the stream.
+    screen.node.seq += 1;
+    void aimAt(screen.client, [keys.units(PROJECT)], null);
+    screen.emit("unit.state", true, true);
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    expect(screen.node.requests - before).toBe(1);
+    expect(screen.node.aborted).toBe(0);
+    screen.end();
+  });
+
+  it("reads the list twice, cutting neither short, when the event comes before the answer", async () => {
+    const screen = panel();
+    screen.mount("list");
+    await screen.settle();
+    const before = screen.node.requests;
+    // The event's read is out when the answer comes; nothing in the answer says it saw the change.
+    screen.node.seq += 1;
+    screen.emit("unit.state", true, true);
+    void aimAt(screen.client, [keys.units(PROJECT)], null);
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    expect(screen.node.requests - before).toBe(2);
+    expect(screen.node.aborted).toBe(0);
+    screen.end();
+  });
+
+  it("answers a change made here only once a read that left after the answer has landed", async () => {
+    const screen = panel();
+    screen.mount("list");
+    await screen.settle();
+    // Events keep the list reading: one read is out when the change is answered.
+    screen.emit("unit.state");
+    const out = screen.waiting[0];
+    screen.node.seq += 1;
+    let shown: ReadonlyArray<number> | undefined;
+    void aimAt(screen.client, [keys.units(PROJECT)], null).then(() => {
+      shown = screen.cursorsOf("list");
+    });
+    if (out !== undefined) await screen.land(out, out.from);
+    // What the change's caller looks for next is not in the read that left before it.
+    expect(shown).toBeUndefined();
+    const next = screen.waiting[0];
+    if (next !== undefined) await screen.land(next, screen.node.seq);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown).toEqual([screen.node.seq]);
+    expect(screen.node.aborted).toBe(0);
+    screen.end();
+  });
+});
 
 describe("a burst of events on a slow node", () => {
   it("reads each view once for the burst and once more for what came during it, aborting none", async () => {

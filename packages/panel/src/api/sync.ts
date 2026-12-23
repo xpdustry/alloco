@@ -7,7 +7,13 @@
  *
  * Aiming at too many queries costs requests; it can never leave a stale screen.
  */
-import type { Query, QueryClient, QueryFilters } from "@tanstack/react-query";
+import {
+  partialMatchKey,
+  type Query,
+  type QueryClient,
+  type QueryFilters,
+  type QueryKey,
+} from "@tanstack/react-query";
 
 import { isObject } from "./wire.ts";
 
@@ -58,10 +64,12 @@ export const readBefore = (cursor: string, after: string, strict: boolean) => {
 interface Wanted {
   /** The newest event aimed at the query, or undefined if only aims without one are pending. */
   at: string | undefined;
-  /** Aimed without an event, as after a reset: only timing can tell the read apart. */
+  /** Aimed without an event, as after a reset or a change made here: only timing can tell. */
   blind: boolean;
-  /** A fetch was in flight when last aimed at, so its answer may predate the aim. */
-  midFetch: boolean;
+  /** A fetch was in flight at an aim without an event: its answer may predate it. */
+  blindEarly: boolean;
+  /** A fetch was in flight at an aim with an event: without a cursor, its answer may predate it. */
+  eventEarly: boolean;
   /** A whole read already followed up since the last aim: a second one behind is the node's word. */
   followed: boolean;
 }
@@ -79,25 +87,24 @@ interface Follower {
 
 const followers = new WeakMap<QueryClient, Follower>();
 
-const reread = (client: QueryClient, queries: ReadonlySet<Query>) => {
-  if (queries.size === 0) return;
-  // Never cancel: the read in flight lands, and is followed up if it lands behind.
-  void client.invalidateQueries(
-    { predicate: (query) => queries.has(query) },
-    { cancelRefetch: false },
-  );
-};
+const reread = (client: QueryClient, queries: ReadonlySet<Query>) =>
+  queries.size === 0
+    ? Promise.resolve()
+    : // Never cancel: the read in flight lands, and is followed up if it lands behind.
+      client.invalidateQueries(
+        { predicate: (query) => queries.has(query) },
+        { cancelRefetch: false },
+      );
 
 /**
  * Whether the read that just landed may still miss what the query was aimed at. Without a cursor,
  * only timing tells: a fetch that left before the aim, or a page added to pages that may predate it.
  */
 const stillBehind = (query: Query, wanted: Wanted, paged: boolean) => {
-  const cursor = cursorOf(query.state.data);
-  const early = wanted.midFetch || paged;
-  if (wanted.blind && early) return true;
+  if (wanted.blind && (wanted.blindEarly || paged)) return true;
   if (wanted.at === undefined) return false;
-  return cursor === undefined ? early : readBefore(cursor, wanted.at, false);
+  const cursor = cursorOf(query.state.data);
+  return cursor === undefined ? wanted.eventEarly || paged : readBefore(cursor, wanted.at, false);
 };
 
 const followerOf = (client: QueryClient): Follower => {
@@ -123,7 +130,8 @@ const listen = (client: QueryClient, follower: Follower) => {
     if (event.type === "removed") return settle(follower, event.query);
     if (event.type !== "updated") return;
     const { action } = event;
-    if (action.type === "error") wanted.midFetch = false;
+    // The next read starts after every aim so far.
+    if (action.type === "error") Object.assign(wanted, { blindEarly: false, eventEarly: false });
     // A write from a mutation's answer is not a read: the fetch it may sit on lands later.
     if (action.type !== "success" || action.manual === true) return;
     const paged = event.query.state.fetchMeta?.fetchMore !== undefined;
@@ -131,10 +139,38 @@ const listen = (client: QueryClient, follower: Follower) => {
     // Load more appended a page to the pages already held: read them all again, once it is in.
     if (!paged && wanted.followed) return settle(follower, event.query);
     if (!paged) wanted.followed = true;
-    wanted.midFetch = false;
-    reread(client, new Set([event.query]));
+    Object.assign(wanted, { blindEarly: false, eventEarly: false });
+    void reread(client, new Set([event.query]));
   });
 };
+
+/**
+ * Settles once `query`, being read now, has landed a read that left after now: the one it is
+ * followed by, or the one out now if none follows. A screen that left it settles it too.
+ */
+const nextRead = (client: QueryClient, query: Query) =>
+  new Promise<void>((resolve) => {
+    let later = false;
+    const stop = client.getQueryCache().subscribe((event) => {
+      if (event.query !== query) return;
+      if (event.type === "removed") return done();
+      if (event.type !== "updated") return;
+      const { action } = event;
+      if (action.type === "fetch") later = true;
+      else if (action.type === "setState") {
+        if (query.state.fetchStatus === "idle") done();
+      } else if (action.type === "error" || (action.type === "success" && !action.manual)) {
+        // The read its follow-up starts from inside this very landing is still out.
+        if (query.state.fetchStatus !== "idle") later = true;
+        else if (later) done();
+        else queueMicrotask(() => !later && query.state.fetchStatus === "idle" && done());
+      }
+    });
+    const done = () => {
+      stop();
+      resolve();
+    };
+  });
 
 /**
  * Re-reads the queries matching `filters` whose data predates the event at `at`, and follows each
@@ -146,19 +182,37 @@ export const aim = (client: QueryClient, filters: QueryFilters, event: string | 
   const at = event !== null && CURSOR.test(event) ? event : null;
   const follower = followerOf(client);
   const behind = new Set<Query>();
+  const out: Array<Query> = [];
   for (const query of client.getQueryCache().findAll(filters)) {
     const cursor = cursorOf(query.state.data);
     if (at !== null && cursor !== undefined && !readBefore(cursor, at, true)) continue;
     const wanted = follower.wanted.get(query);
     const fetching = query.state.fetchStatus !== "idle";
+    if (at === null && fetching) out.push(query);
     follower.wanted.set(query, {
       at: at === null ? wanted?.at : newer(at, wanted?.at),
       blind: at === null || (wanted?.blind ?? false),
-      midFetch: fetching || (wanted?.midFetch ?? false),
+      blindEarly: (at === null && fetching) || (wanted?.blindEarly ?? false),
+      eventEarly: (at !== null && fetching) || (wanted?.eventEarly ?? false),
       followed: false,
     });
     behind.add(query);
   }
   if (follower.wanted.size > 0) listen(client, follower);
-  reread(client, behind);
+  // Without an event, a change made here: its caller may look for it in what lands next, so it
+  // waits for a read that left after it, not for the one already out.
+  const following = out.map((query) => nextRead(client, query));
+  return Promise.all([reread(client, behind), ...following]).then(() => undefined);
 };
+
+/** `aim` at every query under any of `families`, each matched once. */
+export const aimAt = (
+  client: QueryClient,
+  families: ReadonlyArray<QueryKey>,
+  event: string | null,
+) =>
+  aim(
+    client,
+    { predicate: (query) => families.some((family) => partialMatchKey(query.queryKey, family)) },
+    event,
+  );

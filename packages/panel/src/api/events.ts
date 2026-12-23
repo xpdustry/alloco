@@ -7,13 +7,7 @@
  * it are read again until a read lands at or past it. The stream's opening cursor is aimed at every
  * query, so nothing read before it opened misses what came since.
  */
-import {
-  partialMatchKey,
-  useQueryClient,
-  type Query,
-  type QueryClient,
-  type QueryKey,
-} from "@tanstack/react-query";
+import { useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toast } from "../ui/Toaster.tsx";
@@ -23,7 +17,7 @@ import { type BuildWatch, pageBuild } from "./build.ts";
 import type { Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import { refused } from "./problem.ts";
-import { aim, cursorOf } from "./sync.ts";
+import { aim, aimAt, cursorOf } from "./sync.ts";
 import { parseJson, typeOf } from "./wire.ts";
 
 type Event = Schemas["Event"];
@@ -207,14 +201,10 @@ const pushSample = (client: QueryClient, unit: string, sample: Sample) =>
   commitSamples([[unit, { client, samples: [sample] }]]);
 
 const invalidate = (client: QueryClient, families: ReadonlyArray<QueryKey>, at: string | null) =>
-  aim(
-    client,
-    { predicate: (query) => families.some((family) => partialMatchKey(query.queryKey, family)) },
-    at,
-  );
+  void aimAt(client, families, at);
 
 /** Reads every query again, capability checks included, following any read already in flight. */
-const refetchAll = (client: QueryClient, at: string | null) => aim(client, {}, at);
+const refetchAll = (client: QueryClient, at: string | null) => void aim(client, {}, at);
 
 /**
  * Rights may have changed because the session now sees the node as someone else: who that is lands
@@ -229,7 +219,7 @@ const rightsChanged = (client: QueryClient, event: Committed) => {
     const after = client.getQueryData<Schemas["Me"] | null>(keys.me);
     // Someone else now: what the one before read is gone, and the new screen reads its own.
     if (before && after && eyesOf(before) !== eyesOf(after)) return;
-    aim(client, { predicate: (query) => query !== me }, event.id);
+    void aim(client, { predicate: (query) => query !== me }, event.id);
   });
 };
 
@@ -251,7 +241,7 @@ const forget = (client: QueryClient, id: string | null, at: string) => {
     refetchAll(client, at);
     return;
   }
-  aim(client, { predicate: mentions(id) }, at);
+  void aim(client, { predicate: mentions(id) }, at);
   client.removeQueries({
     predicate: (query) => mentions(id)(query) && query.getObserversCount() === 0,
   });
@@ -707,7 +697,7 @@ export const connect = (
       setState(scope, "open");
       if (dropped) {
         // The node drops the stream as a view runs out, so ask again whose eyes these are.
-        aim(client, { queryKey: keys.me }, null);
+        void aim(client, { queryKey: keys.me }, null);
         refetchFailed(client);
       }
       dropped = false;
@@ -721,7 +711,7 @@ export const connect = (
       }
       // Server refused or closed the stream; recheck authentication in case the session expired.
       setState(scope, "down");
-      aim(client, { queryKey: keys.me }, null);
+      void aim(client, { queryKey: keys.me }, null);
       const wait =
         updating === null ? RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)] : UPDATING_RETRY_MS;
       timer = setTimeout(open, wait);
@@ -777,7 +767,11 @@ export const connect = (
   host.page.addEventListener("visibilitychange", onVisibility);
   // Whatever was read before the stream's cursor, or is still being read, may miss what came since.
   if (after !== undefined) {
-    aim(client, { predicate: (query) => read(query) || query.state.fetchStatus !== "idle" }, after);
+    void aim(
+      client,
+      { predicate: (query) => read(query) || query.state.fetchStatus !== "idle" },
+      after,
+    );
   }
   open();
   return () => {
