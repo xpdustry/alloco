@@ -708,7 +708,11 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       input.limits !== undefined && !UnitEdits.sameLimits(input.limits, located.unit.limits);
     const checks: ReadonlyArray<Check> = [
       ...when(resized, [{ action: "unit.resize" as const, targets: { unit: unitId } }]),
-      ...when(plan.moved, [{ action: "config.write" as const, targets: settings }]),
+      ...when(plan.moved, [
+        { action: "config.write" as const, targets: settings },
+        // Another revision is another version of what runs: an update, as running one is.
+        { action: "power.update" as const, targets: { unit: unitId } },
+      ]),
       ...when(sent?.secret === true, [{ action: "secret.write" as const, targets: settings }]),
       ...when(pinning && located.unit.recipeId === null, [
         { action: "unit.custom" as const, targets: { project: located.unit.projectId } },

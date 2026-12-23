@@ -286,7 +286,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/Secret rights", (it) => {
         yield* succeeds(
           editing(node, `/v1/units/${unit.id}`)(node, { APP_NAME: ["secret", "quiet"] }),
         );
-        const bob = yield* bobHolding(node, ["settings.write"]);
+        // A move is an update too: what is left to refuse is the secrets.
+        const bob = yield* bobHolding(node, ["settings.write", "power.update"]);
         const move = (values: Readonly<Record<string, string>>) =>
           Effect.flatMap(unitOf(node, unit.id), ({ revision }) =>
             node.send(`/v1/units/${unit.id}`, {
