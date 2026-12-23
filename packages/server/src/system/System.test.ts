@@ -507,6 +507,45 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         }),
       ),
   );
+
+  it.effect("lists the backups left when one is pruned between listing and reading it", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const dir = yield* TestStore.dataDir;
+        const real = yield* BackupStore;
+        // The manifest a prune takes away after the listing named it, before it is read.
+        let pruning: string | undefined;
+        const racingStore = Layer.succeed(
+          BackupStore,
+          BackupStore.of({
+            ...real,
+            get: (destination, key) =>
+              key === pruning
+                ? Stream.unwrap(
+                    Effect.as(real.remove(destination, key), real.get(destination, key)),
+                  )
+                : real.get(destination, key),
+          }),
+        );
+        const { logger } = yield* recordingLogger;
+        const system = SystemLayer.layer({ backups: { dir: `${dir}/system` } }).pipe(
+          Layer.provide(racingStore),
+          Layer.provide(logger),
+        );
+        yield* Effect.gen(function* () {
+          const backups = yield* SystemBackups;
+          const pruned = yield* backups.create(world.admin);
+          const kept = yield* backups.create(world.admin);
+          pruning = `${pruned.id}.json`;
+          const listed = yield* backups.list(world.admin);
+          assert.deepStrictEqual(
+            Arr.map(listed, (backup) => backup.id),
+            [kept.id],
+          );
+        }).pipe(Effect.provide(system));
+      }),
+    ),
+  );
 });
 
 const GATEWAY_IMAGE = "alloco/gateway@sha256:1111";
