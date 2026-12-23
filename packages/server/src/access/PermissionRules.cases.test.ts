@@ -202,6 +202,15 @@ describe("access/PermissionRules cases", () => {
     );
   });
 
+  it("gives a shell in a container only to the built-in roles meant to have one", () => {
+    assert.deepStrictEqual(
+      Arr.filter(BuiltInRoles.ALL_ROLES, (role) => role.permissions.includes("console.exec")).map(
+        (role) => role.name,
+      ),
+      ["Owner", "Host", "Node Admin"],
+    );
+  });
+
   it("keeps the weightiest permissions to what leaves the recipe sandbox, cannot be undone, or runs the node", () => {
     const weighty = Arr.flatMap(Access.Action.literals, (action) =>
       Arr.filterMap(PermissionRules.needsOf(action, { place: onPaper }) ?? [], (need) =>

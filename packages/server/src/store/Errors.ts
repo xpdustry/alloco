@@ -60,6 +60,7 @@ const PreflightProblemCode = Schema.Literals([
   "database-corrupt",
   "database-not-alloco",
   "schema-newer",
+  "schema-older",
   "swap-unfinished",
   "key-missing",
   "key-mode",
