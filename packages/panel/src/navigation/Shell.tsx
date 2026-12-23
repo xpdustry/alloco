@@ -223,7 +223,7 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
   ),
   node: (route, { me, org }) =>
     nodeTabsOf(me).length > 0 ? (
-      <NodePage me={me.person.id} tab={route.tab} />
+      <NodePage me={me.person.id} tab={route.tab} role={route.role} />
     ) : (
       <NotFound org={org} />
     ),

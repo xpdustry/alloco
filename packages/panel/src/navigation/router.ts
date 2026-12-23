@@ -8,7 +8,8 @@
  *   /o/:org/servers/:unit[/:tab]          one server
  *   /o/:org/history                       what happened in the organisation
  *   /o/:org/members[/:role]               the organisation's page: Members, one role's holders
- *   /o/:org/roles|budget|integrations|settings   …and its other tabs
+ *   /o/:org/roles[/:role]                 its roles, one of them open
+ *   /o/:org/budget|integrations|settings  …and its other tabs
  *   /o/:org/shared                        what it shares and what is shared with it
  *   /account                              the person's own page
  *   /account/tokens/:token[?add=…]        one of their tokens, or a link asking to extend it
@@ -16,6 +17,7 @@
  *   /settings                             a phone's list of every setting; the desktop goes on to the first
  *   /orgs                                 every organisation the person sees
  *   /node[/:tab]                          the node's page: health, people, roles, logs, history
+ *   /node/roles/:role                     one of the node's roles open
  *   /recipes                              the node's recipes
  *   /node/recipes/new[?from=…|copy=…]     a recipe not saved yet: empty, from a server or a copy
  *   /node/recipes/:recipe                 one recipe: its outline, YAML and every revision
@@ -93,7 +95,7 @@ export type Route =
   | { readonly page: "connect" }
   | { readonly page: "settings" }
   | { readonly page: "orgs" }
-  | { readonly page: "node"; readonly tab: NodeTab }
+  | { readonly page: "node"; readonly tab: NodeTab; readonly role: string | null }
   | { readonly page: "recipes" }
   | { readonly page: "new-recipe" }
   | { readonly page: "recipe"; readonly recipe: string }
@@ -131,8 +133,11 @@ type Parts = ReadonlyArray<string | undefined>;
 const parseServer = (org: string, unit: string | undefined, tab: string | undefined): Route =>
   unit === undefined ? NOT_FOUND : { page: "server", org, unit, tab: serverTabOf(tab) };
 
-const parseMembers = (org: string, role: string | undefined, extra: string | undefined): Route =>
-  extra === undefined ? { page: "org", org, tab: "members", role: role ?? null } : NOT_FOUND;
+/** A tab that names one role: Members narrowed to its holders, or Roles with it open. */
+const withRole =
+  (tab: "members" | "roles") =>
+  (org: string, role: string | undefined, extra: string | undefined): Route =>
+    extra === undefined ? { page: "org", org, tab, role: role ?? null } : NOT_FOUND;
 
 const parseShared = (org: string, id: string | undefined): Route =>
   id === undefined ? { page: "shared", org } : NOT_FOUND;
@@ -150,9 +155,12 @@ const SECTIONS = new Map<
   ["projects", parseProjects],
   ["history", (org, id) => (id === undefined ? { page: "history", org } : NOT_FOUND)],
   ["servers", parseServer],
-  ["members", parseMembers],
+  ["members", withRole("members")],
+  ["roles", withRole("roles")],
   ["shared", parseShared],
-  ...ORG_TABS.filter((tab) => tab !== "members").map((tab) => [tab, orgTab(tab)] as const),
+  ...ORG_TABS.filter((tab) => tab !== "members" && tab !== "roles").map(
+    (tab) => [tab, orgTab(tab)] as const,
+  ),
 ]);
 
 const parseOrg = ([org, section, id, extra]: Parts): Route => {
@@ -170,7 +178,11 @@ const parseRecipes = ([recipe, ...extra]: Parts): Route => {
 
 const parseNode = ([tab = "health", ...extra]: Parts): Route => {
   if (tab === "recipes") return parseRecipes(extra);
-  return isNodeTab(tab) && extra.length === 0 ? { page: "node", tab } : NOT_FOUND;
+  const [role, ...more] = extra;
+  if (tab === "roles" && role !== undefined && more.length === 0) {
+    return { page: "node", tab, role };
+  }
+  return isNodeTab(tab) && extra.length === 0 ? { page: "node", tab, role: null } : NOT_FOUND;
 };
 
 const parseAccount = ([section, token, ...extra]: Parts): Route => {
@@ -230,7 +242,8 @@ export const paths = {
   connect: "/account/connect",
   settings: "/settings",
   orgs: "/orgs",
-  node: (tab: NodeTab = "health") => (tab === "health" ? "/node" : `/node/${tab}`),
+  node: (tab: NodeTab = "health", role: string | null = null) =>
+    role !== null ? `/node/${tab}/${segment(role)}` : tab === "health" ? "/node" : `/node/${tab}`,
   recipes: "/recipes",
   recipe: (recipe: string) => `/node/recipes/${segment(recipe)}`,
   /** A new recipe: empty, drafted from a server, or a copy of another recipe. */

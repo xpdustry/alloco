@@ -29,7 +29,7 @@ const TABS: Readonly<Record<OrgTab, (props: TabProps) => ReactNode>> = {
   members: ({ organisation, me, role }) => (
     <MembersTab key={role ?? ""} org={organisation.id} me={me} role={role} />
   ),
-  roles: ({ organisation }) => <RolesTab home={organisation.id} />,
+  roles: ({ organisation, role }) => <RolesTab home={organisation.id} role={role} />,
   budget: ({ organisation }) => <BudgetTab organisation={organisation} />,
   integrations: ({ organisation }) => <IntegrationsTab org={organisation.id} />,
   settings: ({ organisation }) => <SettingsTab organisation={organisation} />,

@@ -23,10 +23,15 @@ const NO_UNITS: UnitNames = new Map();
 /** The log and the feed take the content's width; the rest is settings. */
 const WIDTHS: Partial<Record<NodeTab, "content">> = { logs: "content", history: "content" };
 
-const TABS: Readonly<Record<NodeTab, (me: string) => ReactNode>> = {
+interface TabProps {
+  readonly me: string;
+  readonly role: string | null;
+}
+
+const TABS: Readonly<Record<NodeTab, (props: TabProps) => ReactNode>> = {
   health: () => <HealthTab />,
-  people: (me) => <PeopleTab me={me} />,
-  roles: () => <RolesTab home="node" />,
+  people: ({ me }) => <PeopleTab me={me} />,
+  roles: ({ role }) => <RolesTab home="node" role={role} />,
   system: () => <SystemTab />,
   logs: () => <LogsTab />,
   history: () => <HistoryList scope="node" units={NO_UNITS} />,
@@ -45,7 +50,15 @@ function Facts({ node }: { readonly node: boolean }) {
   );
 }
 
-export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeTab }) {
+export function NodePage({
+  me,
+  tab,
+  role,
+}: {
+  readonly me: string;
+  readonly tab: NodeTab;
+  readonly role: string | null;
+}) {
   const node = useHoldsOnNode("node.read");
   const health = useQuery({ ...nodeHealthQuery, enabled: node });
   const name = useQuery(nodeIdentityQuery).data?.node.name;
@@ -61,12 +74,12 @@ export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeT
       width={WIDTHS[shown] ?? "form"}
       pane={shown === "logs"}
       phone={{ meta: scope }}
-      up={metaOf({ page: "node", tab }).parent}
+      up={metaOf({ page: "node", tab, role }).parent}
     >
       {health.data === undefined || !node ? null : (
         <Stream key="node" scope="node" cursor={health.data.cursor} />
       )}
-      {TABS[shown](me)}
+      {TABS[shown]({ me, role: shown === tab ? role : null })}
     </Page>
   );
 }

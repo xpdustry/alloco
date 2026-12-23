@@ -2,7 +2,9 @@ import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
 import { Box, Building2, Folder, Server } from "lucide-react";
 import { useState } from "react";
 
+import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { Link } from "../navigation/Link.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { GrantMenu } from "./GrantMenu.tsx";
@@ -22,6 +24,7 @@ import {
 import { GROUP_IDS, isFloor } from "./outline.ts";
 import { PermissionOutline } from "./PermissionOutline.tsx";
 import { RoleIcon } from "./RoleAccess.tsx";
+import { homeTargets, NODE_HOME, rolePath } from "./roles.ts";
 
 type Permission = Permissions.PermissionId;
 
@@ -57,6 +60,24 @@ export function GrantRole({ grant }: { readonly grant: Grant }) {
           : "text-muted-foreground",
       )}
     />
+  );
+}
+
+/** A grant's role by name, leading to it for whoever may read the roles of where it is held. */
+function RoleName({ grant }: { readonly grant: Grant }) {
+  const home = grant.place.kind === "node" ? NODE_HOME : grant.place.org;
+  const read = useCapability({ action: "role.list", targets: homeTargets(home) });
+  // A role the list does not name is gone: there is nothing to open.
+  if (grant.role === undefined || !read.allowed) {
+    return <span className="min-w-0 wrap-anywhere">{roleName(grant)}</span>;
+  }
+  return (
+    <Link
+      to={rolePath(home, grant.membership.roleId)}
+      className="touch-pad min-w-0 rounded-sm wrap-anywhere underline-offset-2 focus-ring hover:underline"
+    >
+      {roleName(grant)}
+    </Link>
   );
 }
 
@@ -130,7 +151,7 @@ export function PersonAccess({
                   {/* A long role goes under a long place on a narrow screen, rather than squeeze it. */}
                   <span className="flex min-w-0 items-center gap-1.5 text-xs @max-md/person:basis-full @md/person:ml-auto">
                     <GrantRole grant={grant} />
-                    <span className="min-w-0 wrap-anywhere">{roleName(grant)}</span>
+                    <RoleName grant={grant} />
                   </span>
                 </span>
                 <GrantMenu grant={grant} named={named} me={me} />

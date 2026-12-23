@@ -40,11 +40,12 @@ const ROUTES: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => RouteMeta 
   org: (route) =>
     route.role === null
       ? setting
-      : under(2, "settings", paths.org(route.org, "members"), "members"),
+      : under(2, "settings", paths.org(route.org, route.tab), route.tab),
   shared: () => setting,
   orgs: () => setting,
   account: () => setting,
-  node: () => setting,
+  node: (route) =>
+    route.role === null ? setting : under(2, "settings", paths.node("roles"), "roles"),
   token: () => under(2, "settings", paths.account, "account"),
   connect: () => under(2, "settings", paths.account, "account"),
   recipe: () => under(1, "recipes", paths.recipes, "recipes"),
