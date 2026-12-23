@@ -610,23 +610,25 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     return change;
   });
 
-  const applyFresh = (
+  const applyFresh = Effect.fn("UnitChanges.applyFresh")(function* (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     input: Catalog.UnitUpdate,
     values: ReadonlyArray<StoredVariable>,
-  ) =>
-    fetchUnit(unitId).pipe(
-      Effect.flatMap((current) => UnitEdits.planEdit(current, input, values)),
-      Effect.flatMap((plan) =>
-        UnitEdits.applyEdit(plan, input, {
-          sees: callerSees(principal),
-          secrets,
-          pinned: null,
-          values,
-        }),
-      ),
-    );
+    operationId: Ids.OperationId | null,
+  ) {
+    const current = yield* fetchUnit(unitId);
+    const plan = yield* UnitEdits.planEdit(current, input, values);
+    const now = yield* Clock.currentTimeMillis;
+    const { actor } = yield* PrincipalLoader.loadSubject(principal, now);
+    return yield* UnitEdits.applyEdit(plan, input, {
+      sees: callerSees(principal),
+      filedAs: { actor: PrincipalLoader.actorKey(actor), operationId },
+      secrets,
+      pinned: null,
+      values,
+    });
+  });
 
   /**
    * Seals the secrets a move sets, in a commit of their own, so no plaintext reaches the journal.
@@ -780,12 +782,12 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         // unlocked while saving.
         locks: staged ? [Locks.unitLock(unitId), ...volumeLocks] : [Locks.unitLock(unitId)],
         steps,
-        write: () =>
+        write: (operationId) =>
           staged
-            ? Effect.as(checkOnly(applyFresh(principal, unitId, request, values)), [])
+            ? Effect.as(checkOnly(applyFresh(principal, unitId, request, values, operationId)), [])
             : Effect.andThen(
                 Locks.assertUnlocked(volumeLocks),
-                applyFresh(principal, unitId, request, values),
+                applyFresh(principal, unitId, request, values, operationId),
               ),
       },
       ready,

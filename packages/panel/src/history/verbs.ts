@@ -1,4 +1,4 @@
-import { type HistoryVerbs, Permissions } from "@alloco/contract/pure";
+import { Bytes, type HistoryVerbs, Permissions } from "@alloco/contract/pure";
 
 import type { ServerTab } from "../navigation/router.ts";
 import { humanize } from "../operations/words.ts";
@@ -110,6 +110,55 @@ const NODE_SETTINGS: Readonly<Record<string, string>> = {
   gatewayMemoryMib: "gateway memory",
 };
 
+const count = (value: unknown) => (typeof value === "number" ? value : null);
+
+/** One limit as it was and as it is, or nothing where it did not change. */
+const limitLine = (label: string, was: unknown, now: unknown, shown: (value: number) => string) => {
+  const from = count(was);
+  const to = count(now);
+  return from === null || to === null ? [] : [`${label} ${shown(from)} → ${shown(to)}`];
+};
+
+const coresOf = (millis: number) => {
+  const cores = millis / 1000;
+  return `${cores} ${cores === 1 ? "core" : "cores"}`;
+};
+
+/** What an edit of a server changed, a line each; values are never filed, only that they moved. */
+const updateNote = (detail: Detail) => {
+  const name = text(detail["name"]);
+  const wasName = text(detail["wasName"]);
+  const image = text(detail["image"]);
+  const wasImage = text(detail["wasImage"]);
+  const revision = count(detail["revision"]);
+  const wasRevision = count(detail["wasRevision"]);
+  const lines = [
+    ...(name === null
+      ? []
+      : [wasName === null ? `Renamed to ${name}` : `Renamed from ${wasName} to ${name}`]),
+    ...limitLine("CPU", detail["wasCpuMillis"], detail["cpuMillis"], coresOf),
+    ...limitLine("Memory", detail["wasMemoryMiB"], detail["memoryMiB"], (mib) =>
+      Bytes.format(mib * Bytes.MiB),
+    ),
+    ...limitLine("Processes", detail["wasPidsLimit"], detail["pidsLimit"], String),
+    ...(revision === null
+      ? []
+      : [
+          wasRevision === null
+            ? `Moved to revision ${revision}`
+            : `Moved from revision ${wasRevision} to ${revision}`,
+        ]),
+    ...(image !== null && wasImage !== null
+      ? [`Image ${wasImage} → ${image}`]
+      : detail["process"] === true
+        ? ["Changed its process"]
+        : []),
+    ...(detail["startOrder"] === true ? ["Changed its start order"] : []),
+    ...(detail["mounts"] === true ? ["Changed its mounts"] : []),
+  ];
+  return lines.length === 0 ? null : lines.join("\n");
+};
+
 const said = (
   before: string,
   after: string,
@@ -192,6 +241,14 @@ const CONSOLE_SENT = {
 
 const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => said("Created", "", "create", "plain"),
+  "unit.updated": (detail) => ({
+    before: "Changed settings of",
+    beforeLocal: "Changed settings",
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: updateNote(detail),
+  }),
   "unit.start": () => ({
     before: "Requested start of",
     beforeLocal: "Requested start",
@@ -498,6 +555,7 @@ export const times = (wording: (detail: Detail) => Wording): Plural => ({
  */
 const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
   "unit.created": null,
+  "unit.updated": null,
   "unit.start": times(() => ({
     before: "Requested start of",
     beforeLocal: "Requested start",

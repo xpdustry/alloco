@@ -18,6 +18,30 @@ describe("History lines about projects", () => {
   });
 });
 
+describe("History lines about server edits", () => {
+  it("say each change as it was and is, and only that the rest changed", () => {
+    const edit = readVerb("unit.updated", {
+      cpuMillis: 2000,
+      wasCpuMillis: 1000,
+      memoryMiB: 2048,
+      wasMemoryMiB: 1024,
+      name: "arena",
+      wasName: "survival",
+      revision: 4,
+      wasRevision: 3,
+      startOrder: true,
+    });
+    expect(localSentence(edit)).toBe("Changed settings");
+    expect(edit.note?.split("\n")).toEqual([
+      "Renamed from survival to arena",
+      "CPU 1 core → 2 cores",
+      "Memory 1 GiB → 2 GiB",
+      "Moved from revision 3 to 4",
+      "Changed its start order",
+    ]);
+  });
+});
+
 describe("History lines about redeploys", () => {
   it("say whether the digest moved, by its short hash, even behind a registry port", () => {
     const moved = readVerb("unit.redeploy", {

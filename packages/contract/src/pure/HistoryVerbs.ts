@@ -4,6 +4,7 @@
  */
 export type Verb =
   | "unit.created"
+  | "unit.updated"
   | "unit.start"
   | "unit.start.now"
   | "unit.start.waitTimedOut"
@@ -79,6 +80,7 @@ export type Category = (typeof categories)[number];
 export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
   servers: [
     "unit.created",
+    "unit.updated",
     "unit.start",
     "unit.start.now",
     "unit.start.waitTimedOut",

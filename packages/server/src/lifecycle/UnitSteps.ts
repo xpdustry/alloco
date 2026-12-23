@@ -404,8 +404,15 @@ const make = Effect.gen(function* () {
     const values = input.values ?? [];
     const plan = yield* UnitEdits.planEdit(located, input.request, values);
     const pinned = yield* pinnedFor(operationId, plan);
+    // Filed under whoever asked for the edit, as the operation that saves it is.
+    const operation = yield* Journal.readOperation(operationId);
+    const actor = Option.match(operation, {
+      onNone: () => "system",
+      onSome: (found) => found.actor,
+    });
     const events = yield* UnitEdits.applyEdit(plan, input.request, {
       sees: ALREADY_CHECKED,
+      filedAs: { actor, operationId },
       secrets,
       pinned,
       values,

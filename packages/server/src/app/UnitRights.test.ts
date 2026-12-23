@@ -1,4 +1,4 @@
-import { Access, Catalog, Ids } from "@alloco/contract";
+import { Access, Catalog, History, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -82,6 +82,32 @@ const onlyRecipes = (commits: CommitCoordinator["Service"], org: Ids.OrgId) =>
     .pipe(Effect.orDie);
 
 const APP = { kind: "app", process: { image: IMAGE, user: { uid: 1000, gid: 1000 } } } as const;
+
+/** The role as a node in production has it: Maintainer, nearly, with no updates. */
+const safeHostOf = (node: Node) =>
+  node
+    .send(`/v1/orgs/${node.org}/roles`, {
+      method: "POST",
+      cookie: node.cookie,
+      json: {
+        name: "Safe Host",
+        permissions: [
+          "console.read",
+          "console.send",
+          "power.control",
+          "files.read",
+          "files.write",
+          "backups.manage",
+          "settings.read",
+          "settings.write",
+          "secrets.manage",
+          "network.forward",
+          "members.read",
+          "members.manage",
+        ],
+      },
+    })
+    .pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
 
 const Refused = Schema.Struct({
   detail: Schema.String,
@@ -258,30 +284,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
-        // The role as a node in production has it: Maintainer, nearly, with no redeploys.
-        const safeHost = yield* node
-          .send(`/v1/orgs/${node.org}/roles`, {
-            method: "POST",
-            cookie: node.cookie,
-            json: {
-              name: "Safe Host",
-              permissions: [
-                "console.read",
-                "console.send",
-                "power.control",
-                "files.read",
-                "files.write",
-                "backups.manage",
-                "settings.read",
-                "settings.write",
-                "secrets.manage",
-                "network.forward",
-                "members.read",
-                "members.manage",
-              ],
-            },
-          })
-          .pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
+        const safeHost = yield* safeHostOf(node);
         const project = Access.projectScope(node.project.id);
         const membership = yield* inviteBob(node.send, node.cookie, project, safeHost.id);
         const bob = yield* signIn(node.send, "bob");
@@ -570,6 +573,51 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
           }
         }),
       ),
+  );
+
+  it.effect("moves a recipe server only with power.update, and files what each edit changed", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const paper = yield* created(node, game(node));
+        if (paper.recipeId === null) return yield* Effect.die("a game from a recipe");
+        const { next } = yield* moreRecipes(node, paper.recipeId);
+        const scope = Access.unitScope(paper.id);
+        // Safe Host edits settings, but updates nothing: another revision is an update.
+        const safeHost = yield* safeHostOf(node);
+        const agent = yield* tokenFor(node, [{ scope, roleId: safeHost.id }]);
+        const moved = yield* forbidden(
+          node.send(`/v1/units/${paper.id}`, {
+            method: "PATCH",
+            bearer: agent,
+            json: { revision: paper.revision, recipeRevisionId: next },
+          }),
+        );
+        assert.deepStrictEqual(moved.missing, [
+          { kind: "permission", permission: "power.update", scope },
+        ]);
+
+        const grown = { ...paper.limits, memoryMiB: paper.limits.memoryMiB * 2 };
+        yield* edited(node, paper.id, {
+          recipeRevisionId: next,
+          name: "paper-next",
+          limits: grown,
+        });
+        const sent = yield* node.send(`/v1/history?scope=${scope}`, { cookie: node.cookie });
+        const page = yield* as(History.HistoryPage)(sent.json);
+        const filed = page.entries.filter((entry) => entry.verb === "unit.updated");
+        assert.strictEqual(filed.length, 1);
+        assert.deepStrictEqual(filed[0]?.detail, {
+          memoryMiB: grown.memoryMiB,
+          wasMemoryMiB: paper.limits.memoryMiB,
+          name: "paper-next",
+          wasName: "paper",
+          revision: 2,
+          wasRevision: 1,
+        });
+        assert.notStrictEqual(filed[0]?.actor, "system", "filed under whoever asked");
+      }),
+    ),
   );
 
   it.effect("runs only the recipes an organisation allows, and keeps what already runs", () =>
