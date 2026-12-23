@@ -1,7 +1,7 @@
 import * as NodeUtil from "node:util";
 
 import { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -605,16 +605,170 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const grants = yield* outcomes([
           grant("node", "node.access"),
           grant(`org:${org}`, "files.read"),
+          grant(`org:${org}`, "node.read"),
           grant(`org:${org}`, "people.manage"),
           // Each permission once on a place.
           grant(`org:${org}`, "files.read"),
         ]);
-        assert.deepStrictEqual(grants, [true, true, false, false]);
+        assert.deepStrictEqual(grants, [true, true, false, false, false]);
         // The tables tell the node's own permissions by their names: the catalog must keep to it.
         assert.deepStrictEqual(
           Arr.filter(Permissions.PERMISSION_IDS, (each) => /^(?:node|people)\./u.test(each)),
           Permissions.sorted(Permissions.NODE_ONLY),
         );
+      }),
+    ),
+  );
+
+  it.effect("keeps invites to their place, one open invite per code, and following yes or no", () =>
+    store(
+      Effect.gen(function* () {
+        const org = yield* Ids.make("org");
+        const person = yield* Ids.make("per");
+        const invite = (
+          organisation: string | null,
+          scope: string,
+          role: string,
+          codeHash: string,
+        ) =>
+          SqlClient.SqlClient.use((sql) =>
+            Effect.flatMap(
+              Ids.make("inv"),
+              (id) => sql`
+                INSERT INTO invite (id, organisation_id, role_id, scope, code_hash,
+                  created_by_person_id, created_at, expires_at)
+                VALUES (${id}, ${organisation}, ${role}, ${scope}, ${codeHash}, ${person}, 0, 9)
+              `,
+            ),
+          );
+        const token = (follows: number) =>
+          SqlClient.SqlClient.use((sql) =>
+            Effect.flatMap(
+              Ids.make("tok"),
+              (id) => sql`
+                INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at,
+                  follows_owner)
+                VALUES (${id}, ${person}, ${id}, ${id}, 0, 9, ${follows})
+              `,
+            ),
+          );
+        const placed = yield* outcomes([
+          TestStore.insertOrganisation(org, "acme"),
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO person (id, username, password_hash, created_at, updated_at)
+              VALUES (${person}, 'ada', 'hash', 0, 0)
+            `,
+          ),
+        ]);
+        assert.deepStrictEqual(placed, [true, true]);
+        const invites = yield* outcomes([
+          invite(org, `org:${org}`, BuiltInRoles.VIEWER_ROLE_ID, "acme"),
+          invite(null, "node", BuiltInRoles.NODE_VIEWER_ROLE_ID, "node"),
+          // Into an organisation, it names it; to the node, it is in none.
+          invite(null, `org:${org}`, BuiltInRoles.VIEWER_ROLE_ID, "nowhere"),
+          invite(org, "node", BuiltInRoles.NODE_VIEWER_ROLE_ID, "somewhere"),
+          // No two open invites share a code.
+          invite(null, "node", BuiltInRoles.NODE_VIEWER_ROLE_ID, "node"),
+        ]);
+        assert.deepStrictEqual(invites, [true, true, false, false, false]);
+        const tokens = yield* outcomes([token(0), token(1), token(2)]);
+        assert.deepStrictEqual(tokens, [true, true, false], "following is yes or no");
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps backups to their kinds: one upload at a time, exports on the node, manual ones forever, only a safety one pinned",
+    () =>
+      store(
+        Effect.gen(function* () {
+          const org = yield* Ids.make("org");
+          const project = yield* Ids.make("prj");
+          const volume = yield* Ids.make("vol");
+          const manual = yield* Ids.make("bak");
+          const safety = yield* Ids.make("bak");
+          const local = '{"kind":"local"}';
+          const s3 = '{"kind":"s3","integrationId":"int_00000000000000000000000001"}';
+          const backup = (
+            id: string,
+            kind: string,
+            destination: string,
+            expiresAt: number | null,
+          ) =>
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+                INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
+                  object_key, state, uploaded_by, created_at, expires_at)
+                VALUES (${id}, ${project}, ${volume}, 'world', ${destination}, ${kind},
+                  ${`${volume}/${id}`}, 'running',
+                  ${kind === "uploaded" ? "person:per_00000000000000000000000001" : null}, 0,
+                  ${expiresAt})
+              `,
+            );
+          const fresh = (kind: string, destination: string, expiresAt: number | null) =>
+            Effect.flatMap(Ids.make("bak"), (id) => backup(id, kind, destination, expiresAt));
+          const pin = (id: string) =>
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE volume SET restore_safety_id = ${id} WHERE id = ${volume}`,
+            );
+          const placed = yield* outcomes([
+            TestStore.insertOrganisation(org, "acme"),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+                INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
+                VALUES (${project}, ${org}, 'games', '10.0.0.0/24', 0, 0)
+              `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+                INSERT INTO volume (id, project_id, name, cap_bytes, created_at, updated_at)
+                VALUES (${volume}, ${project}, 'world', 0, 0, 0)
+              `,
+            ),
+            backup(manual, "manual", local, null),
+            backup(safety, "safety", local, null),
+          ]);
+          assert.deepStrictEqual(placed, [true, true, true, true, true]);
+          const kept = yield* outcomes([
+            fresh("uploaded", local, 99),
+            // One upload arrives into a volume at a time.
+            fresh("uploaded", local, 99),
+            // An export stays on the node.
+            fresh("export", s3, 99),
+            // A manual backup never expires.
+            fresh("manual", local, 99),
+            pin(manual),
+            pin(safety),
+          ]);
+          assert.deepStrictEqual(kept, [true, false, false, false, false, true]);
+        }),
+      ),
+  );
+
+  it.effect("keeps each recipe revision as it was written", () =>
+    store(
+      Effect.gen(function* () {
+        const recipe = yield* Ids.make("rcp");
+        const revision = yield* Ids.make("rcv");
+        const kept = yield* outcomes([
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO recipe (id, slug, name, created_at, updated_at)
+              VALUES (${recipe}, 'paper', 'Paper', 0, 0)
+            `,
+          ),
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
+              VALUES (${revision}, ${recipe}, 1, 'slug: paper', 'sha256:0', 0)
+            `,
+          ),
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE recipe_revision SET yaml = '' WHERE id = ${revision}`,
+          ),
+        ]);
+        assert.deepStrictEqual(kept, [true, true, false]);
       }),
     ),
   );
@@ -734,12 +888,18 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             INSERT INTO history_entry (id, at, actor, verb) VALUES (${entry}, 0, 'system', 'booted')
           `,
             ),
+            // Each entry once.
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            INSERT INTO history_entry (id, at, actor, verb) VALUES (${entry}, 1, 'system', 'again')
+          `,
+            ),
             SqlClient.SqlClient.use(
               (sql) => sql`UPDATE history_entry SET verb = 'edited' WHERE id = ${entry}`,
             ),
             SqlClient.SqlClient.use((sql) => sql`DELETE FROM history_entry WHERE id = ${entry}`),
           ]);
-          assert.deepStrictEqual(history, [true, true, false, true]);
+          assert.deepStrictEqual(history, [true, true, false, false, true]);
 
           const ranges = yield* outcomes([
             insertRange(range, 25_000, 25_099),

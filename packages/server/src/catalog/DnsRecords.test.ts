@@ -1134,6 +1134,19 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           ["refused", "refused", "inserted", "inserted"],
           "a claim that only waits shares its hostname",
         );
+        const held = yield* commits
+          .commit(
+            SqlClient.SqlClient.use((sql) =>
+              Effect.as(sql`UPDATE domain_claim SET held_at = 1 WHERE id = ${www.id}`, {
+                result: undefined,
+              }),
+            ),
+          )
+          .pipe(
+            Effect.as("held"),
+            Effect.catchCause(() => Effect.succeed("refused")),
+          );
+        assert.strictEqual(held, "refused", "only a direct claim is held by its zone");
       }),
     );
 
