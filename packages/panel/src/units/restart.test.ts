@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { restartLabel, restartNoteText, restartSummary } from "./restart.ts";
+import { restartLabel, notePaths, restartNoteText, restartSummary } from "./restart.ts";
 
 describe("restartSummary", () => {
   it("lists affected areas without claiming an edit count", () => {
@@ -26,7 +26,7 @@ describe("restartNoteText", () => {
     expect(
       restartNoteText({ code: "tmp_size_stale", paths: ["/tmp"], sizeMiB: 512, nextSizeMiB: 1024 }),
     ).toBe(
-      "The new memory limit is live. Temporary storage in /tmp keeps its 512 MiB cap until the next restart, which grows it to 1 GiB.",
+      "The new memory limit is live. Temporary storage keeps its 512 MiB cap until the next restart, which grows it to 1 GiB.",
     );
   });
 
@@ -39,18 +39,18 @@ describe("restartNoteText", () => {
         nextSizeMiB: 64,
       }),
     ).toBe(
-      "The new memory limit is live. Temporary storage in /var/tmp and /dev/shm keeps its 128 MiB cap until the next restart, which shrinks it to 64 MiB.",
+      "The new memory limit is live. Temporary storage keeps its 128 MiB cap until the next restart, which shrinks it to 64 MiB.",
     );
   });
 
-  it("lists every path it holds", () => {
+  it("lists every path it holds, for whoever asks", () => {
     expect(
-      restartNoteText({
+      notePaths({
         code: "tmp_size_stale",
         paths: ["/tmp", "/var/tmp", "/dev/shm"],
         sizeMiB: 128,
         nextSizeMiB: 256,
       }),
-    ).toContain("in /tmp, /var/tmp and /dev/shm keeps its 128 MiB cap");
+    ).toBe("/tmp, /var/tmp and /dev/shm");
   });
 });

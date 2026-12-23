@@ -43,6 +43,12 @@ const listed = (paths: ReadonlyArray<string>) =>
     ? (paths[0] ?? "")
     : `${paths.slice(0, -1).join(", ")} and ${paths.at(-1) ?? ""}`;
 
+/** The words of a note that name its paths on demand: the sentence reads without them. */
+export const TEMPORARY_STORAGE = "Temporary storage";
+
+/** Where a note's temporary storage is, for whoever asks. */
+export const notePaths = (note: Schemas["RestartNote"]) => listed(note.paths);
+
 /**
  * An advisory the next restart settles, in plain words: the memory limit already changed, and the
  * tmpfs it sizes only follows on restart.
@@ -51,5 +57,5 @@ export const restartNoteText = (note: Schemas["RestartNote"]) => {
   const size = Bytes.format(note.sizeMiB * Bytes.MiB);
   const next = Bytes.format(note.nextSizeMiB * Bytes.MiB);
   const change = note.nextSizeMiB < note.sizeMiB ? "shrinks" : "grows";
-  return `The new memory limit is live. Temporary storage in ${listed(note.paths)} keeps its ${size} cap until the next restart, which ${change} it to ${next}.`;
+  return `The new memory limit is live. ${TEMPORARY_STORAGE} keeps its ${size} cap until the next restart, which ${change} it to ${next}.`;
 };
