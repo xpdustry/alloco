@@ -1,6 +1,6 @@
 # Marketing
 
-The README's screenshots, made from the panel itself.
+The README's screenshot, made from the panel itself.
 
 ```sh
 pnpm screenshots
@@ -8,11 +8,11 @@ pnpm screenshots
 
 It builds the panel, serves it from the fake node with the showcase seed (an organisation shaped
 like xpdustry's, with made-up people, secrets and documentation addresses) on loopback, and
-writes `.github/assets/screenshots/*.webp`. It takes about five minutes, most of it the seed
+writes `.github/assets/screenshots/fleet.webp`. It takes about five minutes, most of it the seed
 writing months of history.
 
-- `capture.ts` drives the panel on desktop and phone, each screen in its palette.
-- `layouts.ts` composes them: Fleet tilted on a printed card, the server screens side by side.
+- `capture.ts` drives the panel on desktop and phone.
+- `layouts.ts` composes them: Fleet tilted on a printed card, the phone in front.
 - `print.ts` draws the Imprimé print with the inks it reads from the panel's styles.
 - `phone.ts` draws the phone frame.
 

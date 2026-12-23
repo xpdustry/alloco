@@ -1,28 +1,22 @@
-// The README's screenshots, from scratch: `pnpm screenshots` at the repo root. It builds the
-// panel, serves it from the showcase fake node on loopback, takes each screen on desktop and phone,
-// composes them, and writes .github/assets/screenshots/*.webp.
+// The README's screenshot, from scratch: `pnpm screenshots` at the repo root. It builds the
+// panel, serves it from the showcase fake node on loopback, takes Fleet on desktop and phone,
+// composes it, and writes .github/assets/screenshots/fleet.webp.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
 import { chromium, type Browser } from "@playwright/test";
 
-import { openPanel, type Viewports } from "./capture.ts";
-import { duo, fleet, type Layout } from "./layouts.ts";
+import { fleet as shootFleet, type Viewports } from "./capture.ts";
+import { fleet, type Layout } from "./layouts.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const OUT = new URL(".github/assets/screenshots/", ROOT);
 const PORT = Number(process.env["ALLOCO_PORT"] ?? 4199);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 
-// Fleet is shown big, so it gets a full desktop. The server screens sit at a third less, so they
-// are shot in the tightest window the desktop layout keeps its shape in, and a phone to match.
-const WIDE: Viewports = {
+const VIEWPORTS: Viewports = {
   desktop: { width: 1440, height: 900 },
   mobile: { width: 402, height: 812 },
-};
-const TIGHT: Viewports = {
-  desktop: { width: 1120, height: 700 },
-  mobile: { width: 390, height: 700 },
 };
 
 const stop = async (node: NodeChildProcess.ChildProcess) => {
@@ -32,7 +26,7 @@ const stop = async (node: NodeChildProcess.ChildProcess) => {
   await exited;
 };
 
-/** How long the survival server chats once seeded, so its consoles fill before they're shot. */
+/** How long the seeded servers run before the shot, so Fleet shows live CPU instead of 0%. */
 const WARM_UP = 30_000;
 
 /** The showcase fake node, once its seed has finished: it serves the panel well before that. */
@@ -76,7 +70,7 @@ const serve = async () => {
   }
   // Keep draining its log, or the pipe fills and the node stalls.
   node.stdout.resume();
-  console.log(`Seeded; letting the consoles fill for ${WARM_UP / 1000}s`);
+  console.log(`Seeded; letting the servers warm up for ${WARM_UP / 1000}s`);
   await new Promise((resolve) => setTimeout(resolve, WARM_UP));
   return node;
 };
@@ -89,7 +83,7 @@ const render = async (browser: Browser, layout: Layout) => {
   });
   try {
     await page.setContent(layout.html, { waitUntil: "load" });
-    const png = (await page.screenshot()).toString("base64");
+    const png = (await page.screenshot({ omitBackground: true })).toString("base64");
     const webp = await page.evaluate(async (data) => {
       const image = new Image();
       image.src = `data:image/png;base64,${data}`;
@@ -117,19 +111,10 @@ const browser = await chromium.launch({
 try {
   const node = await serve();
   try {
-    const panel = await openPanel(browser, ORIGIN);
-    const write = async (name: string, layout: Layout) => {
-      NodeFS.writeFileSync(new URL(`${name}.webp`, OUT), await render(browser, layout));
-      console.log(`${name}.webp ${layout.width * 2}×${layout.height * 2}`);
-    };
-    const home = await panel.fleet(WIDE);
-    await write("fleet", fleet(home.desktop, home.mobile));
-    const server = await panel.overview("lagune", TIGHT);
-    await write("server", duo("lagune", 23, server.desktop, server.mobile));
-    const files = await panel.files("bissap", TIGHT);
-    await write("files", duo("bissap", 37, files.desktop, files.mobile));
-    const console_ = await panel.console("braise", TIGHT);
-    await write("console", duo("braise", 53, console_.desktop, console_.mobile));
+    const home = await shootFleet(browser, ORIGIN, VIEWPORTS);
+    const layout = fleet(home.desktop, home.mobile);
+    NodeFS.writeFileSync(new URL("fleet.webp", OUT), await render(browser, layout));
+    console.log(`fleet.webp ${layout.width * 2}×${layout.height * 2}`);
   } finally {
     await stop(node);
   }
