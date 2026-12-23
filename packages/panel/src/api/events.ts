@@ -263,18 +263,16 @@ const invalidating =
 const own = (id: string | null, key: (id: string) => QueryKey) => (id === null ? [] : [key(id)]);
 
 /*
- * Exact targets come from the event's own `path`, never from what the cache holds. Without one (a
- * node older than paths, a node or person scope) or for a kind not named here, an event aims at
- * whole families as before: aiming wider costs reads, never a stale screen.
+ * Only the events that flood a busy node aim at exact queries: `operation.changed` and
+ * `unit.state` (about 740 and 20 in ten seconds on a node backing up every server). Their targets
+ * come from the event's own `path`, never from what the cache holds; without one, they aim at whole
+ * families. Every other event aims as wide as ever: its `path` names its scope, not everything it
+ * changes, and aiming wider costs reads, never a stale screen.
  */
 
 /** Every variables list: a server's built-in variables can name any server it can reach. */
 const VARIABLES = [...roots.units, "variables"];
 
-/** Every server's snapshot, for a change to a whole project. */
-const SNAPSHOTS = [...roots.units, "one"];
-
-/** The scopes whose lists of operations, history and alerts hold what is filed under the event's. */
 const scopesOf = (event: Committed): ReadonlyArray<string> | undefined => {
   const { path } = event;
   if (path === undefined) return undefined;
@@ -303,63 +301,6 @@ const usageOf = (event: Committed) => {
 };
 
 const unitOf = (event: Committed) => event.path?.unitId ?? null;
-
-const inProject = (event: Committed, key: (project: string) => QueryKey, family: QueryKey) => {
-  const project = event.path?.projectId ?? null;
-  return project === null ? [family] : [key(project)];
-};
-
-const domainsOf = (event: Committed): ReadonlyArray<QueryKey> => {
-  const unit = unitOf(event);
-  const org = event.path?.orgId ?? null;
-  return unit === null || org === null
-    ? [roots.domains, roots.units]
-    : [keys.domains(unit), keys.orgDomainVerification(org), ...serverViews(event, unit)];
-};
-
-const changedTargets = (event: EventOf["resource.changed"]): ReadonlyArray<QueryKey> => {
-  const { kind } = event.data;
-  const id = event.resourceId;
-  // A kind a newer node may send that this panel does not know: read everything.
-  if (!Object.hasOwn(RESOURCE_ROOTS, kind)) return [[]];
-  switch (kind) {
-    case "unit":
-      // A server made reports on its project's scope: the resource names it.
-      return id === null || (event.path?.projectId ?? null) === null
-        ? RESOURCE_ROOTS.unit
-        : [
-            ...serverViews(event, id),
-            keys.managedFiles(id),
-            keys.keyPatches(id),
-            ...inProject(event, keys.volumes, roots.volumes),
-          ];
-    case "variables":
-      // A project's variables reach each of its servers.
-      return unitOf(event) === null
-        ? [...inProject(event, keys.units, roots.units), SNAPSHOTS, VARIABLES]
-        : serverViews(event, unitOf(event));
-    case "port":
-      // A port may move to another server: every port and domain list, few and small, is read.
-      return [roots.ports, roots.domains, ...serverViews(event, unitOf(event))];
-    case "domain":
-      return domainsOf(event);
-    case "volume":
-      return [
-        ...inProject(event, keys.volumes, roots.volumes),
-        ...(id === null ? [roots.volumeUsage] : [keys.volumeUsage(id)]),
-        ...usageOf(event),
-      ];
-    case "organisation":
-    case "project":
-    case "recipe":
-    case "node_health":
-    case "integration":
-    case "backup_policy":
-    case "build":
-    case "pins":
-      return RESOURCE_ROOTS[kind];
-  }
-};
 
 const UNIT_SCOPE = "unit:";
 
@@ -410,15 +351,7 @@ const rememberStartFailure = (id: string): boolean => {
 };
 
 const startFailed = (client: QueryClient, event: EventOf["unit.start.failed"]) => {
-  invalidate(
-    client,
-    [
-      ...serverViews(event, unitOf(event)),
-      ...usageOf(event),
-      ...listedUnder(event, keys.history, roots.history),
-    ],
-    event.id,
-  );
+  invalidate(client, [roots.units, roots.orgUsage, roots.history], event.id);
   if (!rememberStartFailure(event.id)) return;
   const notice = startFailedNotice(client, event);
   if (notice !== undefined) toast("danger", notice.title, notice.detail);
@@ -448,15 +381,18 @@ const HANDLERS: {
     ...own(event.resourceId, keys.operationLog),
     ...filesOf(event),
   ]),
+  // A history entry shows names that may have changed since older ones were filed.
   "history.appended": invalidating((event) =>
-    event.scope === "node"
-      ? [roots.history, roots.people, roots.system]
-      : listedUnder(event, keys.history, roots.history),
+    event.scope === "node" ? [roots.history, roots.people, roots.system] : [roots.history],
   ),
-  "domain.changed": invalidating(domainsOf),
+  // A domain's routes may make another server's port public.
+  "domain.changed": invalidating(() => [roots.domains, roots.units]),
   "backup.changed": invalidating(() => [roots.backups]),
   "alert.changed": invalidating(() => [roots.alerts]),
-  "resource.changed": invalidating(changedTargets),
+  "resource.changed": invalidating((event) =>
+    // A kind a newer node may send that this panel does not know: read everything.
+    Object.hasOwn(RESOURCE_ROOTS, event.data.kind) ? RESOURCE_ROOTS[event.data.kind] : [[]],
+  ),
   "resource.deleted": (client, event) => forget(client, event.resourceId, event.id),
   "capabilities.invalidated": rightsChanged,
   "rights.changed": rightsChanged,

@@ -94,6 +94,47 @@ describe("panel SSE cache refresh", () => {
     client.clear();
   });
 
+  it("reads every domain list and server view when a domain changes, as it may route another server's port", () => {
+    const client = new QueryClient();
+    // Server A's domain now routes a path to server B's port: B's port is public now.
+    const other = [keys.domains("unt_b"), keys.unit("unt_b"), keys.units("prj_02")];
+    for (const key of other) client.setQueryData(key, { cursor: "1:1" });
+    applyEvent(client, "domain.changed", {
+      id: "1:2",
+      type: "domain.changed",
+      resourceId: "dom_01",
+      scope: "unit:unt_a",
+      path: { orgId: "org_01", projectId: "prj_01", unitId: "unt_a" },
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: { hostname: "play.example.com", state: "active" },
+    });
+    expect(other.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    client.clear();
+  });
+
+  it("reads every history list for a history entry, as a rename changes what older ones match", () => {
+    const client = new QueryClient();
+    const elsewhere = [...keys.history("project:prj_02"), { search: "paper" }];
+    client.setQueryData(elsewhere, { pages: [{ cursor: "1:1" }], pageParams: [""] });
+    applyEvent(client, "history.appended", {
+      id: "1:2",
+      type: "history.appended",
+      resourceId: null,
+      scope: "unit:unt_01",
+      path: { orgId: "org_01", projectId: "prj_01", unitId: "unt_01" },
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: { entryId: "his_01" },
+    });
+    expect(client.getQueryState(elsewhere)?.isInvalidated).toBe(true);
+    client.clear();
+  });
+
   it("refreshes a server's configuration, managed keys, mounts and runs when its unit changes", () => {
     const client = new QueryClient();
     const unit = "unt_01";
