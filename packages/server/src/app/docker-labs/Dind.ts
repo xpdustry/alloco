@@ -333,6 +333,8 @@ const argsOf = (job: Job, run: Run) => {
     "4g",
     ...Arr.flatMap(volumes, (volume) => ["--volume", volume]),
     ...Arr.flatMap(env, (pair) => ["--env", pair]),
+    // Passed on by name, and only when set: a lab run must use the backend it was asked for.
+    ...(engine ? ["--env", "ALLOCO_LAB_BACKEND"] : []),
     IMAGE,
     job.suite,
     "--",

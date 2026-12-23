@@ -1,4 +1,10 @@
-/** Shared `Engine` conformance suite run against `FakeEngine` (`Conformance.test.ts`) and live Docker (`Conformance.docker.test.ts`). */
+/**
+ * Shared `Engine` conformance suite run against `FakeEngine` (`Conformance.test.ts`) and a real
+ * backend (`app/docker-labs/Conformance.docker.test.ts`, Docker today). `apiCases` hold state
+ * machines, errors and ownership; `runtimeCases` hold what only a real runtime can show (signals,
+ * kernel, I/O). Each case names what it needs from a backend and where it must pass: a backend it
+ * must pass on that lacks a need fails the case, it never skips it.
+ */
 import { Ownership } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -31,19 +37,40 @@ export interface Processes {
     text: string,
   ) => Effect.Effect<void>;
   readonly exhaustMemory: (id: ContainerId) => Effect.Effect<void>;
+}
+
+/** What a case reads around the engine, from where the backend keeps it. */
+export interface Observers {
   /** The daemon's own inspection and event history through the first die. */
   readonly reportedOom: (id: ContainerId) => Effect.Effect<{
     readonly oomKilled: boolean;
     readonly actions: ReadonlyArray<string>;
   }>;
+}
+
+/** What a case does to a container behind the engine's back. */
+export interface Faults {
   /** `docker restart` by hand. */
   readonly restart: (id: ContainerId) => Effect.Effect<void>;
 }
 
+/** Where a case runs: the fake, or a real backend. */
+export type Target = "fake" | "docker";
+
+/**
+ * What a backend offers beyond the engine's calls: Docker's run evidence (events, `OOMKilled`),
+ * level-triggered run outcomes, event replay from a time, a `restarting` state, gVisor.
+ */
+export type Need = "evidence" | "level" | "replay" | "restartingState" | "runsc";
+
 export interface Subject {
+  readonly target: Target;
+  readonly capabilities: ReadonlySet<Need>;
   readonly image: string;
   readonly prefix: string;
   readonly processes: Processes;
+  readonly observe: Observers;
+  readonly faults: Faults;
 }
 
 export const CONTROL_FILE = "/tmp/conformance";
@@ -52,15 +79,16 @@ const PROGRAM = `trap 'exit 143' TERM
 while :; do
   if [ -e ${CONTROL_FILE} ]; then
     read -r verb arg < ${CONTROL_FILE}
-    rm -f ${CONTROL_FILE}
     case "$verb" in
       ready) ;;
-      exit) exit "$arg" ;;
+      exit) rm -f ${CONTROL_FILE}; exit "$arg" ;;
       ignore) trap '' TERM ;;
       stdout) echo "$arg" ;;
       stderr) echo "$arg" >&2 ;;
       hog) hog=$(head -c 268435456 /dev/zero | tr '\\0' a) ;;
     esac
+    # Taken only once acted on: a teller returns when the file is gone.
+    rm -f ${CONTROL_FILE}
   fi
   sleep 0.05
 done`;
@@ -194,17 +222,42 @@ type CaseError = EngineFailure | Cause.TimeoutError;
 
 export interface Case {
   readonly name: string;
+  readonly suite: "api" | "runtime";
+  readonly needs: ReadonlyArray<Need>;
+  /** Where it must pass. */
+  readonly mustPass: ReadonlyArray<Target>;
   readonly run: (subject: Subject) => Effect.Effect<void, CaseError, Engine>;
 }
+
+/** Both: the fake models it, so running it there keeps the fake from drifting off the engine. */
+const EVERYWHERE: ReadonlyArray<Target> = ["fake", "docker"];
+
+/** Whether `subject` must pass `each`; one it must pass, it runs, whatever it lacks. */
+export const requiredOn = (each: Case, subject: Pick<Subject, "target">) =>
+  each.mustPass.includes(subject.target);
+
+/** `each` on `subject`, failing first should the backend lack a need: a missing need is no pass. */
+export const qualify = (each: Case, subject: Subject) => {
+  if (!requiredOn(each, subject)) {
+    return Effect.die(`"${each.name}" is not one ${subject.target} must pass`);
+  }
+  const missing = Arr.filter(each.needs, (need) => !subject.capabilities.has(need));
+  return missing.length > 0
+    ? Effect.die(`${subject.target} must pass "${each.name}" but lacks ${Arr.join(missing, ", ")}`)
+    : each.run(subject);
+};
 
 const scoped =
   (scope: string, body: (made: Made) => Effect.Effect<void, CaseError, Engine | Scope.Scope>) =>
   (subject: Subject) =>
     Effect.scoped(body({ subject, scope }));
 
-export const cases: ReadonlyArray<Case> = [
+const apiCases: ReadonlyArray<Case> = [
   {
     name: "refuses a create whose image the engine lacks, and pulls nothing",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("absent", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -221,6 +274,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses a name already taken, and frees it with the container's removal",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("taken", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -242,6 +298,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "starts a started container and stops a stopped one as no-ops",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("idempotent", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -268,6 +327,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses to remove a running or paused container without force",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("remove", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -286,6 +348,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "answers every call on a removed container as not found",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("gone", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -315,6 +380,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "waits on a container not running at once, and on a running one until it exits",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("wait", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -335,6 +403,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "ends a wait with the kill's exit when the container is force-removed under it",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("wait-removed", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -347,7 +418,189 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
   {
+    name: "names when the daemon started: before any run it starts, after every run it ended",
+    suite: "api",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
+    run: scoped("daemon", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const before = yield* engine.info;
+        assert.isNotNull(before.daemonStartedAt, "the default bridge network says when");
+        const id = yield* running(made, "c");
+        const state = yield* stateIs(id, { running: true });
+        assert.isTrue(
+          nanosOf(before.daemonStartedAt) < nanosOf(state.startedAt),
+          "a run starts after the daemon did",
+        );
+        const after = yield* engine.info;
+        assert.strictEqual(after.daemonStartedAt, before.daemonStartedAt, "until it restarts");
+      }),
+    ),
+  },
+  {
+    name: "replays what happened since a time before what happens next",
+    suite: "api",
+    needs: ["replay"],
+    mustPass: EVERYWHERE,
+    run: scoped("since", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const id = yield* running(made, "c");
+        const state = yield* stateIs(id, { running: true });
+        yield* engine.stopContainer(id, { timeoutSeconds: 1 });
+        yield* waited(id);
+        const stream = yield* engine.events({
+          type: ["container"],
+          event: ["start", "die"],
+          labels: tagOf(made),
+          since: nanosOf(state.startedAt) - 1_000_000_000n,
+        });
+        const replayed = yield* stream.pipe(
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.timeout(PATIENCE),
+        );
+        assert.deepStrictEqual(actionsOf(replayed), ["start", "die"]);
+      }),
+    ),
+  },
+  {
+    name: "reports a stop as create, start, kill, die and stop, then destroy, in that order",
+    suite: "api",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
+    run: scoped("events", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const events = yield* recordEvents(made, 6);
+        const id = yield* create(made, "c");
+        yield* engine.startContainer(id);
+        yield* made.subject.processes.ready(id);
+        yield* engine.stopContainer(id);
+        yield* engine.removeContainer(id);
+        const seen = yield* Fiber.join(events);
+        assert.isTrue(Arr.every(seen, (event) => event.id === id));
+        const actions = actionsOf(seen);
+        assert.deepStrictEqual(actions.slice(0, 3), ["create", "start", "kill:15"]);
+        // Docker publishes `die` and `stop` from two goroutines: either may come first.
+        assert.sameMembers(actions.slice(3, 5), ["die", "stop"]);
+        assert.deepStrictEqual(actions.slice(5), ["destroy"]);
+        const die = seen.find((event) => event.action === "die");
+        assert.strictEqual(die?.attributes["exitCode"], "143");
+        assert.strictEqual(seen[0]?.attributes[Label.unit], tagOf(made)[Label.unit]);
+      }),
+    ),
+  },
+  {
+    name: "times a run's events from its start: its kill before its die, its die after its end",
+    suite: "api",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
+    run: scoped("times", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const events = yield* recordEvents(made, 5);
+        const id = yield* running(made, "c");
+        yield* engine.stopContainer(id);
+        const state = yield* stateIs(id, { running: false });
+        const seen = yield* Fiber.join(events);
+        const at = (action: string) =>
+          seen.find((event) => event.action === action)?.timeNano ?? -1n;
+        const [startedAt, finishedAt] = [nanosOf(state.startedAt), nanosOf(state.finishedAt)];
+        // alloco judges a run by what Docker said between its StartedAt and its `die`.
+        assert.isTrue(at("start") >= startedAt, "start at or after StartedAt");
+        // Not bounded by FinishedAt: Docker logs `kill` once the signal is sent, and a process quick
+        // to exit has ended by then. The container's lock keeps that `kill` before the `die`.
+        assert.isTrue(at("kill") >= startedAt && at("kill") <= at("die"), "kill within the run");
+        assert.isTrue(at("die") >= finishedAt, "die at or after FinishedAt");
+      }),
+    ),
+  },
+  {
+    name: "makes a named volume a create mounts and nobody made, empty and unlabelled",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
+    run: scoped("auto-volume", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const name = `${made.subject.prefix}-${made.scope}`;
+        yield* create(made, "c", { mounts: [{ type: "volume", name, target: "/data" }] });
+        yield* refused("inspect", engine.inspectVolume(name), { _tag: "EngineNotFound" });
+        yield* refused("create over it", engine.createVolume({ name, kind: "volume" }), {
+          _tag: "EngineConflict",
+        });
+      }),
+    ),
+  },
+  {
+    name: "refuses to remove a volume any container mounts, even one never started",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
+    run: scoped("volume-in-use", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const name = `${made.subject.prefix}-${made.scope}`;
+        const spec = { name, kind: "volume", labels: tagOf(made) } as const;
+        const volume = yield* engine.createVolume(spec);
+        assert.strictEqual(volume.name, name);
+        const again = yield* engine.createVolume(spec);
+        assert.deepStrictEqual(again, volume, "creating it again answers the same volume");
+        const id = yield* create(made, "c", {
+          mounts: [{ type: "volume", name, target: "/data" }],
+        });
+        yield* refused("in use", engine.removeVolume(name), { _tag: "EngineConflict" });
+
+        yield* engine.removeContainer(id);
+        yield* engine.removeVolume(name);
+        yield* refused("removed", engine.inspectVolume(name), { _tag: "EngineNotFound" });
+      }),
+    ),
+  },
+  {
+    name: "lists by label every container whatever its state, and nothing else",
+    suite: "api",
+    needs: [],
+    mustPass: EVERYWHERE,
+    run: scoped("list", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const fresh = yield* create(made, "fresh");
+        const up = yield* running(made, "up");
+        const paused = yield* running(made, "paused");
+        yield* engine.pauseContainer(paused);
+        const exited = yield* running(made, "exited");
+        yield* engine.killContainer(exited);
+        yield* waited(exited);
+
+        const listed = yield* engine.listContainers(tagOf(made));
+        assert.sameDeepMembers(
+          Arr.map(listed, (each) => [each.id, each.state]),
+          [
+            [fresh, "created"],
+            [up, "running"],
+            [paused, "paused"],
+            [exited, "exited"],
+          ],
+        );
+        const elsewhere = yield* engine.listContainers({
+          [Label.unit]: `${made.subject.prefix}-elsewhere`,
+        });
+        assert.deepStrictEqual(elsewhere, []);
+      }),
+    ),
+  },
+];
+
+/** Signals, kernel and I/O: every one the fake models today stays on it too. */
+const runtimeCases: ReadonlyArray<Case> = [
+  {
     name: "reports a process's own exit: its code, its finish time and its die event",
+    suite: "runtime",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
     run: scoped("exit", (made) =>
       Effect.gen(function* () {
         const id = yield* running(made, "c");
@@ -374,49 +627,10 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
   {
-    name: "names when the daemon started: before any run it starts, after every run it ended",
-    run: scoped("daemon", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const before = yield* engine.info;
-        assert.isNotNull(before.daemonStartedAt, "the default bridge network says when");
-        const id = yield* running(made, "c");
-        const state = yield* stateIs(id, { running: true });
-        assert.isTrue(
-          nanosOf(before.daemonStartedAt) < nanosOf(state.startedAt),
-          "a run starts after the daemon did",
-        );
-        const after = yield* engine.info;
-        assert.strictEqual(after.daemonStartedAt, before.daemonStartedAt, "until it restarts");
-      }),
-    ),
-  },
-  {
-    name: "replays what happened since a time before what happens next",
-    run: scoped("since", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const id = yield* running(made, "c");
-        const state = yield* stateIs(id, { running: true });
-        yield* engine.stopContainer(id, { timeoutSeconds: 1 });
-        yield* waited(id);
-        const stream = yield* engine.events({
-          type: ["container"],
-          event: ["start", "die"],
-          labels: tagOf(made),
-          since: nanosOf(state.startedAt) - 1_000_000_000n,
-        });
-        const replayed = yield* stream.pipe(
-          Stream.take(2),
-          Stream.runCollect,
-          Effect.timeout(PATIENCE),
-        );
-        assert.deepStrictEqual(actionsOf(replayed), ["start", "die"]);
-      }),
-    ),
-  },
-  {
     name: "kills with SIGKILL by default, reported as signal 9 and exit 137, once",
+    suite: "runtime",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
     run: scoped("kill", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -434,6 +648,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "stops a process that ignores SIGTERM with SIGKILL once its grace is over",
+    suite: "runtime",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
     run: scoped("grace", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -450,59 +667,16 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
   {
-    name: "reports a stop as create, start, kill, die and stop, then destroy, in that order",
-    run: scoped("events", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const events = yield* recordEvents(made, 6);
-        const id = yield* create(made, "c");
-        yield* engine.startContainer(id);
-        yield* made.subject.processes.ready(id);
-        yield* engine.stopContainer(id);
-        yield* engine.removeContainer(id);
-        const seen = yield* Fiber.join(events);
-        assert.isTrue(Arr.every(seen, (event) => event.id === id));
-        const actions = actionsOf(seen);
-        assert.deepStrictEqual(actions.slice(0, 3), ["create", "start", "kill:15"]);
-        // Docker publishes `die` and `stop` from two goroutines: either may come first.
-        assert.sameMembers(actions.slice(3, 5), ["die", "stop"]);
-        assert.deepStrictEqual(actions.slice(5), ["destroy"]);
-        const die = seen.find((event) => event.action === "die");
-        assert.strictEqual(die?.attributes["exitCode"], "143");
-        assert.strictEqual(seen[0]?.attributes[Label.unit], tagOf(made)[Label.unit]);
-      }),
-    ),
-  },
-  {
-    name: "times a run's events from its start: its kill before its die, its die after its end",
-    run: scoped("times", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const events = yield* recordEvents(made, 5);
-        const id = yield* running(made, "c");
-        yield* engine.stopContainer(id);
-        const state = yield* stateIs(id, { running: false });
-        const seen = yield* Fiber.join(events);
-        const at = (action: string) =>
-          seen.find((event) => event.action === action)?.timeNano ?? -1n;
-        const [startedAt, finishedAt] = [nanosOf(state.startedAt), nanosOf(state.finishedAt)];
-        // alloco judges a run by what Docker said between its StartedAt and its `die`.
-        assert.isTrue(at("start") >= startedAt, "start at or after StartedAt");
-        // Not bounded by FinishedAt: Docker logs `kill` once the signal is sent, and a process quick
-        // to exit has ended by then. The container's lock keeps that `kill` before the `die`.
-        assert.isTrue(at("kill") >= startedAt && at("kill") <= at("die"), "kill within the run");
-        assert.isTrue(at("die") >= finishedAt, "die at or after FinishedAt");
-      }),
-    ),
-  },
-  {
     name: "restarts by hand as a stop and a start of the same container, then says so",
+    suite: "runtime",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
     run: scoped("restart", (made) =>
       Effect.gen(function* () {
         const id = yield* running(made, "c");
         const first = yield* stateIs(id, { running: true });
         const events = yield* recordEvents(made, 5);
-        yield* made.subject.processes.restart(id);
+        yield* made.subject.faults.restart(id);
         const seen = yield* Fiber.join(events);
         assert.isTrue(Arr.every(seen, (event) => event.id === id));
         const actions = actionsOf(seen);
@@ -516,6 +690,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "pauses only a running container, and refuses to unpause one not paused with a 500",
+    suite: "runtime",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("pause", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -550,6 +727,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "stops a paused container by thawing it for its SIGTERM, and kills one frozen",
+    suite: "runtime",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
     run: scoped("paused-stop", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -582,6 +762,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "reports exit 137 and preserves the daemon's OOM evidence",
+    suite: "runtime",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
     run: scoped("oom", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -592,7 +775,7 @@ export const cases: ReadonlyArray<Case> = [
         const exit = yield* waited(id);
         assert.deepStrictEqual(exit, { exitCode: KILL_EXIT });
         const actions = yield* Effect.map(Fiber.join(events), actionsOf);
-        const reported = yield* made.subject.processes.reportedOom(id);
+        const reported = yield* made.subject.observe.reportedOom(id);
         yield* stateIs(id, {
           status: "exited",
           exitCode: KILL_EXIT,
@@ -604,6 +787,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "starts an exited container again as a new run: exit code and OOMKilled cleared",
+    suite: "runtime",
+    needs: ["evidence"],
+    mustPass: EVERYWHERE,
     run: scoped("rerun", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -623,73 +809,10 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
   {
-    name: "makes a named volume a create mounts and nobody made, empty and unlabelled",
-    run: scoped("auto-volume", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const name = `${made.subject.prefix}-${made.scope}`;
-        yield* create(made, "c", { mounts: [{ type: "volume", name, target: "/data" }] });
-        yield* refused("inspect", engine.inspectVolume(name), { _tag: "EngineNotFound" });
-        yield* refused("create over it", engine.createVolume({ name, kind: "volume" }), {
-          _tag: "EngineConflict",
-        });
-      }),
-    ),
-  },
-  {
-    name: "refuses to remove a volume any container mounts, even one never started",
-    run: scoped("volume-in-use", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const name = `${made.subject.prefix}-${made.scope}`;
-        const spec = { name, kind: "volume", labels: tagOf(made) } as const;
-        const volume = yield* engine.createVolume(spec);
-        assert.strictEqual(volume.name, name);
-        const again = yield* engine.createVolume(spec);
-        assert.deepStrictEqual(again, volume, "creating it again answers the same volume");
-        const id = yield* create(made, "c", {
-          mounts: [{ type: "volume", name, target: "/data" }],
-        });
-        yield* refused("in use", engine.removeVolume(name), { _tag: "EngineConflict" });
-
-        yield* engine.removeContainer(id);
-        yield* engine.removeVolume(name);
-        yield* refused("removed", engine.inspectVolume(name), { _tag: "EngineNotFound" });
-      }),
-    ),
-  },
-  {
-    name: "lists by label every container whatever its state, and nothing else",
-    run: scoped("list", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const fresh = yield* create(made, "fresh");
-        const up = yield* running(made, "up");
-        const paused = yield* running(made, "paused");
-        yield* engine.pauseContainer(paused);
-        const exited = yield* running(made, "exited");
-        yield* engine.killContainer(exited);
-        yield* waited(exited);
-
-        const listed = yield* engine.listContainers(tagOf(made));
-        assert.sameDeepMembers(
-          Arr.map(listed, (each) => [each.id, each.state]),
-          [
-            [fresh, "created"],
-            [up, "running"],
-            [paused, "paused"],
-            [exited, "exited"],
-          ],
-        );
-        const elsewhere = yield* engine.listContainers({
-          [Label.unit]: `${made.subject.prefix}-elsewhere`,
-        });
-        assert.deepStrictEqual(elsewhere, []);
-      }),
-    ),
-  },
-  {
     name: "keeps what a process printed on each stream, readable after it exited",
+    suite: "runtime",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("logs", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -707,6 +830,9 @@ export const cases: ReadonlyArray<Case> = [
   },
   {
     name: "follows a running container's logs as it prints, and ends them with its exit",
+    suite: "runtime",
+    needs: [],
+    mustPass: EVERYWHERE,
     run: scoped("follow", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -736,3 +862,5 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
 ];
+
+export const cases: ReadonlyArray<Case> = [...apiCases, ...runtimeCases];
