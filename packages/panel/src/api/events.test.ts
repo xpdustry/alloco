@@ -986,6 +986,26 @@ describe("snapshots and the stream they are kept fresh by", () => {
     client.clear();
   });
 
+  it("reads again what holds no cursor but was read before the stream opened", () => {
+    const client = new QueryClient();
+    const { host } = fakeHost();
+    // Nothing says when these were read: an event before the stream's cursor may be missing.
+    client.setQueryData(keys.files("unt_01", "/"), { entries: [] });
+    client.setQueryData([...keys.checks, "files.write", { unit: "unt_01" }], {
+      status: "allow",
+      cursor: "b1:117",
+    });
+    // Nothing read yet, as a refused read: the panel's own retry cadence reads it again.
+    client.getQueryCache().build(client, { queryKey: keys.me });
+    const stop = connect(client, "me", "b1:117", host);
+    expect(stale(client, keys.files("unt_01", "/"))).toBe(true);
+    // A decision is read at a cursor like any snapshot.
+    expect(stale(client, [...keys.checks, "files.write", { unit: "unt_01" }])).toBe(false);
+    expect(stale(client, keys.me)).toBe(false);
+    stop();
+    client.clear();
+  });
+
   it("tells a cursor read before another, within one boot", () => {
     expect(cursorOf({ cursor: "b1:3", units: [] })).toBe("b1:3");
     expect(cursorOf({ pages: [{ cursor: "b1:4" }], pageParams: [] })).toBe("b1:4");

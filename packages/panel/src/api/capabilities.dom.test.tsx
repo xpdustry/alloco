@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useCapability, type Capability } from "./capabilities.ts";
 import type { Schemas } from "./client.ts";
+import { keys } from "./keys.ts";
 import { createQueryClient } from "./queryClient.ts";
+import { cursorOf } from "./sync.ts";
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -38,7 +40,7 @@ const mount = async (checks: ReadonlyArray<Schemas["Check"]>) => {
       </QueryClientProvider>,
     );
   });
-  return { seen, unmount: () => act(async () => root.unmount()) };
+  return { seen, client, unmount: () => act(async () => root.unmount()) };
 };
 
 const BUILDS: Schemas["Check"] = { action: "build.list", targets: { project: "prj_1" } };
@@ -64,6 +66,17 @@ describe("useCapability", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     const body: unknown = await fetch.mock.calls[0]?.[0].json();
     expect(body).toEqual({ checks: [BUILDS, VOLUMES] });
+    await probe.unmount();
+  });
+
+  it("keeps the cursor a decision was made at, so an event after it asks again", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(json(200, { cursor: "b1:42", decisions: [allow] })),
+    );
+    const probe = await mount([BUILDS]);
+    await vi.waitFor(() => expect(probe.seen[0]?.state).toBe("allowed"));
+    const decision = probe.client.getQueryData([...keys.checks, BUILDS.action, BUILDS.targets]);
+    expect(cursorOf(decision)).toBe("b1:42");
     await probe.unmount();
   });
 

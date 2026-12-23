@@ -22,16 +22,16 @@ const node = () => {
     if (path === "/v1/me") return state.meDown ? json(DOWN, 503) : json(ADA);
     if (path === "/v1/checks") return answerChecks(request, () => true);
     if (path === "/v1/orgs") {
-      return json({ cursor: "c1", organisations: [{ id: ORG, name: "xpdustry" }] });
+      return json({ cursor: "b1:1", organisations: [{ id: ORG, name: "xpdustry" }] });
     }
     if (path === `/v1/orgs/${ORG}`) {
       state.orgReads += 1;
       return state.orgReads <= state.orgDown
         ? json(DOWN, 503)
-        : json({ cursor: "c1", organisation: { id: ORG, name: "xpdustry" } });
+        : json({ cursor: "b1:1", organisation: { id: ORG, name: "xpdustry" } });
     }
     return json({
-      cursor: "c1",
+      cursor: "b1:1",
       projects: [],
       units: [],
       alerts: [],

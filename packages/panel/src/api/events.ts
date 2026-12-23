@@ -17,7 +17,7 @@ import { type BuildWatch, pageBuild } from "./build.ts";
 import type { Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import { refused } from "./problem.ts";
-import { aim, aimAt, cursorOf } from "./sync.ts";
+import { aim, aimAt } from "./sync.ts";
 import { parseJson, typeOf } from "./wire.ts";
 
 type Event = Schemas["Event"];
@@ -591,8 +591,6 @@ const TICK_MS = 15_000;
 const AWAY_MS = 60_000;
 
 /** A read that says when it was read: one without a cursor cannot be placed against the stream. */
-const read = (query: Query) => cursorOf(query.state.data) !== undefined;
-
 const isRestored = (event: globalThis.Event) => "persisted" in event && event.persisted === true;
 
 /**
@@ -702,10 +700,14 @@ export const connect = (
   host.page.addEventListener("online", reopen);
   host.page.addEventListener("visibilitychange", onVisibility);
   // Whatever was read before the stream's cursor, or is still being read, may miss what came since.
+  // A read without a cursor cannot tell, so it is read again; one that holds nothing yet is left to
+  // its own retries.
   if (after !== undefined) {
     void aim(
       client,
-      { predicate: (query) => read(query) || query.state.fetchStatus !== "idle" },
+      {
+        predicate: (query) => query.state.data !== undefined || query.state.fetchStatus !== "idle",
+      },
       after,
     );
   }

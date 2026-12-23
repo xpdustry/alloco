@@ -10,11 +10,13 @@ import { keys } from "./keys.ts";
 
 type Check = Schemas["Check"];
 type Decision = Schemas["CapabilityDecision"];
+/** A decision with the cursor its batch was decided at, so events after it decide it again. */
+type Decided = Decision & { readonly cursor: string };
 
 interface Pending {
   readonly check: Check;
   readonly signal: AbortSignal;
-  readonly resolve: (decision: Decision) => void;
+  readonly resolve: (decision: Decided) => void;
   readonly reject: (error: unknown) => void;
 }
 
@@ -37,7 +39,7 @@ const flush = async () => {
       const decision = result.decisions[index];
       if (decision === undefined)
         item.reject(new Error("The node returned an incomplete permission check response."));
-      else item.resolve(decision);
+      else item.resolve({ ...decision, cursor: result.cursor });
     });
   } catch (error) {
     for (const item of batch) item.reject(error);
@@ -51,7 +53,7 @@ const schedule = () => {
 };
 
 const decide = (check: Check, signal: AbortSignal) =>
-  new Promise<Decision>((resolve, reject) => {
+  new Promise<Decided>((resolve, reject) => {
     queue.push({ check, signal, resolve, reject });
     schedule();
   });
