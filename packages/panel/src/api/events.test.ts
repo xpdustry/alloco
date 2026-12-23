@@ -708,6 +708,19 @@ describe("panel SSE cache refresh", () => {
     expect(client.getQueryState(keys.units("prj_01"))?.isInvalidated).toBe(false);
     expect(client.getQueryState(keys.metrics("unt_01"))?.isInvalidated).toBe(false);
 
+    // A deleted volume no longer counts toward its organisation's usage.
+    client.setQueryData(keys.orgUsage("org_01"), { cursor: "1:1" });
+    applyEvent(client, "resource.deleted", {
+      id: "1:3",
+      type: "resource.deleted",
+      scope: "node",
+      resourceId: "vol_1",
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: {},
+    });
+    expect(client.getQueryState(keys.orgUsage("org_01"))?.isInvalidated).toBe(true);
+
     client.clear();
   });
 });

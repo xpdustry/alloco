@@ -42,21 +42,23 @@ const RESOURCE_ROOTS: Readonly<Record<Schemas["ResourceKind"], ReadonlyArray<Que
   pins: [roots.pins],
 };
 
-const DELETED_ROOTS = new Map<string, QueryKey>([
-  ["org", roots.orgs],
-  ["prj", roots.projects],
-  ["unt", roots.units],
-  ["vol", roots.volumes],
-  ["bak", roots.backups],
-  ["bpl", roots.policies],
-  ["bld", roots.builds],
-  ["dom", roots.domains],
-  ["int", roots.integrations],
-  ["prt", roots.ports],
-  ["rcp", roots.recipes],
-  ["mfl", roots.managedFiles],
-  ["op", roots.operations],
-  ["tok", keys.tokens],
+/** What a deleted resource's id prefix leaves stale besides the queries naming it. */
+const DELETED_ROOTS = new Map<string, ReadonlyArray<QueryKey>>([
+  ["org", [roots.orgs]],
+  ["prj", [roots.projects]],
+  ["unt", [roots.units]],
+  // A deleted volume no longer counts toward its organisation's usage.
+  ["vol", [roots.volumes, roots.orgUsage]],
+  ["bak", [roots.backups]],
+  ["bpl", [roots.policies]],
+  ["bld", [roots.builds]],
+  ["dom", [roots.domains, roots.units]],
+  ["int", [roots.integrations]],
+  ["prt", [roots.ports, roots.units]],
+  ["rcp", [roots.recipes]],
+  ["mfl", [roots.managedFiles]],
+  ["op", [roots.operations]],
+  ["tok", [keys.tokens]],
 ]);
 
 const SAMPLE_WINDOW = 1800;
@@ -245,9 +247,8 @@ const forget = (client: QueryClient, id: string | null, at: string) => {
   client.removeQueries({
     predicate: (query) => mentions(id)(query) && query.getObserversCount() === 0,
   });
-  const root = DELETED_ROOTS.get(id.slice(0, id.indexOf("_")));
-  if (root === roots.domains || root === roots.ports) invalidate(client, [root, roots.units], at);
-  else if (root !== undefined) invalidate(client, [root], at);
+  const stale = DELETED_ROOTS.get(id.slice(0, id.indexOf("_")));
+  if (stale !== undefined) invalidate(client, stale, at);
   else refetchAll(client, at);
 };
 
