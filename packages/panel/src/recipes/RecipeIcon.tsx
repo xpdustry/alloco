@@ -12,7 +12,6 @@ export function RecipeArtTile({
   readonly art: RecipeArt;
   readonly className?: string | undefined;
 }) {
-  const { mark } = art;
   return (
     <span
       aria-hidden
@@ -22,15 +21,20 @@ export function RecipeArtTile({
         className,
       )}
     >
-      {"glyph" in mark ? (
-        <mark.glyph />
-      ) : "brand" in mark ? (
-        <BrandIcon brand={mark.brand} />
-      ) : (
-        // Detailed logos in their own colours: they need more of the tile than a flat mark.
-        <img src={mark.image} alt="" className="object-contain" />
-      )}
+      <RecipeMark mark={art.mark} />
     </span>
+  );
+}
+
+/** Just the mark, for a tile drawn elsewhere: an `svg`, or an `img` to size bigger. */
+export function RecipeMark({ mark }: { readonly mark: RecipeArt["mark"] }) {
+  return "glyph" in mark ? (
+    <mark.glyph />
+  ) : "brand" in mark ? (
+    <BrandIcon brand={mark.brand} />
+  ) : (
+    // Detailed logos in their own colours: they need more of the tile than a flat mark.
+    <img src={mark.image} alt="" className="object-contain" />
   );
 }
 

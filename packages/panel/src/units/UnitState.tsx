@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   CircleDashed,
   CircleX,
@@ -12,7 +13,11 @@ import {
 } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { recipesQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { profileOf } from "../recipes/catalogue.ts";
+import { namedArt, toneOf, type RecipeArt } from "../recipes/icons.ts";
+import { RecipeMark } from "../recipes/RecipeIcon.tsx";
 import { announce } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
 import { Badge as ReuiBadge } from "../ui/reui/badge.tsx";
@@ -75,6 +80,25 @@ const LOOK_CLASS: Readonly<Record<Look, string>> = {
 
 const lookOf = (unit: Unit): Look => kindOf(unit).tone;
 
+const MARK_RING: Readonly<Record<RecipeArt["tone"], string>> = {
+  game: "ring-tone-game/25",
+  web: "ring-tone-web/25",
+  database: "ring-tone-database/25",
+  service: "ring-tone-service/25",
+  plain: "ring-border",
+  light: "ring-black/10",
+};
+
+/**
+ * The icon its recipe names, joined from the recipes list the server views already read. A
+ * recipe out of sight or naming no icon this panel has keeps the kind's look.
+ */
+const useRecipeArt = (unit: Unit) => {
+  const recipes = useQuery({ ...recipesQuery, enabled: unit.recipeId !== null });
+  const recipe = recipes.data?.recipes.find((each) => each.id === unit.recipeId);
+  return recipe === undefined ? undefined : namedArt(profileOf(recipe.latestRevision).icon);
+};
+
 export function KindTile({
   unit,
   size = "default",
@@ -84,21 +108,23 @@ export function KindTile({
   readonly size?: "sm" | "default" | "lg";
   readonly className?: string;
 }) {
+  const art = useRecipeArt(unit);
   const look = lookOf(unit);
   const Glyph = LOOK_ICON[look];
   return (
     <span
       aria-hidden
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-md ring-1 ring-inset",
+        // Logos keep a share of the tile, so callers resizing it need not size them too.
+        "inline-flex shrink-0 items-center justify-center rounded-md ring-1 ring-inset [&_img]:size-2/3",
         size === "sm" && "size-6 [&_svg]:size-3.5",
         size === "default" && "size-8 [&_svg]:size-4",
         size === "lg" && "size-10 rounded-lg [&_svg]:size-5",
-        LOOK_CLASS[look],
+        art === undefined ? LOOK_CLASS[look] : `${toneOf(art)} ${MARK_RING[art.tone]}`,
         className,
       )}
     >
-      <Glyph />
+      {art === undefined ? <Glyph /> : <RecipeMark mark={art.mark} />}
     </span>
   );
 }

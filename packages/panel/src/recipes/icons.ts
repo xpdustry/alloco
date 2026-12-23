@@ -127,6 +127,10 @@ export const suggestedArt = (recipe: Words): RecipeArt => {
   return game === undefined ? CATEGORY_ART[category] : { tone: "game", mark: { glyph: game[1] } };
 };
 
-/** The icon a recipe names, or the guess: its YAML may name one from a newer panel. */
+/** The icon a recipe names, if this panel has it: its YAML may name one from a newer panel. */
+export const namedArt = (icon: string | null): RecipeArt | undefined =>
+  RECIPE_ICONS.find((each) => each.id === icon);
+
+/** The icon a recipe names, or the guess. */
 export const artOf = (icon: string | null, recipe: Words): RecipeArt =>
-  RECIPE_ICONS.find((each) => each.id === icon) ?? suggestedArt(recipe);
+  namedArt(icon) ?? suggestedArt(recipe);
