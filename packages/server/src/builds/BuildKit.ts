@@ -31,6 +31,7 @@ import type {
 import * as Attached from "#fibers/Attached.ts";
 import * as Loops from "#fibers/Loops.ts";
 import { Host } from "#host/Host.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as Steps from "#ops/Steps.ts";
 import * as Masker from "#worker/Masker.ts";
@@ -433,7 +434,7 @@ const make = Effect.fn("BuildKit.make")(function* (options: Options) {
   const engine = yield* Engine;
   const host = yield* Host;
   const latest = yield* Ref.make(Option.none<Probe>());
-  const probing = yield* LockOrder.mutex(LockOrder.Locks.buildProbe);
+  const probing = yield* Lease.mutex(LockOrder.Locks.buildProbe);
   const image = options.builderImage;
 
   const ensureImage = (ref: string) =>
@@ -491,7 +492,7 @@ const make = Effect.fn("BuildKit.make")(function* (options: Options) {
       }),
     );
 
-  const probe: Shape["probe"] = probing.withPermit(
+  const probe: Shape["probe"] = probing.use(() =>
     Effect.gen(function* () {
       const found =
         image === undefined
