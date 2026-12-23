@@ -88,9 +88,9 @@ interface Ended {
   readonly reads: ReadonlySet<string>;
 }
 
-type Family = "backups" | "volumes" | "network" | "operations";
+type Family = "backups" | "volumes" | "network" | "operations" | "builds" | "variables" | "members";
 
-const checkOf = (family: Family, scope: Access.TenantScope): Check => {
+const checkOf = (family: Family, scope: Access.TenantScope): Check | undefined => {
   switch (family) {
     case "backups":
       return { action: "backup.list", targets: { scope } };
@@ -98,7 +98,16 @@ const checkOf = (family: Family, scope: Access.TenantScope): Check => {
       return { action: "network.read", targets: { scope } };
     case "operations":
     case "volumes":
+    case "variables":
       return { action: "config.read", targets: { scope } };
+    case "builds": {
+      const place = Access.parseScope(scope);
+      return place.kind === "project"
+        ? { action: "build.list", targets: { project: place.id } }
+        : undefined;
+    }
+    case "members":
+      return { action: "member.list", targets: { scope } };
   }
 };
 
@@ -107,11 +116,11 @@ const familiesOn = (scope: Access.TenantScope): ReadonlyArray<Family> => {
     case "node":
       return [];
     case "project":
-      return ["backups", "operations", "volumes"];
+      return ["backups", "operations", "volumes", "builds", "variables"];
     case "unit":
-      return ["network", "backups"];
+      return ["network", "backups", "variables"];
     case "org":
-      return ["network", "operations"];
+      return ["network", "operations", "members"];
   }
 };
 
@@ -139,14 +148,24 @@ const FIXED_FAMILIES: Partial<Record<Events.CommittedEvent["type"], Family>> = {
   "domain.changed": "network",
 };
 
+/** The family of a `resource.changed` of `kind`: what its REST read takes, as `checkOf` says. */
+const CHANGED_FAMILIES: Partial<Record<Events.ResourceKind, Family>> = {
+  volume: "volumes",
+  integration: "network",
+  build: "builds",
+  variables: "variables",
+};
+
 const familyOf = (event: Events.CommittedEvent): Family | undefined => {
-  if (event.type === "operation.changed" || event.type === "alert.changed") {
+  // History is listed where its operations are: a server's to whoever sees it, others' by config.
+  if (
+    event.type === "operation.changed" ||
+    event.type === "alert.changed" ||
+    event.type === "history.appended"
+  ) {
     return operationsOn(event.scope);
   }
-  if (event.type === "resource.changed") {
-    if (event.data.kind === "volume") return "volumes";
-    return event.data.kind === "integration" ? "network" : undefined;
-  }
+  if (event.type === "resource.changed") return CHANGED_FAMILIES[event.data.kind];
   if (event.type === "resource.deleted") return deletedFamilyOf(event.resourceId);
   return FIXED_FAMILIES[event.type];
 };
@@ -162,10 +181,14 @@ const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
       Arr.flatMap(scopes, (scope): ReadonlyArray<readonly [Family, Access.TenantScope]> =>
         isScope(scope) ? Arr.map(familiesOn(scope), (family) => [family, scope] as const) : [],
       ),
-      ([family, scope]) =>
-        Effect.map(viewer.decide(checkOf(family, scope)), (decision) =>
-          decision.status === "allow" ? [`${family}@${scope}`] : [],
-        ),
+      ([family, scope]) => {
+        const check = checkOf(family, scope);
+        return check === undefined
+          ? Effect.succeed([])
+          : Effect.map(viewer.decide(check), (decision) =>
+              decision.status === "allow" ? [`${family}@${scope}`] : [],
+            );
+      },
       { concurrency: 1 },
     ),
     (granted) => new Set(Arr.flatten(granted)),
@@ -400,6 +423,31 @@ const readsPersonalEvent = Effect.fn("EventsStream.readsPersonalEvent")(function
     ? hasPins(viewer.actor)
     : viewer.actor.kind === "person" && viewer.viewing === null;
 });
+
+const VerbRow = Schema.Struct({ verb: Schema.String });
+
+/**
+ * Whether `event` is history filed on an organisation that the caller cannot list the members of:
+ * as `/v1/history` does, it hears of no change of grants or accounts there.
+ */
+const grantsUnread = (event: Events.CommittedEvent, standing: Standing) =>
+  event.type === "history.appended" &&
+  Str.startsWith("org:")(event.scope) &&
+  !standing.reads.has(`members@${event.scope}`);
+
+/** Whether the history entry `event` names is one of those that `grantsUnread` keeps back. */
+const isGrantEntry = (event: Events.CommittedEvent) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT verb FROM history_entry WHERE id = ${event.resourceId}`.pipe(
+      Rows.oneOption(VerbRow),
+      Effect.map(
+        (entry) =>
+          Option.isNone(entry) ||
+          Str.startsWith("access.")(entry.value.verb) ||
+          Str.startsWith("person.")(entry.value.verb),
+      ),
+    ),
+  );
 
 const isVolumeId = Schema.is(Ids.VolumeId);
 const isBackupId = Schema.is(Ids.BackupId);
@@ -646,6 +694,16 @@ export const layer = HttpRouter.use(
             Effect.withSpan("EventsStream.personalNow", OWN_TRACE),
           );
 
+      /** Sends history `event` unless it is a change of grants or accounts. */
+      const unlessGrant = (event: Events.CommittedEvent) =>
+        authorizer
+          .read(principal, () => isGrantEntry(event))
+          .pipe(
+            Effect.flatMap(({ value }) => (value ? Effect.succeed(SILENT) : send(event))),
+            Effect.orElseSucceed(() => CLOSED),
+            Effect.withSpan("EventsStream.unlessGrant", OWN_TRACE),
+          );
+
       const committed = (event: Events.CommittedEvent, commit: number, ended: Ended) => {
         if (isPersonal(event.scope)) {
           return standing.scopes.has(event.scope) ? personalNow(event) : Effect.succeed(SILENT);
@@ -656,6 +714,7 @@ export const layer = HttpRouter.use(
           return Effect.succeed(SILENT);
         }
         if (!reads(standing.reads, event)) return Effect.succeed(SILENT);
+        if (grantsUnread(event, standing)) return unlessGrant(event);
         const child = childScopeOf(event);
         return child !== undefined && !standing.scopes.has(child)
           ? adoptChild(event, child)

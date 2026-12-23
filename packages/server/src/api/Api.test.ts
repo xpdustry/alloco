@@ -1,4 +1,4 @@
-import { Access, Backups, Catalog, Events, Ids, Runtime } from "@alloco/contract";
+import { Access, Backups, Catalog, Events, History, Ids, Runtime } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
@@ -1286,6 +1286,106 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
+      "brings builds, variable changes and history only to whoever reads them over REST",
+      withSeed(function* ({ send, cookie, project, first }, { org }) {
+        yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.VIEWER_ROLE_ID);
+        const reader = yield* send
+          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Reader", permissions: ["settings.read"] })
+          .pipe(bodyAs(Access.Role));
+        const cids = yield* inviteBob(send, cookie, Access.orgScope(org), reader.id, "cid");
+        const bob = yield* signIn(send, "bob");
+        const cid = yield* signIn(send, "cid");
+        const open = (who: string, scope: string) =>
+          Effect.flatMap(send.get(`/v1/events?scope=${scope}`, who), (opened) =>
+            Effect.tap(watch(opened), (live) => live.next),
+          );
+        const onProject = `project:${project.id}`;
+        const streams = {
+          bobProject: yield* open(bob, onProject),
+          bobOrg: yield* open(bob, `org:${org}`),
+          cidOrg: yield* open(cid, `org:${org}`),
+          adminProject: yield* open(cookie, onProject),
+        };
+
+        const build = Ids.BuildId.make(`bld_${NOWHERE}`);
+        const entry = Ids.HistoryEntryId.make(`aud_${NOWHERE}`);
+        yield* publish(
+          resourceChanged({
+            scope: onProject,
+            resourceId: build,
+            revision: null,
+            kind: "build",
+            now: 0,
+          }),
+          resourceChanged({
+            scope: onProject,
+            resourceId: project.id,
+            revision: null,
+            kind: "variables",
+            now: 0,
+          }),
+          {
+            type: "history.appended",
+            at: DateTime.makeUnsafe(0),
+            scope: onProject,
+            resourceId: entry,
+            revision: null,
+            data: { entryId: entry },
+          },
+        );
+        // Filed on the organisation: a project made, and a grant only a member lister reads.
+        yield* send.post(`/v1/orgs/${org}/projects`, cookie, { name: "later" });
+        yield* send.post("/v1/memberships", cookie, {
+          personId: cids.person.id,
+          scope: onProject,
+          roleId: Access.VIEWER_ROLE_ID,
+        });
+        const { entries } = yield* send
+          .get(`/v1/history?scope=org:${org}&category=access`, cookie)
+          .pipe(bodyAs(History.HistoryPage));
+        const granted = entries[0]?.id ?? assert.fail("the grant is in history");
+        const sentinel = Ids.UnitId.make(first.id);
+        yield* publish(
+          resourceChanged({
+            scope: Access.unitScope(sentinel),
+            resourceId: sentinel,
+            revision: null,
+            kind: "unit",
+            now: 0,
+          }),
+        );
+        const heard = (frames: ReadonlyArray<string>) =>
+          Arr.flatMap(frames, (frame) => {
+            const kind = /"kind":"(build|variables)"/u.exec(frame)?.[1];
+            if (typeOf(frame) === "history.appended") {
+              return [
+                frame.includes(entry)
+                  ? "project history"
+                  : frame.includes(granted)
+                    ? "grant"
+                    : "org history",
+              ];
+            }
+            return kind === undefined ? [] : [kind];
+          });
+        const told = {
+          bobProject: heard(yield* framesUntil(streams.bobProject, `"resourceId":"${sentinel}"`)),
+          bobOrg: heard(yield* framesUntil(streams.bobOrg, `"resourceId":"${sentinel}"`)),
+          cidOrg: heard(yield* framesUntil(streams.cidOrg, `"resourceId":"${sentinel}"`)),
+          adminProject: heard(
+            yield* framesUntil(streams.adminProject, `"resourceId":"${sentinel}"`),
+          ),
+        };
+        assert.deepStrictEqual(told, {
+          bobProject: [],
+          bobOrg: [],
+          cidOrg: ["build", "variables", "project history", "org history"],
+          adminProject: ["build", "variables", "project history"],
+        });
+      }),
+    );
+
+    it.effect(
       "brings to a me stream only what the REST reads give its credential",
       withSeed(function* ({ send, cookie, first }) {
         const other = yield* elsewhere(send, cookie);
@@ -1729,10 +1829,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const next = yield* live.next;
           seen.push(next);
         }
+        // The deletion's History is the organisation's, which `/v1/history` shows a reader of it.
         assert.deepStrictEqual(Arr.map(seen, typeOf), [
           "capabilities.invalidated",
           "resource.deleted",
-          "history.appended",
           "resource.changed",
         ]);
         assert.include(seen[1], deleted.id);
@@ -1895,8 +1995,8 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const build = yield* Ids.make("bld");
         const commits = yield* CommitCoordinator;
         /**
-         * A backup, a backup deletion, a domain change, a change to a volume no one reaches but
-         * whoever reads the project, then a build change anyone sees.
+         * A backup, a backup deletion, a domain change, a change to a volume and a build no one
+         * reaches but whoever reads the project, then a change of a server anyone sees.
          */
         const drafts = (now: number): ReadonlyArray<Events.EventDraft> => [
           {
@@ -1930,13 +2030,20 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             kind: "build",
             now,
           }),
+          resourceChanged({
+            scope: Access.unitScope(first.id),
+            resourceId: first.id,
+            revision: null,
+            kind: "unit",
+            now,
+          }),
         ];
         const announce = Effect.flatMap(Clock.currentTimeMillis, (now) =>
           commits.commit(Effect.succeed({ result: undefined, events: drafts(now) })),
         );
-        const untilBuild = Effect.gen(function* () {
+        const untilServer = Effect.gen(function* () {
           const seen: Array<string> = [];
-          while (!Str.includes(build)(seen.at(-1) ?? "")) {
+          while (!Str.includes(`"resourceId":"${first.id}"`)(seen.at(-1) ?? "")) {
             const next = yield* stream.next;
             seen.push(next);
           }
@@ -1951,7 +2058,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           .pipe(bodyAs(Backups.BackupList));
         assert.deepStrictEqual(listed.backups, []);
         yield* announce;
-        const hidden = yield* untilBuild;
+        const hidden = yield* untilServer;
         assert.deepStrictEqual(hidden, ["domain.changed", "resource.changed"]);
 
         yield* send.patch(`/v1/memberships/${membership.id}`, cookie, {
@@ -1960,11 +2067,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const invalidated = yield* stream.next;
         assert.strictEqual(typeOf(invalidated), "capabilities.invalidated");
         yield* announce;
-        const shown = yield* untilBuild;
+        const shown = yield* untilServer;
         assert.deepStrictEqual(shown, [
           "backup.changed",
           "resource.deleted",
           "domain.changed",
+          "resource.changed",
           "resource.changed",
           "resource.changed",
         ]);
