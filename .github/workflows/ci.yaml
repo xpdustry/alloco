@@ -162,8 +162,14 @@ jobs:
 
       - uses: ./.github/actions/install
 
+      # The runner image ships these. apt only runs if it stops, as one failing third-party source
+      # on the image fails the update.
       - name: Install xfsprogs
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
+        run: |
+          if ! dpkg -s xfsprogs e2fsprogs acl > /dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
+          fi
 
       # sudo resets PATH: keep setup-node's node and pnpm on it.
       - name: Test as root
@@ -328,6 +334,8 @@ jobs:
 
       - uses: ./.github/actions/install
 
+      # The runner image ships these tools. apt only runs if it stops, as one failing third-party
+      # source on the image fails the update.
       - name: Prepare lab images and bundles
         id: prepare
         env:
@@ -335,7 +343,7 @@ jobs:
         run: |
           node .github/scripts/prepare-labs.mjs ${{ matrix.shard }} &
           prepare=$!
-          if [[ "${{ matrix.shard }}" != "4/5" && "${{ matrix.shard }}" != "5/5" ]]; then
+          if [[ "${{ matrix.shard }}" != "4/5" && "${{ matrix.shard }}" != "5/5" ]] && ! dpkg -s xfsprogs e2fsprogs acl > /dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
           fi

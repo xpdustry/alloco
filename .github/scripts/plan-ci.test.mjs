@@ -67,6 +67,27 @@ await NodeTest.test("unknown, shared, empty and unreadable diffs run the full su
   }
 });
 
+await NodeTest.test("a PR leaves the browser suite to master unless the panel can see it", () => {
+  const server = "packages/server/src/lifecycle/UnitReconciler.ts";
+  NodeAssert.deepEqual(plan([server]), { ...plan([]), smoke: false });
+  NodeAssert.deepEqual(plan([server, "README.md"]), { ...plan([]), smoke: false });
+  for (const input of [
+    "packages/panel/vite.config.ts",
+    "packages/contract/src/index.ts",
+    "packages/server/src/api/Access.ts",
+    "packages/server/src/app/ServeFake.ts",
+    "packages/server/src/app/FakeNode.ts",
+    "packages/server/src/host/FakeHost.ts",
+    ".github/workflows/ci.yaml",
+    ".github/actions/install/action.yaml",
+    "pnpm-lock.yaml",
+  ]) {
+    NodeAssert.deepEqual(plan([server, input]), plan([]), input);
+  }
+  // Server changes that already skip it stay as they were.
+  NodeAssert.equal(plan(["packages/server/src/api/Api.test.ts"]).smoke, false);
+});
+
 await NodeTest.test("a rename into the panel still tests the removed shared file", (t) => {
   const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "plan-ci-"));
   t.after(() => NodeFS.rmSync(cwd, { recursive: true, force: true }));
@@ -102,11 +123,12 @@ await NodeTest.test("changed test files run directly, including deep and root ro
   NodeAssert.deepEqual(selected.tests, [panel, ordinary, deep]);
   NodeAssert.ok(selected.root && !selected.deep && !selected.cli && !selected.smoke);
   NodeAssert.deepEqual(selected.labs, []);
+  const serverOnly = { ...plan([]), smoke: false };
   NodeAssert.deepEqual(
     plan([ordinary], () => false),
-    plan([]),
+    serverOnly,
   );
-  NodeAssert.deepEqual(plan(["packages/server/src/cli/system/main.ts"]), plan([]));
+  NodeAssert.deepEqual(plan(["packages/server/src/cli/system/main.ts"]), serverOnly);
   NodeAssert.deepEqual(plan(["install/install.sh"]), plan([]));
   NodeAssert.deepEqual(plan(["packages/panel/e2e/smoke.spec.ts"]).tests, []);
 });
@@ -129,7 +151,7 @@ await NodeTest.test(
       NodeAssert.deepEqual(plan([dir + helper]).labs, consumers);
     }
     for (const helper of ["Lab.ts", "Dind.ts", "CheckoutImages.ts", "New.ts"])
-      NodeAssert.deepEqual(plan([dir + helper]), plan([]));
+      NodeAssert.deepEqual(plan([dir + helper]), { ...plan([]), smoke: false });
   },
 );
 
@@ -246,6 +268,17 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
   NodeAssert.ok(
     planPush(changedFiles(base, dir), () => ({ ...previous, green: false }), cwd).selected.cli,
   );
+
+  // Server code since the tested tree reruns everything but the browser suite.
+  const source = "packages/server/src/lifecycle/Example.ts";
+  NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, source)), { recursive: true });
+  commit(source, "export {}");
+  git("-C", cwd, "fetch", "-q", "--depth=1", "origin", "HEAD");
+  git("-C", cwd, "checkout", "-q", "--detach", "FETCH_HEAD");
+  NodeAssert.deepEqual(planPush(changedFiles(base, dir), () => previous, cwd).selected, {
+    ...plan([]),
+    smoke: false,
+  });
 
   // A change to the workflow itself invalidates even a complete green run.
   commit(ci, "name: Different");
