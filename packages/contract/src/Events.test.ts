@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
@@ -56,6 +57,34 @@ describe("Events", () => {
       for (const scope of [`org:${project}`, "me", "org:", `${org}`]) {
         assert.isFalse(isScope(scope), scope);
       }
+    }),
+  );
+
+  it.effect("carries the path of a committed event's scope, and reads one without it", () =>
+    Effect.gen(function* () {
+      const org = yield* Ids.make("org");
+      const project = yield* Ids.make("prj");
+      const unit = yield* Ids.make("unt");
+      const event = (path?: unknown): unknown => ({
+        id: "01h455vb4pex5vsknk084sn02q:7",
+        type: "unit.state",
+        at: "2026-11-19T21:13:05.000Z",
+        scope: `unit:${unit}`,
+        ...(path === undefined ? {} : { path }),
+        resourceId: unit,
+        revision: null,
+        data: { state: "running", cause: null },
+      });
+      const stamped = event({ orgId: org, projectId: project, unitId: unit });
+      const stampedAgain = yield* roundTrip(stamped);
+      // From a node older than paths.
+      const olderAgain = yield* roundTrip(event());
+      const swapped = yield* Effect.exit(
+        decodeEvent(event({ orgId: project, projectId: org, unitId: unit })),
+      );
+      assert.deepStrictEqual(stampedAgain, stamped);
+      assert.deepStrictEqual(olderAgain, event());
+      assert.isTrue(Exit.isFailure(swapped));
     }),
   );
 

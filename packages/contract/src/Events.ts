@@ -61,6 +61,17 @@ const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Amount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 
+export const EventPath = Schema.Struct({
+  orgId: Schema.NullOr(Ids.OrgId),
+  projectId: Schema.NullOr(Ids.ProjectId),
+  unitId: Schema.NullOr(Ids.UnitId),
+}).annotate({
+  identifier: "EventPath",
+  description:
+    "Where the event's scope sits: its organisation, project and unit, each null above the scope's own level. Read in the commit that made the change, so it names a resource deleted since.",
+});
+export type EventPath = typeof EventPath.Type;
+
 const committed = <const Type extends string, const Data extends Schema.Struct.Fields>(
   type: Type,
   data: Data,
@@ -70,6 +81,8 @@ const committed = <const Type extends string, const Data extends Schema.Struct.F
     type: Schema.Literal(type),
     at: Schema.DateTimeUtcFromString,
     scope: EventScope,
+    /** Absent on a node or person scope, and from a node older than this field. */
+    path: Schema.optionalKey(EventPath),
     resourceId: Schema.NullOr(Ids.AnyId),
     revision: Schema.NullOr(Revision),
     data: Schema.Struct(data),

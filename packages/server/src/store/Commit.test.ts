@@ -67,6 +67,75 @@ layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
     }),
   );
 
+  it.effect(
+    "names the organisation, project and unit each event's scope sits in, deleted or not",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const seen = yield* Ref.make<ReadonlyArray<Events.EventDraft>>([]);
+        const store = TestStore.database(
+          directory,
+          TestStore.recording((events) =>
+            Ref.update(seen, (all) => [...all, ...Arr.map(events, ({ draft }) => draft)]),
+          ),
+        );
+        const org = yield* Ids.make("org");
+        const project = yield* Ids.make("prj");
+        const unit = yield* Ids.make("unt");
+        const gone = yield* Ids.make("unt");
+        const at = (scope: Events.EventScope): Events.EventDraft => ({
+          ...TestStore.draft("resource.deleted", unit),
+          scope,
+        });
+        yield* Effect.gen(function* () {
+          const commits = yield* CommitCoordinator;
+          yield* TestStore.write(
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* TestStore.insertOrganisation(org, "xpdustry");
+              yield* sql`
+              INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
+              VALUES (${project}, ${org}, 'web', '10.0.0.0/24', 0, 0)
+            `;
+              yield* sql`
+              INSERT INTO unit
+                (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
+              VALUES (${unit}, ${project}, 'paper', 'game', '10.42.9.2', '{}', 'stopped', 0, 0)
+            `;
+            }),
+          );
+          // Deleted in the very commit that tells of it: its path is still read.
+          yield* commits.commit(
+            Effect.as(
+              SqlClient.SqlClient.use(
+                (sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${unit}`,
+              ),
+              {
+                result: undefined,
+                events: [
+                  at(`unit:${unit}`),
+                  at(`project:${project}`),
+                  at(`org:${org}`),
+                  at("node"),
+                  at(`unit:${gone}`),
+                ],
+              },
+            ),
+          );
+          const drafts = yield* Ref.get(seen);
+          const paths = Arr.map(drafts, (draft) => draft.path);
+          assert.deepStrictEqual(paths, [
+            { orgId: org, projectId: project, unitId: unit },
+            { orgId: org, projectId: project, unitId: null },
+            { orgId: org, projectId: null, unitId: null },
+            undefined,
+            // No row to read: no path, and a client aims as wide as it did before paths.
+            undefined,
+          ]);
+        }).pipe(TestStore.boot(store));
+      }),
+  );
+
   it.effect("runs one commit at a time, hooks included", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;

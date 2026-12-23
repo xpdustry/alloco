@@ -26,6 +26,7 @@ import {
   type StoreFailure,
   type WithoutSqlError,
 } from "./Errors.ts";
+import * as EventPaths from "./EventPaths.ts";
 import { Failpoints } from "./Failpoints.ts";
 import * as Rows from "./Rows.ts";
 import { WriteDb } from "./WriteDb.ts";
@@ -113,13 +114,16 @@ const make = Effect.gen(function* () {
     drafts: ReadonlyArray<Events.EventDraft>,
   ) {
     if (drafts.length === 0) return [];
+    const stamped = yield* EventPaths.stamp(drafts).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+    );
     const { event_seq: endSeq } = yield* sql`
       UPDATE installation SET event_seq = event_seq + ${drafts.length}
       WHERE singleton = 1
       RETURNING event_seq
     `.pipe(Rows.one(EventSeqRow));
     const firstSeq = endSeq - drafts.length + 1;
-    return Arr.map(drafts, (draft, index): Events.SequencedEvent => ({
+    return Arr.map(stamped, (draft, index): Events.SequencedEvent => ({
       eventSeq: firstSeq + index,
       draft,
     }));
