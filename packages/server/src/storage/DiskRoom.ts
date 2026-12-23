@@ -21,9 +21,12 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import { SqlClient } from "effect/sql";
 
+import type { Authorizer } from "#access/Authorizer.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
 import type { HostFsError } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
 import type { Storage } from "#host/Results.ts";
+import { Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -63,7 +66,30 @@ export class NoDiskRoom extends Schema.TaggedError<NoDiskRoom>()("NoDiskRoom", {
       this.freeBytes > 0 ? `only ${Bytes.format(this.freeBytes)} is usable` : "none is usable";
     return `Not enough disk space for ${this.what}: it needs ${Bytes.format(this.neededBytes)}, and ${usable} (${Bytes.format(this.availableBytes)} free, ${Bytes.format(this.reserveBytes)} reserved for the host${held}). Free up space on the node and try again.`;
   }
+
+  /**
+   * As told to a caller who may not read Node Health: the host's free bytes, its reserve and what
+   * other organisations' uploads and backups hold are the node's, not theirs.
+   */
+  get general() {
+    return `Not enough disk space for ${this.what}: it needs ${Bytes.format(this.neededBytes)}, more than the node has room for now. Free up space on the node and try again.`;
+  }
 }
+
+/** The refusal as told to anyone who may not read Node Health, and of the node's own work. */
+export const refusedInGeneral = (refusal: NoDiskRoom) =>
+  Conflict.make({ code: "node_disk_full", detail: refusal.general });
+
+/** The refusal as `principal` is told it: in full only to a reader of Node Health. */
+export const refusedFor =
+  (authorizer: Authorizer["Service"], principal: Principal) => (refusal: NoDiskRoom) =>
+    Effect.flatMap(
+      authorizer.evaluate(principal, [{ action: "node.health.read", targets: {} }]),
+      ({ decisions: [decision] }) =>
+        decision?.status === "allow"
+          ? Conflict.make({ code: "node_disk_full", detail: refusal.message })
+          : refusedInGeneral(refusal),
+    );
 
 export interface Claim {
   readonly path: string;

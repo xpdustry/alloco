@@ -19,14 +19,17 @@ import * as TestStore from "#store/TestStore.ts";
 import {
   answers,
   answersProblem,
+  asUnit,
   bodyAs,
   Created,
   done,
   elsewhere,
   inviteBob,
+  refused,
   seed,
   type Send,
   signIn,
+  typeOf,
   watch,
   withApi,
 } from "./TestHttp.ts";
@@ -115,6 +118,67 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         Arr.filter(frames, (frame) => frame.includes(first.id)),
         [],
       );
+    }),
+  );
+
+  it.effect(
+    "take a receiver's start order off a shared server when revoked, so its owner can delete it",
+    withApi(function* ({ send }, { org }) {
+      const { admin, bob, first, other, share } = yield* shared(send, org);
+      yield* startsAfter(other.unit.id, first.id);
+      const unit = (who: string) =>
+        send.get(`/v1/units/${other.unit.id}`, who).pipe(
+          bodyAs(Catalog.UnitSnapshot),
+          Effect.map((snapshot) => snapshot.unit),
+        );
+      const before = yield* unit(bob);
+      assert.deepStrictEqual(before.startsAfter, [first.id]);
+      const opened = yield* send.get(`/v1/events?scope=unit:${other.unit.id}`, bob);
+      const live = yield* watch(opened);
+      assert.strictEqual(yield* live.next, ": open");
+
+      yield* answers(send.delete(`/v1/shares/${share.id}`, admin), 204);
+      const after = yield* unit(bob);
+      assert.deepStrictEqual(after.startsAfter, [], "the foreign server is named no more");
+      assert.isAbove(after.revision, before.revision, "an edit made over it is stale");
+      let frame = yield* live.next;
+      while (!(typeOf(frame) === "resource.changed" && frame.includes(other.unit.id))) {
+        frame = yield* live.next;
+      }
+      yield* done(send, admin, send.delete(`/v1/units/${first.id}`, admin));
+    }),
+  );
+
+  it.effect(
+    "name in a start order loop only the servers the caller sees, and count the rest",
+    withApi(function* ({ send }, { org }) {
+      const { admin, first, other } = yield* shared(send, org);
+      // Elsewhere shares its server back; behind it, one it shares with nobody closes the loop.
+      yield* send.post("/v1/shares", admin, {
+        scope: Access.unitScope(other.unit.id),
+        receivingOrgId: org,
+      });
+      const hidden = yield* send
+        .post(`/v1/projects/${other.project.id}/units`, admin, { name: "hidden", kind: "game" })
+        .pipe(asUnit);
+      yield* startsAfter(other.unit.id, hidden.id);
+      yield* startsAfter(hidden.id, first.id);
+      yield* inviteBob(send, admin, Access.orgScope(org), Access.OWNER_ROLE_ID, "cid");
+      const cid = yield* signIn(send, "cid");
+      const { unit } = yield* send
+        .get(`/v1/units/${first.id}`, cid)
+        .pipe(bodyAs(Catalog.UnitSnapshot));
+      const looped = yield* refused(
+        send.patch(`/v1/units/${first.id}`, cid, {
+          revision: unit.revision,
+          startsAfter: [other.unit.id],
+        }),
+        422,
+      );
+      assert.deepStrictEqual(looped, {
+        code: "dependency_cycle",
+        detail: `The start order would loop: ${first.id} → 2 other servers → ${first.id}.`,
+      });
     }),
   );
 

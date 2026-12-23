@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { ADMIN, PASSWORD } from "#access/TestAccess.ts";
+import { ADMIN, NOWHERE, PASSWORD } from "#access/TestAccess.ts";
 import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -15,9 +15,12 @@ import * as TestStore from "#store/TestStore.ts";
 import {
   answers,
   answersProblem,
+  asUnit,
   bodyAs,
   Created,
+  elsewhere,
   inviteBob,
+  jsonText,
   makeVolume,
   seeded,
   signIn,
@@ -168,12 +171,95 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         assert.isTrue((yield* read(bob)).operation.steps[0]?.hasLogs);
         yield* answers(send.get(`${path}/log`, bob), 200);
 
-        yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+        // Still holding something on the node, but none of what its own readers read.
+        yield* answers(
+          send.patch(`/v1/memberships/${membership.id}`, cookie, {
+            roleId: Access.VIEWER_ROLE_ID,
+          }),
+          200,
+        );
         // Having started it shows how it went, and nothing the node's own readers alone read.
         const followed = yield* read(bob);
         assert.strictEqual(followed.operation.state, "needs_attention");
         assert.isFalse(followed.operation.steps[0]?.hasLogs);
         yield* answersProblem(send.get(`${path}/log`, bob), 403);
+      }),
+    );
+
+    it.effect(
+      "shows its starter nothing of an operation once nothing they hold reaches it",
+      withOperations(function* ({ send, cookie, project, second }) {
+        // Cid and Bob each hold something elsewhere, and are Operators on a server here.
+        const other = yield* elsewhere(send, cookie);
+        const third = yield* send
+          .post(`/v1/projects/${project.id}/units`, cookie, { name: "third", kind: "game" })
+          .pipe(asUnit);
+        const operatorOn = (unit: Ids.UnitId, personId: Ids.PersonId) =>
+          send
+            .post("/v1/memberships", cookie, {
+              personId,
+              scope: Access.unitScope(unit),
+              roleId: Access.OPERATOR_ROLE_ID,
+            })
+            .pipe(bodyAs(Access.Membership));
+        const owner = Access.OWNER_ROLE_ID;
+        const bobs = yield* inviteBob(send, cookie, Access.orgScope(other.org.id), owner);
+        yield* operatorOn(third.id, bobs.person.id);
+        const cids = yield* inviteBob(send, cookie, Access.orgScope(other.org.id), owner, "cid");
+        const membership = yield* operatorOn(second.id, cids.person.id);
+        const cid = yield* signIn(send, "cid");
+        const { principal } = yield* Authenticator.use((auth) => auth.login("cid", PASSWORD));
+        const bob = yield* signIn(send, "bob");
+        const elsewhereOnly = [
+          { scope: Access.orgScope(other.org.id), roleId: Access.VIEWER_ROLE_ID },
+        ];
+        const agent = yield* send
+          .post("/v1/me/tokens", bob, {
+            expiresAt: null,
+            name: "agent",
+            grants: [
+              ...elsewhereOnly,
+              { scope: Access.unitScope(third.id), roleId: Access.OPERATOR_ROLE_ID },
+            ],
+          })
+          .pipe(bodyAs(Created));
+        const byCid = yield* TestLifecycle.stuckOperation(principal, second.id);
+        const byAgent = yield* TestLifecycle.stuckOperation(
+          { kind: "token", id: agent.token.id },
+          third.id,
+        );
+        const read = (operation: Ids.OperationId, who: string) =>
+          send(
+            `/v1/operations/${operation}`,
+            who === agent.secret ? { bearer: who } : { cookie: who },
+          );
+        yield* answers(read(byCid, cid), 200);
+        yield* answers(read(byAgent, agent.secret), 200);
+
+        yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+        yield* answers(
+          send.patch(`/v1/me/tokens/${agent.token.id}`, bob, { grants: elsewhereOnly }),
+          200,
+        );
+        // Each answer names its own request.
+        const body = (sent: { readonly json: unknown }, id: string) =>
+          Effect.map(jsonText(sent.json), (text) =>
+            text.replace(/"instance":"[^"]*"/u, "").replaceAll(id, "op_unseen"),
+          );
+        const unseen = Ids.OperationId.make(`op_${NOWHERE}`);
+        for (const [operation, who] of [
+          [byCid, cid],
+          [byAgent, agent.secret],
+        ] as const) {
+          const refused = yield* read(operation, who);
+          yield* answersProblem(Effect.succeed(refused), 404);
+          const missing = yield* read(unseen, who);
+          assert.strictEqual(
+            yield* body(refused, operation),
+            yield* body(missing, unseen),
+            "as an operation that never was",
+          );
+        }
       }),
     );
 

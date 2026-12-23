@@ -874,6 +874,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const { games, lena, lenaId, lobby, mia, miaId, paper, rookId, web } = yield* scene(world);
         const { org } = world;
         const piperId = yield* adminId;
+        // Rook owns another organisation: a role on a server of hers is what lets Lena find them.
+        yield* memberships.grant(world.admin, {
+          person: rookId,
+          scope: Access.unitScope(lobby),
+          role: VIEWER,
+        });
         const before = yield* world.published;
 
         const granted = yield* memberships.grant(lena, {
@@ -982,6 +988,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             ["mia", Access.orgScope(org)],
             ["piper", Access.orgScope(org)],
             ["rook", Access.projectScope(games)],
+            ["rook", Access.unitScope(lobby)],
           ],
           "her organisation's members, and none of the node's",
         );
@@ -994,6 +1001,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             [lenaId, Access.unitScope(lobby)],
             [miaId, Access.orgScope(org)],
             [piperId, Access.orgScope(org)],
+            [rookId, Access.unitScope(lobby)],
           ],
         );
       }),

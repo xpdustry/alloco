@@ -223,14 +223,19 @@ const sharedWith = (org: Ids.OrgId, target: typeof TargetRow.Type) =>
     ),
   );
 
-export const callerSees = (principal: PrincipalLoader.Principal): Sees =>
-  Effect.fn("Units.callerSees")(function* (unit: Ids.UnitId) {
+/** Whether `principal` holds something at, above or inside `scope`: whether it sees that place. */
+export const callerReaches = (principal: PrincipalLoader.Principal) =>
+  Effect.fn("Units.callerReaches")(function* (scope: Access.Scope) {
     const now = yield* Clock.currentTimeMillis;
     const loaded = yield* PrincipalLoader.loadSubject(principal, now);
-    const scope = Access.unitScope(unit);
     const place = (yield* PrincipalLoader.resolvePlaces([scope])).get(scope);
     return place !== undefined && PermissionRules.reach(loaded.subject, place) !== "none";
   });
+
+export const callerSees =
+  (principal: PrincipalLoader.Principal): Sees =>
+  (unit) =>
+    callerReaches(principal)(Access.unitScope(unit));
 
 const UNREACHABLE =
   "A unit starts after units of its own organisation that you can see, or units shared with it.";
@@ -321,12 +326,36 @@ const checkDependencies = Effect.fn("Units.checkDependencies")(function* (
   const current = yield* edges;
   const cycle = Deps.wouldCreateCycle(current, owner.unit, wanted);
   if (cycle !== undefined) {
+    const steps = yield* seenSteps(cycle, owner.unit, sees);
     return yield* Invalid.make({
       code: "dependency_cycle",
-      detail: `The start order would loop: ${Arr.join(cycle, " → ")}.`,
+      detail: `The start order would loop: ${Arr.join(steps, " → ")}.`,
     });
   }
   return wanted;
+});
+
+/**
+ * A loop's servers as the caller is told them: the one it edits and those `sees` allows by ID, and
+ * each run of the rest counted, as a loop may pass through another organisation's servers.
+ */
+const seenSteps = Effect.fn("Units.seenSteps")(function* (
+  cycle: ReadonlyArray<string>,
+  edited: Ids.UnitId,
+  sees: Sees,
+) {
+  const steps: Array<string> = [];
+  let hidden = 0;
+  for (const unit of cycle) {
+    if (unit === edited || (yield* sees(Ids.UnitId.make(unit)))) {
+      if (hidden > 0) steps.push(`${hidden} other server${hidden === 1 ? "" : "s"}`);
+      hidden = 0;
+      steps.push(unit);
+    } else {
+      hidden += 1;
+    }
+  }
+  return steps;
 });
 
 const writeDependencies = Effect.fn("Units.writeDependencies")(function* (

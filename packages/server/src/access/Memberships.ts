@@ -30,6 +30,7 @@ import { type Forbidden, InviteInvalid } from "./Errors.ts";
 import * as NodeAdmins from "./NodeAdmins.ts";
 import * as PermissionRules from "./PermissionRules.ts";
 import { type Place, touches } from "./Places.ts";
+import * as Policy from "./Policy.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import * as Roles from "./Roles.ts";
 import type { ActionTargets } from "./Targets.ts";
@@ -429,6 +430,47 @@ const placeOf = (
         path,
       };
 
+const ScopeRow = Schema.Struct({ scope: Access.Scope });
+
+/**
+ * Whether `viewer` could already find `person` through a read it is allowed: the people list, or
+ * the member list of a place where one of their memberships shows. That list shows a membership at,
+ * above or inside its place, so a list inside the membership's place shows it as well.
+ */
+const findable = Effect.fn("Memberships.findable")(function* (
+  viewer: Policy.Viewer,
+  person: Ids.PersonId,
+) {
+  const allows = (check: Policy.Check) =>
+    Effect.map(viewer.decide(check), (decision) => decision.status === "allow");
+  if (yield* allows({ action: "person.list", targets: {} })) return true;
+  const sql = yield* SqlClient.SqlClient;
+  // A list of the node's members is the people list, decided above.
+  const held = yield* sql`
+    SELECT scope FROM membership WHERE person_id = ${person} AND scope <> 'node'
+  `.pipe(Rows.all(ScopeRow));
+  const near: Array<Access.Scope> = [];
+  for (const { scope } of held) {
+    if ((yield* viewer.reach(scope)) !== "none") near.push(scope);
+  }
+  if (near.length === 0) return false;
+  const places = Arr.map(near, Access.parseScope);
+  const orgs = Arr.flatMap(places, (place) => (place.kind === "org" ? [place.id] : []));
+  const projects = Arr.flatMap(places, (place) => (place.kind === "project" ? [place.id] : []));
+  const inside = yield* sql`
+    SELECT 'project:' || p.id AS scope FROM project p
+    WHERE p.deleted_at IS NULL AND ${sql.in("p.organisation_id", orgs)}
+    UNION
+    SELECT 'unit:' || u.id AS scope FROM unit u JOIN project p ON p.id = u.project_id
+    WHERE u.deleted_at IS NULL AND p.deleted_at IS NULL
+      AND (${sql.in("p.organisation_id", orgs)} OR ${sql.in("p.id", projects)})
+  `.pipe(Rows.all(ScopeRow));
+  for (const scope of [...near, ...Arr.map(inside, (row) => row.scope)]) {
+    if (yield* allows({ action: "member.list", targets: { scope } })) return true;
+  }
+  return false;
+});
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const readDb = yield* ReadDb;
@@ -485,6 +527,13 @@ const make = Effect.gen(function* () {
         yield* sql`SELECT id FROM person WHERE id = ${person} AND deactivated_at IS NULL`.pipe(
           Rows.orNotFound(person),
         );
+        // A role given shows who holds it: an account the caller could not find is one that never
+        // was, so it joins through an invite.
+        const viewer = yield* Effect.flatMap(
+          PrincipalLoader.loadSubject(principal, now),
+          (loaded) => Policy.viewerOf(loaded, now),
+        );
+        if (!(yield* findable(viewer, person))) return yield* NotFound.make({ resource: person });
         const held = yield* sql`
           SELECT id FROM membership WHERE person_id = ${person} AND scope = ${scope}
         `.pipe(Rows.ids);

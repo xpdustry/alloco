@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 
+import { resourceChanged } from "#events/Drafts.ts";
 import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
@@ -108,6 +109,47 @@ const changed = Effect.fn("Shares.changed")(function* (
   return { result: share, events: [...rights, ...filed] };
 });
 
+const UnlinkedRow = Schema.Struct({ id: Ids.UnitId, revision: Schema.Int });
+
+/**
+ * Takes the receiver's servers off the start order of a server no longer shared with it, unless
+ * another live share still gives it that server: kept, the link would name a server the receiver
+ * cannot see, and keep its owner from deleting it. Each is told as an edit of its start order is.
+ */
+const unlink = Effect.fn("Shares.unlink")(function* (share: Access.Share, now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const receiver = share.receivingOrganisationId;
+  const units = yield* sql`
+    DELETE FROM unit_dependency
+    WHERE 'unit:' || starts_after_unit_id = ${share.scope}
+      AND unit_id IN (
+        SELECT u.id FROM unit u JOIN project p ON p.id = u.project_id
+        WHERE p.organisation_id = ${receiver}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM share s
+        WHERE s.scope = ${share.scope} AND s.receiving_organisation_id = ${receiver}
+          AND s.revoked_at IS NULL
+      )
+    RETURNING unit_id AS id
+  `.pipe(Rows.ids, Effect.map(Arr.map((row) => row.id)));
+  if (units.length === 0) return [];
+  const bumped = yield* sql`
+    UPDATE unit SET revision = revision + 1, updated_at = ${now}
+    WHERE ${sql.in("id", units)}
+    RETURNING id, revision
+  `.pipe(Rows.all(UnlinkedRow));
+  return Arr.map(bumped, (unit) =>
+    resourceChanged({
+      scope: Access.unitScope(unit.id),
+      resourceId: unit.id,
+      revision: unit.revision,
+      kind: "unit",
+      now,
+    }),
+  );
+});
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
 
@@ -171,8 +213,9 @@ const make = Effect.gen(function* () {
             RETURNING id
           `.pipe(Rows.orNotFound(resource)),
         );
-        const { events } = yield* changed(resource, proof.actor, now);
-        return { result: undefined, events: [...events, ...alerts] };
+        const { result: revoked, events } = yield* changed(resource, proof.actor, now);
+        const unlinked = yield* unlink(revoked, now);
+        return { result: undefined, events: [...events, ...alerts, ...unlinked] };
       }),
     );
 

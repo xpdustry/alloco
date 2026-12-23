@@ -177,9 +177,12 @@ export const backupClaims = (
   ];
 };
 
-/** A refusal for lack of disk space: nothing was written, and retries fail until space is freed. */
+/**
+ * A refusal for lack of disk space: nothing was written, and retries fail until space is freed.
+ * Whoever reads the operation reads it, so it says nothing of the host's disk.
+ */
 const noRoom = (refusal: DiskRoom.NoDiskRoom) =>
-  Effect.fail(StepRefused.make({ reason: refusal.message }));
+  Effect.fail(StepRefused.make({ reason: refusal.general }));
 
 const CopyInput = Schema.Struct({
   volumeId: Ids.VolumeId,

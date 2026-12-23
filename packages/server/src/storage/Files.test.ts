@@ -429,6 +429,45 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       ),
   );
 
+  it.effect(
+    "tells the host's free bytes, when it has no room for an upload, only to a reader of Node Health",
+    () =>
+      onNode(({ admin, org, unit }) =>
+        Effect.gen(function* () {
+          const files = yield* TestFiles.settling;
+          const host = yield* FakeHostControl;
+          const total = 200 * 1024 * MiB;
+          yield* host.setStorage(
+            VOLUMES,
+            Option.some({
+              availableBytes: MiB + reserveOf(total),
+              totalBytes: total,
+              blockBytes: 4096,
+              availableFiles: 10_000,
+              totalFiles: 13_000_000,
+            }),
+          );
+          const owner = yield* TestAccess.join(
+            admin,
+            "lena",
+            Access.orgScope(org),
+            Access.OWNER_ROLE_ID,
+          );
+          const upload = (principal: typeof admin) =>
+            Effect.flip(files.createUpload(principal, unit, "/data/big.bin", 8 * MiB));
+          const exact = yield* upload(admin);
+          assert.include(exact, { _tag: "Conflict", code: "node_disk_full" });
+          assert.include(exact.message, "reserved for the host");
+          const told = yield* upload(owner.principal);
+          assert.include(told, { _tag: "Conflict", code: "node_disk_full" });
+          assert.strictEqual(
+            told.message,
+            "Not enough disk space for this upload: it needs 8 MiB, more than the node has room for now. Free up space on the node and try again.",
+          );
+        }),
+      ),
+  );
+
   it.effect("refuses a save past the cap before writing on a node without quotas", () =>
     onNode(
       ({ admin, unit, volume, directory }) =>

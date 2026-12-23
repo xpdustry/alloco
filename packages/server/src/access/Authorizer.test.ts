@@ -406,10 +406,16 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
         Effect.gen(function* () {
           const users = yield* Users;
           const memberships = yield* Memberships;
-          const { lena } = yield* scene(world);
+          const { lena, paper } = yield* scene(world);
           const kim = yield* users.create(world.admin, {
             username: "kim",
             password: TestAccess.PASSWORD,
+          });
+          // A role inside her organisation is what lets Lena find Kim to give her another.
+          yield* memberships.grant(world.admin, {
+            person: kim.id,
+            scope: Access.unitScope(paper),
+            role: Access.VIEWER_ROLE_ID,
           });
           const inviter = yield* TestAccess.agent(lena, [
             ...VIEWER_ON(world.org),

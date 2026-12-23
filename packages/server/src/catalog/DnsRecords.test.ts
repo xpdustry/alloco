@@ -1,4 +1,4 @@
-import { type Gateway, Ids } from "@alloco/contract";
+import { Access, type Gateway, Ids } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -10,7 +10,7 @@ import * as Result from "effect/Result";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 
-import { refusal, select } from "#access/TestAccess.ts";
+import { join, refusal, select } from "#access/TestAccess.ts";
 import { EventBus } from "#events/EventBus.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
@@ -1056,6 +1056,37 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
 
         yield* domains.release(scene.admin, web.unit.id, zone.id);
         yield* direct(scene, game, "play.example.com", integration.id);
+      }),
+    );
+
+    it.effect(
+      "names another project's domain an overlap refuses only to whoever sees that project",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const game = yield* gameUnit(scene);
+        yield* direct(scene, game, "early.example.com", (yield* cloudflare(scene)).id);
+        const beta = yield* TestCatalog.otherOrg(scene, "beta");
+        const lena = yield* join(
+          scene.admin,
+          "lena",
+          Access.orgScope(beta.id),
+          Access.OWNER_ROLE_ID,
+        );
+        const theirs = yield* cloudflare(scene, beta.id, "example.com", OTHER_TOKEN, "Theirs");
+        const web = yield* TestCatalog.httpUnit(lena.principal, beta.id);
+        const refused = yield* Effect.flip(
+          domains.claim(lena.principal, web.unit.id, {
+            portId: web.port.id,
+            hostname: "*.example.com",
+            dnsIntegrationId: theirs.id,
+          }),
+        );
+        assert.include(refused, {
+          _tag: "Conflict",
+          code: "hostname_taken",
+          detail:
+            "*.example.com overlaps a domain held elsewhere on this node. Choose a different domain.",
+        });
       }),
     );
 

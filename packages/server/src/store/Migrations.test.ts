@@ -1505,4 +1505,84 @@ keyPatches:
       );
     }),
   );
+
+  it.effect(
+    "takes off the start order a server of another organisation that no live share gives",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 33);
+        const id = (prefix: string, n: number) => `${prefix}_${String(n).padStart(26, "0")}`;
+        const [acme, beta] = [id("org", 1), id("org", 2)];
+        const unit = (n: number, project: number) =>
+          `INSERT INTO unit (id, project_id, name, kind, bridge_ip, limits_json, wanted_state,
+             created_at, updated_at)
+           VALUES ('${id("unt", n)}', '${id("prj", project)}', 'u${n}', 'game', '10.200.0.${n + 1}',
+             '{}', 'stopped', 1, 1)`;
+        const share = (n: number, shared: number, revoked: string) =>
+          `INSERT INTO share (id, source_organisation_id, scope, receiving_organisation_id,
+             created_at, revoked_at)
+           VALUES ('${id("shr", n)}', '${acme}', 'unit:${id("unt", shared)}', '${beta}', 1,
+             ${revoked})`;
+        const after = (owner: number, dependency: number) =>
+          `INSERT INTO unit_dependency (unit_id, starts_after_unit_id)
+           VALUES ('${id("unt", owner)}', '${id("unt", dependency)}')`;
+        withFile(file, (db) => {
+          for (const [org, name] of [
+            [acme, "acme"],
+            [beta, "beta"],
+          ]) {
+            db.exec(`INSERT INTO organisation (id, name, created_at, updated_at)
+              VALUES ('${org}', '${name}', 1, 1)`);
+          }
+          for (const [project, org] of [
+            [1, acme],
+            [2, beta],
+          ] as const) {
+            db.exec(`INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
+              VALUES ('${id("prj", project)}', '${org}', 'p${project}', '10.20${project}.0.0/24',
+                1, 1)`);
+          }
+          // Acme's 1 and 2, beta's 3 and 4: 1 is shared with beta, 2 was and is no more.
+          for (const [n, project] of [
+            [1, 1],
+            [2, 1],
+            [3, 2],
+            [4, 2],
+          ] as const) {
+            db.exec(unit(n, project));
+          }
+          db.exec(share(1, 1, "NULL"));
+          db.exec(share(2, 2, "5"));
+          db.exec(after(3, 1));
+          db.exec(after(4, 2));
+          db.exec(after(2, 1));
+        });
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        assert.deepStrictEqual(
+          rowsOf(
+            file,
+            "SELECT unit_id, starts_after_unit_id FROM unit_dependency ORDER BY unit_id",
+          ),
+          [
+            { unit_id: id("unt", 2), starts_after_unit_id: id("unt", 1) },
+            { unit_id: id("unt", 3), starts_after_unit_id: id("unt", 1) },
+          ],
+          "a link within acme, and one a live share gives, stay",
+        );
+        assert.deepStrictEqual(
+          rowsOf(file, "SELECT id, revision FROM unit ORDER BY id"),
+          [
+            { id: id("unt", 1), revision: 1 },
+            { id: id("unt", 2), revision: 1 },
+            { id: id("unt", 3), revision: 1 },
+            { id: id("unt", 4), revision: 2 },
+          ],
+          "an edit made over the old start order is stale",
+        );
+      }),
+  );
 });

@@ -31,11 +31,11 @@ import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as Repeats from "#ops/Repeats.ts";
 import * as Steps from "#ops/Steps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import { Conflict, NotFound } from "#store/Errors.ts";
+import { NotFound } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
-import { DiskRoom } from "../DiskRoom.ts";
+import { DiskRoom, refusedFor } from "../DiskRoom.ts";
 import { UploadRejected } from "../Errors.ts";
 import { Volumes } from "../Volumes.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
@@ -393,6 +393,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
    * the upload row commits, preventing concurrent saves or uploads from double-spending quota.
    */
   const stage = Effect.fn("Files.stageUpload")(function* (
+    principal: Principal,
     located: Located,
     unit: Ids.UnitId,
     path: string,
@@ -411,7 +412,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
     // Parts stage outside the volume's quota, so check host disk room before reserving.
     yield* room.admit("this upload", [{ path: uploadsRoot, bytes: totalBytes }]).pipe(
       Effect.catchTags({
-        NoDiskRoom: (refusal) => Conflict.make({ code: "node_disk_full", detail: refusal.message }),
+        NoDiskRoom: refusedFor(authorizer, principal),
       }),
     );
     const id = yield* Ids.make("upl");
@@ -458,7 +459,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
         yield* notRoot(located);
         const proof = yield* authorizeAt(principal, located);
         yield* checkParent(located);
-        const { row, now } = yield* stage(located, unit, path, totalBytes, base);
+        const { row, now } = yield* stage(principal, located, unit, path, totalBytes, base);
         return yield* authorizer.record(proof, () =>
           SqlClient.SqlClient.use((sql) =>
             Effect.as(
