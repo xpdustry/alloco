@@ -1,7 +1,6 @@
 // The panel's Imprimé print (packages/panel/src/ui/Imprime.tsx), scattered along a card's edges.
 import * as NodeFS from "node:fs";
 
-export type Palette = "obsidian" | "bissap" | "braise" | "lagune";
 type Dye = "light" | "mid" | "deep" | "shade";
 export type Inks = Record<Dye | "ink" | "background", string>;
 
@@ -21,20 +20,16 @@ const variables = (source: string, selector: string): Record<string, string> => 
   );
 };
 
-/** A palette's page colour and print inks, read from the panel so a re-shoot follows its theme. */
-export const inksOf = (palette: Palette): Inks => {
-  const imprime = NodeFS.readFileSync(new URL("ui/imprime.css", STYLES), "utf8");
-  const palettes = NodeFS.readFileSync(new URL("styles/palettes.css", STYLES), "utf8");
-  // Deep Obsidian and Braise keep the default inks in imprime.css.
-  const own = palette === "obsidian" ? {} : variables(palettes, `[data-imprime="${palette}"]`);
-  const all = { ...variables(imprime, ":root"), ...own };
+/** Deep Obsidian's print inks, read from the panel so a re-shoot follows its theme. */
+export const obsidianInks = (): Inks => {
+  const all = variables(NodeFS.readFileSync(new URL("ui/imprime.css", STYLES), "utf8"), ":root");
   const read = (name: string) => {
     const value = all[name];
-    if (value === undefined) throw new Error(`No --${name} for ${palette}`);
+    if (value === undefined) throw new Error(`No --${name} in imprime.css`);
     return value;
   };
   return {
-    background: palette === "obsidian" ? "#000" : read("background"),
+    background: "#000",
     ink: read("print-ink"),
     light: read("print-light"),
     mid: read("print-mid"),
@@ -87,11 +82,8 @@ export interface Card {
 }
 
 /**
- * Cuts crowding every edge of a card, bigger and deeper towards its corners. With `chunk`, only
- * the top-right and bottom-left corners keep their print, filled in and ragged, out to about
- * that radius.
- */
-export const crust = (inks: Inks, card: Card, seed: number, chunk?: number) => {
+ * Cuts crowding every edge of a card, bigger and deeper towards its corners. */
+export const crust = (inks: Inks, card: Card, seed: number) => {
   const next = random(seed * 17 + 11);
   const pick = <A>(items: readonly A[]) => items[Math.floor(next() * items.length)] as A;
   const dyes: readonly Dye[] = ["shade", "deep", "mid", "light", "deep", "mid", "shade"];
@@ -143,35 +135,5 @@ export const crust = (inks: Inks, card: Card, seed: number, chunk?: number) => {
       }
     }
   }
-  if (chunk === undefined) return cuts.map((cut) => slice(inks, cut)).join("");
-
-  const corners = [
-    [x1, y0],
-    [x0, y1],
-  ] as const;
-  for (const [cx, cy] of corners) {
-    for (let i = 0; i < 14; i++) {
-      const angle = (next() * Math.PI) / 2;
-      const radius = next() * chunk * 0.55;
-      const size = 70 + next() * 60;
-      const px = cx + (cx === x1 ? -1 : 1) * Math.cos(angle) * radius;
-      const py = cy + (cy === y0 ? 1 : -1) * Math.sin(angle) * radius;
-      cuts.push([
-        px - size / 2,
-        py - size / 2,
-        size,
-        Math.floor(next() * 4),
-        pick(dyes),
-        7 + Math.floor(next() * 6),
-        next() < 0.25,
-        (next() - 0.5) * 10,
-      ]);
-    }
-  }
-  // Each cut gets its own reach, so the chunks end in a ragged line instead of an arc.
-  const kept = cuts.filter(([x, y, size]) => {
-    const reach = chunk * (0.7 + random(Math.round(x * 7 + y))() * 0.45);
-    return corners.some(([cx, cy]) => Math.hypot(x + size / 2 - cx, y + size / 2 - cy) < reach);
-  });
-  return kept.map((cut) => slice(inks, cut)).join("");
+  return cuts.map((cut) => slice(inks, cut)).join("");
 };

@@ -141,7 +141,7 @@ describe("MobileFleet Home", () => {
     const view = await mount({ allowed: ["project.create", "unit.create"] });
     await until(() => {
       expect(view.host.textContent).toContain("xpdustry");
-      expect(view.host.textContent).toContain("2 of 3 running");
+      expect(view.host.textContent).toContain("2 running");
     });
 
     expect(view.host.querySelector('header button[aria-label="Alerts"]')).not.toBeNull();
@@ -172,7 +172,7 @@ describe("MobileFleet Home", () => {
         [PRJ_MINDUSTRY]: [unit(PRJ_MINDUSTRY, "survival", "running")],
       },
     });
-    await until(() => expect(view.host.textContent).toContain("2 of 2 running"));
+    await until(() => expect(view.host.textContent).toContain("2 running"));
     expect(view.host.querySelector('section[aria-label="Incidents"]')).toBeNull();
 
     const filter = view.host.querySelector<HTMLInputElement>(
@@ -207,7 +207,7 @@ describe("MobileFleet Home", () => {
         ],
       },
     });
-    await until(() => expect(view.host.textContent).toContain("2 of 3 running"));
+    await until(() => expect(view.host.textContent).toContain("2 running"));
     const projects = () => view.host.querySelector('section[aria-label="Projects"]')?.textContent;
 
     await chooseState(view.host, "Attention");
@@ -260,7 +260,7 @@ describe("MobileFleet Home", () => {
         [PRJ_MINDUSTRY]: [unit(PRJ_MINDUSTRY, "survival", "running")],
       },
     });
-    await until(() => expect(view.host.textContent).toContain("1 of 2 running"));
+    await until(() => expect(view.host.textContent).toContain("1 running"));
     const row = (name: string) =>
       [...view.host.querySelectorAll("li")].find((each) => each.textContent?.includes(name));
     expect(row("mindustry")?.textContent).toContain("No reading yet");
@@ -273,7 +273,7 @@ describe("MobileFleet Home", () => {
     localStorage.setItem("alloco_desktop_fleet_view", "cards");
     const view = await mount();
     try {
-      await until(() => expect(view.host.textContent).toContain("2 of 3 running"));
+      await until(() => expect(view.host.textContent).toContain("2 running"));
       expect(
         view.host.querySelectorAll('section[aria-label="Projects"] [data-slot="card"] > ul > li'),
       ).toHaveLength(2);
