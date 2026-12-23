@@ -100,3 +100,10 @@ export const migrationsThrough = (id: number) =>
 export const LATEST_MIGRATION = Math.max(
   ...Object.keys(MIGRATIONS).map((key) => Number.parseInt(key, 10)),
 );
+
+/**
+ * The oldest schema this build upgrades, and the release that ships it: upgrades from older ones
+ * are no longer tested, so preflight refuses them. At a release, raise both to the release every
+ * node already runs, normally the one before it. Fresh installs run every migration all the same.
+ */
+export const UPGRADE_FLOOR = { schema: 30, release: "v2026.12.12" } as const;

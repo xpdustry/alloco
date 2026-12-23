@@ -171,6 +171,14 @@ export const vet = Effect.fn("Preflight.vet")(function* (options: {
       fix: `run the alloco version that wrote it, or \`${RESTORE}\` with a backup this version took`,
     });
   }
+  const floor = StoreSchema.UPGRADE_FLOOR;
+  if (inspection.installationId !== null && inspection.schemaVersion < floor.schema) {
+    problems.push({
+      code: "schema-older",
+      what: `the database has schema version ${inspection.schemaVersion}, older than the ${floor.schema} of ${floor.release}, the oldest this alloco upgrades: an alloco before ${floor.release} wrote it`,
+      fix: `install alloco ${floor.release} first and start it once so it upgrades the database, then install this version`,
+    });
+  }
   if (inspection.installationId === null) {
     problems.push({
       code: "database-not-alloco",

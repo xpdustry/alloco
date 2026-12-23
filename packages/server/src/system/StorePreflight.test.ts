@@ -15,7 +15,7 @@ import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
 import * as Preflight from "#store/Preflight.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import { LATEST_MIGRATION } from "#store/Schema.ts";
+import { LATEST_MIGRATION, UPGRADE_FLOOR } from "#store/Schema.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BootGuard from "./BootGuard.ts";
@@ -73,6 +73,15 @@ const damages: ReadonlyArray<
         `INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${LATEST_MIGRATION + 1}, 'future')`,
       ),
     "schema-newer",
+  ],
+  [
+    "older than the oldest this alloco upgrades",
+    (file) =>
+      withSqlite(
+        file,
+        `DELETE FROM effect_sql_migrations WHERE migration_id >= ${UPGRADE_FLOOR.schema}`,
+      ),
+    "schema-older",
   ],
   [
     "not an alloco database",

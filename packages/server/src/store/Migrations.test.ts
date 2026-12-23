@@ -10,15 +10,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as Preflight from "./Preflight.ts";
-import { LATEST_MIGRATION } from "./Schema.ts";
+import { LATEST_MIGRATION, UPGRADE_FLOOR } from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
 
-/**
- * The oldest schema an upgrade is tested from: v2026.12.12's, the oldest release still running.
- * At a release, raise it to the schema that release ships and drop the tests below for
- * migrations at or under it. Fresh installs run every migration all the same.
- */
-const FLOOR = 30;
+/** The oldest schema an upgrade starts from: see `UPGRADE_FLOOR` to raise it. */
+const FLOOR = UPGRADE_FLOOR.schema;
 
 /** What a role holds, as it is stored. */
 const decodePermissions = Schema.decodeUnknownEffect(

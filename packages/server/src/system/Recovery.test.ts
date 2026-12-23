@@ -21,6 +21,7 @@ import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as IdCounter from "#store/IdCounter.ts";
 import * as Offline from "#store/Offline.ts";
 import * as Preflight from "#store/Preflight.ts";
+import { UPGRADE_FLOOR } from "#store/Schema.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BootGuard from "./BootGuard.ts";
@@ -711,15 +712,19 @@ describe("recover restore-db", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const { dataDir, backupsDir, backupId } = yield* seeded;
-      // Its migrations unrecorded, the backup reads as older than this alloco: 0001 runs again.
+      // Its migrations past the floor unrecorded, the backup reads as older than this alloco:
+      // the first of them runs again.
       const older = `${backupsDir}/older.db`;
       yield* fs.copyFile(`${backupsDir}/${backupId}.db`, older);
       yield* Offline.transact(
         older,
-        SqlClient.SqlClient.use((sql) => sql`DELETE FROM effect_sql_migrations`),
+        SqlClient.SqlClient.use(
+          (sql) =>
+            sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${UPGRADE_FLOOR.schema}`,
+        ),
       );
       const inspected = yield* Preflight.vet({ file: older, depth: "quick" });
-      assert.strictEqual(inspected.inspection?.schemaVersion, 0);
+      assert.strictEqual(inspected.inspection?.schemaVersion, UPGRADE_FLOOR.schema);
       const before = yield* sha256Of(`${dataDir}/alloco.db`);
       const failed = yield* Effect.flip(
         Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: older }),
