@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import * as KeyedLock from "./KeyedLock.ts";
+import * as Lease from "./Lease.ts";
 import * as LockOrder from "./LockOrder.ts";
 
 interface Shape {
@@ -30,7 +30,7 @@ export class VolumeStartLocks extends Context.Service<VolumeStartLocks, Shape>()
 ) {}
 
 const make = Effect.gen(function* () {
-  const locks = KeyedLock.make<string>({ lock: LockOrder.Locks.volumeStart });
+  const locks = Lease.keyed(LockOrder.Locks.volumeStart);
   const holding = new Set<string>();
   const waiters = new Map<string, number>();
   const waiting = yield* SubscriptionRef.make<ReadonlyArray<string>>([]);
