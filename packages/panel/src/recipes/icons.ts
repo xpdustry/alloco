@@ -34,6 +34,7 @@ import { type Category, categoryOf, recipeTerms } from "./categories.ts";
 import mindustry from "./marks/mindustry.webp?no-inline";
 import palworld from "./marks/palworld.webp?no-inline";
 import papermc from "./marks/papermc.svg?no-inline";
+import postgresql from "./marks/postgresql.svg?no-inline";
 import satisfactory from "./marks/satisfactory.webp?no-inline";
 import terraria from "./marks/terraria.webp?no-inline";
 import velocity from "./marks/velocity.svg?no-inline";
@@ -78,7 +79,13 @@ export const RECIPE_ICONS: ReadonlyArray<Named> = [
   { id: "palworld", label: "Palworld", tone: "plain", mark: { image: palworld, fit: "tile" } },
   // PaperMC's terms for both of its logos: no recolouring, so they are files, not `BrandIcons`.
   { id: "paper", label: "Paper", tone: "plain", mark: { image: papermc, fit: "round" } },
-  { id: "postgresql", label: "PostgreSQL", tone: "light", mark: { brand: "postgresql" } },
+  // The Slonik's own colour form, unmodified, as the PostgreSQL trademark policy asks.
+  {
+    id: "postgresql",
+    label: "PostgreSQL",
+    tone: "plain",
+    mark: { image: postgresql, fit: "round" },
+  },
   {
     id: "satisfactory",
     label: "Satisfactory",
