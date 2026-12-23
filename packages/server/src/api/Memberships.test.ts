@@ -4,10 +4,20 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 
-import { ADMIN } from "#access/TestAccess.ts";
+import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { answersProblem, as, bodyAs, inviteBob, PASSWORD, signIn, withSeed } from "./TestHttp.ts";
+import {
+  answersProblem,
+  as,
+  bodyAs,
+  elsewhere,
+  inviteBob,
+  jsonText,
+  PASSWORD,
+  signIn,
+  withSeed,
+} from "./TestHttp.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) => {
   describe("GET /v1/memberships?scope=", () => {
@@ -204,6 +214,69 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
         yield* answersProblem(
           send.get(`/v1/memberships?scope=${Access.unitScope(first.id)}`, dot),
           403,
+        );
+      }),
+    );
+  });
+
+  describe("POST /v1/memberships for an existing account", () => {
+    it.effect(
+      "takes only an account the caller could already find, and answers any other as one that never was",
+      withSeed(function* ({ send, cookie, first }) {
+        const other = yield* elsewhere(send, cookie);
+        const onOther = Access.orgScope(other.org.id);
+        yield* inviteBob(send, cookie, onOther, Access.OWNER_ROLE_ID);
+        const cid = yield* inviteBob(
+          send,
+          cookie,
+          Access.unitScope(first.id),
+          Access.VIEWER_ROLE_ID,
+          "cid",
+        );
+        const dot = yield* inviteBob(
+          send,
+          cookie,
+          Access.unitScope(other.unit.id),
+          Access.VIEWER_ROLE_ID,
+          "dot",
+        );
+        const bob = yield* signIn(send, "bob");
+        const grant = (personId: string, who: string) =>
+          send.post("/v1/memberships", who, {
+            personId,
+            scope: onOther,
+            roleId: Access.VIEWER_ROLE_ID,
+          });
+
+        // Cid is in xpdustry only: Bob, owning elsewhere, finds them in no list he may read.
+        const hidden = yield* grant(cid.person.id, bob);
+        const missing = yield* grant(`per_${NOWHERE}`, bob);
+        yield* answersProblem(Effect.succeed(hidden), 404);
+        // Each answer names its own request.
+        const body = (sent: typeof hidden) =>
+          Effect.map(jsonText(sent.json), (text) => text.replace(/"instance":"[^"]*"/u, ""));
+        assert.strictEqual(
+          (yield* body(hidden)).replaceAll(cid.person.id, `per_${NOWHERE}`),
+          yield* body(missing),
+          "a hidden account is answered as one that never was",
+        );
+        // Dot is on a server of elsewhere, so in its member list; the admin lists every account.
+        const moved = yield* grant(dot.person.id, bob).pipe(bodyAs(Access.Membership));
+        assert.strictEqual(moved.person.username, "dot");
+        yield* grant(cid.person.id, cookie).pipe(bodyAs(Access.Membership));
+
+        const listed = yield* send
+          .get(`/v1/memberships?scope=${onOther}`, cookie)
+          .pipe(bodyAs(Access.MembershipList));
+        assert.deepStrictEqual(
+          Arr.map(listed.memberships, (each) => [each.person.username, each.scope]),
+          [
+            ["bob", onOther],
+            ["cid", onOther],
+            ["dot", onOther],
+            ["dot", Access.unitScope(other.unit.id)],
+          ],
+          "only the admin's grant made cid a member",
         );
       }),
     );
