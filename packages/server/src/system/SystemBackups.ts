@@ -133,10 +133,19 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     .makeDirectory(destination.root, { recursive: true, mode: PRIVATE_DIRECTORY })
     .pipe(Effect.mapError(failed));
 
-  const readManifest = Effect.fn("SystemBackups.readManifest")(function* (key: string) {
-    const bytes = yield* Stream.mkUint8Array(store.get(destination, key));
-    return yield* decodeManifest(new TextDecoder().decode(bytes));
-  }, Effect.mapError(failed));
+  /**
+   * Reads without the backup lock, so a list never waits behind a backup: a manifest pruned or
+   * deleted since the listing named it is as if never listed.
+   */
+  const readManifest = Effect.fn("SystemBackups.readManifest")(
+    function* (key: string) {
+      const bytes = yield* Stream.mkUint8Array(store.get(destination, key));
+      const manifest = yield* decodeManifest(new TextDecoder().decode(bytes));
+      return Option.some(manifest);
+    },
+    Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }),
+    Effect.mapError(failed),
+  );
 
   const manifests = Effect.gen(function* () {
     const exists = yield* fs.exists(destination.root).pipe(Effect.mapError(failed));
@@ -147,7 +156,8 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     const objects = yield* store.list(destination).pipe(Effect.mapError(failed));
     const present = new Set(Arr.map(objects, (object) => object.key));
     const keys = Arr.filter([...present], isManifestKey);
-    const found = yield* Effect.forEach(keys, readManifest, { concurrency: 4 });
+    const read = yield* Effect.forEach(keys, readManifest, { concurrency: 4 });
+    const found = Arr.getSomes(read);
     // Omit manifests whose backing archive is missing so callers only see restorable backups.
     const whole = Arr.filter(found, (manifest) => present.has(manifest.object));
     const orphaned = Arr.filter(found, (manifest) => !present.has(manifest.object));
