@@ -1,7 +1,8 @@
 /**
  * What the event stream promises a screen, checked against a fake node whose every read answers
- * with the cursor it was read at: once the events, reads and clicks stop, every query on screen
- * holds data read at or after the newest event aimed at it, and no Load more is lost.
+ * with the cursor it was read at and data that depends on the events aimed at it: once the events,
+ * reads and clicks stop, every query on screen holds what the node holds now (or a refusal read
+ * after the newest event aimed at it), and no Load more is lost.
  */
 import {
   InfiniteQueryObserver,
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "./client.ts";
 import { applyEvent } from "./events.ts";
 import { keys } from "./keys.ts";
+import { ProblemError, refused } from "./problem.ts";
 import { aimAt, SPELL_MS } from "./sync.ts";
 
 const UNIT = "unt_01";
@@ -62,8 +64,14 @@ const eventOf = (
   kind: Kind,
   seq: number,
   pathed = true,
+  epoch = 1,
 ): Extract<Schemas["Event"], { readonly id: string }> => {
-  const common = { id: `b1:${seq}`, at: AT, revision: null, ...(pathed ? { path: PATH } : {}) };
+  const common = {
+    id: `b${epoch}:${seq}`,
+    at: AT,
+    revision: null,
+    ...(pathed ? { path: PATH } : {}),
+  };
   switch (kind) {
     case "unit.state":
       return {
@@ -103,32 +111,59 @@ interface Read {
   /** The node's newest event when the request left: its answer is read at or after it. */
   readonly from: number;
   readonly answer: (at: number) => void;
+  /** Fails it as read at `at`: 0 for a cut connection, 503 for a node in trouble, 404 for a refusal. */
+  readonly fail: (status: number, at: number) => void;
+}
+
+/** A failed read, which says when the node read it. */
+class Failed extends ProblemError {
+  readonly readAt: number;
+  constructor(status: number, readAt: number) {
+    super(undefined, status);
+    this.readAt = readAt;
+  }
 }
 
 interface Page {
   readonly cursor?: string;
   /** When the fake node read it, whether or not the answer says so. */
   readonly readAt: number;
+  /** How many of the events aimed at the view it holds: what a screen would show. */
+  readonly version: number;
   readonly page: number;
   readonly nextBefore: number | null;
 }
 
 /** A node, a panel's query cache and the observers of the views on its screen. */
 const panel = () => {
+  // As the panel's client: a refusal is final, anything else is tried twice more.
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
+    defaultOptions: {
+      queries: {
+        retry: (count, error) => !refused(error) && count < 2,
+        retryDelay: 10,
+        staleTime: 15_000,
+      },
+    },
   });
-  /** `clicked`: reads Load more cut short, as it does a refetch in flight to read its page. */
-  const node = { seq: 1, aborted: 0, clicked: 0, requests: 0 };
+  /**
+   * `clicked`: reads Load more cut short, as it does a refetch in flight to read its page. `left`:
+   * reads cut short by leaving their view. Every other abort would be the stream's doing.
+   */
+  const node = { seq: 1, epoch: 1, aborted: 0, clicked: 0, left: 0, requests: 0 };
   const waiting: Array<Read> = [];
   const newest = new Map<View, number>();
+  /** The events aimed at each view, by sequence: what its data depends on. */
+  const changes = new Map<View, Array<number>>();
+  const versionOf = (view: View, at: number) =>
+    (changes.get(view) ?? []).filter((seq) => seq <= at).length;
   const clicks = new Map<View, number>();
   const observers = new Map<View, QueryObserver<Page>>();
   const lists = new Map<
     View,
     InfiniteQueryObserver<Page, Error, { pages: Array<Page> }, QueryKey, number>
   >();
-  const stops: Array<() => void> = [];
+  const stops = new Map<View, () => void>();
 
   const drop = (read: Read) => {
     const at = waiting.indexOf(read);
@@ -148,11 +183,13 @@ const panel = () => {
           from: node.seq,
           answer: (at) =>
             resolve({
-              ...(CURSORLESS.has(view) ? {} : { cursor: `b1:${at}` }),
+              ...(CURSORLESS.has(view) ? {} : { cursor: `b${node.epoch}:${at}` }),
               readAt: at,
+              version: versionOf(view, at),
               page,
               nextBefore: page < PAGES ? page + 1 : null,
             }),
+          fail: (status, at) => reject(new Failed(status, at)),
         };
         waiting.push(read);
         // A list's pages share one signal: only a read still out is cut short.
@@ -176,19 +213,56 @@ const panel = () => {
         },
       );
       lists.set(view, list);
-      stops.push(list.subscribe(() => undefined));
+      stops.set(
+        view,
+        list.subscribe(() => undefined),
+      );
     } else {
       const observer = new QueryObserver<Page>(client, { queryKey: key, queryFn: ask(view) });
       observers.set(view, observer);
-      stops.push(observer.subscribe(() => undefined));
+      stops.set(
+        view,
+        observer.subscribe(() => undefined),
+      );
     }
+  };
+
+  /** Leaves the view, as switching filters or screens does: its fetch is cut short. */
+  const unmount = (view: View) => {
+    // Leaving drops a page still loading: the click is gone with the view.
+    clicks.delete(view);
+    const before = node.aborted;
+    stops.get(view)?.();
+    node.left += node.aborted - before;
+    stops.delete(view);
+    observers.delete(view);
+    lists.delete(view);
+  };
+
+  /** The node stops and starts again: reads out are cut, a new boot numbers on, the stream resets. */
+  const reboot = () => {
+    for (const read of waiting.slice()) {
+      drop(read);
+      read.fail(0, read.from);
+    }
+    node.epoch += 1;
+    for (const view of NAMES) newest.set(view, node.seq);
+    applyEvent(
+      client,
+      "reset",
+      { type: "reset", data: { reason: "boot_epoch_mismatch", buildId: "same" } },
+      () => false,
+    );
   };
 
   /** `heard`: the event of a commit the node already made, rather than of a new one. */
   const emit = (kind: Kind, pathed = true, heard = false) => {
     if (!heard) node.seq += 1;
-    for (const view of AIMED[kind]) newest.set(view, node.seq);
-    const event = eventOf(kind, node.seq, pathed);
+    for (const view of AIMED[kind]) {
+      newest.set(view, node.seq);
+      changes.set(view, [...(changes.get(view) ?? []), node.seq]);
+    }
+    const event = eventOf(kind, node.seq, pathed, node.epoch);
     applyEvent(client, event.type, event);
   };
 
@@ -199,15 +273,24 @@ const panel = () => {
     const result = list.getCurrentResult();
     if (!result.hasNextPage || result.isFetchingNextPage || result.data === undefined) return false;
     clicks.set(view, Math.max(clicks.get(view) ?? 1, result.data.pages.length + 1));
-    // The observer hears of a fetch a tick late: the query knows at once.
-    if (client.getQueryState(VIEWS[view].key)?.fetchStatus === "fetching") node.clicked += 1;
+    // What the click itself cuts short, as it does a refetch in flight.
+    const before = node.aborted;
     void list.fetchNextPage();
+    node.clicked += node.aborted - before;
     return true;
   };
 
   const land = async (read: Read, at: number) => {
     drop(read);
     read.answer(at);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  const fail = async (read: Read, status: number, at: number) => {
+    // A page that fails shows its failure, not the page asked for.
+    if (read.page > 1) clicks.delete(read.view);
+    drop(read);
+    read.fail(status, at);
     await vi.advanceTimersByTimeAsync(0);
   };
 
@@ -222,17 +305,31 @@ const panel = () => {
     throw new Error("the panel never stops reading");
   };
 
-  const cursorsOf = (view: View): ReadonlyArray<number> => {
+  const pagesOf = (view: View): ReadonlyArray<Page> => {
     const list = lists.get(view)?.getCurrentResult().data;
     const one = observers.get(view)?.getCurrentResult().data;
-    const pages = list === undefined ? (one === undefined ? [] : [one]) : list.pages;
-    return pages.map((page) => page.readAt);
+    return list === undefined ? (one === undefined ? [] : [one]) : list.pages;
   };
+  const cursorsOf = (view: View) => pagesOf(view).map((page) => page.readAt);
+  const versionsOf = (view: View) => pagesOf(view).map((page) => page.version);
 
   /** Every view on screen read at or past the newest event aimed at it, with every page asked for. */
   const problems = () => {
     const found: Array<string> = [];
     for (const view of mounted()) {
+      const wantedAt = newest.get(view) ?? 0;
+      const result = (lists.get(view) ?? observers.get(view))?.getCurrentResult();
+      // A refusal is the node's word only if it was read after the newest event aimed at the view.
+      if (result?.status === "error") {
+        const readAt = result.error instanceof Failed ? result.error.readAt : -1;
+        if (readAt < wantedAt) found.push(`${view} refused at ${readAt}, behind event ${wantedAt}`);
+        continue;
+      }
+      const shown = versionsOf(view);
+      const now = versionOf(view, node.seq);
+      if (shown.some((version) => version !== now)) {
+        found.push(`${view} shows changes ${shown.join(",")} of ${now}`);
+      }
       const cursors = cursorsOf(view);
       const oldest = Math.min(...cursors);
       const wanted = newest.get(view) ?? 0;
@@ -249,7 +346,7 @@ const panel = () => {
   const mounted = () => [...observers.keys(), ...lists.keys()];
 
   const end = () => {
-    for (const stop of stops) stop();
+    for (const stop of stops.values()) stop();
     client.clear();
   };
 
@@ -259,6 +356,9 @@ const panel = () => {
     waiting,
     mounted,
     mount,
+    unmount,
+    reboot,
+    fail,
     emit,
     click,
     land,
@@ -399,26 +499,74 @@ const STEPS: ReadonlyArray<readonly [number, (screen: Screen, next: () => number
   ],
   [10, (screen, next) => mapped(pick(next, screen.mounted()), screen.click)],
   [15, (_, next) => vi.advanceTimersByTimeAsync(Math.floor(next() * 150))],
+  // Leaving a view, as switching filters does: a mount later comes back to it.
+  [5, (screen, next) => mapped(pick(next, screen.mounted()), screen.unmount)],
+  // A read failing, read at any moment since its request: a node in trouble, or a refusal.
+  [
+    8,
+    (screen, next) =>
+      mapped(pick(next, screen.waiting), (read) =>
+        screen.fail(
+          read,
+          next() < 0.5 ? 503 : 404,
+          read.from + Math.floor(next() * (screen.node.seq - read.from + 1)),
+        ),
+      ),
+  ],
+  [1, (screen) => screen.reboot()],
 ];
+const WEIGHT = STEPS.reduce((total, [weight]) => total + weight, 0);
 
 const mapped = <T>(value: T | undefined, f: (value: T) => unknown) =>
   value === undefined ? undefined : f(value);
 
-/** One random story: mounts, events, answers read at any moment since their request, clicks, time. */
+/**
+ * One random story: mounts and leaves, events, answers and failures read at any moment since their
+ * request, clicks, time, and now and then a reboot.
+ */
 const play = async (seed: number) => {
   const next = random(seed);
   const screen = panel();
   for (let step = 0; step < 60; step += 1) {
-    let roll = next() * 100;
+    let roll = next() * WEIGHT;
     const chosen = STEPS.find(([weight]) => (roll -= weight) < 0) ?? STEPS[0];
     if (chosen !== undefined) await chosen[1](screen, next);
   }
   await screen.settle();
   const found = screen.problems();
-  const { aborted, clicked, requests } = screen.node;
+  const { aborted, clicked, left, requests } = screen.node;
   screen.end();
-  return { found, aborted: aborted - clicked, requests };
+  return { found, aborted: aborted - clicked - left, requests };
 };
+
+describe("a view left or refused while an event is owed", () => {
+  it("reads a list again when it comes back after being left during Load more and an event", async () => {
+    const screen = panel();
+    screen.mount("operations");
+    await screen.settle();
+    expect(screen.click("operations")).toBe(true);
+    screen.emit("operation.changed");
+    // Switching filters before the page lands cuts it short and puts the list back as it was.
+    screen.unmount("operations");
+    await vi.advanceTimersByTimeAsync(1000);
+    screen.mount("operations");
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    screen.end();
+  });
+
+  it("reads once more a refusal whose read predates the event that came while it was out", async () => {
+    const screen = panel();
+    screen.mount("files");
+    const first = screen.waiting[0];
+    // Another client creates the folder after the read and before its 404 arrives.
+    screen.emit("operation.changed");
+    if (first !== undefined) await screen.fail(first, 404, first.from);
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    screen.end();
+  });
+});
 
 describe("a change made here, then heard on the stream", () => {
   it("reads the list once when the change is answered before its event", async () => {
@@ -554,6 +702,6 @@ describe("any interleaving of events, reads and clicks", () => {
       aborts += aborted;
     }
     expect(failures.slice(0, 5)).toEqual([]);
-    expect(aborts, "no read is cut short but by Load more").toBe(0);
+    expect(aborts, "no read is cut short but by Load more or leaving").toBe(0);
   });
 });

@@ -152,8 +152,19 @@ const listen = (client: QueryClient, follower: Follower) => {
     if (event.type === "removed") return settle(follower, event.query);
     if (event.type !== "updated") return;
     const { action } = event;
-    // The next read starts after every aim so far.
-    if (action.type === "error") Object.assign(wanted, { blindEarly: false, eventEarly: false });
+    // A fetch cut short as its last screen left puts the data back as it was before: what was
+    // aimed is still owed, so it reads again now, or when it next shows.
+    if (action.type === "setState" && event.query.state.fetchStatus === "idle") {
+      return void reread(client, new Set([event.query]));
+    }
+    if (action.type === "error") {
+      // A failure read before the aim, such as a 404 for a folder made meanwhile, may predate
+      // it: read once more, and take the next failure as the node's word.
+      const early = wanted.blindEarly || wanted.eventEarly;
+      Object.assign(wanted, { blindEarly: false, eventEarly: false });
+      if (early) void reread(client, new Set([event.query]));
+      return;
+    }
     // A write from a mutation's answer is not a read: the fetch it may sit on lands later.
     if (action.type !== "success" || action.manual === true) return;
     const paged = event.query.state.fetchMeta?.fetchMore !== undefined;
