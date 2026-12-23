@@ -12,6 +12,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 
 import * as Attached from "./Attached.ts";
@@ -122,6 +123,19 @@ describe("Background", () => {
 });
 
 describe("Spans.services", () => {
+  it("neither background work nor a saved context keeps a lease", () => {
+    const lock = Lease.keyed(LockOrder.Locks.unit);
+    const forked = lock.withKey<string, Fiber.Fiber<string>, never>("a", (a) =>
+      // @ts-expect-error -- a detached fiber may run after the key is released.
+      // @effect-diagnostics-next-line missingEffectContext:off
+      Background.forkDetach()(a.value),
+    );
+    const capture = Spans.services<Lease.Lifetime>();
+    // @ts-expect-error -- a saved context cannot provide the lock again.
+    const replay: Effect.Effect<Context.Context<Lease.Lifetime>, never, Lease.Lifetime> = capture;
+    assert.isTrue([forked, replay].every(Effect.isEffect));
+  });
+
   class Greeting extends Context.Service<Greeting, string>()("test/fibers/Greeting") {}
 
   it.effect("captures the services, without the span or the locks held where it is captured", () =>

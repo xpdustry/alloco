@@ -53,7 +53,7 @@ import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
-import * as KeyedLock from "#locks/KeyedLock.ts";
+import * as Lease from "#locks/Lease.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as Metrics from "#observability/Metrics.ts";
@@ -147,6 +147,8 @@ type StartFailure =
   | BudgetExceeded
   | OperationBusy
   | SqlError.SqlError;
+
+type LockedUnit<S> = Lease.Locked<typeof LockOrder.Locks.unit, Ids.UnitId, S>;
 
 type PowerFailure = ReadFailure<Forbidden | NotFound> | RunFailure<StartFailure> | StartFailure;
 
@@ -509,7 +511,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     daemonStartedAt: null,
     watchedSince: null,
   });
-  const unitLocks = KeyedLock.make<Ids.UnitId>({ lock: LockOrder.Locks.unit });
+  const unitLocks = Lease.keyed(LockOrder.Locks.unit);
   const loops = yield* FiberMap.make<Ids.UnitId>();
   const consumer = yield* FiberHandle.make();
   /** The event consumer's stream ended and its fiber is exiting; the next watch replaces it. */
@@ -689,10 +691,11 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       : Effect.void;
   };
 
-  const stopContainer = Effect.fn("UnitReconciler.stopContainer")(function* (
-    unitId: Ids.UnitId,
+  const stopContainer = Effect.fn("UnitReconciler.stopContainer")(function* <S>(
+    unit: LockedUnit<S>,
     containerId: string,
   ) {
+    const unitId = yield* unit.value;
     const id = ContainerId.make(containerId);
     yield* graceful.stop(unitId, id);
     const after = yield* engine
@@ -774,10 +777,10 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   });
 
   /**
-   * Under the unit's lock: starts the container and records the run, or returns why it could not.
+   * Starts the container and records the run, or returns why it could not.
    */
-  const startAction = Effect.fn("UnitReconciler.startAction")(function* (
-    unitId: Ids.UnitId,
+  const startAction = Effect.fn("UnitReconciler.startAction")(function* <S>(
+    unit: LockedUnit<S>,
     read: ReconcileRows.Read,
     request: {
       readonly reuse: boolean;
@@ -790,6 +793,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       readonly operationId: Ids.OperationId | null;
     },
   ) {
+    const unitId = yield* unit.value;
     const generation = read.rows.generation + 1;
     // The run is given the wait of the process its container runs: the saved one, unless reused.
     const { timeoutMs } = request.reuse ? read.rows.readiness : read.rows.savedReadiness;
@@ -882,22 +886,23 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     return { _tag: "started", runId, containerId: launched.containerId } as const;
   });
 
-  const act = (
-    unitId: Ids.UnitId,
+  const act = Effect.fnUntraced(function* <S>(
+    unit: LockedUnit<S>,
     read: ReconcileRows.Read,
     plan: Decisions.Plan,
-  ): Effect.Effect<void, EngineFailure | StoreFailure | CommitFailure> => {
+  ) {
+    const unitId = yield* unit.value;
     const action = plan.action;
     switch (action._tag) {
       case "none":
-        return Effect.void;
+        return;
       case "unpause":
-        return Effect.andThen(
+        return yield* Effect.andThen(
           engine.unpauseContainer(ContainerId.make(action.containerId)),
           wake(unitId),
         );
       case "stop":
-        return stopContainer(unitId, action.containerId).pipe(
+        return yield* stopContainer(unit, action.containerId).pipe(
           Effect.andThen(
             plan.row === "stopIntent"
               ? Effect.void
@@ -906,15 +911,15 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
           Effect.andThen(wake(unitId)),
         );
       case "start":
-        return startAction(unitId, read, {
+        return yield* startAction(unit, read, {
           reuse: action.reuse,
           applies: action.applies,
           operationId: null,
         }).pipe(Effect.ignore, Effect.andThen(wake(unitId)));
       case "probe":
-        return probing(unitId, read);
+        return yield* probing(unitId, read);
     }
-  };
+  });
 
   /** What the run's console shows of `doneLine`, read on from where the last check stopped. */
   const consoleAnswer = Effect.fn("UnitReconciler.consoleAnswer")(function* (
@@ -1017,10 +1022,10 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
    * that finds nothing to do leaves no trace, or those would be most of what an idle node sends.
    * It starts its own trace once it has decided to do something.
    */
-  const pass = (unitId: Ids.UnitId, woken = false) =>
-    Effect.suspend(() => {
+  const pass = <S>(unit: LockedUnit<S>, woken = false) =>
+    Effect.flatMap(unit.value, (unitId) => {
       const tellSeen = takeUnseen(unitId);
-      return passing(unitId, tellSeen, woken).pipe(
+      return passing(unit, tellSeen, woken).pipe(
         Metrics.timed(Metrics.reconcileDuration),
         Effect.ensuring(tellSeen),
       );
@@ -1033,11 +1038,12 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       Effect.withTracerEnabled(true),
     );
 
-  const passing = Effect.fn("UnitReconciler.pass")(function* (
-    unitId: Ids.UnitId,
+  const passing = Effect.fn("UnitReconciler.pass")(function* <S>(
+    unit: LockedUnit<S>,
     tellSeen: Effect.Effect<void>,
     woken: boolean,
   ) {
+    const unitId = yield* unit.value;
     const traced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       woken ? ownWakeTrace(effect) : effect;
     const readAt = yield* now;
@@ -1102,7 +1108,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
         yield* tellPlan(unitId, plan, clock.mono);
       }
       if (plan.action._tag !== "none") yield* Metrics.reconcileAction(plan.action._tag);
-      yield* act(unitId, read, plan);
+      yield* act(unit, read, plan);
       return plan;
     });
     return yield* idle ? rest : traced(rest);
@@ -1118,11 +1124,14 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
 
   /** Runs one pass under the unit's lock; `false` once the unit is gone. Failed passes retry. */
   const runPass = (unitId: Ids.UnitId, woken = false) =>
-    settled(unitId, Effect.asSome(unitLocks.withKey(unitId, pass(unitId, woken))), woken);
+    settled(unitId, Effect.asSome(unitLocks.withKey(unitId, (unit) => pass(unit, woken))), woken);
 
   /** Runs a pass unless one is running or a person's action holds the unit (it passes after). */
   const tryPass = (unitId: Ids.UnitId) =>
-    settled(unitId, unitLocks.withPermitsIfAvailable(unitId, 1)(pass(unitId)));
+    settled(
+      unitId,
+      unitLocks.tryKey(unitId, (unit) => pass(unit)),
+    );
 
   const settled = (
     unitId: Ids.UnitId,
@@ -1216,7 +1225,10 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   );
 
   /** Runs `effect` with the unit's loop stopped (interrupting any pass), then resumes the loop. */
-  const quiesced = <A, E, R>(unitId: Ids.UnitId, effect: Effect.Effect<A, E, R>) =>
+  const quiesced = <A, E>(
+    unitId: Ids.UnitId,
+    effect: Lease.Use<typeof LockOrder.Locks.unit, Ids.UnitId, A, E>,
+  ) =>
     Effect.andThen(FiberMap.remove(loops, unitId), unitLocks.withKey(unitId, effect)).pipe(
       Effect.ensuring(wake(unitId)),
     );
@@ -1359,25 +1371,27 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     };
   });
 
-  /** Under the unit's lock, after the intent: stops the container, then a pass records it. */
-  const settleStop = Effect.fn("UnitReconciler.settleStop")(function* (
-    unitId: Ids.UnitId,
+  /** After the intent: stops the container, then a pass records it. */
+  const settleStop = Effect.fn("UnitReconciler.settleStop")(function* <S>(
+    unit: LockedUnit<S>,
     containerId: string | null,
   ) {
+    const unitId = yield* unit.value;
     yield* refreshView(unitId);
-    if (containerId !== null) yield* stopContainer(unitId, containerId);
-    const plan = yield* pass(unitId);
+    if (containerId !== null) yield* stopContainer(unit, containerId);
+    const plan = yield* pass(unit);
     yield* arm(unitId, plan?.wakeAt ?? null);
     // A stop of a unit that was not running is recorded whole by its intent, so the pass has no
     // change to tell: the units that start after this one learn of it here.
     yield* wakeWaiting;
   });
 
-  /** Under the unit's lock: admits the start for `by` and starts now, ignoring dependencies. */
-  const startNow = Effect.fn("UnitReconciler.startNow")(function* (
-    unitId: Ids.UnitId,
+  /** Admits the start for `by` and starts now, ignoring dependencies. */
+  const startNow = Effect.fn("UnitReconciler.startNow")(function* <S>(
+    unit: LockedUnit<S>,
     by: { readonly actor: string; readonly operationId: Ids.OperationId | null },
   ) {
+    const unitId = yield* unit.value;
     yield* authorizer.runSystem("start", "power.start", { unit: unitId }, () => admit(unitId, by));
     yield* refreshView(unitId);
     const readAt = yield* now;
@@ -1388,13 +1402,13 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
         detail: "The server no longer exists.",
       });
     }
-    const started = yield* startAction(unitId, found.value, {
+    const started = yield* startAction(unit, found.value, {
       reuse: false,
       admitted: true,
       operationId: by.operationId,
     });
     // Already running: let the pass adopt it as the unit's run.
-    if (started._tag === "alreadyRunning") yield* pass(unitId);
+    if (started._tag === "alreadyRunning") yield* pass(unit);
     return started;
   });
 
@@ -1405,8 +1419,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       .pipe(Effect.catchTags({ Invalid: Effect.die }));
     // Interrupt any pass in progress (e.g. a crash restart stuck in `docker start`) for the
     // person's start.
-    return yield* quiesced(
-      unitId,
+    return yield* quiesced(unitId, () =>
       Effect.gen(function* () {
         yield* starter.preflight(unitId);
         const admitted = yield* authorizer.run(
@@ -1457,8 +1470,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       authorizer
         .admits(principal, [{ action: "power.start", targets: { unit: unitId } }])
         .pipe(Effect.catchTags({ Invalid: Effect.die })),
-      quiesced(
-        unitId,
+      quiesced(unitId, () =>
         authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
           startAnyway(proof.targets.unit, actorOf(proof)),
         ),
@@ -1466,8 +1478,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     );
 
   const stop: Shape["stop"] = (principal, unitId) =>
-    quiesced(
-      unitId,
+    quiesced(unitId, (unit) =>
       Effect.gen(function* () {
         const containerId = yield* runningContainer(unitId);
         yield* authorizer.run(principal, "power.stop", { unit: unitId }, (proof) =>
@@ -1479,13 +1490,12 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
             containerId,
           }),
         );
-        yield* settleStop(unitId, containerId);
+        yield* settleStop(unit, containerId);
       }),
     );
 
   const restart: Shape["restart"] = (principal, unitId) =>
-    quiesced(
-      unitId,
+    quiesced(unitId, (unit) =>
       Effect.gen(function* () {
         const containerId = yield* runningContainer(unitId);
         const actor = yield* authorizer.run(principal, "power.restart", { unit: unitId }, (proof) =>
@@ -1502,21 +1512,20 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
             (mutation) => ({ ...mutation, result: actorOf(proof) }),
           ),
         );
-        yield* settleStop(unitId, containerId);
-        const started = yield* startNow(unitId, { actor, operationId: null });
+        yield* settleStop(unit, containerId);
+        const started = yield* startNow(unit, { actor, operationId: null });
         return started._tag === "started" ? started.runId : yield* runningRun(unitId);
       }),
     );
 
   const startFor: Shape["startFor"] = (unitId, by) =>
-    quiesced(unitId, startNow(unitId, { actor: SYSTEM, operationId: by.operationId }));
+    quiesced(unitId, (unit) => startNow(unit, { actor: SYSTEM, operationId: by.operationId }));
 
   const containerNow = (unitId: Ids.UnitId) =>
     unitContainer(unitId).pipe(Effect.map(Option.getOrNull));
 
   const pauseFor: Shape["pauseFor"] = (unitId, by) =>
-    unitLocks.withKey(
-      unitId,
+    unitLocks.withKey(unitId, () =>
       Effect.gen(function* () {
         // An operation pauses only a unit it locked, as `stopFor` stops only those.
         const locker = yield* readDb.read(Holds.lockerOf(unitId));
@@ -1537,8 +1546,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     );
 
   const unpauseFor: Shape["unpauseFor"] = (unitId) =>
-    unitLocks.withKey(
-      unitId,
+    unitLocks.withKey(unitId, () =>
       Effect.gen(function* () {
         const found = yield* containerNow(unitId);
         if (found !== null && found.state.paused) yield* engine.unpauseContainer(found.id);
@@ -1589,8 +1597,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   );
 
   const stopFor: Shape["stopFor"] = (unitId, by) =>
-    quiesced(
-      unitId,
+    quiesced(unitId, (unit) =>
       Effect.gen(function* () {
         // An operation stops only a unit it locked, and was so allowed to restart.
         if (by.operationId !== null) {
@@ -1609,7 +1616,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
             containerId,
           }),
         );
-        yield* settleStop(unitId, containerId);
+        yield* settleStop(unit, containerId);
       }),
     );
 

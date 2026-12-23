@@ -66,10 +66,10 @@ export const ownTrace =
  * after it ended. The only way to capture a context: lint refuses `Effect.context` elsewhere.
  */
 export const services = <R>(): Effect.Effect<
-  Context.Context<Exclude<R, Tracer.ParentSpan>>,
+  Context.Context<Exclude<Exclude<R, Tracer.ParentSpan>, LockOrder.Lifetime>>,
   never,
   R
 > =>
   Effect.map(Effect.context<R>(), (context) =>
-    Context.omit(Tracer.ParentSpan, References.TracerSpanLinks)(LockOrder.forget(context)),
+    LockOrder.forget(Context.omit(Tracer.ParentSpan, References.TracerSpanLinks)(context)),
   );

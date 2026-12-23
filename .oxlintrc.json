@@ -270,6 +270,22 @@
       }
     },
     {
+      "files": ["packages/server/src/system/SystemBackups.ts"],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/BackupStore.ts"],
+                "message": "Use SystemBackupStore. A prune can remove a listed manifest before you read it."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["packages/server/src/host/**/*.ts"],
       "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
       "rules": {

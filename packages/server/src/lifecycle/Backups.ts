@@ -924,7 +924,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
    * its own: opening a folder cannot be interrupted, and whoever gave up on it must not wait.
    */
   let looking = false;
-  const lookInto = <A, E, R>(destination: Destination, look: Effect.Effect<A, E, R>) =>
+  const lookInto = <A, E>(destination: Destination, look: Effect.Effect<A, E>) =>
     Effect.suspend(() => {
       if (destination.kind !== "local") return Effect.asSome(look);
       if (looking) {

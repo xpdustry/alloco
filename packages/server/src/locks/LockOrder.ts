@@ -75,14 +75,62 @@ export const holding =
     });
 
 /**
+ * Refuses a lock whose name is not a literal: its lease would type-check where any lock's does.
+ * Declare it in `Locks`, or `as const`.
+ */
+export type LiteralName<N extends string> = string extends N
+  ? { readonly "a lock's name must be a literal: declare it in Locks, or as const": never }
+  : unknown;
+
+/** Fresh in each lease callback. A detached fiber cannot borrow its parent's lifetime. */
+declare const lifetime: unique symbol;
+export interface Lifetime {
+  readonly [lifetime]: true;
+}
+
+interface OutlivesLock {
+  readonly [lifetime]: false;
+}
+
+/**
+ * Runs `use` with a check on the very same acquisition, even if a later one holds the same key. It
+ * passes only until `use` ends, so before the permit is released: a finalizer registered in an
+ * outer scope replays the held locks it captured, and a child fiber keeps a copy of them. It also
+ * passes only in a fiber that holds the lock, which a detached one does not.
+ */
+export const lend = <A, E, R>(use: (check: Effect.Effect<void>) => Effect.Effect<A, E, R>) =>
+  HeldLocks.use((held) => {
+    const entry = held.at(-1);
+    if (entry === undefined) return Effect.die("no lock held");
+    let live = true;
+    const check = Effect.suspend(() =>
+      live
+        ? HeldLocks.use((current) =>
+            current.includes(entry)
+              ? Effect.void
+              : Effect.die(`no longer holding ${describe(entry)}`),
+          )
+        : Effect.die(`${describe(entry)} was released`),
+    );
+    return Effect.ensuring(
+      use(check),
+      Effect.sync(() => {
+        live = false;
+      }),
+    );
+  });
+
+/**
  * Clears inherited held locks for a background fiber that outlives its spawning scope. Fork such a
  * fiber with `Background` (fibers/Background.ts), which applies this.
  */
-export const detached = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const detached = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R | (R extends Lifetime ? OutlivesLock : never)> =>
   Effect.provideService(effect, HeldLocks, []);
 
 /** Drops the held locks from a captured context, so replaying it later holds none. */
-export const forget = <R>(context: Context.Context<R>): Context.Context<R> =>
+export const forget = <R>(context: Context.Context<R>): Context.Context<Exclude<R, Lifetime>> =>
   Context.omit(HeldLocks)(context);
 
 export interface Mutex {

@@ -542,6 +542,10 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
             Arr.map(listed, (backup) => backup.id),
             [kept.id],
           );
+          // Only an external deletion can race a prune. Report it instead of silently skipping it.
+          pruning = `${kept.id}.json`;
+          const failure = yield* Effect.flip(backups.runScheduled);
+          assert.strictEqual(failure._tag, "SystemBackupFailed");
         }).pipe(Effect.provide(system));
       }),
     ),
