@@ -3,15 +3,15 @@
  * Last-Event-ID for reconnects. Invalidates affected TanStack Query families per event type; a
  * reset event refetches all snapshots or reloads the page on build mismatch.
  *
- * Cursor floor invariant: any cached or arriving snapshot older than the stream's opening cursor is
- * refetched so events between snapshot read and stream open are never missed.
+ * Every event is aimed, through `sync.ts`, at the queries it may change: those whose data predates
+ * it are read again until a read lands at or past it. The stream's opening cursor is aimed at every
+ * query, so nothing read before it opened misses what came since.
  */
 import {
-  hashKey,
+  partialMatchKey,
   useQueryClient,
   type Query,
   type QueryClient,
-  type QueryFilters,
   type QueryKey,
 } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
@@ -23,7 +23,8 @@ import { type BuildWatch, pageBuild } from "./build.ts";
 import type { Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import { refused } from "./problem.ts";
-import { isObject, parseJson, typeOf } from "./wire.ts";
+import { aim, cursorOf } from "./sync.ts";
+import { parseJson, typeOf } from "./wire.ts";
 
 type Event = Schemas["Event"];
 type Sample = Schemas["MetricSample"];
@@ -205,115 +206,30 @@ const enqueueSample = (client: QueryClient, unit: string, sample: Sample) => {
 const pushSample = (client: QueryClient, unit: string, sample: Sample) =>
   commitSamples([[unit, { client, samples: [sample] }]]);
 
-/** A list loading its next page: refreshing it now would cancel that page and lose the click. */
-const paging = (query: Query) =>
-  query.state.fetchStatus === "fetching" && query.state.fetchMeta?.fetchMore !== undefined;
+const invalidate = (client: QueryClient, families: ReadonlyArray<QueryKey>, at: string | null) =>
+  aim(
+    client,
+    { predicate: (query) => families.some((family) => partialMatchKey(query.queryKey, family)) },
+    at,
+  );
 
-const trailing = new WeakSet<Query>();
-
-/** Lets the fetch in flight (a page, a refetch) land, then refreshes once for whatever came in meanwhile. */
-const afterFetch = (client: QueryClient, query: Query) => {
-  if (trailing.has(query)) return;
-  trailing.add(query);
-  const stop = client.getQueryCache().subscribe((event) => {
-    if (event.query !== query) return;
-    // A query gone mid-fetch (sign-out) never lands, so nothing is left to refresh.
-    if (event.type !== "removed" && query.state.fetchStatus === "fetching") return;
-    stop();
-    trailing.delete(query);
-    if (event.type !== "removed") reread(client, { queryKey: query.queryKey, exact: true });
-  });
-};
-
-/**
- * Invalidates, then watches the refetches it starts: Load more cuts one short to read its page,
- * which would keep the stale first page, so every page is read again once that page lands.
- */
-const reread = (client: QueryClient, filters: QueryFilters) => {
-  const asked = client.getQueryCache().findAll(filters);
-  void client.invalidateQueries(filters);
-  const watched = new Set(asked.filter((query) => query.state.fetchStatus === "fetching"));
-  if (watched.size === 0) return;
-  const stop = client.getQueryCache().subscribe(({ query, type }) => {
-    if (!watched.has(query)) return;
-    if (type !== "removed" && paging(query)) afterFetch(client, query);
-    else if (type !== "removed" && query.state.fetchStatus === "fetching") return;
-    watched.delete(query);
-    if (watched.size === 0) stop();
-  });
-};
-
-/** Cancels in-flight initial loads before invalidating; otherwise TanStack Query reuses the stale in-flight fetch and clears the invalidation. */
-const refresh = (client: QueryClient, filters: QueryFilters = {}) => {
-  for (const query of client.getQueryCache().findAll(filters)) {
-    if (paging(query)) afterFetch(client, query);
-    else if (query.state.fetchStatus === "fetching" && query.state.data === undefined) {
-      void query.cancel({ silent: true });
-    }
-  }
-  reread(client, {
-    ...filters,
-    predicate: (query) => !paging(query) && (filters.predicate?.(query) ?? true),
-  });
-};
-
-/**
- * Spaces each family's refreshes `REFRESH_GAP_MS` apart. A burst of events (a reconcile starting
- * many servers) otherwise cancels, every time, the refetch the event before it started: one burst
- * of 8 restarts aborted 279 of 288 unit list reads on the home page. The first event refreshes at
- * once; the rest of the burst folds into one more refresh once the gap ends, which lets the
- * fetches the first one started land rather than cancel them.
- */
-const REFRESH_GAP_MS = 100;
-const gaps = new WeakMap<QueryClient, Map<string, { queued: boolean }>>();
-
-const refreshLanded = (client: QueryClient, queryKey: QueryKey) => {
-  for (const query of client.getQueryCache().findAll({ queryKey, fetchStatus: "fetching" })) {
-    afterFetch(client, query);
-  }
-  reread(client, { queryKey, predicate: (query) => query.state.fetchStatus !== "fetching" });
-};
-
-const refreshSpaced = (client: QueryClient, queryKey: QueryKey, landed = false) => {
-  let open = gaps.get(client);
-  if (open === undefined) gaps.set(client, (open = new Map()));
-  const hash = hashKey(queryKey);
-  const gap = open.get(hash);
-  if (gap !== undefined) {
-    gap.queued = true;
-    return;
-  }
-  open.set(hash, { queued: false });
-  if (landed) refreshLanded(client, queryKey);
-  else refresh(client, { queryKey });
-  setTimeout(() => {
-    const ended = open.get(hash);
-    open.delete(hash);
-    if (ended?.queued === true) refreshSpaced(client, queryKey, true);
-  }, REFRESH_GAP_MS);
-};
-
-const invalidate = (client: QueryClient, families: ReadonlyArray<QueryKey>) => {
-  for (const queryKey of families) refreshSpaced(client, queryKey);
-};
-
-/** Invalidates all queries including capability checks, cancelling in-flight fetches so older results cannot land. */
-const refetchAll = (client: QueryClient) => refresh(client);
+/** Reads every query again, capability checks included, following any read already in flight. */
+const refetchAll = (client: QueryClient, at: string | null) => aim(client, {}, at);
 
 /**
  * Rights may have changed because the session now sees the node as someone else: who that is lands
  * first, so nothing is read again for a person the tab no longer shows.
  */
-const rightsChanged = (client: QueryClient) => {
+const rightsChanged = (client: QueryClient, event: Committed) => {
   const me = client.getQueryCache().find({ queryKey: keys.me, exact: true });
   const before = client.getQueryData<Schemas["Me"] | null>(keys.me);
-  // Its first read may predate the change: refreshing cancels it.
-  if (me === undefined || before === undefined) return refetchAll(client);
+  // Its first read may predate the change: it is followed until one lands after.
+  if (me === undefined || before === undefined) return refetchAll(client, event.id);
   void client.refetchQueries({ queryKey: keys.me, exact: true }).then(() => {
     const after = client.getQueryData<Schemas["Me"] | null>(keys.me);
     // Someone else now: what the one before read is gone, and the new screen reads its own.
     if (before && after && eyesOf(before) !== eyesOf(after)) return;
-    refresh(client, { predicate: (query) => query !== me });
+    aim(client, { predicate: (query) => query !== me }, event.id);
   });
 };
 
@@ -330,51 +246,19 @@ const refetchFailed = (client: QueryClient) =>
   });
 
 /** Refetches active queries for a deleted resource so open screens see 404, removes inactive ones, and refreshes family lists. */
-const forget = (client: QueryClient, id: string | null) => {
+const forget = (client: QueryClient, id: string | null, at: string) => {
   if (id === null) {
-    refetchAll(client);
+    refetchAll(client, at);
     return;
   }
-  refresh(client, { predicate: mentions(id) });
+  aim(client, { predicate: mentions(id) }, at);
   client.removeQueries({
     predicate: (query) => mentions(id)(query) && query.getObserversCount() === 0,
   });
   const root = DELETED_ROOTS.get(id.slice(0, id.indexOf("_")));
-  if (root === roots.domains || root === roots.ports) invalidate(client, [root, roots.units]);
-  else if (root !== undefined) invalidate(client, [root]);
-  else refetchAll(client);
-};
-
-const placeOf = (cursor: string) => {
-  const split = cursor.lastIndexOf(":");
-  return { epoch: cursor.slice(0, split), seq: Number(cursor.slice(split + 1)) };
-};
-
-export const cursorOf = (data: unknown): string | undefined => {
-  if (!isObject(data)) return undefined;
-  if (typeof data["cursor"] === "string") return data["cursor"];
-  const pages = data["pages"];
-  return Array.isArray(pages) ? cursorOf(pages[0]) : undefined;
-};
-
-export const readBefore = (cursor: string, after: string, strict: boolean) => {
-  const read = placeOf(cursor);
-  const floor = placeOf(after);
-  return read.epoch === floor.epoch ? read.seq < floor.seq : strict;
-};
-
-/** Refetches cached or arriving snapshots older than the stream's after cursor so no events are missed. */
-const floor = (client: QueryClient, after: string) => {
-  const older = (query: Query, strict: boolean) => {
-    const cursor = cursorOf(query.state.data);
-    return cursor !== undefined && readBefore(cursor, after, strict);
-  };
-  refresh(client, { predicate: (query) => older(query, true) });
-  return client.getQueryCache().subscribe((event) => {
-    if (event.type === "updated" && event.action.type === "success" && older(event.query, false)) {
-      void client.invalidateQueries({ queryKey: event.query.queryKey, exact: true });
-    }
-  });
+  if (root === roots.domains || root === roots.ports) invalidate(client, [root, roots.units], at);
+  else if (root !== undefined) invalidate(client, [root], at);
+  else refetchAll(client, at);
 };
 
 type EventOf = { readonly [E in Event as E["type"]]: E };
@@ -382,9 +266,9 @@ type EventOf = { readonly [E in Event as E["type"]]: E };
 type Committed = Extract<Event, { readonly id: string }>;
 
 const invalidating =
-  (families: (event: Committed) => ReadonlyArray<QueryKey>) =>
-  (client: QueryClient, event: Committed) =>
-    invalidate(client, families(event));
+  <E extends Committed>(families: (event: E) => ReadonlyArray<QueryKey>) =>
+  (client: QueryClient, event: E) =>
+    invalidate(client, families(event), event.id);
 
 const own = (id: string | null, key: (id: string) => QueryKey) => (id === null ? [] : [key(id)]);
 
@@ -437,7 +321,7 @@ const rememberStartFailure = (id: string): boolean => {
 };
 
 const startFailed = (client: QueryClient, event: EventOf["unit.start.failed"]) => {
-  invalidate(client, [roots.units, roots.orgUsage, roots.history]);
+  invalidate(client, [roots.units, roots.orgUsage, roots.history], event.id);
   if (!rememberStartFailure(event.id)) return;
   const notice = startFailedNotice(client, event);
   if (notice !== undefined) toast("danger", notice.title, notice.detail);
@@ -459,27 +343,26 @@ const HANDLERS: {
   "unit.metrics": (client, event) => pushSample(client, event.resourceId, event.data),
   // Server setup state derives from its setup operation, so refresh unit views too; a server's
   // files change once one of its operations (extract, compress, upload, delete) ends.
-  "operation.changed": (client, event) =>
-    invalidate(client, [
-      roots.operations,
-      roots.units,
-      roots.orgUsage,
-      ...own(event.resourceId, keys.operation),
-      ...own(event.resourceId, keys.operationLog),
-      ...filesOf(event),
-    ]),
+  "operation.changed": invalidating((event) => [
+    roots.operations,
+    roots.units,
+    roots.orgUsage,
+    ...own(event.resourceId, keys.operation),
+    ...own(event.resourceId, keys.operationLog),
+    ...filesOf(event),
+  ]),
   "history.appended": invalidating((event) =>
     event.scope === "node" ? [roots.history, roots.people, roots.system] : [roots.history],
   ),
   "domain.changed": invalidating(() => [roots.domains, roots.units]),
   "backup.changed": invalidating(() => [roots.backups]),
   "alert.changed": invalidating(() => [roots.alerts]),
-  "resource.changed": (client, event) => invalidate(client, RESOURCE_ROOTS[event.data.kind]),
-  "resource.deleted": (client, event) => forget(client, event.resourceId),
+  "resource.changed": invalidating((event) => RESOURCE_ROOTS[event.data.kind]),
+  "resource.deleted": (client, event) => forget(client, event.resourceId, event.id),
   "capabilities.invalidated": rightsChanged,
   "rights.changed": rightsChanged,
   reset: (client, event, build) => {
-    if (!build(event.data.buildId)) refetchAll(client);
+    if (!build(event.data.buildId)) refetchAll(client, null);
   },
   "node.updating": () => announceUpdating(Date.now()),
 };
@@ -672,6 +555,9 @@ const TICK_MS = 15_000;
 /** Gap threshold indicating sleep or tab suspension where the SSE connection may have died silently. */
 const AWAY_MS = 60_000;
 
+/** A read that says when it was read: one without a cursor cannot be placed against the stream. */
+const read = (query: Query) => cursorOf(query.state.data) !== undefined;
+
 const isRestored = (event: globalThis.Event) => "persisted" in event && event.persisted === true;
 
 /**
@@ -712,7 +598,7 @@ export const connect = (
       setState(scope, "open");
       if (dropped) {
         // The node drops the stream as a view runs out, so ask again whose eyes these are.
-        refresh(client, { queryKey: keys.me });
+        aim(client, { queryKey: keys.me }, null);
         refetchFailed(client);
       }
       dropped = false;
@@ -726,7 +612,7 @@ export const connect = (
       }
       // Server refused or closed the stream; recheck authentication in case the session expired.
       setState(scope, "down");
-      refresh(client, { queryKey: keys.me });
+      aim(client, { queryKey: keys.me }, null);
       const wait =
         updating === null ? RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)] : UPDATING_RETRY_MS;
       timer = setTimeout(open, wait);
@@ -780,10 +666,12 @@ export const connect = (
   host.page.addEventListener("pageshow", onPageShow);
   host.page.addEventListener("online", reopen);
   host.page.addEventListener("visibilitychange", onVisibility);
-  const unfloor = after === undefined ? undefined : floor(client, after);
+  // Whatever was read before the stream's cursor, or is still being read, may miss what came since.
+  if (after !== undefined) {
+    aim(client, { predicate: (query) => read(query) || query.state.fetchStatus !== "idle" }, after);
+  }
   open();
   return () => {
-    unfloor?.();
     clearInterval(watch);
     host.page.removeEventListener("pagehide", close);
     host.page.removeEventListener("pageshow", onPageShow);

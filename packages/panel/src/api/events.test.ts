@@ -8,9 +8,7 @@ import {
   appendSample,
   applyEvent,
   connect,
-  cursorOf,
   livenessOf,
-  readBefore,
   UPDATING_MS,
   startFailedNotice,
   type StreamHost,
@@ -18,6 +16,7 @@ import {
 } from "./events.ts";
 import { keys } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
+import { cursorOf, readBefore } from "./sync.ts";
 import { variablesQuery } from "./variables.ts";
 
 type Me = Schemas["Me"];
@@ -118,7 +117,7 @@ describe("panel SSE cache refresh", () => {
     client.clear();
   });
 
-  it("cancels an in-flight initial unit snapshot fetch and refetches on unit.state", async () => {
+  it("reads once more a first unit snapshot that was out when unit.state came, cancelling none", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const unitId = "unt_01";
     const first = deferred<{ readonly cursor: string; readonly state: string }>();
@@ -155,13 +154,12 @@ describe("panel SSE cache refresh", () => {
       },
     });
 
-    expect(aborted).toEqual([1]);
-    expect(calls).toBe(2);
+    expect(calls, "the first read may hold the event: it is left to land").toBe(1);
 
-    // Even if the stale first response still resolves, it must not overwrite the query.
+    // Its answer predates the event: it shows, and is read once more.
     first.resolve({ cursor: "1:1", state: "stopped" });
-    await Promise.resolve();
-    expect(observer.getCurrentResult().data).toBeUndefined();
+    await vi.waitFor(() => expect(calls).toBe(2));
+    expect(aborted).toEqual([]);
 
     second.resolve({ cursor: "1:2", state: "running" });
     await second.promise;
@@ -306,7 +304,7 @@ describe("panel SSE cache refresh", () => {
     });
   });
 
-  it("cancels an in-flight initial capability check and refetches on rights.changed", async () => {
+  it("reads once more a first capability check that was out when rights.changed came", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const first = deferred<{ readonly status: string }>();
     const second = deferred<{ readonly status: string }>();
@@ -333,11 +331,11 @@ describe("panel SSE cache refresh", () => {
       data: {},
     });
 
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
 
+    // A check carries no cursor: having left before the change, it may predate it.
     first.resolve({ status: "deny" });
-    await Promise.resolve();
-    expect(observer.getCurrentResult().data).toBeUndefined();
+    await vi.waitFor(() => expect(calls).toBe(2));
 
     second.resolve({ status: "allow" });
     await second.promise;
@@ -414,11 +412,11 @@ describe("panel SSE cache refresh", () => {
 
   it("asks anew when the first read of who the session is may predate the change", async () => {
     const first = deferred<Me>();
-    const answers = [first.promise, Promise.resolve(ADA)];
+    const answers = [first.promise, Promise.resolve({ ...ADA, cursor: "1:6" })];
     const { client, reads, end } = mounted(undefined, () => answers.shift() ?? first.promise);
     rightsMoved(client);
-    first.resolve(PHINNER);
-    await vi.waitFor(() => expect(client.getQueryData(keys.me)).toEqual(ADA));
+    first.resolve({ ...PHINNER, cursor: "1:4" });
+    await vi.waitFor(() => expect(client.getQueryData(keys.me)).toEqual({ ...ADA, cursor: "1:6" }));
     expect(reads.filter((read) => read === "me")).toHaveLength(2);
     end();
   });
@@ -877,17 +875,7 @@ describe("snapshots and the stream they are kept fresh by", () => {
   it("reads again a snapshot read before the cursor its stream opened at, cached or landing later", async () => {
     const client = new QueryClient();
     const { host } = fakeHost();
-    // The server's own read was held while it started: its snapshot is older than the org's.
-    client.setQueryData(keys.unit("unt_paper"), { cursor: "b1:114", unit: {} });
-    client.setQueryData(keys.unit("unt_map"), { cursor: "b1:117", unit: {} });
-    client.setQueryData(keys.units("prj_01"), { cursor: "b0:900", units: [] });
-    const stop = connect(client, "org:org_1", "b1:117", host);
-    expect(stale(client, keys.unit("unt_paper"))).toBe(true);
-    expect(stale(client, keys.unit("unt_map"))).toBe(false);
-    // Read in a boot before the stream's: whatever happened since is unknown.
-    expect(stale(client, keys.units("prj_01"))).toBe(true);
-
-    // A read that was still out when the stream opened lands older: it is read again too.
+    // A read that is still out when the stream opens may land older.
     const reads = vi
       .fn<() => Promise<{ cursor: string }>>()
       .mockResolvedValueOnce({ cursor: "b1:116" })
@@ -898,6 +886,17 @@ describe("snapshots and the stream they are kept fresh by", () => {
       retry: false,
     });
     const unsubscribe = observer.subscribe(() => undefined);
+    // The server's own read was held while it started: its snapshot is older than the org's.
+    client.setQueryData(keys.unit("unt_paper"), { cursor: "b1:114", unit: {} });
+    client.setQueryData(keys.unit("unt_map"), { cursor: "b1:117", unit: {} });
+    client.setQueryData(keys.units("prj_01"), { cursor: "b0:900", units: [] });
+    const stop = connect(client, "org:org_1", "b1:117", host);
+    expect(stale(client, keys.unit("unt_paper"))).toBe(true);
+    expect(stale(client, keys.unit("unt_map"))).toBe(false);
+    // Read in a boot before the stream's: whatever happened since is unknown.
+    expect(stale(client, keys.units("prj_01"))).toBe(true);
+
+    // The read that was still out lands older: it is read again too.
     await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual({ cursor: "b1:121" }));
     expect(reads).toHaveBeenCalledTimes(2);
@@ -909,6 +908,11 @@ describe("snapshots and the stream they are kept fresh by", () => {
   it("tells a cursor read before another, within one boot", () => {
     expect(cursorOf({ cursor: "b1:3", units: [] })).toBe("b1:3");
     expect(cursorOf({ pages: [{ cursor: "b1:4" }], pageParams: [] })).toBe("b1:4");
+    // Load more appends a page to older ones: the list is as old as its oldest page.
+    expect(cursorOf({ pages: [{ cursor: "b1:7" }, { cursor: "b1:5" }], pageParams: [] })).toBe(
+      "b1:5",
+    );
+    expect(cursorOf({ pages: [{ cursor: "b1:7" }, {}], pageParams: [] })).toBeUndefined();
     expect(cursorOf({ units: [] })).toBeUndefined();
     expect(readBefore("b1:9", "b1:10", false)).toBe(true);
     expect(readBefore("b1:10", "b1:10", false)).toBe(false);

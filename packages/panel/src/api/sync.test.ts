@@ -100,7 +100,8 @@ const panel = () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
   });
-  const node = { seq: 1, aborted: 0, requests: 0 };
+  /** `clicked`: reads Load more cut short, as it does a refetch in flight to read its page. */
+  const node = { seq: 1, aborted: 0, clicked: 0, requests: 0 };
   const waiting: Array<Read> = [];
   const newest = new Map<View, number>();
   const clicks = new Map<View, number>();
@@ -114,6 +115,7 @@ const panel = () => {
   const drop = (read: Read) => {
     const at = waiting.indexOf(read);
     if (at !== -1) waiting.splice(at, 1);
+    return at !== -1;
   };
 
   const ask =
@@ -130,9 +132,9 @@ const panel = () => {
             resolve({ cursor: `b1:${at}`, page, nextBefore: page < PAGES ? page + 1 : null }),
         };
         waiting.push(read);
+        // A list's pages share one signal: only a read still out is cut short.
         signal.addEventListener("abort", () => {
-          node.aborted += 1;
-          drop(read);
+          if (drop(read)) node.aborted += 1;
           reject(signal.reason);
         });
       });
@@ -173,6 +175,8 @@ const panel = () => {
     const result = list.getCurrentResult();
     if (!result.hasNextPage || result.isFetchingNextPage || result.data === undefined) return false;
     clicks.set(view, Math.max(clicks.get(view) ?? 1, result.data.pages.length + 1));
+    // The observer hears of a fetch a tick late: the query knows at once.
+    if (client.getQueryState(VIEWS[view].key)?.fetchStatus === "fetching") node.clicked += 1;
     void list.fetchNextPage();
     return true;
   };
@@ -363,18 +367,43 @@ const play = async (seed: number) => {
   }
   await screen.settle();
   const found = screen.problems();
-  const { aborted, requests } = screen.node;
+  const { aborted, clicked, requests } = screen.node;
   screen.end();
-  return { found, aborted, requests };
+  return { found, aborted: aborted - clicked, requests };
 };
+
+describe("a burst of events on a slow node", () => {
+  it("reads each view once for the burst and once more for what came during it, aborting none", async () => {
+    const screen = panel();
+    screen.mount("list");
+    await screen.settle();
+    const before = screen.node.requests;
+    // A node that takes 300 ms to answer, hearing an event every 150 ms: a reconcile starting servers.
+    for (let event = 0; event < 6; event += 1) {
+      screen.emit("unit.state");
+      await vi.advanceTimersByTimeAsync(150);
+      for (const read of screen.waiting.filter((each) => each.from <= screen.node.seq - 2)) {
+        await screen.land(read, screen.node.seq);
+      }
+    }
+    await screen.settle();
+    expect(screen.problems()).toEqual([]);
+    expect(screen.node.aborted).toBe(0);
+    expect(screen.node.requests - before).toBeLessThanOrEqual(4);
+    screen.end();
+  });
+});
 
 describe("any interleaving of events, reads and clicks", () => {
   it("leaves every view on screen at or past the newest event aimed at it, and every page asked for", async () => {
     const failures: Array<string> = [];
+    let aborts = 0;
     for (let seed = 1; seed <= 400; seed += 1) {
-      const { found } = await play(seed);
+      const { found, aborted } = await play(seed);
       if (found.length > 0) failures.push(`seed ${seed}: ${found.join("; ")}`);
+      aborts += aborted;
     }
     expect(failures.slice(0, 5)).toEqual([]);
+    expect(aborts, "no read is cut short but by Load more").toBe(0);
   });
 });
