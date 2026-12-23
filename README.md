@@ -2,7 +2,7 @@
   <img alt="Alloco" src=".github/assets/alloco-banner.svg" width="552" />
 </p>
 
-<p align="center">A simple PaaS for your web apps and game servers. Because deploying software should be sweet and tasteful.</p>
+<p align="center">A simple management plane for your web apps and game servers. Because deploying software should be simple, secure and sweet.</p>
 
 <p align="center">
   <a href="#install">Install</a> ·
@@ -10,7 +10,8 @@
   <a href="#connect-an-mcp-agent">MCP</a> ·
   <a href="#build">Build</a> ·
   <a href="#test">Test</a> ·
-  <a href="#deploy-from-github-actions">GitHub Actions</a>
+  <a href="#deploy-from-github-actions">GitHub Actions</a> ·
+  <a href="#known-gaps">Known gaps</a>
 </p>
 
 <p align="center">
@@ -19,21 +20,15 @@
 
 ---
 
-- **Fully containerized:** everything runs in Docker, with no host configuration needed.
-- **Game-server friendly:** live console, file manager, YAML recipes, and easy invites for friends.
-- **Automatic HTTPS & DNS:** Caddy with built-in Cloudflare support for automatic domain management.
+- **Fully containerized:** everything runs in [Docker](https://www.docker.com/), with no host configuration needed.
+- **Game-server friendly:** live console, file manager, [YAML recipes](recipes/), and easy invites for friends.
+- **Automatic HTTPS & DNS:** [Caddy](https://caddyserver.com/) with built-in [Cloudflare](https://www.cloudflare.com/) support for automatic domain management.
 - **Secure by default:** isolated and restricted containers, isolated networks, per-org budgets and roles, encrypted secrets, and hardened workloads.
 - **Batteries included:** Docker Git builds, scheduled local and S3 backups, and shareable file access.
-- **AI-native:** practically all functionality is available to your agents via HTTP, CLI, and MCP.
-
-<p align="center">
-  <img alt="A Mindustry server's overview on desktop and phone: live metrics and its console" src=".github/assets/screenshots/server.webp" />
-  <img alt="Editing the server's config.yaml on desktop and phone" src=".github/assets/screenshots/files.webp" />
-  <img alt="The server console answering commands on desktop and phone" src=".github/assets/screenshots/console.webp" />
-</p>
+- **AI-native:** practically all functionality is available to your agents via HTTP, CLI, and [MCP](https://modelcontextprotocol.io/).
 
 > [!WARNING]
-> `alloco` is in alpha: the API is unstable and can change in breaking ways.
+> `alloco` is in pre-alpha and can change in very breaking ways. Pay attention to the [release notes](https://github.com/xpdustry/alloco/releases).
 
 ## Install
 
@@ -74,7 +69,7 @@ Set `ALLOCO_NO_UPDATE_CHECK=1` to disable the daily update notice. Set `ALLOCO_R
 
 ### Nix
 
-On Linux x64 and arm64, run or build the CLI from a checkout. Nix supplies Node.js and the dependencies.
+On Linux x64 and arm64, run or build the CLI from a checkout with [Nix](https://nixos.org/). It supplies Node.js and the dependencies.
 
 ```sh
 nix run . -- --help
@@ -139,7 +134,7 @@ Open the printed link, enter the code within 10 minutes and review the permissio
 
 ### Over HTTP
 
-Create a token in the panel under **Account → Agent tokens**. Print the client configuration without changing your CLI login.
+Create a token in the panel under **Account & tokens → Agent tokens**. Print the client configuration without changing your CLI login.
 
 ```sh
 alloco mcp setup --http --url https://alloco.example.com
@@ -149,7 +144,7 @@ For Claude Code, Codex and Cursor, set `ALLOCO_MCP_BEARER` in the client's envir
 
 ## Build
 
-Requires Node 26 and pnpm (`packageManager` in `package.json`).
+Requires [Node.js](https://nodejs.org/) 26.9+ and [pnpm](https://pnpm.io/) (`packageManager` in `package.json`).
 
 ```sh
 pnpm install
@@ -182,7 +177,7 @@ pnpm mutate --since origin/master  # mutation-test the lines a branch changed
 
 ## Deploy from GitHub Actions
 
-Use `xpdustry/alloco` on Linux x64 or arm64 runners to install the matching CLI release and deploy a server, waiting until it is ready.
+Use the [`xpdustry/alloco` action](action.yml) on Linux x64 or arm64 runners to install the matching CLI release and deploy a server, waiting until it is ready.
 
 | How your app ships               | Inputs                | Token grants                                                                                           |
 | -------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -237,3 +232,8 @@ A moving tag needs the least privilege (`power.update` permits redeploying, upda
 - **Optional inputs:** `ref` (default `github.sha`, for `build: true`), `timeout` (default `15m` per step), and `version` (`vYYYY.M.N`, `latest`, or `preinstalled`).
 - **Outputs:** `version`, `build-id`, `image`, and `url` (the server's primary HTTP domain as `https://…`, when it has one).
 - **CLI-only mode:** Omit `unit` to only install the CLI and export `ALLOCO_URL` for later steps.
+
+## Known gaps
+
+- Images that ship their source in a volume (e.g. [Nextcloud](https://hub.docker.com/_/nextcloud)) break, because Alloco persists the whole volume.
+- Nested volumes aren't supported yet.
