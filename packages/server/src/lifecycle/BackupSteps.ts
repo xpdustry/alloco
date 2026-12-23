@@ -275,6 +275,7 @@ const ReplaceState = Schema.Union([
 const CheckState = Schema.Struct({ phase: Schema.Literal("checked") });
 const decodeScratchInput = Schema.decodeUnknownEffect(Schema.Struct({ backupId: Ids.BackupId }));
 const decodeCopyInput = Schema.decodeUnknownOption(CopyInput);
+const SizeRow = Schema.Struct({ size_bytes: Schema.NullOr(Schema.Int) });
 const FailedVolumeRow = Schema.Struct({ name: Schema.String, project_id: Ids.ProjectId });
 
 /**
@@ -1412,11 +1413,18 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
             yield* unpinAfterRestore(input.volumeId);
             const sql = yield* SqlClient.SqlClient;
             const now = yield* Clock.currentTimeMillis;
-            yield* sql`
+            const expired = yield* sql`
               UPDATE backup SET expires_at = ${now}
               WHERE id = ${input.backupId} AND kind = 'uploaded' AND expires_at > ${now}
-            `;
-            return { result: undefined, checkpoint: { phase: "replaced" as const } };
+              RETURNING size_bytes
+            `.pipe(Rows.all(SizeRow));
+            // Its Expires line on the volume's backups goes with it.
+            const events = yield* Effect.forEach(
+              expired,
+              (row) => backupChanged(volume.projectId, input.backupId, "done", row.size_bytes, now),
+              { concurrency: 1 },
+            );
+            return { result: undefined, events, checkpoint: { phase: "replaced" as const } };
           }),
         );
         yield* host.removeTree(directory);
