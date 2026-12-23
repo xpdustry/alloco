@@ -74,7 +74,7 @@ function RoleName({ grant }: { readonly grant: Grant }) {
   return (
     <Link
       to={rolePath(home, grant.membership.roleId)}
-      className="touch-pad min-w-0 rounded-sm wrap-anywhere underline-offset-2 focus-ring hover:underline"
+      className="touch-pad min-w-0 rounded-sm wrap-anywhere underline decoration-muted-foreground/50 underline-offset-4 focus-ring hover:decoration-foreground"
     >
       {roleName(grant)}
     </Link>
