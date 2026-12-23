@@ -80,6 +80,8 @@ endorsement, and are not under this repository's licence:
   (https://www.gnu.org/licenses/gpl-3.0.html).
 - `src/recipes/marks/terraria.webp` is copyright and a trademark of Re-Logic.
 - `src/recipes/marks/satisfactory.webp` is copyright and a trademark of Coffee Stain Studios.
+- `src/recipes/marks/palworld.webp` is the 128 px Steam client icon of Palworld (app 1623730),
+  copyright and a trademark of Pocketpair, Inc.
 
 ## Valkey logo
 
