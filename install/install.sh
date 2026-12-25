@@ -61,7 +61,7 @@ if [[ $mode == --cli ]]; then
   actual=$(sha256sum "$asset")
   [[ $actual == "$(<checksum)" ]] || die "SHA-256 mismatch for $asset"
   chmod 0755 "$asset"
-  "./$asset" --version
+  "./$asset" --version || die "the alloco binary does not run on this host. It needs glibc. On NixOS, set programs.nix-ld.enable = true."
   mv -fT -- "$asset" "$bin/alloco"
   echo "Installed $bin/alloco"
   exit 0
