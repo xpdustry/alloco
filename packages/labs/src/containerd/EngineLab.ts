@@ -42,7 +42,7 @@ export const optionsFor = (installation: string): EngineLive.Options => ({
   hostPorts: [{ protocol: "tcp", port: 80 }],
 });
 
-const OPTIONS = optionsFor(`lab-${Crypto.randomHex(4)}`);
+export const OPTIONS = optionsFor(`lab-${Crypto.randomHex(4)}`);
 export const STATE = OPTIONS.stateDir;
 export const VOLUMES = `${DISK}/${OPTIONS.installation}/volumes`;
 

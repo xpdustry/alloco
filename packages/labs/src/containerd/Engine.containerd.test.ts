@@ -24,6 +24,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
@@ -34,6 +35,7 @@ import {
   FAULTY,
   Live,
   MiB,
+  OPTIONS,
   REDIS,
   refuses,
   ROOT,
@@ -55,6 +57,7 @@ const AUTH = {
   password: Redacted.make(TestRegistry.CREDENTIALS.password),
   serveraddress: "",
 };
+const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const PASSWD = "root:x:0:0::/:/bin/sh\napp:x:1234:2345::/:/bin/sh\n";
 
 /** A directory a container mounts, gone with the scope: its project's quota counts what is left. */
@@ -262,6 +265,44 @@ cat /proc/self/uid_map; echo "oom $(cat /proc/1/oom_score_adj) $(cat /proc/self/
       yield* engine.removeContainer(id);
       yield* refuses(engine.inspectContainer(id), "EngineNotFound");
       yield* yields(sh(`ls -d ${cgroup} ${STATE}/io/${id} 2>/dev/null || true`), "");
+    }),
+  );
+
+  it.effect("tells log shippers where a container's log is and whose it is, while it exists", () =>
+    Effect.gen(function* () {
+      const engine = yield* Engine;
+      const labels = {
+        "alloco.organisation.name": "xpdustry",
+        "alloco.project.name": "mail",
+        "alloco.unit": "unt_lab",
+        "alloco.unit.name": "stalwart",
+        "alloco.spec": "private",
+      };
+      const target = (id: ContainerId) => `${OPTIONS.engineDir}/log-targets/${id}.json`;
+      const streamed = yield* create(serverSpec("true"));
+      yield* yields(sh(`ls ${target(streamed)} 2>/dev/null || true`), "");
+
+      const id = yield* create(serverSpec("echo hello", { streamsOutput: false, labels }));
+      yield* engine.startContainer(id);
+      yield* engine.waitContainer(id);
+      const found = yield* Effect.flatMap(sh(`jq -c '.[0].labels' ${target(id)}`), decodeJson);
+      assert.deepStrictEqual(found, {
+        __path__: `${OPTIONS.engineDir}/logs/${id}/*.log`,
+        service_name: "xpdustry/mail/stalwart",
+        kind: "server",
+        organisation: "xpdustry",
+        project: "mail",
+        server: "stalwart",
+        server_id: "unt_lab",
+      });
+      const logged = yield* eventually(
+        sh(`cat $(jq -r '.[0].labels.__path__' ${target(id)})`),
+        (text) => text !== "",
+      );
+      assert.match(logged, /^\S+Z stdout F hello$/u);
+
+      yield* engine.removeContainer(id);
+      yield* yields(sh(`ls ${target(id)} 2>/dev/null || true`), "");
     }),
   );
 

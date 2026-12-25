@@ -75,6 +75,7 @@ import * as JsonFile from "./JsonFile.ts";
 import { withLease } from "./Leases.ts";
 import * as LogFiles from "./LogFiles.ts";
 import * as Logs from "./Logs.ts";
+import * as LogTargets from "./LogTargets.ts";
 import * as Networks from "./Networks.ts";
 import * as OciSpec from "./OciSpec.ts";
 import * as Probes from "./Probes.ts";
@@ -191,6 +192,10 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   const images = Images.make({ connection, architecture, resolveImage });
   const snapshots = Snapshots.make({ connection, libc, host, fs, viewsDir: `${stateDir}/v` });
   const logs = Logs.make({ fs, dir: `${engineDir}/logs` });
+  const logTargets = LogTargets.make({
+    fs,
+    engineDir,
+  });
   const consoles = Consoles.make({ libc, fs, dir: `${stateDir}/io`, logs, owner });
   const etc = EtcFiles.make({ fs, dir: `${stateDir}/etc` });
   const networks = Networks.make({ fs, dir: `${engineDir}/networks`, installation, runtime });
@@ -530,6 +535,16 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
             yield* connection.call(Containers.Create, { container }, { operation, lease });
           });
           yield* withLease(connection, operation, make);
+          const target = LogTargets.ofContainer(id, resolved.labels);
+          if (Option.isSome(target) && (isAlways || resolved.output === "logged")) {
+            yield* logTargets
+              .write(target.value)
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("log shippers cannot find a container's log", { id, error }),
+                ),
+              );
+          }
           return id;
         }).pipe(
           HostLock.exclusively(host, "containerIds"),
@@ -989,6 +1004,11 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
             concurrency: 1,
             discard: true,
           });
+          yield* logTargets
+            .remove(id)
+            .pipe(
+              Effect.mapError(({ message }) => EngineError.make({ operation, detail: message })),
+            );
           yield* logs.remove(id);
           yield* etc.remove(operation, id);
           yield* connection.call(Containers.Delete, { id }, askOf(operation, id));
@@ -1169,6 +1189,44 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* watchHealth(found, process.pid, { onlyIfMissing: true });
     yield* watchEnd(found);
   });
+
+  const targetOf = ({ id, container, created }: Found) =>
+    created.output === "streamed" ? Option.none() : LogTargets.ofContainer(id, container.labels);
+
+  const repairLogTarget = Effect.fnUntraced(function* (operation: string, id: string) {
+    const found = yield* find(operation, id);
+    const target = targetOf(found);
+    if (Option.isSome(target) && !(yield* logTargets.has(id))) {
+      yield* logTargets.write(target.value);
+    }
+  });
+
+  yield* logTargets.prepare.pipe(
+    Effect.catch((error) => Effect.logWarning("log shippers will miss every log", error)),
+  );
+  yield* Effect.gen(function* () {
+    const operation = "log targets";
+    const all = yield* creating.use(
+      Effect.tap(owned(operation), (found) =>
+        logTargets.keepOnly(new Set(Arr.map(found, ({ id }) => id))),
+      ),
+    );
+    yield* Effect.forEach(
+      all,
+      ({ id }) =>
+        tasks
+          .withKey(id, repairLogTarget(operation, id))
+          .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void })),
+      { concurrency: 1, discard: true },
+    );
+  }).pipe(
+    Loops.retry({
+      while: (error) => error._tag === "EngineOffline",
+      schedule: Schedule.spaced("1 second"),
+    }),
+    Effect.catch((error) => Effect.logWarning("log shippers may miss some logs", error)),
+    Background.forkScoped,
+  );
 
   /** Takes over the containers an earlier alloco left running. */
   yield* Effect.gen(function* () {

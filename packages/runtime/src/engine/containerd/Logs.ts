@@ -32,7 +32,7 @@ const HEADER_BYTES = "2026-01-01T00:00:00.000Z stdout F ".length;
 const TAG_AT = HEADER_BYTES - 2;
 
 /** `chunk` as the records of the CRI log format: `F` ends a line, `P` is a part of one. */
-const recordsOf = (at: string, { stream, chunk }: OutputChunk): Uint8Array => {
+export const recordsOf = (at: string, { stream, chunk }: OutputChunk): Uint8Array => {
   const full = encoder.encode(`${at} ${stream} F `);
   const partial = encoder.encode(`${at} ${stream} P `);
   const newline = Uint8Array.of(NEWLINE);

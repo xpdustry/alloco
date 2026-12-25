@@ -317,6 +317,7 @@ const Domain = Layer.unwrap(
         managedDir: NodeEngine.managedDirOf(node.engine.stateDir),
         backupsDir: node.backupsDir,
         consoleDir: `${dataDir}/console`,
+        engineDir: node.engine.engineDir,
         workerImage: node.workerImage,
         s3LoopbackOrigins: node.s3LoopbackOrigins,
         addressPool: node.addressPool,
