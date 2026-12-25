@@ -160,10 +160,10 @@ export function checkpoint(cwd) {
 // Keep matrix sizes and the set of successes needed for reuse together.
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
-export const labShards = shards(5);
+export const labShards = shards(6);
 export const recipeShards = shards(3);
 // The touch project (a WebKit iPhone) runs apart so only it installs WebKit.
-const browserShards = [...shards(2), "touch"];
+const browserShards = [...shards(4), "touch"];
 
 export function matrices(jobs) {
   return {

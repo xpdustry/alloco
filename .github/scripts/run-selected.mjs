@@ -49,7 +49,7 @@ const nameOf = (file) => {
 const weightOf = (file) => WEIGHTS[nameOf(file)] ?? 25;
 
 const LAB_WORKERS = 4;
-const SERIAL_SHARDS = 2;
+const SERIAL_SHARDS = 3;
 
 const SHARED_LABS = new Set([
   "BackupS3",

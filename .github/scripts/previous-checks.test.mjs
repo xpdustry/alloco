@@ -72,7 +72,7 @@ await NodeTest.test("a fast push can reuse jobs that finished before cancellatio
   const running = { ...run, status: "in_progress" };
   const result = previousChecks(
     env,
-    api(running, [success, { ...success, name: "Labs (1/5)", conclusion: null }]),
+    api(running, [success, { ...success, name: "Labs (1/6)", conclusion: null }]),
   );
   NodeAssert.equal(result.green, false);
   NodeAssert.deepEqual([...result.passed], ["Deep tests"]);
@@ -97,7 +97,7 @@ await NodeTest.test(
 await NodeTest.test("a run's full suites must all name the same checked-out commit", () => {
   const other = { ...step, name: "Full suite at " + "c".repeat(40) };
   NodeAssert.equal(
-    passedChecks([success, { ...success, name: "Labs (1/5)", steps: [other] }]),
+    passedChecks([success, { ...success, name: "Labs (1/6)", steps: [other] }]),
     undefined,
   );
   NodeAssert.equal(

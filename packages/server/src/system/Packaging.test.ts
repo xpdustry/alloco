@@ -264,6 +264,7 @@ describe("install.sh", () => {
       DOCKER_LABELLED: [
         "gate1 ins_a gateway /srv/alloco/run/gateway",
         "serv1 ins_a server",
+        "probe1 ins_a helper",
         "gate2 ins_b gateway /srv/alloco-two/run/gateway",
         "serv2 ins_b server",
         "serv3 ins_c server",
@@ -281,6 +282,7 @@ describe("install.sh", () => {
     const volumes = "/srv/alloco/engine/volumes";
     assert.deepStrictEqual(commands, [
       `  ${docker} stop node1`,
+      `  ${docker} rm -f probe1`,
       `  ${docker} stop -t 120 gate1 serv1`,
       "  cp -a /srv/alloco/data /srv/alloco/data.docker-TIME",
       `  install -d -m 0700 /srv/alloco/engine ${volumes} ${volumes}/ins_a.gateway.data`,

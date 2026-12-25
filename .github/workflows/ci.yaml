@@ -167,11 +167,11 @@ jobs:
 
       # The runner image ships these. apt only runs if it stops, as one failing third-party source
       # on the image fails the update.
-      - name: Install xfsprogs
+      - name: Install filesystem and network tools
         run: |
-          if ! dpkg -s xfsprogs e2fsprogs acl > /dev/null 2>&1; then
+          if ! dpkg -s xfsprogs e2fsprogs acl conntrack > /dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
+            sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl conntrack
           fi
 
       - name: Test as root
@@ -203,6 +203,9 @@ jobs:
       # The built panel against the node over fakes, at desktop and phone widths.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard != 'touch'
+        env:
+          # Playwright splits by test count, and desktop's slowest specs come first.
+          PWTEST_SHARD_WEIGHTS: "17:23:25:35"
         run: bun run test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
 
       # The panel that suite built stays within its size budget.
@@ -332,6 +335,26 @@ jobs:
 
       - name: Set up containerd
         run: sudo packages/labs/src/containerd/provision.sh
+
+      # InstallDrill builds the gateway image, which compiles Caddy.
+      - name: Restore the gateway build
+        id: gateway
+        if: matrix.shard == '4/6' || contains(needs.plan.outputs.labs, 'InstallDrill')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/gateway-build
+          key: gateway-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('docker/gateway.Dockerfile', 'packages/labs/src/containerd/provision.sh') }}
+
+      - name: Warm the gateway build
+        if: steps.gateway.outcome == 'success'
+        env:
+          CACHE: ${{ steps.gateway.outputs.cache-hit == 'true' && '--import-cache=type=local,src=' || '--export-cache=type=local,dest=' }}
+        run: |
+          sudo buildctl --wait build --progress=plain --frontend=dockerfile.v0 \
+            --local=context=docker --local=dockerfile=docker --opt=filename=gateway.Dockerfile \
+            --output=type=image,name=docker.io/alloco-lab/alloco-gateway:checkout,unpack=true \
+            "$CACHE$HOME/gateway-build"
+          sudo chown -R "$USER" ~/gateway-build
 
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard != 'selected'

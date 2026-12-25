@@ -217,8 +217,8 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
   NodeAssert.deepEqual(matrices(plan([])), {
     unit_shards: ["1/3", "2/3", "3/3"],
-    browser_shards: ["1/2", "2/2", "touch"],
-    lab_shards: ["1/5", "2/5", "3/5", "4/5", "5/5"],
+    browser_shards: ["1/4", "2/4", "3/4", "4/4", "touch"],
+    lab_shards: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   });
   const selected = matrices(
     plan(["packages/cli/src/CliErrors.test.ts", "packages/labs/src/containerd/VolumeTrees.ts"]),
@@ -278,7 +278,7 @@ await NodeTest.test("invalid shard names and filters fail before starting a test
 
 await NodeTest.test("hosted shards cover every lab once", () => {
   const shards = packLabs();
-  NodeAssert.equal(shards.length, 5);
+  NodeAssert.equal(shards.length, 6);
   NodeAssert.ok(shards.every((files) => files.length > 0));
   const labs = Array.from(NodeFS.globSync(`packages/labs/src/containerd/*${LAB_SUFFIX}`));
   NodeAssert.deepEqual(
@@ -286,6 +286,10 @@ await NodeTest.test("hosted shards cover every lab once", () => {
     labs.toSorted((a, b) => a.localeCompare(b)),
   );
   for (const files of shards) NodeAssert.equal(new Set(files.map(canShareEngine)).size, 1);
+
+  const drill = shards.findIndex((files) => files.some((file) => file.includes("InstallDrill")));
+  const gateway = workflow("ci").jobs.labs.steps.find((step) => step.id === "gateway");
+  NodeAssert.ok(gateway.if.includes(`matrix.shard == '${drill + 1}/${shards.length}'`));
 });
 
 await NodeTest.test("a lab that changes containerd for the whole host never shares it", () => {
@@ -328,7 +332,7 @@ await NodeTest.test("each job that provisions containerd restores its downloads 
 });
 
 await NodeTest.test("labs and recipes refuse a persistent runner before invoking sudo", () => {
-  for (const args of [["labs"], ["labs", "1/5"], ["recipes", "1/3"]]) {
+  for (const args of [["labs"], ["labs", "1/6"], ["recipes", "1/3"]]) {
     const attempt = NodeChildProcess.spawnSync(
       NodeProcess.execPath,
       [".github/scripts/run-selected.mjs", ...args],

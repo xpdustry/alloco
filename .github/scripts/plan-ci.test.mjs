@@ -165,8 +165,10 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   const all = plan([]);
   const fix = plan(["packages/cli/src/CliErrors.test.ts"]);
   const passed = new Set([
-    "Browser (1/2)",
-    "Browser (2/2)",
+    "Browser (1/4)",
+    "Browser (2/4)",
+    "Browser (3/4)",
+    "Browser (4/4)",
     "Browser (touch)",
     ...labShards.map((shard) => `Labs (${shard})`),
     "Unit tests (1/3)",
@@ -177,9 +179,9 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(retry.tests, ["*"]);
   NodeAssert.deepEqual(retry.labs, []);
   NodeAssert.equal(retry.smoke, false);
-  passed.delete("Browser (2/2)");
+  passed.delete("Browser (4/4)");
   NodeAssert.ok(incremental(all, fix, passed).smoke);
-  passed.add("Browser (2/2)");
+  passed.add("Browser (4/4)");
   passed.add("Unit tests (3/3)");
   const next = incremental(all, fix, passed);
   NodeAssert.deepEqual(next.tests, fix.tests);
@@ -192,7 +194,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   for (const delta of [fix, labFix, plan(["packages/panel/src/styles.css"]), plan(["shared.ts"])]) {
     NodeAssert.deepEqual(incremental(all, delta, passed, true), delta);
   }
-  passed.delete("Labs (1/5)");
+  passed.delete("Labs (1/6)");
   NodeAssert.ok(incremental(all, fix, passed, true).image_alloco);
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, ["*"]);
 });
@@ -241,8 +243,10 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
     "Unit tests (2/3)",
     "Unit tests (3/3)",
     "Deep tests",
-    "Browser (1/2)",
-    "Browser (2/2)",
+    "Browser (1/4)",
+    "Browser (2/4)",
+    "Browser (3/4)",
+    "Browser (4/4)",
     "Browser (touch)",
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);
@@ -355,8 +359,10 @@ await NodeTest.test("a squash merge reruns only what changed since the PR's test
     "Unit tests (2/3)",
     "Unit tests (3/3)",
     "Deep tests",
-    "Browser (1/2)",
-    "Browser (2/2)",
+    "Browser (1/4)",
+    "Browser (2/4)",
+    "Browser (3/4)",
+    "Browser (4/4)",
     "Browser (touch)",
     ...labShards.map((shard) => `Labs (${shard})`),
   ]);

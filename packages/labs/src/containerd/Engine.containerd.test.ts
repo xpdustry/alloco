@@ -187,7 +187,7 @@ cat /proc/self/uid_map; echo "oom $(cat /proc/1/oom_score_adj) $(cat /proc/self/
       assert.strictEqual(ended.exitCode, 7);
       assert.strictEqual(ended.stderr, "oops");
       assert.include(ended.stdout, "1000\n");
-      assert.include(ended.stdout, "alloco-default (enforce)");
+      assert.match(ended.stdout, /^alloco-default(?:\/\/&unconfined)? \(enforce\)$/mu);
       assert.match(ended.stdout, /CapEff:\s+0+\n/u);
       assert.match(ended.stdout, /CapBnd:\s+0+\n/u);
       assert.match(ended.stdout, /NoNewPrivs:\s+1/u);
