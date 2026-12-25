@@ -374,12 +374,11 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       assert.deepStrictEqual(marker, [], "the rollback restored the store from before v3");
 
       const texts = yield* logs;
-      const booted = Arr.filter([...texts], ([, text]) => text.includes('"message":"node.boot"'));
-      assert.sameMembers(
-        Arr.map(booted, ([file]) => file),
-        Arr.map([first, swapped.id, restored.id], (id) => `${id}.log`),
-        "v3 only migrated",
-      );
+      const own = yield* fs.readFileString(path.join(data, "log", "alloco.log"));
+      const boots = Arr.filter(own.split("\n"), (line) => line.includes('"message":"node.boot"'));
+      assert.lengthOf(boots, 3, "the first node, v2 and the restored one: v3 only migrated");
+      assert.notInclude(own, Lab.LOCK_ORDER_VIOLATION);
+      for (const [file, text] of texts) assert.notInclude(text, '"level":"INFO"', file);
       for (const [file, text] of texts) assert.notInclude(text, Lab.LOCK_ORDER_VIOLATION, file);
       yield* Lab.noLockOrderViolations;
     }),
