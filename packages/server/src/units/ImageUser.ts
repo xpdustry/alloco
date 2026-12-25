@@ -14,6 +14,7 @@ import { parseUserSpec, type UserIds } from "@alloco/worker/PasswdUsers.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import * as BuildRows from "#builds/BuildRows.ts";
 import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 
@@ -52,9 +53,14 @@ export const resolveImageUser = Effect.fn("ImageUser.resolveImageUser")(function
   workerImage: string,
   auth: RegistryAuth | undefined,
 ) {
-  const found = yield* engine
-    .inspectImage(image)
-    .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(image, auth) }));
+  const found = yield* engine.inspectImage(image).pipe(
+    Effect.catchTags({
+      EngineNotFound: () =>
+        BuildRows.isBuiltDigest(image)
+          ? Effect.fail(StepRefused.make({ reason: BuildRows.goneDetail(image) }))
+          : engine.pullImage(image, auth),
+    }),
+  );
   const spec = parseUserSpec(found.user);
   if (spec.kind === "root") return Ownership.DEFAULT_APP_USER;
   if (spec.kind === "ids") return yield* ownUser(found.user, spec);

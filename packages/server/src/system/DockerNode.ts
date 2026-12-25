@@ -1,5 +1,6 @@
 /** Nodes of releases that ran on Docker: their `launch.json` has Docker's `binds` and `networkMode`. */
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
 const DockerLaunch = Schema.fromJsonString(
@@ -19,6 +20,18 @@ export const ownerShiftOf = (text: string) =>
     Option.flatMap(({ env }) => Option.fromUndefinedOr(env?.["ALLOCO_USERNS_OFFSET"])),
     Option.filter((offset) => Number(offset) !== 0),
   );
+
+const OBSOLETE = new Set([
+  "ALLOCO_CGROUP_ROOT",
+  "ALLOCO_DOCKER_SOCKET",
+  "ALLOCO_GATEWAY_SOCKET_DIR",
+  "ALLOCO_MANAGED_DIR",
+  "ALLOCO_USERNS_OFFSET",
+]);
+
+/** The env of a Docker node's `launch.json`, without the names only Docker nodes read. */
+export const envOf = (text: string) =>
+  Option.map(decode(text), ({ env = {} }) => Record.filter(env, (_, name) => !OBSOLETE.has(name)));
 
 export const REINSTALL =
   "This node runs on Docker. This release requires containerd. Reinstall with install.sh.";

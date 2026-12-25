@@ -30,6 +30,7 @@ import { OperationRunner } from "#ops/OperationRunner.ts";
 import { unitsWithDueRedactions } from "#storage/ManagedFileRedactions.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { Volumes } from "#storage/VolumeService.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 
@@ -85,6 +86,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
   const reconciler = yield* UnitReconciler;
   const readDb = yield* ReadDb;
   const buildDisks = yield* BuildDisks;
+  const commits = yield* CommitCoordinator;
   const logger = yield* Logger;
   const status = yield* Ref.make<EngineStatus>("offline");
   const passes = yield* Ref.make(0);
@@ -174,6 +176,9 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     // Cap edits whose kernel call failed converge on the next pass, not the next engine restart.
     yield* step("quotas", volumes.reconcilePendingQuotas);
     yield* step("builds", BuildObjects.sweep(engine, readDb, buildDisks));
+    if (ranHealth) {
+      yield* step("buildImages", BuildObjects.markLostImages(engine, readDb, commits));
+    }
     yield* step("volumeDeletes", volumes.finishDeletes);
     yield* step("fileRedactions", redactDropped);
     if (full || (ranHealth && (yield* Ref.get(capsUnapplied)))) {

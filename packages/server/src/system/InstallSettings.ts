@@ -270,6 +270,26 @@ export const launchSettingsOf = (
   };
 };
 
+const RESTATED = [
+  ["ALLOCO_ORIGINS", "--origins"],
+  ["ALLOCO_NODE_ADDRESSES", "--node-addresses"],
+  ["ALLOCO_S3_LOOPBACK_ORIGINS", "--s3-loopback-origins"],
+] as const;
+
+/** Names each setting in `kept` that `launch` drops because its flag was not given again. */
+export const droppedSettings = (
+  launch: UpdateRecord.LaunchSettings,
+  kept: Readonly<Record<string, string>> = {},
+) =>
+  RESTATED.flatMap(([name, flag]) => {
+    const value = kept[name] ?? "";
+    return value === "" || launch.env[name] !== undefined
+      ? []
+      : [
+          `${name} was ${value} and is now unset. To keep it, add ${flag} ${shellQuote(value)} to this command and run it again.`,
+        ];
+  });
+
 export const launchPorts = ({ env }: UpdateRecord.LaunchSettings) => {
   const portOf = (name: string, unset: number) => Number(env[name] ?? unset);
   return Result.mapError(

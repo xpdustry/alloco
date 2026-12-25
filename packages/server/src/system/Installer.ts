@@ -139,6 +139,12 @@ interface CurrentLaunch {
   readonly settings: Option.Option<UpdateRecord.LaunchSettings>;
 }
 
+const envOf = ({ settings, text }: CurrentLaunch) =>
+  Option.orElse(
+    Option.map(settings, ({ env }) => env),
+    () => DockerNode.envOf(text),
+  );
+
 const currentLaunch = Effect.fn("Installer.currentLaunch")(function* (run: Run) {
   const host = yield* Host;
   const found = yield* host.readFile(run.layout.dataDir, "launch.json", {
@@ -674,7 +680,7 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   yield* say("resolving images");
   const pinned = yield* pin(run, run.image);
   const current = yield* currentLaunch(run);
-  const currentEnv = Option.getOrUndefined(Option.flatMap(current, (found) => found.settings))?.env;
+  const currentEnv = Option.getOrUndefined(Option.flatMap(current, envOf));
   const release = yield* releaseImages(run, node, pinned, currentEnv);
   const builderImage = release.builder === undefined ? undefined : yield* pin(run, release.builder);
   const gatewayImage = release.gateway === undefined ? undefined : yield* pin(run, release.gateway);
@@ -688,6 +694,7 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   yield* checkGatewayPorts(run, launch);
   const text = yield* encodeLaunch(launch);
   const plan = yield* planLaunch(run, launch, current);
+  for (const dropped of InstallSettings.droppedSettings(launch, currentEnv)) yield* warn(dropped);
 
   yield* makeDirectories(run);
   if (plan.write) yield* writeLaunch(run, text, plan.previous);

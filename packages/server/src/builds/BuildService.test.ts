@@ -8,6 +8,7 @@ import {
   EngineNotFound,
   EngineOffline,
 } from "@alloco/runtime/engine/EngineErrors.ts";
+import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl, revealed } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
@@ -137,6 +138,12 @@ const sweep = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const disks = yield* BuildDisks.BuildDisks;
   yield* BuildObjects.sweep(engine, readDb, disks);
+});
+
+const markLostOn = Effect.fn("markLostOn")(function* (engine: EngineShape) {
+  const readDb = yield* ReadDb;
+  const commits = yield* CommitCoordinator;
+  yield* BuildObjects.markLostImages(engine, readDb, commits);
 });
 
 /** The quota project id `owner`'s build directory holds, if any. */
@@ -1896,6 +1903,40 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         hanging(started),
       );
     }),
+  );
+
+  it.effect("trusts only a complete image list to say that a build lost its image", () =>
+    world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const builds = yield* Builds;
+        const engine = yield* Engine;
+        const project = yield* TestAccess.project(org, "web");
+        const lost = yield* buildOnce(admin, project);
+        const kept = yield* buildOnce(admin, project);
+        yield* engine.removeImage(imageTag(lost.id));
+        const deployable = Effect.map(
+          builds.list(admin, project, { limit: 50, deployable: true }),
+          ({ value }) => Arr.map(value.builds, (build) => build.id),
+        );
+
+        const away = Effect.fail(offline("list images"));
+        yield* Effect.flip(markLostOn({ ...engine, listImages: away }));
+        yield* Effect.flip(markLostOn({ ...engine, listImageTags: () => away }));
+        yield* markLostOn({
+          ...engine,
+          listImages: Effect.succeed([]),
+          listImageTags: () => Effect.succeed([]),
+        });
+        const before = yield* deployable;
+        assert.sameMembers(before, [kept.id, lost.id]);
+
+        yield* markLostOn(engine);
+        const after = yield* deployable;
+        assert.deepStrictEqual(after, [kept.id]);
+        const { value } = yield* builds.get(admin, lost.id);
+        assert.deepInclude(value, { state: "succeeded", imageAvailable: false });
+      }),
+    ),
   );
 
   it.effect("never sweeps the image of a build that succeeded before its cleanup failed", () =>

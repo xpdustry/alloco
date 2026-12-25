@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -190,6 +191,13 @@ export const builtFrom = (image: string): Option.Option<Ids.BuildId> => {
   return found !== undefined && isBuildId(found) ? Option.some(found) : Option.none();
 };
 
+/** A unit pins a registry image as `repo@sha256:...`, but a build's image as its bare digest. */
+export const isBuiltDigest = Str.startsWith("sha256:");
+
+/** What to do about a built image, given by its tag or digest, that no registry can supply. */
+export const goneDetail = (image: string) =>
+  `The built image ${Option.getOrElse(builtFrom(image), () => image)} is not on this node. Build it again, then deploy the new build.`;
+
 /** Verifies `build` belongs to `project`, succeeded, and still has its image on this node. */
 export const deployable = Effect.fn("BuildRows.deployable")(function* (
   project: Ids.ProjectId,
@@ -220,6 +228,36 @@ export const pruned = (project: Ids.ProjectId) =>
       Effect.map(Arr.map((row) => row.id)),
     ),
   );
+
+const ImageRow = Schema.Struct({
+  id: Ids.BuildId,
+  project_id: Ids.ProjectId,
+  image_id: Schema.String,
+});
+export type ImageRow = typeof ImageRow.Type;
+
+/** Builds offered for deployment, with the image each needs. */
+export const offered = ReadSql.use((sql) =>
+  sql`
+    SELECT id, project_id, image_id FROM build
+    WHERE outcome = 'succeeded' AND image_removed_at IS NULL AND image_id IS NOT NULL
+  `.pipe(Rows.all(ImageRow)),
+);
+
+export const markRemoved = Effect.fn("BuildRows.markRemoved")(function* (
+  builds: ReadonlyArray<ImageRow>,
+  now: number,
+) {
+  const sql = yield* WriteSql;
+  yield* sql`
+    UPDATE build SET image_removed_at = ${now}
+    WHERE image_removed_at IS NULL AND ${sql.in(
+      "id",
+      Arr.map(builds, ({ id }) => id),
+    )}
+  `;
+  return { result: undefined, events: Arr.map(builds, (build) => changed(build, now)) };
+});
 
 const pinnedByUnit = (sql: Query) => sql`EXISTS (
   SELECT 1 FROM unit u JOIN effective_spec s

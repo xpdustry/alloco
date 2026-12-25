@@ -51,6 +51,7 @@ const SOCKET = "/run/containerd/containerd.sock";
 
 const decodeLaunch = Schema.decodeUnknownEffect(UpdateRecord.LaunchSettingsJson);
 const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
+const encodeDocker = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(UpdateRecord.UpdateRecord));
 
 /** An `update.json` at `stage`. */
@@ -509,6 +510,60 @@ describe("alloco install", () => {
         assert.isNotEmpty(launch.mounts);
         const previous = yield* fs.readFileString(`${data}/launch.json.previous`);
         assert.strictEqual(previous, docker);
+      }),
+    ),
+  );
+
+  it.effect("keeps a Docker node's settings and warns of those to give again", () =>
+    run(
+      Effect.fn(function* (w) {
+        const fs = yield* FileSystem.FileSystem;
+        const kept = {
+          ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
+          ALLOCO_UPDATE_MANIFEST_URL: "https://releases.example/manifest.json",
+          TZ: "Europe/Brussels",
+        };
+        const obsolete = {
+          ALLOCO_CGROUP_ROOT: "/host/cgroup",
+          ALLOCO_DOCKER_SOCKET: "/run/docker-host/docker.sock",
+          ALLOCO_GATEWAY_SOCKET_DIR: `${w.root}/run/gateway`,
+          ALLOCO_MANAGED_DIR: "/run/alloco/managed",
+          ALLOCO_USERNS_OFFSET: "0",
+        };
+        const given = {
+          ALLOCO_ORIGINS: "https://panel.example",
+          ALLOCO_NODE_ADDRESSES: "203.0.113.7",
+        };
+        const docker = yield* encodeDocker({
+          name: "alloco",
+          env: { ALLOCO_DATA_DIR: "/data", ...kept, ...obsolete, ...given },
+          binds: [`${w.root}/data:/data`],
+          networkMode: "host",
+        });
+        yield* fs.makeDirectory(`${w.root}/data`);
+        yield* fs.writeFileString(`${w.root}/data/launch.json`, docker);
+
+        const replaced = yield* w.alloco([
+          "--image",
+          IMAGE,
+          "--reconfigure",
+          "--node-addresses",
+          "203.0.113.8",
+        ]);
+        expect(replaced, 0);
+        const { env } = yield* w.launch;
+        assert.deepInclude(env, {
+          ...kept,
+          ALLOCO_DATA_DIR: `${w.root}/data`,
+          ALLOCO_NODE_ADDRESSES: "203.0.113.8",
+        });
+        assert.notProperty(env, "ALLOCO_ORIGINS");
+        for (const name of Object.keys(obsolete)) assert.notProperty(env, name);
+        assert.include(
+          replaced.err,
+          "warning: ALLOCO_ORIGINS was https://panel.example and is now unset. To keep it, add --origins https://panel.example to this command and run it again.",
+        );
+        assert.notInclude(replaced.err, "warning: ALLOCO_NODE_ADDRESSES");
       }),
     ),
   );

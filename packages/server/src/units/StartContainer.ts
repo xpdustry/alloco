@@ -26,6 +26,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import * as BuildRows from "#builds/BuildRows.ts";
 import { ipv6NetworkOf } from "#catalog/AddressPool.ts";
 import * as Builtins from "#catalog/BuiltinVariables.ts";
 import * as Environment from "#catalog/Environment.ts";
@@ -279,14 +280,20 @@ export const make = Effect.fn("StartContainer.make")(function* () {
       });
     return attempt(checked).pipe(
       Effect.catchTags({
-        EngineNotFound: (missing) =>
-          missing.kind === "image"
-            ? registries.authFor(inputs.unit.facts.projectId, built.spec.image).pipe(
-                Effect.flatMap((auth) => engine.pullImage(built.spec.image, auth)),
-                Effect.andThen(preparedMounts(engine, inputs)),
-                Effect.flatMap(attempt),
-              )
-            : Effect.fail(missing),
+        EngineNotFound: (missing) => {
+          if (missing.kind !== "image") return Effect.fail(missing);
+          if (BuildRows.isBuiltDigest(built.spec.image)) {
+            return Conflict.make({
+              code: "unit_not_startable",
+              detail: BuildRows.goneDetail(inputs.spec.image),
+            });
+          }
+          return registries.authFor(inputs.unit.facts.projectId, built.spec.image).pipe(
+            Effect.flatMap((auth) => engine.pullImage(built.spec.image, auth)),
+            Effect.andThen(preparedMounts(engine, inputs)),
+            Effect.flatMap(attempt),
+          );
+        },
       }),
     );
   };

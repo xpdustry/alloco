@@ -48,6 +48,7 @@ case "$*" in
     [[ -z \${DOCKER_NODE_PS_FAIL:-} ]] || exit 1
     printf '%s' "\${DOCKER_NODE_DATA:+node1}" ;;
   "inspect --format {{range"*) printf '%s\\n' "$DOCKER_NODE_DATA" ;;
+  "inspect --format {{with"*) printf '%s\\n' "\${DOCKER_GATEWAY_DATA:-}" ;;
   "inspect --format {{printf"*)
     [[ -z \${DOCKER_INSPECT_FAIL:-} || "$*" != *"$DOCKER_INSPECT_FAIL" ]] || exit 1
     printf '%s\\n' "$DOCKER_LABELLED" ;;
@@ -268,15 +269,22 @@ describe("install.sh", () => {
         "serv3 ins_c server",
       ].join("\n"),
       DOCKER_NETWORKS: "net1 ins_a\nnet2 ins_b\n",
+      DOCKER_GATEWAY_DATA: "ins_a.gateway.data /var/lib/docker/volumes/ins_a.gateway.data/_data",
     };
     const args = ["--image", "x/y:1", "--root", "/srv/alloco"];
     const refused = shim([...args, "--reconfigure"], left);
     assert.strictEqual(refused.status, 1);
     const lines = refused.stderr.split("\n");
-    const commands = lines.filter((line) => line.startsWith("  "));
+    const commands = lines
+      .filter((line) => line.startsWith("  "))
+      .map((line) => line.replace(/docker-\d{14}$/u, "docker-TIME"));
+    const volumes = "/srv/alloco/engine/volumes";
     assert.deepStrictEqual(commands, [
       `  ${docker} stop node1`,
       `  ${docker} stop -t 120 gate1 serv1`,
+      "  cp -a /srv/alloco/data /srv/alloco/data.docker-TIME",
+      `  install -d -m 0700 /srv/alloco/engine ${volumes} ${volumes}/ins_a.gateway.data`,
+      `  cp -aT /var/lib/docker/volumes/ins_a.gateway.data/_data ${volumes}/ins_a.gateway.data/data`,
       `  ${docker} rm node1 gate1 serv1`,
       `  ${docker} network rm net1`,
       `  ${docker} inspect serv3`,

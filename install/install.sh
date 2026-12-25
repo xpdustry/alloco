@@ -90,6 +90,7 @@ done
 docker_leftovers() {
   local docker="docker --host unix:///var/run/docker.sock" # not the operator's remote context
   local id installation kind socket_dir sources node='' servers='' networks='' unknown='' ours=' ' others=' '
+  local copies='' volume source volumes=$root/engine/volumes
   local listed rows='' line nets incomplete=0
   $docker info >/dev/null 2>&1 || return 0
   if ! listed=$($docker ps -aq --filter label=org.opencontainers.image.title=alloco); then
@@ -118,7 +119,17 @@ docker_leftovers() {
   while read -r id installation kind socket_dir; do
     [[ -n $id ]] || continue
     if [[ $kind == gateway ]]; then
-      if [[ $socket_dir == "$root/run/gateway" ]]; then ours+="$installation "
+      if [[ $socket_dir == "$root/run/gateway" ]]; then
+        ours+="$installation "
+        if ! line=$($docker inspect --format \
+          '{{with .Mounts}}{{range .}}{{if eq .Destination "/data"}}{{.Name}} {{.Source}}{{end}}{{end}}{{end}}' "$id"); then
+          incomplete=1
+          continue
+        fi
+        read -r volume source <<<"$line"
+        [[ -z $volume || -z $source ]] || copies+="  install -d -m 0700 $root/engine $volumes $volumes/$volume
+  cp -aT $source $volumes/$volume/data
+"
       else others+="$installation "; fi
     fi
   done <<<"$rows"
@@ -138,9 +149,13 @@ docker_leftovers() {
       "Stop every server in the panel first, so that games save. Then run:"
     [[ -z $node ]] || echo "  $docker stop$node"
     [[ -z $servers ]] || echo "  $docker stop -t 120$servers"
+    [[ -z $node ]] || echo "  cp -a $root/data $root/data.docker-$(date +%Y%m%d%H%M%S)"
+    printf '%s' "$copies"
     [[ -z $node$servers ]] || echo "  $docker rm$node$servers"
     [[ -z $networks ]] || echo "  $docker network rm$networks"
     echo "Alloco's data stays in $root."
+    [[ -z $node ]] || echo "Keep data.docker-*: this release changes the database, and going back to Docker needs that copy."
+    [[ -z $copies ]] || echo "The other cp keeps the gateway's certificates."
   fi
   if [[ -n $unknown ]]; then
     printf '%s\n' "Docker has Alloco containers or networks that may belong to another installation:$unknown" \
