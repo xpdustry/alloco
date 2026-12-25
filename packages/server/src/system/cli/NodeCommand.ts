@@ -9,6 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
+import { logsCommand } from "../DoctorNode.ts";
 import * as NodeEngine from "../NodeEngine.ts";
 import * as Recovery from "../Recovery.ts";
 import { UPDATER_LABEL } from "../SelfUpdate.ts";
@@ -99,6 +100,11 @@ const logs = Effect.fn("NodeCommand.logs")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const logPath = yield* logPathOf(name, directory);
+  const containers = yield* SelfContainers;
+  const found = yield* containers.inspect(name);
+  if (Option.isSome(found) && found.value.labels[UPDATER_LABEL] === undefined) {
+    yield* Console.error(`Warnings and errors only. For everything: ${logsCommand}`);
+  }
   const text = (yield* fs.exists(logPath)) ? yield* fs.readFileString(logPath) : "";
   if (text === "") return yield* Console.error(`${name} has not written any output yet.`);
   const lines = Str.split(Str.trimEnd(text), "\n");
@@ -173,7 +179,7 @@ export const nodeCommand = (platform: Platform) => {
         (args) => onHost(args.socket, logs(args.container, args.engineDir, args.tail)),
       ).pipe(
         Command.withDescription(
-          `Print a container's output. \`${GATEWAY}\` is the container that serves the node's domains.`,
+          `Print a container's output. The node prints warnings and errors there, and why it did not start. \`${logsCommand}\` has its whole log. \`${GATEWAY}\` is the container that serves the node's domains.`,
         ),
       ),
       Command.make(

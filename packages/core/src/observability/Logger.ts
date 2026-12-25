@@ -125,15 +125,27 @@ export const keepingLayer = (keep: (line: string, at: number) => void) => {
   return Layer.merge(service, EffectLogger.layer([json, kept]));
 };
 
-/** `keepingLayer`, at the minimum level `LiveLevel` changes while the node runs. */
-export const liveKeepingLayer = (keep: (line: string, at: number) => void) =>
+/**
+ * `keepingLayer`, at the minimum level `LiveLevel` changes while the node runs. `stdout` also needs
+ * lines to be as severe as `stdoutLevel`: what a container prints is stored a second time.
+ */
+export const liveKeepingLayer = (
+  keep: (line: string, at: number) => void,
+  { stdoutLevel = "Trace" }: { readonly stdoutLevel?: LogLevel.LogLevel } = {},
+) =>
   Layer.unwrap(
     LiveLevel.LiveLevel.use((level) => {
       const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
       return Effect.succeed(
         Layer.mergeAll(
           service,
-          EffectLogger.layer([LiveLevel.gated(json, level.get), LiveLevel.gated(kept, level.get)]),
+          EffectLogger.layer([
+            LiveLevel.gated(
+              LiveLevel.gated(json, () => stdoutLevel),
+              level.get,
+            ),
+            LiveLevel.gated(kept, level.get),
+          ]),
           Layer.succeed(References.MinimumLogLevel, "Trace"),
         ),
       );

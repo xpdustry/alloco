@@ -135,6 +135,22 @@ it.effect("parses ALLOCO_LOG_LEVEL with Info default and rejects invalid values"
   }),
 );
 
+it.effect("prints only warnings and errors in a container, and keeps every line", () =>
+  Effect.gen(function* () {
+    const kept: Array<string> = [];
+    const printed: Array<string> = [];
+    yield* Effect.andThen(Effect.logInfo("one.info"), Effect.logWarning("one.warn")).pipe(
+      Effect.provide(Logger.liveKeepingLayer((line) => kept.push(line), { stdoutLevel: "Warn" })),
+      Effect.provideService(Console.Console, {
+        ...globalThis.console,
+        log: (line: string) => printed.push(line),
+      }),
+    );
+    assert.strictEqual(kept.length, 2);
+    assert.deepStrictEqual(printed, kept.slice(1));
+  }),
+);
+
 it.effect("keeps lines at the level the node settings set last, changed while it runs", () =>
   Effect.gen(function* () {
     const kept: Array<string> = [];

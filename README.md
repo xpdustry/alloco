@@ -50,7 +50,8 @@ The installer also puts the node's own `alloco` at `/srv/alloco/bin/alloco`, lin
 
 ```sh
 sudo alloco recover doctor                # Check the node
-sudo alloco node logs                     # Read its log, even when it does not start
+sudo alloco recover logs                  # Read its whole log
+sudo alloco node logs                     # Read its errors, and why it does not start
 sudo alloco update status                 # See the last update
 sudo alloco install --reconfigure --help  # Change its settings
 ```

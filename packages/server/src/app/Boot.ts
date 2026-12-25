@@ -115,6 +115,8 @@ const ProjectPool = Config.String("ALLOCO_ADDRESS_POOL").pipe(
   ),
 );
 
+const NodeContainer = Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER"));
+
 const Node = Config.all({
   volumesDir: Config.String("ALLOCO_VOLUMES_DIR").pipe(Config.withDefault("/srv/alloco/volumes")),
   engine: Settings,
@@ -123,7 +125,7 @@ const Node = Config.all({
   workerImage: Config.NonEmptyString("ALLOCO_IMAGE"),
   systemBackupsDir: Config.option(Config.NonEmptyString("ALLOCO_SYSTEM_BACKUPS_DIR")),
   updateId: Config.option(Config.NonEmptyString("ALLOCO_UPDATE_ID")),
-  nodeContainer: Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER")),
+  nodeContainer: NodeContainer,
   imageDigest: Config.option(Config.NonEmptyString("ALLOCO_IMAGE_DIGEST")),
   s3LoopbackOrigins: listed("ALLOCO_S3_LOOPBACK_ORIGINS").pipe(
     Config.map((origins) => [...S3Reach.originsOf(origins)]),
@@ -377,8 +379,12 @@ const NodeSelf = Layer.unwrap(
 
 /** Logs at `info` until the node settings open and set their level, which then changes live. */
 const NodeLog = Layer.unwrap(
-  Effect.map(DataDir, (dataDir) =>
-    Logger.liveKeepingLayer(LogFile.writer(`${dataDir}/${LogFile.DIRECTORY}`).write),
+  Effect.map(
+    Config.all({ nodeContainer: NodeContainer, dataDir: DataDir }),
+    ({ nodeContainer, dataDir }) =>
+      Logger.liveKeepingLayer(LogFile.writer(`${dataDir}/${LogFile.DIRECTORY}`).write, {
+        stdoutLevel: Option.isSome(nodeContainer) ? "Warn" : "Trace",
+      }),
   ),
 );
 
