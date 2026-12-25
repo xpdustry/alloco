@@ -353,13 +353,72 @@ describe("the policy", () => {
   });
 });
 
-it("lets the host's own chains pass container traffic, with a comment to find each rule by", () => {
-  assert.deepStrictEqual(
-    Arr.map(Firewall.hostFilterRules, ({ chain, match, comment }) => [chain, match, comment]),
-    [
-      ["INPUT", 'iifname "ab-*"', "alloco: decided by its own table"],
-      ["FORWARD", 'iifname "ab-*"', "alloco: from containers"],
-      ["FORWARD", 'oifname "ab-*"', "alloco: to containers"],
-    ],
+/** As `nft -a list table ip filter` prints what `iptables` made. */
+const hostTable = (chains: Readonly<Record<string, ReadonlyArray<string>>>) => {
+  let handle = 0;
+  const numbered = (text: string) => `${text} # handle ${(handle += 1)}`;
+  const listed = Object.entries(chains).map(([name, rules]) =>
+    Arr.join(
+      [
+        numbered(`\tchain ${name} {`),
+        ...(name === "FORWARD"
+          ? ["\t\ttype filter hook forward priority filter; policy drop;"]
+          : []),
+        ...rules.map((rule) => numbered(`\t\t${rule}`)),
+        "\t}",
+      ],
+      "\n",
+    ),
   );
+  return Arr.join([numbered("table ip filter {"), ...listed, "}"], "\n");
+};
+const COUNTED = "counter packets 0 bytes 0";
+const FROM = 'iifname "ab-*" accept comment "alloco: from containers"';
+const TO = 'oifname "ab-*" accept comment "alloco: to containers"';
+const OURS = [FROM, TO];
+const ADDED = OURS.map((rule) => `add rule ip filter FORWARD ${rule}`);
+
+it("keeps its accepts first in the host's INPUT and last in its FORWARD", () => {
+  const linesOf = (chains: Parameters<typeof hostTable>[0]) =>
+    Firewall.hostFilterPlan("ip", hostTable(chains)).lines;
+  const user = `${COUNTED} jump DOCKER-USER`;
+  assert.deepStrictEqual(linesOf({ INPUT: [`${COUNTED} jump nixos-fw`], FORWARD: [user] }), [
+    'insert rule ip filter INPUT iifname "ab-*" accept comment "alloco: decided by its own table"',
+    ...ADDED,
+  ]);
+  assert.deepStrictEqual(linesOf({ FORWARD: [user, ...OURS] }), []);
+  assert.deepStrictEqual(linesOf({ FORWARD: [...OURS, `${COUNTED} jump ufw-before-forward`] }), [
+    "delete rule ip filter FORWARD handle 2",
+    "delete rule ip filter FORWARD handle 3",
+    ...ADDED,
+  ]);
+  const theirs = `ip saddr 203.0.113.5 ${COUNTED} drop comment "alloco: block a scanner"`;
+  assert.deepStrictEqual(linesOf({ INPUT: [theirs], FORWARD: [theirs, ...OURS] }), [
+    'insert rule ip filter INPUT iifname "ab-*" accept comment "alloco: decided by its own table"',
+  ]);
+  assert.deepStrictEqual(linesOf({ FORWARD: [FROM, FROM] }), [
+    "delete rule ip filter FORWARD handle 2",
+    "delete rule ip filter FORWARD handle 3",
+    ...ADDED,
+  ]);
+  assert.deepStrictEqual(Firewall.hostFilterPlan("ip", ""), {
+    lines: [],
+    refusesForwarding: false,
+  });
+});
+
+it("tells a host that refuses all forwarding from one that refuses some", () => {
+  const refuses = (rules: ReadonlyArray<string>, others: Record<string, Array<string>> = {}) =>
+    Firewall.hostFilterPlan("ip", hostTable({ FORWARD: rules, ...others })).refusesForwarding;
+  const reject = `${COUNTED} reject with icmp host-prohibited`;
+  const ufw = `${COUNTED} jump ufw-reject-forward`;
+  assert.isTrue(refuses([`${COUNTED} jump DOCKER-USER`, reject, ...OURS]));
+  assert.isTrue(refuses([...OURS, `${COUNTED} log prefix "refused: " level warn drop`]));
+  assert.isTrue(refuses([ufw], { "ufw-reject-forward": [`${COUNTED} reject`] }));
+  assert.isFalse(refuses([ufw], { "ufw-reject-forward": [] }));
+  assert.isFalse(refuses([ufw], { "ufw-reject-forward": [`${COUNTED} return`, reject] }));
+  const other = { other: [`ip saddr 192.0.2.2 ${COUNTED} accept`] };
+  assert.isTrue(refuses([`${COUNTED} goto other`, ...OURS], other), "the policy drops the rest");
+  assert.isFalse(refuses([`${COUNTED} jump other`, ...OURS], other));
+  assert.isFalse(refuses([`ip saddr 192.0.2.2 ${COUNTED} drop`, ...OURS]));
 });

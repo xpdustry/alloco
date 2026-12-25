@@ -383,9 +383,100 @@ export const update = (from: Applied, to: Applied): string => {
 /**
  * Accept rules for the iptables `filter` table that ufw and Docker leave with a `drop` policy: a
  * packet must pass every table on a hook, and each installation's own table decides for its bridges.
+ * In `FORWARD` they stay last, so that a ban in `DOCKER-USER` or ufw also covers published ports.
+ * In `INPUT` they come first: NixOS ends that chain by refusing the rest, containers' DNS included.
  */
-export const hostFilterRules = [
-  { chain: "INPUT", match: `iifname ${ANY_BRIDGE}`, comment: "alloco: decided by its own table" },
-  { chain: "FORWARD", match: `iifname ${ANY_BRIDGE}`, comment: "alloco: from containers" },
-  { chain: "FORWARD", match: `oifname ${ANY_BRIDGE}`, comment: "alloco: to containers" },
-] as const;
+const HOST_RULES = {
+  INPUT: [`iifname ${ANY_BRIDGE} accept comment "alloco: decided by its own table"`],
+  FORWARD: [
+    `iifname ${ANY_BRIDGE} accept comment "alloco: from containers"`,
+    `oifname ${ANY_BRIDGE} accept comment "alloco: to containers"`,
+  ],
+} as const;
+
+interface HostRule {
+  readonly text: string;
+  readonly handle: string;
+}
+
+/** The rules by chain in what `nft -a list table` prints. */
+const hostChainsOf = (listing: string) => {
+  const chains = new Map<string, Array<HostRule>>();
+  let rules: Array<HostRule> = [];
+  for (const line of listing.split("\n")) {
+    const chain = /^\s*chain (?<name>\S+) \{/u.exec(line)?.groups?.["name"];
+    const rule = /^\s*(?<text>.+) # handle (?<handle>\d+)$/u.exec(line)?.groups;
+    if (chain !== undefined) {
+      rules = [];
+      chains.set(chain, rules);
+    } else if (rule !== undefined) {
+      rules.push({ text: rule["text"] ?? "", handle: rule["handle"] ?? "" });
+    }
+  }
+  return chains;
+};
+
+const commentOf = (text: string) => /comment "(?<comment>[^"]*)"$/u.exec(text)?.groups?.["comment"];
+const HOST_COMMENTS = new Set(
+  Arr.map([...HOST_RULES.INPUT, ...HOST_RULES.FORWARD], (rule) => commentOf(rule)),
+);
+const isOurs = ({ text }: HostRule) => {
+  const comment = commentOf(text);
+  return comment !== undefined && HOST_COMMENTS.has(comment);
+};
+
+const UNCONDITIONAL =
+  /^(?:counter packets \d+ bytes \d+ )?(?:log(?: prefix "[^"]*")?(?: level \w+)? )?(?:(?<refuses>drop|reject(?: with .+)?|xt target "REJECT")|(?<ends>accept|return)|(?<branch>jump|goto) (?<target>\S+))(?: comment ".*")?$/u;
+
+/**
+ * What a chain does with a packet that none of its conditional rules match. `left` skips the rest
+ * of the chain, as `return` does, and `goto` when its target does not decide.
+ */
+const fateIn = (
+  chains: ReadonlyMap<string, ReadonlyArray<HostRule>>,
+  chain: string,
+): "refused" | "accepted" | "left" | "passed" => {
+  for (const rule of chains.get(chain) ?? []) {
+    const found = isOurs(rule) ? undefined : UNCONDITIONAL.exec(rule.text)?.groups;
+    if (found?.["refuses"] !== undefined) return "refused";
+    if (found?.["ends"] !== undefined) return found["ends"] === "accept" ? "accepted" : "left";
+    if (found?.["target"] === undefined) continue;
+    const fate = fateIn(chains, found["target"]);
+    if (fate === "refused" || fate === "accepted") return fate;
+    if (found["branch"] === "goto") return "left";
+  }
+  return "passed";
+};
+
+/**
+ * What to change in the host's own `filter` table, given what `nft -a list table` prints for it,
+ * and whether that table refuses all container traffic before alloco's rules.
+ */
+export const hostFilterPlan = (table: "ip" | "ip6", listing: string) => {
+  const chains = hostChainsOf(listing);
+  const input = chains.get("INPUT");
+  const forward = chains.get("FORWARD");
+  const lines: Array<string> = [];
+  if (input !== undefined && !Arr.some(input, isOurs)) {
+    lines.push(...Arr.map(HOST_RULES.INPUT, (rule) => `insert rule ${table} filter INPUT ${rule}`));
+  }
+  if (forward !== undefined) {
+    const last = Arr.takeRight(forward, HOST_RULES.FORWARD.length);
+    const ours = Arr.filter(forward, isOurs);
+    const inPlace =
+      ours.length === last.length &&
+      Arr.every(HOST_RULES.FORWARD, (rule, index) => {
+        const placed = last[index];
+        return placed !== undefined && commentOf(placed.text) === commentOf(rule);
+      });
+    if (!inPlace) {
+      lines.push(
+        ...Arr.map(ours, ({ handle }) => `delete rule ${table} filter FORWARD handle ${handle}`),
+        ...Arr.map(HOST_RULES.FORWARD, (rule) => `add rule ${table} filter FORWARD ${rule}`),
+      );
+    }
+  }
+  const fate = fateIn(chains, "FORWARD");
+  const isDropped = /hook forward .*policy drop;/u.test(listing);
+  return { lines, refusesForwarding: fate === "refused" || (fate === "left" && isDropped) };
+};

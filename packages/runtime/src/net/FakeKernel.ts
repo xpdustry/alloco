@@ -117,6 +117,7 @@ const make = Effect.sync(() => {
       }),
     intact: ({ networks, endpoints }) =>
       Effect.sync(() => enforced?.networks === networks && enforced.endpoints === endpoints),
+    forwardingRefused: Effect.succeed([]),
     forgetAddress: (address) => recorded("forgetAddress", address, () => undefined),
   });
 

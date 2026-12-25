@@ -56,6 +56,7 @@ import {
   type Check,
   cgroupV2,
   cgroupIo,
+  hostFirewall,
   lsm,
   projectQuotas,
   addressPool,
@@ -164,6 +165,7 @@ const checksOf = (
     builderCheck(builder),
     gatewayPorts(probe, ports, serving, foreignGateways),
     gatewayOverlay(overlay),
+    hostFirewall(info),
     addressPool(pool, probe.routes, projectSubnets),
     storageHeadroom(probe),
     organisationBudgets(budgets, {
