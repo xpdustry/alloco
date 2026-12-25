@@ -3,7 +3,7 @@ import { defineRule } from "@oxlint/plugins";
 import { pascalCase } from "./pascalCase.ts";
 
 const SKIPPED =
-  /^(?:[.#]|node:|bun:|@alloco\/|effect(?:\/|$)|@effect\/|(?:vitest|oxlint\/plugins-dev|@oxlint\/plugins)(?:\/|$))/u;
+  /^(?:[.#]|node:|bun:|@alloco\/|effect(?:\/|$)|@effect\/|@distilled\.cloud\/|(?:vitest|oxlint\/plugins-dev|@oxlint\/plugins)(?:\/|$))/u;
 
 export const namespaceLibraryImports = defineRule({
   meta: {

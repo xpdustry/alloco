@@ -86,7 +86,6 @@ for (const [area, screens] of Object.entries(AREAS)) {
       region: "eu-west-1",
       bucket: "backups",
       prefix: "",
-      addressing: "path" as const,
       accessKeyId: "AKIAEXAMPLE",
     };
     await patchJson<Schemas["NodeSettings"]>(page, "**/v1/system/settings", (settings) => {

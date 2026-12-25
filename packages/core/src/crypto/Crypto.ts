@@ -21,12 +21,6 @@ export const sha256Stream = () => {
   };
 };
 
-export const hmacSha256 = (key: Uint8Array | string, data: string): Uint8Array =>
-  NodeCrypto.createHmac("sha256", key).update(data).digest();
-
-export const hmacSha256Hex = (key: Uint8Array | string, data: string): string =>
-  NodeCrypto.createHmac("sha256", key).update(data).digest("hex");
-
 export const hmacSha256Base64Url = (key: Uint8Array | string, data: string): string =>
   NodeCrypto.createHmac("sha256", key).update(data).digest("base64url");
 

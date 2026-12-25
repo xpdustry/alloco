@@ -5,9 +5,8 @@
  * prunes it, restores from it (the game attached and answering, no secret in a checkpoint),
  * downloads from it, and notices an archive deleted behind its back. Its archives hold noise zstd
  * cannot shrink below one part, so each goes up multipart and is checked against the ETag Garage
- * completed it with. A multipart upload whose
- * grant is revoked halfway leaves its parts behind, and the staging sweep clears them once the
- * grant is back.
+ * completed it with. A multipart upload whose grant is revoked halfway leaves its parts behind, and
+ * removing its object clears them once the grant is back.
  *
  * - `ALLOCO_LAB_S3_IMAGE` (`dxflrs/garage:v2.1.0`) and `ALLOCO_LAB_AWS_IMAGE` (`amazon/aws-cli`).
  */
@@ -178,7 +177,6 @@ const destinationOf = (endpoint: string): Destination => ({
   endpoint,
   region: "us-east-1",
   bucket: BUCKET,
-  addressing: "path",
   prefix: PREFIX,
   credentials: { accessKeyId: USER, secretAccessKey: Redacted.make(SECRET) },
 });
@@ -211,7 +209,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
               bucket: BUCKET,
               region: "us-east-1",
               prefix: PREFIX,
-              addressing: "path",
             },
           });
           const commits = yield* CommitCoordinator;
@@ -317,7 +314,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
           const parted = yield* Deferred.make<void>();
           const resume = yield* Deferred.make<void>();
           const chunk = new Uint8Array(MiB).fill(7);
-          const body = Stream.fromIterable(Arr.makeBy(17, () => chunk)).pipe(
+          const body = Stream.fromIterable(Arr.makeBy(33, () => chunk)).pipe(
             Stream.concat(
               Stream.fromEffectDrain(
                 Deferred.succeed(parted, undefined).pipe(Effect.andThen(Deferred.await(resume))),
@@ -342,15 +339,15 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
           assert.notInclude(objectsAfterRevoke, `${PREFIX}/vol_lab/bak_revoked.tar`);
 
           yield* bucket.grant(true);
-          yield* Lab.eventually(
-            Effect.flatMap(
-              store.sweepStaging(destination, () => false),
-              (swept) => (swept.length === 1 ? Effect.void : Effect.fail(`swept ${swept.length}`)),
-            ),
-            { within: "30 seconds", every: "1 second" },
-          );
-          const incompleteAfterSweep = yield* bucket.incomplete;
-          assert.deepStrictEqual(incompleteAfterSweep, []);
+          // Another process could still be sending an upload this young: only a removal clears it.
+          const swept = yield* store.sweepStaging(destination, () => true);
+          assert.deepStrictEqual(swept, []);
+          yield* Lab.eventually(store.remove(destination, "vol_lab/bak_revoked.tar"), {
+            within: "30 seconds",
+            every: "1 second",
+          });
+          const incompleteAfterRemoval = yield* bucket.incomplete;
+          assert.deepStrictEqual(incompleteAfterRemoval, []);
           const again = yield* store.put(destination, "vol_lab/bak_revoked.tar", encode("whole"));
           yield* store.verify(destination, "vol_lab/bak_revoked.tar", again);
           const single = yield* bucket.writer(`${PREFIX}/vol_lab/bak_revoked.tar`);

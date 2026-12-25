@@ -78,7 +78,6 @@ const BUCKET: System.SystemBackupS3 = {
   region: "eu-1",
   bucket: "node-backups",
   prefix: "",
-  addressing: "path",
   accessKeyId: "AKIA1",
 };
 

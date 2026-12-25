@@ -19,8 +19,6 @@ export type Destination =
       readonly endpoint: string;
       readonly region: string;
       readonly bucket: string;
-      /** Path style (`<endpoint>/<bucket>/<key>`) for MinIO/Garage/RustFS, or virtual-host style. */
-      readonly addressing: "path" | "virtual";
       readonly prefix: string;
       readonly credentials: S3Credentials;
     };

@@ -79,7 +79,6 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
               bucket: "b",
               region: "eu",
               prefix: "",
-              addressing: "path",
             },
           }),
           422,

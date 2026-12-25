@@ -48,8 +48,8 @@ export const checked = Effect.fn("OffsiteTarget.checked")(function* (given: Wire
       return yield* refused(field, "cannot contain spaces or control characters");
     }
   }
-  const { region, bucket, addressing, accessKeyId } = given;
-  return { endpoint, region, bucket, prefix, addressing, accessKeyId };
+  const { region, bucket, accessKeyId } = given;
+  return { endpoint, region, bucket, prefix, accessKeyId };
 });
 
 /** Each installation has a folder of its own, so nodes sharing a bucket never prune each other. */
@@ -65,7 +65,6 @@ export const destinationOf = (
   endpoint: target.endpoint,
   region: target.region,
   bucket: target.bucket,
-  addressing: target.addressing,
   prefix: folder,
   credentials: { accessKeyId: target.accessKeyId, secretAccessKey },
 });

@@ -15,9 +15,7 @@ import {
 } from "./BackupStoreErrors.ts";
 import * as LocalStore from "./LocalStore.ts";
 import type * as S3Reach from "./S3Reach.ts";
-import * as S3Requests from "./S3Requests.ts";
 import * as S3Store from "./S3Store.ts";
-import * as S3Uploads from "./S3Uploads.ts";
 
 type Failure = BackupStoreError | BackupDestinationInvalid;
 
@@ -64,7 +62,7 @@ interface Shape {
   /**
    * Checks the object `put` wrote is what the destination keeps, failing with `BackupCorrupt`
    * otherwise. A local archive is read back whole and hashed. An S3 object is not downloaded:
-   * the bucket checked every part against its signed `x-amz-content-sha256` as it arrived, so a
+   * the bucket checked every part against its `Content-MD5` as it arrived, so a
    * `HEAD` checks the object still has the written length and the `ETag` `put` got back.
    */
   readonly verify: (
@@ -87,18 +85,12 @@ export class BackupStore extends Context.Service<BackupStore, Shape>()(
 const outside = (operation: string) => TxScope.assertOutsideWriteTx(`BackupStore.${operation}`);
 
 const make = Effect.fn("BackupStore.make")(function* (
-  limits?: Partial<S3Requests.Limits>,
+  limits?: Partial<S3Store.Limits>,
   reach?: S3Reach.Reach,
 ) {
   const s3 = yield* S3Store.make(limits, reach);
   /** Count of in-flight `put`s per `(destination, key)` spared by `sweepStaging`. */
   const writing = new Map<string, number>();
-  /** Multipart upload IDs started and finished by this process; aborted on sweep regardless of age, forgotten once absent from listings. */
-  const ended = new Map<string, Set<string>>();
-  const s3Place = (destination: Destination) =>
-    destination.kind === "local"
-      ? `local ${destination.root}`
-      : `s3 ${destination.endpoint} ${destination.bucket} ${destination.prefix}`;
   const placeOf = (destination: Destination, key: string) =>
     destination.kind === "local"
       ? `local ${destination.root} ${key}`
@@ -110,51 +102,25 @@ const make = Effect.fn("BackupStore.make")(function* (
       else writing.delete(place);
     });
 
-  const put: Shape["put"] = (destination, key, body, expectedSha256) => {
-    const begun: Array<string> = [];
-    return Effect.andThen(
+  const put: Shape["put"] = (destination, key, body, expectedSha256) =>
+    Effect.andThen(
       outside("put"),
       Effect.acquireUseRelease(
         track(placeOf(destination, key), 1),
         () =>
           destination.kind === "local"
             ? LocalStore.put(destination.root, key, body, expectedSha256)
-            : s3.put(destination, key, body, expectedSha256, (id) => begun.push(id)),
-        () =>
-          Effect.andThen(
-            track(placeOf(destination, key), -1),
-            Effect.sync(() => {
-              if (begun.length === 0) return;
-              const place = s3Place(destination);
-              const known = ended.get(place) ?? new Set<string>();
-              for (const id of begun) known.add(id);
-              ended.set(place, known);
-            }),
-          ),
+            : s3.put(destination, key, body, expectedSha256),
+        () => track(placeOf(destination, key), -1),
       ),
     );
-  };
 
   const sweepStaging: Shape["sweepStaging"] = (destination, owns) => {
     const busy = (key: string) => writing.has(placeOf(destination, key));
     if (destination.kind === "local") {
       return Effect.andThen(outside("sweepStaging"), LocalStore.sweep(destination.root, busy));
     }
-    const place = s3Place(destination);
-    const known = ended.get(place) ?? new Set<string>();
-    return Effect.andThen(
-      outside("sweepStaging"),
-      s3.sweepUploads(destination, { dead: (id) => known.has(id), busy, owns }).pipe(
-        Effect.tap(({ listed }) =>
-          Effect.sync(() => {
-            const still = new Set(listed);
-            for (const id of known) if (!still.has(id)) known.delete(id);
-            if (known.size === 0) ended.delete(place);
-          }),
-        ),
-        Effect.map(({ swept }) => swept),
-      ),
-    );
+    return Effect.andThen(outside("sweepStaging"), s3.sweepUploads(destination, { busy, owns }));
   };
 
   const get: Shape["get"] = (destination, key) =>
@@ -171,7 +137,7 @@ const make = Effect.fn("BackupStore.make")(function* (
     Stream.unwrap(
       Effect.as(
         outside("follow"),
-        LocalStore.follow(destination.root, key, S3Uploads.PART_BYTES, finished),
+        LocalStore.follow(destination.root, key, S3Store.PART_BYTES, finished),
       ),
     );
 
@@ -233,7 +199,7 @@ const make = Effect.fn("BackupStore.make")(function* (
 });
 
 /** Builds `BackupStore` with custom S3 limits and reachability policy (default blocks loopback and link-local endpoints). */
-export const layerWith = (limits?: Partial<S3Requests.Limits>, reach?: S3Reach.Reach) =>
+export const layerWith = (limits?: Partial<S3Store.Limits>, reach?: S3Reach.Reach) =>
   Layer.effect(BackupStore, make(limits, reach));
 
 export const layer = layerWith();

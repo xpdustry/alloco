@@ -254,7 +254,6 @@ const destination = (integrationId: string) => ({
   bucket: "b",
   region: "eu",
   prefix: "",
-  addressing: "path",
 });
 
 const ROWS: ReadonlyArray<Row> = [

@@ -28,7 +28,6 @@ export const StoredDestination = Schema.Union([
     bucket: Schema.String,
     region: Schema.String,
     prefix: Schema.String,
-    addressing: Schema.Literals(["path", "virtual"]),
   }),
 ]);
 export type StoredDestination = typeof StoredDestination.Type;
@@ -163,7 +162,6 @@ export const resolver = Effect.gen(function* () {
       endpoint: row.address,
       region: stored.region,
       bucket: stored.bucket,
-      addressing: stored.addressing,
       prefix: stored.prefix,
       credentials: { accessKeyId: row.access_key_id, secretAccessKey },
     };

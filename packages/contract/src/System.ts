@@ -96,7 +96,6 @@ export const SystemBackupS3 = Schema.Struct({
     description:
       "Folder inside the bucket, or an empty string for its root. Alloco adds the installation ID below it, so several nodes can share one bucket and prefix.",
   }),
-  addressing: Schema.Literals(["path", "virtual"]),
   accessKeyId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
 }).annotate({
   identifier: "SystemBackupS3",
