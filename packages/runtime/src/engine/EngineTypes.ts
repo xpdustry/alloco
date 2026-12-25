@@ -20,6 +20,8 @@ export interface EngineInfo {
   readonly serverVersion: string;
   /** The Linux security module that confines the containers. */
   readonly lsm: Lsm;
+  /** The IP families in which the host's own firewall refuses all container traffic. */
+  readonly forwardingRefused: ReadonlyArray<"IPv4" | "IPv6">;
   readonly ncpu: number;
   readonly memTotalBytes: number;
   /** When the host booted (ISO 8601). Containers outlive a restart of containerd, but no reboot. */

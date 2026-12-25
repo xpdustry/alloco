@@ -317,7 +317,12 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
 
   const info: EngineShape["info"] = Effect.gen(function* () {
     const facts = yield* HostFacts.read(fs);
-    return { ...facts, serverVersion: yield* version, lsm };
+    return {
+      ...facts,
+      serverVersion: yield* version,
+      lsm,
+      forwardingRefused: yield* runtime.forwardingRefused,
+    };
   }).pipe(
     Effect.catchTags({
       EngineNotFound: (error) => Effect.die(error),

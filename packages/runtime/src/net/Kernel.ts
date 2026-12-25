@@ -27,6 +27,8 @@ import * as Names from "./NetworkInterfaceNames.ts";
 import * as PolicyRouting from "./PolicyRouting.ts";
 import * as Topology from "./Topology.ts";
 
+export type IpFamily = "IPv4" | "IPv6";
+
 type Change<A = void> = Effect.Effect<A, NetworkCommandFailed | NetworkStateFailed>;
 type Enforcement<A = void> = Effect.Effect<
   A,
@@ -52,6 +54,8 @@ interface Shape {
   readonly raise: (links: ReadonlyArray<string>) => Change;
   readonly enforce: (topology: Topology.Topology) => Enforcement;
   readonly intact: (topology: Topology.Topology) => Enforcement<boolean>;
+  /** The families whose `FORWARD` chain refused everything before alloco's rules, when last read. */
+  readonly forwardingRefused: Effect.Effect<ReadonlyArray<IpFamily>>;
   /** Ends the connections of `address`: a tracked one outlives the rules that allowed it. */
   readonly forgetAddress: (address: string) => Change;
 }
@@ -75,8 +79,8 @@ const PUBLIC_FILE = FileMode.of({
 const REVERSE_PATH_MARK = "ipv4/conf/all/src_valid_mark";
 const VIRTUAL_CONF: ReadonlySet<string> = new Set(["all", "default"]);
 const FAMILIES = [
-  { flag: "-4", table: "ip" },
-  { flag: "-6", table: "ip6" },
+  { flag: "-4", table: "ip", family: "IPv4" },
+  { flag: "-6", table: "ip6", family: "IPv6" },
 ] as const;
 
 const TopologyJson = Schema.fromJsonString(Topology.Topology);
@@ -256,17 +260,26 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
     );
   });
 
-  /** Rules for the iptables tables that exist: `nft` does not create them. */
-  const missingHostRules = Effect.gen(function* () {
-    const missing: Array<string> = [];
-    for (const { table } of families) {
-      for (const { chain, match, comment } of Firewall.hostFilterRules) {
-        const listed = yield* runner.finish("nft", ["list", "chain", table, "filter", chain]);
-        if (listed.exitCode !== 0 || listed.stdout.includes(comment)) continue;
-        missing.push(`insert rule ${table} filter ${chain} ${match} accept comment "${comment}"`);
-      }
-    }
-    return missing;
+  let forwardingRefused: ReadonlyArray<IpFamily> = [];
+
+  /** Changes to the iptables tables that exist: `nft` does not create them. */
+  const hostRuleChanges = Effect.gen(function* () {
+    const plans = yield* Effect.forEach(
+      families,
+      ({ table, family }) =>
+        Effect.map(
+          runner.finish("nft", ["-a", "list", "table", table, "filter"]),
+          ({ exitCode, stdout }) => ({
+            family,
+            ...Firewall.hostFilterPlan(table, exitCode === 0 ? stdout : ""),
+          }),
+        ),
+      { concurrency: 1 },
+    );
+    forwardingRefused = Arr.flatMap(plans, ({ family, refusesForwarding }) =>
+      refusesForwarding ? [family] : [],
+    );
+    return Arr.flatMap(plans, ({ lines }) => lines);
   });
 
   /** From a file: `nft -f -` refuses a standard input that is a socket, as Bun's is. */
@@ -274,6 +287,11 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
     const file = path.join(options.stateDir, "firewall.nft");
     yield* at(file)(replaceFile(file, script));
     yield* runner.run("nft", ["-f", file]);
+  });
+
+  const applyHostRules = Effect.gen(function* () {
+    const changes = yield* hostRuleChanges;
+    if (changes.length > 0) yield* applyScript(`${Arr.join(changes, "\n")}\n`);
   });
 
   let applied: Firewall.Applied | undefined;
@@ -312,14 +330,13 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
     // A container that exits between the listing and the transaction takes its veth with it. After
     // a failure, the next try replaces the tables whole.
     yield* Bounded.retry(applyRuleset(topology), { times: 2 });
-    const hostRules = yield* missingHostRules;
-    if (hostRules.length > 0) yield* applyScript(`${Arr.join(hostRules, "\n")}\n`);
+    yield* Bounded.retry(applyHostRules, { times: 2 });
     enforced = yield* fingerprint;
   });
 
   const intact = Effect.fn("Kernel.intact")(function* (topology: Topology.Topology) {
     const plans = yield* routingPlan(topology);
-    const hostRules = yield* missingHostRules;
+    const hostRules = yield* hostRuleChanges;
     const now = yield* fingerprint;
     const reversePathMark = yield* readSysctl(REVERSE_PATH_MARK);
     if (now !== enforced) applied = undefined;
@@ -405,6 +422,7 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
     raise: (names) => batch(Arr.map(names, (name) => `link set dev ${name} up`)),
     enforce,
     intact,
+    forwardingRefused: Effect.sync(() => forwardingRefused),
     forgetAddress: (address) =>
       Effect.andThen(
         forget(address, ["--orig-src", address]),

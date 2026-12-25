@@ -431,6 +431,63 @@ onLinux("publishes a port", (lab) =>
   }),
 );
 
+/** The `FORWARD` chain of iptables, with the policy that Docker and ufw give it. */
+const hostForwardChain = Effect.fn("Lab.hostForwardChain")(function* (run: Scene["run"]) {
+  const chain = ["ip", "filter", "FORWARD"] as const;
+  const list = Effect.map(run(["nft", "-a", "list", "chain", ...chain]), (text) =>
+    text.split("\n"),
+  );
+  const tables = yield* run(["nft", "list", "tables"]);
+  const existed = tables.split("\n").includes("table ip filter");
+  const setPolicy = (policy: string) =>
+    run([
+      "nft",
+      `add chain ip filter FORWARD { type filter hook forward priority filter; policy ${policy}; }`,
+    ]);
+  yield* run(["nft", "add", "table", "ip", "filter"]);
+  yield* Effect.acquireRelease(
+    Effect.gen(function* () {
+      const before = existed ? yield* run(["nft", "list", "table", "ip", "filter"]) : "";
+      yield* setPolicy("drop");
+      return /hook forward .*policy drop/u.test(before) ? "drop" : "accept";
+    }),
+    (policy) => (existed ? setPolicy(policy) : run(["nft", "delete", "table", "ip", "filter"])),
+  );
+  const remove = (text: string) =>
+    Effect.flatMap(list, (lines) =>
+      Effect.forEach(
+        Arr.filter(lines, (line) => line.includes(text)),
+        (line) =>
+          run(["nft", "delete", "rule", ...chain, "handle", line.split("# handle ")[1] ?? ""]),
+        { concurrency: 1, discard: true },
+      ),
+    );
+  return { add: (rule: string) => run(["nft", `add rule ip filter FORWARD ${rule}`]), remove };
+});
+
+onLinux("lets the host's firewall refuse first, and passes what only its policy drops", (lab) =>
+  Effect.gen(function* () {
+    const { network, outside, run } = lab;
+    yield* attachAll(lab, { ports: [published("tcp", 9000)] });
+    const chain = yield* hostForwardChain(run);
+    const ban = `ip saddr ${OUTSIDE} counter drop comment "lab ban"`;
+    yield* Effect.acquireRelease(chain.add(ban), () => chain.remove("lab ban"));
+    const repaired = yield* network.repair;
+    assert.isTrue(repaired);
+    const banned = yield* outside.ask("tcp", HOST, "9000");
+    assert.strictEqual(banned, "unreachable");
+    yield* chain.remove("lab ban");
+    const allowed = yield* outside.ask("tcp", HOST, "9000");
+    assert.strictEqual(allowed, `a1 saw ${OUTSIDE}`);
+    yield* Effect.map(network.forwardingRefused, (none) => assert.deepStrictEqual(none, []));
+
+    yield* chain.add('counter reject with icmp host-prohibited comment "lab ban"');
+    yield* network.repair;
+    const refused = yield* network.forwardingRefused;
+    assert.deepStrictEqual(refused, ["IPv4"]);
+  }),
+);
+
 onLinux("cuts containers off while the firewall is gone, until it is repaired", (lab) =>
   Effect.gen(function* () {
     const { a1, b1, host, outside, network, run } = lab;

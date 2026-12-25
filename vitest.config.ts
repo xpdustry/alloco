@@ -57,7 +57,7 @@ const ROOT_ROWS: Readonly<Record<string, number>> = {
   "packages/runtime/src/console/Console.test.ts": 1,
   "packages/runtime/src/host/Host.test.ts": 2,
   "packages/runtime/src/host/HostRules.test.ts": 1,
-  "packages/runtime/src/net/LinuxNetwork.test.ts": 7,
+  "packages/runtime/src/net/LinuxNetwork.test.ts": 8,
   "packages/server/src/backups/BackupRoundTrip.test.ts": 2,
   "packages/server/src/system/StoreRules.test.ts": 1,
   "packages/worker/src/Privileged.test.ts": 3,

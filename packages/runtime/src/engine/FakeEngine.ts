@@ -445,6 +445,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     return {
       serverVersion: "2.4.4",
       lsm: "apparmor",
+      forwardingRefused: [],
       ncpu: hostCapacity.ncpu,
       memTotalBytes: hostCapacity.memTotalBytes,
       bootedAt: yield* Ref.get(bootedAt),

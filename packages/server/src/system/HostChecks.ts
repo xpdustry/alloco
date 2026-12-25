@@ -80,6 +80,27 @@ export const lsm = (probe: HostProbe, info: EngineInfo): Check => {
   };
 };
 
+export const hostFirewall = ({ forwardingRefused }: EngineInfo): Check => {
+  const base = { id: "host-firewall", title: "Host firewall" };
+  if (forwardingRefused.length === 0) {
+    return {
+      ...base,
+      status: "pass",
+      found: "No rule in the iptables FORWARD chain refuses all container traffic",
+      effect: "Servers reach the network. The host's own bans also cover their published ports.",
+      fix: null,
+    };
+  }
+  const families = Arr.join(forwardingRefused, " and ");
+  return {
+    ...base,
+    status: "degraded",
+    found: `A rule in the iptables FORWARD chain refuses all ${families} traffic before alloco's rules`,
+    effect: `Servers cannot reach the network over ${families}, and nobody can reach their published ports over ${families}.`,
+    fix: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain. To keep refusing other traffic, set the chain's policy to DROP instead (iptables -P FORWARD DROP, or ip6tables for IPv6). With ufw, run: ufw default deny routed`,
+  };
+};
+
 export const projectQuotas = (
   probe: Pick<HostProbe, "projectQuota">,
   allowed: Option.Option<boolean>,

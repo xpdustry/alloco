@@ -16,7 +16,7 @@ import { Host } from "#host/Host.ts";
 import { DnsRegistry } from "./DnsRegistry.ts";
 import { DnsServer } from "./DnsServer.ts";
 import * as Ipam from "./Ipam.ts";
-import { Kernel } from "./Kernel.ts";
+import { type IpFamily, Kernel } from "./Kernel.ts";
 import {
   type AddressRefused,
   type HostFailure,
@@ -78,6 +78,8 @@ interface Shape {
   /** Puts back firewall and routing rules that something else removed. Returns whether it had to. */
   readonly repair: Effect.Effect<boolean, HostFailure>;
   readonly topology: Effect.Effect<Topology.Topology>;
+  /** The families in which the host's own firewall refuses all container traffic. */
+  readonly forwardingRefused: Effect.Effect<ReadonlyArray<IpFamily>>;
 }
 
 export class NetworkRuntime extends Context.Service<NetworkRuntime, Shape>()(
@@ -414,6 +416,7 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
     }),
     repair,
     topology: Effect.sync(() => current),
+    forwardingRefused: kernel.forwardingRefused,
   });
 });
 
