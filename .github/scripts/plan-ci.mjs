@@ -42,7 +42,7 @@ function withoutBrowser(jobs, files) {
 }
 
 function selection(file, exists) {
-  // Bundled into both the server image (`Bundle.ts`) and standalone CLI (`BuildCli.ts`).
+  // Inlined into the `alloco` binary (`scripts/Build.ts`), which the node image ships too.
   if (file.startsWith(".agents/skills/")) {
     return {
       tests: ["packages/mcp/src/SkillResources.test.ts", "packages/labs/src/node/McpHttp.test.ts"],

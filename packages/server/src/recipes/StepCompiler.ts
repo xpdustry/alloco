@@ -25,6 +25,9 @@ import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
+import githubRelease from "#shell/github-release.sh" with { type: "text" };
+import steamcmd from "#shell/steamcmd.sh" with { type: "text" };
+
 import { RecipeValuesInvalid } from "./format/RecipeFormatErrors.ts";
 
 export type StepRequest = Omit<WorkerRequest, "operationId" | "stepIdx" | "lender">;
@@ -85,58 +88,6 @@ export const tmpfsOf = (entries: ReadonlyArray<RecipeTmpfs>): ReadonlyArray<Tmpf
 
 const PRELUDE = 'mkdir -p "$ALLOCO_SCRATCH/home" "$ALLOCO_SCRATCH/tmp"\n';
 
-const STEAMCMD_SCRIPT = `steamcmd_dir="$ALLOCO_SCRATCH/steamcmd"
-if [ ! -x "$steamcmd_dir/steamcmd.sh" ]; then
-  mkdir -p "$steamcmd_dir"
-  curl -fsSL "$ALLOCO_STEAMCMD_URL" | tar -xz -C "$steamcmd_dir"
-fi
-set -- +force_install_dir "$ALLOCO_STEAM_DIR"
-if [ -n "\${ALLOCO_STEAM_USER:-}" ]; then
-  set -- "$@" +login "$ALLOCO_STEAM_USER" "$ALLOCO_STEAM_PASSWORD"
-else
-  set -- "$@" +login anonymous
-fi
-set -- "$@" +app_update "$ALLOCO_STEAM_APP"
-if [ -n "\${ALLOCO_STEAM_BETA:-}" ]; then set -- "$@" -beta "$ALLOCO_STEAM_BETA"; fi
-if [ "$ALLOCO_STEAM_VALIDATE" = "1" ]; then set -- "$@" validate; fi
-mkdir -p "$ALLOCO_STEAM_DIR"
-# SteamCMD from its tarball updates itself first and may exit before the app's turn, and a first
-# app_update may fail for "Missing configuration": both exit 8, and a run again gets past them. A
-# refused sign-in exits otherwise and is not tried again.
-tries=1
-while :; do
-  code=0
-  "$steamcmd_dir/steamcmd.sh" "$@" +quit || code=$?
-  if [ "$code" -ne 8 ] || [ "$tries" -ge 3 ]; then exit "$code"; fi
-  tries=$((tries + 1))
-  echo "SteamCMD exited 8; trying again ($tries of 3)" >&2
-done
-`;
-
-const GITHUB_RELEASE_SCRIPT = `if [ -n "$ALLOCO_GH_TAG" ]; then release="tags/$ALLOCO_GH_TAG"; else release=latest; fi
-url=$(curl -fsSL -H "Accept: application/vnd.github+json" \\
-  "https://api.github.com/repos/$ALLOCO_GH_REPO/releases/$release" |
-  jq -r --arg pattern "$ALLOCO_GH_ASSET" \\
-    '[.assets[] | select(.name | test($pattern))][0].browser_download_url // empty')
-if [ -z "$url" ]; then
-  echo "no asset of $ALLOCO_GH_REPO $release matches $ALLOCO_GH_ASSET" >&2
-  exit 1
-fi
-download="$ALLOCO_SCRATCH/tmp/release.download"
-curl -fsSL -o "$download" "$url"
-if [ "$ALLOCO_GH_EXTRACT" = "1" ]; then
-  mkdir -p "$ALLOCO_GH_DEST"
-  case "$(file -b --mime-type "$download")" in
-    application/zip) unzip -o -q "$download" -d "$ALLOCO_GH_DEST" ;;
-    *) tar -xf "$download" -C "$ALLOCO_GH_DEST" ;;
-  esac
-  rm -f "$download"
-else
-  mkdir -p "$(dirname "$ALLOCO_GH_DEST")"
-  mv -f "$download" "$ALLOCO_GH_DEST"
-fi
-`;
-
 interface Body {
   readonly kind: StepKind;
   readonly image: StepImage;
@@ -158,7 +109,7 @@ const bodyOf = (step: Step, values: StepInputs["values"]): Body => {
     return {
       kind: "steamcmd",
       image: "installer",
-      script: STEAMCMD_SCRIPT,
+      script: steamcmd,
       env: {
         ALLOCO_STEAMCMD_URL: STEAMCMD_URL,
         ALLOCO_STEAM_APP: String(steam.appId),
@@ -174,7 +125,7 @@ const bodyOf = (step: Step, values: StepInputs["values"]): Body => {
   return {
     kind: "github_release",
     image: "installer",
-    script: GITHUB_RELEASE_SCRIPT,
+    script: githubRelease,
     env: {
       ALLOCO_GH_REPO: release.repo,
       ALLOCO_GH_TAG: release.tag ?? "",

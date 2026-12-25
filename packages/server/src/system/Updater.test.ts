@@ -331,6 +331,18 @@ describe("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  it.effect.each(["/v1/readyz", "/v1/ready"])(
+    "rolls back to a release that serves readiness only at %s",
+    (path) =>
+      Effect.gen(function* () {
+        const node = yield* UpdateWorld;
+        node.script.newNode = "down";
+        node.script.oldReadyPath = path;
+        const record = yield* finishes(runOnce(), "rolled_back");
+        yield* restored(record);
+      }).pipe(Effect.provide(world)),
+  );
+
   describe("rolls back with the old container gone", () => {
     /** Someone prunes stopped containers (and images) while the candidate is checked. */
     const pruneOld = Effect.fn("pruneOld")(function* (images: boolean) {

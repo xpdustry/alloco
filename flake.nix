@@ -66,20 +66,20 @@
 
             buildPhase = ''
               runHook preBuild
-              substituteInPlace packages/contract/src/Version.ts \
-                --replace-fail 'VERSION = "0.0.0"' 'VERSION = "${finalAttrs.version}"'
               cp -R ${nodeModules}/. .
-              bun scripts/Bundle.ts --cli alloco.mjs
+              ALLOCO_VERSION=${finalAttrs.version} bun scripts/Build.ts
               runHook postBuild
             '';
 
             installPhase = ''
               runHook preInstall
-              install -Dm644 alloco.mjs "$out/lib/alloco.mjs"
-              makeWrapper ${bun}/bin/bun "$out/bin/alloco" \
-                --add-flags "--no-install --no-env-file --config=/dev/null $out/lib/alloco.mjs"
+              install -Dm755 "dist/alloco-linux-$(bun -p process.arch)" "$out/libexec/alloco"
+              makeWrapper "$out/libexec/alloco" "$out/bin/alloco" --set ALLOCO_PACKAGED nix
               runHook postInstall
             '';
+
+            # A stripped binary loses the program compiled into it and runs as plain Bun.
+            dontStrip = true;
 
             doInstallCheck = true;
             installCheckPhase = ''
@@ -88,7 +88,7 @@
             '';
 
             meta = {
-              description = "Command-line client and MCP server for Alloco";
+              description = "Command-line client, MCP server and node server for Alloco";
               mainProgram = "alloco";
             };
           });

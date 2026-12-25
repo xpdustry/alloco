@@ -1,5 +1,5 @@
 /**
- * The bundled node as the image runs it, on a free loopback port with a fresh data directory and no
+ * The compiled node as the image runs it, on a free loopback port with a fresh data directory and no
  * containerd. The rows that get as far as serving need root: the node sets up its firewall first.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -11,7 +11,7 @@ import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { freePort } from "@alloco/core/http/TestPorts.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
-import * as Bundle from "@alloco/scripts/Bundle.ts";
+import * as Build from "@alloco/scripts/Build.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -26,26 +26,20 @@ import * as Schema from "effect/Schema";
 
 import { storePublishing } from "#TestPortClaims.ts";
 
-const SERVER = NodeURL.fileURLToPath(new URL("../../../server/", import.meta.url));
-/** `dist`, where the image keeps it: `import.meta.url`-relative defaults resolve as they do there. */
-const DIST = "dist";
+const REPO = NodeURL.fileURLToPath(new URL("../../../../", import.meta.url));
+/** Under `dist`, as it is too large for a temporary directory in memory. */
+const BINARY = `${REPO}dist/test/alloco`;
 /** Built by the first boot, never at import: `test:root` imports this file read-only and runs none of it. */
-let bundled: ReturnType<typeof Bundle.bundle> | undefined;
-const entry = (name: keyof typeof Bundle.ENTRYPOINTS) =>
-  Effect.as(
-    Effect.promise(() => (bundled ??= Bundle.bundle(DIST))),
-    `${DIST}/${Bundle.ENTRYPOINTS[name]}`,
-  );
+let compiled: ReturnType<typeof Build.compile> | undefined;
+const alloco = Effect.as(
+  Effect.promise(() => (compiled ??= Build.compile(VERSION, BINARY))),
+  BINARY,
+);
 const IMAGE = ImageId.make(`sha256:${"a".repeat(64)}`);
 /** SIGTERM interrupts the runtime: it ends as an interrupted Effect program does, unkilled. */
 const STOPPED = 130;
 /** The line the HTTP server logs once it listens: the milestone a request may follow. */
 const LISTENING = "Listening on http://127.0.0.1:";
-/**
- * Node's compile cache, shared by every boot: the first boot compiles the bundle's chunks and the
- * rest reuse them. Entries are keyed by hash.
- */
-const COMPILE_CACHE = `${SERVER}node_modules/.cache/boot-compile`;
 
 /** The line a refused boot ends on. */
 const decodeRefusal = Schema.decodeEffect(
@@ -82,7 +76,7 @@ const recordAt = (stage: UpdateRecord.Stage) =>
   });
 
 /**
- * The bundled `Boot.ts` in a process of its own over a fresh data directory holding a record at `stage`, if
+ * `alloco serve` in a process of its own over a fresh data directory holding a record at `stage`, if
  * given: once it listens or exits, whichever comes first, with all it printed by then.
  */
 const boot = Effect.fn("boot")(function* (
@@ -101,17 +95,17 @@ const boot = Effect.fn("boot")(function* (
   }
   const port = yield* freePort;
   const path = yield* Config.String("PATH").pipe(Config.withDefault(""));
-  const script = yield* entry("boot");
+  const binary = yield* alloco;
   const listening = yield* Deferred.make<void>();
   const exited = yield* Deferred.make<number | null>();
   let output = "";
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
-      NodeChildProcess.spawn(process.execPath, [script], {
-        cwd: SERVER,
+      NodeChildProcess.spawn(binary, ["serve"], {
+        cwd: root,
         env: {
           PATH: path,
-          NODE_COMPILE_CACHE: COMPILE_CACHE,
+          ALLOCO_RECIPES_DIR: `${REPO}recipes`,
           ALLOCO_DATA_DIR: dataDir,
           ALLOCO_PORT: String(port),
           ALLOCO_IMAGE: IMAGE,
@@ -264,25 +258,19 @@ const decodeChecks = Schema.decodeUnknownEffect(
 
 const platform = Layer.mergeAll(BunServices.layer, Client.layer);
 
-/** A bundled entrypoint run to its end, with all it printed. */
-const runScript = (script: string, args: ReadonlyArray<string>) =>
+/** `alloco` run to its end, with all it printed. */
+const runBinary = (binary: string, args: ReadonlyArray<string>) =>
   Effect.callback<{ readonly code: number; readonly stdout: string; readonly stderr: string }>(
     (resume) => {
-      NodeChildProcess.execFile(
-        process.execPath,
-        [script, ...args],
-        { cwd: SERVER, env: {} },
-        (error, stdout, stderr) => {
-          const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
-          resume(Effect.succeed({ code, stdout, stderr }));
-        },
-      );
+      NodeChildProcess.execFile(binary, [...args], { env: {} }, (error, stdout, stderr) => {
+        const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+        resume(Effect.succeed({ code, stdout, stderr }));
+      });
     },
   );
 
-// One cold boot at a time: concurrent ones compile the same chunks side by side, and on a loaded
-// machine each then waits on all the others; in turn, the first warms the cache for the rest.
-describe("the bundled node, run as the image runs it", () => {
+// One boot at a time: on a loaded machine concurrent ones each wait on all the others.
+describe("the compiled node, run as the image runs it", () => {
   it.live("refuses to boot while an update rolls back, and says why on its last line", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -365,7 +353,7 @@ describe("the bundled node, run as the image runs it", () => {
   );
 
   // These two mostly wait: for a containerd that is not there, and for a collector to refuse what a
-  // stop flushes. The rows above warmed the cache, and each has its own process, port and directory.
+  // stop flushes. Each has its own process, port and directory.
   describe.concurrent("while it waits", () => {
     it.live(
       "serves without containerd, alive but not ready, its first-run code private, and stops on SIGTERM",
@@ -374,7 +362,6 @@ describe("the bundled node, run as the image runs it", () => {
           const fs = yield* FileSystem.FileSystem;
           const node = yield* boot();
           assert.isTrue(node.up, node.output());
-          // Found from a bundle chunk, as from `src/app/`.
           yield* node.says('"recipe.builtin.seeded"');
           const live = yield* node.get("/v1/live");
           assert.strictEqual(live.status, 200);
@@ -497,13 +484,12 @@ describe("the bundled node, run as the image runs it", () => {
     { tags: ["root"] },
   );
 
-  it.live("runs the bundled CLI, and the contained worker's probe through bun:ffi", () =>
+  it.live("runs the CLI, and the contained worker's probe through bun:ffi", () =>
     Effect.gen(function* () {
-      const cli = yield* entry("cli");
-      const worker = yield* entry("worker");
-      const version = yield* runScript(cli, ["--version"]);
+      const binary = yield* alloco;
+      const version = yield* runBinary(binary, ["--version"]);
       assert.strictEqual(version.stdout.trim(), `alloco v${VERSION}`, version.stderr);
-      const probe = yield* runScript(worker, ["probe"]);
+      const probe = yield* runBinary(binary, ["worker", "probe"]);
       assert.strictEqual(probe.code, 0, probe.stderr);
       assert.match(probe.stdout, /^SECCOMP_GUARD fionread=\S+ /u);
     }),

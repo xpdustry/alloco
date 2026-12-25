@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["bun"]
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "../packages/server/src/shell/ShellText.d.ts"]
 }

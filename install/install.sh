@@ -89,7 +89,7 @@ done
 # or shares the installation ID of that gateway.
 docker_leftovers() {
   local docker="docker --host unix:///var/run/docker.sock" # not the operator's remote context
-  local id installation kind socket_dir sources node='' servers='' helpers='' networks='' unknown='' ours=' ' others=' '
+  local id installation kind socket_dir sources node='' servers='' networks='' unknown='' ours=' ' others=' '
   local copies='' volume source volumes=$root/engine/volumes
   local listed rows='' line nets incomplete=0
   $docker info >/dev/null 2>&1 || return 0
@@ -137,25 +137,17 @@ docker_leftovers() {
     if [[ $ours == *" $2 "* ]]; then printf -v "$3" '%s' "${!3} $1"
     elif [[ $others != *" $2 "* ]]; then unknown+=" $1"; fi
   }
-  while read -r id installation kind _; do
-    case $kind in
-      '') ;;
-      gateway | server | builder) sort_out "$id" "$installation" servers ;;
-      *) sort_out "$id" "$installation" helpers ;;
-    esac
-  done <<<"$rows"
+  while read -r id installation _; do [[ -z $id ]] || sort_out "$id" "$installation" servers; done <<<"$rows"
   if ! nets=$($docker network ls --filter label=alloco.installation --format '{{.ID}} {{.Label "alloco.installation"}}'); then
     incomplete=1
     nets=''
   fi
   while read -r id installation; do [[ -z $id ]] || sort_out "$id" "$installation" networks; done <<<"$nets"
 
-  if [[ -n $node$servers$helpers$networks ]]; then
+  if [[ -n $node$servers$networks ]]; then
     printf '%s\n' "Docker still has containers or networks of the Alloco node in $root." \
       "Stop every server in the panel first, so that games save. Then run:"
     [[ -z $node ]] || echo "  $docker stop$node"
-    # These end by themselves, and unlike the others, this succeeds when they are gone.
-    [[ -z $helpers ]] || echo "  $docker rm -f$helpers"
     [[ -z $servers ]] || echo "  $docker stop -t 120$servers"
     [[ -z $node ]] || echo "  cp -a $root/data $root/data.docker-$(date +%Y%m%d%H%M%S)"
     printf '%s' "$copies"

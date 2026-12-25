@@ -6,6 +6,7 @@ import * as Result from "effect/Result";
 
 import * as AddressPool from "#catalog/AddressPool.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
+import allocoNode from "#shell/alloco-node.sh" with { type: "text" };
 
 import type * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -359,27 +360,21 @@ export const helperScript = ({ name, env, mounts }: UpdateRecord.LaunchSettings)
     ["ALLOCO_CONTAINER", name],
     ...Object.entries(env).filter(([key]) => HELPER_ENV.has(key)),
   ];
+  const options = [
+    ...mounts
+      .filter(({ target }) => !target.startsWith("/etc/"))
+      .flatMap(({ source, target, readOnly }) => [
+        "--mount",
+        `type=bind,src=${source},dst=${target},options=rbind:rslave:${readOnly ? "ro" : "rw"}`,
+      ]),
+    ...passed.flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+  ];
   return `#!/bin/sh
 # Runs an alloco command on this host. \`alloco install\` wrote this file and replaces it.
-set -eu
-export CONTAINERD_ADDRESS=${shellQuote(socket)} CONTAINERD_NAMESPACE=alloco
-image_of() { ctr containers ls "$1" | awk 'NR == 2 { print $2 }'; }
-image=\${ALLOCO_IMAGE:-$(image_of 'labels."alloco.self"==${name}')}
-image=\${image:-$(image_of 'labels."alloco.self"')}
-[ -n "$image" ] || { echo "error: No alloco image is in use here. Set ALLOCO_IMAGE to one." >&2; exit 1; }
-[ -n "$(ctr images ls -q "name==$image")" ] || ctr images pull "$image" >&2
-case \${1:-} in list | start | stop | remove | rename | logs | clear) set -- node "$@" ;; esac
-exec ctr run --rm --net-host --with-ns pid:/proc/1/ns/pid --privileged --label alloco.tool=true \\
-${mounts
-  .filter(({ target }) => !target.startsWith("/etc/"))
-  .map(
-    ({ source, target, readOnly }) =>
-      `  --mount type=bind,src=${source},dst=${target},options=rbind:rslave:${readOnly ? "ro" : "rw"} \\\n`,
-  )
-  .join(
-    "",
-  )}${passed.map(([key, value]) => `  --env ${shellQuote(`${key}=${value}`)} \\\n`).join("")}  "$image" "alloco-tool-$$-$(date +%s)" alloco "$@"
-`;
+HELPER_SOCKET=${shellQuote(socket)}
+HELPER_NAME=${shellQuote(name)}
+HELPER_OPTIONS=${shellQuote(options.join("\n"))}
+${allocoNode}`;
 };
 
 /** Formats copy-pasteable operator commands for accessing, updating, and recovering the node. */

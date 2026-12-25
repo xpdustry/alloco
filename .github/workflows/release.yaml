@@ -29,6 +29,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       sha: ${{ steps.version.outputs.sha }}
+      builder_image: ${{ steps.version.outputs.builder_image }}
       previous: ${{ steps.triage.outputs.previous }}
     steps:
       - name: Checkout
@@ -84,7 +85,9 @@ jobs:
             exit 1
           fi
 
+          builder_image=$(bun -e 'import { BUILDER_IMAGE } from "./packages/contract/src/Version.ts"; console.log(BUILDER_IMAGE)')
           {
+            echo "builder_image=$builder_image"
             echo "version=$version"
             echo "tag=$tag"
             echo "sha=$sha"
@@ -203,6 +206,8 @@ jobs:
             sha256sum "$binary" | diff -u "$binary.sha256" -
             chmod +x "$binary"
           done
+          # The node image ships this same binary.
+          install -D alloco-linux-x64 ../image/alloco
 
       # GHCR repository names are lowercase.
       - name: Name images
@@ -242,6 +247,7 @@ jobs:
           file: docker/alloco.Dockerfile
           platforms: linux/amd64
           build-args: ALLOCO_VERSION=${{ needs.prepare.outputs.version }}
+          build-contexts: binary=release/image
           tags: ${{ steps.names.outputs.alloco }}:${{ needs.prepare.outputs.version }}
           push: true
           cache-from: type=gha,scope=alloco
@@ -262,13 +268,12 @@ jobs:
         env:
           ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
           GATEWAY: ${{ steps.names.outputs.gateway }}@${{ steps.gateway.outputs.digest }}
+          BUILDER_IMAGE: ${{ needs.prepare.outputs.builder_image }}
         run: |
-          builder_image=$(sed -n 's/^export const BUILDER_IMAGE = "\(.*\)";$/\1/p' packages/contract/src/Version.ts)
-          [[ -n $builder_image ]] || { echo "::error::missing BUILDER_IMAGE in packages/contract/src/Version.ts"; exit 1; }
-          builder_digest=$(docker buildx imagetools inspect "$builder_image" --format '{{json .Manifest}}' | jq -r .digest)
+          builder_digest=$(docker buildx imagetools inspect "$BUILDER_IMAGE" --format '{{json .Manifest}}' | jq -r .digest)
           [[ $builder_digest == sha256:* ]]
           jq -n --arg version "$VERSION" --arg alloco "$ALLOCO" --arg gateway "$GATEWAY" \
-            --arg builder "${builder_image%:*}@$builder_digest" \
+            --arg builder "${BUILDER_IMAGE%:*}@$builder_digest" \
             '{version: $version, images: {alloco: $alloco, gateway: $gateway, builder: $builder}}' \
             > manifest.json
           cat manifest.json

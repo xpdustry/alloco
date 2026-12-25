@@ -2512,7 +2512,7 @@
     }
   },
   "volume seed (apparmor)": {
-    "specHash": "37b9d4e1abdc8b1a35ab694d321935b97d28c061ab878b39997cd2f79dcf59ca",
+    "specHash": "7512a3a8dce53f86e94c10c9d5c7505aee10e1ab5004fa225f448709d45ef0f6",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -2523,11 +2523,8 @@
           "additionalGids": []
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "seed",
           "{\"image\":\"/image\",\"optional\":false,\"owner\":{\"gid\":999,\"uid\":999},\"path\":\"/var/lib/postgresql/data\",\"room\":{\"blockBytes\":4096,\"bytes\":1073741824,\"inodes\":65536},\"volume\":\"/v\"}"
         ],
@@ -2901,7 +2898,7 @@
     }
   },
   "volume permissions (apparmor)": {
-    "specHash": "6a4ff988f6813d42c649487fec71550ed01167475a6a596649615f5e84660b3b",
+    "specHash": "5dc972f8dc7ff1867419f9eddf131090ff058a53017c2dce7ee29fe71d55eda5",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -2911,7 +2908,14 @@
           "gid": 1000,
           "additionalGids": [2002]
         },
-        "args": ["image-entrypoint", "sh", "-eu", "-c", "setfacl -R -P -m g:2002:rwX,m::rwX /v"],
+        "args": [
+          "image-entrypoint",
+          "sh",
+          "-c",
+          "#!/bin/sh\n# Gives the share group $1 read and write access to the volume mounted at /v.\nset -eu\ngid=$1\nfind /v -type d -exec chmod u+rwx,g+rwxs {} +\nfind /v -type f -exec chmod g+rw {} +\nsetfacl -R -P -m \"g:$gid:rwX,m::rwX\" /v\nfind /v -type d -exec setfacl -m \"d:g:$gid:rwX,d:m::rwX\" {} +\n",
+          "share-permissions",
+          "2002"
+        ],
         "env": ["PATH=/image/bin", "HOSTNAME=0123456789ab"],
         "cwd": "/",
         "capabilities": {
@@ -3104,7 +3108,7 @@
     }
   },
   "backup copy (apparmor)": {
-    "specHash": "04f418568e479118be257c8bc7f78ff1b192c2a638ced1a38eb59e5570022f2e",
+    "specHash": "6ba5b9df2ff0e03666bc36878f6d9f0d11a8a0ef82a5beb9ae4fa9f712c80f0f",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -3115,11 +3119,8 @@
           "additionalGids": []
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "backup",
           "{\"archive\":\"/out/archive.tar.zst\",\"exclude\":[],\"leaveOut\":[\".alloco-scratch\"],\"maxBytes\":1073741824,\"snapshot\":\"/out/snapshot.tar\",\"volume\":\"/v\"}"
         ],
@@ -3335,7 +3336,7 @@
     }
   },
   "backup pack (apparmor)": {
-    "specHash": "c07009e9fc1fc26672beb798f6fcaa1aba2fe2ae453277d60ba61ac0a4ca0ee8",
+    "specHash": "3f11ad91b7a4ed4ac2cd754d03b5a62c2dc67f465a0d3b95480d4739abfb7e39",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -3346,11 +3347,8 @@
           "additionalGids": []
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "pack",
           "{\"archive\":\"/out/archive.tar.zst\",\"maxBytes\":1073741824,\"snapshot\":\"/out/snapshot.tar\"}"
         ],
@@ -3546,7 +3544,7 @@
     }
   },
   "restore check (apparmor)": {
-    "specHash": "eb6749c8716ee0e28468ca41b9a9bc8cfa98748fefd9829784a810968b547ad4",
+    "specHash": "71df248dbc2656c8deb005828684455f28abc21923d6667b18f8631ad9f08789",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -3557,11 +3555,8 @@
           "additionalGids": []
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "check",
           "{\"archive\":\"/in/restore.archive\",\"exclude\":[],\"room\":{\"blockBytes\":4096,\"bytes\":1073741824,\"inodes\":65536},\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"source\":\"backup\",\"volume\":\"/v\"}"
         ],
@@ -3757,7 +3752,7 @@
     }
   },
   "restore (apparmor)": {
-    "specHash": "49e20549a0755a1951d42b4e5143dae6da310f3e263f7af1a20d22482efae6d3",
+    "specHash": "eafe0dfa472215eade42da7e8df86dd3efb0a8b92ae24222abb6f5dacfc8d4f8",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -3768,11 +3763,8 @@
           "additionalGids": []
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "restore",
           "{\"archive\":\"/in/restore.archive\",\"exclude\":[],\"room\":{\"blockBytes\":4096,\"bytes\":1073741824,\"inodes\":65536},\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"shared\":null,\"source\":\"backup\",\"volume\":\"/v\"}"
         ],
@@ -3988,7 +3980,7 @@
     }
   },
   "shared restore (apparmor)": {
-    "specHash": "0d7c3247bc229dc1fd7f94fb06b8126538f7eb592402d2e53d70f6d3084d81c7",
+    "specHash": "5e045d695834f07f8c41e84960c7cb2f7621e223c65ce9ebd6e11afe6bd8034f",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -3999,11 +3991,8 @@
           "additionalGids": []
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "restore",
           "{\"archive\":\"/in/restore.archive\",\"exclude\":[],\"room\":{\"blockBytes\":4096,\"bytes\":1073741824,\"inodes\":65536},\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"shared\":{\"ownerUid\":1000,\"shareGid\":2002},\"source\":\"backup\",\"volume\":\"/v\"}"
         ],
@@ -4219,7 +4208,7 @@
     }
   },
   "file helper (apparmor)": {
-    "specHash": "f04ec730d1f0aea01071fbb1d4bbeec627426e6a86ce9965621403485e0950c5",
+    "specHash": "e8c931a93ae53475ece5530d3ee587f66b50d1a81217918765c25da7ae158e49",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -4230,11 +4219,8 @@
           "additionalGids": [2002]
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "compress",
           "{\"archive\":\"world.zip\",\"exclude\":[],\"format\":\"zip\",\"maxBytes\":null,\"replace\":false,\"sources\":[\"world\"],\"volume\":\"/v\"}"
         ],
@@ -4430,7 +4416,7 @@
     }
   },
   "image user (apparmor)": {
-    "specHash": "3f80c3d043d065ff4bdf71b6e845b9cabc5738ca4c3c0d30827faf9fa13a0792",
+    "specHash": "88ef22fbf41c4afd72a57978e8bbc508b8916f77ae1480a10ec0fd962efa7861",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -4441,11 +4427,8 @@
           "additionalGids": []
         },
         "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
+          "/usr/local/bin/alloco",
+          "worker",
           "resolve-user",
           "{\"image\":\"/image\",\"user\":\"postgres\"}"
         ],
@@ -4610,7 +4593,7 @@
     }
   },
   "git fetch (apparmor)": {
-    "specHash": "8887c32dd6bd809e8af88e59120b0339632e5df2de93549d4fa8a7babbc0a54f",
+    "specHash": "89d0ebdf522f98f1344a94c4802fd2b0e52aa393f8f43d2f5d35a3444864bde9",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -4623,7 +4606,7 @@
         "args": [
           "/bin/sh",
           "-c",
-          "set -eu\numask 022\nexport HOME=/tmp GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\nrm -rf /work/src /work/image.tar /work/metadata.json\ngit init -q /work/src\ncd /work/src\ngit remote add origin \"$ALLOCO_REPOSITORY\"\nremote() {\n  within=$1\n  shift\n  if [ -n \"${GIT_TOKEN:-}\" ]; then\n    set -- -c \"credential.$ALLOCO_CREDENTIAL_URL.helper=!f() { test \\\"\\$1\\\" = get || exit 0; echo \\\"username=\\$GIT_USER\\\"; echo \\\"password=\\$GIT_TOKEN\\\"; }; f\" \"$@\"\n  fi\n  status=0\n  timeout --kill-after=5 \"$within\" git -c protocol.allow=never -c protocol.https.allow=always     -c http.followRedirects=false     -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60     -c core.hooksPath=/dev/null -c submodule.recurse=false -c fetch.unpackLimit=0     -c credential.helper= \"$@\" || status=$?\n  if [ \"$within\" != 0 ] && { [ \"$status\" -eq 124 ] || [ \"$status\" -eq 137 ]; }; then\n    echo \"$ALLOCO_REPOSITORY did not answer within $within s.\" >&2\n  fi\n  return \"$status\"\n}\ncommit_id=\nif printf '%s\n' \"$ALLOCO_REF\" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then\n  commit_id=$ALLOCO_REF\n  want=$ALLOCO_REF\n  remote 30 ls-remote -- origin HEAD > /dev/null\nelse\n  case $ALLOCO_REF in\n    refs/*) listed=$(remote 30 ls-remote -- origin \"$ALLOCO_REF\") ;;\n    *) listed=$(remote 30 ls-remote -- origin \"refs/heads/$ALLOCO_REF\" \"refs/tags/$ALLOCO_REF\") ;;\n  esac\n  want=$(printf '%s\n' \"$listed\" | awk -F '\t' -v ref=\"$ALLOCO_REF\"     '$2 == ref || $2 == \"refs/heads/\" ref || $2 == \"refs/tags/\" ref { print $2 }')\n  if [ -z \"$want\" ]; then\n    echo \"No branch or tag is named $ALLOCO_REF.\" >&2\n    exit 1\n  fi\n  if [ \"$(printf '%s\n' \"$want\" | wc -l)\" -ne 1 ]; then\n    echo \"$ALLOCO_REF names both a branch and a tag: give refs/heads/$ALLOCO_REF or refs/tags/$ALLOCO_REF.\" >&2\n    exit 1\n  fi\nfi\nremote 0 fetch -q --depth 1 --no-tags -- origin \"$want\"\nif [ \"$(wc -l < .git/FETCH_HEAD)\" -ne 1 ]; then\n  echo \"Fetching $want brought more than one ref.\" >&2\n  exit 1\nfi\ncommit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')\nif [ -n \"$commit_id\" ] && [ \"$commit\" != \"$commit_id\" ]; then\n  echo \"$commit_id is not a commit.\" >&2\n  exit 1\nfi\nif [ \"$ALLOCO_CONTEXT\" = \".\" ]; then prefix=; else prefix=$ALLOCO_CONTEXT/; fi\nif [ -n \"$prefix\" ] && [ \"$(git --literal-pathspecs ls-tree --format='%(objecttype)' \"$commit\" -- \"$ALLOCO_CONTEXT\")\" != tree ]; then\n  echo \"There is no directory $ALLOCO_CONTEXT at $commit.\" >&2\n  exit 1\nfi\ncase $(git --literal-pathspecs ls-tree --format='%(objectmode)' \"$commit\" -- \"$prefix$ALLOCO_DOCKERFILE\") in\n  100644|100755) ;;\n  *)\n    echo \"There is no $prefix$ALLOCO_DOCKERFILE at $commit.\" >&2\n    exit 1\n    ;;\nesac\nremote 0 fetch -q --no-write-fetch-head --filter=tree:0 --unshallow --tags -- origin \"$want\"\nremote 0 checkout -q --detach \"$commit\"\nremote 0 submodule -q update --init --recursive --depth 1\necho \"alloco-commit $commit\"\n",
+          "#!/bin/sh\n# Fetches one commit with its history, tags and submodules into /work/src.\n#\n# Every git process, submodules' included (`-c` reaches them through GIT_CONFIG_PARAMETERS), is\n# HTTPS-only with no redirects or hooks, and asks the credential helper only for URLs under the\n# integration's. The wanted ref is fetched alone and verified before a second fetch adds the\n# commit's history (commits only) and tags; that fetch never writes FETCH_HEAD, and the checkout\n# names the verified commit. The context and Dockerfile must be a directory and a regular file in\n# the commit's own tree, so no symlink can point BuildKit outside /work/src.\nset -eu\numask 022\nexport HOME=/tmp GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n# git has no connect timeout of its own.\nanswer_seconds=30\nrm -rf /work/src /work/image.tar /work/metadata.json\ngit init -q /work/src\ncd /work/src\ngit remote add origin \"$ALLOCO_REPOSITORY\"\nremote() {\n  within=$1\n  shift\n  if [ -n \"${GIT_TOKEN:-}\" ]; then\n    set -- -c \"credential.$ALLOCO_CREDENTIAL_URL.helper=!f() { test \\\"\\$1\\\" = get || exit 0; echo \\\"username=\\$GIT_USER\\\"; echo \\\"password=\\$GIT_TOKEN\\\"; }; f\" \"$@\"\n  fi\n  status=0\n  timeout --kill-after=5 \"$within\" git \\\n    -c protocol.allow=never -c protocol.https.allow=always \\\n    -c http.followRedirects=false \\\n    -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \\\n    -c core.hooksPath=/dev/null -c submodule.recurse=false -c fetch.unpackLimit=0 \\\n    -c credential.helper= \"$@\" || status=$?\n  if [ \"$within\" != 0 ] && { [ \"$status\" -eq 124 ] || [ \"$status\" -eq 137 ]; }; then\n    echo \"$ALLOCO_REPOSITORY did not answer within $within s.\" >&2\n  fi\n  return \"$status\"\n}\ncommit_id=\nif printf '%s\\n' \"$ALLOCO_REF\" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then\n  commit_id=$ALLOCO_REF\n  want=$ALLOCO_REF\n  remote \"$answer_seconds\" ls-remote -- origin HEAD > /dev/null\nelse\n  case $ALLOCO_REF in\n    refs/*) listed=$(remote \"$answer_seconds\" ls-remote -- origin \"$ALLOCO_REF\") ;;\n    *) listed=$(remote \"$answer_seconds\" ls-remote -- origin \"refs/heads/$ALLOCO_REF\" \"refs/tags/$ALLOCO_REF\") ;;\n  esac\n  want=$(printf '%s\\n' \"$listed\" | awk -F '\\t' -v ref=\"$ALLOCO_REF\" \\\n    '$2 == ref || $2 == \"refs/heads/\" ref || $2 == \"refs/tags/\" ref { print $2 }')\n  if [ -z \"$want\" ]; then\n    echo \"No branch or tag is named $ALLOCO_REF.\" >&2\n    exit 1\n  fi\n  if [ \"$(printf '%s\\n' \"$want\" | wc -l)\" -ne 1 ]; then\n    echo \"$ALLOCO_REF names both a branch and a tag: give refs/heads/$ALLOCO_REF or refs/tags/$ALLOCO_REF.\" >&2\n    exit 1\n  fi\nfi\nremote 0 fetch -q --depth 1 --no-tags -- origin \"$want\"\nif [ \"$(wc -l < .git/FETCH_HEAD)\" -ne 1 ]; then\n  echo \"Fetching $want brought more than one ref.\" >&2\n  exit 1\nfi\ncommit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')\nif [ -n \"$commit_id\" ] && [ \"$commit\" != \"$commit_id\" ]; then\n  echo \"$commit_id is not a commit.\" >&2\n  exit 1\nfi\nif [ \"$ALLOCO_CONTEXT\" = \".\" ]; then prefix=; else prefix=$ALLOCO_CONTEXT/; fi\nif [ -n \"$prefix\" ] && [ \"$(git --literal-pathspecs ls-tree --format='%(objecttype)' \"$commit\" -- \"$ALLOCO_CONTEXT\")\" != tree ]; then\n  echo \"There is no directory $ALLOCO_CONTEXT at $commit.\" >&2\n  exit 1\nfi\ncase $(git --literal-pathspecs ls-tree --format='%(objectmode)' \"$commit\" -- \"$prefix$ALLOCO_DOCKERFILE\") in\n  100644 | 100755) ;;\n  *)\n    echo \"There is no $prefix$ALLOCO_DOCKERFILE at $commit.\" >&2\n    exit 1\n    ;;\nesac\nremote 0 fetch -q --no-write-fetch-head --filter=tree:0 --unshallow --tags -- origin \"$want\"\nremote 0 checkout -q --detach \"$commit\"\nremote 0 submodule -q update --init --recursive --depth 1\n# FetchScript.ts reads the commit from this line.\necho \"alloco-commit $commit\"\n",
           "git-fetch"
         ],
         "env": [
@@ -4829,7 +4812,7 @@
     }
   },
   "git fetch (selinux)": {
-    "specHash": "8887c32dd6bd809e8af88e59120b0339632e5df2de93549d4fa8a7babbc0a54f",
+    "specHash": "89d0ebdf522f98f1344a94c4802fd2b0e52aa393f8f43d2f5d35a3444864bde9",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -4842,7 +4825,7 @@
         "args": [
           "/bin/sh",
           "-c",
-          "set -eu\numask 022\nexport HOME=/tmp GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\nrm -rf /work/src /work/image.tar /work/metadata.json\ngit init -q /work/src\ncd /work/src\ngit remote add origin \"$ALLOCO_REPOSITORY\"\nremote() {\n  within=$1\n  shift\n  if [ -n \"${GIT_TOKEN:-}\" ]; then\n    set -- -c \"credential.$ALLOCO_CREDENTIAL_URL.helper=!f() { test \\\"\\$1\\\" = get || exit 0; echo \\\"username=\\$GIT_USER\\\"; echo \\\"password=\\$GIT_TOKEN\\\"; }; f\" \"$@\"\n  fi\n  status=0\n  timeout --kill-after=5 \"$within\" git -c protocol.allow=never -c protocol.https.allow=always     -c http.followRedirects=false     -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60     -c core.hooksPath=/dev/null -c submodule.recurse=false -c fetch.unpackLimit=0     -c credential.helper= \"$@\" || status=$?\n  if [ \"$within\" != 0 ] && { [ \"$status\" -eq 124 ] || [ \"$status\" -eq 137 ]; }; then\n    echo \"$ALLOCO_REPOSITORY did not answer within $within s.\" >&2\n  fi\n  return \"$status\"\n}\ncommit_id=\nif printf '%s\n' \"$ALLOCO_REF\" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then\n  commit_id=$ALLOCO_REF\n  want=$ALLOCO_REF\n  remote 30 ls-remote -- origin HEAD > /dev/null\nelse\n  case $ALLOCO_REF in\n    refs/*) listed=$(remote 30 ls-remote -- origin \"$ALLOCO_REF\") ;;\n    *) listed=$(remote 30 ls-remote -- origin \"refs/heads/$ALLOCO_REF\" \"refs/tags/$ALLOCO_REF\") ;;\n  esac\n  want=$(printf '%s\n' \"$listed\" | awk -F '\t' -v ref=\"$ALLOCO_REF\"     '$2 == ref || $2 == \"refs/heads/\" ref || $2 == \"refs/tags/\" ref { print $2 }')\n  if [ -z \"$want\" ]; then\n    echo \"No branch or tag is named $ALLOCO_REF.\" >&2\n    exit 1\n  fi\n  if [ \"$(printf '%s\n' \"$want\" | wc -l)\" -ne 1 ]; then\n    echo \"$ALLOCO_REF names both a branch and a tag: give refs/heads/$ALLOCO_REF or refs/tags/$ALLOCO_REF.\" >&2\n    exit 1\n  fi\nfi\nremote 0 fetch -q --depth 1 --no-tags -- origin \"$want\"\nif [ \"$(wc -l < .git/FETCH_HEAD)\" -ne 1 ]; then\n  echo \"Fetching $want brought more than one ref.\" >&2\n  exit 1\nfi\ncommit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')\nif [ -n \"$commit_id\" ] && [ \"$commit\" != \"$commit_id\" ]; then\n  echo \"$commit_id is not a commit.\" >&2\n  exit 1\nfi\nif [ \"$ALLOCO_CONTEXT\" = \".\" ]; then prefix=; else prefix=$ALLOCO_CONTEXT/; fi\nif [ -n \"$prefix\" ] && [ \"$(git --literal-pathspecs ls-tree --format='%(objecttype)' \"$commit\" -- \"$ALLOCO_CONTEXT\")\" != tree ]; then\n  echo \"There is no directory $ALLOCO_CONTEXT at $commit.\" >&2\n  exit 1\nfi\ncase $(git --literal-pathspecs ls-tree --format='%(objectmode)' \"$commit\" -- \"$prefix$ALLOCO_DOCKERFILE\") in\n  100644|100755) ;;\n  *)\n    echo \"There is no $prefix$ALLOCO_DOCKERFILE at $commit.\" >&2\n    exit 1\n    ;;\nesac\nremote 0 fetch -q --no-write-fetch-head --filter=tree:0 --unshallow --tags -- origin \"$want\"\nremote 0 checkout -q --detach \"$commit\"\nremote 0 submodule -q update --init --recursive --depth 1\necho \"alloco-commit $commit\"\n",
+          "#!/bin/sh\n# Fetches one commit with its history, tags and submodules into /work/src.\n#\n# Every git process, submodules' included (`-c` reaches them through GIT_CONFIG_PARAMETERS), is\n# HTTPS-only with no redirects or hooks, and asks the credential helper only for URLs under the\n# integration's. The wanted ref is fetched alone and verified before a second fetch adds the\n# commit's history (commits only) and tags; that fetch never writes FETCH_HEAD, and the checkout\n# names the verified commit. The context and Dockerfile must be a directory and a regular file in\n# the commit's own tree, so no symlink can point BuildKit outside /work/src.\nset -eu\numask 022\nexport HOME=/tmp GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n# git has no connect timeout of its own.\nanswer_seconds=30\nrm -rf /work/src /work/image.tar /work/metadata.json\ngit init -q /work/src\ncd /work/src\ngit remote add origin \"$ALLOCO_REPOSITORY\"\nremote() {\n  within=$1\n  shift\n  if [ -n \"${GIT_TOKEN:-}\" ]; then\n    set -- -c \"credential.$ALLOCO_CREDENTIAL_URL.helper=!f() { test \\\"\\$1\\\" = get || exit 0; echo \\\"username=\\$GIT_USER\\\"; echo \\\"password=\\$GIT_TOKEN\\\"; }; f\" \"$@\"\n  fi\n  status=0\n  timeout --kill-after=5 \"$within\" git \\\n    -c protocol.allow=never -c protocol.https.allow=always \\\n    -c http.followRedirects=false \\\n    -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \\\n    -c core.hooksPath=/dev/null -c submodule.recurse=false -c fetch.unpackLimit=0 \\\n    -c credential.helper= \"$@\" || status=$?\n  if [ \"$within\" != 0 ] && { [ \"$status\" -eq 124 ] || [ \"$status\" -eq 137 ]; }; then\n    echo \"$ALLOCO_REPOSITORY did not answer within $within s.\" >&2\n  fi\n  return \"$status\"\n}\ncommit_id=\nif printf '%s\\n' \"$ALLOCO_REF\" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then\n  commit_id=$ALLOCO_REF\n  want=$ALLOCO_REF\n  remote \"$answer_seconds\" ls-remote -- origin HEAD > /dev/null\nelse\n  case $ALLOCO_REF in\n    refs/*) listed=$(remote \"$answer_seconds\" ls-remote -- origin \"$ALLOCO_REF\") ;;\n    *) listed=$(remote \"$answer_seconds\" ls-remote -- origin \"refs/heads/$ALLOCO_REF\" \"refs/tags/$ALLOCO_REF\") ;;\n  esac\n  want=$(printf '%s\\n' \"$listed\" | awk -F '\\t' -v ref=\"$ALLOCO_REF\" \\\n    '$2 == ref || $2 == \"refs/heads/\" ref || $2 == \"refs/tags/\" ref { print $2 }')\n  if [ -z \"$want\" ]; then\n    echo \"No branch or tag is named $ALLOCO_REF.\" >&2\n    exit 1\n  fi\n  if [ \"$(printf '%s\\n' \"$want\" | wc -l)\" -ne 1 ]; then\n    echo \"$ALLOCO_REF names both a branch and a tag: give refs/heads/$ALLOCO_REF or refs/tags/$ALLOCO_REF.\" >&2\n    exit 1\n  fi\nfi\nremote 0 fetch -q --depth 1 --no-tags -- origin \"$want\"\nif [ \"$(wc -l < .git/FETCH_HEAD)\" -ne 1 ]; then\n  echo \"Fetching $want brought more than one ref.\" >&2\n  exit 1\nfi\ncommit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')\nif [ -n \"$commit_id\" ] && [ \"$commit\" != \"$commit_id\" ]; then\n  echo \"$commit_id is not a commit.\" >&2\n  exit 1\nfi\nif [ \"$ALLOCO_CONTEXT\" = \".\" ]; then prefix=; else prefix=$ALLOCO_CONTEXT/; fi\nif [ -n \"$prefix\" ] && [ \"$(git --literal-pathspecs ls-tree --format='%(objecttype)' \"$commit\" -- \"$ALLOCO_CONTEXT\")\" != tree ]; then\n  echo \"There is no directory $ALLOCO_CONTEXT at $commit.\" >&2\n  exit 1\nfi\ncase $(git --literal-pathspecs ls-tree --format='%(objectmode)' \"$commit\" -- \"$prefix$ALLOCO_DOCKERFILE\") in\n  100644 | 100755) ;;\n  *)\n    echo \"There is no $prefix$ALLOCO_DOCKERFILE at $commit.\" >&2\n    exit 1\n    ;;\nesac\nremote 0 fetch -q --no-write-fetch-head --filter=tree:0 --unshallow --tags -- origin \"$want\"\nremote 0 checkout -q --detach \"$commit\"\nremote 0 submodule -q update --init --recursive --depth 1\n# FetchScript.ts reads the commit from this line.\necho \"alloco-commit $commit\"\n",
           "git-fetch"
         ],
         "env": [
@@ -5047,7 +5030,7 @@
     }
   },
   "git fetch (none)": {
-    "specHash": "8887c32dd6bd809e8af88e59120b0339632e5df2de93549d4fa8a7babbc0a54f",
+    "specHash": "89d0ebdf522f98f1344a94c4802fd2b0e52aa393f8f43d2f5d35a3444864bde9",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -5060,7 +5043,7 @@
         "args": [
           "/bin/sh",
           "-c",
-          "set -eu\numask 022\nexport HOME=/tmp GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\nrm -rf /work/src /work/image.tar /work/metadata.json\ngit init -q /work/src\ncd /work/src\ngit remote add origin \"$ALLOCO_REPOSITORY\"\nremote() {\n  within=$1\n  shift\n  if [ -n \"${GIT_TOKEN:-}\" ]; then\n    set -- -c \"credential.$ALLOCO_CREDENTIAL_URL.helper=!f() { test \\\"\\$1\\\" = get || exit 0; echo \\\"username=\\$GIT_USER\\\"; echo \\\"password=\\$GIT_TOKEN\\\"; }; f\" \"$@\"\n  fi\n  status=0\n  timeout --kill-after=5 \"$within\" git -c protocol.allow=never -c protocol.https.allow=always     -c http.followRedirects=false     -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60     -c core.hooksPath=/dev/null -c submodule.recurse=false -c fetch.unpackLimit=0     -c credential.helper= \"$@\" || status=$?\n  if [ \"$within\" != 0 ] && { [ \"$status\" -eq 124 ] || [ \"$status\" -eq 137 ]; }; then\n    echo \"$ALLOCO_REPOSITORY did not answer within $within s.\" >&2\n  fi\n  return \"$status\"\n}\ncommit_id=\nif printf '%s\n' \"$ALLOCO_REF\" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then\n  commit_id=$ALLOCO_REF\n  want=$ALLOCO_REF\n  remote 30 ls-remote -- origin HEAD > /dev/null\nelse\n  case $ALLOCO_REF in\n    refs/*) listed=$(remote 30 ls-remote -- origin \"$ALLOCO_REF\") ;;\n    *) listed=$(remote 30 ls-remote -- origin \"refs/heads/$ALLOCO_REF\" \"refs/tags/$ALLOCO_REF\") ;;\n  esac\n  want=$(printf '%s\n' \"$listed\" | awk -F '\t' -v ref=\"$ALLOCO_REF\"     '$2 == ref || $2 == \"refs/heads/\" ref || $2 == \"refs/tags/\" ref { print $2 }')\n  if [ -z \"$want\" ]; then\n    echo \"No branch or tag is named $ALLOCO_REF.\" >&2\n    exit 1\n  fi\n  if [ \"$(printf '%s\n' \"$want\" | wc -l)\" -ne 1 ]; then\n    echo \"$ALLOCO_REF names both a branch and a tag: give refs/heads/$ALLOCO_REF or refs/tags/$ALLOCO_REF.\" >&2\n    exit 1\n  fi\nfi\nremote 0 fetch -q --depth 1 --no-tags -- origin \"$want\"\nif [ \"$(wc -l < .git/FETCH_HEAD)\" -ne 1 ]; then\n  echo \"Fetching $want brought more than one ref.\" >&2\n  exit 1\nfi\ncommit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')\nif [ -n \"$commit_id\" ] && [ \"$commit\" != \"$commit_id\" ]; then\n  echo \"$commit_id is not a commit.\" >&2\n  exit 1\nfi\nif [ \"$ALLOCO_CONTEXT\" = \".\" ]; then prefix=; else prefix=$ALLOCO_CONTEXT/; fi\nif [ -n \"$prefix\" ] && [ \"$(git --literal-pathspecs ls-tree --format='%(objecttype)' \"$commit\" -- \"$ALLOCO_CONTEXT\")\" != tree ]; then\n  echo \"There is no directory $ALLOCO_CONTEXT at $commit.\" >&2\n  exit 1\nfi\ncase $(git --literal-pathspecs ls-tree --format='%(objectmode)' \"$commit\" -- \"$prefix$ALLOCO_DOCKERFILE\") in\n  100644|100755) ;;\n  *)\n    echo \"There is no $prefix$ALLOCO_DOCKERFILE at $commit.\" >&2\n    exit 1\n    ;;\nesac\nremote 0 fetch -q --no-write-fetch-head --filter=tree:0 --unshallow --tags -- origin \"$want\"\nremote 0 checkout -q --detach \"$commit\"\nremote 0 submodule -q update --init --recursive --depth 1\necho \"alloco-commit $commit\"\n",
+          "#!/bin/sh\n# Fetches one commit with its history, tags and submodules into /work/src.\n#\n# Every git process, submodules' included (`-c` reaches them through GIT_CONFIG_PARAMETERS), is\n# HTTPS-only with no redirects or hooks, and asks the credential helper only for URLs under the\n# integration's. The wanted ref is fetched alone and verified before a second fetch adds the\n# commit's history (commits only) and tags; that fetch never writes FETCH_HEAD, and the checkout\n# names the verified commit. The context and Dockerfile must be a directory and a regular file in\n# the commit's own tree, so no symlink can point BuildKit outside /work/src.\nset -eu\numask 022\nexport HOME=/tmp GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n# git has no connect timeout of its own.\nanswer_seconds=30\nrm -rf /work/src /work/image.tar /work/metadata.json\ngit init -q /work/src\ncd /work/src\ngit remote add origin \"$ALLOCO_REPOSITORY\"\nremote() {\n  within=$1\n  shift\n  if [ -n \"${GIT_TOKEN:-}\" ]; then\n    set -- -c \"credential.$ALLOCO_CREDENTIAL_URL.helper=!f() { test \\\"\\$1\\\" = get || exit 0; echo \\\"username=\\$GIT_USER\\\"; echo \\\"password=\\$GIT_TOKEN\\\"; }; f\" \"$@\"\n  fi\n  status=0\n  timeout --kill-after=5 \"$within\" git \\\n    -c protocol.allow=never -c protocol.https.allow=always \\\n    -c http.followRedirects=false \\\n    -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \\\n    -c core.hooksPath=/dev/null -c submodule.recurse=false -c fetch.unpackLimit=0 \\\n    -c credential.helper= \"$@\" || status=$?\n  if [ \"$within\" != 0 ] && { [ \"$status\" -eq 124 ] || [ \"$status\" -eq 137 ]; }; then\n    echo \"$ALLOCO_REPOSITORY did not answer within $within s.\" >&2\n  fi\n  return \"$status\"\n}\ncommit_id=\nif printf '%s\\n' \"$ALLOCO_REF\" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'; then\n  commit_id=$ALLOCO_REF\n  want=$ALLOCO_REF\n  remote \"$answer_seconds\" ls-remote -- origin HEAD > /dev/null\nelse\n  case $ALLOCO_REF in\n    refs/*) listed=$(remote \"$answer_seconds\" ls-remote -- origin \"$ALLOCO_REF\") ;;\n    *) listed=$(remote \"$answer_seconds\" ls-remote -- origin \"refs/heads/$ALLOCO_REF\" \"refs/tags/$ALLOCO_REF\") ;;\n  esac\n  want=$(printf '%s\\n' \"$listed\" | awk -F '\\t' -v ref=\"$ALLOCO_REF\" \\\n    '$2 == ref || $2 == \"refs/heads/\" ref || $2 == \"refs/tags/\" ref { print $2 }')\n  if [ -z \"$want\" ]; then\n    echo \"No branch or tag is named $ALLOCO_REF.\" >&2\n    exit 1\n  fi\n  if [ \"$(printf '%s\\n' \"$want\" | wc -l)\" -ne 1 ]; then\n    echo \"$ALLOCO_REF names both a branch and a tag: give refs/heads/$ALLOCO_REF or refs/tags/$ALLOCO_REF.\" >&2\n    exit 1\n  fi\nfi\nremote 0 fetch -q --depth 1 --no-tags -- origin \"$want\"\nif [ \"$(wc -l < .git/FETCH_HEAD)\" -ne 1 ]; then\n  echo \"Fetching $want brought more than one ref.\" >&2\n  exit 1\nfi\ncommit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')\nif [ -n \"$commit_id\" ] && [ \"$commit\" != \"$commit_id\" ]; then\n  echo \"$commit_id is not a commit.\" >&2\n  exit 1\nfi\nif [ \"$ALLOCO_CONTEXT\" = \".\" ]; then prefix=; else prefix=$ALLOCO_CONTEXT/; fi\nif [ -n \"$prefix\" ] && [ \"$(git --literal-pathspecs ls-tree --format='%(objecttype)' \"$commit\" -- \"$ALLOCO_CONTEXT\")\" != tree ]; then\n  echo \"There is no directory $ALLOCO_CONTEXT at $commit.\" >&2\n  exit 1\nfi\ncase $(git --literal-pathspecs ls-tree --format='%(objectmode)' \"$commit\" -- \"$prefix$ALLOCO_DOCKERFILE\") in\n  100644 | 100755) ;;\n  *)\n    echo \"There is no $prefix$ALLOCO_DOCKERFILE at $commit.\" >&2\n    exit 1\n    ;;\nesac\nremote 0 fetch -q --no-write-fetch-head --filter=tree:0 --unshallow --tags -- origin \"$want\"\nremote 0 checkout -q --detach \"$commit\"\nremote 0 submodule -q update --init --recursive --depth 1\n# FetchScript.ts reads the commit from this line.\necho \"alloco-commit $commit\"\n",
           "git-fetch"
         ],
         "env": [
@@ -5265,7 +5248,7 @@
     }
   },
   "buildkit (apparmor)": {
-    "specHash": "6568b37de8d1ba9aba136e86b127803eafe567f8249e71bb9148073a5d04fa9b",
+    "specHash": "a8e2d5c98ac603339b9684e990d5fd710dd4f3cdc1ab91142db2342620548747",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -5278,7 +5261,7 @@
         "args": [
           "/bin/sh",
           "-c",
-          "set -eu\ncd /work\nrm -f metadata.json\nexec 3<> /out/image\ntrim() {\n  buildctl-daemonless.sh prune --all --keep-storage \"$ALLOCO_KEEP_MB\" > /dev/null\n}\nfull() {\n  found=$(stat -f -c '%S %b %a %c %d' \"$1\") || return 1\n  echo \"$found\" | awk '{\n    bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304\n    files = $4 / 100; if (files < 16) files = 16\n    exit !($1 * $3 <= bytes || ($4 > 0 && $5 <= files))\n  }'\n}\nauth_dir=\ntrap 'status=$?\ntrap - EXIT\nif [ -n \"$auth_dir\" ]; then rm -rf \"$auth_dir\"; fi\nif [ \"$status\" -eq 0 ] || ! full /work/buildkit; then\n  trim || echo \"Trimming the build cache failed: the next build trims it first.\" >&2\nfi\nexit \"$status\"' EXIT\nif [ -n \"${ALLOCO_DOCKER_AUTH:-}\" ]; then\n  auth_dir=$(umask 077 && mktemp -d /run/docker.XXXXXX)\n  (umask 077 && printf '%s' \"$ALLOCO_DOCKER_AUTH\" > \"$auth_dir/config.json\")\n  export DOCKER_CONFIG=\"$auth_dir\"\nfi\nunset ALLOCO_DOCKER_AUTH\ntrim\nbuildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \\\n  --local \"context=/work/src/$ALLOCO_CONTEXT\" --local \"dockerfile=/work/src/$ALLOCO_CONTEXT\" \\\n  --opt \"filename=$ALLOCO_DOCKERFILE\" \\\n  --metadata-file /work/metadata.json \\\n  --output \"type=oci,name=$ALLOCO_TAG,dest=-,compression=zstd\" \\\n  \"$@\" > /out/image\n",
+          "#!/bin/sh\n# Builds /work/src with rootless BuildKit and streams the image to the FIFO /out/image as an OCI\n# archive. `buildctl build` flags (`--opt build-arg:...`, `--secret ...`) arrive as arguments,\n# and secret values only in the environment that `--secret ...,env=` names.\n#\n# BuildKit runs each RUN step in nested user and PID namespaces, so user commands cannot reach\n# buildkitd, /work or their files' quota project.\n#\n# `buildctl` signs pulls in from $DOCKER_CONFIG/config.json. The node hands that file's content in\n# ALLOCO_DOCKER_AUTH; it is written into a 0700 directory on the container's /run tmpfs, which the\n# exit trap, set before that directory exists, removes. BuildKit describes its image in\n# /work/metadata.json, never the log, so masking the log cannot garble it.\n#\n# `buildctl-daemonless.sh` stops buildkitd as soon as its one command ends, before BuildKit's\n# background GC would run, so the cache is pruned explicitly: first so the build starts with\n# headroom, then on any exit down to what is kept between builds. A build that failed with its\n# cache at the cap skips that trim: the node reads the kernel's count (or, once BuildKit unlinked\n# the failed step, the refusal in its output) to report it out of disk and empties that\n# cache itself. A killed builder (timeout, cancel) runs no trap.\nset -eu\ncd /work\nrm -f metadata.json\n# Holding both ends lets a build outlive an alloco restart: without a reader, buildctl waits on a\n# full pipe instead of dying of SIGPIPE.\nexec 3<> /out/image\n# `--keep-storage` counts in MB (10^6 bytes).\ntrim() {\n  buildctl-daemonless.sh prune --all --keep-storage \"$ALLOCO_KEEP_MB\" > /dev/null\n}\n# statfs reports a directory with an inherited project quota by that quota (XFS, ext4).\nfull() {\n  found=$(stat -f -c '%S %b %a %c %d' \"$1\") || return 1\n  echo \"$found\" | awk '{\n    bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304\n    files = $4 / 100; if (files < 16) files = 16\n    exit !($1 * $3 <= bytes || ($4 > 0 && $5 <= files))\n  }'\n}\nauth_dir=\ncleanup() {\n  status=$?\n  trap - EXIT\n  if [ -n \"$auth_dir\" ]; then rm -rf \"$auth_dir\"; fi\n  if [ \"$status\" -eq 0 ] || ! full /work/buildkit; then\n    trim || echo \"Trimming the build cache failed: the next build trims it first.\" >&2\n  fi\n  exit \"$status\"\n}\ntrap cleanup EXIT\nif [ -n \"${ALLOCO_DOCKER_AUTH:-}\" ]; then\n  auth_dir=$(umask 077 && mktemp -d /run/docker.XXXXXX)\n  (umask 077 && printf '%s' \"$ALLOCO_DOCKER_AUTH\" > \"$auth_dir/config.json\")\n  export DOCKER_CONFIG=\"$auth_dir\"\nfi\nunset ALLOCO_DOCKER_AUTH\ntrim\nbuildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \\\n  --local \"context=/work/src/$ALLOCO_CONTEXT\" --local \"dockerfile=/work/src/$ALLOCO_CONTEXT\" \\\n  --opt \"filename=$ALLOCO_DOCKERFILE\" \\\n  --metadata-file /work/metadata.json \\\n  --output \"type=oci,name=$ALLOCO_TAG,dest=-,compression=zstd\" \\\n  \"$@\" > /out/image\n",
           "buildkit",
           "--opt",
           "build-arg:VERSION=1.0",
@@ -5463,7 +5446,7 @@
     }
   },
   "buildkit (selinux)": {
-    "specHash": "6568b37de8d1ba9aba136e86b127803eafe567f8249e71bb9148073a5d04fa9b",
+    "specHash": "a8e2d5c98ac603339b9684e990d5fd710dd4f3cdc1ab91142db2342620548747",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -5476,7 +5459,7 @@
         "args": [
           "/bin/sh",
           "-c",
-          "set -eu\ncd /work\nrm -f metadata.json\nexec 3<> /out/image\ntrim() {\n  buildctl-daemonless.sh prune --all --keep-storage \"$ALLOCO_KEEP_MB\" > /dev/null\n}\nfull() {\n  found=$(stat -f -c '%S %b %a %c %d' \"$1\") || return 1\n  echo \"$found\" | awk '{\n    bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304\n    files = $4 / 100; if (files < 16) files = 16\n    exit !($1 * $3 <= bytes || ($4 > 0 && $5 <= files))\n  }'\n}\nauth_dir=\ntrap 'status=$?\ntrap - EXIT\nif [ -n \"$auth_dir\" ]; then rm -rf \"$auth_dir\"; fi\nif [ \"$status\" -eq 0 ] || ! full /work/buildkit; then\n  trim || echo \"Trimming the build cache failed: the next build trims it first.\" >&2\nfi\nexit \"$status\"' EXIT\nif [ -n \"${ALLOCO_DOCKER_AUTH:-}\" ]; then\n  auth_dir=$(umask 077 && mktemp -d /run/docker.XXXXXX)\n  (umask 077 && printf '%s' \"$ALLOCO_DOCKER_AUTH\" > \"$auth_dir/config.json\")\n  export DOCKER_CONFIG=\"$auth_dir\"\nfi\nunset ALLOCO_DOCKER_AUTH\ntrim\nbuildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \\\n  --local \"context=/work/src/$ALLOCO_CONTEXT\" --local \"dockerfile=/work/src/$ALLOCO_CONTEXT\" \\\n  --opt \"filename=$ALLOCO_DOCKERFILE\" \\\n  --metadata-file /work/metadata.json \\\n  --output \"type=oci,name=$ALLOCO_TAG,dest=-,compression=zstd\" \\\n  \"$@\" > /out/image\n",
+          "#!/bin/sh\n# Builds /work/src with rootless BuildKit and streams the image to the FIFO /out/image as an OCI\n# archive. `buildctl build` flags (`--opt build-arg:...`, `--secret ...`) arrive as arguments,\n# and secret values only in the environment that `--secret ...,env=` names.\n#\n# BuildKit runs each RUN step in nested user and PID namespaces, so user commands cannot reach\n# buildkitd, /work or their files' quota project.\n#\n# `buildctl` signs pulls in from $DOCKER_CONFIG/config.json. The node hands that file's content in\n# ALLOCO_DOCKER_AUTH; it is written into a 0700 directory on the container's /run tmpfs, which the\n# exit trap, set before that directory exists, removes. BuildKit describes its image in\n# /work/metadata.json, never the log, so masking the log cannot garble it.\n#\n# `buildctl-daemonless.sh` stops buildkitd as soon as its one command ends, before BuildKit's\n# background GC would run, so the cache is pruned explicitly: first so the build starts with\n# headroom, then on any exit down to what is kept between builds. A build that failed with its\n# cache at the cap skips that trim: the node reads the kernel's count (or, once BuildKit unlinked\n# the failed step, the refusal in its output) to report it out of disk and empties that\n# cache itself. A killed builder (timeout, cancel) runs no trap.\nset -eu\ncd /work\nrm -f metadata.json\n# Holding both ends lets a build outlive an alloco restart: without a reader, buildctl waits on a\n# full pipe instead of dying of SIGPIPE.\nexec 3<> /out/image\n# `--keep-storage` counts in MB (10^6 bytes).\ntrim() {\n  buildctl-daemonless.sh prune --all --keep-storage \"$ALLOCO_KEEP_MB\" > /dev/null\n}\n# statfs reports a directory with an inherited project quota by that quota (XFS, ext4).\nfull() {\n  found=$(stat -f -c '%S %b %a %c %d' \"$1\") || return 1\n  echo \"$found\" | awk '{\n    bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304\n    files = $4 / 100; if (files < 16) files = 16\n    exit !($1 * $3 <= bytes || ($4 > 0 && $5 <= files))\n  }'\n}\nauth_dir=\ncleanup() {\n  status=$?\n  trap - EXIT\n  if [ -n \"$auth_dir\" ]; then rm -rf \"$auth_dir\"; fi\n  if [ \"$status\" -eq 0 ] || ! full /work/buildkit; then\n    trim || echo \"Trimming the build cache failed: the next build trims it first.\" >&2\n  fi\n  exit \"$status\"\n}\ntrap cleanup EXIT\nif [ -n \"${ALLOCO_DOCKER_AUTH:-}\" ]; then\n  auth_dir=$(umask 077 && mktemp -d /run/docker.XXXXXX)\n  (umask 077 && printf '%s' \"$ALLOCO_DOCKER_AUTH\" > \"$auth_dir/config.json\")\n  export DOCKER_CONFIG=\"$auth_dir\"\nfi\nunset ALLOCO_DOCKER_AUTH\ntrim\nbuildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \\\n  --local \"context=/work/src/$ALLOCO_CONTEXT\" --local \"dockerfile=/work/src/$ALLOCO_CONTEXT\" \\\n  --opt \"filename=$ALLOCO_DOCKERFILE\" \\\n  --metadata-file /work/metadata.json \\\n  --output \"type=oci,name=$ALLOCO_TAG,dest=-,compression=zstd\" \\\n  \"$@\" > /out/image\n",
           "buildkit",
           "--opt",
           "build-arg:VERSION=1.0",
@@ -5661,7 +5644,7 @@
     }
   },
   "buildkit (none)": {
-    "specHash": "6568b37de8d1ba9aba136e86b127803eafe567f8249e71bb9148073a5d04fa9b",
+    "specHash": "a8e2d5c98ac603339b9684e990d5fd710dd4f3cdc1ab91142db2342620548747",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -5674,7 +5657,7 @@
         "args": [
           "/bin/sh",
           "-c",
-          "set -eu\ncd /work\nrm -f metadata.json\nexec 3<> /out/image\ntrim() {\n  buildctl-daemonless.sh prune --all --keep-storage \"$ALLOCO_KEEP_MB\" > /dev/null\n}\nfull() {\n  found=$(stat -f -c '%S %b %a %c %d' \"$1\") || return 1\n  echo \"$found\" | awk '{\n    bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304\n    files = $4 / 100; if (files < 16) files = 16\n    exit !($1 * $3 <= bytes || ($4 > 0 && $5 <= files))\n  }'\n}\nauth_dir=\ntrap 'status=$?\ntrap - EXIT\nif [ -n \"$auth_dir\" ]; then rm -rf \"$auth_dir\"; fi\nif [ \"$status\" -eq 0 ] || ! full /work/buildkit; then\n  trim || echo \"Trimming the build cache failed: the next build trims it first.\" >&2\nfi\nexit \"$status\"' EXIT\nif [ -n \"${ALLOCO_DOCKER_AUTH:-}\" ]; then\n  auth_dir=$(umask 077 && mktemp -d /run/docker.XXXXXX)\n  (umask 077 && printf '%s' \"$ALLOCO_DOCKER_AUTH\" > \"$auth_dir/config.json\")\n  export DOCKER_CONFIG=\"$auth_dir\"\nfi\nunset ALLOCO_DOCKER_AUTH\ntrim\nbuildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \\\n  --local \"context=/work/src/$ALLOCO_CONTEXT\" --local \"dockerfile=/work/src/$ALLOCO_CONTEXT\" \\\n  --opt \"filename=$ALLOCO_DOCKERFILE\" \\\n  --metadata-file /work/metadata.json \\\n  --output \"type=oci,name=$ALLOCO_TAG,dest=-,compression=zstd\" \\\n  \"$@\" > /out/image\n",
+          "#!/bin/sh\n# Builds /work/src with rootless BuildKit and streams the image to the FIFO /out/image as an OCI\n# archive. `buildctl build` flags (`--opt build-arg:...`, `--secret ...`) arrive as arguments,\n# and secret values only in the environment that `--secret ...,env=` names.\n#\n# BuildKit runs each RUN step in nested user and PID namespaces, so user commands cannot reach\n# buildkitd, /work or their files' quota project.\n#\n# `buildctl` signs pulls in from $DOCKER_CONFIG/config.json. The node hands that file's content in\n# ALLOCO_DOCKER_AUTH; it is written into a 0700 directory on the container's /run tmpfs, which the\n# exit trap, set before that directory exists, removes. BuildKit describes its image in\n# /work/metadata.json, never the log, so masking the log cannot garble it.\n#\n# `buildctl-daemonless.sh` stops buildkitd as soon as its one command ends, before BuildKit's\n# background GC would run, so the cache is pruned explicitly: first so the build starts with\n# headroom, then on any exit down to what is kept between builds. A build that failed with its\n# cache at the cap skips that trim: the node reads the kernel's count (or, once BuildKit unlinked\n# the failed step, the refusal in its output) to report it out of disk and empties that\n# cache itself. A killed builder (timeout, cancel) runs no trap.\nset -eu\ncd /work\nrm -f metadata.json\n# Holding both ends lets a build outlive an alloco restart: without a reader, buildctl waits on a\n# full pipe instead of dying of SIGPIPE.\nexec 3<> /out/image\n# `--keep-storage` counts in MB (10^6 bytes).\ntrim() {\n  buildctl-daemonless.sh prune --all --keep-storage \"$ALLOCO_KEEP_MB\" > /dev/null\n}\n# statfs reports a directory with an inherited project quota by that quota (XFS, ext4).\nfull() {\n  found=$(stat -f -c '%S %b %a %c %d' \"$1\") || return 1\n  echo \"$found\" | awk '{\n    bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304\n    files = $4 / 100; if (files < 16) files = 16\n    exit !($1 * $3 <= bytes || ($4 > 0 && $5 <= files))\n  }'\n}\nauth_dir=\ncleanup() {\n  status=$?\n  trap - EXIT\n  if [ -n \"$auth_dir\" ]; then rm -rf \"$auth_dir\"; fi\n  if [ \"$status\" -eq 0 ] || ! full /work/buildkit; then\n    trim || echo \"Trimming the build cache failed: the next build trims it first.\" >&2\n  fi\n  exit \"$status\"\n}\ntrap cleanup EXIT\nif [ -n \"${ALLOCO_DOCKER_AUTH:-}\" ]; then\n  auth_dir=$(umask 077 && mktemp -d /run/docker.XXXXXX)\n  (umask 077 && printf '%s' \"$ALLOCO_DOCKER_AUTH\" > \"$auth_dir/config.json\")\n  export DOCKER_CONFIG=\"$auth_dir\"\nfi\nunset ALLOCO_DOCKER_AUTH\ntrim\nbuildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \\\n  --local \"context=/work/src/$ALLOCO_CONTEXT\" --local \"dockerfile=/work/src/$ALLOCO_CONTEXT\" \\\n  --opt \"filename=$ALLOCO_DOCKERFILE\" \\\n  --metadata-file /work/metadata.json \\\n  --output \"type=oci,name=$ALLOCO_TAG,dest=-,compression=zstd\" \\\n  \"$@\" > /out/image\n",
           "buildkit",
           "--opt",
           "build-arg:VERSION=1.0",
@@ -6333,7 +6316,7 @@
     }
   },
   "node probe (apparmor)": {
-    "specHash": "fcf048fe9b4dffd345b5ab40d9d28c7fb1bb20f64009f3f44cf830f9bd1e55f4",
+    "specHash": "293bb633e70e0333eb16ff2c456dd9581dedf9386c486d3cec85a49c5f88f133",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -6343,14 +6326,7 @@
           "gid": 1000,
           "additionalGids": []
         },
-        "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
-          "probe"
-        ],
+        "args": ["/usr/local/bin/alloco", "worker", "probe"],
         "env": ["PATH=/image/bin", "HOSTNAME=0123456789ab"],
         "cwd": "/",
         "capabilities": {
@@ -6523,7 +6499,7 @@
     }
   },
   "node probe (none)": {
-    "specHash": "fcf048fe9b4dffd345b5ab40d9d28c7fb1bb20f64009f3f44cf830f9bd1e55f4",
+    "specHash": "293bb633e70e0333eb16ff2c456dd9581dedf9386c486d3cec85a49c5f88f133",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -6533,14 +6509,7 @@
           "gid": 1000,
           "additionalGids": []
         },
-        "args": [
-          "bun",
-          "--no-install",
-          "--no-env-file",
-          "--config=/dev/null",
-          "/app/packages/server/dist/worker/contained/Main.mjs",
-          "probe"
-        ],
+        "args": ["/usr/local/bin/alloco", "worker", "probe"],
         "env": ["PATH=/image/bin", "HOSTNAME=0123456789ab"],
         "cwd": "/",
         "capabilities": {

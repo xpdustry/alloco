@@ -2,6 +2,8 @@
 
 # Debian snapshot Release files expire. apt still verifies their signatures.
 ARG BUN_IMAGE=oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d
+# The base has the packages of the same day's snapshot, so its libraries match what apt installs.
+ARG DEBIAN_IMAGE=debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ARG DEBIAN_SNAPSHOT=20261123T000000Z
 
 FROM ${BUN_IMAGE} AS workspace
@@ -26,7 +28,7 @@ FROM workspace AS panel
 COPY packages/panel packages/panel
 RUN bun run build:panel
 
-FROM workspace AS server
+FROM workspace AS compile
 COPY packages/cli packages/cli
 COPY packages/core packages/core
 COPY packages/mcp packages/mcp
@@ -36,9 +38,14 @@ COPY packages/worker packages/worker
 COPY scripts scripts
 COPY .agents/skills .agents/skills
 ARG ALLOCO_VERSION
-RUN bun run build:server
+RUN : "${ALLOCO_VERSION:?Pass --build-arg ALLOCO_VERSION}" && \
+    bun run build:binary --out-dir /out && mv "/out/alloco-linux-$(bun -p process.arch)" /out/alloco
 
-FROM ${BUN_IMAGE}
+# A release replaces this stage with the binary it publishes: --build-context binary=DIR.
+FROM scratch AS binary
+COPY --from=compile /out/alloco /alloco
+
+FROM ${DEBIAN_IMAGE}
 
 ARG TARGETARCH
 ARG DEBIAN_SNAPSHOT
@@ -53,14 +60,17 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     for tool in apparmor_parser catatonit conntrack ip nft setfacl zstd; do command -v "$tool"; done
 
-ENV NODE_ENV=production
+ENV NODE_ENV=production \
+    ALLOCO_PACKAGED=image \
+    ALLOCO_PANEL_DIR=/app/panel \
+    ALLOCO_RECIPES_DIR=/app/recipes
 WORKDIR /app
 
-COPY --from=server --chmod=u=rwX,go=rX /app/packages/server/dist packages/server/dist
 COPY --chmod=u=rwX,go=rX recipes recipes
-COPY --from=panel /app/packages/panel/dist packages/panel/dist
+COPY --from=panel --chmod=u=rwX,go=rX /app/packages/panel/dist panel
 # The licences of what the panel bundles ask to travel with it.
-COPY --chmod=u=rwX,go=rX packages/panel/THIRD_PARTY.md packages/panel/THIRD_PARTY.md
+COPY --chmod=u=rwX,go=rX packages/panel/THIRD_PARTY.md THIRD_PARTY.md
+COPY --from=binary --chmod=0755 /alloco /usr/local/bin/alloco
 
 ARG ALLOCO_VERSION
 LABEL org.opencontainers.image.title="alloco" \
@@ -69,10 +79,4 @@ LABEL org.opencontainers.image.title="alloco" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${ALLOCO_VERSION}"
 
-COPY --chmod=0755 <<'EOF' /usr/local/bin/alloco
-#!/bin/sh
-exec bun --no-install --no-env-file --config=/dev/null /app/packages/server/dist/app/Cli.mjs "$@"
-EOF
-RUN test "$(alloco --version)" = "alloco v${ALLOCO_VERSION:?Pass --build-arg ALLOCO_VERSION}"
-
-CMD ["bun", "packages/server/dist/app/Boot.mjs"]
+CMD ["/usr/local/bin/alloco", "serve"]

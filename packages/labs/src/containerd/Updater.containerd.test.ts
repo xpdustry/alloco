@@ -26,6 +26,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as CheckoutImages from "./CheckoutImages.ts";
 import * as Lab from "./Lab.ts";
 
 const PORT = 4186;
@@ -41,42 +42,44 @@ const platform = Layer.mergeAll(
   Client.layer,
 );
 
-const VERSION_HOOK = `import { plugin } from "bun";
-import { stampVersion } from "/app/scripts/Bundle.ts";
-plugin(stampVersion(process.env.ALLOCO_LAB_VERSION));`;
-
 /** v3's migration: a table a rollback must take away with the store it restores. v3 then exits. */
 const MIGRATION = `import { Database } from "bun:sqlite";
 const db = new Database(process.env.ALLOCO_DATA_DIR + "/alloco.db");
 db.exec("CREATE TABLE IF NOT EXISTS lab_v3_marker (note TEXT)");
 db.close();`;
 
-const BOOT = "bun --preload /lab/version.mjs packages/server/src/app/Boot.ts";
+/** Only 0.0.0 and YYYY.M.BUILD can be stamped into a binary. */
+const versionOf = (minor: number) => `2026.1.${minor}`;
 
 /** Shorter than the 15 s production default; these tests verify settle watching, not its duration. */
 const SETTLE_SECONDS = 2;
 
 /**
- * `alloco-lab/v<minor>`, this checkout's image running the bound sources; v3 migrates, then exits without serving, and
- * v4 serves with an engine socket that is not there: alive, never ready.
+ * This checkout's image stamped as `versionOf(minor)`, run as it ships; v3 migrates, then exits without
+ * serving, and v4 serves with an engine socket that is not there: alive, never ready.
  */
 const buildNode = Effect.fn("buildNode")(function* (minor: number) {
-  const { workerImage } = yield* Lab.settings;
+  const { nodeImage } = yield* Lab.settings;
+  const tag = `alloco-lab/v${minor}:checkout`;
+  yield* CheckoutImages.buildCheckoutImage(CheckoutImages.CHECKOUT_IMAGES.worker, {
+    tag,
+    version: versionOf(minor),
+  });
+  const shipped = yield* Lab.imageId(tag);
+  if (minor < 3) return yield* decodeImageId(shipped);
   const entry =
     minor === 3
       ? "bun /lab/migrate.mjs && exit 1"
-      : minor === 4
-        ? `ALLOCO_CONTAINERD_SOCKET=/nowhere/containerd.sock exec ${BOOT}`
-        : `exec ${BOOT}`;
+      : "ALLOCO_CONTAINERD_SOCKET=/nowhere/containerd.sock exec alloco serve";
   const dockerfile = [
-    `FROM ${workerImage}`,
-    `ENV ALLOCO_LAB_VERSION=0.0.${minor}`,
-    "WORKDIR /app",
-    `COPY <<'HOOK' /lab/version.mjs\n${VERSION_HOOK}\nHOOK`,
+    `FROM ${tag}`,
+    // `Lab.build` reuses an image by its Dockerfile, which must change with the checkout's.
+    `LABEL alloco-lab.shipped=${shipped}`,
+    `COPY --from=${nodeImage} /usr/local/bin/bun /usr/local/bin/bun`,
     `COPY <<'MIGRATION' /lab/migrate.mjs\n${MIGRATION}\nMIGRATION`,
-    `ENTRYPOINT ["sh", "-c", "${entry}"]`,
+    `ENTRYPOINT ${entry}`,
   ].join("\n");
-  return yield* Effect.flatMap(Lab.build(`alloco-lab/v${minor}`, dockerfile), decodeImageId);
+  return yield* Effect.flatMap(Lab.build(`alloco-lab/broken-v${minor}`, dockerfile), decodeImageId);
 });
 
 class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
@@ -129,10 +132,9 @@ const removeMine = Effect.fn("removeMine")(
   (removal) => Effect.ignore(removal),
 );
 
-/** What `alloco install` would write for a node of this lab, and the sources over its bundle. */
+/** What `alloco install` would write for a node of this lab. */
 const launchOf = Effect.fn("launchOf")(function* (name: string, port: number, label: string) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const containers = yield* SelfContainers.SelfContainers;
   const root = yield* Lab.scratch(`${label}-`);
   const layout = InstallSettings.layoutOf(root);
@@ -154,10 +156,8 @@ const launchOf = Effect.fn("launchOf")(function* (name: string, port: number, la
     s3LoopbackOrigins: "",
     addressPool: "",
   });
-  const checkout = path.resolve(import.meta.dirname, "../../../..");
   const launch = {
     ...installed,
-    mounts: [...installed.mounts, { source: checkout, target: "/app", readOnly: true }],
     labels: { "alloco-lab": label },
   };
   const launchJson = yield* Lab.encodeJson(launch);
@@ -290,14 +290,14 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       // v1, started by hand: no digest of its own, as a node from before any update.
       const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
       yield* containers.start(first);
-      const v1Report = yield* answering("0.0.1");
-      assert.strictEqual(v1Report.buildId, "0.0.1");
+      const v1Report = yield* answering(versionOf(1));
+      assert.strictEqual(v1Report.buildId, versionOf(1));
 
       const done = yield* Updater.run({
         dataDir: data,
         updateId: "lab-v1-v2",
         // Only the builder: a gateway image would make these nodes bind 80 and 443.
-        target: { image: v2, version: "0.0.2", digest: v2, builderImage: worker },
+        target: { image: v2, version: versionOf(2), digest: v2, builderImage: worker },
         settingsFile,
         deadlineSeconds: 60,
         settleSeconds: SETTLE_SECONDS,
@@ -306,7 +306,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       assert.strictEqual(done.stage, "done");
       const released = yield* fs.readFileString(settingsFile);
       assert.include(released, `"ALLOCO_BUILDER_IMAGE":"${worker}"`);
-      const v2Report = yield* answering("0.0.2");
+      const v2Report = yield* answering(versionOf(2));
       assert.strictEqual(v2Report.buildId, v2);
       const swapped = yield* nodeNamed(NAME);
       assert.strictEqual(swapped.imageId, v2);
@@ -318,19 +318,19 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       // With the update done, the boot guard lets the new node boot again.
       yield* containers.stop(swapped.id, { timeoutSeconds: 10 });
       yield* containers.start(swapped.id);
-      yield* answering("0.0.2");
+      yield* answering(versionOf(2));
 
       const rolledBack = yield* Updater.run({
         dataDir: data,
         updateId: "lab-v2-v3",
-        target: { image: v3, version: "0.0.3", digest: v3, builderImage: v1 },
+        target: { image: v3, version: versionOf(3), digest: v3, builderImage: v1 },
         settingsFile,
         deadlineSeconds: 10,
         container: NAME,
       });
       // v3 ran its migration and exited: only then did it reach the store.
       assert.strictEqual(rolledBack.stage, "rolled_back", rolledBack.failure ?? "");
-      assert.include(rolledBack.failure, "0.0.3 failed to start");
+      assert.include(rolledBack.failure, `${versionOf(3)} failed to start`);
       // It exited, so the check failed at once, and the candidate stays, stopped, for its log.
       assert.include(rolledBack.failure, "during startup");
       assert.include(rolledBack.failure, `alloco-node logs ${FAILED_NAME}`);
@@ -341,7 +341,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       // The rollback put back the launch settings v2 ran with, its builder image too.
       const putBack = yield* fs.readFileString(settingsFile);
       assert.strictEqual(putBack, released);
-      yield* answering("0.0.2");
+      yield* answering(versionOf(2));
       // The previous version runs in a container made again, never the one the update stopped.
       const restored = yield* nodeNamed(NAME);
       assert.strictEqual(restored.imageId, v2);
@@ -410,16 +410,16 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
 
         const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
         yield* containers.start(first);
-        yield* ready("0.0.1");
+        yield* ready(versionOf(1));
 
         yield* Lab.kill(first);
-        yield* ready("0.0.1");
+        yield* ready(versionOf(1));
         // A node stopped by hand stays down, and the updater says so instead of updating nothing.
         yield* containers.stop(first, { timeoutSeconds: 10 });
-        const refused = yield* Effect.flip(update("fire-stopped", v2, "0.0.2"));
+        const refused = yield* Effect.flip(update("fire-stopped", v2, versionOf(2)));
         assert.include(refused.message, `alloco-node start ${FIRE_NAME}`);
         yield* containers.start(first);
-        yield* ready("0.0.1");
+        yield* ready(versionOf(1));
 
         // The updater's own process killed once the candidate exists: the next run finishes it.
         const updater = "alloco-lab-fire-updater";
@@ -441,8 +441,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
             ...Arr.map(Object.entries(launch.env), ([key, value]) => `--env=${key}=${value}`),
             v2Name,
             name,
-            "bun",
-            "/app/packages/server/src/app/Cli.ts",
+            "alloco",
             ...args,
           ]);
         yield* tool(
@@ -462,7 +461,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
             "--target-image",
             v2,
             "--target-version",
-            "0.0.2",
+            versionOf(2),
             "--target-digest",
             v2,
           ],
@@ -483,12 +482,12 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         const finished = yield* recorded;
         assert.strictEqual(finished.updateId, left.updateId);
         assert.strictEqual(finished.stage, "done", finished.failure ?? "");
-        yield* ready("0.0.2");
+        yield* ready(versionOf(2));
         yield* fenced;
 
         // The candidate killed while it is checked: the update rolls back to v2, made again.
         const candidateKilled = yield* Effect.forkChild(
-          update("fire-killed-candidate", v1, "0.0.1", 60),
+          update("fire-killed-candidate", v1, versionOf(1), 60),
         );
         yield* Lab.eventually(
           Effect.gen(function* () {
@@ -506,7 +505,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* Lab.kill((yield* nodeNamed(FIRE_NAME)).id);
         const afterKill = yield* Fiber.join(candidateKilled);
         assert.strictEqual(afterKill.stage, "rolled_back");
-        yield* ready("0.0.2");
+        yield* ready(versionOf(2));
         const revived = yield* nodeNamed(FIRE_NAME);
         assert.strictEqual(revived.imageId, v2);
         assert.strictEqual(
@@ -516,7 +515,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* fenced;
 
         // The old container pruned mid-update, then the candidate fails: v2 is made again anyway.
-        const pruned = yield* Effect.forkChild(update("fire-pruned", v3, "0.0.3"));
+        const pruned = yield* Effect.forkChild(update("fire-pruned", v3, versionOf(3)));
         yield* Lab.eventually(
           Effect.gen(function* () {
             const record = yield* recorded;
@@ -534,15 +533,15 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* containers.remove((yield* nodeNamed(OLD_NAME)).id);
         const afterPrune = yield* Fiber.join(pruned);
         assert.strictEqual(afterPrune.stage, "rolled_back");
-        assert.include(afterPrune.failure, "0.0.3 failed to start");
-        yield* ready("0.0.2");
+        assert.include(afterPrune.failure, `${versionOf(3)} failed to start`);
+        yield* ready(versionOf(2));
         yield* fenced;
 
         // A candidate that answers its liveness but cannot reach containerd is never taken.
-        const blind = yield* update("fire-no-engine", v4, "0.0.4");
+        const blind = yield* update("fire-no-engine", v4, versionOf(4));
         assert.strictEqual(blind.stage, "rolled_back");
         assert.include(blind.failure, "engine:");
-        yield* ready("0.0.2");
+        yield* ready(versionOf(2));
         const status = yield* recorded;
         assert.strictEqual(status.stage, "rolled_back");
         yield* fenced;

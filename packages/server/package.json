@@ -10,8 +10,8 @@
     "./*": "./src/*"
   },
   "scripts": {
-    "serve": "bun src/app/Boot.ts",
-    "alloco": "bun src/app/Cli.ts"
+    "serve": "bun src/app/Main.ts serve",
+    "alloco": "bun src/app/Main.ts"
   },
   "dependencies": {
     "@alloco/cli": "workspace:*",

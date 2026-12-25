@@ -341,7 +341,7 @@ describe("alloco update", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const world = yield* TestUpdater.UpdateWorld;
-      // The container's PID 1 is the image's `alloco` wrapper exec'ing Cli.ts, as `scripted` runs.
+      // The container's PID 1 is the image's `alloco`, which runs the CLI as `scripted` does.
       const update = yield* scripted;
       const spec = SelfUpdate.updaterSpec(
         {

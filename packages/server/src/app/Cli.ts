@@ -147,6 +147,23 @@ const mcp = Command.make(
   Command.withSubcommands([McpSetup.setup]),
 );
 
+/** Boot logs why it refused, so a failure here only sets the exit code. */
+const serve = Command.make("serve", {}, () =>
+  Effect.promise(() => import("./Boot.ts")).pipe(
+    Effect.flatMap((boot) => boot.serve),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Exit.CliExit.make({ code: Exit.EXIT.failed }),
+    ),
+    Effect.provideService(Logger.LogToStderr, false),
+  ),
+).pipe(
+  Command.withDescription(
+    "Run the node server in the foreground. The node's container runs this. Use install.sh to set up a node.",
+  ),
+);
+
 const recipeTest = RecipeCommand.testCommand((args) =>
   Effect.flatMap(Offline.test(args), (code) =>
     code === Exit.EXIT.ok ? Effect.void : Exit.CliExit.make({ code }),
@@ -157,6 +174,7 @@ const commandOn = (platform: Platform) =>
   Commands.root(
     [
       mcp,
+      serve,
       installCommand(),
       updateCommand(Settings.Json, platform),
       recoverCommand(Settings.Json),
@@ -171,12 +189,10 @@ export const command = commandOn(live);
 export const run = (argv: ReadonlyArray<string>, platform: Platform = live) =>
   Exit.run(commandOn(platform), argv);
 
-if (import.meta.main) {
-  const argv = process.argv.slice(2);
-  const main = run(argv).pipe(
+export const main = (argv: ReadonlyArray<string>) =>
+  run(argv).pipe(
     Effect.tap(() => UpdateNotice.after(argv)),
     Effect.provideService(Logger.LogToStderr, true),
     Effect.provide([BunServices.layer, PublicClient.layer]),
+    BunRuntime.runMain({ teardown: Exit.teardown }),
   );
-  BunRuntime.runMain(main, { teardown: Exit.teardown });
-}

@@ -61,6 +61,8 @@ interface Script {
   newNode: "ready" | "other-build" | "no-engine" | "down";
   crashLoop: boolean;
   oldDown: boolean;
+  /** The one path at which the old release serves readiness. Its others are 404. */
+  oldReadyPath: string;
   /** Simulates external host tooling overriding the restart policy of started update containers. */
   policyOnStart: "no" | undefined;
   oldBuild: string | undefined;
@@ -93,6 +95,9 @@ const json = (request: Incoming, body: unknown) =>
 
 const unavailable = (request: Incoming) =>
   HttpClientResponse.fromWeb(request, new Response("", { status: 503 }));
+
+const missing = (request: Incoming) =>
+  HttpClientResponse.fromWeb(request, new Response("", { status: 404 }));
 
 const answering = (version: string, buildId: string, engine: boolean) => ({
   version,
@@ -165,6 +170,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
   const script: Script = {
     newNode: "ready",
     oldDown: false,
+    oldReadyPath: "/v1/readyz",
     policyOnStart: undefined,
     oldBuild: undefined,
     oldSurvivesStop: false,
@@ -216,14 +222,15 @@ const make = Effect.fn("TestUpdater.make")(function* (
     Effect.orDie,
   );
 
-  const asPrevious = (request: Incoming, node: SelfContainer) =>
-    script.oldDown && node.labels[UPDATE_LABEL] !== undefined
-      ? unavailable(request)
-      : ready(
-          request,
-          OLD_VERSION,
-          script.oldBuild ?? node.env["ALLOCO_IMAGE_DIGEST"] ?? OLD_VERSION,
-        );
+  const asPrevious = (request: Incoming, node: SelfContainer) => {
+    if (script.oldDown && node.labels[UPDATE_LABEL] !== undefined) return unavailable(request);
+    if (!request.url.endsWith(script.oldReadyPath)) return missing(request);
+    return ready(
+      request,
+      OLD_VERSION,
+      script.oldBuild ?? node.env["ALLOCO_IMAGE_DIGEST"] ?? OLD_VERSION,
+    );
+  };
 
   let candidateAnswers = 0;
   const answer = (request: Incoming) =>

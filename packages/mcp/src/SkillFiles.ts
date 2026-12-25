@@ -1,7 +1,7 @@
 /**
  * Reads shipped Agent Skills from `.agents/skills/` at the repository root.
- * `Bundle.ts`, `BuildCli.ts` and `flake.nix` replace this module at build time with its contents
- * inlined, so the node image and standalone CLI need no `.agents/` directory at runtime.
+ * `scripts/Build.ts` replaces this module at build time with its contents inlined, so the binary
+ * needs no `.agents/` directory at runtime.
  */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- dev/test loader replaced with static literals at bundle time.
 import * as NodeFS from "node:fs";

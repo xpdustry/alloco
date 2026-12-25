@@ -34,16 +34,18 @@ const Coded = Schema.Struct({ code: Schema.String });
 
 type Script = Parameters<typeof TestLifecycle.scriptExec>[0];
 
+const isKillCommand = (cmd: ReadonlyArray<string>) => cmd[2] === UnitExec.killCommand("")[2];
+
 /** Runs `run` for each command; the killer ends what carries its marker and exits `killer`. */
 const script = (run: Script, killer = 0) =>
   TestLifecycle.scriptExec((spec) =>
-    spec.cmd[2] === UnitExec.KILL_SCRIPT
-      ? { output: [], exitCode: killer, kills: `${UnitExec.MARKER}=${spec.cmd[4] ?? ""}` }
+    isKillCommand(spec.cmd)
+      ? { output: [], exitCode: killer, kills: spec.cmd[4] ?? "" }
       : run(spec),
   );
 
 const isKiller = (ran: { readonly spec: { readonly cmd: ReadonlyArray<string> } }) =>
-  ran.spec.cmd[2] === UnitExec.KILL_SCRIPT;
+  isKillCommand(ran.spec.cmd);
 
 const filedExecs = TestAccess.select`SELECT verb FROM history_entry WHERE verb = 'unit.exec'`;
 
@@ -177,13 +179,10 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
         assert.strictEqual(answer.stdout, "started\n");
         const [first, kill] = yield* execs;
         const marker = first?.spec.env?.find((entry) => entry.startsWith(`${UnitExec.MARKER}=`));
-        assert.deepStrictEqual(kill?.spec.cmd, [
-          "/bin/sh",
-          "-c",
-          UnitExec.KILL_SCRIPT,
-          "sh",
-          marker?.slice(UnitExec.MARKER.length + 1) ?? "no marker",
-        ]);
+        assert.deepStrictEqual(
+          kill?.spec.cmd,
+          UnitExec.killCommand(marker?.slice(UnitExec.MARKER.length + 1) ?? "no marker"),
+        );
       }),
     );
 

@@ -152,10 +152,7 @@ const NodeScreenNoDeps = Html.component({
       scope: "node",
       owner: retainedQueryValue(h.queries.identity)?.node.name ?? null,
       ...(system === null
-        ? me.node.includes("node.read")
-          ? // Holds the line, so the page does not move down when the facts arrive.
-            { facts: [h.span.class("invisible").attr("aria-hidden", "true").children("alloco")] }
-          : {}
+        ? {}
         : {
             facts: [
               h.span(`alloco ${system.version}`),

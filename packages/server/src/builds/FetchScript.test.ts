@@ -201,11 +201,8 @@ describe("builds/FetchScript", () => {
   it("gives up on a remote that does not answer its listing in time", () => {
     const ran = run({ git: FAKE_GIT, timeout: SILENT_TIMEOUT });
     assert.notStrictEqual(ran.status, 0);
-    assert.include(
-      ran.stderr,
-      `https://github.com/acme/app did not answer within ${FetchScript.ANSWER_SECONDS} s.`,
-    );
-    assert.include(ran.calls, `timeout --kill-after=5 ${FetchScript.ANSWER_SECONDS} git `);
+    assert.include(ran.stderr, "https://github.com/acme/app did not answer within 30 s.");
+    assert.include(ran.calls, "timeout --kill-after=5 30 git ");
     assert.notInclude(ran.calls, " fetch ");
   });
 });

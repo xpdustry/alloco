@@ -15,13 +15,7 @@ import * as Str from "effect/String";
 
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 
-export const WORKER_ENTRYPOINT = [
-  "bun",
-  "--no-install",
-  "--no-env-file",
-  "--config=/dev/null",
-  "/app/packages/server/dist/worker/contained/Main.mjs",
-] as const;
+export const WORKER_ENTRYPOINT = ["/usr/local/bin/alloco", "worker"] as const;
 
 export const isWorker = (entrypoint: ReadonlyArray<string> | null | undefined) =>
   entrypoint?.length === WORKER_ENTRYPOINT.length &&

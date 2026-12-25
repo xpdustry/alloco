@@ -159,15 +159,12 @@ bun install
 # Local dev (panel on :5173 + fake node on :4180, auto-signed in)
 bun run dev
 
-# Build panel and server bundle
+# Build the panel and the alloco binary (CLI and `alloco serve`) with its checksum in dist
 bun run build
 
 # Build the container images (needs Docker on the development machine)
 bun run build:image
 bun run build:gateway
-
-# Build the standalone CLI and checksum in dist/cli
-bun run build:cli
 ```
 
 ## Test

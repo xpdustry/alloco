@@ -6,7 +6,7 @@
  */
 import * as NodeProcess from "node:process";
 
-import { readGitVersion } from "@alloco/server/system/ReleaseVersion.ts";
+import { readGitVersion } from "./GitVersion.ts";
 
 const args = NodeProcess.argv.slice(2);
 let release = false;

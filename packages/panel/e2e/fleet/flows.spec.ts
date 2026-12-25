@@ -74,8 +74,7 @@ test("deletes a server once someone types its name @mobile", async ({ page, node
   await confirm.click();
   await expect(page).toHaveURL(projectPath);
   await expect(page.getByText(`${name} deleted`)).toBeVisible();
-  // The panel refetches at most four reads a second, so a rights change just before can hold this one back.
-  await expect(page.locator(`main a[href="${path}"]`)).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.locator(`main a[href="${path}"]`)).toHaveCount(0);
 });
 
 test("keeps up with a console that floods and finds a line in it @mobile", async ({

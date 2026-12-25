@@ -244,7 +244,6 @@ layer(Lab.platform, { excludeTestServices: true })(
         const fs = yield* FileSystem.FileSystem;
         const volume = yield* Lab.scratch("zip-");
         const { cpuMillis, memoryBytes } = AllocoWorker.ARCHIVE_LIMITS;
-        const [runtime, ...args] = AllocoWorker.WORKER_ENTRYPOINT;
         const { workerImage: image } = yield* Lab.settings;
         const worker = (command: ReadonlyArray<string>) =>
           Lab.once(
@@ -254,19 +253,15 @@ layer(Lab.platform, { excludeTestServices: true })(
               env: { [AllocoWorker.JOURNAL_KEY_ENV]: "ab".repeat(32) },
               options: [`--memory-limit=${memoryBytes}`, `--cpus=${cpuMillis / 1000}`],
             },
-            [runtime, ...command],
+            command,
           );
         const fill = `
-          const fs = require("node:fs");
-          for (let folder = 0; folder < 500; folder += 1) {
-            fs.mkdirSync("/v/a/" + folder, { recursive: true });
-            for (let file = 0; file < 200; file += 1) {
-              fs.writeFileSync("/v/a/" + folder + "/" + file, "x".repeat(1500));
-            }
-          }`;
-        yield* worker(["-e", fill]);
+          mkdir -p /v/a && cd /v/a && mkdir $(seq 0 499)
+          head -c 1500 /dev/zero | tr '\\0' x > /tmp/file
+          for folder in *; do (cd "$folder" && tee $(seq 0 199) < /tmp/file > /dev/null); done`;
+        yield* worker(["sh", "-ec", fill]);
         yield* worker([
-          ...args,
+          ...AllocoWorker.WORKER_ENTRYPOINT,
           ...AllocoWorker.commandOf("compress", {
             volume: "/v",
             sources: ["a"],

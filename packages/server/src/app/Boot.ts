@@ -15,7 +15,6 @@ import * as LogFile from "@alloco/runtime/host/LogFile.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunPath from "@effect/platform-bun/BunPath";
-import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
@@ -448,8 +447,5 @@ const messageOf = (error: unknown) =>
     : String(error);
 
 // Outside `reportFailure`, so boot refusals reach the node's log file as well.
-Layer.launch(Main).pipe(
-  reportFailure,
-  Effect.provide(NodeLog),
-  BunRuntime.runMain({ disableErrorReporting: true }),
-);
+// oxlint-disable-next-line effecttsgo/strict-effect-provide -- the node's entry point, which `alloco serve` runs.
+export const serve = Layer.launch(Main).pipe(reportFailure, Effect.provide(NodeLog));

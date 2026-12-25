@@ -19,8 +19,6 @@
     { "file": "packages/labs/src/containerd/CheckoutImages.ts", "exports": ["setup"] },
     // Playwright calls it as globalSetup.
     { "file": "packages/panel/e2e/fleet/seed.ts", "exports": ["default"] },
-    // Updater.containerd.test.ts imports it inside a container.
-    { "file": "scripts/Bundle.ts", "exports": ["stampVersion"] },
   ],
   "framework": [
     {
@@ -50,7 +48,7 @@
   "boundaries": {
     "coverage": {
       "requireAllFiles": true,
-      "allowUnmatched": ["*.config.ts", "packages/*/*.config.ts"],
+      "allowUnmatched": ["*.config.ts", "vitest.shell.ts", "packages/*/*.config.ts"],
     },
     "zones": [
       { "name": "ci", "patterns": [".github/scripts/**"] },
@@ -70,6 +68,7 @@
       { "name": "builds", "patterns": ["packages/server/src/builds/**"] },
       { "name": "units", "patterns": ["packages/server/src/units/**"] },
       { "name": "system", "patterns": ["packages/server/src/system/**"] },
+      { "name": "shell", "patterns": ["packages/server/src/shell/**"] },
       { "name": "api", "patterns": ["packages/server/src/api/**"] },
       { "name": "app", "patterns": ["packages/server/src/app/**"] },
       { "name": "labs", "patterns": ["packages/labs/**"] },
@@ -214,6 +213,7 @@
         "allow": [
           "contract",
           "core",
+          "worker",
           "runtime",
           "mcp",
           "cli",
@@ -256,7 +256,7 @@
           "scripts",
         ],
       },
-      { "from": "scripts", "allow": ["core", "mcp", "system"] },
+      { "from": "scripts", "allow": ["core", "mcp", "system", "app"] },
       { "from": "contract", "allow": [] },
       { "from": "panel", "allow": ["contract"] },
       { "from": "lint", "allow": [] },

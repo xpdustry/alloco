@@ -109,7 +109,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           cat >"$RUNNER_TEMP/bin/alloco" <<EOF
           #!/usr/bin/env bash
-          exec bun "$PWD/packages/server/src/app/Cli.ts" "\$@"
+          exec bun "$PWD/packages/server/src/app/Main.ts" "\$@"
           EOF
           chmod +x "$RUNNER_TEMP/bin/alloco"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"

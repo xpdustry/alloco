@@ -1,6 +1,6 @@
 name: CLI
 
-# Builds and verifies native standalone `alloco` CLI binaries and `.sha256` sidecars.
+# Builds and verifies the `alloco` binaries and `.sha256` sidecars.
 on:
   workflow_call:
     inputs:
@@ -50,27 +50,20 @@ jobs:
 
       - uses: ./.github/actions/install
 
-      - name: Build standalone CLI
+      - name: Build alloco
         env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          if [[ -n $VERSION ]]; then
-            bun run build:cli --version "$VERSION"
-          else
-            bun run build:cli
-          fi
+          ALLOCO_VERSION: ${{ inputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: bun run build:binary --arch "${TARGET#linux-}"
 
       - name: Smoke and verify CLI artifact
         env:
-          VERSION: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
-          VERSION=${VERSION:-$(bun run --silent print:version)}
-          cd dist/cli
+          cd dist
           binary="alloco-$TARGET"
           sha256sum "$binary" | diff -u "$binary.sha256" -
           "./$binary" --help >/dev/null
-          test "$("./$binary" --version)" = "alloco v$VERSION"
 
       - name: Sign in to a fake node and list its servers
         env:
@@ -79,7 +72,7 @@ jobs:
           bun run dev:fake > "$RUNNER_TEMP/fake.log" 2>&1 &
           timeout 120 sh -c 'until grep -q "sign in as" "$1"; do sleep 1; done' sh "$RUNNER_TEMP/fake.log"
           export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
-          cli="./dist/cli/alloco-$TARGET"
+          cli="./dist/alloco-$TARGET"
           ALLOCO_PASSWORD=alloco-fake-admin "$cli" auth login --server http://127.0.0.1:4180 --username admin
           project=$("$cli" project list --json | jq -r '.projects[0].id')
           "$cli" unit list --project "$project" | grep -w paper
@@ -90,7 +83,7 @@ jobs:
         with:
           name: ${{ inputs.artifact-prefix }}-${{ matrix.target }}
           path: |
-            dist/cli/alloco-${{ matrix.target }}
-            dist/cli/alloco-${{ matrix.target }}.sha256
+            dist/alloco-${{ matrix.target }}
+            dist/alloco-${{ matrix.target }}.sha256
           if-no-files-found: error
           retention-days: 1

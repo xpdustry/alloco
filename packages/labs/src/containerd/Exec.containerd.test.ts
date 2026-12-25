@@ -1,6 +1,6 @@
 /**
  * `Engine.exec` over containerd, in a hardened server container running as uid 1000: output split by
- * stream, the exit code read back, a stopped container refused, and `UnitExec.KILL_SCRIPT`
+ * stream, the exit code read back, a stopped container refused, and `UnitExec.killCommand`
  * ending a command by its marker, and confirming it, while the container's own process keeps
  * running and its init reaps what the kill orphaned.
  */
@@ -112,7 +112,7 @@ layer(engine, { excludeTestServices: true })("engine exec: containerd", (it) => 
           );
           assert.strictEqual(before.running, true);
           const killer = yield* run(id, {
-            cmd: ["/bin/sh", "-c", UnitExec.KILL_SCRIPT, "sh", marker],
+            cmd: UnitExec.killCommand(marker),
           });
           assert.include(killer.state, { running: false, exitCode: 0 });
           yield* Stream.runDrain(session.output).pipe(Effect.timeout("10 seconds"));

@@ -822,12 +822,9 @@ test("keeps Jump and Search usable through a resize across shells @phone", async
   await desktop.click();
   await expect(search).toHaveAttribute("data-slot", "dialog-content");
   await expect(input).toBeFocused();
+  await input.blur();
   await page.setViewportSize({ width: 390, height: 844 });
-  // The dialog may focus its field once more as it finishes opening.
-  await expect(async () => {
-    await input.blur();
-    await expect(page.locator("html")).toHaveAttribute("data-shell", "phone", { timeout: 250 });
-  }).toPass();
+  await expect(page.locator("html")).toHaveAttribute("data-shell", "phone");
   await input.focus();
   await setSimulatedKeyboardHeight(page, 420);
   await expect

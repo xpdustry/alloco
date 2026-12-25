@@ -1,5 +1,5 @@
 /**
- * The published `alloco` binaries (`scripts/BuildCli.ts`), as a standalone CLI sees them: the latest
+ * The published `alloco` binaries (`scripts/Build.ts`), as a standalone CLI sees them: the latest
  * version from the release manifest, then that version's own binary and checksum, so a release
  * published between the two requests never mixes them.
  */
@@ -35,7 +35,8 @@ export interface StandaloneCli {
 
 export const Running = Context.Reference<Option.Option<StandaloneCli>>("alloco/system/Running", {
   defaultValue: () =>
-    Bun.isStandaloneExecutable
+    // oxlint-disable-next-line effecttsgo/process-env -- the node image and the Nix package set it, fixed for the process.
+    Bun.isStandaloneExecutable && process.env["ALLOCO_PACKAGED"] === undefined
       ? Option.some({
           path: process.execPath,
           // oxlint-disable-next-line alloco/no-global-process-runtime -- which binary this is, fixed when it was built.
