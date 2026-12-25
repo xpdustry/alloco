@@ -7,7 +7,7 @@ const SEMAPHORE = 'import * as Semaphore from "effect/Semaphore";\n';
 const LOCK_ORDER = 'import * as LockOrder from "#locks/LockOrder.ts";\n';
 
 describe("alloco/no-raw-lock", () => {
-  const rule = ruleHarness(noRawLock, { filename: "packages/server/src/catalog/Domains.ts" });
+  const rule = ruleHarness(noRawLock, { filename: "packages/server/src/domains/DomainService.ts" });
 
   rule.valid(
     "allows a lease",
@@ -40,13 +40,13 @@ describe("alloco/no-raw-lock", () => {
 
   rule.invalid("reports importing it by name", 'import { holding } from "#locks/LockOrder.ts";');
 
-  ruleHarness(noRawLock, { filename: "packages/server/src/locks/Lease.ts" }).valid(
+  ruleHarness(noRawLock, { filename: "packages/core/src/locks/Lease.ts" }).valid(
     "allows locks/ to make them",
     `${SEMAPHORE}const semaphore = Semaphore.makeUnsafe(1);`,
   );
 
-  ruleHarness(noRawLock, { filename: "packages/server/src/store/IdCounter.ts" }).valid(
-    "allows a named exception",
+  ruleHarness(noRawLock, { filename: "packages/server/src/store/IdCounter.ts" }).invalid(
+    "reports an unranked lock in the ID counter",
     `${SEMAPHORE}const lock = Semaphore.make(1);`,
   );
 });

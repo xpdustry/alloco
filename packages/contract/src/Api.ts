@@ -1,4 +1,3 @@
-/** Combined `/v1` `HttpApi` aggregating every endpoint group under `api/`. */
 import { HttpApi, HttpApiMiddleware, OpenApi } from "effect/http-api";
 
 import { AccessGroup } from "./api/AccessGroup.ts";
@@ -26,7 +25,7 @@ export {
   SESSION_COOKIE,
 } from "./api/Authentication.ts";
 export {
-  Healthz,
+  Liveness,
   type NodeStatus,
   NodeStatusSnapshot,
   NotReady,
@@ -71,7 +70,6 @@ export class Api extends HttpApi.make("alloco")
   .prefix("/v1")
   .middleware(HttpApiMiddleware.ProblemDetails)
   .middleware(Undeclared)
-  // Reject undeclared fields on the wire to match the strict published schemas.
   .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
   .annotate(HttpApi.QueryParseOptions, { onExcessProperty: "error" })
   .annotateMerge(OpenApi.annotations({ title: "alloco", transform: withStreams })) {}

@@ -4,21 +4,21 @@
  * takes a chunk or a completion.
  */
 import { FileMode } from "@alloco/contract";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import { hostGid, hostUid } from "@alloco/runtime/host/Ownership.ts";
+import * as ProjectQuota from "@alloco/runtime/host/ProjectQuota.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import { Host } from "#host/Host.ts";
-import { hostGid, hostUid } from "#host/Ownership.ts";
-import * as ProjectQuota from "#host/ProjectQuota.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import * as Files from "./Files.ts";
 import { UPLOAD_CHUNK_BYTES } from "./files/UploadChunks.ts";
 import { mountReadOnly, onNode, type NodeOptions } from "./TestFiles.ts";
+import * as Files from "./UnitFilesService.ts";
 
 const encoder = new TextEncoder();
 
@@ -56,14 +56,6 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
       gid: 2000,
       file: 0o664,
       directory: 0o2775,
-    },
-    {
-      name: "a remapped node",
-      options: { usernsRemapOffset: 100_000 },
-      uid: 101_000,
-      gid: 101_000,
-      file: 0o644,
-      directory: 0o755,
     },
   ];
 

@@ -4,6 +4,9 @@
  * a fresh boot on the same store and disk, and nothing is left staged, reserved or half-written.
  */
 import type { Ids } from "@alloco/contract";
+import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
@@ -16,9 +19,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as FakeHost from "#host/FakeHost.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import { Host } from "#host/Host.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestCrash from "#ops/TestCrash.ts";
 import * as TestOps from "#ops/TestOps.ts";

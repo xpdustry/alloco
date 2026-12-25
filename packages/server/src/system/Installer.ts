@@ -1,35 +1,32 @@
 /**
- * Installs or reconfigures an alloco node container on a Docker host (`alloco install`).
- *
- * Host files are accessed under `hostPrefix` when running inside `install.sh`'s container, while
- * paths written to `launch.json` and container binds remain unprefixed host paths. Dry runs
- * perform only read-only checks and never acquire locks or mutate the host.
+ * Installs or reconfigures an alloco node on a containerd host (`alloco install`). Dry runs only
+ * read: they acquire no locks and change nothing on the host.
  */
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodeUtil from "node:util";
 
 import { FileMode } from "@alloco/contract";
+import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
+import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { ImageId, type SelfContainer, type SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import type { HostGid, HostUid } from "@alloco/runtime/host/Ownership.ts";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import type { EngineFailure } from "#engine/Errors.ts";
-import type { ContainerId } from "#engine/Objects.ts";
-import {
-  API_VERSION,
-  apiAtLeast,
-  ImageId,
-  type SelfContainer,
-  SelfContainers,
-  type SelfSpec,
-} from "#engine/SelfContainers.ts";
-import { Host } from "#host/Host.ts";
-import type { HostGid, HostUid } from "#host/Ownership.ts";
+import * as GatewayClaims from "#domains/GatewayClaims.ts";
+import * as OfflineStore from "#store/OfflineStore.ts";
+import * as Preflight from "#store/Preflight.ts";
 
+import * as DockerNode from "./DockerNode.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import { imageOf, type Manifest } from "./Manifest.ts";
 import { holdUpdaterLock, lacking, nodeSpec, probeReady } from "./UpdateParts.ts";
@@ -49,7 +46,8 @@ export interface InstallOptions {
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
   readonly addressPool: string;
-  readonly usernsOffset: string | undefined;
+  readonly httpPort: number | undefined;
+  readonly httpsPort: number | undefined;
   readonly root: string;
   /** Host directory for the gateway's logs; `${root}/logs` when undefined. */
   readonly logDir: string | undefined;
@@ -57,9 +55,9 @@ export interface InstallOptions {
   readonly port: number;
   readonly reconfigure: boolean;
   readonly dryRun: boolean;
-  /** Mount prefix for host paths inside the installer container (`""` when running directly on the host). */
-  readonly hostPrefix: string;
-  readonly dockerSocket: string;
+  /** Runs in `install.sh`'s container, where a missing path is one the host did not mount. */
+  readonly contained: boolean;
+  readonly containerdSocket: string;
   readonly owner: { readonly uid: HostUid; readonly gid: HostGid };
   readonly healthDeadline?: Duration.Duration | undefined;
   readonly pollEvery?: Duration.Duration | undefined;
@@ -95,7 +93,6 @@ const DEFAULT_POLL = Duration.seconds(2);
 
 interface Run extends InstallOptions {
   readonly layout: InstallSettings.Layout;
-  readonly at: (path: string) => string;
 }
 
 const refuse = (detail: string) => Effect.fail(InstallRefused.make({ detail }));
@@ -105,74 +102,79 @@ const require = (run: Run, problem: string) => (run.dryRun ? warn(problem) : ref
 const step = <E, R>(run: Run, what: string, change: Effect.Effect<unknown, E, R>) =>
   Effect.andThen(say(`+ ${what}`), run.dryRun ? Effect.void : Effect.asVoid(change));
 
-/**
- * Checks host cgroup v2 and Docker Engine compatibility.
- * Queries unversioned `/version` before `/info` because older daemons still answer `/version`.
- */
+/** The first Linux that maps users on the bind mounts of a user namespace's tmpfs. */
+const OLDEST_KERNEL = [6, 3] as const;
+
+const kernelProblem = (release: string) => {
+  const [major = 0, minor = 0] = release.split(".").map((part) => Number.parseInt(part, 10));
+  const [wantedMajor, wantedMinor] = OLDEST_KERNEL;
+  return major > wantedMajor || (major === wantedMajor && minor >= wantedMinor)
+    ? undefined
+    : `Linux ${release} is too old. alloco needs Linux ${wantedMajor}.${wantedMinor} or newer.`;
+};
+
+/** Returns containerd's storage directory. */
 const checkHost = Effect.fn("Installer.checkHost")(function* (run: Run) {
   const fs = yield* FileSystem.FileSystem;
   const containers = yield* SelfContainers;
-  const cgroup2 = yield* fs.exists(run.at("/sys/fs/cgroup/cgroup.controllers"));
+  const cgroup2 = yield* fs.exists("/sys/fs/cgroup/cgroup.controllers");
   if (!cgroup2) yield* require(run, "cgroup v2 is not mounted at /sys/fs/cgroup");
-  const version = yield* Effect.result(containers.version);
-  if (version._tag === "Failure") {
-    yield* require(run, `the Docker daemon is not reachable at ${run.dockerSocket}: ${version.failure.message}`);
-    return undefined;
-  }
-  const { version: server, apiVersion } = version.success;
-  if (!apiAtLeast(apiVersion)) {
-    yield* require(run, `Docker ${server} speaks engine API ${apiVersion}; alloco needs API ${API_VERSION} or newer: upgrade Docker Engine`);
-    return undefined;
-  }
-  const info = yield* Effect.result(containers.info);
-  if (info._tag === "Failure") {
-    yield* require(run, `Docker ${server} does not say what it runs on: ${info.failure.message}`);
-    return undefined;
-  }
-  if (info.success.cgroupVersion !== "2") {
-    yield* require(run, `Docker does not run on cgroup v2 (CgroupVersion ${info.success.cgroupVersion})`);
-  }
-  return info.success;
+  const kernel = kernelProblem(NodeOS.release());
+  if (kernel !== undefined) yield* require(run, kernel);
+  const found = yield* Effect.result(
+    containers.version.pipe(
+      Effect.andThen(containers.restartMonitor),
+      Effect.andThen(containers.storageDir),
+    ),
+  );
+  if (found._tag === "Success") return found.success;
+  yield* require(run, `containerd at ${run.containerdSocket} cannot run alloco: ${found.failure.message}`);
+  return "/var/lib/containerd";
 });
 
-const usernsOffsetOf = Effect.fn("Installer.usernsOffsetOf")(function* (
-  run: Run,
-  securityOptions: ReadonlyArray<string>,
-) {
-  const remapped = securityOptions.some((option) => option.split(",").includes("name=userns"));
-  if (!remapped || run.usernsOffset !== undefined) return run.usernsOffset;
-  const fs = yield* FileSystem.FileSystem;
-  const subuid = yield* fs
-    .readFileString(run.at("/etc/subuid"))
-    .pipe(Effect.orElseSucceed(() => ""));
-  const found = subuid
-    .split("\n")
-    .map((line) => line.split(":"))
-    .find(([user]) => user === "dockremap")?.[1];
-  if (found === undefined || found === "") {
-    yield* warn(
-      `Docker runs with userns-remap: set ALLOCO_USERNS_OFFSET in ${run.layout.launchFile}`,
-    );
-    return undefined;
-  }
-  // Validate now because Storage would otherwise reject the offset at boot after replacing the node container.
-  if (!InstallSettings.isUsernsOffset(found)) {
-    yield* require(run, `/etc/subuid starts dockremap at ${found}, not a subordinate id whose range fits 32 bits: fix it or give --userns-offset`);
-    return undefined;
-  }
-  return found;
+const decodeLaunch = Schema.decodeUnknownOption(UpdateRecord.LaunchSettingsJson);
+
+interface CurrentLaunch {
+  readonly content: Uint8Array;
+  readonly text: string;
+  readonly settings: Option.Option<UpdateRecord.LaunchSettings>;
+}
+
+const currentLaunch = Effect.fn("Installer.currentLaunch")(function* (run: Run) {
+  const host = yield* Host;
+  const found = yield* host.readFile(run.layout.dataDir, "launch.json", {
+    maxBytes: MAX_LAUNCH_BYTES,
+  });
+  return Option.map(found, ({ content }): CurrentLaunch => {
+    const text = new TextDecoder().decode(content);
+    return { content, text, settings: decodeLaunch(text) };
+  });
 });
 
-const subordinateIdsOf = Effect.fn("Installer.subordinateIdsOf")(function* (run: Run) {
-  const fs = yield* FileSystem.FileSystem;
-  const exists = (path: string) => fs.exists(run.at(path)).pipe(Effect.orElseSucceed(() => false));
-  return { uid: yield* exists("/etc/subuid"), gid: yield* exists("/etc/subgid") };
+/**
+ * Refuses a root that a node on Docker still uses: both nodes would write to one database. Once its
+ * containers are gone, `--reconfigure` replaces its `launch.json`.
+ */
+const checkDocker = Effect.fn("Installer.checkDocker")(function* (run: Run) {
+  const found = yield* currentLaunch(run);
+  if (Option.isNone(found) || !DockerNode.isDockerLaunch(found.value.text)) return;
+  const shift = DockerNode.ownerShiftOf(found.value.text);
+  if (Option.isSome(shift)) {
+    yield* require(run, `Docker's userns-remap shifted the owners of this node's files by ${shift.value}. This release does not shift owners, so servers could not use their files. Subtract ${shift.value} from the user and group ID of every file under ${run.layout.root} that has shifted IDs. Then remove ALLOCO_USERNS_OFFSET from ${run.layout.launchFile} and run install.sh again. You can also install with another --root and restore backups there.`);
+  }
+  const problem = `${DockerNode.REINSTALL} ${DockerNode.REMOVE} Then run install.sh again with --reconfigure.`;
+  if (!run.reconfigure) return yield* require(run, problem);
+  if (run.dryRun) return;
+  const host = yield* Host;
+  yield* Effect.scoped(host.acquireStoreLock(`${run.layout.dataDir}/store.lock`)).pipe(
+    Effect.catchTags({ LockHeld: () => refuse(problem) }),
+  );
 });
 
 /** Refuses to proceed while an update is in progress or `update.json` is unreadable. */
-const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (run: Run, dataDir: string) {
+const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: string) {
   const file = `${dataDir}/update.json`;
-  const found = yield* UpdateRecord.read(run.at(dataDir)).pipe(
+  const found = yield* UpdateRecord.read(dataDir).pipe(
     Effect.catchTags({
       UpdateRecordUnreadable: () =>
         refuse(`Cannot read the update record ${file}. Repair or remove it first.`),
@@ -182,7 +184,7 @@ const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (run: Run, 
   const { stage } = found.value;
   if (!UpdateRecord.isFinal(stage)) {
     return yield* refuse(
-      `Update stage is ${stage} in ${file}. Run \`alloco update resume\` to finish it first.`,
+      `Update stage is ${stage} in ${file}. Run \`alloco-node update resume\` to finish it first.`,
     );
   }
   yield* say(`update record: ${stage}`);
@@ -194,19 +196,16 @@ const repositoryOf = (ref: string) => {
   return colon > slash ? ref.slice(0, colon) : ref;
 };
 
-/**
- * Resolves `ref` locally or pulls it; the installer container holds no registry credentials, so
- * private images must be pulled on the host first.
- */
+// The installer container does not have registry credentials; private images must be pulled on the host first.
 const localImage = Effect.fn("Installer.localImage")(function* (run: Run, ref: string) {
   const containers = yield* SelfContainers;
   const local = yield* containers.inspectImage(ref);
   if (Option.isSome(local)) return local.value;
   const quoted = InstallSettings.shellQuote(ref);
-  yield* step(run, `docker pull ${quoted}`, containers.pullImage(ref)).pipe(
+  yield* step(run, `pull ${quoted}`, containers.pullImage(ref)).pipe(
     Effect.catch((error) =>
       refuse(
-        `cannot pull ${ref}: ${error.message}; a private image must be pulled on the host first (docker pull ${quoted}), then run install.sh again`,
+        `Cannot pull ${ref}: ${error.message}. Pull a private image on the host first (ctr -n alloco images pull --user USER ${quoted}), then run install.sh again.`,
       ),
     ),
   );
@@ -285,7 +284,29 @@ const checkPort = Effect.fn("Installer.checkPort")(function* (
   }
 });
 
-const decodeLaunch = Schema.decodeUnknownOption(UpdateRecord.LaunchSettingsJson);
+const checkGatewayPorts = Effect.fn("Installer.checkGatewayPorts")(function* (
+  run: Run,
+  launch: UpdateRecord.LaunchSettings,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const ports = InstallSettings.launchPorts(launch);
+  if (Result.isFailure(ports)) return yield* refuse(ports.failure);
+  const database = `${run.layout.dataDir}/${Preflight.DATABASE}`;
+  if (!(yield* fs.exists(database))) return;
+  const claimed = yield* OfflineStore.read(database, GatewayClaims.claimOn(ports.success)).pipe(
+    Effect.catchTags({
+      StoreError: ({ message }) =>
+        Effect.as(
+          say(
+            `Cannot read which ports the servers publish: ${message}. The node checks them when it starts.`,
+          ),
+          Option.none(),
+        ),
+    }),
+  );
+  if (Option.isSome(claimed)) return yield* refuse(claimed.value.message);
+});
+
 const decodeImageId = Schema.decodeEffect(ImageId);
 const encodePretty = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
 const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
@@ -298,23 +319,6 @@ const differences = (current: string, wanted: string) => {
     ...after.filter((line) => !before.includes(line)).map((line) => `+ ${line}`),
   ];
 };
-
-interface CurrentLaunch {
-  readonly content: Uint8Array;
-  readonly text: string;
-  readonly settings: Option.Option<UpdateRecord.LaunchSettings>;
-}
-
-const currentLaunch = Effect.fn("Installer.currentLaunch")(function* (run: Run) {
-  const host = yield* Host;
-  const found = yield* host.readFile(run.at(run.layout.dataDir), "launch.json", {
-    maxBytes: MAX_LAUNCH_BYTES,
-  });
-  return Option.map(found, ({ content }): CurrentLaunch => {
-    const text = new TextDecoder().decode(content);
-    return { content, text, settings: decodeLaunch(text) };
-  });
-});
 
 /**
  * The gateway and builder images to set. A node `--reconfigure` keeps on another alloco image (an
@@ -372,7 +376,7 @@ const writeLaunch = Effect.fn("Installer.writeLaunch")(function* (
   previous: Uint8Array | undefined,
 ) {
   const host = yield* Host;
-  const dir = run.at(run.layout.dataDir);
+  const dir = run.layout.dataDir;
   if (previous !== undefined) {
     yield* step(
       run,
@@ -389,6 +393,20 @@ const writeLaunch = Effect.fn("Installer.writeLaunch")(function* (
   );
 });
 
+const writeHelper = Effect.fn("Installer.writeHelper")(function* (
+  run: Run,
+  launch: UpdateRecord.LaunchSettings,
+) {
+  const host = yield* Host;
+  const { helper, root } = run.layout;
+  const script = new TextEncoder().encode(InstallSettings.helperScript(launch));
+  yield* step(
+    run,
+    `write ${helper}`,
+    host.writeFileAt(`${root}/bin`, InstallSettings.HELPER, script, { mode: PRIVATE_DIRECTORY }),
+  );
+});
+
 /** Preserves an existing directory's mode because `--root` or `--log-dir` may be shared, such as `/srv`. */
 const makeShared = Effect.fn("Installer.makeShared")(function* (
   run: Run,
@@ -397,18 +415,16 @@ const makeShared = Effect.fn("Installer.makeShared")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
-  if (!(yield* fs.exists(run.at(dir)))) {
-    if (run.hostPrefix !== "" && !run.dryRun) {
-      return yield* refuse(
-        `${dir} is not mounted at ${run.at(dir)}. Run alloco install through install.sh.`,
-      );
+  if (!(yield* fs.exists(dir))) {
+    if (run.contained && !run.dryRun) {
+      return yield* refuse(`${dir} is not mounted here. Run alloco install through install.sh.`);
     }
     yield* step(
       run,
       `mkdir -p -m ${FileMode.toOctal(mode)} ${InstallSettings.shellQuote(dir)}`,
       Effect.andThen(
-        fs.makeDirectory(run.at(dir), { recursive: true }),
-        host.ensureVolumeDir(run.at(dir), { ...run.owner, mode }),
+        fs.makeDirectory(dir, { recursive: true }),
+        host.ensureVolumeDir(dir, { ...run.owner, mode }),
       ),
     );
   }
@@ -421,20 +437,12 @@ const makeDirectory = (run: Run, dir: string, mode: FileMode.FileMode = PRIVATE_
     step(
       run,
       `install -d -m ${FileMode.toOctal(mode)} -o root -g root ${InstallSettings.shellQuote(dir)}`,
-      host.ensureVolumeDir(run.at(dir), { ...run.owner, mode }),
+      host.ensureVolumeDir(dir, { ...run.owner, mode }),
     ),
   );
 
 const dataDirOf = (node: Option.Option<SelfContainer>) =>
-  Option.flatMapNullishOr(
-    node,
-    (found) =>
-      found.mounts.find((mount) => mount.target === "/data")?.source ??
-      found.binds
-        .map((bind) => bind.split(":"))
-        .find(([, target]) => target === "/data")
-        ?.at(0),
-  );
+  Option.flatMapNullishOr(node, (found) => found.env["ALLOCO_DATA_DIR"]);
 
 /**
  * Collects the data directories whose `updater.lock` and `update.json` must be locked: both the
@@ -447,11 +455,11 @@ const dataDirsOf = Effect.fn("Installer.dataDirsOf")(function* (
   const fs = yield* FileSystem.FileSystem;
   const current = dataDirOf(node);
   if (Option.isNone(current) || current.value === run.layout.dataDir) return [run.layout.dataDir];
-  if (!(yield* fs.exists(run.at(current.value)))) {
-    // On the host (empty hostPrefix), a missing previous data directory means no update can lock or run against it.
-    if (run.hostPrefix === "") return [run.layout.dataDir];
+  if (!(yield* fs.exists(current.value))) {
+    // On the host itself, no update can run against a directory that does not exist.
+    if (!run.contained) return [run.layout.dataDir];
     return yield* refuse(
-      `Cannot lock updates for ${run.name}. Its data directory ${current.value} is not mounted. Use the existing --root, or wait for updates to finish and remove the container with docker rm --force ${run.name}.`,
+      `Cannot lock updates for ${run.name}. Its data directory ${current.value} is not mounted. Install with the --root that has it.`,
     );
   }
   return [run.layout.dataDir, current.value].toSorted();
@@ -468,7 +476,7 @@ const lockUpdates = Effect.fn("Installer.lockUpdates")(function* (
       yield* makeRoot(run);
       yield* makeDirectory(run, dataDir);
     }
-    yield* holdUpdaterLock(run.at(dataDir)).pipe(
+    yield* holdUpdaterLock(dataDir).pipe(
       Effect.catchTags({
         LockHeld: () =>
           refuse(`An update or install is using ${dataDir}/updater.lock. Wait for it to finish.`),
@@ -489,7 +497,7 @@ const lockedNode = Effect.fn("Installer.lockedNode")(function* (
       `Container ${run.name} moved to ${dataDir.value} during installation. Run the install again.`,
     );
   }
-  for (const dir of dataDirs) yield* checkNoUpdate(run, dir);
+  for (const dir of dataDirs) yield* checkNoUpdate(dir);
   return node;
 });
 
@@ -507,22 +515,15 @@ interface Image {
   readonly digest: string | undefined;
 }
 
-const shownRun = (spec: Omit<SelfSpec, "image">, image: string) =>
-  [
-    "docker run --detach",
-    `--name ${spec.name} --restart always --network ${spec.networkMode}`,
-    ...(spec.usernsMode === undefined ? [] : [`--userns ${spec.usernsMode}`]),
-    ...(spec.capAdd ?? []).map((cap) => `--cap-add ${cap}`),
-    ...(spec.mounts ?? []).map(
-      (mount) =>
-        `--mount ${InstallSettings.shellQuote(`type=bind,source=${mount.source},target=${mount.target}${mount.readOnly ? ",readonly" : ""}`)}`,
-    ),
-    ...spec.binds.map((bind) => `--volume ${InstallSettings.shellQuote(bind)}`),
-    ...Object.entries(spec.env).map(
-      ([key, value]) => `--env ${InstallSettings.shellQuote(`${key}=${value}`)}`,
-    ),
-    InstallSettings.shellQuote(image),
-  ].join(" ");
+const shownRun = (spec: Omit<SelfSpec, "image">, image: string) => [
+  `+ run ${InstallSettings.shellQuote(image)} as container ${spec.name}, restarted ${spec.restartPolicy}`,
+  ...spec.mounts.map(
+    ({ source, target, readOnly }) => `    ${source} at ${target}${readOnly ? ", read-only" : ""}`,
+  ),
+  ...Object.entries(spec.env).map(
+    ([key, value]) => `    ${InstallSettings.shellQuote(`${key}=${value}`)}`,
+  ),
+];
 
 interface Placed {
   readonly id: ContainerId;
@@ -537,13 +538,12 @@ const runNode = Effect.fn("Installer.runNode")(function* (
 ) {
   const containers = yield* SelfContainers;
   if (run.dryRun) {
-    yield* say(
-      `+ ${shownRun(nodeSpec(launch, { id: image.ref, digest: image.digest }), image.ref)}`,
-    );
+    const planned = nodeSpec(launch, { id: image.ref, digest: image.digest });
+    for (const line of shownRun(planned, image.ref)) yield* say(line);
     return undefined;
   }
   const spec = nodeSpec(launch, { id: yield* id, digest: image.digest });
-  yield* say(`+ ${shownRun(spec, image.ref)}`);
+  for (const line of shownRun(spec, image.ref)) yield* say(line);
   const created = yield* containers.create(spec);
   yield* containers.start(created);
   const placed: Placed = { id: created, restarts: 0 };
@@ -574,7 +574,7 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
     const kept = found.env["ALLOCO_IMAGE"] ?? found.image;
     const keptId = yield* decodeImageId(found.imageId);
     if (kept !== pinned) yield* say(`container ${run.name}: keeping its image ${kept}`);
-    yield* step(run, `docker rm --force ${run.name}`, containers.remove(found.id));
+    yield* step(run, `remove container ${run.name}`, containers.remove(found.id));
     return yield* runNode(
       run,
       launch,
@@ -583,14 +583,28 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
     );
   }
   if (!found.running) {
-    yield* step(run, `docker start ${run.name}`, containers.start(found.id));
-    // Docker resets the restart counter on a manual start.
+    if (found.restartPolicy !== "always") {
+      yield* step(
+        run,
+        `restart container ${run.name} after a crash or a reboot`,
+        containers.setRestartPolicy(found.id, "always"),
+      );
+    }
+    yield* step(run, `start container ${run.name}`, containers.start(found.id));
     return run.dryRun ? undefined : { id: found.id, restarts: 0 };
+  }
+  yield* say(`container ${run.name}: already running`);
+  const isKept = found.watched && found.restartPolicy === "always";
+  if (!isKept) {
+    yield* step(
+      run,
+      `restart container ${run.name} after a crash or a reboot`,
+      containers.setRestartPolicy(found.id, "always"),
+    );
   }
   const placed: Placed | undefined = run.dryRun
     ? undefined
-    : { id: found.id, restarts: found.restartCount };
-  yield* say(`container ${run.name}: already running`);
+    : { id: found.id, restarts: isKept ? found.restartCount : 0 };
   const pinnedId = (yield* imageIdOf(pinned)).id;
   if (found.imageId !== pinnedId) {
     yield* warn(
@@ -604,7 +618,7 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
 const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, placed: Placed) {
   const containers = yield* SelfContainers;
   const found = yield* containers.inspect(placed.id);
-  const logs = `see \`docker logs ${run.name}\``;
+  const logs = `see \`${run.layout.helper} logs ${run.name}\``;
   if (Option.isNone(found) || found.value.name !== run.name) {
     return yield* refuse(`container ${run.name} (${placed.id}) is gone: ${logs}`);
   }
@@ -617,7 +631,7 @@ const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, plac
 const bootstrapCodeOf = Effect.fn("Installer.bootstrapCodeOf")(function* (run: Run) {
   const host = yield* Host;
   const found = yield* host
-    .readFile(run.at(run.layout.dataDir), "bootstrap.code", { maxBytes: MAX_BOOTSTRAP_BYTES })
+    .readFile(run.layout.dataDir, "bootstrap.code", { maxBytes: MAX_BOOTSTRAP_BYTES })
     .pipe(Effect.orElseSucceed(() => Option.none()));
   return Option.filter(
     Option.map(found, ({ content }) => new TextDecoder().decode(content).trim()),
@@ -641,7 +655,7 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
     yield* Effect.sleep(run.pollEvery ?? DEFAULT_POLL);
   }
   return yield* refuse(
-    `The node is not ready after ${Duration.format(within)} (${seen}). Check \`docker logs ${run.name}\`.`,
+    `The node is not ready after ${Duration.format(within)} (${seen}). Check \`${run.layout.helper} logs ${run.name}\`.`,
   );
 });
 
@@ -649,12 +663,10 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   const run: Run = {
     ...options,
     layout: InstallSettings.layoutOf(options.root, options.logDir),
-    at: (path) => `${options.hostPrefix}${path}`,
   };
   if (run.dryRun) yield* say("dry run: every step is only shown");
-  const info = yield* checkHost(run);
-  const usernsOffset = yield* usernsOffsetOf(run, info?.securityOptions ?? []);
-  const subordinateIds = yield* subordinateIdsOf(run);
+  const storageDir = yield* checkHost(run);
+  yield* checkDocker(run);
   const found = yield* existingNode(run);
   const dataDirs = yield* dataDirsOf(run, found);
   yield* lockUpdates(run, dataDirs);
@@ -671,30 +683,22 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   yield* checkVersion(run, pinned);
 
   const launch = InstallSettings.launchSettingsOf(
-    { ...run, builderImage, gatewayImage, usernsOffset, subordinateIds },
+    { ...run, builderImage, gatewayImage, storageDir },
     currentEnv,
   );
   if (InstallSettings.holdsControl(launch)) return yield* refuse("control character in a setting");
+  yield* checkGatewayPorts(run, launch);
   const text = yield* encodeLaunch(launch);
   const plan = yield* planLaunch(run, launch, current);
 
   yield* makeDirectories(run);
   if (plan.write) yield* writeLaunch(run, text, plan.previous);
+  yield* writeHelper(run, launch);
   const placed = yield* placeNode(run, launch, node, pinned);
   if (placed === undefined) return text;
   yield* awaitReady(run, placed);
-  // A node already there keeps its image, which an update may have moved past --image.
-  const image = Option.match(node, {
-    onNone: () => pinned,
-    onSome: (found) => found.env["ALLOCO_IMAGE"] ?? found.image,
-  });
   const bootstrapCode = yield* bootstrapCodeOf(run);
-  for (const line of InstallSettings.closingWords(
-    run,
-    run.dockerSocket,
-    image,
-    Option.getOrUndefined(bootstrapCode),
-  )) {
+  for (const line of InstallSettings.closingWords(run, Option.getOrUndefined(bootstrapCode))) {
     yield* say(line);
   }
   return text;

@@ -1,27 +1,39 @@
-import { Access, type Events, FileMode, Ids, Ownership } from "@alloco/contract";
+import { Access, type Events, FileMode, Ids } from "@alloco/contract";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
+import { Preparation as MountPreparation } from "@alloco/runtime/engine/VolumePresence.ts";
+import {
+  type ContainerGid,
+  type ContainerUid,
+  containerGid,
+  containerUid,
+} from "@alloco/runtime/host/Ownership.ts";
+import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient, type Statement } from "effect/sql";
+import { type Statement } from "effect/sql";
 
-import { resourceChanged } from "#events/Drafts.ts";
-import {
-  type ContainerGid,
-  type ContainerUid,
-  containerGid,
-  containerUid,
-} from "#host/Ownership.ts";
-import { inodeCapOf } from "#host/ProjectQuota.ts";
 import { freeUnder, joinBytes, SplitSum } from "#store/ByteTotals.ts";
-import { NotFound, Conflict } from "#store/Errors.ts";
+import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { NotFound, Conflict } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import { VolumeBudgetExceeded } from "./Errors.ts";
+import { VolumeBudgetExceeded } from "./StorageErrors.ts";
 
 export const DEFAULT_VOLUMES_DIR = "/srv/alloco/volumes";
+
+export const volumeLabels = (
+  volume: Pick<VolumeRecord, "id" | "projectId" | "organisationId">,
+) => ({
+  [Label.volume]: volume.id,
+  [Label.project]: volume.projectId,
+  [Label.organisation]: volume.organisationId,
+});
 
 const DIRECTORY_MODE = FileMode.of({
   owner: { r: true, w: true, x: true },
@@ -60,11 +72,7 @@ export const PreparationSchema = Schema.Struct({
   appliedCapBytes: Schema.optionalKey(Schema.Int),
   /** Volume revision last confirmed applied to the kernel quota (catches A -> B -> A bounce-backs). */
   appliedCapRevision: Schema.optionalKey(Schema.Int),
-  engineVolume: Schema.optionalKey(Schema.String),
-  /** `"started"` until seeding completes; an interrupted seed re-runs rather than handing over partial files. */
-  seed: Schema.optionalKey(Schema.Literals(["started", "done", "skipped"])),
-  handOver: Schema.optionalKey(Schema.Boolean),
-  permissions: Schema.optionalKey(Schema.Literals(["done", "skipped"])),
+  ...MountPreparation.fields,
 });
 export type Preparation = typeof PreparationSchema.Type;
 
@@ -145,11 +153,6 @@ const BudgetRow = Schema.Struct({ budget: Schema.NullOr(Schema.Int) });
 const HeldRow = Schema.Struct({ mib: SplitSum, rest: SplitSum });
 const encodePreparation = Schema.encodeEffect(Schema.fromJsonString(PreparationSchema));
 
-export const remapOffsetOf = (offset: number | undefined) =>
-  Ownership.isContainerUid(offset ?? 0)
-    ? Effect.succeed(offset ?? 0)
-    : Effect.die(`usernsRemapOffset is a valid unsigned id offset, not ${offset}`);
-
 export const volumeChanged = (
   project: Ids.ProjectId,
   volume: Ids.VolumeId,
@@ -165,7 +168,7 @@ export const volumeChanged = (
   });
 
 const mountersOf = (volume: Ids.VolumeId, writableOnly: boolean) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT m.unit_id, u.name AS unit_name, u.project_id, m.target, m.read_only
       FROM mount m JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
@@ -198,7 +201,7 @@ const MountingUnitRow = Schema.Struct({ unit_id: Ids.UnitId });
  * reaches it. Its alerts stay the project's: they outlive any server that mounts it.
  */
 export const workScopeOf = (volume: Ids.VolumeId, project: Ids.ProjectId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT DISTINCT unit_id FROM mount WHERE volume_id = ${volume}`.pipe(
       Rows.all(MountingUnitRow),
       Effect.map(([only, ...rest]): Access.TenantScope =>
@@ -210,7 +213,7 @@ export const workScopeOf = (volume: Ids.VolumeId, project: Ids.ProjectId) =>
   );
 
 export const activeAllocation = (volume: Ids.VolumeId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT id, directory, quota_project_id, preparation_json, created_at FROM volume_allocation
       WHERE volume_id = ${volume} AND released_at IS NULL
@@ -236,7 +239,7 @@ export const recordPreparation = Effect.fn("Volumes.recordPreparation")(function
   allocation: Ids.AllocationId,
   done: Preparation,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const row = yield* sql`
     SELECT preparation_json FROM volume_allocation WHERE id = ${allocation}
   `.pipe(Rows.oneOption(PreparationRow));
@@ -246,9 +249,9 @@ export const recordPreparation = Effect.fn("Volumes.recordPreparation")(function
 });
 
 export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
-  where: ReturnType<SqlClient.SqlClient["and"]>,
+  where: ReturnType<Query["and"]>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const rows = yield* sql`
     SELECT v.id, v.project_id, p.organisation_id, v.name, v.cap_bytes, v.owner_uid, v.owner_gid,
       v.share_group_gid, v.backup_policy_id, v.backup_managed_files, v.revision, v.created_at
@@ -284,7 +287,7 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
 });
 
 export const fetchVolume = (id: Ids.VolumeId) =>
-  SqlClient.SqlClient.use((sql) => selectVolumes(sql.and([sql`v.id = ${id}`]))).pipe(
+  ReadSql.use((sql) => selectVolumes(sql.and([sql`v.id = ${id}`]))).pipe(
     Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))),
   );
 
@@ -306,7 +309,7 @@ export const bumpVolume = Effect.fn("Volumes.bumpVolume")(function* (
   current: VolumeRecord,
   change: Statement.Fragment,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     UPDATE volume SET ${change}, revision = revision + 1, updated_at = ${now}
@@ -324,7 +327,7 @@ export const checkBudget = Effect.fn("Volumes.checkBudget")(function* (
   capBytes: number,
   except: Ids.VolumeId | null,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const found = yield* sql`
     SELECT budget_disk_bytes AS budget FROM organisation WHERE id = ${org}
   `.pipe(Rows.oneOption(BudgetRow));
@@ -360,7 +363,7 @@ export const refuseTakenName = Effect.fn("Volumes.refuseTakenName")(function* (
   project: Ids.ProjectId,
   name: string,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const taken = yield* sql`
     SELECT count(*) AS count FROM volume
     WHERE project_id = ${project} AND name = ${name} AND deleted_at IS NULL

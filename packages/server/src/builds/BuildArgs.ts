@@ -6,11 +6,11 @@ import { Builds as Wire, type Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import { Invalid } from "#store/Errors.ts";
 import type { Secrets } from "#store/Secrets.ts";
+import { Invalid } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import type * as BuildRows from "./BuildRows.ts";
 
@@ -69,7 +69,7 @@ export const insert = Effect.fn("BuildArgs.insert")(function* (
   build: Ids.BuildId,
   args: ReadonlyArray<Pending>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   for (const arg of args) {
     const sealed =
       "plain" in arg

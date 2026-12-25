@@ -48,36 +48,16 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-
-      - name: Find pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/install
 
       - name: Build standalone CLI
         env:
           VERSION: ${{ inputs.version }}
         run: |
           if [[ -n $VERSION ]]; then
-            pnpm build:cli --version "$VERSION"
+            bun run build:cli --version "$VERSION"
           else
-            pnpm build:cli
+            bun run build:cli
           fi
 
       - name: Smoke and verify CLI artifact
@@ -85,7 +65,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
-          VERSION=${VERSION:-$(pnpm --silent print:version)}
+          VERSION=${VERSION:-$(bun run --silent print:version)}
           cd dist/cli
           binary="alloco-$TARGET"
           sha256sum "$binary" | diff -u "$binary.sha256" -
@@ -96,7 +76,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          pnpm dev:fake > "$RUNNER_TEMP/fake.log" 2>&1 &
+          bun run dev:fake > "$RUNNER_TEMP/fake.log" 2>&1 &
           timeout 120 sh -c 'until grep -q "sign in as" "$1"; do sleep 1; done' sh "$RUNNER_TEMP/fake.log"
           export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cli="./dist/cli/alloco-$TARGET"

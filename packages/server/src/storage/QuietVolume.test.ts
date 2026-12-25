@@ -3,12 +3,11 @@
  * counts as only reading it, and an allowed writer that is not paused.
  */
 import { Ids } from "@alloco/contract";
+import { ContainerId, type LiveMounter } from "@alloco/runtime/engine/EngineTypes.ts";
+import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
+import { unitContainerName } from "@alloco/runtime/engine/UnitContainer.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-
-import { Label, objectName } from "#engine/Labels.ts";
-import { ContainerId, type LiveMounter } from "#engine/Objects.ts";
-import { unitContainerName } from "#engine/UnitContainer.ts";
 
 import * as QuietVolume from "./QuietVolume.ts";
 
@@ -67,7 +66,7 @@ const lookAlike = (state: LiveMounter["state"]): LiveMounter => ({
   name: "impostor",
 });
 
-/** Named exactly as alloco names the unit's server now, which Docker no longer refuses beside a legacy name. */
+/** Named exactly as alloco names the unit's server now, which the engine no longer refuses beside a legacy name. */
 const copy = (state: LiveMounter["state"]): LiveMounter => ({
   ...server(state),
   id: ContainerId.make("copy00000000"),

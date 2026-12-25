@@ -11,8 +11,7 @@
  * `applied_limits_json`, so an unapplied shrink never undercounts. Admission reads this sum inside
  * `CommitCoordinator`'s serialized write transaction so concurrent starts cannot oversubscribe.
  */
-import { Access, Catalog, type Events, Ids, type Runtime } from "@alloco/contract";
-import { Bytes } from "@alloco/contract/pure";
+import { Access, Bytes, Catalog, type Events, Ids, type Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -20,16 +19,16 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import { type Forbidden } from "#access/AccessErrors.ts";
 import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
-import { type Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ceilMiB, freeUnder, joinBytes, leftUnder, SplitSum } from "#store/ByteTotals.ts";
-import { NotFound } from "#store/Errors.ts";
+import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { NotFound } from "#store/StoreErrors.ts";
 
-import { BudgetExceeded } from "./Errors.ts";
+import { BudgetExceeded } from "./OperationErrors.ts";
 
 interface Shape {
   readonly read: (
@@ -55,7 +54,7 @@ const ACTIVE_STATES = `(${Arr.join(
 /** Whether a unit in `state` counts against its organisation's budget. */
 export const holdsBudget = (state: Events.UnitState) => ACTIVE.has(state);
 
-const heldUnits = (sql: SqlClient.SqlClient, org: Ids.OrgId | undefined) => sql`
+const heldUnits = (sql: Query, org: Ids.OrgId | undefined) => sql`
   SELECT u.id, p.organisation_id,
     max(
       json_extract(u.limits_json, '$.cpuMillis'),
@@ -100,7 +99,7 @@ export interface Needs {
 const MIB = BigInt(Bytes.MiB);
 
 const readStanding = (org: Ids.OrgId, except: Ids.UnitId | null) =>
-  SqlClient.SqlClient.use(
+  ReadSql.use(
     (sql) => sql`
       WITH h AS (${heldUnits(sql, org)}), r AS (
         SELECT coalesce(sum(cpu), 0) AS cpu, coalesce(sum(memory_mib), 0) AS memory_mib
@@ -179,7 +178,7 @@ export const admitUnit = Effect.fn("BudgetUsage.admitUnit")(function* (
   limits: Catalog.UnitLimits,
   from?: Catalog.UnitLimits,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const found = yield* sql`
     SELECT p.organisation_id FROM unit u JOIN project p ON p.id = u.project_id
     WHERE u.id = ${unitId}
@@ -199,7 +198,7 @@ export const admitGrowth = Effect.fn("BudgetUsage.admitGrowth")(function* (
   limits: Catalog.UnitLimits,
   from: Catalog.UnitLimits,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const found = yield* sql`
     SELECT coalesce(observed_state IN ${sql.literal(ACTIVE_STATES)}, 0) AS active
     FROM unit WHERE id = ${unitId}
@@ -231,7 +230,7 @@ interface Hold {
 }
 
 export const holds = (org?: Ids.OrgId) =>
-  SqlClient.SqlClient.use((sql) => sql`${heldUnits(sql, org)} ORDER BY u.id`).pipe(
+  ReadSql.use((sql) => sql`${heldUnits(sql, org)} ORDER BY u.id`).pipe(
     Rows.all(HeldRow),
     Effect.map(
       Arr.map((row): Hold => ({

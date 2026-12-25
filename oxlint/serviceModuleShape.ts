@@ -2,14 +2,16 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 
 import { posixFilename } from "./utils.ts";
 
-/** Matches `packages/server/src/<zone>/…` paths, including two-segment `cli/<name>` zones. */
-const SERVER_SOURCE = /(?:^|\/)packages\/server\/src\/(?<folders>.+)\/[^/]+$/u;
+const PACKAGE_SOURCE = /(?:^|\/)packages\/(?<name>\w+)\/src\/(?:(?<folders>.+)\/)?[^/]+$/u;
+
+/** Packages whose folders each own services. The other packages are one zone. */
+const ZONED_PACKAGES = new Set(["core", "runtime", "server"]);
 
 const zoneOf = (filename: string): string | undefined => {
-  const folders = SERVER_SOURCE.exec(posixFilename(filename))?.groups?.["folders"]?.split("/");
-  if (folders === undefined) return undefined;
-  const [first, second] = folders;
-  return first === "cli" && second !== undefined ? `cli/${second}` : first;
+  const groups = PACKAGE_SOURCE.exec(posixFilename(filename))?.groups;
+  const name = groups?.["name"];
+  if (name === undefined || !ZONED_PACKAGES.has(name)) return name;
+  return groups?.["folders"]?.split("/")[0] ?? name;
 };
 
 interface Service {
@@ -76,7 +78,9 @@ const localNamespaceImports = (body: ReadonlyArray<ESTree.Node>): ReadonlySet<st
     body.flatMap((statement) =>
       statement.type === "ImportDeclaration" &&
       statement.importKind !== "type" &&
-      (statement.source.value.startsWith(".") || statement.source.value.startsWith("#"))
+      (statement.source.value.startsWith(".") ||
+        statement.source.value.startsWith("#") ||
+        statement.source.value.startsWith("@alloco/"))
         ? statement.specifiers.flatMap((specifier) =>
             specifier.type === "ImportNamespaceSpecifier" ? [specifier.local.name] : [],
           )
@@ -191,7 +195,8 @@ export const serviceModuleShape = defineRule({
         });
       }
 
-      if (!service.exported) {
+      const editingFiles = idValue === "alloco/storage/EditingFiles" && !service.exported;
+      if (!service.exported && !editingFiles) {
         context.report({ node: service.node, message: `Export ${service.name}.` });
       }
 
@@ -209,6 +214,8 @@ export const serviceModuleShape = defineRule({
         });
       }
 
+      if (editingFiles || idValue === "alloco/store/ReadSql" || idValue === "alloco/store/WriteSql")
+        return;
       const makeIndex = indexOf("make");
       const layerIndex = body.findIndex((statement) => isExportedConst(statement, "layer"));
       const delegates =

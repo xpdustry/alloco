@@ -1,4 +1,3 @@
-/** Endpoint group for sign-in, sign-out, caller sessions, invite redemption, and CLI pairing. */
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
@@ -8,53 +7,51 @@ import * as Ids from "../Ids.ts";
 import * as Pairings from "../Pairings.ts";
 import * as Pins from "../Pins.ts";
 import { Authentication } from "./Authentication.ts";
-import { Refusals, created, removed } from "./Endpoints.ts";
+import { SharedRefusals, created, removed } from "./Endpoints.ts";
+import * as Session from "./SessionEndpoints.ts";
 
 const CodeQuery = { code: Schema.String.check(Schema.isMinLength(1)) };
 
 export class AuthGroup extends HttpApiGroup.make("auth")
   .add(
-    HttpApiEndpoint.post("logout", "/auth/logout", {
-      success: HttpApiSchema.NoContent,
-      error: Refusals,
-    }),
-    HttpApiEndpoint.get("me", "/me", { success: Access.Me, error: Refusals }),
-    HttpApiEndpoint.delete("stopViewing", "/me/view", { success: removed, error: Refusals }),
-    HttpApiEndpoint.get("listPins", "/me/pins", { success: Pins.PinList, error: Refusals }),
+    Session.logout,
+    Session.me,
+    HttpApiEndpoint.delete("stopViewing", "/me/view", { success: removed, error: SharedRefusals }),
+    HttpApiEndpoint.get("listPins", "/me/pins", { success: Pins.PinList, error: SharedRefusals }),
     HttpApiEndpoint.put("updatePin", "/me/pins", {
       payload: Pins.PinUpdate,
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("listSessions", "/me/sessions", {
       success: Access.SessionList,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.delete("revokeSession", "/me/sessions/:sessionId", {
       params: { sessionId: Ids.SessionId },
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("acceptInvite", "/me/invites/accept", {
       payload: Access.InviteCode,
       success: created(Access.Membership),
-      error: Refusals,
+      error: SharedRefusals,
     }),
-    // Codes travel in bodies: request logs keep paths.
+    // Pairing codes use POST bodies so they never appear in HTTP access logs.
     HttpApiEndpoint.post("previewPairing", "/me/pairings/preview", {
       payload: Pairings.PairingCode,
       success: Pairings.PairingPreview,
-      error: [...Refusals, TooManyRequests],
+      error: [...SharedRefusals, TooManyRequests],
     }),
     HttpApiEndpoint.post("approvePairing", "/me/pairings/approve", {
       payload: Pairings.PairingApproval,
       success: created(Access.AgentToken),
-      error: [...Refusals, TooManyRequests],
+      error: [...SharedRefusals, TooManyRequests],
     }),
     HttpApiEndpoint.post("denyPairing", "/me/pairings/deny", {
       payload: Pairings.PairingCode,
       success: removed,
-      error: [...Refusals, TooManyRequests],
+      error: [...SharedRefusals, TooManyRequests],
     }),
   )
   .middleware(Authentication)
@@ -62,31 +59,27 @@ export class AuthGroup extends HttpApiGroup.make("auth")
     HttpApiEndpoint.post("bootstrap", "/auth/bootstrap", {
       payload: Access.Bootstrap,
       success: Access.Bootstrapped.pipe(HttpApiSchema.status(201)),
-      error: Refusals,
+      error: SharedRefusals,
     }),
-    HttpApiEndpoint.post("login", "/auth/login", {
-      payload: Access.Login,
-      success: Access.SignedIn,
-      error: [...Refusals, TooManyRequests],
-    }),
+    Session.login,
     HttpApiEndpoint.get("previewInvite", "/invites/preview", {
       query: CodeQuery,
       success: Access.InvitePreview,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("signUp", "/invites/accept", {
       payload: Access.InviteSignUp,
       success: Access.Membership.pipe(HttpApiSchema.status(201)),
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("startPairing", "/auth/pairings", {
       payload: Pairings.PairingStart,
       success: Pairings.PairingStarted.pipe(HttpApiSchema.status(201)),
-      error: [...Refusals, TooManyRequests],
+      error: [...SharedRefusals, TooManyRequests],
     }),
     HttpApiEndpoint.post("claimPairing", "/auth/pairings/claim", {
       payload: Pairings.PairingClaim,
       success: Pairings.PairingOutcome,
-      error: Refusals,
+      error: SharedRefusals,
     }),
   ) {}

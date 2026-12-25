@@ -15,8 +15,7 @@ export const noCopyMarks = defineRule({
   meta: {
     type: "suggestion",
     docs: {
-      description:
-        "Disallow em dashes, and middle dots as separators, in strings and JSX text the panel shows.",
+      description: "Disallow em dashes, and middle dots as separators, in strings the panel shows.",
     },
   },
   create(context) {
@@ -31,9 +30,6 @@ export const noCopyMarks = defineRule({
       },
       TemplateElement(node) {
         check(node, node.value.cooked);
-      },
-      JSXText(node) {
-        check(node, node.value);
       },
     };
   },

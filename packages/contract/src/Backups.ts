@@ -1,4 +1,3 @@
-/** Wire schemas for backup policies, volume backups, restores, and volume exports and imports. */
 import { HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
@@ -11,7 +10,7 @@ import {
   SAFETY_BACKUPS_KEPT,
   UPLOAD_KEPT_HOURS,
   UPLOAD_MAX_BYTES,
-} from "./pure/Retention.ts";
+} from "./Retention.ts";
 import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -25,7 +24,7 @@ export const BackupTiers = Schema.Struct({
 }).annotate({
   identifier: "BackupTiers",
   description:
-    "How many scheduled backups each tier keeps: the newest `last`, then the newest of each hour, day, week and month.",
+    "Retention counts per tier for scheduled backups: the most recent `last` backups, plus the latest backup in each hour, day, week, and month.",
 });
 export type BackupTiers = typeof BackupTiers.Type;
 
@@ -43,7 +42,7 @@ export const BackupDestination = Schema.Union([
   .annotate({
     identifier: "BackupDestination",
     description:
-      "`local` is the node's own backup directory; `s3` a bucket reached with an S3 integration of the same organisation.",
+      "`local` stores backups in the node's backup directory. `s3` stores backups in a bucket accessed through an S3 integration owned by the same organisation.",
   })
   .pipe(listingChoices);
 export type BackupDestination = typeof BackupDestination.Type;
@@ -87,7 +86,7 @@ export const BackupKind = Schema.Literals([
   "uploaded",
 ]).annotate({
   identifier: "BackupKind",
-  description: `\`scheduled\` backups are kept as their policy's tiers say. \`safety\` is the backup a restore takes first: the newest ${SAFETY_BACKUPS_KEPT} of each volume are kept. \`manual\` ones stay until someone deletes them; a volume holds at most ${MANUAL_BACKUPS_MAX}. A failed backup is kept ${FAILED_BACKUP_DAYS} days after it fails. \`export\` and \`uploaded\` are transfers, not restore points: an export is a copy of a volume for download, managed files left out, kept ${EXPORT_KEPT_HOURS} hours on the node (a volume keeps its latest); an upload is an archive someone sent to restore, kept ${UPLOAD_KEPT_HOURS} hours or until it is restored. Both expire at \`expiresAt\`.`,
+  description: `\`scheduled\` backups follow their policy retention tiers. \`safety\` backups are created automatically before restores (up to ${SAFETY_BACKUPS_KEPT} kept per volume). \`manual\` backups stay until deleted (up to ${MANUAL_BACKUPS_MAX} per volume). Failed backups are kept for ${FAILED_BACKUP_DAYS} days. \`export\` and \`uploaded\` are temporary transfers that expire at \`expiresAt\`: exports omit managed files and expire after ${EXPORT_KEPT_HOURS} hours (only the latest is kept per volume); uploads expire after ${UPLOAD_KEPT_HOURS} hours or once restored.`,
 });
 
 export const ArchiveFormat = Schema.Literals([
@@ -101,7 +100,7 @@ export const ArchiveFormat = Schema.Literals([
   .annotate({
     identifier: "ArchiveFormat",
     description:
-      "What the stored archive is. alloco's own backups and exports are `tar.zst` (older backups `tar`); an upload is whatever was sent, read from its first bytes. `null` while an upload arrives.",
+      "Stored archive format. Alloco creates `tar.zst` archives (older backups may be `tar`). Uploaded archives are detected from their magic bytes and are `null` while uploading.",
   })
   .pipe(listingChoices);
 export type ArchiveFormat = typeof ArchiveFormat.Type;
@@ -115,12 +114,12 @@ export const BackupState = Schema.Literals([
 ]).annotate({
   identifier: "BackupState",
   description:
-    "Only a `done` backup restores. `deleting`: its deletion started and finishes on a later pass. `missing`: its archive is no longer in its destination; it is listed until deleted.",
+    "Backup lifecycle state. Only `done` backups can be restored. `deleting` means deletion is in progress. `missing` means the archive file is absent from its destination and the record remains listed until deleted.",
 });
 
 export const BackupVolume = Schema.Struct({ id: Ids.VolumeId, name: Schema.String }).annotate({
   identifier: "BackupVolume",
-  description: "A volume as it was named when backed up: it may be gone since.",
+  description: "Volume ID and name at backup time. The volume may have been deleted since.",
 });
 
 export const Backup = Schema.Struct({
@@ -142,12 +141,14 @@ export const Backup = Schema.Struct({
   finishedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   expiresAt: Schema.NullOr(
     Schema.DateTimeUtcFromString.annotate({
-      description: "When an `export` or `uploaded` transfer is deleted; `null` for backups.",
+      description:
+        "Expiration timestamp for `export` and `uploaded` transfers; `null` for standard backups.",
     }),
   ),
 }).annotate({
   identifier: "Backup",
-  description: "Belongs to its project, and outlives the servers and volumes it came from.",
+  description:
+    "Project-scoped backup record. Persists even after its source server or volume is deleted.",
 });
 export type Backup = typeof Backup.Type;
 
@@ -165,13 +166,13 @@ export const RestoreRequest = Schema.Struct({
   volumeId: Schema.optionalKey(
     Ids.VolumeId.annotate({
       description:
-        "The volume to restore into, of the backup's project: the backed-up volume when left out, which may be gone since. A volume no server mounted yet is prepared first.",
+        "Target volume ID in the same project. Defaults to the original backed-up volume. Unprepared volumes are prepared before restoring.",
     }),
   ),
 }).annotate({
   identifier: "RestoreRequest",
   description:
-    "A restore stops every server mounting the volume and takes a safety backup first; they start again afterwards unless `keepStopped`.",
+    "Restores a backup into a volume. Stops all servers mounting the target volume, creates a safety backup, restores the archive, and restarts those servers unless `keepStopped` is true.",
 });
 export type RestoreRequest = typeof RestoreRequest.Type;
 
@@ -180,19 +181,22 @@ export const BackupArchive = Schema.Uint8Array.pipe(
 ).annotate({
   identifier: "BackupArchive",
   description:
-    "A finished backup's archive as stored: a zstd-compressed tar of the volume (`.tar.zst`), numeric owners and modes kept; backups from before compression are a plain tar (`application/x-tar`). `Content-Disposition` names which. Reading it needs the rights restoring it into its project does.",
+    "Stored backup archive streamed as zstd-compressed tar (`.tar.zst`) or uncompressed tar (`application/x-tar` for legacy backups), preserving numeric owners and file modes. `Content-Disposition` carries the filename and `X-Download-Length` carries the expected byte length. Requires the same permissions as restoring the backup.",
 });
+
+export const DOWNLOAD_LENGTH_HEADER = "x-download-length";
+export const UPLOAD_LENGTH_HEADER = "x-upload-length";
 
 export const VolumeUpload = Schema.Uint8Array.pipe(
   HttpApiSchema.asUint8Array({ contentType: "application/octet-stream" }),
 ).annotate({
   identifier: "VolumeUpload",
-  description: `An archive to restore into the volume, streamed as the body with its \`Content-Length\`: a tar (plain, gzip, bzip2, xz or zstd) or a zip. At most the volume's whole cap plus an allowance for the archive's own overhead (a sixteenth of that room, at least 1 MiB), and never more than ${UPLOAD_MAX_BYTES} bytes: larger bodies are refused with 413, early when \`Content-Length\` says so. It is stored on this node as an \`uploaded\` backup, kept ${UPLOAD_KEPT_HOURS} hours or until restored; nothing reads it until it is restored, which checks it in full first. One upload arrives into a volume at a time; a new one expires the volume's earlier uploads.`,
+  description: `Stream a tar (plain, gzip, bzip2, xz or zstd) or zip archive. Declare the exact byte count with Content-Length or X-Upload-Length. If both are present they must match. The limit is the space available on an empty volume plus one sixteenth of that space for archive overhead (at least 1 MiB), capped at ${UPLOAD_MAX_BYTES} bytes. Larger archives return 413. The node stores the archive locally as an \`uploaded\` backup for ${UPLOAD_KEPT_HOURS} hours or until restored. Restore checks the archive in full before using it. Each volume accepts one upload at a time. A new upload expires earlier uploads for the same volume.`,
 });
 
 export const OperationAccepted = Schema.Struct({ operationId: Ids.OperationId }).annotate({
   identifier: "OperationAccepted",
-  description: "The work runs in the background: follow it at `/v1/operations/:operationId`.",
+  description: "Background operation started. Poll `/v1/operations/:operationId` for status.",
 });
 export type OperationAccepted = typeof OperationAccepted.Type;
 
@@ -202,6 +206,6 @@ export const BackupAccepted = Schema.Struct({
 }).annotate({
   identifier: "BackupAccepted",
   description:
-    "The copy runs in the background: follow it at `/v1/operations/:operationId`; the backup is listed once it is stored.",
+    "Backup operation started. Poll `/v1/operations/:operationId` for progress; the backup appears in listings once stored.",
 });
 export type BackupAccepted = typeof BackupAccepted.Type;

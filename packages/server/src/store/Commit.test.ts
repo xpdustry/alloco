@@ -1,5 +1,5 @@
 import { type Events, Ids } from "@alloco/contract";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
@@ -8,12 +8,13 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Metric from "effect/Metric";
 import * as Ref from "effect/Ref";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
-import { Failpoints } from "./Failpoints.ts";
+import * as Failpoints from "./Failpoints.ts";
+import { FailpointsControl } from "./FailpointsControl.ts";
 import * as TestStore from "./TestStore.ts";
+import { WriteSql } from "./WriteSql.ts";
 
 const { durable } = TestStore;
 
@@ -32,6 +33,16 @@ const harness = Effect.gen(function* () {
 });
 
 layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
+  it.effect("production failpoints expose only hit", () =>
+    Effect.gen(function* () {
+      const points = yield* Failpoints.Failpoints;
+      // @ts-expect-error -- only the test control can arm failures.
+      assert.isUndefined(points.arm);
+      assert.deepStrictEqual(Object.keys(points), ["hit"]);
+      yield* points.hit("beforeCommit");
+    }).pipe(Effect.provide(Failpoints.layer)),
+  );
+
   it.effect("numbers a commit's events in order, rights changes first", () =>
     Effect.gen(function* () {
       const { boot, published } = yield* harness;
@@ -181,7 +192,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
         const { boot, published } = yield* harness;
         yield* Effect.gen(function* () {
           const commits = yield* CommitCoordinator;
-          const failpoints = yield* Failpoints;
+          const failpoints = yield* FailpointsControl;
           const applied = yield* Ref.make(false);
           const id = yield* Ids.make("org");
           const write = commits.commit(
@@ -247,7 +258,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
       const { boot, published } = yield* harness;
       yield* Effect.gen(function* () {
         const commits = yield* CommitCoordinator;
-        const failpoints = yield* Failpoints;
+        const failpoints = yield* FailpointsControl;
         const id = yield* Ids.make("org");
         yield* failpoints.arm("afterCommit");
         const error = yield* Effect.flip(
@@ -283,7 +294,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Commit", (it) => {
         );
         const broken = yield* Effect.flip(
           commits.commit(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               Effect.as(sql`INSERT INTO no_such_table (id) VALUES (1)`, { result: undefined }),
             ),
           ),

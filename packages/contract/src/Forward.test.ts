@@ -80,6 +80,64 @@ describe("Forward.relay", () => {
     }),
   );
 
+  it.effect("waits at the window and processes credit even while a TCP write is blocked", () =>
+    Effect.gen(function* () {
+      const at = yield* ends;
+      const { windowBytes, frameBytes } = Forward.FORWARD_BOUNDS;
+      const frames = windowBytes / frameBytes;
+      const writing = yield* Deferred.make<void>();
+      const running = yield* Effect.forkChild(
+        Forward.relay({
+          ws: at.pipe.ws,
+          tcp: {
+            ...at.pipe.tcp,
+            write: () => Effect.andThen(Deferred.succeed(writing, undefined), Effect.never),
+          },
+        }),
+      );
+      yield* Queue.offer(at.wsIn, new Uint8Array([42]));
+      yield* Deferred.await(writing);
+      yield* Queue.offerAll(
+        at.sendPermits,
+        Array.from({ length: frames + 1 }, () => undefined),
+      );
+      yield* Queue.offerAll(at.tcpIn, [new Uint8Array(windowBytes), new Uint8Array([42])]);
+      for (let i = 0; i < frames; i++) yield* Queue.take(at.wsOut);
+      yield* Effect.yieldNow;
+      yield* yields(Ref.get(at.tcpReads), 1);
+      yield* Queue.offerAll(at.wsIn, [
+        Forward.EOF,
+        Forward.credit(Forward.FORWARD_BOUNDS.minFrameCharge),
+      ]);
+      yield* yields(Queue.take(at.wsOut), new Uint8Array([42]));
+      yield* Fiber.interrupt(running);
+    }),
+  );
+
+  it.effect("rejects unearned credit and an upload exceeding the unread window", () =>
+    Effect.gen(function* () {
+      const invalid = yield* ends;
+      yield* Queue.offer(invalid.wsIn, Forward.credit(1));
+      const extra = yield* Effect.flip(Forward.relay(invalid.pipe));
+      assert.strictEqual(extra.protocol, true);
+
+      const at = yield* ends;
+      const { windowBytes, frameBytes } = Forward.FORWARD_BOUNDS;
+      const chunk = new Uint8Array(frameBytes);
+      yield* Queue.offerAll(
+        at.wsIn,
+        Array.from({ length: windowBytes / frameBytes + 1 }, () => chunk),
+      );
+      const overflow = yield* Effect.flip(
+        Forward.relay({
+          ws: at.pipe.ws,
+          tcp: { ...at.pipe.tcp, write: () => Effect.never },
+        }),
+      );
+      assert.strictEqual(overflow.protocol, true);
+    }),
+  );
+
   it.effect("passes each FIN on as EOF and ends once both sides sent theirs", () =>
     Effect.gen(function* () {
       const at = yield* ends;

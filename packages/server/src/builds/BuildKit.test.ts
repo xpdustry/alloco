@@ -1,4 +1,13 @@
 import { Ids, System } from "@alloco/contract";
+import * as Lines from "@alloco/runtime/console/ConsoleLines.ts";
+import * as Policy from "@alloco/runtime/engine/ContainerPolicy.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
+import * as Hardening from "@alloco/runtime/engine/Hardening.ts";
+import * as Masker from "@alloco/runtime/worker/LogSecretMasker.ts";
+import { WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
+import { buildWorkerCreateSpec } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
@@ -9,15 +18,7 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
-import * as Lines from "#console/Lines.ts";
-import { Engine } from "#engine/Engine.ts";
-import * as FakeEngine from "#engine/FakeEngine.ts";
-import * as Hardening from "#engine/Hardening.ts";
-import { ContainerId } from "#engine/Objects.ts";
-import type * as Steps from "#ops/Steps.ts";
-import { WorkerFailed } from "#worker/Errors.ts";
-import * as Masker from "#worker/Masker.ts";
-import { buildWorkerCreateSpec } from "#worker/Specs.ts";
+import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 
 import * as BuildKit from "./BuildKit.ts";
 
@@ -27,6 +28,7 @@ const jobOf = Effect.map(Ids.make("bld"), (buildId): BuildKit.BuildJob => ({
   buildId,
   scratch: "/srv/alloco/volumes/.builds/scratch/bld",
   cache: "/srv/alloco/volumes/.builds/cache/prj",
+  pipe: "/run/alloco/builds/bld",
   network: "builds",
   context: ".",
   dockerfile: "Dockerfile",
@@ -70,11 +72,11 @@ const delivered = Effect.fn("delivered")(function* (
   };
   const operationId = yield* Ids.make("op");
   const unused = Effect.die("not used by the build step");
-  const context: Steps.StepContext = {
+  const context: StepDefinitions.StepContext = {
     operationId,
     stepIdx: 2,
     attempt: 1,
-    input: null,
+    holdUnit: () => unused,
     recordWriterStates: () => unused,
     commitStepData: () => unused,
     // Like the runner, masks the harvested log with the request's `redact`.
@@ -109,36 +111,36 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
         "ins1",
       );
       if (Result.isFailure(spec)) return assert.fail(spec.failure.message);
-      const body = Hardening.createBody(spec.success, { installation: "ins1", lsm: "apparmor" });
-      assert.strictEqual(body.User, "1000:1000");
-      assert.strictEqual(body.HostConfig.Privileged, false);
-      assert.deepStrictEqual(body.HostConfig.CapDrop, ["ALL"]);
-      assert.deepStrictEqual(body.HostConfig.CapAdd, ["SETUID", "SETGID"]);
-      assert.deepStrictEqual(body.HostConfig.SecurityOpt, [
-        "seccomp=unconfined",
-        "apparmor=unconfined",
-      ]);
-      assert.deepStrictEqual(body.HostConfig.MaskedPaths, []);
-      assert.deepStrictEqual(body.HostConfig.ReadonlyPaths, []);
-      assert.strictEqual(body.HostConfig.ReadonlyRootfs, true);
-      assert.strictEqual(body.HostConfig.NetworkMode, "builds");
+      const resolved = Policy.resolve(spec.success, { installation: "ins1", lsm: "apparmor" });
+      assert.deepInclude(resolved, {
+        user: { uid: 1000, gid: 1000 },
+        capabilities: ["SETUID", "SETGID"],
+        seccomp: "unconfined",
+        lsm: { module: "apparmor", profile: "unconfined" },
+        systemPaths: "unmasked",
+        network: { mode: "bridge", network: "builds" },
+      });
+      assert.isTrue(resolved.rootfs.readOnly);
       assert.deepStrictEqual(
-        Arr.map(body.HostConfig.Mounts, (mount) => [mount.Type, mount.Source, mount.Target]),
+        Arr.map(resolved.mounts, ({ kind, source, target, readOnly }) => [
+          kind,
+          source,
+          target,
+          readOnly,
+        ]),
         [
-          ["bind", "/srv/alloco/volumes/.builds/scratch/bld", "/work"],
-          ["bind", "/srv/alloco/volumes/.builds/cache/prj", "/work/buildkit"],
+          ["bind", "/srv/alloco/volumes/.builds/scratch/bld", "/work", false],
+          ["bind", "/srv/alloco/volumes/.builds/cache/prj", "/work/buildkit", false],
+          ["bind", "/run/alloco/builds/bld", "/out", true],
         ],
-        "the scratch, and the project's cache as BuildKit's state",
+        "the scratch, the project's cache as BuildKit's state, and the image's FIFO",
       );
-      assert.deepStrictEqual(
-        Hardening.uncoveredVolumes(spec.success, ["/home/user/.local/share/buildkit"]),
-        [],
-      );
-      assert.include(body.Env, "BUILDKITD_FLAGS=--root /work/buildkit");
-      assert.include(body.Env, `ALLOCO_TAG=alloco.local/build:${job.buildId}`);
+      const env = Policy.envLines(resolved.process);
+      assert.include(env, "BUILDKITD_FLAGS=--root /work/buildkit");
+      assert.include(env, `ALLOCO_TAG=alloco.local/build:${job.buildId}`);
       // A quarter of the default 20 GiB build disk, in BuildKit's MB.
-      assert.include(body.Env, "ALLOCO_KEEP_MB=5368");
-      assert.strictEqual(body.HostConfig.PidsLimit, 4096);
+      assert.include(env, "ALLOCO_KEEP_MB=5368");
+      assert.strictEqual(resolved.limits.pids, 4096);
     }),
   );
 
@@ -168,16 +170,17 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
         "ins1",
       );
       if (Result.isFailure(spec)) return assert.fail(spec.failure.message);
-      const body = Hardening.createBody(spec.success, { installation: "ins1", lsm: "apparmor" });
-      assert.include(body.Env, "ALLOCO_SECRET_NPM_TOKEN=npm-secret-value");
+      const resolved = Policy.resolve(spec.success, { installation: "ins1", lsm: "apparmor" });
+      const env = Policy.envLines(resolved.process);
+      assert.include(env, "ALLOCO_SECRET_NPM_TOKEN=npm-secret-value");
       const hub = btoa("ada:hub-pass");
       const ghcr = btoa("bot:ghcr-pass");
       assert.include(
-        body.Env,
+        env,
         `ALLOCO_DOCKER_AUTH={"auths":{"ghcr.io":{"auth":"${ghcr}"},"https://index.docker.io/v1/":{"auth":"${hub}"}}}`,
       );
       // The container's labels hash secrets by version, never by value.
-      assert.isFalse(Arr.some(Object.values(body.Labels), Str.includes("npm-secret-value")));
+      assert.isFalse(Arr.some(Object.values(resolved.labels), Str.includes("npm-secret-value")));
       const redacted = Arr.map(request.redact ?? [], Redacted.value);
       for (const value of ["npm-secret-value", "hub-pass", btoa("ada:hub-pass"), "ghcr-pass"]) {
         assert.include(redacted, value);
@@ -236,9 +239,9 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
         "#1 11.1 [1/1] RUN 1\n#2 exporting 1 layer\n",
         0,
         { args: [{ name: "ONE", secret: Redacted.make("1"), version }] },
-        Option.some(`{"imageBytes":1111,"metadata":{"containerimage.digest":"${digest}"}}`),
+        Option.some(`{"containerimage.digest":"${digest}"}`),
       );
-      assert.deepStrictEqual(outcome, { status: "ok", imageBytes: 1111, digest });
+      assert.deepStrictEqual(outcome, { status: "ok", digest });
       assert.notInclude(Arr.join(lines, "\n"), "1");
       const missing = yield* delivered("#1 done\n", "#1 done\n");
       assert.deepInclude(missing.outcome, { status: "failed" });

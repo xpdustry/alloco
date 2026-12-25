@@ -9,13 +9,17 @@ on:
       - action.yml
       - action/**
       - .github/workflows/action.yaml
-      - packages/server/src/cli/**
+      - packages/cli/**
+      - packages/server/src/recipes/cli/**
+      - packages/server/src/system/cli/**
   pull_request:
     paths:
       - action.yml
       - action/**
       - .github/workflows/action.yaml
-      - packages/server/src/cli/**
+      - packages/cli/**
+      - packages/server/src/recipes/cli/**
+      - packages/server/src/system/cli/**
   workflow_dispatch:
 
 permissions:
@@ -105,7 +109,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           cat >"$RUNNER_TEMP/bin/alloco" <<EOF
           #!/usr/bin/env bash
-          exec node "$PWD/packages/server/src/app/Cli.ts" "\$@"
+          exec bun "$PWD/packages/server/src/app/Cli.ts" "\$@"
           EOF
           chmod +x "$RUNNER_TEMP/bin/alloco"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
@@ -114,7 +118,7 @@ jobs:
         id: node
         run: |
           # The showcase seed holds a website served from a registry image, as our apps are.
-          ALLOCO_FAKE_SEED=showcase pnpm dev:fake >"$RUNNER_TEMP/fake.log" 2>&1 &
+          ALLOCO_FAKE_SEED=showcase bun run dev:fake >"$RUNNER_TEMP/fake.log" 2>&1 &
           timeout 120 sh -c 'until grep -q "sign in as" "$1"; do sleep 1; done' sh "$RUNNER_TEMP/fake.log"
           url=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/fake.log" | head -n 1)
           export ALLOCO_URL=$url XDG_CONFIG_HOME="$RUNNER_TEMP/admin" ALLOCO_NO_UPDATE_CHECK=1

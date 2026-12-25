@@ -1,9 +1,9 @@
 import * as Layer from "effect/Layer";
 
-import * as CaddyContainer from "#gateway/CaddyContainer.ts";
+import * as CaddyContainer from "#domains/CaddyContainer.ts";
 
 import * as LoginThrottle from "./LoginThrottle.ts";
-import * as Pairings from "./Pairings.ts";
+import * as Pairings from "./PairingService.ts";
 import * as SystemBackups from "./SystemBackups.ts";
 import * as SystemLogs from "./SystemLogs.ts";
 

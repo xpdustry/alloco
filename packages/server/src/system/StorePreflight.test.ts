@@ -2,19 +2,19 @@
  * One answer to "can this binary open and trust this database": boot, `alloco recover doctor`
  * and `alloco recover restore-db` judge every damaged database alike, and say why.
  */
+import * as BunSqlite from "bun:sqlite";
 import * as NodeFS from "node:fs";
-import * as NodeSqlite from "node:sqlite";
 
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import { SqlClient } from "effect/sql";
 
-import { Host } from "#host/Host.ts";
-import * as HostLayer from "#host/Host.ts";
 import * as Preflight from "#store/Preflight.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import { LATEST_MIGRATION, UPGRADE_FLOOR } from "#store/Schema.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -38,7 +38,7 @@ const overwrite = (file: string, offset: number, bytes: Buffer) => {
 };
 
 const withSqlite = (file: string, statement: string) => {
-  const db = new NodeSqlite.DatabaseSync(file);
+  const db = new BunSqlite.Database(file);
   try {
     db.exec(statement);
   } finally {
@@ -170,7 +170,7 @@ describe("store preflight", () => {
       const { dataDir, backupsDir, backupId } = yield* seeded;
       const file = TestStore.databaseFile(dataDir);
       // A committed row only the live log holds.
-      const source = new NodeSqlite.DatabaseSync(file);
+      const source = new BunSqlite.Database(file);
       const captured = yield* Effect.gen(function* () {
         source.exec("PRAGMA wal_autocheckpoint = 0");
         source.exec("UPDATE person SET username = 'committed-in-wal'");
@@ -191,9 +191,7 @@ describe("store preflight", () => {
         Layer.provide(BootGuard.layer({ dataDir, updateId: undefined })),
       );
       const names = yield* TestStore.boot(store)(
-        ReadDb.use((readDb) =>
-          readDb.read(SqlClient.SqlClient.use((sql) => sql`SELECT username FROM person`)),
-        ),
+        ReadDb.use((readDb) => readDb.read(ReadSql.use((sql) => sql`SELECT username FROM person`))),
       );
       assert.deepStrictEqual(names, [{ username: "committed-in-wal" }]);
       const left = yield* Preflight.swapLeftovers(dataDir);
@@ -279,7 +277,7 @@ describe("store preflight", () => {
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
-  it.effect("names a volume whose directory is gone from a volumes root it can see", () =>
+  it.effect("reports a missing volume directory only after it was prepared", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const { dataDir, backupsDir } = yield* seeded;
@@ -294,6 +292,13 @@ describe("store preflight", () => {
            VALUES ('vol_1', 'prj_1', 'v', 0, 0, 0);
          INSERT INTO volume_allocation (id, volume_id, directory, created_at)
            VALUES ('val_1', 'vol_1', '${directory}', 0);`,
+      );
+      const pending = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.deepStrictEqual(pending.volumes, { checked: 0, missing: 0 });
+      assert.deepStrictEqual(pending.problems, []);
+      withSqlite(
+        TestStore.databaseFile(dataDir),
+        `UPDATE volume_allocation SET preparation_json = '{"directory":true}' WHERE id = 'val_1'`,
       );
       const missing = yield* Doctor.examine({ dataDir, backupsDir });
       assert.deepStrictEqual(codesOf(missing.problems), ["volume-directory-missing"]);

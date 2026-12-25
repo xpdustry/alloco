@@ -4,7 +4,7 @@ import { noUnscopedHas } from "./noUnscopedHas.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noUnscopedHas, {
-  filename: "fixture.tsx",
+  filename: "fixture.ts",
 });
 
 describe("alloco/no-unscoped-has", () => {

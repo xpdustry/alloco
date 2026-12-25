@@ -4,9 +4,21 @@
     "lib": ["ES2025", "DOM", "DOM.Iterable"],
     "module": "preserve",
     "moduleResolution": "bundler",
-    "jsx": "react-jsx",
     "types": ["vite/client"],
-    "paths": { "@/*": ["./src/*"] }
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "pipeableMinArgCount": 4,
+        "brandedSchemaClasses": ["Class", "TaggedClass", "Opaque"],
+        "diagnosticSeverity": {
+          "floatingEffect": "error",
+          "missingStarInYieldEffectGen": "error",
+          "missingEffectContext": "error",
+          "unstableApiUsage": "off",
+          "experimentalApiUsage": "off"
+        }
+      }
+    ]
   },
-  "include": ["src", "genApi.ts", "vite.config.ts"]
+  "include": ["src", "vite.config.ts"]
 }

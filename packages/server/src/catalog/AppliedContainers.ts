@@ -2,15 +2,15 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 const Row = Schema.Struct({ id: Schema.String, container: Schema.String });
 const OneRow = Schema.Struct({ container: Schema.NullOr(Schema.String) });
 
 /** Every unit's, deleted ones included: their containers are still theirs. */
-export const all = SqlClient.SqlClient.use((sql) =>
+export const all = ReadSql.use((sql) =>
   sql`
     SELECT id, applied_container_id AS container FROM unit WHERE applied_container_id IS NOT NULL
   `.pipe(
@@ -23,7 +23,7 @@ export const all = SqlClient.SqlClient.use((sql) =>
 
 /** The unit's, or `null` when none is recorded. */
 export const of = (unitId: string) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT applied_container_id AS container FROM unit WHERE id = ${unitId}`.pipe(
       Rows.oneOption(OneRow),
       Effect.map((row) =>

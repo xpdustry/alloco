@@ -1,0 +1,72 @@
+import { assert, describe, it } from "@effect/vitest";
+
+import { problemOf, sentenceOf } from "./problem.ts";
+
+const wire = (type: string, fields: object) => ({
+  type: `https://alloco.dev/problems/${type}`,
+  title: "Title from the node",
+  status: 409,
+  ...fields,
+});
+
+describe("problemOf", () => {
+  it("words a code and keeps what the node says", () => {
+    const problem = problemOf(
+      wire("conflict", { code: "stale_revision", detail: "Domain changed" }),
+    );
+    assert.strictEqual(
+      sentenceOf(problem),
+      "This resource changed since you loaded it. Reload and try again. Domain changed",
+    );
+  });
+
+  it("gives the figures of a shortfall", () => {
+    const capacity = [
+      { resource: "memory", requested: 2 ** 31, available: 2 ** 30, limit: 2 ** 32 },
+    ];
+    assert.deepStrictEqual(
+      problemOf(wire("conflict", { code: "budget_exceeded", detail: "over", capacity })).points,
+      ["Memory: requires 2 GiB, with 1 GiB of 4 GiB available."],
+    );
+  });
+
+  it("names the missing rights, or the reason that no right would lift", () => {
+    const missing = [{ kind: "permission", permission: "node.settings", scope: "node" }];
+    assert.deepStrictEqual(problemOf(wire("forbidden", { missing })).points, [
+      "Missing “Manage node settings, alerts, updates and backups” on the node.",
+    ]);
+    const { title, detail } = problemOf(
+      wire("forbidden", { missing: [], detail: "This organisation only runs recipes." }),
+    );
+    assert.deepStrictEqual([title, detail], ["This organisation only runs recipes.", null]);
+  });
+
+  it("rounds a sign-in delay up to whole minutes", () => {
+    assert.deepStrictEqual(problemOf(wire("too-many-requests", { retryAfterSeconds: 90 })).points, [
+      "Wait 2 minutes before trying again.",
+    ]);
+  });
+
+  it("names each rejected field", () => {
+    const errors = [
+      { path: ["payload", "budget", "cpuMillis"], message: "Expected a positive number" },
+      { path: [], message: "Missing body" },
+    ];
+    const { title, points } = problemOf({
+      type: "about:blank",
+      title: "Bad Request",
+      status: 400,
+      errors,
+    });
+    assert.strictEqual(title, "Bad Request");
+    assert.deepStrictEqual(points, [
+      "budget.cpuMillis: Expected a positive number",
+      "Missing body",
+    ]);
+  });
+
+  it("keeps the words of a problem that the contract does not declare", () => {
+    const { title, detail } = problemOf(wire("origin", { detail: "bad origin" }));
+    assert.deepStrictEqual([title, detail], ["Title from the node", "bad origin"]);
+  });
+});

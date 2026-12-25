@@ -3,38 +3,38 @@ import { FindMyWay } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import * as Layer from "effect/Layer";
 
-import * as ConsoleSends from "#lifecycle/ConsoleSends.ts";
-import * as RunHistory from "#lifecycle/RunHistory.ts";
-import * as UnitExec from "#lifecycle/UnitExec.ts";
 import * as AlertQueries from "#ops/AlertQueries.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as HistoryQueries from "#ops/HistoryQueries.ts";
 import * as OperationQueries from "#ops/OperationQueries.ts";
 import * as TokenExpiry from "#ops/TokenExpiry.ts";
+import * as ConsoleSends from "#units/ConsoleSends.ts";
+import * as RunHistory from "#units/RunHistory.ts";
+import * as UnitExec from "#units/UnitExec.ts";
 
-import * as Access from "./Access.ts";
-import * as Alerts from "./Alerts.ts";
-import * as Auth from "./Auth.ts";
-import * as Authentication from "./Authentication.ts";
-import * as Backups from "./Backups.ts";
+import * as AccessHandlers from "./AccessHandlers.ts";
+import * as AlertsHandlers from "./AlertsHandlers.ts";
+import * as AuthHandlers from "./AuthHandlers.ts";
+import * as BackupsHandlers from "./BackupsHandlers.ts";
 import * as BodyLimits from "./BodyLimits.ts";
-import * as Builds from "./Builds.ts";
-import * as Catalog from "./Catalog.ts";
-import * as Console from "./Console.ts";
+import * as BuildsHandlers from "./BuildsHandlers.ts";
+import * as CatalogHandlers from "./CatalogHandlers.ts";
+import * as ConsoleHandlers from "./ConsoleHandlers.ts";
 import * as ConsoleStream from "./ConsoleStream.ts";
 import * as EventsStream from "./EventsStream.ts";
-import * as Files from "./Files.ts";
+import * as FilesHandlers from "./FilesHandlers.ts";
 import * as ForwardStream from "./ForwardStream.ts";
-import * as Gateway from "./Gateway.ts";
-import * as Health from "./Health.ts";
-import * as History from "./History.ts";
-import * as Operations from "./Operations.ts";
+import * as GatewayHandlers from "./GatewayHandlers.ts";
+import * as HealthHandlers from "./HealthHandlers.ts";
+import * as HistoryHandlers from "./HistoryHandlers.ts";
+import * as Security from "./HttpSecurity.ts";
+import * as OperationsHandlers from "./OperationsHandlers.ts";
 import * as PanelAssets from "./PanelAssets.ts";
-import * as Runtime from "./Runtime.ts";
-import * as Security from "./Security.ts";
-import * as Storage from "./Storage.ts";
-import * as System from "./System.ts";
-import * as Undeclared from "./Undeclared.ts";
+import * as Authentication from "./RequestAuthentication.ts";
+import * as RuntimeHandlers from "./RuntimeHandlers.ts";
+import * as StorageHandlers from "./StorageHandlers.ts";
+import * as SystemHandlers from "./SystemHandlers.ts";
+import * as Undeclared from "./UndeclaredFields.ts";
 
 /**
  * How every server serves the router. One spelling per path: `/V1/units`, `//v1/mcp` or
@@ -55,21 +55,21 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
     BodyLimits.layer,
   ).pipe(
     Layer.provide([
-      Health.layer,
-      Auth.layer({ secureCookies: Security.secureCookies(options) }),
-      Access.layer,
-      Catalog.layer,
-      Storage.layer,
-      Runtime.layer,
-      Operations.layer,
-      History.layer,
-      Alerts.layer,
-      Console.layer,
-      Gateway.layer,
-      Files.layer,
-      Backups.layer,
-      Builds.layer,
-      System.layer,
+      HealthHandlers.layer,
+      AuthHandlers.layer({ secureCookies: Security.secureCookies(options) }),
+      AccessHandlers.layer,
+      CatalogHandlers.layer,
+      StorageHandlers.layer,
+      RuntimeHandlers.layer,
+      OperationsHandlers.layer,
+      HistoryHandlers.layer,
+      AlertsHandlers.layer,
+      ConsoleHandlers.layer,
+      GatewayHandlers.layer,
+      FilesHandlers.layer,
+      BackupsHandlers.layer,
+      BuildsHandlers.layer,
+      SystemHandlers.layer,
     ]),
     Layer.provide([
       OperationQueries.layer,

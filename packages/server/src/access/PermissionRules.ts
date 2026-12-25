@@ -2,18 +2,17 @@
  * Pure evaluator on permission sets: what each action takes, where, and whether a person or a
  * token holds it. The loader reads each role and token grant as the set it holds.
  */
-import type { Access, Ids } from "@alloco/contract";
-import { Permissions, Places } from "@alloco/contract/pure";
+import { type Access, type Ids, Permissions, PermissionScopes } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
-import { covers, NODE, orgOf, type Place, projectOf, scopeOf } from "./Places.ts";
+import { covers, NODE, orgOf, type Place, projectOf, scopeOf } from "./ResolvedScopes.ts";
 
 type Permission = Permissions.PermissionId;
 type Action = Access.Action;
 
 /** A role's permissions on a place, or the permissions a token was granted there. */
-export type Grant = Places.Grant<Place>;
+export type Grant = PermissionScopes.Grant<Place>;
 
 /** What a person or a token holds. */
 export interface Holder {
@@ -21,11 +20,11 @@ export interface Holder {
 }
 
 /** Whether `holder` is a member at `target`: a grant there, above or below it. */
-export const sees = (holder: Holder, target: Place): boolean => Places.sees(holder.grants, target);
+export const sees = (holder: Holder, target: Place): boolean =>
+  PermissionScopes.sees(holder.grants, target);
 
-/** Whether `holder` holds `permission` on all of `target`, as `Places.holds` decides it. */
 export const holds = (holder: Holder, permission: Permission, target: Place): boolean =>
-  Places.holds(holder.grants, permission, target);
+  PermissionScopes.holds(holder.grants, permission, target);
 
 export type Need =
   | {
@@ -62,9 +61,8 @@ const isHanded = (need: Need): boolean => need.kind === "permission" && need.cei
 const meets = (holder: Holder, need: Need): boolean => {
   switch (need.kind) {
     case "permission":
-      // Handed out, a floor shows all of the place: seeing it from one server inside holds no such.
       return need.ceiling
-        ? Places.holdsThroughout(holder.grants, need.permission, need.place)
+        ? PermissionScopes.holdsThroughout(holder.grants, need.permission, need.place)
         : holds(holder, need.permission, need.place);
     case "volume":
       return (
@@ -90,7 +88,7 @@ const ceilingNeeds = (handed: ReadonlyArray<Grant>): ReadonlyArray<Need> =>
     Arr.filterMap(
       [...Permissions.FLOOR, ...Permissions.sorted(permissions)],
       (permission): Result.Result<Need, void> =>
-        Places.reaches(permission, place.kind)
+        PermissionScopes.reaches(permission, place.kind)
           ? Result.succeed({ kind: "permission", permission, place, ceiling: true })
           : Result.failVoid,
     ),
@@ -442,7 +440,6 @@ export const NO_TARGET: Decision = {
   cause: "target",
 };
 
-/** Places a refusal must not name, and what it says of them instead. */
 interface Hidden {
   readonly places: ReadonlyArray<Place>;
   readonly says: string;
@@ -692,7 +689,7 @@ export const organisationsAffecting = (subject: Subject): "all" | ReadonlySet<Id
 
 /** What `holder` holds on all of `place`, as the panel reckons it too. */
 export const heldOn = (holder: Holder, place: Place): ReadonlyArray<Permission> =>
-  Places.heldOn(holder.grants, place);
+  PermissionScopes.heldOn(holder.grants, place);
 
 /** What `subject` holds on the node itself, and so everywhere: a token's within its owner's. */
 export const nodePermissions = (subject: Subject): ReadonlyArray<Permission> =>

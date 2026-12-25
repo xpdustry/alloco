@@ -1,39 +1,39 @@
-/** Test harness: fake node with one unit mounting a prepared volume (exclusive/shared, optional remap). */
+/** Test harness: fake node with one unit mounting a prepared volume (exclusive/shared). */
 import { type Ids, Runtime } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
+import type { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
+import type { WorkerRunner } from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as Registries from "#catalog/Registries.ts";
-import * as CatalogVariables from "#catalog/Variables.ts";
-import type { Engine } from "#engine/Engine.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as FakeHost from "#host/FakeHost.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
+import * as CatalogVariables from "#catalog/VariableService.ts";
 import type * as Journal from "#ops/Journal.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
-import type { WorkerRunner } from "#worker/WorkerRunner.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import * as Files from "./Files.ts";
-import * as Verdicts from "./files/Verdicts.ts";
+import * as Verdicts from "./files/FileWorkerVerdicts.ts";
 import * as FileSteps from "./files/WorkerSteps.ts";
 import * as StorageLayer from "./StorageLayer.ts";
+import * as Files from "./UnitFilesService.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as VolumeRows from "./VolumeRows.ts";
-import * as Volumes from "./Volumes.ts";
+import * as Volumes from "./VolumeService.ts";
 
 export const MiB = 1024 * 1024;
 export const VOLUMES = "/srv/alloco/volumes";
@@ -45,7 +45,6 @@ export const QUIET = { exitCode: 0, logs: 'alloco-result {"status":"ok"}\n' };
 export interface NodeOptions {
   readonly softQuota?: boolean;
   readonly shareGroupGid?: number;
-  readonly usernsRemapOffset?: number;
   /** Where managed files outside a volume are kept. */
   readonly managedDir?: string;
   /** Non-final upload part size: 8 MiB, unless set. */
@@ -66,10 +65,9 @@ export interface Scene {
 /** Files and what it stands on, down to `store`: the engine, its workers and the host are left to provide. */
 export const services = <ROut, E, RIn>(
   store: Layer.Layer<ROut, E, RIn>,
-  { managedDir, usernsRemapOffset, uploadChunkBytes }: NodeOptions = {},
-) => {
-  const remap = usernsRemapOffset === undefined ? {} : { usernsRemapOffset };
-  return Files.layer({ volumesDir: VOLUMES, workerImage: WORKER, uploadChunkBytes, ...remap }).pipe(
+  { managedDir, uploadChunkBytes }: NodeOptions = {},
+) =>
+  Files.layer({ volumesDir: VOLUMES, workerImage: WORKER, uploadChunkBytes }).pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.gen(function* () {
@@ -84,7 +82,6 @@ export const services = <ROut, E, RIn>(
     Layer.provideMerge(
       StorageLayer.layer({
         volumesDir: VOLUMES,
-        ...remap,
         ...(managedDir === undefined ? {} : { managedDir }),
       }),
     ),
@@ -95,7 +92,6 @@ export const services = <ROut, E, RIn>(
     Layer.provideMerge(store),
     Layer.provideMerge(EventBus.layer()),
   );
-};
 
 const zone = (directory: string, options: NodeOptions) =>
   services(TestStore.layer(directory), options).pipe(
@@ -110,7 +106,7 @@ export const arranged = Effect.fn("TestFiles.arranged")(function* (options: Node
   const unit = yield* TestAccess.unit(project, "paper");
   const commits = yield* CommitCoordinator;
   yield* commits.commit(
-    SqlClient.SqlClient.use((sql) =>
+    WriteSql.use((sql) =>
       Effect.as(sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`, {
         result: undefined,
       }),
@@ -171,7 +167,7 @@ export const onNode = Effect.fn("TestFiles.onNode")(function* <A, E, R>(
 export const mountReadOnly = (unit: Ids.UnitId) =>
   Effect.flatMap(CommitCoordinator, (commits) =>
     commits.commit(
-      SqlClient.SqlClient.use((sql) =>
+      WriteSql.use((sql) =>
         Effect.as(sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${unit}`, {
           result: undefined,
         }),

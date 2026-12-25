@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
 import * as Ids from "./Ids.ts";
-import * as Permissions from "./pure/Permissions.ts";
+import * as Permissions from "./Permissions.ts";
 
 const org = Ids.OrgId.make("org_01h455vb4pex5vsknk084sn02q");
 const project = Ids.ProjectId.make("prj_01h455vb4pex5vsknk084sn02q");
@@ -98,12 +98,26 @@ describe("Access", () => {
   });
 
   it("refuses a scope whose kind and id disagree", () => {
+    // @ts-expect-error -- a unit scope requires a unit ID.
+    const wrongUnit: Access.UnitScope = `unit:${org}`;
+    // @ts-expect-error -- an organisation scope requires an organisation ID.
+    const wrongOrg: Access.OrgScope = `org:${unit}`;
+    // @ts-expect-error -- a project scope requires a project ID.
+    const wrongProject: Access.ProjectScope = `project:${org}`;
     assert.deepStrictEqual(
       Arr.map(
-        [`unit:${org}`, `org:${unit}`, `node:`, `person:${org}`, `org:`, `project:${project}x`],
+        [
+          wrongUnit,
+          wrongOrg,
+          wrongProject,
+          `node:`,
+          `person:${org}`,
+          `org:`,
+          `project:${project}x`,
+        ],
         isScope,
       ),
-      [false, false, false, false, false, false],
+      [false, false, false, false, false, false, false],
     );
   });
 

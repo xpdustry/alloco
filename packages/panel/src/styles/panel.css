@@ -1,0 +1,1470 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./shadcn.css";
+@import "@fontsource-variable/figtree";
+@import "./budget.css";
+@import "./dock.css";
+@import "./fileScreen.css";
+@import "./palettes.css";
+@import "./callout.css";
+
+@font-face {
+  font-family: "Paper Mono";
+  src: url("../fonts/PaperMono-Variable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* The panel is dark only: <html class="dark">. */
+@custom-variant dark (&:is(.dark *));
+/*
+ * The shell, picked on <html data-shell> before first paint (public/boot.js): phone chrome on a narrow
+ * screen or a phone on its side, the desktop sidebar otherwise. Content density reads the width
+ * (`sm:`, `lg:`, container queries) and target size reads the pointer, never the shell.
+ */
+@custom-variant phone (:where([data-shell="phone"]) &);
+@custom-variant desk (:where([data-shell="desktop"]) &);
+/* A keyboard leaves room for little more than the field (ui/viewport.ts), as on a phone on its side. */
+@custom-variant tight (:where([data-keyboard="tight"]) &);
+
+/*
+ * The default theme, Deep Obsidian: study 9's layout of surfaces (shell, page, card, popover) on warm
+ * stone neutrals, with its ok / warn / bad, its chart inks and its tones per kind, mapped once onto
+ * the variables the shadcn and ReUI components read. No component carries a colour of its own.
+ */
+:root {
+  --radius: 0.625rem;
+
+  --background: #0c0b0a;
+  --foreground: #faf8f5;
+  --card: #121110;
+  --card-foreground: #faf8f5;
+  --popover: #171615;
+  --popover-foreground: #faf8f5;
+  --primary: #faf8f5;
+  --primary-foreground: #0c0b0a;
+  --secondary: #1d1b19;
+  --secondary-foreground: #faf8f5;
+  --muted: #1d1b19;
+  --muted-foreground: #a8a29e;
+  --accent: #252320;
+  --accent-foreground: #faf8f5;
+  --destructive: #ef4444;
+  --destructive-foreground: #f87171;
+  --border: #24221f;
+  --input: #302d2a;
+  /* Focus is an ember: a crisp border-ring with a translucent halo on bordered controls. */
+  --ring: #c2703a;
+  /* A card's top edge catches the light. */
+  --card-highlight: rgb(255 244 230 / 0.045);
+
+  /* A keyboard covers the home indicator, so nothing needs to clear it then. */
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  &[data-keyboard] {
+    --safe-bottom: 0px;
+  }
+
+  /* Leave room to grab a narrow thumb without widening the painted part. */
+  --scroll-target: 11px;
+  --scroll-thumb: color-mix(in oklab, var(--foreground) 13%, transparent);
+  --scroll-hover: color-mix(in oklab, var(--foreground) 36%, transparent);
+  --scroll-drag: color-mix(in oklab, var(--foreground) 52%, transparent);
+
+  /* ReUI's status colours. */
+  --success: #22c55e;
+  --success-foreground: #4ade80;
+  --warning: #f59e0b;
+  --warning-foreground: #fbbf24;
+  --info: #38bdf8;
+  --info-foreground: #7dd3fc;
+  --invert: #faf8f5;
+  --invert-foreground: #0c0b0a;
+
+  --note: var(--muted-foreground);
+  --note-surface: color-mix(in oklab, var(--note) 8%, transparent);
+  --note-border: color-mix(in oklab, var(--note) 35%, transparent);
+  --info-surface: color-mix(in oklab, var(--info-foreground) 8%, transparent);
+  --info-border: color-mix(in oklab, var(--info-foreground) 35%, transparent);
+  --success-surface: color-mix(in oklab, var(--success-foreground) 8%, transparent);
+  --success-border: color-mix(in oklab, var(--success-foreground) 35%, transparent);
+  --warning-surface: color-mix(in oklab, var(--warning-foreground) 8%, transparent);
+  --warning-border: color-mix(in oklab, var(--warning-foreground) 35%, transparent);
+  --destructive-surface: color-mix(in oklab, var(--destructive-foreground) 8%, transparent);
+  --destructive-border: color-mix(in oklab, var(--destructive-foreground) 35%, transparent);
+  --callout-body: color-mix(in oklab, var(--foreground) 86%, transparent);
+
+  /* Study 9's graph inks: CPU, memory, disk, network in, network out. */
+  --chart-1: #fdba74;
+  --chart-2: #93c5fd;
+  --chart-3: #4ade80;
+  --chart-4: #22d3ee;
+  --chart-5: #c084fc;
+
+  --sidebar: #171615;
+  --sidebar-foreground: #d7d3cd;
+  --sidebar-primary: #faf8f5;
+  --sidebar-primary-foreground: #0c0b0a;
+  --sidebar-accent: #252320;
+  --sidebar-accent-foreground: #faf8f5;
+  --sidebar-border: #24221f;
+  --sidebar-ring: #c2703a;
+
+  /* One tone per kind of server (study 9): game, web, database, service. */
+  --tone-game: #c084fc;
+  --tone-web: #4ade80;
+  --tone-database: #818cf8;
+  --tone-service: #94a3b8;
+  /* Archives moved in or out of a volume (uploads), apart from the backups alloco takes itself. */
+  --tone-transfer: #2dd4bf;
+
+  /* Whose settings a page changes: the organisation's, the node's or your own. Muted, on labels only. */
+  --scope-org: color-mix(in oklab, #fdba74 70%, var(--muted-foreground));
+  --scope-node: color-mix(in oklab, #7dd3fc 70%, var(--muted-foreground));
+  --scope-you: color-mix(in oklab, #c084fc 70%, var(--muted-foreground));
+
+  /* Orange is for what needs attention: active fault counts, and public domain addresses. */
+  --attention: #fb923c;
+  --attention-foreground: #140d06;
+
+  /* The brand's inks for the mark, the active page's pip and Home's primary action. */
+  --brand: #fb923c;
+  --brand-green: #4ade80;
+
+  /* Addresses, as the old prototype marked them: public by domain, public on a node port; inside is muted. */
+  --addr-domain: var(--attention);
+  --addr-port: #22d3ee;
+
+  /* Shared panel motion durations (paired with `--ease-panel` in @theme). Pop is for what floats
+     over the page in place: menus, popovers, tooltips, dialogs. */
+  --duration-pop: 150ms;
+  --duration-panel: 250ms;
+  --duration-fold: 300ms;
+}
+
+@theme inline {
+  --ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Busy controls swap to a spinner only past this grace, so fast fetches and saves never blink. */
+  --animate-grace-out: grace-out 0s 120ms forwards;
+  --animate-grace-in: grace-in 0s 120ms forwards;
+  --animate-grace-spin: grace-in 0s 120ms forwards, spin 1s linear infinite;
+
+  /* Short attention burst for urgent alerts so the bell does not animate at 60 fps indefinitely. */
+  --animate-alert-ping: ping 1s cubic-bezier(0, 0, 0.2, 1) 3 forwards;
+  /* Stepped busy indicators avoid 60 fps compositor churn while a server starts or installs. */
+  --animate-busy-pulse: pulse 2s steps(4, end) infinite;
+  --animate-busy-spin: spin 1s steps(8, end) infinite;
+
+  /* What just arrived glows, then fades. Without motion it only glows, until the mark goes. */
+  --animate-landed: landed 4s ease-in;
+
+  @keyframes landed {
+    from,
+    40% {
+      background-color: color-mix(in oklab, var(--brand) 28%, transparent);
+    }
+  }
+  @keyframes grace-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes grace-in {
+    to {
+      opacity: 1;
+    }
+  }
+
+  --font-sans: "Figtree Variable", "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Paper Mono", ui-monospace, monospace;
+
+  /* Screen headings: between Figtree's semibold and bold, drawn in a touch. */
+  --font-weight-heading: 650;
+  --tracking-heading: -0.012em;
+
+  /* The prototype's text-[0.6875rem] (level steps, small badges), named so it stays on the theme. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  /* Use the brighter ink for every text variant, keeping fills and borders saturated. */
+  --text-color-destructive: var(--destructive-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-invert: var(--invert);
+  --color-invert-foreground: var(--invert-foreground);
+  --color-note: var(--note);
+  --color-note-surface: var(--note-surface);
+  --color-note-border: var(--note-border);
+  --color-info-surface: var(--info-surface);
+  --color-info-border: var(--info-border);
+  --color-success-surface: var(--success-surface);
+  --color-success-border: var(--success-border);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-border: var(--warning-border);
+  --color-destructive-surface: var(--destructive-surface);
+  --color-destructive-border: var(--destructive-border);
+  --color-callout-body: var(--callout-body);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-tone-game: var(--tone-game);
+  --color-tone-web: var(--tone-web);
+  --color-tone-database: var(--tone-database);
+  --color-tone-service: var(--tone-service);
+  --color-tone-transfer: var(--tone-transfer);
+  --color-scope-org: var(--scope-org);
+  --color-scope-node: var(--scope-node);
+  --color-scope-you: var(--scope-you);
+  --color-attention: var(--attention);
+  --color-attention-foreground: var(--attention-foreground);
+  --color-brand: var(--brand);
+  --color-brand-green: var(--brand-green);
+  --color-addr-domain: var(--addr-domain);
+  --color-addr-port: var(--addr-port);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  html {
+    color-scheme: dark;
+  }
+  /* The body is the shell's colour, so overscrolling past the page shows the frame, not the page. */
+  body {
+    @apply bg-sidebar font-sans text-foreground antialiased;
+    letter-spacing: 0.004em;
+  }
+  .font-mono,
+  code,
+  pre,
+  kbd {
+    letter-spacing: 0;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  /* A field scrolled clear of the keyboard keeps its label or hint in sight. */
+  :where([data-keyboard]) :focus {
+    scroll-margin-block: 2rem;
+  }
+  :where([data-keyboard="tight"]) :focus {
+    scroll-margin-block: 0.25rem;
+  }
+  /* Firefox draws its spin buttons over a narrow box's digits; arrow keys still step the value. */
+  input[type="number"] {
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  /* The editor, text fields, page and other native scrollers share the overlay thumb.
+     Leave touch and high-contrast scrollbars to the platform. */
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      ::-webkit-scrollbar {
+        width: var(--scroll-target);
+        height: var(--scroll-target);
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        border: 4px solid transparent;
+        border-radius: 9999px;
+        background: var(--scroll-thumb) padding-box;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        border-width: 3px;
+        background-color: var(--scroll-hover);
+      }
+      ::-webkit-scrollbar-thumb:active {
+        background-color: var(--scroll-drag);
+      }
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+    }
+    @supports not selector(::-webkit-scrollbar) {
+      * {
+        scrollbar-width: thin;
+      }
+      html {
+        scrollbar-color: var(--scroll-thumb) transparent;
+      }
+    }
+  }
+
+  [data-slot="scroll-area-thumb"] {
+    border: 4px solid transparent;
+    border-radius: 9999px;
+    background: var(--scroll-thumb) padding-box;
+  }
+  [data-slot="scroll-area-scrollbar"]:hover [data-slot="scroll-area-thumb"] {
+    border-width: 3px;
+    background-color: var(--scroll-hover);
+  }
+  [data-slot="scroll-area-scrollbar"] [data-slot="scroll-area-thumb"]:active {
+    border-width: 3px;
+    background-color: var(--scroll-drag);
+  }
+  @media (forced-colors: active) {
+    [data-slot="scroll-area-thumb"] {
+      forced-color-adjust: none;
+      --scroll-thumb: CanvasText;
+      --scroll-hover: CanvasText;
+      --scroll-drag: CanvasText;
+    }
+  }
+}
+
+/* The system removes shadows and fills, including the only visible part of each server link. */
+@media (forced-colors: active) {
+  [data-slot="card"],
+  [data-usage-bar] {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  [data-health],
+  [data-usage-bar] > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  :where(a) [data-health] {
+    background: LinkText;
+  }
+  [data-health="idle"] {
+    background: Canvas;
+    border: 1px solid GrayText;
+  }
+  [data-health="warn"],
+  [data-health="danger"] {
+    background: Highlight;
+    border: 1px dashed HighlightText;
+  }
+  [data-sidebar="menu-button"] svg {
+    color: LinkText;
+  }
+  button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    color: SelectedItemText;
+    background: SelectedItem;
+    border-color: SelectedItem;
+  }
+  [data-slot="input-group"]:has(input:focus-visible),
+  :is(input, textarea, select):not([data-slot="input-group-control"]):focus-visible,
+  :is(a, button, [role="button"]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+/* Focus is a soft ember halo everywhere: bordered controls add their crisp border-ring on top. */
+@utility focus-ring {
+  @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35;
+}
+@utility focus-ring-inset {
+  @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:ring-inset;
+}
+@utility copy-value {
+  @apply touch-target relative z-2 inline-flex min-w-0 items-start gap-1 rounded-md px-1 text-left align-middle font-mono text-xs tracking-tight pointer-coarse:select-none;
+  @apply cursor-copy focus-ring hover:bg-muted focus-visible:bg-muted motion-safe:transition-colors;
+  margin: var(--copy-rise, 0px) -0.25rem;
+  max-width: calc(100% + 0.5rem);
+  min-height: var(--copy-room, 1.5rem);
+  padding-block: calc((var(--copy-room, 1.5rem) - 1rem) / 2);
+  &:has(> svg:only-child) {
+    @apply w-6 justify-center;
+  }
+  &[data-framed] {
+    @apply mx-0 w-full max-w-full border border-border bg-background p-2 hover:bg-muted;
+  }
+}
+/* A bare icon that ends a row: its glyph, not its hover paint, stops where the row's text would. */
+@utility ends-row {
+  @apply translate-x-[calc(50%-0.5rem)];
+}
+/* Unfolds the value beside it. On touch its own width is its hit area, so neither covers the other. */
+@utility copy-unfold {
+  @apply touch-target relative z-2 inline-flex w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:w-11;
+  height: var(--copy-room, 1.5rem);
+  margin: var(--copy-rise, 0px) 0 var(--copy-rise, 0px) 0.25rem;
+  @apply translate-x-(--unfold-end,0px);
+}
+/* Where an unfolding value ends the row, its chevron ends where the text would. */
+@utility unfold-ends {
+  --unfold-end: calc(50% - 0.4375rem);
+}
+@utility copy-room {
+  @media (pointer: coarse) {
+    --copy-room: 2.75rem;
+  }
+}
+/* Takes 20px of a dense line for its 24px paint, except where a `copy-room` gives it 44px. */
+@utility copy-tight {
+  --copy-rise: min(0px, var(--copy-room, 0px) - 0.125rem);
+}
+/* The active page's pip, on a sidebar entry's left edge (used as `before:pip`). */
+@utility pip {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  height: 1rem;
+  width: 2.5px;
+  translate: 0 -50%;
+  border-radius: calc(infinity * 1px);
+  background-color: var(--brand);
+}
+/* A button's label keeps the button's own spacing between its icon and text. */
+@utility gap-inherit {
+  gap: inherit;
+}
+
+/* The part of the screen a soft keyboard leaves visible (ui/viewport.ts), else all of it. */
+@utility visible-frame {
+  position: fixed;
+  top: var(--vv-top, 0px);
+  height: var(--vv-height, 100dvh);
+  @apply follows-keyboard;
+}
+/* Rises with a keyboard that says its height as it starts to open (ui/viewport.ts), faster than it so
+   the field stays above it. Elsewhere the height only arrives once the keyboard is up: no delay then. */
+@utility follows-keyboard {
+  @media (prefers-reduced-motion: no-preference) {
+    :where([data-shell="phone"][data-keyboard-follows]) & {
+      transition: height var(--duration-panel) var(--ease-panel);
+    }
+  }
+}
+
+/* A phone on its side keeps its content clear of the notch and rounded corners. */
+@utility px-safe {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@utility pb-safe-2 {
+  padding-bottom: calc(0.5rem + var(--safe-bottom));
+}
+
+@utility pt-safe-3 {
+  padding-top: calc(0.75rem + env(safe-area-inset-top));
+}
+
+/* A name and its value: the names share a column as wide as the longest, up to a cap. */
+@utility grid-cols-fields {
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
+@utility grid-cols-label-value {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+/* A run: how it ended, when it ran, its logs, which take the same room whether there are any. */
+@utility grid-cols-run {
+  grid-template-columns: minmax(0, 1fr) auto 5.5rem;
+}
+/* A legend a phone reads in two columns. */
+@utility grid-cols-legend {
+  grid-template-columns: repeat(2, minmax(0, max-content));
+}
+/* Keep each server reachable, even when a project needs several rows. */
+@utility grid-health {
+  grid-template-columns: repeat(auto-fit, minmax(1rem, 1fr));
+}
+/* Behind an image that may be transparent: a quiet checkerboard in the surface's own ink. */
+@utility checkerboard {
+  background-color: var(--background);
+  background-image: repeating-conic-gradient(
+    color-mix(in oklab, var(--foreground) 7%, transparent) 0 25%,
+    transparent 0 50%
+  );
+  background-size: 1rem 1rem;
+}
+/* Files: the collapsible explorer rail beside the pane on split widths. */
+@utility files-explorer {
+  --explorer-width: clamp(14rem, 26cqi, 17rem);
+
+  @container files (width >= 36rem) {
+    width: var(--explorer-width);
+    /* Not eased as the width is: a shrinking window never squeezes the pane, not even for a moment. */
+    max-width: max(14rem, 100cqi - 22rem);
+    overflow: hidden;
+    visibility: visible;
+    transition:
+      width var(--duration-panel) var(--ease-panel),
+      visibility 0s linear;
+
+    & > [data-slot="explorer-inner"] {
+      width: var(--explorer-width);
+    }
+
+    &[data-state="closed"] {
+      width: 0;
+      pointer-events: none;
+      visibility: hidden;
+      transition:
+        width var(--duration-panel) var(--ease-panel),
+        visibility 0s linear var(--duration-panel);
+    }
+    /* Its edge is in hand, by pointer or by key: the width follows at once. */
+    &:has(+ [role="separator"]:is(:focus, [data-dragging])) {
+      transition: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    &[data-state="closed"] {
+      transition: none;
+    }
+  }
+}
+/*
+ * The explorer's edge, dragged to resize it. Its margins take back its width, so it lies over the
+ * border it moves, mostly on the pane's side: the tree's scrollbar ends at that border.
+ */
+@utility explorer-edge {
+  @apply relative z-10 -mr-[5px] -ml-1 w-[9px] shrink-0 cursor-col-resize touch-none outline-none select-none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0 5px 0 2px;
+    @apply rounded-full bg-ring opacity-0 transition-opacity;
+  }
+  &:hover::after,
+  &[data-dragging]::after,
+  &:focus-visible::after {
+    opacity: 1;
+  }
+
+  /*
+   * A finger gets a grip halfway down instead of the whole edge, which would take the taps of the
+   * buttons beside it. It leans over the tree, whose rows answer along their whole width.
+   */
+  @media (pointer: coarse) {
+    @apply -mr-2 -ml-9 h-22 w-11 self-center;
+
+    &::after {
+      inset: 1.5rem calc(0.5rem - 1.5px) 1.5rem auto;
+      width: 4px;
+      background-color: var(--muted-foreground);
+    }
+    &:not(:hover, [data-dragging], :focus-visible)::after {
+      opacity: 0.6;
+    }
+  }
+}
+/* In narrow tables the column headers double as a compact sort bar. */
+/* What names the columns of a table or a list: one height everywhere, whether they sort or not. */
+@utility column-head {
+  /* On touch, 44px controls and the rule under them, so it lines up with a pane's head beside it. */
+  @apply h-9 text-xs font-medium text-muted-foreground pointer-coarse:h-11.25;
+}
+@utility compact-sort {
+  &,
+  & > tbody {
+    display: block;
+  }
+  & > thead {
+    @apply sticky top-screen z-10 block;
+  }
+  & > thead > tr {
+    /* Same height as an uncompacted header, rule included, so it lines up with a pane beside it. */
+    @apply flex h-9 items-center gap-1 border-b bg-card phone:h-auto phone:justify-between phone:px-2 phone:in-[[data-panel-page]]:bg-background;
+  }
+  & > thead > tr::before {
+    @apply pl-3 text-xs text-muted-foreground;
+    content: "Sort by";
+  }
+  /* A variant can't follow a pseudo-element in @apply. */
+  :where([data-shell="phone"]) & > thead > tr::before {
+    display: none;
+  }
+  & th {
+    @apply flex h-full w-auto items-center px-2 after:hidden phone:h-11;
+  }
+  & th button {
+    @apply h-8 min-h-0 flex-row rounded-md;
+  }
+  /* On touch the whole header cell is the target, so it grows to 44 px while the button keeps its paint. */
+  @media (pointer: coarse) {
+    & > thead > tr {
+      height: auto;
+    }
+    & th {
+      height: 2.75rem;
+    }
+  }
+  /* The sticky column header is the target. Keep the hover surface inset. */
+  & th button::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+}
+/* A rule under a scrolling strip, drawn inside its box: the strip clips at its padding edge, and what sits on the rule (a tab's indicator) must cover it there, which a border would not allow. */
+@utility rule-below {
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+/* A rule just past a cell's right or bottom edge, where a missing neighbour would have drawn its border. */
+@utility rule-after-x {
+  box-shadow: 1px 0 0 var(--border);
+}
+@utility rule-after-y {
+  box-shadow: 0 1px 0 var(--border);
+}
+/* A scrolling list fades out over its last 2 rem towards an edge that more of it lies beyond. */
+@utility fade-above {
+  mask-image: linear-gradient(to bottom, transparent, black 2rem);
+}
+@utility fade-below {
+  mask-image: linear-gradient(to top, transparent, black 2rem);
+}
+@utility fade-both {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 2rem,
+    black calc(100% - 2rem),
+    transparent
+  );
+}
+/* The same on a ScrollArea's viewport, which says how far it can scroll: the fade grows with it. */
+@utility fade-scroll {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black min(2rem, var(--scroll-area-overflow-y-start, 0px)),
+    black calc(100% - min(2rem, var(--scroll-area-overflow-y-end, 0px))),
+    transparent
+  );
+}
+/* A token's grants: where, then what, the place giving way first on a narrow row. */
+@utility grid-cols-grant-summary {
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
+/* Builds stack the Git ref under the repository until both fit side by side. */
+@utility grid-cols-build-details {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+@utility grid-cols-build {
+  grid-template-columns: 1.75rem minmax(0, 1fr) auto 1rem;
+}
+@utility grid-cols-build-medium {
+  grid-template-columns: 1.75rem minmax(0, 1fr) 6.5rem 5.5rem 5.5rem 1rem;
+}
+@utility grid-cols-build-wide {
+  grid-template-columns: 1.75rem minmax(0, 1.25fr) minmax(0, 1fr) 6.5rem 5.5rem 5.5rem 1rem;
+}
+/* Shared tracks for volume names, mounts, disk usage, backup policies and actions. */
+@utility grid-cols-volume {
+  grid-template-columns:
+    minmax(0, 1fr) minmax(0, 1.15fr) minmax(10rem, 1.1fr)
+    minmax(9rem, 0.9fr) 1.75rem;
+}
+/* What stopped servers keep, as Strawhat draws what is set aside. */
+@utility bg-hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--muted-foreground) 45%, transparent) 0 1.5px,
+    transparent 1.5px 5px
+  );
+}
+
+/* A port range: its ports, how full, how many used, release. */
+@utility grid-cols-range {
+  grid-template-columns: 9rem minmax(0, 1fr) auto 2rem;
+}
+@utility grid-cols-range-phone {
+  grid-template-columns: minmax(0, 1fr) auto 2rem;
+}
+
+/* A file in the Files pane, its managed keys beside it. */
+@utility grid-cols-keys {
+  grid-template-columns: minmax(0, 1fr) 20rem;
+}
+/* Or under it, sharing the card's height: the editor keeps 20 rem, the keys take what they need of the rest. */
+@utility grid-rows-keys {
+  grid-template-rows: minmax(20rem, 1fr) minmax(0, auto);
+}
+
+@utility grid-cols-activity {
+  grid-template-columns: 1.75rem minmax(0, 1fr) 1rem;
+}
+@utility grid-cols-activity-wide {
+  grid-template-columns: 1.75rem minmax(0, 1fr) clamp(7rem, 15cqw, 10.5rem) 2.5rem 1rem;
+}
+/* A group of activity: a second tile peeks out from behind the first. */
+@utility tile-stack {
+  box-shadow:
+    3px 3px 0 0 var(--color-card),
+    3px 3px 0 1px var(--color-input);
+}
+/* Every piece of the rail is a border: a 1px box and a 1px border differ in width on a scaled screen. */
+/* Fork once off the event rail. Connect dots on the first line of each step,
+   even when the previous label or status wraps. */
+@utility activity-branch {
+  @apply relative py-1.5 pl-5;
+  &:first-child::before {
+    content: "";
+    @apply absolute top-0 left-0 size-4 rounded-bl-xl border-b border-l border-input;
+  }
+  &:not(:last-child)::after {
+    content: "";
+    @apply absolute top-6 -bottom-2 left-6 border-l border-input;
+  }
+}
+
+@utility grid-cols-new-port {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+@utility grid-cols-volume-detail {
+  grid-template-columns: 6rem minmax(0, 1fr);
+}
+@utility grid-cols-volume-phone {
+  grid-template-columns: minmax(0, 1fr) 2rem;
+}
+
+@utility toast-viewport {
+  position: fixed;
+  /* The browser places a popover itself, as a bordered box that clips what it holds. */
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: none;
+  z-index: 50;
+  right: 1rem;
+  /* Clear of whatever stands at the foot of the screen (dock.css). */
+  bottom: calc(
+    max(1rem, var(--frame) + var(--floor) + 0.75rem) + var(--kb, 0px) + var(--safe-bottom)
+  );
+  width: min(22rem, calc(100vw - 2rem));
+  @variant phone {
+    right: calc(50% - min(11rem, 50vw - 1rem));
+    /* The foot is where one types while the keyboard is up, so stand over the header instead. */
+    [data-keyboard] & {
+      bottom: calc(100% - var(--vv-top, 0px) - 4.5rem);
+      transition: none;
+    }
+    /* A tight frame holds little more than the field. The toast waits for the keyboard to go. */
+    [data-keyboard="tight"] & {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transition: bottom 200ms var(--ease-panel);
+  }
+}
+@utility toast-root {
+  --gap: 0.625rem;
+  --peek: 0.625rem;
+  --scale: max(0, 1 - var(--toast-index) * 0.05);
+  --shrink: calc(1 - var(--scale));
+  --height: var(--toast-frontmost-height, var(--toast-height));
+  --offset-y: calc(
+    var(--toast-offset-y) * -1 - var(--toast-index) * var(--gap) + var(--toast-swipe-movement-y)
+  );
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: calc(1000 - var(--toast-index));
+  width: 100%;
+  height: var(--height);
+  transform-origin: bottom center;
+  transform: translateX(var(--toast-swipe-movement-x))
+    translateY(
+      calc(
+        var(--toast-swipe-movement-y) - var(--toast-index) * var(--peek) - var(--shrink) *
+          var(--height)
+      )
+    )
+    scale(var(--scale));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background-color: var(--popover);
+  background-clip: padding-box;
+  color: var(--popover-foreground);
+  box-shadow:
+    0 10px 30px -10px rgb(0 0 0 / 0.7),
+    0 2px 6px rgb(0 0 0 / 0.35);
+  user-select: none;
+  transition:
+    transform 0.45s var(--ease-panel),
+    opacity 0.45s,
+    height 0.15s;
+
+  /* Bridges the gap between fanned-out toasts, so the deck stays hovered between them. */
+  &::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    left: 0;
+    width: 100%;
+    height: calc(var(--gap) + 1px);
+  }
+  &[data-expanded] {
+    height: var(--toast-height);
+    transform: translateX(var(--toast-swipe-movement-x)) translateY(var(--offset-y));
+  }
+  &[data-starting-style] {
+    opacity: 0;
+    transform: translateY(150%);
+  }
+  &[data-ending-style],
+  &[data-limited] {
+    opacity: 0;
+  }
+  &[data-ending-style]:not([data-limited]):not([data-swipe-direction]) {
+    transform: translateY(150%);
+  }
+  &[data-ending-style][data-swipe-direction="right"] {
+    transform: translateX(calc(var(--toast-swipe-movement-x) + 150%)) translateY(var(--offset-y));
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: opacity 0.15s;
+
+    &[data-starting-style],
+    &[data-ending-style]:not([data-swipe-direction]) {
+      transform: none;
+    }
+  }
+}
+/* A toast behind the front one shows only its edge until the deck fans out. */
+@utility toast-content {
+  overflow: hidden;
+  transition: opacity 0.25s;
+  &[data-behind] {
+    pointer-events: none;
+    opacity: 0;
+  }
+  &[data-expanded] {
+    pointer-events: auto;
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+/* Keep one line in the flow while the full value unfolds. Both layers share the same baseline. */
+.value-disclosure {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  /* The first line is the padding, so only the lines after it unfold. */
+  padding-top: 1rem;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--duration-fold) var(--ease-panel);
+
+  > span {
+    transition: opacity 0.15s var(--ease-panel);
+  }
+  > :last-child {
+    margin-top: -1rem;
+    opacity: 0;
+  }
+  &[data-open] {
+    grid-template-rows: 1fr;
+    > :first-child {
+      opacity: 0;
+      /* A drag over the first line selects the value under it. */
+      pointer-events: none;
+    }
+    > :last-child {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    > span {
+      transition: none;
+    }
+  }
+}
+
+[data-slot="disclosure-panel"],
+[data-slot="accordion-content"] {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  /* The panel alone cuts: a part of a fraction would cut its content shorter still. */
+  align-items: start;
+  overflow-y: clip;
+  transition:
+    grid-template-rows var(--duration-fold) var(--ease-panel),
+    opacity 0.2s var(--ease-panel);
+  &[data-starting-style],
+  &[data-ending-style] {
+    pointer-events: none;
+    grid-template-rows: minmax(0, 0fr);
+    opacity: 0;
+  }
+  > div {
+    overflow: hidden;
+  }
+  /* Leave room beside form fields for their focus and validation rings, including in WebKit.
+     Match visible field components, never a select's offscreen form input. */
+  > div:has(
+      > * > :only-child :is([data-slot="input"], [data-slot="input-group"], [data-slot="textarea"])
+    ) {
+    margin-inline: -4px;
+    padding-inline: 4px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+/* A fold waits on one line, so it only ever grows. */
+[data-slot="fold"] [data-slot="waiting"] {
+  padding: 0.5rem;
+}
+
+@layer components {
+  [data-slot="alloco-logo"] {
+    --logo-h: 1.5rem;
+    /* The tail's slide: o2's right ink ends behind the A's slope at its own top. */
+    --dx: -198.41;
+    --ease-open: var(--ease-panel);
+    --ease-width: var(--ease-panel);
+    --ease-close: cubic-bezier(0.4, 0, 0.2, 1);
+    position: relative;
+    display: block;
+    flex: none;
+    height: var(--logo-h);
+    width: var(--logo-h);
+    transition: width 220ms var(--ease-close);
+
+    & svg {
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline-start: 0;
+      display: block;
+      height: var(--logo-h);
+      width: calc(var(--logo-h) * 246 / 64);
+      overflow: visible;
+      pointer-events: none;
+    }
+    & [data-part="tail"] {
+      transform: translateX(calc(var(--dx) * 1px));
+      opacity: 0;
+      transition:
+        transform 220ms var(--ease-close),
+        opacity 90ms ease-in 130ms;
+    }
+  }
+  [data-slot="alloco-logo"][data-open="true"] {
+    width: calc(var(--logo-h) * 246 / 64);
+    transition: width 380ms var(--ease-width);
+
+    & [data-part="tail"] {
+      transform: translateX(0);
+      opacity: 1;
+      transition:
+        transform 420ms var(--ease-open),
+        opacity 120ms ease-out;
+    }
+  }
+  /* Springs (the open one overshoots 4.6 %), where the browser can draw them. */
+  @supports (transition-timing-function: linear(0, 1)) {
+    [data-slot="alloco-logo"] {
+      --ease-open: linear(
+        0,
+        0.0959,
+        0.2994,
+        0.522,
+        0.7159,
+        0.862,
+        0.959,
+        1.0147,
+        1.0401,
+        1.046,
+        1.041,
+        1.0315,
+        1.0213,
+        1.0125,
+        1.0059,
+        1.0016,
+        0.9992,
+        0.9981,
+        0.9979,
+        0.9981,
+        1
+      );
+      --ease-width: linear(
+        0,
+        0.0584,
+        0.1865,
+        0.336,
+        0.4807,
+        0.6077,
+        0.7125,
+        0.7952,
+        0.8582,
+        0.9047,
+        0.938,
+        0.9612,
+        0.9769,
+        0.9872,
+        0.9937,
+        0.9976,
+        0.9998,
+        1.001,
+        1.0014,
+        1.0015,
+        1
+      );
+      --ease-close: linear(
+        0,
+        0.0474,
+        0.1523,
+        0.2771,
+        0.4012,
+        0.5145,
+        0.6126,
+        0.6948,
+        0.762,
+        0.816,
+        0.8587,
+        0.8922,
+        0.9182,
+        0.9381,
+        0.9534,
+        0.9651,
+        0.9739,
+        0.9805,
+        0.9855,
+        0.9892,
+        1
+      );
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-slot="alloco-logo"],
+    [data-slot="alloco-logo"][data-open="true"] {
+      transition: none;
+
+      & [data-part="tail"] {
+        transform: none;
+        transition: opacity 140ms linear;
+      }
+    }
+  }
+}
+
+/* A dialog centred in what a soft keyboard leaves visible, on a phone and a tablet alike. */
+@utility visible-dialog {
+  top: calc(var(--vv-top, 0px) + var(--vv-height, 100dvh) * var(--dialog-at, 0.5));
+  max-height: calc(var(--vv-height, 100dvh) * var(--dialog-share, 0.92));
+}
+/* Search hangs from a third down instead, so its field holds still as results come and go. */
+@utility visible-palette {
+  --dialog-at: calc(1 / 3);
+  --dialog-share: 0.6;
+}
+/* A tile takes its colour from where it stands: a settings page is tinted by whose it is. */
+@utility tile-ink {
+  color: var(--tile, var(--muted-foreground));
+  background-color: color-mix(in oklab, var(--tile, var(--muted-foreground)) 14%, transparent);
+}
+[data-scope="org"] {
+  --tile: var(--scope-org);
+}
+[data-scope="node"] {
+  --tile: var(--scope-node);
+}
+[data-scope="you"] {
+  --tile: var(--scope-you);
+}
+/* A phone gives a console, a log or a file the whole width: past the page's gutter, without a frame. */
+@utility pane-bleed {
+  --surface: var(--background);
+  @apply -mx-(--page-gutter,0px) rounded-none border-b bg-background ring-0 inset-shadow-none;
+}
+/* A phone keeps the title of a long group of settings in view while its rows go by. */
+@utility group-titles-stick {
+  @variant phone {
+    & [data-slot="group-head"] {
+      @apply sticky top-screen z-10 -mx-(--page-gutter) -my-2 bg-background px-(--page-gutter) py-2;
+    }
+    /* One heading sticks there: a table's scrolls away under its group's. */
+    & th {
+      @apply relative top-auto z-0;
+    }
+  }
+}
+/* What an editor sits on: a card, unless an ancestor says otherwise. */
+@layer components {
+  [data-slot="dialog-content"],
+  [data-slot="sheet-content"] {
+    --surface: var(--popover);
+  }
+}
+/*
+ * Text scrolls under an editor's sticky line numbers, so its paper and gutter are both opaque.
+ * Mixed in sRGB, as the browser composites the translucent fields around it.
+ */
+@utility editor-paper {
+  --editor-paper: color-mix(
+    in srgb,
+    var(--input) var(--editor-tint, 30%),
+    var(--surface, var(--card))
+  );
+  --editor-gutter: color-mix(in srgb, var(--muted) 30%, var(--editor-paper));
+  background-color: var(--editor-paper);
+}
+/* The surface's own colour, for an editor that fills a card rather than standing in it as a field. */
+@utility editor-plain {
+  --editor-tint: 0%;
+}
+/*
+ * Target size follows the input, never the width (Apple's 44 pt, WCAG 2.2 SC 2.5.8). A coarse
+ * primary pointer paints 44px controls: the primitives carry `pointer-coarse:` sizes. Where the
+ * paint stays smaller, this transparent extension gives the control its 44px hit area. Reserve space
+ * in the layout around it. A laptop whose trackpad comes first is a desktop, touchscreen or not.
+ */
+/* Text that links: transparent padding takes the taps around it without moving the line. */
+@utility touch-pad {
+  @media (pointer: coarse) {
+    padding-block: calc((2.75rem - 1lh) / 2);
+    margin-block: calc((1lh - 2.75rem) / 2);
+  }
+}
+/* A list as tall as its `--rows`, up to 20rem, whichever of them are folded or filtered out. */
+@utility rows-height {
+  --row: 2.25rem;
+  height: clamp(8rem, calc(var(--rows) * var(--row) + 0.625rem), 20rem);
+  @media (pointer: coarse) {
+    --row: 2.75rem;
+  }
+}
+
+@utility touch-target {
+  @media (pointer: coarse) {
+    position: relative;
+    &::before {
+      content: "";
+      position: absolute;
+      min-width: 2.75rem;
+      min-height: 2.75rem;
+      width: 100%;
+      height: 100%;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+/* Compact toolbar controls can keep a 32px paint box. Reserve the rest of the
+   44px target in the row, including 6px on either side of square icons. */
+@layer components {
+  @media (pointer: coarse) {
+    [data-compact-control="toolbar-icon"] {
+      margin: 0.375rem;
+      /* At the end of a row, the card's own margin is that room. */
+      &.ends-row {
+        margin-inline-end: 0;
+      }
+    }
+    [data-compact-control="toolbar"] {
+      min-width: 2.75rem;
+      margin-block: 0.375rem;
+    }
+  }
+  [data-compact-control] {
+    @apply touch-target;
+  }
+}
+/* Only icon groups can rely on the space reserved around every control. */
+/*
+ * A pane's bar: one height on every tab, so its divider holds still between them.
+ * A mouse keeps 48px, even beside a touchscreen; touch-first screens and phones use 56px to clear 44px controls.
+ */
+:root {
+  --header-bar: 3rem;
+  @media (width < 48rem), (pointer: coarse) {
+    --header-bar: 3.5rem;
+  }
+}
+@utility header-bar {
+  min-height: var(--header-bar);
+  /* The room beside a 32px control is the room above it, below it and between the rows of a bar that wraps. */
+  --bar-air: calc((var(--header-bar) - 2rem) / 2);
+  row-gap: var(--bar-air);
+  /* Its border takes a pixel of its height. */
+  padding-block: calc(var(--bar-air) - 0.5px);
+  padding-inline: var(--bar-air);
+  /* A touch-first screen grows the bar to 56px, so a 44px hit area keeps 6px of air. */
+  @media (pointer: coarse) {
+    row-gap: 0;
+    padding-block: calc(0.375rem - 0.5px);
+    /* Its compact controls bring 6px of their own, which makes 12px beside them, as above them. */
+    padding-inline: 0.375rem;
+    & > :not([data-compact-control]):first-child {
+      margin-inline-start: 0.375rem;
+    }
+    & > [data-compact-control="toolbar"]:first-child {
+      margin-inline-start: 0.375rem;
+    }
+  }
+}
+/*
+ * Paint by role, hit by input. In a chrome bar (the app header and what stands above a card) a touch-first
+ * screen paints controls at 36px and their 44px hit areas fit the 56px bar. Compact toolbar controls
+ * keep 32px, as do the fields beside them in a pane's bar; rows, fields and buttons elsewhere paint 44px.
+ */
+@layer utilities {
+  @media (pointer: coarse) {
+    :is([data-chrome-bar], [data-slot="group-head"])
+      :is(
+        [data-slot="button"]:not([data-compact-control]),
+        [data-slot="select-trigger"]:not([data-compact-control]),
+        [data-slot="dropdown-menu-trigger"]:not([data-compact-control]),
+        [data-slot="input-group"],
+        [data-slot="input"]
+      ) {
+      height: 2.25rem;
+    }
+    /* They reserve the rest of their 44px like the icons beside them, so every row of a bar is as tall. */
+    .header-bar
+      :is(
+        [data-slot="button"]:not([data-compact-control], [data-slot="input-group"] *),
+        .pills-track,
+        [data-slot="select-trigger"]:not([data-compact-control]),
+        [data-slot="dropdown-menu-trigger"]:not([data-compact-control]),
+        [data-slot="input-group"],
+        [data-slot="input"]
+      ) {
+      height: 2rem;
+      margin-block: 0.375rem;
+    }
+    /* What a field or a track holds fits inside its 32px; its hit area still reaches out. */
+    .header-bar [data-slot="input-group"] [data-slot="button"] {
+      width: 1.75rem;
+      height: 1.75rem;
+    }
+    .header-bar .pills-track > button {
+      height: 1.625rem;
+    }
+  }
+}
+/* All of a wrapping row but its two actions, so nothing else shares their line. */
+@utility basis-beside-actions {
+  flex-basis: calc(100% - 7rem);
+}
+/* A page's groups, spaced by a gap its tabs can read. */
+@utility page-gap-* {
+  --page-gap: --spacing(--value(integer));
+  --page-tab-margin: calc(1rem - var(--page-gap));
+  gap: var(--page-gap);
+}
+/* Four choices a narrow row cannot hold in one line stand two by two, not three and one. */
+@utility pills-track {
+  display: inline-flex;
+  @container row (width < 24rem) {
+    &:has(> :nth-child(4):last-child) {
+      display: grid;
+      width: 100%;
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+}
+/* A table's outer cells start and end where a card's other rows do. No weight, so a row may restate it. */
+@utility cell-inset {
+  padding-inline: 0.75rem;
+  &:where(:first-child) {
+    padding-left: 1rem;
+  }
+  &:where(:last-child) {
+    padding-right: 1rem;
+  }
+}
+/* A phone's page margin. What fills the width, such as a pane, reads it to step back over it. */
+@utility page-gutter {
+  --page-gutter: 1rem;
+  padding: 1rem var(--page-gutter) 0;
+}
+/* What sticks inside a screen stops below its header (ui/screenHeader.css). */
+@utility top-screen {
+  top: var(--screen-top, 0px);
+}
+@utility scroll-mt-screen {
+  scroll-margin-top: var(--screen-top, 0px);
+}
+/* A pane that scrolls on its own: the screen's header never reaches into it. */
+@utility own-scroller {
+  --screen-top: 0px;
+}
+/* The node's log toolbar, which takes two rows on a phone. Its day headings stop right below it. */
+@utility log-bar {
+  @variant phone {
+    height: 6.25rem;
+    align-content: center;
+  }
+  @variant tight {
+    height: var(--header-bar);
+    & > :not(form) {
+      display: none;
+    }
+  }
+}
+@utility top-log-bar {
+  top: calc(var(--screen-top, 0px) + var(--header-bar));
+  @variant phone {
+    top: calc(var(--screen-top, 0px) + 6.25rem);
+  }
+  @variant tight {
+    top: calc(var(--screen-top, 0px) + var(--header-bar));
+  }
+}
+/* A section's link: a chip in the phone's header bar, a tab on the desktop. */
+@utility section-link {
+  @variant phone {
+    height: 2.25rem;
+  }
+  @variant desk {
+    height: 2rem;
+    @media (pointer: coarse) {
+      height: 2.75rem;
+    }
+  }
+}
+/* The section tabs sit 16px from what is above and below them, whatever the page's gap. */
+@utility page-tabs {
+  @variant desk {
+    height: 2rem;
+    margin-block: var(--page-tab-margin, 0px);
+    @media (pointer: coarse) {
+      height: 2.75rem;
+    }
+  }
+}
+@utility toolbar-icons {
+  align-items: center;
+  gap: 0.25rem;
+  @media (pointer: coarse) {
+    gap: 0;
+  }
+}
+@utility mobile-dock {
+  padding-top: 0.5625rem;
+  padding-bottom: max(0.625rem, var(--safe-bottom));
+}
+
+@utility wizard-footer {
+  @apply tight:not-focus-within:hidden;
+  @apply sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm phone:mobile-dock desk:px-3 desk:py-2.5 desk:@md/wizard:px-5;
+  & > button {
+    @apply touch-target;
+  }
+}
+
+@utility wizard-fields {
+  container: form / inline-size;
+  @apply relative min-w-0 p-4 desk:@md/wizard:py-5 phone:[&_:focus]:scroll-mb-28 phone:[&_textarea]:text-base;
+  /* Without a footer below, the last row clears the home indicator itself. */
+  @variant phone {
+    &:last-child {
+      padding-bottom: calc(1rem + var(--safe-bottom));
+    }
+  }
+}
+
+/* The sheet ends at the visual viewport, including when a phone keyboard pans it. */
+@utility phone-sheet-viewport {
+  top: var(--vv-top, 0px);
+  height: var(--vv-height, 100dvh);
+  @apply follows-keyboard;
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+  @apply px-safe;
+  @variant tight {
+    padding-top: 0;
+  }
+}
+/* Both searches keep their field in place when results change or Jump hands off to Search. */
+@utility phone-sheet-search {
+  height: 85dvh;
+}
+/* The command shortcuts go once only the composer fits. */
+@utility console-frame {
+  container: console / size;
+}
+@utility console-shortcuts {
+  @container console (height < 7rem) {
+    display: none;
+  }
+}
+/* A search's field above its results, or beside them in a tight frame. */
+@utility search-body {
+  flex-direction: column;
+  @variant tight {
+    flex-direction: row;
+    & > :first-child:not(:only-child) {
+      flex: 0 0 40%;
+      padding-block: 0.5rem;
+    }
+  }
+}
+@utility phone-sheet-bottom {
+  padding-bottom: max(0.75rem, var(--safe-bottom));
+}
+/* A finger moves it by its inline transform (ui/sheetDrag.ts); the stylesheet brings it in and out. */
+@utility phone-sheet {
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform var(--duration-panel) var(--ease-panel);
+    @starting-style {
+      transform: translateY(100%);
+    }
+  }
+  &[data-starting-style],
+  &[data-ending-style] {
+    transform: translateY(100%);
+  }
+}

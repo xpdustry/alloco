@@ -1,5 +1,6 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
+import { classesSetBy, viewCall } from "./htmlBuilder.ts";
 import { partsOf } from "./noWidthKeyedTargetSize.ts";
 import { stringsIn } from "./utils.ts";
 
@@ -46,13 +47,11 @@ export const panelMotion = defineRule({
       }
     };
     return {
-      JSXAttribute(node) {
-        if (node.name.type !== "JSXIdentifier" || !/classname$/iu.test(node.name.name)) return;
-        if (node.value !== null) check(node.value, stringsIn(node.value));
-      },
       CallExpression(node) {
-        if (node.callee.type === "Identifier" && node.callee.name === "cva")
-          check(node, stringsIn(node));
+        const classes = classesSetBy(node);
+        if (classes.length > 0) check(node, classes.flatMap(stringsIn));
+        const className = viewCall(node)?.options.get("className");
+        if (className !== undefined) check(className, stringsIn(className));
       },
       // const ROW = "flex transition-transform"
       VariableDeclarator(node) {

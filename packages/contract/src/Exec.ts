@@ -1,10 +1,8 @@
-/** Wire schemas for one-shot commands run inside a unit's running container. */
 import * as Schema from "effect/Schema";
 
+import { MiB } from "./Bytes.ts";
 import { VariableKey } from "./Catalog.ts";
-import { MiB } from "./pure/Bytes.ts";
 
-/** Set on every command to find its processes again; callers may not set it. */
 export const EXEC_MARKER = "ALLOCO_EXEC_ID";
 
 export const EXEC_BOUNDS = {
@@ -29,11 +27,12 @@ export const ExecRequest = Schema.Struct({
     )
     .annotate({
       description:
-        "The program and its arguments, run as they are: no shell. Wrap in `sh -c` for pipes or redirections.",
+        "Program and arguments executed directly without a shell. Wrap in `sh -c` for pipes or redirections.",
     }),
   workdir: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^\/[^\0]*$/u), Schema.isMaxLength(4096)).annotate({
-      description: "Absolute directory to run in; the container's own by default.",
+      description:
+        "Absolute working directory inside the container. Defaults to the container working directory.",
     }),
   ),
   env: Schema.optionalKey(
@@ -41,23 +40,23 @@ export const ExecRequest = Schema.Struct({
       .check(Schema.isMaxLength(EXEC_BOUNDS.env))
       .annotate({
         description:
-          "Variables added to the unit's own environment for this command. `ALLOCO_EXEC_ID` is reserved.",
+          "Extra environment variables added for this command. `ALLOCO_EXEC_ID` is reserved.",
       }),
   ),
   timeoutMs: Schema.optionalKey(
     between(EXEC_BOUNDS.timeoutMs.min, EXEC_BOUNDS.timeoutMs.max).annotate({
-      description: `How long the command may run (default ${EXEC_BOUNDS.timeoutMs.default}). Past it, alloco stops reading and kills it, see \`killed\`.`,
+      description: `Maximum execution time in milliseconds (default ${EXEC_BOUNDS.timeoutMs.default}). On timeout, alloco stops reading output and attempts to terminate the process.`,
     }),
   ),
   maxOutputBytes: Schema.optionalKey(
     between(EXEC_BOUNDS.outputBytes.min, EXEC_BOUNDS.outputBytes.max).annotate({
-      description: `Most bytes kept of stdout, and of stderr (default and at most ${EXEC_BOUNDS.outputBytes.max}). The rest is read and dropped.`,
+      description: `Maximum bytes retained for stdout and for stderr (default and max ${EXEC_BOUNDS.outputBytes.max}). Extra output is discarded.`,
     }),
   ),
 }).annotate({
   identifier: "ExecRequest",
   description:
-    "One command run inside the unit's running container as the unit's user, without a terminal or stdin. At most 2 run at once per unit and 8 per node; more are refused `exec_limit`.",
+    "Executes one command inside a running unit container as the unit's user, with no TTY or stdin. Limited to 2 concurrent commands per unit and 8 per node; exceeding the limit returns `exec_limit`.",
 });
 export type ExecRequest = typeof ExecRequest.Type;
 
@@ -70,12 +69,12 @@ export const ExecResult = Schema.Struct({
   stderrTruncated: Schema.Boolean,
   killed: Schema.Boolean.annotate({
     description:
-      "Whether alloco confirmed a timed-out command ended. Killing is best effort: it finds the command's processes by `ALLOCO_EXEC_ID` in their environment, using the image's `/bin/sh`, `tr` and `grep`, so one that clears its environment escapes it. `false` with `timedOut` means it may still be running.",
+      "True when alloco confirmed a timed-out command exited. Termination locates processes by `ALLOCO_EXEC_ID` using `/bin/sh`, `tr`, and `grep`, so processes that clear their environment may keep running. `false` with `timedOut: true` means the process may still be running.",
   }),
   durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 }).annotate({
   identifier: "ExecResult",
   description:
-    "`exitCode` is `null` when the command timed out. Output is decoded as UTF-8; `*Truncated`: bytes past `maxOutputBytes` were dropped.",
+    "Command execution result. `exitCode` is `null` if the command timed out. Output is UTF-8 decoded; `stdoutTruncated` and `stderrTruncated` indicate output exceeded `maxOutputBytes`.",
 });
 export type ExecResult = typeof ExecResult.Type;

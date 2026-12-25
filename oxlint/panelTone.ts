@@ -1,14 +1,8 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-/*
- * Warnings, notes and failures share one look: ui/Callout.tsx for a message, and the tone tokens
- * in index.css (`bg-warning-surface`, `border-warning-border`, `text-warning-foreground`) for
- * anything else that carries a tone. Raw Tailwind hues and hand-mixed tints drift per screen.
- */
 const HUE =
   /^-?(?:text|bg|border(?:-[xytrblse])?|ring|outline|fill|stroke|decoration|from|via|to|shadow|divide|accent|caret)-(?:amber|yellow|orange)-\d{2,3}(?:\/\S+)?$/u;
 const TINT = /^(bg|border(?:-[xytrblse])?)-(warning|info|success|destructive)\/\S+$/u;
-const PRIMITIVE = /(?:^|\/)ui\/reui\/alert(?:\.tsx)?$/u;
 
 /** Drops variants such as `hover:` or `max-md:`, without splitting inside an arbitrary `[...]`. */
 const utilityOf = (token: string) => {
@@ -37,7 +31,7 @@ export const panelTone = defineRule({
         if (HUE.test(utility)) {
           context.report({
             node,
-            message: `\`${utility}\` hand-rolls a warning colour. Use <Callout tone="warning"> for a message, or the tone tokens (text-warning-foreground, bg-warning-surface, border-warning-border).`,
+            message: `\`${utility}\` hand-rolls a warning colour. Use Callout with tone "warning" for a message, or the tone tokens (text-warning-foreground, bg-warning-surface, border-warning-border).`,
           });
           continue;
         }
@@ -52,7 +46,7 @@ export const panelTone = defineRule({
         if (parts.size < 2) continue;
         context.report({
           node,
-          message: `This hand-mixes ${tone === "info" ? "an" : "a"} ${tone} surface. Use <Callout> for a message, or bg-${tone}-surface and border-${tone}-border.`,
+          message: `This hand-mixes ${tone === "info" ? "an" : "a"} ${tone} surface. Use Callout for a message, or bg-${tone}-surface and border-${tone}-border.`,
         });
       }
     };
@@ -62,15 +56,6 @@ export const panelTone = defineRule({
       },
       TemplateLiteral(node) {
         check(node, node.quasis.map((quasi) => quasi.value.cooked ?? "").join(" "));
-      },
-      ImportDeclaration(node) {
-        if (PRIMITIVE.test(node.source.value)) {
-          context.report({
-            node,
-            message:
-              "Use Callout from ui/Callout.tsx. ReUI's alert is its primitive and stays inside ui/.",
-          });
-        }
       },
     };
   },

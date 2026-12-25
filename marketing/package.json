@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "screenshots": "node screenshots.ts"
+    "screenshots": "bun screenshots.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",

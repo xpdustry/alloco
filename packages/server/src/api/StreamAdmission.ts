@@ -7,8 +7,8 @@ import * as Str from "effect/String";
 
 import { Authenticator } from "#access/Authenticator.ts";
 
+import { credentialOf } from "./HttpSecurity.ts";
 import { problems } from "./ProblemMap.ts";
-import { credentialOf } from "./Security.ts";
 
 export const authenticate = Effect.fn("StreamAdmission.authenticate")(function* (
   request: HttpServerRequest.HttpServerRequest,

@@ -1,4 +1,3 @@
-// The panel's Imprimé print (packages/panel/src/ui/Imprime.tsx), scattered along a card's edges.
 import * as NodeFS from "node:fs";
 
 type Dye = "light" | "mid" | "deep" | "shade";
@@ -22,7 +21,10 @@ const variables = (source: string, selector: string): Record<string, string> => 
 
 /** Deep Obsidian's print inks, read from the panel so a re-shoot follows its theme. */
 export const obsidianInks = (): Inks => {
-  const all = variables(NodeFS.readFileSync(new URL("ui/imprime.css", STYLES), "utf8"), ":root");
+  const all = variables(
+    NodeFS.readFileSync(new URL("styles/imprime.css", STYLES), "utf8"),
+    ":root",
+  );
   const read = (name: string) => {
     const value = all[name];
     if (value === undefined) throw new Error(`No --${name} in imprime.css`);

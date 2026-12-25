@@ -3,27 +3,27 @@
  * from being deleted, and when a volume counts as over its cap.
  */
 import { Ids } from "@alloco/contract";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as ProjectQuota from "@alloco/runtime/host/ProjectQuota.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import { Host } from "#host/Host.ts";
-import * as ProjectQuota from "#host/ProjectQuota.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import { MiB, onNode } from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
-import * as Volumes from "./Volumes.ts";
+import * as Volumes from "./VolumeService.ts";
 
 /** The tag a change ends with, or `ok`. */
 const outcomeOf = <A, E extends { readonly _tag: string }, R>(change: Effect.Effect<A, E, R>) =>
   Effect.match(change, { onFailure: (error) => error._tag, onSuccess: () => "ok" });
 
-const inCommit = <A, E>(change: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+const inCommit = <A, E>(change: Effect.Effect<A, E, Tx>) =>
   Effect.flatMap(CommitCoordinator, (commits) =>
     commits.commit(change.pipe(Effect.map((result) => ({ result })))),
   );
@@ -92,7 +92,7 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
     const sized = state === "done" || state === "missing";
     const id = yield* Ids.make("bak");
     yield* TestStore.write(
-      SqlClient.SqlClient.use(
+      WriteSql.use(
         (sql) => sql`
             INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
               format, object_key, state, size_bytes, sha256, created_at)
@@ -127,7 +127,7 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
           capBytes: 8 * MiB,
         });
         yield* TestStore.write(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.andThen(
               sql`INSERT INTO operation (id, kind, actor, state, scope, created_at)
                 VALUES ('op_holding', 'test', 'system', 'running', 'node', 0)`,

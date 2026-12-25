@@ -9,7 +9,12 @@
  * The reserve (5% of filesystem size, clamped to 256 MiB–8 GiB) protects SQLite, logs, and
  * containers writing between usage samples when the shared disk fills up.
  */
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes } from "@alloco/contract";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import type { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
+import type { Storage } from "@alloco/runtime/host/HostResults.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -18,17 +23,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
-import { SqlClient } from "effect/sql";
 
 import type { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import type { HostFsError } from "#host/Errors.ts";
-import { Host } from "#host/Host.ts";
-import type { Storage } from "#host/Results.ts";
-import { Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 
 import { DEFAULT_VOLUMES_DIR } from "./VolumeRows.ts";
 
@@ -124,7 +125,7 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
   const readDb = yield* ReadDb;
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
   const uploadsRoot = uploadsRootOf(volumesDir);
-  const deciding = yield* Semaphore.make(1);
+  const deciding = yield* Lease.mutex(LockOrder.Locks.diskRoom);
   const held = new Map<string, Map<symbol, number>>();
   const heldOn = (device: string) =>
     Arr.reduce([...(held.get(device)?.values() ?? [])], 0, (sum, bytes) => sum + bytes);
@@ -143,7 +144,7 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
   const uploadsOwed = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const [row] = yield* readDb.read(
-      SqlClient.SqlClient.use((sql) =>
+      ReadSql.use((sql) =>
         sql`
           SELECT coalesce(sum(total_bytes - offset_bytes), 0) AS bytes FROM upload
           WHERE completed_at IS NULL AND expires_at > ${now}
@@ -197,7 +198,7 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
 
   const admit: Shape["admit"] = (what, claims) =>
     Effect.acquireRelease(
-      deciding.withPermits(1)(
+      deciding.use(
         Effect.map(decide(what, claims), (needs) => {
           const token = Symbol(what);
           for (const [device, bytes] of needs) {
@@ -219,7 +220,7 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
     ).pipe(Effect.asVoid);
 
   const check: Shape["check"] = (what, claims) =>
-    deciding.withPermits(1)(decide(what, claims).pipe(Effect.asVoid));
+    deciding.use(decide(what, claims).pipe(Effect.asVoid));
 
   const room: Shape["room"] = Effect.gen(function* () {
     const storage = yield* storageNear(volumesDir);

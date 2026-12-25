@@ -1,6 +1,6 @@
-import { Ids } from "@alloco/contract";
 /** Subprocess helper for `Durability.test.ts`: commits one org and SIGKILLs itself at the crash point in `argv[3]`. */
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import { Ids } from "@alloco/contract";
+import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -29,10 +29,6 @@ const failpoints = Layer.succeed(
   Failpoints,
   Failpoints.of({
     hit: stopAt,
-    arm: () => Effect.void,
-    armHere: () => Effect.void,
-    holdOn: () => Effect.void,
-    disarm: () => Effect.void,
   }),
 );
 
@@ -62,5 +58,5 @@ const commitOnce = Effect.gen(function* () {
 if (import.meta.main) {
   // No node counter here: a counter of the process's own, as tests mint with.
   Ids.mintWith(Ids.counted(Ids.inMemory()));
-  NodeRuntime.runMain(commitOnce.pipe(TestStore.boot(store), Effect.provide(TestStore.platform)));
+  BunRuntime.runMain(commitOnce.pipe(TestStore.boot(store), Effect.provide(TestStore.platform)));
 }

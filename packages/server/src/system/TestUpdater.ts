@@ -1,8 +1,15 @@
 /**
  * Test harness for `Updater`: pairs a real migrated data directory with in-memory containers and
- * a scripted `/v1/readyz` responder that enforces `BootGuard.refusal`. Every handled request is
+ * a scripted `/v1/ready` responder that enforces `BootGuard.refusal`. Every handled request is
  * queued so `driver` advances `TestClock` only after the updater is waiting on its next poll.
  */
+import { silent } from "@alloco/core/observability/Logger.ts";
+import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { ImageId, type SelfContainer } from "@alloco/runtime/engine/SelfObjects.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { assert } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -17,12 +24,6 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
-import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
-import { ImageId, type SelfContainer, SelfContainers } from "#engine/SelfContainers.ts";
-import { Host } from "#host/Host.ts";
-import * as HostLayer from "#host/Host.ts";
-import { silent } from "#observability/Logger.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BootGuard from "./BootGuard.ts";
@@ -47,10 +48,8 @@ export const DEADLINE_SECONDS = 20;
 const SETTINGS = {
   name: "alloco",
   env: { ALLOCO_DATA_DIR: "/data", ALLOCO_PORT: "4180" },
-  binds: ["alloco-data:/data", "/var/run/docker.sock:/var/run/docker.sock"],
-  networkMode: "host",
-  usernsMode: "host",
-  capAdd: ["SYS_ADMIN"],
+  mounts: [{ source: "/data", target: "/data", readOnly: false }],
+  logDir: "/logs",
 } as const;
 
 interface Answered {
@@ -101,7 +100,7 @@ const answering = (version: string, buildId: string, engine: boolean) => ({
   checks: [
     { name: "store", ready: true, detail: "reads" },
     engine
-      ? { name: "engine", ready: true, detail: "Docker 29.1.0" }
+      ? { name: "engine", ready: true, detail: "containerd 2.4.4" }
       : { name: "engine", ready: false, detail: "The container engine is not answering." },
     { name: "gateway", ready: true, detail: "no managed gateway" },
   ],
@@ -145,7 +144,8 @@ const make = Effect.fn("TestUpdater.make")(function* (
       { concurrency: 1 },
     );
   }
-  const settings = yield* encodeSettings(SETTINGS);
+  const env = { ...SETTINGS.env, ALLOCO_DATA_DIR: dataDir };
+  const settings = yield* encodeSettings({ ...SETTINGS, env });
   yield* fs.writeFileString(`${dataDir}/launch.json`, settings);
   const control = yield* FakeSelfContainers.FakeSelfContainersControl;
   const containers = yield* SelfContainers;
@@ -159,7 +159,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
     running: true,
     restartPolicy: "always",
     labels: {},
-    env: { ...SETTINGS.env, ALLOCO_IMAGE_DIGEST: OLD_DIGEST },
+    env: { ...env, ALLOCO_IMAGE_DIGEST: OLD_DIGEST },
   });
   control.addImage(TARGET.image, { id: IMAGE_ID, repoDigests: [TARGET.image] });
   const script: Script = {
@@ -468,8 +468,7 @@ export const swapped = Effect.gen(function* () {
   assert.strictEqual(node?.image, IMAGE_ID);
   assert.isTrue(node?.running);
   assert.strictEqual(node?.restartPolicy, "always");
-  assert.strictEqual(node?.usernsMode, "host");
-  assert.deepStrictEqual(node?.capAdd, ["SYS_ADMIN"]);
+  assert.deepStrictEqual(node?.mounts, SETTINGS.mounts);
   assert.strictEqual(node?.env["ALLOCO_IMAGE_DIGEST"], TARGET.digest);
   assert.strictEqual(node?.env["ALLOCO_UPDATE_ID"], UPDATE_ID);
   // Its archive workers run from its own image, never the old node's.
@@ -499,8 +498,7 @@ export const restored = Effect.fn("restored")(function* (record: UpdateRecord.Up
   assert.deepInclude(node, { image: OLD_IMAGE_ID, running: true, restartPolicy: "always" });
   assert.strictEqual(node?.env["ALLOCO_UPDATE_ID"], PREVIOUS);
   assert.strictEqual(node?.env["ALLOCO_IMAGE_DIGEST"], "sha256:old");
-  assert.strictEqual(node?.usernsMode, "host");
-  assert.deepStrictEqual(node?.capAdd, ["SYS_ADMIN"]);
+  assert.deepStrictEqual(node?.mounts, SETTINGS.mounts);
   // A candidate that was made stays stopped for its log, and no engine will start it again.
   const failed = containers.byName(FAILED_NAME);
   if (failed !== undefined) assert.deepInclude(failed, { running: false, restartPolicy: "no" });

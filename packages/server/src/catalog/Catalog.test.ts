@@ -1,37 +1,33 @@
 import { Access, Catalog, Ids } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
-import { Organisations } from "#access/Organisations.ts";
-import { Shares } from "#access/Shares.ts";
+import { Organisations } from "#access/OrganisationService.ts";
+import { Shares } from "#access/ShareService.ts";
 import { join, NOWHERE, refusal, select, volume } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Users } from "#access/Users.ts";
-import { recipeYaml } from "#catalog/TestRecipes.ts";
-import { EventBus } from "#events/EventBus.ts";
+import { Recipes } from "#recipes/RecipeService.ts";
+import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AddressPool from "./AddressPool.ts";
-import { NodeHealth } from "./NodeHealth.ts";
-import { Projects } from "./Projects.ts";
-import * as ProjectsLayer from "./Projects.ts";
-import { Recipes } from "./Recipes.ts";
+import { Projects } from "./ProjectService.ts";
+import * as ProjectsLayer from "./ProjectService.ts";
 import { catalogTest, retire } from "./TestCatalog.ts";
 import { TestHostPorts } from "./TestHostPorts.ts";
-import { Units } from "./Units.ts";
-import { Variables } from "./Variables.ts";
+import { Units } from "./UnitService.ts";
+import { Variables } from "./VariableService.ts";
 
 /** The call fails with `tag`: one line per refusal a test expects. */
 const refused = <A, E extends { readonly _tag: string }, R>(
@@ -41,10 +37,6 @@ const refused = <A, E extends { readonly _tag: string }, R>(
 
 const decodeVersion = Schema.decodeUnknownEffect(Ids.SecretVersionId);
 const isUnitLimits = Schema.is(Catalog.UnitLimits);
-
-const encodeChecks = Schema.encodeEffect(
-  Schema.fromJsonString(Schema.Array(Catalog.NodeHealthCheck)),
-);
 
 /** The least a server can be made from. */
 const RECIPE_YAML = recipeYaml("ghcr.io/example/game:1");
@@ -309,7 +301,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         yield* volume(project.id, "world", [lobby.id]);
         const file = yield* Ids.make("mfl");
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
               VALUES (${file}, ${lobby.id}, '/etc/motd', 'text', 'hi', 0, 0)
@@ -317,7 +309,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           ),
         );
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
               VALUES (${lobby.id}, '/server.properties', 'properties', '{}', 0, 0)
@@ -424,7 +416,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           protocol: "tcp",
         });
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`UPDATE unit SET observed_state = 'running' WHERE id = ${lobby.id}`,
           ),
         );
@@ -588,7 +580,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         });
         const domain = yield* Ids.make("dom");
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO domain_claim (id, port_id, kind, hostname, verification_token,
                 acme_state, created_at, updated_at)
@@ -658,7 +650,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         });
         const observe = (state: string) =>
           TestStore.write(
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${lobby.id}`,
             ),
           );
@@ -767,7 +759,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         // Added while alloco listened elsewhere: `ALLOCO_PORT` moved into it since.
         const range = yield* Ids.make("rng");
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
               VALUES (${range}, ${org}, 4000, 4200, 0)
@@ -791,7 +783,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
     );
   });
 
-  describe("catalog/Recipes", () => {
+  describe("recipes/Recipes", () => {
     // What making a server reads (`Parser.parse`) is what every write of a recipe checks.
     it.effect(
       "refuses YAML no server could be made from, on create and on update alike",
@@ -1100,72 +1092,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         assert.strictEqual(revealed.value, "hunter2-but-longer");
         const one = yield* recorded;
         assert.lengthOf(one, 1);
-      }),
-    );
-  });
-
-  describe("catalog/NodeHealth", () => {
-    it.effect(
-      "keeps the latest check results for the node admin alone",
-      catalogTest(function* ({ admin, org }) {
-        const health = yield* NodeHealth;
-        // The live database's own check is always there, read as it stands.
-        const empty = yield* health.read(admin);
-        const live = empty.value.checks[0];
-        if (live === undefined) return assert.fail("no live database check");
-        assert.deepStrictEqual(
-          empty.value.checks.map((check) => [check.id, check.status]),
-          [["store-integrity", "pass"]],
-        );
-        const report: Catalog.NodeHealthReport = {
-          checks: [
-            {
-              id: "project-quotas",
-              status: "degraded",
-              title: "Project quotas",
-              found: "ext4 without prjquota",
-              effect: "Disk limits fall back to soft limits.",
-              fix: "Mount /srv/alloco/volumes with prjquota.",
-              ranAt: DateTime.makeUnsafe(0),
-            },
-          ],
-        };
-        const json = yield* encodeChecks(report.checks);
-        yield* TestStore.write(
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`,
-          ),
-        );
-        const stored = yield* health.read(admin);
-        assert.deepStrictEqual(stored.value, { checks: [...report.checks, live] });
-        const bob = yield* join(admin, "bob", Access.orgScope(org), Access.OWNER_ROLE_ID);
-        yield* refused(health.read(bob.principal), "Forbidden");
-        const reader = yield* TestAccess.agent(admin, [
-          { scope: Access.NODE_SCOPE, permission: "node.read" },
-        ]);
-        const read = yield* health.read(reader);
-        assert.deepStrictEqual(read.value, stored.value);
-      }),
-    );
-
-    it.effect(
-      "tells its status to whoever holds a role on the node, and no one else",
-      catalogTest(function* ({ admin, org }) {
-        const health = yield* NodeHealth;
-        const users = yield* Users;
-        const authenticator = yield* Authenticator;
-        const bob = yield* join(admin, "bob", Access.orgScope(org), Access.VIEWER_ROLE_ID);
-        const bobs = yield* TestAccess.agent(bob.principal, [
-          { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-        ]);
-        yield* users.create(admin, { username: "loner", password: TestAccess.PASSWORD });
-        const loner = yield* authenticator.login("loner", TestAccess.PASSWORD);
-
-        for (const caller of [admin, bob.principal, bobs]) {
-          const summary = yield* health.summary(caller);
-          assert.isFalse(summary.value.degraded);
-        }
-        yield* refused(health.summary(loner.principal), "Forbidden");
       }),
     );
   });

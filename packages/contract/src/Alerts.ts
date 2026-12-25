@@ -1,4 +1,3 @@
-/** Wire schemas for alerts: conditions alloco noticed that a person should look at. */
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
@@ -21,17 +20,13 @@ export const AlertState = Schema.Literals(["open", "resolved"])
   .pipe(listingChoices);
 export type AlertState = typeof AlertState.Type;
 
-/**
- * Where an alert is filed: a place, or a person's own account for what is theirs alone, such as
- * their API tokens.
- */
 export const AlertScope = Schema.Union([
   Place,
   Schema.TemplateLiteral(["person:", Ids.PersonId]),
 ]).annotate({
   identifier: "AlertScope",
   description:
-    "A place (`node`, `org:<id>`, `project:<id>`, `unit:<id>`), or `person:<id>` for an alert about the caller's own account, which only they see.",
+    "Resource scope (`node`, `org:<id>`, `project:<id>`, `unit:<id>`), or `person:<id>` for personal account alerts visible only to that user.",
 });
 export type AlertScope = typeof AlertScope.Type;
 
@@ -57,7 +52,7 @@ export const Alert = Schema.Struct({
 }).annotate({
   identifier: "Alert",
   description:
-    "One condition on `scope`, about `subject` (a `unit:…`, `volume:…`, `domain:…` or `token:…`). While it stays open, the same condition raised again updates it: `summary`, `detail` and `lastRaisedAt` are the latest, `occurrences` counts them. `acknowledgedAt` says someone has seen it; `resolvedAt` that it ended, by itself or by hand. `summary` names another unit only to a caller who may see it right now, and counts the rest; `detail` names nothing outside `scope`.",
+    "Alert on `scope` about `subject` (`unit:…`, `volume:…`, `domain:…`, or `token:…`). Repeated occurrences while open update `summary`, `detail`, and `lastRaisedAt` and increment `occurrences`. `acknowledgedAt` marks operator review; `resolvedAt` marks resolution. `summary` only names other units the caller can view and summarizes hidden ones by count; `detail` never exposes resources outside `scope`.",
 });
 export type Alert = typeof Alert.Type;
 
@@ -68,6 +63,6 @@ export const AlertList = Schema.Struct({
 }).annotate({
   identifier: "AlertList",
   description:
-    "Newest first, only what the caller may read. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
+    "Alerts visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older alerts; `null` means there are no more.",
 });
 export type AlertList = typeof AlertList.Type;

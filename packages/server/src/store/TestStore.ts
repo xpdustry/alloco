@@ -1,8 +1,8 @@
 import { type Events, FileMode, Ids } from "@alloco/contract";
-import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import * as NodePath from "@effect/platform-node/NodePath";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
-import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import * as BunPath from "@effect/platform-bun/BunPath";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import { assert } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,14 +15,16 @@ import { SqlClient } from "effect/sql";
 
 import * as Commit from "./Commit.ts";
 import * as CommitHooks from "./CommitHooks.ts";
-import * as Failpoints from "./Failpoints.ts";
+import * as FailpointsControl from "./FailpointsControl.ts";
 import * as KeyRing from "./KeyRing.ts";
 import * as ReadDb from "./ReadDb.ts";
+import { ReadSql } from "./ReadSql.ts";
 import { migrationsThrough } from "./Schema.ts";
 import * as Secrets from "./Secrets.ts";
 import * as WriteDb from "./WriteDb.ts";
+import { type Tx, WriteSql } from "./WriteSql.ts";
 
-export const platform = Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, Reactivity.layer);
+export const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, Reactivity.layer);
 
 // Prefer RAM-backed `/dev/shm` so `PRAGMA synchronous = FULL` does not stall tests on disk.
 const tempDirectory = Effect.fnUntraced(function* (fs: FileSystem.FileSystem) {
@@ -100,7 +102,7 @@ const template = Effect.suspend(() =>
 );
 
 // Copy a once-per-worker migrated template DB to skip ~20 ms of schema DDL per test,
-// then stamp a fresh installation id so concurrent labs in one worker never collide on Docker labels.
+// then stamp a fresh installation id so concurrent labs in one worker never collide on engine labels.
 const writeLayer = (directory: string) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -130,7 +132,7 @@ export const database = (
   Commit.layer.pipe(
     Layer.provideMerge(ReadDb.layer),
     Layer.provideMerge(writeLayer(directory)),
-    Layer.provideMerge(Failpoints.layerTest),
+    Layer.provideMerge(FailpointsControl.layer),
     Layer.provide(hooks),
   );
 
@@ -148,7 +150,7 @@ export const layer = (directory: string) =>
 const invariants = (readDb: ReadDb.ReadDb["Service"]) =>
   readDb
     .read(
-      SqlClient.SqlClient.use((sql) =>
+      ReadSql.use((sql) =>
         Effect.all(
           {
             danglingKeys: sql`PRAGMA foreign_key_check`.values,
@@ -166,7 +168,7 @@ const invariants = (readDb: ReadDb.ReadDb["Service"]) =>
       Effect.map((found) =>
         assert.deepStrictEqual(found, { danglingKeys: [], strandedLocks: [] }, "store invariants"),
       ),
-      // A file a test damaged on purpose holds no committed state left to check.
+      // Ignore StoreError when a test intentionally corrupted the database file.
       Effect.catchTags({ StoreError: () => Effect.void }),
       Effect.orDie,
     );
@@ -191,7 +193,7 @@ export const boot =
     );
 
 /** Runs `statement` in a commit of its own. */
-export const write = <A, E>(statement: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+export const write = <A, E>(statement: Effect.Effect<A, E, Tx>) =>
   Effect.flatMap(Commit.CommitCoordinator, (commits) =>
     commits.commit(Effect.as(statement, { result: undefined })),
   );
@@ -221,7 +223,7 @@ export const durable = Effect.gen(function* () {
   const readDb = yield* ReadDb.ReadDb;
   const snapshot = yield* readDb.snapshotRead(
     "epoch",
-    SqlClient.SqlClient.use((sql) =>
+    ReadSql.use((sql) =>
       sql`SELECT count(*) AS count FROM organisation`.pipe(Effect.flatMap(decodeCount)),
     ),
   );
@@ -241,7 +243,7 @@ export const addOrganisation = Effect.fn("addOrganisation")(function* (name: str
 });
 
 export const insertOrganisation = (id: string, name: string) =>
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`
       INSERT INTO organisation
         (id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, created_at, updated_at)

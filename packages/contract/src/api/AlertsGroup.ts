@@ -1,11 +1,10 @@
-/** Endpoint group for alerts: the paged list, and acknowledging or resolving one. */
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Alerts from "../Alerts.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
-import { Query, Refusals } from "./Endpoints.ts";
+import { Query, SharedRefusals } from "./Endpoints.ts";
 
 const AlertParams = { alertId: Ids.AlertId };
 
@@ -19,17 +18,17 @@ export class AlertsGroup extends HttpApiGroup.make("alerts")
         limit: Schema.optional(Query.pageLimit),
       },
       success: Alerts.AlertList,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("acknowledgeAlert", "/alerts/:alertId/acknowledge", {
       params: AlertParams,
       success: Alerts.Alert,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("resolveAlert", "/alerts/:alertId/resolve", {
       params: AlertParams,
       success: Alerts.Alert,
-      error: Refusals,
+      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

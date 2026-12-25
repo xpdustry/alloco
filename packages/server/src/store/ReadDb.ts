@@ -1,22 +1,22 @@
 import { Events } from "@alloco/contract";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import { SPAN_ATTRIBUTES } from "./Preflight.ts";
+import { ReadSql, reader } from "./ReadSql.ts";
+import * as Rows from "./Rows.ts";
+import * as StoreSchema from "./Schema.ts";
 import {
   fromSqlError,
   mapSqlError,
   refineSqlError,
   type StoreFailure,
   type WithoutSqlError,
-} from "./Errors.ts";
-import { SPAN_ATTRIBUTES } from "./Preflight.ts";
-import * as Rows from "./Rows.ts";
-import * as StoreSchema from "./Schema.ts";
+} from "./StoreErrors.ts";
 import { BUSY_TIMEOUT_MILLIS, WriteDb } from "./WriteDb.ts";
 
 interface Snapshot<A> {
@@ -25,12 +25,12 @@ interface Snapshot<A> {
   readonly value: A;
 }
 
-type ReadBody<A, E> = Effect.Effect<A, E, SqlClient.SqlClient>;
+type ReadBody<A, E> = Effect.Effect<A, E, ReadSql>;
 
 interface Shape {
-  /** Runs `body` on the read-only SQLite connection outside a transaction. */
   readonly read: <A, E>(
     body: ReadBody<A, E>,
+    options?: { readonly snapshot: true },
   ) => Effect.Effect<A, WithoutSqlError<E> | StoreFailure>;
   /** Runs `body` inside a single read transaction and returns the event cursor matching that snapshot. */
   readonly snapshotRead: <A, E>(
@@ -59,10 +59,16 @@ const make = Effect.gen(function* () {
   const foreignKeys = StoreSchema.connectionPragmas[0];
   yield* sql.unsafe(foreignKeys).pipe(Effect.mapError(fromSqlError("open")));
 
-  const reading = Effect.provideService(SqlClient.SqlClient, sql);
+  const reading = Effect.provideService(ReadSql, reader(sql));
 
-  const read: Shape["read"] = (body) =>
-    body.pipe(reading, refineSqlError("read"), writeDb.retryBusy);
+  const read: Shape["read"] = (body, options) => {
+    const query = body.pipe(reading, refineSqlError("read"));
+    return (
+      options?.snapshot === true
+        ? sql.withTransaction(query).pipe(Effect.mapError(mapSqlError("read")))
+        : query
+    ).pipe(writeDb.retryBusy);
+  };
 
   const snapshotRead: Shape["snapshotRead"] = (bootEpoch, body) =>
     sql
@@ -86,7 +92,7 @@ export const layer = Layer.effect(ReadDb, make);
 
 export const installationId = ReadDb.use((readDb) =>
   readDb.read(
-    SqlClient.SqlClient.use((sql) => sql`SELECT id FROM installation WHERE singleton = 1`).pipe(
+    ReadSql.use((sql) => sql`SELECT id FROM installation WHERE singleton = 1`).pipe(
       Rows.one(Schema.Struct({ id: Schema.String })),
     ),
   ),

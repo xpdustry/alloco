@@ -5,19 +5,18 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./pure": "./src/pure/index.ts",
     "./recipe-format": "./src/RecipeFormat.ts",
     "./recipe.schema.json": "./recipe.schema.json"
   },
   "scripts": {
-    "gen:api": "node src/exportRecipeSchema.ts",
-    "gen:api:check": "node src/exportRecipeSchema.ts --check"
+    "gen:api": "bun src/exportRecipeSchema.ts",
+    "gen:api:check": "bun src/exportRecipeSchema.ts --check"
   },
   "dependencies": {
-    "effect": "4.2.0"
+    "effect": "4.2.2"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.2.0",
+    "@effect/platform-bun": "4.2.2",
     "fast-check": "4.10.3"
   }
 }

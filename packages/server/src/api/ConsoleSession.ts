@@ -4,8 +4,14 @@
  * Rechecks standing on every rights change and command, closes on credential expiry or event-bus
  * overflow, and guarantees no frame is sent after a closing signal arrives.
  */
-import { Console } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Console, Permissions } from "@alloco/contract";
+import type { Signal } from "@alloco/core/events/EventBus.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as Spans from "@alloco/core/fibers/Spans.ts";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+import type { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
+import type * as Ring from "@alloco/runtime/console/ConsoleRingBuffer.ts";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -17,15 +23,7 @@ import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 
-import type { ConsoleBroker } from "#console/ConsoleBroker.ts";
-import type * as Ring from "#console/Ring.ts";
-import type { Signal } from "#events/EventBus.ts";
-import * as Loops from "#fibers/Loops.ts";
-import * as Spans from "#fibers/Spans.ts";
-import * as Lease from "#locks/Lease.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
-
-import { lineOf, readPage } from "./Console.ts";
+import { lineOf, readPage } from "./ConsoleHandlers.ts";
 import { untilExpiry } from "./StreamAdmission.ts";
 import { MAX_INBOUND_BYTES } from "./WebSocketTransport.ts";
 

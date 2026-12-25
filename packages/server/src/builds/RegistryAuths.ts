@@ -3,6 +3,7 @@
  * config that hands them to `buildctl`, which picks one per registry it calls.
  */
 import type { Ids } from "@alloco/contract";
+import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -10,8 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 
 import { Registries } from "#catalog/Registries.ts";
-import { canonicalJson } from "#engine/CanonicalJson.ts";
-import type { StoreFailure } from "#store/Errors.ts";
+import type { StoreFailure } from "#store/StoreErrors.ts";
 
 /** What a registry call signs in with. */
 export interface RegistryAuth {

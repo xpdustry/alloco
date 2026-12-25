@@ -10,7 +10,9 @@
 import * as NodeNet from "node:net";
 
 import { Errors, Forward, Ids } from "@alloco/contract";
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import { EventBus, type Signal } from "@alloco/core/events/EventBus.ts";
+import * as Spans from "@alloco/core/fibers/Spans.ts";
+import * as BunSocket from "@effect/platform-bun/BunSocket";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -19,31 +21,28 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
+import * as Policy from "#access/AccessPolicy.ts";
 import * as Authorizer from "#access/Authorizer.ts";
-import * as Policy from "#access/Policy.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { EventBus, type Signal } from "#events/EventBus.ts";
-import * as Spans from "#fibers/Spans.ts";
-import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
-import * as UnitProbes from "#lifecycle/UnitProbes.ts";
-import { Conflict } from "#store/Errors.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { Conflict } from "#store/StoreErrors.ts";
+import { appendHistory } from "#units/reconciler/ReconcileRows.ts";
+import * as UnitProbes from "#units/UnitProbes.ts";
 
+import { problemResponse } from "./HttpSecurity.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 import { FORWARD_PATH } from "./RouteNames.ts";
-import { problemResponse } from "./Security.ts";
 import { authenticate, queryOf, untilExpiry } from "./StreamAdmission.ts";
-import { strayKeys } from "./Undeclared.ts";
+import { strayKeys } from "./UndeclaredFields.ts";
 import * as WebSocketTransport from "./WebSocketTransport.ts";
 
 const decodeUnit = Schema.decodeUnknownOption(Ids.UnitId);
@@ -73,7 +72,7 @@ export const dialNet = Effect.fn("ForwardStream.dialNet")(function* (
   connect: (options: NodeNet.NetConnectOpts) => NodeNet.Socket = NodeNet.createConnection,
 ) {
   let opened: NodeNet.Socket | undefined;
-  const socket = yield* NodeSocket.fromDuplex(
+  const socket = yield* BunSocket.fromDuplex(
     Effect.acquireRelease(
       Effect.callback<NodeNet.Socket, Socket.SocketError>((resume) => {
         const conn = connect({
@@ -115,7 +114,7 @@ export const dialNet = Effect.fn("ForwardStream.dialNet")(function* (
 
 /** Opens the node's side of a connection; tests point it at a listener of their own. */
 export const Dial = Context.Reference<(address: string, port: number) => Effect.Effect<Dialed>>(
-  "alloco/api/ForwardStream/Dial",
+  "alloco/api/Dial",
   { defaultValue: () => dialNet },
 );
 
@@ -218,41 +217,11 @@ interface Filing {
   readonly done: Deferred.Deferred<void, FileFailure>;
 }
 
-/** The Node socket a request came over and will be upgraded on; none for one that did not. */
-const socketOf = (request: HttpServerRequest.HttpServerRequest) => {
-  const source: unknown = request.source;
-  return Predicate.hasProperty(source, "socket") && source.socket instanceof NodeNet.Socket
-    ? source.socket
-    : undefined;
-};
-
-/**
- * Waits while the upgraded socket holds more than its buffer: `ws` writes each frame straight to
- * it, and its own `send` has no backpressure (`WebSocketTransport.ts`).
- */
-const drainOf = (socket: NodeNet.Socket | undefined): Effect.Effect<void> => {
-  if (socket === undefined) return Effect.void;
-  return Effect.callback<void>((resume) => {
-    if (!socket.writableNeedDrain || socket.destroyed) return resume(Effect.void);
-    const done = () => {
-      cleanup();
-      resume(Effect.void);
-    };
-    const cleanup = () => {
-      socket.off("drain", done);
-      socket.off("close", done);
-    };
-    socket.once("drain", done);
-    socket.once("close", done);
-    return Effect.sync(cleanup);
-  });
-};
-
 const VIEWING =
   "You are viewing as someone else, which is read-only. Exit the view to forward a port.";
 
 const targetOf = Effect.fn("ForwardStream.targetOf")(function* (unit: Ids.UnitId) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   return yield* sql`
     SELECT u.bridge_ip, u.observed_state,
       (SELECT group_concat(p.container_port) FROM unit_port p
@@ -275,7 +244,6 @@ interface Session {
   readonly signals: Queue.Dequeue<Signal, Cause.Done>;
   readonly socket: Socket.Socket;
   readonly tcp: Forward.Ends["tcp"];
-  readonly drained: Effect.Effect<void>;
 }
 
 /**
@@ -342,7 +310,7 @@ const serve = Effect.fnUntraced(function* (session: Session) {
     tcp: session.tcp,
     ws: {
       pull: reader.pull,
-      send: (frame) => Effect.andThen(writer.write(frame), session.drained),
+      send: writer.write,
     },
   }).pipe(
     Effect.as<Ending>("done"),
@@ -358,7 +326,7 @@ const serve = Effect.fnUntraced(function* (session: Session) {
     ending === "done"
       ? new Socket.CloseEvent(1000)
       : ending === "protocol"
-        ? new Socket.CloseEvent(1002, `send binary frames and ${Forward.EOF} only`)
+        ? new Socket.CloseEvent(1002, "invalid forwarding frame")
         : new Socket.CloseEvent(Forward.ENDINGS[ending].code, Forward.ENDINGS[ending].reason);
   yield* writer.write(close).pipe(Effect.ignore);
   return ending;
@@ -510,9 +478,6 @@ export const layer = HttpRouter.use(
       yield* problems(
         file(principal, unit, port.value, `${now.actor} ${unit} ${port.value} ${session.value}`),
       );
-      const raw = socketOf(request);
-      // Backpressure pauses the socket on either end, and a paused end reads no pong.
-      if (raw !== undefined) WebSocketTransport.tolerateSilence(raw);
       const socket = yield* WebSocketTransport.upgrade(request);
       const ending = yield* serve({
         unitId: unit,
@@ -530,7 +495,6 @@ export const layer = HttpRouter.use(
           write: (chunk) => tcpWriter.write(chunk),
           end: Effect.andThen(Scope.close(writes, Exit.void), dialed.flushed),
         },
-        drained: drainOf(raw),
       }).pipe(Effect.catchTags({ SocketError: () => Effect.succeed("left" as const) }));
       finished.clean = ending === "done";
       return HttpServerResponse.empty();

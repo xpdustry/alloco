@@ -1,9 +1,15 @@
 /**
- * After a restore, Docker objects, directories and backups may still reference IDs newer
+ * After a restore, engine objects, directories and backups may still reference IDs newer
  * than the database. Advance the counter past any IDs we find for this installation before
- * issuing new ones. `restore-db` scans the folders it can access. Boot also checks Docker.
+ * issuing new ones. `restore-db` scans the folders it can access. Boot also checks the engine.
  */
-import type { ShortIds } from "@alloco/contract/pure";
+import type { ShortIds } from "@alloco/contract";
+import * as Background from "@alloco/core/fibers/Background.ts";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -15,17 +21,11 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 
 import { IMAGE_REPOSITORY } from "#builds/BuildKit.ts";
-import { Engine } from "#engine/Engine.ts";
-import { Label } from "#engine/Labels.ts";
-import type { EngineShape } from "#engine/Objects.ts";
-import * as Background from "#fibers/Background.ts";
-import * as Bounded from "#fibers/Bounded.ts";
-import * as Loops from "#fibers/Loops.ts";
 import * as IdCounter from "#store/IdCounter.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 
 /**
- * How long Docker's scan, and each folder's, may take before boot counts without it. A Docker that
+ * How long the engine's scan, and each folder's, may take before boot counts without it. An engine that
  * accepts and never answers, or a dead network mount, must not keep the panel away. They run side
  * by side: boot waits this long at most.
  */
@@ -155,7 +155,7 @@ const labelledIds = (labels: Readonly<Record<string, string>>) =>
   });
 
 /**
- * How long after a boot that Docker alone did not answer the guard asks it again, and again, until
+ * How long after a boot that the engine alone did not answer the guard asks it again, and again, until
  * it does: then the mark in `ids.next` goes.
  */
 const LOOK_AGAIN = Duration.seconds(30);
@@ -167,7 +167,7 @@ const LOOK_AGAIN = Duration.seconds(30);
 const ENGINE_RETRY = { schedule: Schedule.spaced(Duration.millis(500)), times: 20 };
 
 /**
- * Counter values in Docker: containers, networks and volumes the engine lists as this
+ * Counter values in the engine: containers, networks and volumes the engine lists as this
  * installation's, and build image tags, which carry no installation. None when it did not answer.
  */
 const readEngine = Effect.fn("IdGuard.readEngine")(function* (
@@ -200,7 +200,7 @@ const readEngine = Effect.fn("IdGuard.readEngine")(function* (
   );
 });
 
-/** What `readEngine` saw. A Docker that did not answer leaves the guard unchecked, and says so. */
+/** What `readEngine` saw. An engine that did not answer leaves the guard unchecked, and says so. */
 export const inEngine = Effect.fn("IdGuard.inEngine")(function* (
   engine: EngineShape,
   salt: ShortIds.Salt,
@@ -209,15 +209,15 @@ export const inEngine = Effect.fn("IdGuard.inEngine")(function* (
   return Option.isSome(seen)
     ? ({ seen: seen.value, unchecked: false } satisfies IdCounter.Sightings)
     : yield* unchecked(
-        "Docker could not be read, so the ID counter did not look at its objects",
+        "The engine could not be read, so the ID counter did not look at its objects",
         `no answer within ${Duration.format(SCAN_DEADLINE)}`,
       );
 });
 
 /**
- * The node's minter: settles the counter on what SQLite, `ids.next`, Docker and the folders say,
+ * The node's minter: settles the counter on what SQLite, `ids.next`, the engine and the folders say,
  * then puts it behind `Ids.make` until the node stops. Built before anything that mints. A boot
- * Docker alone did not answer asks it again in the background, so the mark does not outlive the
+ * the engine alone did not answer asks it again in the background, so the mark does not outlive the
  * outage.
  */
 export const layer = (options: Folders & { readonly dataDir: string }) =>
@@ -227,13 +227,13 @@ export const layer = (options: Folders & { readonly dataDir: string }) =>
       const readDb = yield* ReadDb.ReadDb;
       const installation = yield* ReadDb.installationId;
       const salt = IdCounter.saltOf(installation);
-      const [docker, folders] = yield* Effect.all(
+      const [objects, folders] = yield* Effect.all(
         [inEngine(engine, salt), inFolders(options, salt)],
         { concurrency: "unbounded" },
       );
       const sightings: IdCounter.Sightings = {
-        seen: [...docker.seen, ...folders.seen],
-        unchecked: docker.unchecked || folders.unchecked,
+        seen: [...objects.seen, ...folders.seen],
+        unchecked: objects.unchecked || folders.unchecked,
       };
       const decision = yield* IdCounter.settle({
         dataDir: options.dataDir,
@@ -242,9 +242,9 @@ export const layer = (options: Folders & { readonly dataDir: string }) =>
       });
       const counter = yield* IdCounter.reserving(options.dataDir, decision, salt);
       yield* IdCounter.mintWith(counter);
-      // Docker only, and not while a folder is unread: each look into a dead network mount would
+      // The engine only, and not while a folder is unread: each look into a dead network mount would
       // keep one of Node's four file threads for good. Such a mark stays until a boot reads all.
-      if (!docker.unchecked || folders.unchecked) return;
+      if (!objects.unchecked || folders.unchecked) return;
       yield* Background.forkScoped(
         Effect.delay(readEngine(engine, salt), LOOK_AGAIN).pipe(
           Loops.repeat({ until: Option.isSome }),

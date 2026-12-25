@@ -1,19 +1,12 @@
-/**
- * Editing a recipe and reading a run's saved logs, at desktop and phone widths: a recipe made with
- * the keyboard alone, problems tied to the row and field they describe, focus that returns to the
- * row a sheet opened from, a server saved as a recipe, and the side sheet logs read in.
- */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { components } from "../src/api/schema.d.ts";
 import { boxOf, setSimulatedKeyboardHeight } from "./harness.ts";
 import { checkTaskSurface, test } from "./visualHelpers.ts";
+import type { Schemas } from "./wire.ts";
 
 /**
- * Presses Tab, as a keyboard user would, until `target` has focus. It first lets two frames paint:
- * Base UI moves focus in an animation frame (to a popup's first field, or to the popup when the
- * focused field is replaced), and on a loaded runner keys sent at once beat that move, which then
- * takes focus from the field being typed in.
+ * `effect/ui/kit` moves focus into a popup in an animation frame. Keys sent before that frame go to
+ * the wrong field.
  */
 const tabTo = async (page: Page, target: Locator, limit = 60) => {
   await page.evaluate(
@@ -451,7 +444,7 @@ test("keeps the draft and the sheet through the phone keyboard and a rotation @p
   expect((await boxOf(row)).height).toBeGreaterThanOrEqual(44);
 });
 
-const RUN: components["schemas"]["UnitRun"] = {
+const RUN: Schemas["UnitRun"] = {
   id: "run_01j0qp00000000000000000003",
   startedAt: new Date(Date.now() - 1_900_000).toISOString(),
   exitedAt: new Date(Date.now() - 1_400_000).toISOString(),
@@ -479,7 +472,7 @@ test("reads a run's saved logs in the side sheet, focused on the sheet @mobile",
         })),
         truncated: true,
         available: true,
-      } satisfies components["schemas"]["RunLogs"],
+      } satisfies Schemas["RunLogs"],
     }),
   );
   await page.goto(`${node.serverPath}/history`);

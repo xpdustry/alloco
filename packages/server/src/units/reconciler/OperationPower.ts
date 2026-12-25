@@ -1,0 +1,210 @@
+import { Ids } from "@alloco/contract";
+import { Logger } from "@alloco/core/observability/Logger.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import { Authorizer } from "#access/Authorizer.ts";
+import { edges } from "#catalog/UnitRows.ts";
+import * as Holds from "#ops/Holds.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+
+import * as StartOrder from "../StartOrder.ts";
+import type { UnitReconciler } from "../UnitReconciler.ts";
+import { NOT_ENOUGH_BUDGET, DISK_LIMIT_CAUSE } from "./Causes.ts";
+import type { UnitContainers } from "./ContainerInspection.ts";
+import type { PowerIntents } from "./PowerIntents.ts";
+import * as ReconcileRows from "./ReconcileRows.ts";
+import { SYSTEM, now, type ReconcilerState } from "./ReconcilerState.ts";
+import { causeOf } from "./StartAdmission.ts";
+import * as Supervision from "./Supervision.ts";
+import type { UnitLoops } from "./UnitLoops.ts";
+
+export interface OverCap {
+  readonly volumeId: Ids.VolumeId;
+  readonly name: string;
+  readonly bytesUsed: number;
+  readonly inodesUsed: number;
+  readonly capBytes: number;
+}
+
+const describeOverCap = (volume: OverCap) => {
+  const inodesCap = inodeCapOf(volume.capBytes);
+  const bytesOver = volume.bytesUsed > volume.capBytes;
+  const inodesOver = volume.inodesUsed > inodesCap;
+  if (bytesOver && inodesOver) {
+    return `${volume.name}: ${volume.bytesUsed} of ${volume.capBytes} bytes and ${volume.inodesUsed} of ${inodesCap} entries`;
+  }
+  if (inodesOver) return `${volume.name}: ${volume.inodesUsed} of ${inodesCap} entries`;
+  return `${volume.name}: ${volume.bytesUsed} of ${volume.capBytes} bytes`;
+};
+
+type Shape = UnitReconciler["Service"];
+
+interface OperationPowerDependencies {
+  readonly quiesced: UnitLoops["quiesced"];
+  readonly startNow: PowerIntents["startNow"];
+  readonly unitContainer: UnitContainers["unitContainer"];
+  readonly unitLocks: ReconcilerState["unitLocks"];
+  readonly memories: ReconcilerState["memories"];
+  readonly memoryOf: ReconcilerState["memoryOf"];
+  readonly policy: ReconcilerState["policy"];
+  readonly recordFor: ReconcilerState["recordFor"];
+  readonly wake: UnitLoops["wake"];
+  readonly runningContainer: UnitContainers["runningContainer"];
+  readonly prepareStop: PowerIntents["prepareStop"];
+  readonly settleStop: PowerIntents["settleStop"];
+}
+
+export const makeOperationPower = Effect.fnUntraced(function* ({
+  quiesced,
+  startNow,
+  unitContainer,
+  unitLocks,
+  memories,
+  memoryOf,
+  policy,
+  recordFor,
+  wake,
+  runningContainer,
+  prepareStop,
+  settleStop,
+}: OperationPowerDependencies) {
+  const readDb = yield* ReadDb;
+  const engine = yield* Engine;
+  const authorizer = yield* Authorizer;
+  const logger = yield* Logger;
+  const commits = yield* CommitCoordinator;
+
+  const startFor: Shape["startFor"] = (unitId, by) =>
+    quiesced(unitId, (unit) => startNow(unit, { actor: SYSTEM, operationId: by.operationId }));
+
+  const containerNow = (unitId: Ids.UnitId) =>
+    unitContainer(unitId).pipe(Effect.map(Option.getOrNull));
+
+  const pauseFor: Shape["pauseFor"] = (hold) =>
+    unitLocks.withKey(hold.unitId, () =>
+      Effect.gen(function* () {
+        yield* readDb.read(Holds.recheck(hold));
+        const found = yield* containerNow(hold.unitId);
+        if (found !== null && found.state.running && !found.state.paused) {
+          yield* engine.pauseContainer(found.id);
+        }
+      }),
+    );
+
+  const unpauseFor: Shape["unpauseFor"] = (unitId) =>
+    unitLocks.withKey(unitId, () =>
+      Effect.gen(function* () {
+        const found = yield* containerNow(unitId);
+        if (found !== null && found.state.paused) yield* engine.unpauseContainer(found.id);
+      }),
+    );
+
+  /** Stops a unit the budget cannot fit, keeps it wanted running, and retries later. */
+  const notEnoughBudget = Effect.fn("UnitReconciler.notEnoughBudget")(function* (
+    unitId: Ids.UnitId,
+  ) {
+    const clock = yield* now;
+    memories.set(unitId, Supervision.startFailed(memoryOf(unitId), clock.mono, policy));
+    yield* recordFor(
+      unitId,
+      Effect.gen(function* () {
+        yield* ReconcileRows.setWanted(unitId, "running", clock.wall);
+        return yield* ReconcileRows.changeState({
+          unitId,
+          state: "stopped",
+          cause: NOT_ENOUGH_BUDGET,
+          at: clock.wall,
+        });
+      }),
+    ).pipe(Effect.ignore);
+    yield* wake(unitId);
+    return NOT_ENOUGH_BUDGET;
+  });
+
+  const startAllFor: Shape["startAllFor"] = Effect.fn("UnitReconciler.startAllFor")(
+    function* (unitIds, by) {
+      const all = yield* readDb.read(edges);
+      const outcomes = new Map<Ids.UnitId, string | null>();
+      for (const round of StartOrder.startRounds(unitIds, all)) {
+        const results = yield* Effect.forEach(
+          round,
+          (unitId) =>
+            startFor(unitId, by).pipe(
+              Effect.as<string | null>(null),
+              Effect.catchTags({ BudgetExceeded: () => notEnoughBudget(unitId) }),
+              Effect.catch((error) => error.pipe(causeOf, Effect.succeed)),
+            ),
+          { concurrency: "unbounded" },
+        );
+        Arr.forEach(round, (unitId, index) => outcomes.set(unitId, results[index] ?? null));
+      }
+      return outcomes;
+    },
+  );
+
+  const stopInternal = (
+    unitId: Ids.UnitId,
+    hold: Holds.OperationUnitHold | null,
+    options: Parameters<Shape["stopFor"]>[1],
+  ) =>
+    quiesced(unitId, (unit) =>
+      Effect.gen(function* () {
+        const containerId = yield* runningContainer(unitId);
+        yield* authorizer.runSystem("stop", "power.stop", { unit: unitId }, () =>
+          Effect.andThen(
+            hold === null ? Effect.void : Holds.recheck(hold),
+            prepareStop(unitId, {
+              reason: options.reason,
+              wanted: options.wanted ?? null,
+              actor: SYSTEM,
+              operationId: hold?.operationId ?? null,
+              containerId,
+            }),
+          ),
+        );
+        yield* settleStop(unit, containerId);
+      }),
+    );
+
+  const stopFor: Shape["stopFor"] = (hold, options) => stopInternal(hold.unitId, hold, options);
+
+  const restartFor: Shape["restartFor"] = (hold) =>
+    Effect.andThen(
+      stopFor(hold, { reason: "Restarting." }),
+      quiesced(hold.unitId, (unit) =>
+        Effect.andThen(
+          readDb.read(Holds.recheck(hold)),
+          Effect.asVoid(startNow(unit, { actor: SYSTEM, operationId: hold.operationId })),
+        ),
+      ),
+    );
+
+  const stopForDiskLimit: Shape["stopForDiskLimit"] = Effect.fn("UnitReconciler.stopForDiskLimit")(
+    function* (unitId, overCap) {
+      yield* stopInternal(unitId, null, { reason: DISK_LIMIT_CAUSE });
+      const at = yield* Clock.currentTimeMillis;
+      const volumes = Arr.join(Arr.map(overCap, describeOverCap), "; ");
+      yield* logger.emit("unit.stopped.diskLimit", { unitId, volumes }, "warn");
+      yield* commits.commit(
+        Effect.map(
+          ReconcileRows.appendHistory({
+            unitId,
+            actor: SYSTEM,
+            verb: "unit.stopped.diskLimit",
+            detail: { volumes },
+            at,
+          }),
+          (event) => ({ result: undefined, events: [event] }),
+        ),
+      );
+    },
+  );
+
+  return { startFor, startAllFor, stopFor, restartFor, pauseFor, unpauseFor, stopForDiskLimit };
+});

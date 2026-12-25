@@ -2,14 +2,14 @@ import { Access, type Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
-import { SqlClient } from "effect/sql";
 
-import { Memberships } from "#access/Memberships.ts";
+import { Memberships } from "#access/MembershipService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { Roles } from "#access/Roles.ts";
+import { Roles } from "#access/RoleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/Tokens.ts";
+import { Tokens } from "#access/TokenService.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as History from "./HistoryQueries.ts";
 
@@ -28,7 +28,7 @@ const changes = Effect.fn("AccessHistoryTest.changes")(function* (
   return value.items;
 }, Effect.provide(History.layer));
 
-layer(TestStore.platform, { buildPerTest: true })("ops/AccessHistory", (it) => {
+layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) => {
   it.effect("records one multi-place invitation and acceptance without ever storing its code", () =>
     TestAccess.world(({ admin, org }) =>
       Effect.gen(function* () {
@@ -152,7 +152,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AccessHistory", (it) => {
           const written = ["aud_zt9k7m", "aud_k7m4t9", "aud_0k7m4t"] as const;
           const verbs = ["unit.start", "unit.stop", "unit.start"] as const;
           yield* TestStore.write(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               Effect.forEach(
                 written,
                 (id, index) => sql`

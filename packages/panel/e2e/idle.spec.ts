@@ -1,28 +1,16 @@
-/**
- * What the panel does while nobody touches it, on a node with thirty running servers. A reading
- * arrives per server every two seconds: a screen that renders once per reading stays cheap, and one
- * that renders once per server per reading held a third of a core in Firefox doing nothing.
- */
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
-import { ADMIN } from "./harness.ts";
 import { watchIdle } from "./idle.ts";
-import { BUSY } from "./nodes.ts";
+import { ADMIN, BUSY } from "./nodes.ts";
 
-/** Five readings' worth. */
 const WATCH_MS = 10_000;
-/** A few commits per reading. One per server per reading is 150. */
-const COMMITS = 25;
+const UPDATES = 25;
 
-/**
- * `rendered` is the components a screen may run over those readings: three times what it runs
- * today, and a tenth or less of what one render per server costs.
- */
 const SCREENS = [
-  { name: "the home screen", path: "home", rendered: 800 },
-  { name: "a project's servers", path: "project", rendered: 1800 },
-  { name: "a server's overview", path: "server", rendered: 700 },
-  { name: "the budget", path: "budget", rendered: 450 },
+  { name: "the home screen", path: "home", nodes: 800 },
+  { name: "a project's servers", path: "project", nodes: 1800 },
+  { name: "a server's overview", path: "server", nodes: 700 },
+  { name: "the budget", path: "budget", nodes: 450 },
 ] as const;
 
 /** The busy node runs thirty, a few of them stopped on purpose. */
@@ -94,20 +82,20 @@ for (const screen of SCREENS) {
     // The busy node changes nothing once the tests start (see playwright.config.ts): idle starts
     // once the page's own loading is done, two seconds without a request.
     await expect
-      .poll(async () => (await idle(2000)).requests, {
+      .poll(async () => (await idle(() => page.waitForTimeout(2000))).requests, {
         message: "a quiet page: the busy node is still writing its history, or the page polls",
         timeout: 20_000,
       })
       .toBe(0);
 
-    const did = await idle(WATCH_MS);
+    const did = await idle(() => page.waitForTimeout(WATCH_MS));
 
     expect.soft(did.endless, "animations that never end").toEqual([]);
     expect.soft(did.frames, "frame callbacks").toBeLessThanOrEqual(5);
     expect.soft(did.requests, "requests").toBeLessThanOrEqual(2);
-    expect.soft(did.commits, "commits").toBeLessThanOrEqual(COMMITS);
+    expect.soft(did.batches, "DOM updates").toBeLessThanOrEqual(UPDATES);
     // A screen that never loaded, or readings that never came, would pass every budget here.
-    expect.soft(did.commits, "readings shown").toBeGreaterThanOrEqual(2);
-    expect.soft(did.rendered, "components rendered").toBeLessThanOrEqual(screen.rendered);
+    expect.soft(did.batches, "readings shown").toBeGreaterThanOrEqual(2);
+    expect.soft(did.nodes, "changes to the DOM").toBeLessThanOrEqual(screen.nodes);
   });
 }

@@ -1,6 +1,7 @@
 import { type Catalog, FileMode } from "@alloco/contract";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
-import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
+import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -15,23 +16,21 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import * as Bounded from "#fibers/Bounded.ts";
-
+import * as Preflight from "./Preflight.ts";
+import * as Rows from "./Rows.ts";
+import * as StoreSchema from "./Schema.ts";
 import {
   fromSqlError,
   StoreBusy,
   StoreError,
   type StoreFailure,
   toStoreFailure,
-} from "./Errors.ts";
-import * as Preflight from "./Preflight.ts";
-import * as Rows from "./Rows.ts";
-import * as StoreSchema from "./Schema.ts";
+} from "./StoreErrors.ts";
 
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
-/** `node:sqlite` blocks the event loop during `busy_timeout`, so keep it short and use async Effect retries. */
+/** `bun:sqlite` blocks the event loop during `busy_timeout`, so keep it short and use async Effect retries. */
 export const BUSY_TIMEOUT_MILLIS = 250;
 
 const BUSY_RETRIES = 6;
@@ -67,7 +66,6 @@ interface Shape {
   /** Latest integrity check result (boot quick check, updated by each backup's full check). */
   readonly integrity: Effect.Effect<Integrity>;
   readonly recordIntegrity: (verdict: Integrity) => Effect.Effect<void>;
-  /** Streams an online page-by-page backup into `destinationPath` without stalling writers. */
   readonly backup: (destinationPath: string) => Effect.Effect<void, StoreFailure>;
 }
 
@@ -163,7 +161,6 @@ const make = Effect.fn("WriteDb.make")(function* (options: { readonly filename: 
     retryBusy,
     integrity: Ref.get(integrity),
     recordIntegrity: (verdict) => Ref.set(integrity, verdict),
-    // Use a scoped read-only client to stay off the write semaphore, and stage into a 0700 temp dir before atomic rename.
     backup: Effect.fn("WriteDb.backup")(function* (destinationPath: string) {
       const resolvedDest = path.resolve(destinationPath);
       const resolvedSrc = path.resolve(options.filename);
@@ -219,7 +216,10 @@ const make = Effect.fn("WriteDb.make")(function* (options: { readonly filename: 
             Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
             Effect.mapError(fromSqlError("backup")),
           );
-          yield* reader.backup(stagedFile).pipe(Effect.mapError(fromSqlError("backup")), retryBusy);
+          yield* reader`VACUUM INTO ${stagedFile}`.pipe(
+            Effect.mapError(fromSqlError("backup")),
+            retryBusy,
+          );
           yield* fs.chmod(stagedFile, PRIVATE_FILE).pipe(Effect.mapError(unusable("backup")));
           yield* fs.rename(stagedFile, destinationPath).pipe(Effect.mapError(unusable("backup")));
         }),

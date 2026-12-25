@@ -1,5 +1,7 @@
 import * as NodeFS from "node:fs";
 
+import * as Logger from "@alloco/core/observability/Logger.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -10,14 +12,12 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { NodeHealth } from "#catalog/NodeHealth.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import * as Logger from "#observability/Logger.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteDb } from "#store/WriteDb.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
+import { NodeHealth } from "./NodeHealth.ts";
 import { SystemBackups } from "./SystemBackups.ts";
 import * as TestSystem from "./TestSystem.ts";
 

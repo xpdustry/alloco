@@ -1,16 +1,17 @@
 import { Access, type Builds as Wire, Ids } from "@alloco/contract";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import { resourceChanged } from "#events/Drafts.ts";
-import { NotFound } from "#store/Errors.ts";
+import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { NotFound } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import { BuildNotDeployable } from "./Errors.ts";
+import { BuildNotDeployable } from "./BuildErrors.ts";
 
 const Row = Schema.Struct({
   id: Ids.BuildId,
@@ -86,7 +87,7 @@ type Of =
 
 // Ordered by time, the ID only breaking ties: through `build_project (project_id, created_at, id)`,
 // or `build_deployable` with the same columns, whose condition these terms repeat word for word.
-const pageOf = (sql: SqlClient.SqlClient, project: Ids.ProjectId, page: Page | undefined) =>
+const pageOf = (sql: Query, project: Ids.ProjectId, page: Page | undefined) =>
   sql.and([
     sql`b.project_id = ${project}`,
     ...(page?.deployable === true
@@ -101,7 +102,7 @@ const pageOf = (sql: SqlClient.SqlClient, project: Ids.ProjectId, page: Page | u
         ]),
   ]);
 
-const whereOf = (sql: SqlClient.SqlClient, of: Of) =>
+const whereOf = (sql: Query, of: Of) =>
   "project" in of
     ? pageOf(sql, of.project, of.page)
     : "build" in of
@@ -109,7 +110,7 @@ const whereOf = (sql: SqlClient.SqlClient, of: Of) =>
       : sql`b.operation_id = ${of.operation}`;
 
 export const selectRows = (of: Of) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT b.id, b.project_id, b.repository, b.ref, b.context, b.dockerfile, b.integration_id,
         (SELECT json_group_object(a.name, CASE WHEN a.secret_version_id IS NULL THEN a.value END)
@@ -139,7 +140,7 @@ export type ArgRow = typeof ArgRow.Type;
 
 /** `build`'s arguments as stored: a plain value, or the sealed version of a secret one. */
 export const argRows = (build: Ids.BuildId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT name, value, secret_version_id FROM build_arg WHERE build_id = ${build} ORDER BY name
     `.pipe(Rows.all(ArgRow)),
@@ -164,7 +165,7 @@ export const finish = Effect.fn("BuildRows.finish")(function* (
   ended: Outcome,
   now: number,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const rows =
     ended.outcome === "succeeded"
       ? yield* sql`
@@ -211,16 +212,16 @@ export const deployable = Effect.fn("BuildRows.deployable")(function* (
 
 const PrunedRow = Schema.Struct({ id: Ids.BuildId, image_id: Schema.String });
 
-/** Returns all builds marked `image_removed_at IS NOT NULL` so crashes before Docker untag are retried. */
+/** Returns all builds marked `image_removed_at IS NOT NULL` so a crash before the engine untags one is retried. */
 export const pruned = (project: Ids.ProjectId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT id, image_id FROM build WHERE project_id = ${project} AND image_removed_at IS NOT NULL`.pipe(
       Rows.all(PrunedRow),
       Effect.map(Arr.map((row) => row.id)),
     ),
   );
 
-const pinnedByUnit = (sql: SqlClient.SqlClient) => sql`EXISTS (
+const pinnedByUnit = (sql: Query) => sql`EXISTS (
   SELECT 1 FROM unit u JOIN effective_spec s
     ON s.id = u.desired_spec_id OR s.id = u.applied_spec_id
   WHERE u.deleted_at IS NULL AND s.image_digest = b.image_id
@@ -229,11 +230,11 @@ const pinnedByUnit = (sql: SqlClient.SqlClient) => sql`EXISTS (
 const IdRow = Schema.Struct({ id: Ids.BuildId });
 
 /** Eligible for image removal: non-succeeded or pruned builds not pinned by any live unit's spec. */
-const letGo = (sql: SqlClient.SqlClient) => sql`(
+const letGo = (sql: Query) => sql`(
   (b.image_removed_at IS NOT NULL OR b.outcome IS NOT 'succeeded') AND NOT ${pinnedByUnit(sql)}
 )`;
 
-export const unwanted = SqlClient.SqlClient.use((sql) =>
+export const unwanted = ReadSql.use((sql) =>
   sql`
     SELECT b.id FROM build b LEFT JOIN operation o ON o.id = b.operation_id
     WHERE (o.state IS NULL OR o.state NOT IN ('running', 'needs_attention')) AND ${letGo(sql)}
@@ -241,7 +242,7 @@ export const unwanted = SqlClient.SqlClient.use((sql) =>
 );
 
 export const discardable = (build: Ids.BuildId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT b.id FROM build b WHERE b.id = ${build} AND ${letGo(sql)}`.pipe(
       Rows.all(IdRow),
       Effect.map((rows) => rows.length > 0),
@@ -253,13 +254,13 @@ export const KEEP_PER_PROJECT = 5;
 
 /**
  * Marks succeeded builds beyond `KEEP_PER_PROJECT` (excluding unit-pinned images) as pruned in
- * SQLite before untagging in Docker so concurrent deploys cannot pin an image being removed.
+ * SQLite before untagging in the engine so concurrent deploys cannot pin an image being removed.
  */
 export const markPruned = Effect.fn("BuildRows.markPruned")(function* (
   project: Ids.ProjectId,
   now: number,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const kept = yield* sql`
     SELECT b.id, b.image_id FROM build b
     WHERE b.project_id = ${project} AND b.outcome = 'succeeded' AND b.image_removed_at IS NULL

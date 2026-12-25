@@ -17,25 +17,28 @@ const SEGMENT_ALIASES = new Map([
 ]);
 
 const expectedAlias = (source: string) => {
-  const module = source.slice("node:".length);
+  const builtin = source.startsWith("bun:") ? "Bun" : "Node";
+  const module = source.slice(source.indexOf(":") + 1);
   const alias =
     MODULE_ALIASES.get(module) ??
     module
       .split("/")
       .map((segment) => SEGMENT_ALIASES.get(segment) ?? pascalCase(segment))
       .join("");
-  return `Node${alias}`;
+  return `${builtin}${alias}`;
 };
 
 export const namespaceNodeImports = defineRule({
   meta: {
     type: "problem",
-    docs: { description: "Import each Node builtin as one namespace, named for its module." },
+    docs: {
+      description: "Import each Node or Bun builtin as one namespace, named for its module.",
+    },
   },
   create: (context) => ({
     ImportDeclaration(node) {
       const source = node.source.value;
-      if (!source.startsWith("node:")) {
+      if (!source.startsWith("node:") && !source.startsWith("bun:")) {
         return;
       }
       const expected = expectedAlias(source);

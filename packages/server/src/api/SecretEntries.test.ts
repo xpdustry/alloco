@@ -1,14 +1,14 @@
 import { Access, Catalog, System } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Formatter from "effect/Formatter";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import { EventBus } from "#events/EventBus.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
@@ -197,7 +197,7 @@ const TableRow = Schema.Struct({ name: Schema.String });
 /** Every row of every table, as text. */
 const everyRow = ReadDb.use((readDb) =>
   readDb.read(
-    SqlClient.SqlClient.use((sql) =>
+    ReadSql.use((sql) =>
       Effect.flatMap(
         sql`SELECT name FROM sqlite_master WHERE type = 'table'`.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TableRow))),
@@ -208,7 +208,7 @@ const everyRow = ReadDb.use((readDb) =>
             tables,
             ({ name }) =>
               Effect.map(
-                sql.unsafe(`SELECT * FROM "${name}"`).values,
+                sql`SELECT * FROM ${sql(name)}`.values,
                 (rows) => `${name}: ${Formatter.format(rows)}`,
               ),
             { concurrency: 1 },

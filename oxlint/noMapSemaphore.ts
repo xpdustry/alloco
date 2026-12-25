@@ -35,7 +35,7 @@ const isSemaphoreMaker = (node: ESTree.Node | undefined) =>
   node.callee.object.name === "Semaphore";
 
 const MESSAGE =
-  "Lock per key with Lease.keyed (locks/Lease.ts): a hand-rolled map of semaphores never evicts a key, nor orders a multi-key acquisition.";
+  "Lock per key with Lease.keyed (core/locks/Lease.ts): a hand-rolled map of semaphores never evicts a key, nor orders a multi-key acquisition.";
 
 export const noMapSemaphore = defineRule({
   meta: {

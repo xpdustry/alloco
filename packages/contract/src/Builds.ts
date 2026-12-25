@@ -1,17 +1,11 @@
-/**
- * Wire schemas for building Docker images from Git repositories with rootless BuildKit.
- * Builds never deploy automatically; a unit uses a built image only when created or updated with its `buildId`.
- */
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 
-/** Local image repository for built images; units reference them only by `buildId`. */
 export const BUILT_IMAGE_REPOSITORY = "alloco.local/build";
 
-/** Returns the local image reference produced by a build. */
 export const builtImage = (build: Ids.BuildId) => `${BUILT_IMAGE_REPOSITORY}:${build}`;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -33,7 +27,7 @@ export const Repository = Schema.String.check(
 ).annotate({
   identifier: "Repository",
   description:
-    "An `https://` clone URL without credentials, query or fragment. A private one names a `git` integration whose address it lies under.",
+    "`https://` Git clone URL without embedded credentials, query string, or fragment. Private repositories require a `git` integration whose URL prefix matches.",
 });
 
 /**
@@ -49,12 +43,10 @@ export const BuildRef = Schema.String.check(
 ).annotate({
   identifier: "BuildRef",
   description:
-    "One branch or tag as Git names it (`main`, `v1.2.0+build.1`, `refs/tags/v1.2.0`), or a full commit id (40 or 64 lowercase hex digits). A name must match exactly one branch or tag. Refspecs, patterns and abbreviated ids are refused.",
+    "Git branch or tag name (`main`, `v1.2.0+build.1`, `refs/tags/v1.2.0`), or a full commit SHA (40 or 64 lowercase hex characters). Ambiguous names, refspecs, wildcards, and abbreviated SHAs are rejected.",
 });
 
-/** At most this many build arguments per build, secret ones included. */
 export const MAX_BUILD_ARGS = 32;
-/** A build argument's value, in UTF-8 bytes. */
 export const MAX_BUILD_ARG_BYTES = 4096;
 
 const utf8 = new TextEncoder();
@@ -64,10 +56,9 @@ export const BuildArgName = Schema.String.check(
   Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/u),
 ).annotate({
   identifier: "BuildArgName",
-  description: "A Dockerfile `ARG` name, or a secret's `id` for `RUN --mount=type=secret`.",
+  description: "Dockerfile `ARG` name, or secret `id` for `RUN --mount=type=secret`.",
 });
 
-/** Env-carried, so no NUL; bounded in bytes, as the builder receives it. */
 export const BuildArgValue = Schema.String.check(
   Schema.isPattern(/^[^\0]*$/u),
   Schema.makeFilter((value: string) =>
@@ -77,7 +68,7 @@ export const BuildArgValue = Schema.String.check(
   ),
 ).annotate({
   identifier: "BuildArgValue",
-  description: `At most ${MAX_BUILD_ARG_BYTES} UTF-8 bytes, without NUL.`,
+  description: `Up to ${MAX_BUILD_ARG_BYTES} UTF-8 bytes without NUL characters.`,
 });
 
 export const BuildArgInput = Schema.Struct({
@@ -86,17 +77,17 @@ export const BuildArgInput = Schema.Struct({
 }).annotate({
   identifier: "BuildArgInput",
   description:
-    "A plain one is a `--build-arg`, kept in the image's history like any `ARG` and shown on the build. A `secret` one is a BuildKit secret, mounted (at `/run/secrets/NAME`) only for the `RUN --mount=type=secret,id=NAME` steps that request it; what such a step copies out of it into the image is the Dockerfile's responsibility. Its value is never shown again, and the build's log has it masked, each line of a multi-line one too, however short.",
+    "Build argument definition. Plain arguments are passed as `--build-arg`, stored in image history, and visible on the build record. Secret arguments are mounted at `/run/secrets/NAME` only for `RUN --mount=type=secret,id=NAME` steps, never returned again, and masked line-by-line in build logs. Alloco does not remove secrets that a build step copies into the image.",
 });
 export type BuildArgInput = typeof BuildArgInput.Type;
 
 const isArgName = Schema.is(BuildArgName);
 
-/** A record drops the keys its key schema refuses instead of failing, so names are checked here. */
+// Effect Schema.Record silently drops keys failing its key schema instead of rejecting them.
 const argsIssue = (args: object) => {
   const names = Object.keys(args);
   if (!names.every(isArgName))
-    return "argument names are letters, digits and _, not led by a digit";
+    return "argument names must use letters, digits, and _, and cannot start with a digit";
   return names.length <= MAX_BUILD_ARGS ? undefined : `at most ${MAX_BUILD_ARGS} arguments`;
 };
 
@@ -104,7 +95,7 @@ export const BuildArgInputs = Schema.Record(Schema.String, Schema.NullOr(BuildAr
   .check(Schema.makeFilter(argsIssue))
   .annotate({
     identifier: "BuildArgInputs",
-    description: `At most ${MAX_BUILD_ARGS}, by \`BuildArgName\` (\`^[A-Za-z_][A-Za-z0-9_]*$\`). \`null\` drops one \`argsFrom\` would carry.`,
+    description: `Up to ${MAX_BUILD_ARGS} build arguments keyed by \`BuildArgName\` (\`^[A-Za-z_][A-Za-z0-9_]*$\`). Pass \`null\` to remove an argument inherited from \`argsFrom\`.`,
   });
 export type BuildArgInputs = typeof BuildArgInputs.Type;
 
@@ -114,24 +105,26 @@ export const BuildCreate = Schema.Struct({
   context: Schema.optionalKey(
     RepoPath(0).annotate({
       description:
-        "The directory the Dockerfile builds from; `.` when left out. Only `.` includes the checkout's `.git`, with its history and tags: a build that runs `git describe` from a subdirectory sets `.` here and its Dockerfile's path in `dockerfile`.",
+        "Build context directory relative to the repository root. Defaults to `.`. Only `.` includes `.git` metadata; if a subdirectory build needs `git describe`, set `context` to `.` and point `dockerfile` to the subdirectory Dockerfile.",
     }),
   ),
   dockerfile: Schema.optionalKey(
-    RepoPath(1).annotate({ description: "Relative to `context`; `Dockerfile` when left out." }),
+    RepoPath(1).annotate({
+      description: "Dockerfile path relative to `context`. Defaults to `Dockerfile`.",
+    }),
   ),
   integrationId: Schema.optionalKey(Ids.IntegrationId),
   args: Schema.optionalKey(BuildArgInputs),
   argsFrom: Schema.optionalKey(
     Ids.BuildId.annotate({
       description:
-        "An earlier build of this project whose arguments, secret values included, this one starts from; `args` replaces or drops them by name. A rebuild names the build it repeats.",
+        "Previous build ID in the same project to copy arguments from (including secrets). Entries in `args` override or remove inherited values.",
     }),
   ),
 }).annotate({
   identifier: "BuildCreate",
   description:
-    "One build, one at a time per node. Base images on a registry the organisation holds credentials for are pulled with them. Targets and platforms are not taken.",
+    "Starts a Git image build. Only one build runs at a time per node. Base images are pulled using the organisation's configured registry credentials. Custom build targets and platforms are not supported.",
 });
 export type BuildCreate = typeof BuildCreate.Type;
 
@@ -144,12 +137,14 @@ export const BuildState = Schema.Literals([
 ]).annotate({
   identifier: "BuildState",
   description:
-    "`needs_attention`: its operation waits on a person, as any operation does; the others follow it.",
+    "Build lifecycle state. `needs_attention` means the backing operation is paused waiting for operator recovery.",
 });
 export type BuildState = typeof BuildState.Type;
 
 export const BuildArg = Schema.Struct({
-  value: Schema.NullOr(Schema.String).annotate({ description: "`null` for a secret one." }),
+  value: Schema.NullOr(Schema.String).annotate({
+    description: "Argument value, or `null` for secrets.",
+  }),
   secret: Schema.Boolean,
 }).annotate({ identifier: "BuildArg" });
 export type BuildArg = typeof BuildArg.Type;
@@ -163,15 +158,15 @@ export const Build = Schema.Struct({
   dockerfile: Schema.String,
   integrationId: Schema.NullOr(Ids.IntegrationId),
   args: Schema.Record(BuildArgName, BuildArg).annotate({
-    description: "What it was built with, by name; secret values are never shown.",
+    description: "Build arguments used for this build. Secret values are always `null`.",
   }),
   commit: Schema.NullOr(Schema.String).annotate({
-    description: "The commit `ref` resolved to, once fetched.",
+    description: "Resolved Git commit SHA once fetched.",
   }),
   imageId: Schema.NullOr(Schema.String),
   imageBytes: Schema.NullOr(Count),
   imageAvailable: Schema.Boolean.annotate({
-    description: "The image is still on the node: a server can run it.",
+    description: "True while the built image is still present on the node and deployable.",
   }),
   state: BuildState,
   error: Schema.NullOr(Schema.String),
@@ -181,7 +176,8 @@ export const Build = Schema.Struct({
   finishedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }).annotate({
   identifier: "Build",
-  description: "Belongs to its project; kept for Activity after its image is pruned.",
+  description:
+    "Project-scoped image build record. Retained for history even after its image is pruned.",
 });
 export type Build = typeof Build.Type;
 
@@ -192,7 +188,7 @@ export const BuildList = Schema.Struct({
 }).annotate({
   identifier: "BuildList",
   description:
-    "Newest first. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
+    "Builds ordered newest first. Pass `nextBefore` as `before` to fetch older builds; `null` means there are no more.",
 });
 export type BuildList = typeof BuildList.Type;
 
@@ -206,7 +202,7 @@ export const BuildAccepted = Schema.Struct({
   buildId: Ids.BuildId,
 }).annotate({
   identifier: "BuildAccepted",
-  description: "Accepted build: tracks both the created build and its backing operation.",
+  description: "Accepted build referencing both the build record and its backing operation.",
 });
 export type BuildAccepted = typeof BuildAccepted.Type;
 
@@ -214,27 +210,25 @@ export const BuildLogEntry = Schema.Struct({ seq: Count, text: Schema.String }).
   identifier: "BuildLogEntry",
 });
 
-/**
- * Numbering epoch for build log `seq` values. Lines are numbered in memory while a build runs
- * and from the journal after eviction or restart, so `seq` values are only comparable within one epoch.
- */
 export const BuildLogEpoch = Schema.String.check(Schema.isMaxLength(64)).annotate({
   identifier: "BuildLogEpoch",
   description:
-    "The numbering `seq` and `next` belong to. Pass it back as `epoch` with `after`: when the numbering changed meanwhile, the page starts over from the first line, with `reset`.",
+    "Sequence numbering epoch for `seq` and `next`. Send it back as `epoch` when polling with `after`; if the epoch changed, the response resets from line 1 and sets `reset: true`.",
 });
 
 export const BuildLog = Schema.Struct({
   entries: Schema.Array(BuildLogEntry),
-  next: Count.annotate({ description: "Pass as `after` to read on from here." }),
-  done: Schema.Boolean.annotate({ description: "The build finished: nothing follows." }),
+  next: Count.annotate({ description: "Pass as `after` to fetch subsequent lines." }),
+  done: Schema.Boolean.annotate({
+    description: "True once the build has finished and no more lines will arrive.",
+  }),
   epoch: BuildLogEpoch,
   reset: Schema.Boolean.annotate({
     description:
-      "The `epoch` passed is not this one, so `after` was ignored: this page starts over from the first line. Drop the lines read before.",
+      "True when the requested `epoch` did not match the current epoch, so `after` was ignored and output restarts from line 1. Discard previously buffered lines.",
   }),
 }).annotate({
   identifier: "BuildLog",
-  description: "The build's output lines after `after`, oldest first.",
+  description: "Build output lines after `after`, ordered oldest first.",
 });
 export type BuildLog = typeof BuildLog.Type;

@@ -1,5 +1,4 @@
-import { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Access, Ids, Permissions } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -9,25 +8,25 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AuthenticatorModule from "./Authenticator.ts";
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
-import * as Credentials from "./Credentials.ts";
-import { Memberships } from "./Memberships.ts";
-import { Organisations } from "./Organisations.ts";
+import * as Credentials from "./CredentialSecrets.ts";
+import { Memberships } from "./MembershipService.ts";
+import { Organisations } from "./OrganisationService.ts";
+import { Users } from "./PeopleService.ts";
 import type { Principal } from "./PrincipalLoader.ts";
-import { Roles } from "./Roles.ts";
-import { Shares } from "./Shares.ts";
+import { Roles } from "./RoleService.ts";
+import { Shares } from "./ShareService.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./Tokens.ts";
-import { Users } from "./Users.ts";
+import { Tokens } from "./TokenService.ts";
 
 const { refusal } = TestAccess;
 
@@ -756,7 +755,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(
           ofNode,
           ["Invalid", "Invalid"],
-          "an organisation's role holds no permission of the node, created or edited",
+          "an organisation's role cannot include a node permission, created or edited",
         );
         assert.deepStrictEqual(takenNames, ["Conflict", "Conflict"]);
         assert.strictEqual(foreign, "NotFound", "a role is copied inside its organisation");
@@ -1468,7 +1467,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
 
         yield* memberships.update(admin, onWeb.id, { role: VIEWER });
         yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.as(sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`, {
               result: undefined,
             }),
@@ -1810,7 +1809,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         if (agent.kind !== "token") return assert.fail("no token");
         // Deleting a server takes its grants along: this is one that outlived it.
         yield* TestStore.write(
-          SqlClient.SqlClient.use((sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`),
+          WriteSql.use((sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`),
         );
         const added: Access.TokenGrant = { scope: Access.projectScope(games), roleId: VIEWER };
         const grants = [...kept, added];
@@ -1890,7 +1889,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           const old = created.secret.slice(Credentials.TOKEN_PREFIX.length);
           const digest = yield* keyRing.hmac("access/token", old);
           yield* TestStore.write(
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`UPDATE token SET secret_hash = ${digest} WHERE id = ${created.token.id}`,
             ),
           );

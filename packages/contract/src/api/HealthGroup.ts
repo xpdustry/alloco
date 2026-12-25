@@ -1,30 +1,25 @@
-/**
- * Health routes. Unauthenticated: `/v1/healthz` (process liveness) and `/v1/readyz` (node
- * readiness, used by the updater, installer and container `HEALTHCHECK`), which names each
- * dependency's state and nothing else. For a member of the node: `/v1/node/status`, its
- * availability and rough headroom with nothing of its diagnostics.
- */
 import { HttpApiEndpoint, HttpApiError, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
-import { EngineOffline } from "../Errors.ts";
 import { Cursor } from "../Events.ts";
 import { Authentication } from "./Authentication.ts";
-import { Refusals } from "./Endpoints.ts";
+import { SharedRefusals } from "./Endpoints.ts";
 
-export const Healthz = Schema.Struct({
+export const Liveness = Schema.Struct({
   status: Schema.Literal("ok"),
   version: Schema.String,
-  /** Build ID of the running server; a panel loaded from another build reloads. */
-  buildId: Schema.String,
-}).annotate({ identifier: "Healthz", description: "The node's process answers: liveness only." });
+  buildId: Schema.String.annotate({
+    description:
+      "Build ID of the running server. Panel clients on a different build should reload.",
+  }),
+}).annotate({ identifier: "Liveness", description: "Process liveness response." });
 
 export const ReadinessCheck = Schema.Struct({
   name: Schema.Literals(["store", "engine", "gateway"]),
   ready: Schema.Boolean,
   detail: Schema.String.annotate({
     description:
-      "The state the dependency is in. It carries no version, revision, count or error text: those are Node Health's, for whoever holds `node.read`.",
+      "Summary dependency state without version numbers, paths, or error text. Full diagnostics require `node.read` via Node Health.",
   }),
 }).annotate({ identifier: "ReadinessCheck" });
 export type ReadinessCheck = typeof ReadinessCheck.Type;
@@ -41,7 +36,8 @@ export const Readiness = Schema.Struct({
   ...readinessFields,
 }).annotate({
   identifier: "Readiness",
-  description: "The store reads, the engine answers, and a managed gateway took a config.",
+  description:
+    "Node readiness confirmation: database is readable, container runtime is reachable, and any managed gateway has loaded configuration.",
 });
 export type Readiness = typeof Readiness.Type;
 
@@ -62,7 +58,7 @@ const NodeStatus = Schema.Struct({
   gatewayUp: Schema.Boolean,
   degraded: Schema.Boolean.annotate({
     description:
-      "The engine or gateway is down, or a node check found a fault. What it found is Node Health's to say, to whoever holds `node.read`.",
+      "True when the container runtime or gateway is down, or a node health check is degraded. Detailed findings require `node.read` via Node Health.",
   }),
   headroom: Schema.Struct({
     cpuMillis: Headroom,
@@ -70,16 +66,16 @@ const NodeStatus = Schema.Struct({
     diskMiB: Headroom,
   }).annotate({
     description:
-      "About what the node can still take: its CPU and memory less the limits of every server meant to run, and the disk space a new backup, upload or build may claim. Each amount is rounded down to a doubling step: 250, 500, 1000, 2000… millicores; 256, 512, 1024… MiB of memory; 1024, 2048, 4096… MiB of disk; and 0 below the first step. `null` where the node cannot tell right now. An organisation's budget may allow less.",
+      "Approximate remaining node capacity, rounded down to doubling buckets (CPU: 250, 500, 1000… millicores; memory: 256, 512, 1024… MiB; disk: 1024, 2048, 4096… MiB; 0 below the first step). `null` if currently unknown. Organisation budgets may impose lower limits.",
   }),
   checkedAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
-    description: "When the node's checks last ran; `null` before their first run.",
+    description: "Timestamp of the last node health check run, or `null` before the first run.",
   }),
   observedAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "NodeStatus",
   description:
-    "Whether the node can run things and about how much room it has, as of `observedAt`. Names no path, finding, fix or organisation. For anyone who holds a role anywhere on the node, and a token granted anything within what its owner holds; anyone else signed in is refused (403).",
+    "Node availability and coarse capacity summary as of `observedAt`, omitting paths, diagnostics, fixes, and organisation data. Accessible to any authenticated member with any role on any scope of this node; tokens are limited to their owner's access (returns 403 otherwise).",
 });
 export type NodeStatus = typeof NodeStatus.Type;
 
@@ -89,11 +85,11 @@ export const NodeStatusSnapshot = Schema.Struct({
 }).annotate({ identifier: "NodeStatusSnapshot" });
 
 export class HealthGroup extends HttpApiGroup.make("health")
-  .add(HttpApiEndpoint.get("healthz", "/healthz", { success: Healthz, error: EngineOffline }))
-  .add(HttpApiEndpoint.get("readyz", "/readyz", { success: Readiness, error: NotReady }))
+  .add(HttpApiEndpoint.get("live", "/live", { success: Liveness }))
+  .add(HttpApiEndpoint.get("ready", "/ready", { success: Readiness, error: NotReady }))
   .add(
     HttpApiEndpoint.get("nodeStatus", "/node/status", {
       success: NodeStatusSnapshot,
-      error: Refusals,
+      error: SharedRefusals,
     }).middleware(Authentication),
   ) {}

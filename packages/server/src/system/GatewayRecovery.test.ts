@@ -4,28 +4,29 @@
  * has answered nothing for two minutes is restarted, said so on Node › System. Three restarts that
  * do not bring the socket back and alloco leaves the serving gateway be until someone asks.
  */
+import { MiB } from "@alloco/core/http/BoundedBody.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
-import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Engine } from "#engine/Engine.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { Label } from "#engine/Labels.ts";
-import { MiB } from "#gateway/BoundedBody.ts";
-import { CaddyContainer } from "#gateway/CaddyContainer.ts";
-import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
-import * as GatewayConfig from "#gateway/Config.ts";
-import { FakeCaddyControl } from "#gateway/FakeCaddy.ts";
-import * as Readiness from "#lifecycle/Readiness.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as GatewayConfig from "#domains/CaddyConfig.ts";
+import { CaddyContainer } from "#domains/CaddyContainer.ts";
+import { CaddySync } from "#domains/CaddySync.ts";
+import { FakeCaddyControl } from "#domains/FakeCaddy.ts";
+import { stateOf } from "#domains/GatewayStatus.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
+import * as Readiness from "#units/UnitReadinessTracker.ts";
 
 import { recordApplied } from "./NodeSettings.ts";
 import * as TestSystem from "./TestSystem.ts";
@@ -102,7 +103,7 @@ const watchRestarts = Effect.gen(function* () {
 /** What `recordApplied` wrote: `null` until a boot's gateway runs to its spec with its config. */
 const appliedRecord = ReadDb.use((db) =>
   db.read(
-    SqlClient.SqlClient.use((sql) =>
+    ReadSql.use((sql) =>
       Effect.map(
         sql<{
           readonly applied: string | null;
@@ -241,7 +242,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
       ),
   );
 
-  it.effect("forgets an earlier config read on first observation after a Docker restart", () =>
+  it.effect("forgets an earlier config read on first observation after an engine restart", () =>
     onGateway(() =>
       Effect.gen(function* () {
         const dir = yield* TestStore.dataDir;
@@ -350,7 +351,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
     ),
   );
 
-  it.effect("does not count a gateway Docker is restarting as one running to its spec", () =>
+  it.effect("does not count a gateway the engine is restarting as one running to its spec", () =>
     onGateway(() =>
       managed(
         Effect.gen(function* () {

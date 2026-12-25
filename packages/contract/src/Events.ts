@@ -13,7 +13,7 @@ const CURSOR = /^(?<bootEpoch>[0-9a-z]{1,64}):(?<eventSeq>0|[1-9]\d{0,15})$/u;
 export const Cursor = Schema.String.check(Schema.isPattern(CURSOR)).annotate({
   identifier: "Cursor",
   description:
-    "Opaque `<bootEpoch>:<event_seq>` position: returned by every GET snapshot and as each committed event's id.",
+    "Opaque `<bootEpoch>:<event_seq>` stream position returned by GET snapshots and committed SSE events.",
 });
 export type Cursor = typeof Cursor.Type;
 
@@ -53,7 +53,7 @@ export const EventScope = Schema.String.check(
   ),
 ).annotate({
   identifier: "EventScope",
-  description: "Where an event belongs: the node, an organisation, a project, a unit or a person.",
+  description: "Scope that owns an event: `node`, an organisation, a project, a unit, or a person.",
 });
 export type EventScope = typeof EventScope.Type;
 
@@ -117,12 +117,11 @@ export const UnitStateEvent = committed("unit.state", {
 
 export const UnitStartFailedEvent = committed("unit.start.failed", {
   reason: Schema.String,
-  /** Caller that initiated the start: `person:…`, `token:…`, or `system`. */
   actor: Schema.String,
 }).annotate({
   identifier: "UnitStartFailedEvent",
   description:
-    "A start that answered already ended without running the server: the unit is left stopped with `reason`.",
+    "Emitted when an accepted start request fails before the container runs. The unit stays stopped with `reason`.",
 });
 
 export const OperationChangedEvent = committed("operation.changed", {
@@ -141,7 +140,7 @@ export const DomainChangedEvent = committed("domain.changed", {
 }).annotate({
   identifier: "DomainChangedEvent",
   description:
-    "An `http` domain was claimed, verified, rerouted or had its DNS records move. A `direct` domain reports through `resource.changed` with kind `domain`.",
+    "Emitted when an `http` domain is claimed, verified, rerouted, or its DNS records change. Changes to `direct` domains are emitted through `resource.changed` with kind `domain`.",
 });
 
 export const BackupChangedEvent = committed("backup.changed", {
@@ -160,7 +159,7 @@ export const AlertKind = Schema.Literals([
 ]).annotate({
   identifier: "AlertKind",
   description:
-    "`dependency_ready_timeout`: a server started without a server it starts after being ready in time. `crash_loop_halted`: alloco stopped restarting a server that kept crashing. `backup_failed`: a volume's backup failed. `certificate_failed`: a domain's certificate could not be issued or renewed. `volume_near_full`: a volume is close to its disk or file limit. `token_expiring`: one of the caller's API tokens expires within 7 days. `token_expired`: one of the caller's API tokens expired.",
+    "`dependency_ready_timeout`: a server started after a dependency failed to become ready in time. `crash_loop_halted`: alloco stopped restarting a crashing server. `backup_failed`: a volume backup failed. `certificate_failed`: TLS certificate issuance or renewal failed. `volume_near_full`: a volume is close to its disk or inode limit. `token_expiring`: an API token expires within 7 days. `token_expired`: an API token has expired.",
 });
 export type AlertKind = typeof AlertKind.Type;
 
@@ -170,7 +169,7 @@ export const AlertChangedEvent = committed("alert.changed", {
 }).annotate({
   identifier: "AlertChangedEvent",
   description:
-    "An alert was raised, raised again, acknowledged or resolved: `resourceId` is the alert. Refetch `/v1/alerts`.",
+    "Emitted when an alert is raised, updated, acknowledged, or resolved. `resourceId` is the alert ID. Refetch `/v1/alerts`.",
 });
 
 export const CapabilitiesInvalidatedEvent = committed("capabilities.invalidated", {}).annotate({
@@ -198,7 +197,7 @@ export const ResourceChangedEvent = committed("resource.changed", {
   kind: ResourceKind,
 }).annotate({
   identifier: "ResourceChangedEvent",
-  description: "A resource was created or changed: refetch its snapshot if it sits in view.",
+  description: "Emitted when a resource is created or updated. Refetch its snapshot if displayed.",
 });
 
 export const ResourceDeletedEvent = committed("resource.deleted", {
@@ -206,13 +205,13 @@ export const ResourceDeletedEvent = committed("resource.deleted", {
 }).annotate({
   identifier: "ResourceDeletedEvent",
   description:
-    "A resource was deleted: drop it from view. A backup's names the volume it held, as only those who list that volume's backups hear of it.",
+    "Emitted when a resource is deleted. Remove it from local state. For deleted backups, `volumeId` identifies the volume so access filtering matches backup list permissions.",
 });
 
 export const RightsChangedEvent = committed("rights.changed", {}).annotate({
   identifier: "RightsChangedEvent",
   description:
-    "Grants, roles, tokens, sessions or shares changed: every open stream rechecks its rights before it reads on, and tells its caller `capabilities.invalidated` only when the change could concern them.",
+    "Emitted when grants, roles, tokens, sessions, or shares change. Open streams re-evaluate permissions before continuing and emit `capabilities.invalidated` when the caller's effective rights may have changed.",
 });
 
 export const UnitMetricsEvent = Schema.Struct({
@@ -244,13 +243,15 @@ export const ResetEvent = Schema.Struct({
   type: Schema.Literal("reset"),
   data: Schema.Struct({
     reason: ResetReason,
-    /** Build ID of the running server; a panel loaded from a different build reloads instead of refetching. */
-    buildId: Schema.String,
+    buildId: Schema.String.annotate({
+      description:
+        "Build ID of the running server. Clients loaded from a different build should reload.",
+    }),
   }),
 }).annotate({
   identifier: "ResetEvent",
   description:
-    "The cursor cannot be replayed: fetch fresh snapshots and resubscribe from them, or reload the panel once the node runs another build.",
+    "The requested cursor cannot be replayed. Fetch fresh snapshots and resubscribe, or reload the UI if `buildId` changed.",
 });
 
 export const NodeUpdatingEvent = Schema.Struct({
@@ -259,7 +260,7 @@ export const NodeUpdatingEvent = Schema.Struct({
 }).annotate({
   identifier: "NodeUpdatingEvent",
   description:
-    "The node started its updater and is about to stop: every stream hears it, and a stream opened before the node stops hears it again. Expect the stream to drop, then a `reset` naming the build that answers next.",
+    "The node started its updater and is about to stop. Expect the stream to disconnect and reconnect with a `reset` event reporting the new `buildId`.",
 });
 
 export const CommittedEvent = Schema.Union([

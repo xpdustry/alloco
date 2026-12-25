@@ -2,31 +2,57 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeProcess from "node:process";
 
 import { assert, describe, it } from "@effect/vitest";
+import * as Result from "effect/Result";
 
 import * as InstallSettings from "./InstallSettings.ts";
 
-const pasteCommand = (command: string) => {
-  const pasted = NodeChildProcess.spawnSync(
+/** Runs `script` with a `ctr` that prints what it is asked to run, one argument a line. */
+const ranBy = (script: string, args: ReadonlyArray<string>, self: string) => {
+  const ran = NodeChildProcess.spawnSync(
     "bash",
-    ["-euo", "pipefail", "-c", `docker() { printf '%s\\n' "$@"; }\n${command}`],
+    [
+      "-c",
+      `exec() { "$@"; }
+ctr() {
+  case "$1 $2" in
+    "containers ls") case "$3" in *"==edge") ;; *) printf 'CONTAINER IMAGE RUNTIME\\nalloco-1 ${self} runc\\n' ;; esac ;;
+    "images ls") echo "\${4#name==}" ;;
+    *) printf '%s\\n' "$@" ;;
+  esac
+}
+${script}`,
+      "alloco-node",
+      ...args,
+    ],
     {
       encoding: "utf8",
       // oxlint-disable-next-line effecttsgo/process-env -- locate Bash without inheriting shell startup settings
       env: { PATH: NodeProcess.env["PATH"] },
     },
   );
-
-  assert.strictEqual(pasted.status, 0, pasted.stderr);
-  return pasted.stdout.trimEnd().split("\n");
+  assert.strictEqual(ran.status, 0, ran.stderr);
+  return ran.stdout.trimEnd().split("\n");
 };
 
-const closing = (root = "/srv/Pat's alloco", code?: string) =>
+const closing = (code?: string) =>
   InstallSettings.closingWords(
-    { layout: InstallSettings.layoutOf(root), name: "edge", port: 4180 },
-    "/run/docker.sock",
-    "registry.example/alloco:1",
+    { layout: InstallSettings.layoutOf("/srv/alloco"), name: "edge", port: 4180 },
     code,
   );
+
+const nodeAt = (root: string): InstallSettings.Node => ({
+  layout: InstallSettings.layoutOf(root),
+  name: "edge",
+  port: 4181,
+  containerdSocket: "/run/containerd/containerd.sock",
+  storageDir: "/var/lib/containerd",
+  builderImage: undefined,
+  gatewayImage: undefined,
+  nodeAddresses: "",
+  origins: "",
+  s3LoopbackOrigins: "",
+  addressPool: "",
+});
 
 const VALUES: InstallSettings.Values = {
   root: "/srv/alloco",
@@ -36,26 +62,17 @@ const VALUES: InstallSettings.Values = {
   s3LoopbackOrigins: "",
   nodeAddresses: "",
   addressPool: "",
-  usernsOffset: undefined,
+  httpPort: undefined,
+  httpsPort: undefined,
   logDir: undefined,
 };
 
 describe("install settings", () => {
-  it("isolates managed files by install root and preserves custom mounts on update", () => {
-    const { managedDir } = InstallSettings.layoutOf("/opt/one");
-    assert.notStrictEqual(managedDir, InstallSettings.layoutOf("/opt/two").managedDir);
-    const old = {
-      name: "one",
-      networkMode: "host",
-      env: { ALLOCO_VOLUMES_DIR: "/opt/one/volumes", ALLOCO_MANAGED_DIR: "/opt/one/managed" },
-      binds: ["/opt/one/managed:/opt/one/managed"],
-    };
-    const next = InstallSettings.migrateManagedBind(old);
-    assert.deepStrictEqual(next.binds, [`${managedDir}:${managedDir}`]);
-    assert.strictEqual(next.env["ALLOCO_MANAGED_DIR"], managedDir);
-    assert.strictEqual(InstallSettings.migrateManagedBind(next), next);
-    const custom = { ...old, binds: ["/custom:/opt/one/managed"] };
-    assert.strictEqual(InstallSettings.migrateManagedBind(custom), custom);
+  it("gives each install root its own state directory", () => {
+    const { stateDir } = InstallSettings.layoutOf("/opt/one");
+    assert.match(stateDir, /^\/run\/alloco-[0-9a-f]{20}$/u);
+    assert.notStrictEqual(stateDir, InstallSettings.layoutOf("/opt/two").stateDir);
+    assert.strictEqual(InstallSettings.layoutOf("/srv/alloco").stateDir, "/run/alloco");
   });
 
   it("takes the origins and addresses the node can use, and only those", () => {
@@ -138,7 +155,8 @@ describe("install settings", () => {
         s3LoopbackOrigins: "",
         nodeAddresses: "203.0.113.7,,example.com",
         addressPool: "10.42.0.0/24",
-        usernsOffset: "1e5",
+        httpPort: 0,
+        httpsPort: 65_536,
         logDir: "/srv/../etc",
       }),
       [
@@ -146,13 +164,36 @@ describe("install settings", () => {
         "--log-dir must not hold ., .. or empty segments: /srv/../etc",
         "--name is not a container name: a b",
         "--port is not a port: 4180.5",
+        "--http-port is not a port: 0",
+        "--https-port is not a port: 65536",
         "--origins: 'ftp://x' is not an http:// or https:// origin",
         "--node-addresses: '' is not an IPv4 or IPv6 address",
         "--node-addresses: 'example.com' is not an IPv4 or IPv6 address",
         "--address-pool: '10.42.0.0/24' is not an IPv4 /16 such as 10.42.0.0/16",
-        "--userns-offset is not a subordinate id whose range fits 32 bits: 1e5",
       ],
     );
+  });
+
+  it("refuses given ports that clash, and leaves the ones not given to the saved settings", () => {
+    const clash = (ports: Partial<InstallSettings.Values>) =>
+      InstallSettings.problemsOf({ ...VALUES, port: 4180, ...ports });
+    assert.deepStrictEqual(clash({ httpsPort: 4180 }), [
+      "--port, --http-port and --https-port: Port 4180 cannot serve both the panel and the gateway.",
+    ]);
+    assert.deepStrictEqual(clash({ httpPort: 8080, httpsPort: 8080 }), [
+      "--port, --http-port and --https-port: Port 8080 cannot serve both HTTP and HTTPS.",
+    ]);
+    assert.deepStrictEqual(clash({ httpPort: 443 }), []);
+  });
+
+  it("refuses a path that ctr or containerd would read as something else", () => {
+    for (const root of ["/srv/Pat's alloco", "/srv/a,b", "/srv/a b", "/srv/a?b", "/srv/a%20b"]) {
+      assert.deepStrictEqual(
+        InstallSettings.problemsOf({ ...VALUES, root }),
+        [`--root may only use letters, digits and _ @ + . / -: ${root}`],
+        root,
+      );
+    }
   });
 
   it("takes a log directory only outside the root", () => {
@@ -166,74 +207,59 @@ describe("install settings", () => {
     }
   });
 
-  it("takes a userns offset only when its whole remap range fits 32-bit ids", () => {
-    for (const offset of ["0", "231072", "4294901759"]) {
-      assert.isTrue(InstallSettings.isUsernsOffset(offset), offset);
-    }
-    for (const offset of ["-1", "4294967296", "4294901760", "4294967294", "", " 1", "0x10"]) {
-      assert.isFalse(InstallSettings.isUsernsOffset(offset), offset);
-    }
-  });
-
   it("keeps durable paths under the install root and omits empty settings", () => {
-    const launch = InstallSettings.launchSettingsOf({
-      layout: InstallSettings.layoutOf("/opt/alloco node"),
-      name: "edge",
-      port: 4181,
-      dockerSocket: "/var/run/docker.sock",
-      builderImage: undefined,
-      gatewayImage: undefined,
-      nodeAddresses: "",
-      origins: "",
-      s3LoopbackOrigins: "",
-      addressPool: "",
-      usernsOffset: undefined,
-      subordinateIds: { uid: true, gid: false },
-    });
+    const launch = InstallSettings.launchSettingsOf(nodeAt("/opt/alloco"));
     assert.deepStrictEqual(Object.keys(launch.env).toSorted(), [
       "ALLOCO_BACKUPS_DIR",
-      "ALLOCO_CGROUP_ROOT",
+      "ALLOCO_CONTAINERD_SOCKET",
       "ALLOCO_DATA_DIR",
-      "ALLOCO_DOCKER_SOCKET",
+      "ALLOCO_ENGINE_DIR",
       "ALLOCO_GATEWAY_LOG_DIR",
-      "ALLOCO_GATEWAY_SOCKET_DIR",
-      "ALLOCO_MANAGED_DIR",
       "ALLOCO_PORT",
+      "ALLOCO_STATE_DIR",
       "ALLOCO_VOLUMES_DIR",
     ]);
-    assert.strictEqual(launch.env["ALLOCO_VOLUMES_DIR"], "/opt/alloco node/volumes");
-    assert.include(launch.binds, "/opt/alloco node/data:/data");
-    assert.include(launch.binds, "/var/run:/host/docker-sock:ro");
-    assert.include(launch.binds, "/sys/fs/cgroup:/host/sys/fs/cgroup:ro");
-    assert.deepInclude(launch, { networkMode: "host", usernsMode: "host" });
-    // The node sees the gateway's directories at fixed paths, and tells the engine where they are.
-    assert.include(launch.binds, "/opt/alloco node/run:/run/alloco");
-    assert.include(launch.binds, "/opt/alloco node/logs:/var/log/alloco");
-    assert.strictEqual(launch.env["ALLOCO_GATEWAY_SOCKET_DIR"], "/opt/alloco node/run/gateway");
-    assert.strictEqual(launch.env["ALLOCO_GATEWAY_LOG_DIR"], "/opt/alloco node/logs/gateway");
-    // The host's remap ranges, for Node › Health: only the files the host has.
-    assert.include(launch.binds, "/etc/subuid:/host/etc/subuid:ro");
-    assert.notInclude(launch.binds.join(" "), "/etc/subgid");
+    assert.strictEqual(launch.env["ALLOCO_VOLUMES_DIR"], "/opt/alloco/volumes");
+    assert.strictEqual(launch.env["ALLOCO_GATEWAY_LOG_DIR"], "/opt/alloco/logs/gateway");
+    assert.strictEqual(launch.logDir, "/opt/alloco/logs/node");
     assert.isFalse(InstallSettings.holdsControl(launch));
     assert.isTrue(
       InstallSettings.holdsControl({ ...launch, env: { ALLOCO_ORIGINS: "https://a\nb" } }),
     );
   });
 
+  it("mounts every directory at its host path, so runc finds what the node names", () => {
+    const { mounts } = InstallSettings.launchSettingsOf(nodeAt("/opt/alloco"));
+    assert.isTrue(mounts.every(({ source, target }) => source === target));
+    const at = (path: string) => mounts.find(({ target }) => target === path);
+    for (const path of [
+      "/opt/alloco/data",
+      "/opt/alloco/volumes",
+      "/opt/alloco/backups",
+      "/opt/alloco/engine",
+      "/opt/alloco/logs",
+      "/var/lib/containerd",
+      "/run",
+      "/sys",
+    ]) {
+      assert.deepInclude(at(path), { readOnly: false }, path);
+    }
+    assert.deepInclude(at("/etc/hosts"), { readOnly: true });
+    assert.isUndefined(at("/opt/alloco"), "a missing data disk stops the node");
+    assert.isUndefined(at("/run/containerd"), "/run already has it");
+    const custom = InstallSettings.launchSettingsOf({
+      ...nodeAt("/opt/alloco"),
+      containerdSocket: "/opt/containerd/containerd.sock",
+    });
+    assert.isTrue(custom.mounts.some(({ target }) => target === "/opt/containerd"));
+  });
+
   it("keeps the operator's env, but every name the installer sets is the installer's", () => {
     const node = {
-      layout: InstallSettings.layoutOf("/srv/alloco"),
-      name: "alloco",
+      ...nodeAt("/srv/alloco"),
       port: 4180,
-      dockerSocket: "/var/run/docker.sock",
-      builderImage: undefined,
       gatewayImage: "gateway@sha256:new",
-      nodeAddresses: "",
       origins: "https://panel.example",
-      s3LoopbackOrigins: "",
-      addressPool: "",
-      usernsOffset: undefined,
-      subordinateIds: { uid: false, gid: true },
     };
     const launch = InstallSettings.launchSettingsOf(node, {
       ALLOCO_LOG_LEVEL: "debug",
@@ -249,20 +275,6 @@ describe("install settings", () => {
       ALLOCO_NODE_ADDRESSES: "203.0.113.7",
       ALLOCO_PORT: "9999",
     });
-    assert.include(launch.binds, "/etc/subgid:/host/etc/subgid:ro");
-    assert.notInclude(launch.binds.join(" "), "/etc/subuid");
-    const legacy = {
-      ...launch,
-      env: { ...launch.env, ALLOCO_MANAGED_DIR: "/srv/alloco/managed" },
-      binds: [
-        "/srv/alloco/data:/data",
-        "/srv/alloco/volumes:/srv/alloco/volumes",
-        "/srv/alloco/managed:/srv/alloco/managed",
-        "/srv/alloco/backups:/srv/alloco/backups",
-        ...launch.binds.slice(4),
-      ],
-    };
-    assert.deepStrictEqual(InstallSettings.migrateManagedBind(legacy), launch);
     assert.deepInclude(launch.env, {
       ALLOCO_LOG_LEVEL: "debug",
       ALLOCO_NODE_NAME: "eu-1",
@@ -274,6 +286,23 @@ describe("install settings", () => {
       ALLOCO_PORT: "4180",
     });
     assert.notProperty(launch.env, "ALLOCO_NODE_ADDRESSES");
+    assert.notProperty(launch.env, "ALLOCO_HTTP_PORT");
+
+    const moved = InstallSettings.launchSettingsOf(
+      { ...node, httpPort: 8443 },
+      { ALLOCO_HTTP_PORT: "8080", ALLOCO_HTTPS_PORT: "8443" },
+    );
+    assert.deepInclude(moved.env, { ALLOCO_HTTP_PORT: "8443", ALLOCO_HTTPS_PORT: "8443" });
+    assert.isTrue(
+      Result.isFailure(InstallSettings.launchPorts(moved)),
+      "a new port and a kept one clash",
+    );
+    assert.isTrue(Result.isSuccess(InstallSettings.launchPorts(launch)));
+    const onSavedPort = InstallSettings.launchSettingsOf(
+      { ...node, port: 8443 },
+      { ALLOCO_HTTPS_PORT: "8443" },
+    );
+    assert.isTrue(Result.isFailure(InstallSettings.launchPorts(onSavedPort)));
 
     const released = InstallSettings.withReleaseImages(launch, {
       builderImage: "buildkit@sha256:2",
@@ -285,104 +314,45 @@ describe("install settings", () => {
     });
   });
 
-  it("prints a doctor that sees the data, the backups and, read-only, the volumes, at their host paths", () => {
-    const words = closing();
-    const recovery = words
-      .slice(words.findIndex((line) => line.includes("Recovery:")))
-      .join("\n")
-      .replace(/^\s*Recovery:/u, "");
-    const args = pasteCommand(recovery);
-    // Interactive, so `recover reset-password` reads a password piped into it.
-    assert.deepStrictEqual(args.slice(0, 3), ["run", "--rm", "-i"]);
-    const binds = args.flatMap((arg, at) => (args[at - 1] === "-v" ? [arg] : []));
-    assert.includeMembers(binds, [
-      "/run:/host/docker-sock:ro",
-      "/srv/Pat's alloco/data:/srv/Pat's alloco/data",
-      "/srv/Pat's alloco/backups:/srv/Pat's alloco/backups",
-      "/srv/Pat's alloco/volumes:/srv/Pat's alloco/volumes:ro",
+  it("runs an alloco command in a container of its own, on the image the node uses", () => {
+    const launch = {
+      ...InstallSettings.launchSettingsOf(nodeAt("/opt/alloco")),
+      name: "blue",
+    };
+    const script = InstallSettings.helperScript(launch);
+    const image = "registry.example/alloco:1";
+    const args = ranBy(script, ["recover", "doctor"], image);
+    assert.deepStrictEqual(args.slice(0, 2), ["run", "--rm"]);
+    const after = (flag: string) => args.filter((_, at) => args[at - 1] === flag);
+    assert.includeMembers(after("--mount"), [
+      "type=bind,src=/opt/alloco/data,dst=/opt/alloco/data,options=rbind:rslave:rw",
+      "type=bind,src=/run,dst=/run,options=rbind:rslave:rw",
     ]);
-    assert.includeMembers(
-      args.flatMap((arg, at) => (args[at - 1] === "-e" ? [arg] : [])),
-      [
-        "ALLOCO_DOCKER_SOCKET=/host/docker-sock/docker.sock",
-        "ALLOCO_DATA_DIR=/srv/Pat's alloco/data",
-        "ALLOCO_BACKUPS_DIR=/srv/Pat's alloco/backups",
-        "ALLOCO_VOLUMES_DIR=/srv/Pat's alloco/volumes",
-      ],
-    );
-    assert.deepStrictEqual(args.slice(-4), [
-      "registry.example/alloco:1",
-      "alloco",
-      "recover",
-      "doctor",
+    assert.includeMembers(after("--env"), [
+      "ALLOCO_CONTAINER=blue",
+      "ALLOCO_DATA_DIR=/opt/alloco/data",
+      "ALLOCO_CONTAINERD_SOCKET=/run/containerd/containerd.sock",
     ]);
-  });
-
-  it("prints an update command that pastes whole and runs in a container of its own", () => {
-    const words = closing();
-    const image = `ghcr.io/example/alloco@sha256:${"c".repeat(64)}`;
-    const update = words
-      .slice(
-        words.findIndex((line) => line.includes("Updates:")),
-        words.findIndex((line) => line.includes("Recovery:")),
-      )
-      .join("\n")
-      .replace(/^\s*Updates:/u, "")
-      .replace("/path/to/manifest.json", "'/tmp/my manifest.json'")
-      .replace("REPLACE_WITH_ITS_IMAGES_ALLOCO", image);
-    // Pasted into a shell, with `docker` saying what it was given, one argument a line.
-    assert.deepStrictEqual(pasteCommand(update), [
-      "run",
-      "--rm",
-      "--network",
-      "host",
-      "--userns",
-      "host",
-      "-v",
-      "/srv/Pat's alloco/data:/data",
-      "-v",
-      "/run:/host/docker-sock:ro",
-      "-e",
-      "ALLOCO_DOCKER_SOCKET=/host/docker-sock/docker.sock",
-      "-v",
-      "/tmp/my manifest.json:/manifest.json:ro",
-      image,
+    assert.notInclude(args.join(" "), "ALLOCO_PORT");
+    const command = args.slice(args.indexOf(image));
+    assert.match(command[1] ?? "", /^alloco-tool-\d+-\d+$/u);
+    assert.deepStrictEqual(command.slice(2), ["alloco", "recover", "doctor"]);
+    assert.deepStrictEqual(ranBy(script, ["logs", "--tail", "5"], image).slice(-5), [
       "alloco",
-      "update",
-      "run",
-      "--container",
-      "edge",
-      "--manifest",
-      "/manifest.json",
+      "node",
+      "logs",
+      "--tail",
+      "5",
     ]);
   });
 });
 
 describe("the install's closing words", () => {
-  it("name a command that reads the node's own log from its data directory", () => {
-    const words = closing();
-    const command = words[words.findIndex((line) => line.includes("Logs:")) + 1];
-    assert.deepStrictEqual(pasteCommand(command ?? ""), [
-      "run",
-      "--rm",
-      "-v",
-      "/srv/Pat's alloco/data:/data:ro",
-      "registry.example/alloco:1",
-      "alloco",
-      "recover",
-      "logs",
-      "--data-dir",
-      "/data",
-      "--tail",
-      "200",
-    ]);
-  });
-
   it("embeds the bootstrap code in the setup URL when present and falls back to the file path when absent", () => {
-    const withCode = closing("/srv/alloco", "boot.abc_123-XYZ").join("\n");
+    const withCode = closing("boot.abc_123-XYZ").join("\n");
     assert.include(withCode, "http://127.0.0.1:4180/bootstrap#code=boot.abc_123-XYZ");
     assert.include(withCode, "/srv/alloco/data/bootstrap.code");
-    const withoutCode = closing("/srv/alloco").join("\n");
+    const withoutCode = closing().join("\n");
     assert.include(withoutCode, "http://127.0.0.1:4180/bootstrap");
     assert.include(withoutCode, " /srv/alloco/data/bootstrap.code");
     assert.notInclude(withoutCode, "#code=");

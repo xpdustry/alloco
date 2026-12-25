@@ -6,22 +6,7 @@ import { SqlClient } from "effect/sql";
 
 import * as Rows from "../Rows.ts";
 
-/**
- * Running a command in a server's container takes one permission, `console.exec`, where it took
- * sending to the console, editing files and editing settings with their secrets on the server, met
- * from any of the caller's grants together. Now one role, or one token grant, must hold it.
- *
- * - A role that holds all four permissions those are now holds it too: nothing it could do is lost.
- * - A token keeps it where a role it follows now holds it, or where its own permission rows on a
- *   place and above came to all four: one row of it is added on the highest such place. A role's
- *   permissions never pass into a row, or the token would keep them after the role lost them.
- * - A person holds roles, not permissions, and a token whose four met only through a role it
- *   follows and something else holds no role whole: either no longer holds it there, even where
- *   only recipes run, since nobody hands out or acts for more than they hold. The node's history
- *   names each of them and where, with the fix.
- *
- * Frozen as the catalog stood: a later change to it must not rewrite what a grant of this time held.
- */
+// Frozen permission list at migration time so later catalog edits do not alter historical grants.
 const FOUR = ["console.send", "files.write", "settings.write", "secrets.manage"] as const;
 const EXEC = "console.exec";
 

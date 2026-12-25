@@ -6,25 +6,27 @@
  * a large extract outlasts any HTTP request. Repeating a request while its operation runs answers
  * with that operation.
  */
-import { Access, type Ids } from "@alloco/contract";
-import { Archives } from "@alloco/contract/pure";
+import { Access, Archives, type Ids } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
+import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import type { SqlError } from "effect/sql";
 
 import type { Check } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import * as Crypto from "#crypto/Crypto.ts";
-import { canonicalJson } from "#engine/CanonicalJson.ts";
-import { Host } from "#host/Host.ts";
 import * as Locks from "#ops/Locks.ts";
+import * as Repeats from "#ops/OperationRepeats.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import * as Repeats from "#ops/Repeats.ts";
+import type { StepDefinition } from "#ops/StepDefinitions.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
 import { ownershipIn } from "../VolumeOwnership.ts";
 import { writersOf } from "../VolumeRows.ts";
-import * as Managed from "./Managed.ts";
+import { VolumeWrites } from "../VolumeWrites.ts";
+import type { ArchivePaths } from "./FileWorkerVerdicts.ts";
+import * as Managed from "./ManagedFileRules.ts";
 import {
   fileInTheWay,
   inPlace,
@@ -34,7 +36,6 @@ import {
   refused,
   type Use,
 } from "./PathAccess.ts";
-import type { ArchivePaths } from "./Verdicts.ts";
 import {
   ARCHIVE_STEP,
   type ArchiveInput,
@@ -58,6 +59,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
   images: { readonly workerImage: string },
 ) {
   const host = yield* Host;
+  const writes = yield* VolumeWrites;
   const readDb = yield* ReadDb;
   const operationRunner = yield* OperationRunner;
   const { locate, checkParent, checkBase } = access;
@@ -75,14 +77,19 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
   const run = Effect.fn("Files.workerRun")(function* (
     principal: Principal,
     located: Located,
-    step: { readonly tag: string; readonly input: unknown },
+    step: Extract<StepDefinition, { readonly tag: typeof HELPER_STEP | typeof ARCHIVE_STEP }>,
     locks: ReadonlyArray<Locks.ResourceLockKey>,
     request: unknown,
     requiredChecks?: ReadonlyArray<Check>,
+    createOnly?: Located,
   ) {
     const key = Crypto.sha256Hex(canonicalJson(["files.helper", located.unitId, request]));
     return yield* operationRunner
-      .submit<"files.write", Repeats.AlreadyRunning | SqlError.SqlError>(
+      .submit<
+        "files.write",
+        Repeats.AlreadyRunning | SqlError.SqlError,
+        Effect.Error<ReturnType<typeof checkBase>>
+      >(
         principal,
         "files.write",
         { unit: located.unitId },
@@ -95,6 +102,12 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
           refs: { requestKey: key },
           beforeInsert: () => Repeats.answerRepeat(key),
         },
+        createOnly === undefined
+          ? undefined
+          : (submit) =>
+              writes.serialize(located.volume.id, (locked) =>
+                Effect.andThen(checkBase(locked, createOnly, { createOnly: true }), submit),
+              ),
       )
       .pipe(Repeats.orRunning);
   });
@@ -128,6 +141,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     job: ArchiveJob,
     paths: ArchivePaths,
     request: unknown,
+    createOnly?: Located,
   ) {
     const writers = yield* readDb.read(writersOf(located.volume.id));
     const units = Arr.dedupe(Arr.map(writers, (writer) => writer.unitId));
@@ -137,7 +151,15 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       archive: job,
       shown: paths,
     };
-    return yield* run(principal, located, { tag: ARCHIVE_STEP, input }, locks, request);
+    return yield* run(
+      principal,
+      located,
+      { tag: ARCHIVE_STEP, input },
+      locks,
+      request,
+      undefined,
+      createOnly,
+    );
   });
 
   const pair = Effect.fn("Files.pair")(function* (
@@ -147,8 +169,9 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     to: string,
     uses: readonly [Use, Use],
   ) {
-    const [source, target] = yield* locate(principal, unit, [from, to], uses);
-    if (source === undefined || target === undefined) return yield* Effect.die("two paths resolve");
+    const [source, target] = yield* locate(principal, unit, (at) =>
+      Effect.all([at(from, uses[0]), at(to, uses[1])], { concurrency: 1 }),
+    );
     if (source.volume.id !== target.volume.id) {
       return yield* refused(to, "not in the same volume as the source");
     }
@@ -181,8 +204,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     unit: Ids.UnitId,
     path: string,
   ) {
-    const [located] = yield* locate(principal, unit, [path]);
-    if (located === undefined) return yield* Effect.die("one path resolves");
+    const located = yield* locate(principal, unit, (at) => at(path));
     yield* notRoot(located);
     yield* checkParent(located);
     return yield* helper(
@@ -217,7 +239,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
         job: "extract",
         archive: source.relPath,
         into: target.relPath,
-        shared: ownershipIn(source.volume, source.owner, 0).shared,
+        shared: ownershipIn(source.volume, source.owner).shared,
         replace,
       },
       { refusedPath: source.path, archivePath: source.path, landsIn: into },
@@ -233,16 +255,19 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     replace: boolean,
   ) {
     const paths = Arr.dedupe(from);
-    const located = yield* locate(
-      principal,
-      unit,
-      [...paths, archivePath],
-      [...Arr.map(paths, () => "contents" as const), "change"],
+    if (!Arr.isReadonlyArrayNonEmpty(paths)) {
+      return yield* refused(archivePath, "select at least one file or folder to compress");
+    }
+    const [sources, target] = yield* locate(principal, unit, (at) =>
+      Effect.all(
+        [
+          Effect.forEach(paths, (path) => at(path, "contents"), { concurrency: 1 }),
+          at(archivePath),
+        ],
+        { concurrency: 1 },
+      ),
     );
-    const sources = located.slice(0, -1);
     const [source] = sources;
-    const target = located.at(-1);
-    if (source === undefined || target === undefined) return yield* Effect.die("paths resolve");
     const folder = parentOf(source.path);
     const managed = yield* readDb.read(Managed.managedIn(source.volume.id));
     if (source.volume.id !== target.volume.id) {
@@ -267,7 +292,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     yield* checkParent(source).pipe(inPlace(source.path));
     yield* checkParent(target).pipe(inPlace(target.path));
     yield* notRoot(target);
-    if (!replace) yield* checkBase(target, { createOnly: true });
     const format = Archives.formatOf(target.path);
     if (format === undefined) {
       return yield* refused(
@@ -285,6 +309,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
         landsIn: archivePath,
       },
       { op: "compress", sources: paths, archive: archivePath, replace },
+      replace ? undefined : target,
     );
   });
 

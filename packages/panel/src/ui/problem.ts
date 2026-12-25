@@ -1,0 +1,69 @@
+import * as Cause from "effect/Cause";
+import { HttpClientError } from "effect/http";
+import { HttpApiClientError } from "effect/http-api";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import { wordsOf } from "./problemWords.ts";
+
+export const Problem = Schema.Struct({
+  title: Schema.String,
+  detail: Schema.NullOr(Schema.String),
+  requestId: Schema.NullOr(Schema.String),
+  status: Schema.NullOr(Schema.Finite),
+  points: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type Problem = typeof Problem.Type;
+
+const decodeProblem = Schema.decodeUnknownOption(
+  Schema.Struct({
+    title: Schema.String,
+    status: Schema.Finite,
+    detail: Schema.optionalKey(Schema.String),
+    requestId: Schema.optionalKey(Schema.String),
+  }),
+);
+
+const isProblem = Schema.is(Problem);
+const isApiClientError = Schema.is(HttpApiClientError.HttpApiClientError);
+
+const unread = (title: string, status: number | null = null): Problem => ({
+  title,
+  detail: null,
+  requestId: null,
+  status,
+});
+
+const answerOf = (error: unknown) => {
+  if (HttpClientError.isHttpClientError(error)) return error.response?.status ?? null;
+  if (!isApiClientError(error)) return undefined;
+  return error.kind === "TransportError" ? null : error.status;
+};
+
+export const problemOf = (error: unknown): Problem => {
+  if (isProblem(error)) return error;
+  if (Cause.isCause(error)) return problemOf(Cause.squash(error));
+  const answered = decodeProblem(error);
+  if (Option.isSome(answered)) {
+    const { title, status, detail = null, requestId = null } = answered.value;
+    const said = { title, status, detail, requestId, ...wordsOf(error) };
+    return said.detail === said.title ? { ...said, detail: null } : said;
+  }
+  const status = answerOf(error);
+  if (status === undefined) return unread("The node sent an unexpected reply.");
+  if (status === null) return unread("Unable to reach the node.");
+  return status >= 502 && status <= 504
+    ? unread("The node is temporarily unreachable. Try again in a moment.", status)
+    : unread(`Request failed (${status}).`, status);
+};
+
+/** What a problem adds to its title: the panel's own points, or else what the node said. */
+export const explanationOf = ({ detail, points = [] }: Problem) =>
+  points.length === 0 ? detail : points.join(" ");
+
+const ended = (text: string) => (/[.!?]$/u.test(text) ? text : `${text}.`);
+
+export const sentenceOf = (problem: Problem) => {
+  const explanation = explanationOf(problem);
+  return explanation === null ? problem.title : `${ended(problem.title)} ${explanation}`;
+};

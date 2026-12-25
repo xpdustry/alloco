@@ -1,11 +1,6 @@
-/**
- * The recipe format: what a recipe's YAML decodes to, and every check the node runs before it
- * stores one. Titles, help, bounds and defaults live on the schema so a form can be built from
- * it: the panel reads it as `recipe.schema.json` (`pnpm gen:api`), and `POST /v1/recipe-checks`
- * answers with these exact checks.
- */
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -13,8 +8,8 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as Str from "effect/String";
 
 import * as Catalog from "./Catalog.ts";
-import * as Ownership from "./pure/Ownership.ts";
-import * as RecipeVariables from "./pure/RecipeVariables.ts";
+import * as Ownership from "./Ownership.ts";
+import * as RecipeVariables from "./RecipeVariables.ts";
 import * as Runtime from "./Runtime.ts";
 
 const Slug = Schema.String.check(
@@ -39,11 +34,9 @@ export const RelativePath = Schema.String.check(
   Schema.isMaxLength(4096),
 ).annotate({ identifier: "RelativePath" });
 
-/** What a variable may be named: what a server's own variables accept (`Catalog.VariableKey`). */
 const NAME_RULE =
   "must be a variable name: letters, digits and _, not starting with a digit, at most 128 long";
 
-// The pattern of `Catalog.VariableKey`, with words for a recipe's author.
 const VariableName = Schema.String.check(
   Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u, { message: NAME_RULE }),
 );
@@ -52,14 +45,12 @@ const NonRootId = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 }, { message: "must not be root (0)" }),
 );
 
-/** Literal substring matched against console output lines. */
 const DoneLine = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512));
 
 const Timeout = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 * 60 * 60 * 1000 }));
 
 export const KINDS = ["app", "game"] as const;
 
-/** Signals a server may be stopped with; the image's own `STOPSIGNAL` applies without one. */
 export const STOP_SIGNALS = [
   "SIGTERM",
   "SIGINT",
@@ -69,7 +60,6 @@ export const STOP_SIGNALS = [
   "SIGUSR2",
 ] as const;
 
-/** Node architectures, as OCI image platforms name them. */
 export const ARCHITECTURES = ["amd64", "arm64"] as const;
 export type Architecture = (typeof ARCHITECTURES)[number];
 
@@ -128,7 +118,7 @@ const RuntimeSpec = Schema.Struct({
     Schema.Boolean.annotate({
       title: "IPv4 only",
       description:
-        "For servers that listen on IPv4 only. On dual-stack networks, the node proxies IPv6 connections to the server over IPv4. The server sees the node's address for these clients. Allow the published IPv6 ports through the host firewall. IPv4 connections are unchanged.",
+        "For servers that listen on IPv4 only. On dual-stack networks, the node proxies IPv6 connections to the server over IPv4. The server sees the node's address for these clients. Allow the published IPv6 ports through the host firewall. Proxied connections close when Alloco restarts. IPv4 connections are unchanged.",
     }),
   ),
   env: Schema.optionalKey(
@@ -136,7 +126,9 @@ const RuntimeSpec = Schema.Struct({
       VariableName,
       Schema.String.check(
         Schema.isMaxLength(4096),
-        Schema.makeFilter((value: string) => !value.includes("\0") || "Holds a NUL character."),
+        Schema.makeFilter(
+          (value: string) => !value.includes("\0") || "Cannot contain a NUL character.",
+        ),
       ),
     ).annotate({
       title: "Environment",
@@ -190,11 +182,10 @@ const Volume = Schema.Struct({
   name: Slug.annotate({ title: "Name" }),
   target: AbsolutePath.annotate({ title: "Mount path" }),
   shareGroup: Schema.optionalKey(Catalog.ShareGroup),
-  /** Advisory default size offered when creating a server; not enforced. */
   sizeGiB: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4096 })).annotate({
       title: "Size",
-      description: "The size offered when a server is created, in GiB.",
+      description: "Suggested initial volume size in GiB when creating a server.",
     }),
   ),
 });
@@ -235,10 +226,8 @@ const SafeInt = Schema.Int.check(
   Schema.isBetween({ minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }),
 );
 
-/** Bounds of a generated secret's length, in letters and digits. */
 export const GENERATED_LENGTH = { min: 16, max: 256 } as const;
 
-/** A problem with one field of a variable, at that field. */
 interface FieldIssue {
   readonly path: ReadonlyArray<string>;
   readonly issue: string;
@@ -247,11 +236,9 @@ interface FieldIssue {
 const when = (condition: boolean, field: string, issue: string): ReadonlyArray<FieldIssue> =>
   condition ? [{ path: [field], issue }] : [];
 
-/** Each value listed more than once, once, in one pass: documents near the size limit list thousands. */
 const duplicates = (values: ReadonlyArray<string>): ReadonlyArray<string> =>
   Arr.map(repeats(values), ({ value }) => value);
 
-/** Where each value first appears again, in one pass. */
 const repeats = (
   values: ReadonlyArray<string>,
 ): ReadonlyArray<{ readonly value: string; readonly index: number }> => {
@@ -325,8 +312,7 @@ const Variable = Schema.Struct({
   type: Schema.Literals(RecipeVariables.TYPES)
     .annotate({ title: "Type", default: "string" })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("string"))),
-  /** Stored in variable-value syntax (`$${{` for a literal `${{`). */
-  // A union of one keeps the title beside the shared `VariableValue` in JSON Schema.
+  // Single-member union preserves the field title alongside the shared VariableValue $ref in JSON Schema.
   default: Schema.optionalKey(
     Schema.Union([Catalog.VariableValue]).annotate({
       title: "Default",
@@ -338,13 +324,11 @@ const Variable = Schema.Struct({
   ),
   secret: Schema.Boolean.annotate({
     title: "Secret",
-    description: "Stored encrypted and hidden. A secret has no default.",
+    description: "Stored encrypted and hidden. Secret variables cannot have a default.",
     default: false,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
-  /** Inclusive bounds of an `integer` variable. */
   min: Schema.optionalKey(SafeInt.annotate({ title: "Minimum" })),
   max: Schema.optionalKey(SafeInt.annotate({ title: "Maximum" })),
-  /** The values a `choice` variable accepts, in variable-value syntax like `default`. */
   options: Schema.optionalKey(
     Schema.Array(Catalog.VariableValue)
       .check(
@@ -436,13 +420,12 @@ const SteamCmd = Schema.Struct({
     title: "Install directory",
     description: "Inside a declared volume.",
   }),
-  /** Variable names for Steam credentials; uses anonymous login when omitted. */
   login: Schema.optionalKey(
     Schema.Struct({
       username: VariableName.annotate({ title: "Username variable" }),
       password: VariableName.annotate({
         title: "Password variable",
-        description: "Names a secret variable.",
+        description: "Name of a declared secret variable.",
       }),
     }).annotate({
       title: "Steam login",
@@ -482,24 +465,27 @@ const GithubReleaseStep = Schema.Struct({
   github_release: GithubRelease.annotate({ title: "GitHub release" }),
 }).annotate({ title: "GitHub release step" });
 
-export const STEP_KINDS = ["shell", "steamcmd", "github_release"] as const;
-
 const Step = Schema.Union([ShellStep, SteamCmdStep, GithubReleaseStep]);
 export type Step = typeof Step.Type;
 
+type FieldOf<S> = S extends unknown ? keyof S : never;
+export type StepKind = Exclude<FieldOf<Step>, keyof typeof StepCommon>;
+
+const STEP_KINDS = Arr.flatMap(Step.members, ({ fields }) =>
+  Arr.filter(Object.keys(fields), (field) => !Object.hasOwn(StepCommon, field)),
+);
+
 const Steps = Schema.Array(Step).check(Schema.isMaxLength(64));
 
-/** The first format's readiness: a console line, or nothing; read as the unit's `console` check. */
 const LineReadiness = Schema.Struct({
   doneLine: Schema.optionalKey(DoneLine),
   timeoutMs: Timeout.pipe(Schema.withDecodingDefaultKey(Effect.succeed(5 * 60 * 1000))),
 }).annotate({
-  title: "Console line (first format)",
+  title: "Console line (legacy format)",
   description: "Legacy syntax. Use `{ type: console, doneLine: ... }` instead.",
   deprecated: true,
 });
 
-// The unit's checks come first: a document naming a `type` never reads as the first format's.
 const Readiness = Schema.Union([Catalog.UnitReadiness, LineReadiness]).annotate({
   title: "Readiness",
   description:
@@ -508,10 +494,13 @@ const Readiness = Schema.Union([Catalog.UnitReadiness, LineReadiness]).annotate(
 export type Readiness = typeof Readiness.Type;
 
 const Save = Schema.Struct({
-  command: Text.annotate({ title: "Command", description: "Typed into the console." }),
+  command: Text.annotate({
+    title: "Command",
+    description: "Command written to the server console.",
+  }),
   doneLine: DoneLine.annotate({
     title: "Done line",
-    description: "Text in the output line that says the save finished.",
+    description: "Substring in console output confirming the save completed.",
   }),
   timeoutMs: Timeout.annotate({
     title: "Timeout",
@@ -520,10 +509,9 @@ const Save = Schema.Struct({
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(60 * 1000))),
 }).annotate({
   title: "Save",
-  description: "How to ask the server to save, before a backup stops it.",
+  description: "Console command used to flush server state before stopping for a backup.",
 });
 
-/** Left out of the JSON Schema: read in old documents, never used. */
 export const HIDDEN = "x-alloco-hidden";
 
 const Lifecycle = Schema.Struct({
@@ -531,16 +519,15 @@ const Lifecycle = Schema.Struct({
   stop: Schema.Array(Text)
     .annotate({
       title: "Stop commands",
-      description: "Typed into the console in order before the server is stopped.",
+      description: "Commands written to the server console in order before stopping.",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-  // A server's kind decides how a backup quiets it: `game` stops, `app` pauses.
   backup: Schema.Literals(["stop", "pause"])
     .annotate({ [HIDDEN]: true })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("stop"))),
 }).annotate({
   title: "Lifecycle",
-  description: "Console commands for saving and stopping. Both need runtime.console: true.",
+  description: "Console commands for saving and stopping. Both require `runtime.console: true`.",
 });
 export type Lifecycle = typeof Lifecycle.Type;
 
@@ -550,6 +537,23 @@ const WipeEntry = Schema.Struct({
 });
 export type WipeEntry = typeof WipeEntry.Type;
 
+const StepLists = {
+  install: Steps.annotate({
+    title: "Install steps",
+    description: "Run on the server's volumes before its first start.",
+  }).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  update: Schema.optionalKey(
+    Steps.annotate({ title: "Update steps", description: "Defaults to the install steps." }),
+  ),
+  reinstall: Schema.optionalKey(
+    Steps.annotate({ title: "Reinstall steps", description: "Defaults to the install steps." }),
+  ),
+};
+
+export type Phase = keyof typeof StepLists;
+
+const PHASES: ReadonlyArray<Phase> = Record.keys(StepLists);
+
 export const Recipe = Schema.Struct({
   slug: Slug.annotate({ title: "Slug", description: "The recipe's short name in URLs." }),
   name: Text.check(Schema.isMaxLength(64)).annotate({ title: "Name" }),
@@ -557,20 +561,19 @@ export const Recipe = Schema.Struct({
     Catalog.LookName.annotate({
       title: "Icon",
       description:
-        "The name of one of the panel's own icons, such as `paper` or `database`. Left out, or a name the panel does not have, it is suggested from the recipe's name.",
+        "Panel icon name such as `paper` or `database`. Omit to let the panel suggest one from the recipe name.",
     }),
   ),
   description: Schema.optionalKey(
     Schema.String.annotate({
       title: "Description",
-      description: "What the software is, in a sentence or two.",
+      description: "Short summary of the software.",
     }),
   ),
   notes: Schema.optionalKey(
     Schema.String.annotate({
       title: "Notes",
-      description:
-        "What whoever creates a server should know before and after it starts, one note per line.",
+      description: "Operator notes shown when creating a server, one note per line.",
     }),
   ),
   kind: Schema.Literals(KINDS)
@@ -620,40 +623,27 @@ export const Recipe = Schema.Struct({
       description: "Paths removed before a reinstall; the rest of each volume stays.",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-  install: Steps.annotate({
-    title: "Install steps",
-    description: "Run on the server's volumes before its first start.",
-  }).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-  update: Schema.optionalKey(
-    Steps.annotate({ title: "Update steps", description: "Defaults to the install steps." }),
-  ),
-  reinstall: Schema.optionalKey(
-    Steps.annotate({ title: "Reinstall steps", description: "Defaults to the install steps." }),
-  ),
+  ...StepLists,
 }).annotate({
   identifier: "Recipe",
   title: "Recipe",
-  description: "A recipe's YAML document, before the node's checks across fields.",
+  description: "Recipe YAML schema before cross-field semantic validation.",
 });
 export type Recipe = typeof Recipe.Type;
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Arr.isArray(value);
-
-/** `node` without the properties marked hidden: still read by the node, never offered by a form. */
 const withoutHidden = (node: unknown): unknown => {
   if (Arr.isArray(node)) return Arr.map(node, withoutHidden);
-  if (!isObject(node)) return node;
+  if (!Predicate.isObject(node)) return node;
   const properties = node["properties"];
-  const hidden = isObject(properties)
+  const hidden = Predicate.isObject(properties)
     ? Object.keys(properties).filter((key) => {
         const property = properties[key];
-        return isObject(property) && property[HIDDEN] === true;
+        return Predicate.isObject(property) && property[HIDDEN] === true;
       })
     : [];
   return Object.fromEntries(
     Object.entries(node).flatMap(([key, value]): ReadonlyArray<readonly [string, unknown]> => {
-      if (key === "properties" && isObject(value)) {
+      if (key === "properties" && Predicate.isObject(value)) {
         const kept = Object.entries(value).filter(([name]) => !hidden.includes(name));
         return [[key, withoutHidden(Object.fromEntries(kept))]];
       }
@@ -665,11 +655,6 @@ const withoutHidden = (node: unknown): unknown => {
   );
 };
 
-/**
- * The recipe format as one standalone JSON Schema, refusing unknown keys as the node does. The
- * first format's readiness is marked `deprecated`, and fields kept only for old documents are left
- * out.
- */
 export const jsonSchema = () => {
   const document = Schema.toJsonSchemaDocument(Recipe, {
     onExcessProperty: "error",
@@ -681,8 +666,6 @@ export const jsonSchema = () => {
     $defs: document.definitions,
   });
 };
-
-export type Phase = "install" | "update" | "reinstall";
 
 export const stepsOf = (recipe: Recipe, phase: Phase): ReadonlyArray<Step> =>
   phase === "install" ? recipe.install : (recipe[phase] ?? recipe.install);
@@ -701,14 +684,12 @@ export const volumeOf = (
   return best;
 };
 
-/** The variable `recipe` declares as `name`, never what every object inherits, such as `toString`. */
 export const variableOf = (
   recipe: Pick<Recipe, "variables">,
   name: string,
 ): Recipe["variables"][string] | undefined =>
   Object.hasOwn(recipe.variables, name) ? recipe.variables[name] : undefined;
 
-/** Why given values do not fit their declared variables' types; undeclared names are not checked. */
 export const valueIssues = (
   recipe: Recipe,
   given: Readonly<Record<string, string>>,
@@ -720,14 +701,12 @@ export const valueIssues = (
     return problem === undefined ? Result.failVoid : Result.succeed(problem);
   });
 
-/** Says why `recipe` cannot run on `architecture`, or `undefined` when it can. */
 export const architectureProblem = (recipe: Recipe, architecture: string): string | undefined => {
   const listed = recipe.architectures;
   if (listed === undefined || Arr.some(listed, (each) => each === architecture)) return undefined;
   return `${recipe.name} runs on ${Arr.join(listed, " and ")} only, and this node is ${architecture}.`;
 };
 
-/** One problem with a recipe, at `path` in its document (`[]` for the whole document). */
 export interface Issue {
   readonly path: ReadonlyArray<string | number>;
   readonly message: string;
@@ -741,7 +720,6 @@ const pathText = (path: ReadonlyArray<string | number>) =>
     return text === "" ? key : `${text}.${key}`;
   });
 
-/** `install[0].shell.script: message`, as the node has always reported a problem. */
 export const issueText = (issue: Issue) =>
   issue.path.length === 0 ? issue.message : `${pathText(issue.path)}: ${issue.message}`;
 
@@ -779,7 +757,7 @@ const steamIssues = (recipe: Recipe, step: Path, steam: SteamCmd) => {
     ...issueWhen(
       login !== undefined && variableOf(recipe, login.username) === undefined,
       [...step, "steamcmd", "login", "username"],
-      "names no declared variable",
+      "does not match a declared variable",
     ),
     ...issueWhen(
       login !== undefined && variableOf(recipe, login.password)?.secret !== true,
@@ -807,8 +785,6 @@ const stepIssues = (recipe: Recipe, phase: Phase, steps: ReadonlyArray<Step>) =>
     if ("steamcmd" in step) return steamIssues(recipe, path, step.steamcmd);
     return releaseIssues(recipe, path, step.github_release);
   });
-
-const PHASES: ReadonlyArray<Phase> = ["install", "update", "reinstall"];
 
 // Install steps run inside the first volume, which also holds their scratch space.
 const stepsWithoutVolume = (recipe: Recipe) =>
@@ -914,7 +890,9 @@ const semanticIssues = (recipe: Recipe): ReadonlyArray<Issue> => [
   ...Arr.flatMap(PHASES, (phase) => stepIssues(recipe, phase, recipe[phase] ?? [])),
   ...Arr.filterMap(Record.toEntries(recipe.variables), ([name, variable]) =>
     variable.required && variable.default !== undefined
-      ? Result.succeed(at(["variables", name, "default"], "a required variable takes no default"))
+      ? Result.succeed(
+          at(["variables", name, "default"], "a required variable cannot have a default"),
+        )
       : Result.failVoid,
   ),
   ...Arr.filterMap(Record.toEntries(recipe.variables), ([name, variable]) =>
@@ -942,11 +920,9 @@ const MISSING_KEY = "Missing key";
 const EXCESS = "Expected no excess property";
 
 const kindsAt = (raw: unknown, list: string | number, index: number): ReadonlyArray<string> => {
-  const steps = typeof raw === "object" && raw !== null ? Reflect.get(raw, list) : undefined;
+  const steps = Predicate.isObject(raw) ? raw[list] : undefined;
   const step: unknown = Arr.isArray(steps) ? steps[index] : undefined;
-  return typeof step === "object" && step !== null
-    ? Arr.filter(STEP_KINDS, (kind) => Reflect.has(step, kind))
-    : [];
+  return Predicate.isObject(step) ? Arr.filter(STEP_KINDS, (kind) => kind in step) : [];
 };
 
 // Effect Schema tests every union member against each step; filter out errors from non-matching step kinds.
@@ -970,49 +946,30 @@ const stepUnionIssues = (raw: unknown, issues: ReadonlyArray<Issue>): ReadonlyAr
     return fromOtherMember(issue, own) ? Result.failVoid : Result.succeed(issue);
   });
 
-/** The keys each check takes, by `type`. */
-const CHECK_KEYS: Readonly<Record<string, ReadonlyArray<string>>> = {
-  running: [],
-  tcp: ["port", "intervalSeconds", "probeTimeoutSeconds", "timeoutSeconds"],
-  http: [
-    "port",
-    "path",
-    "expectedStatus",
-    "intervalSeconds",
-    "probeTimeoutSeconds",
-    "timeoutSeconds",
-  ],
-  docker: ["timeoutSeconds"],
-  console: ["doneLine", "timeoutSeconds"],
-};
+const CHECK_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Arr.map(Catalog.UnitReadiness.members, ({ fields }) => [
+    fields.type.literal,
+    new Set(Object.keys(fields)),
+  ]),
+);
 
 const readinessOf = (raw: unknown): unknown =>
-  typeof raw === "object" && raw !== null ? Reflect.get(raw, "readiness") : undefined;
+  Predicate.isObject(raw) ? raw["readiness"] : undefined;
 
-/** Which of the readiness union's complaints the form the document meant would make. */
 const readinessKeeps = (readiness: unknown): ((issue: Issue) => boolean) | Issue => {
-  if (typeof readiness !== "object" || readiness === null || Arr.isArray(readiness)) {
+  if (!Predicate.isObject(readiness)) {
     return at(["readiness"], "must be a check such as { type: tcp, port: 5432 }");
   }
-  // The first format: drop the union's own `Expected UnitReadiness`.
-  if (!Reflect.has(readiness, "type")) return (issue) => issue.path.length > 1;
-  const type: unknown = Reflect.get(readiness, "type");
-  const keys =
-    typeof type === "string" && Object.hasOwn(CHECK_KEYS, type) ? CHECK_KEYS[type] : undefined;
-  if (keys === undefined) {
-    return at(["readiness", "type"], `must be one of ${Arr.join(Record.keys(CHECK_KEYS), ", ")}`);
+  if (!("type" in readiness)) return (issue) => issue.path.length > 1;
+  const type = readiness["type"];
+  const taken = Predicate.isString(type) ? CHECK_KEYS.get(type) : undefined;
+  if (taken === undefined) {
+    return at(["readiness", "type"], `must be one of ${Arr.join(CHECK_KEYS.keys(), ", ")}`);
   }
-  // A check: keep its complaints about its own keys, and that any other key is excess. The first
-  // format's complaints about the same keys are noise.
-  const taken = new Set(["type", ...keys]);
   return (issue) =>
     issue.path.length > 1 && taken.has(String(issue.path[1])) === (issue.message !== EXCESS);
 };
 
-/**
- * The readiness union reports why each of its forms failed. Keep only the form the document
- * meant: the check its `type` names, else the first format's console line.
- */
 const readinessUnionIssues = (raw: unknown, issues: ReadonlyArray<Issue>): ReadonlyArray<Issue> => {
   const first = issues.findIndex((issue) => issue.path[0] === "readiness");
   if (first === -1) return issues;
@@ -1028,7 +985,6 @@ const isName = (path: Path) =>
   (path.length === 2 && path[0] === "variables") ||
   (path.length === 3 && path[0] === "runtime" && path[1] === "env");
 
-// A variable whose name is refused reads as a key the record does not take: say what a name is.
 const named = (issue: Issue): Issue =>
   isName(issue.path) && issue.message === EXCESS ? at(issue.path, NAME_RULE) : issue;
 
@@ -1046,10 +1002,6 @@ const schemaIssues = (raw: unknown, issue: SchemaIssue.Issue): ReadonlyArray<Iss
   });
 };
 
-/**
- * Decodes a recipe document already read from YAML, then runs the node's checks on it. Fails
- * with every problem found, each at its path.
- */
 export const validate = (raw: unknown): Result.Result<Recipe, ReadonlyArray<Issue>> => {
   const decoded = decodeRecipe(raw);
   if (Result.isFailure(decoded)) return Result.fail(schemaIssues(raw, decoded.failure.issue));

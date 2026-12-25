@@ -9,9 +9,6 @@ try {
   // Storage can be disabled.
 }
 
-// Pick the shell: phone chrome on a narrow screen or a short touchscreen (a phone on its side),
-// the desktop sidebar otherwise. CSS reads it through `phone:` and `desk:`, React through useShell.
-// An iPad and a touch laptop stay desktop.
 {
   const phone = globalThis.matchMedia?.(
     "(width < 48rem), ((height < 31.25rem) and (pointer: coarse))",

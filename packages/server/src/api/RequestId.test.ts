@@ -11,11 +11,11 @@ import * as EffectLogger from "effect/Logger";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as TestSystem from "#system/TestSystem.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import { REQUEST_ID_HEADER } from "./Security.ts";
+import { REQUEST_ID_HEADER } from "./HttpSecurity.ts";
 import { harness, harnessOf, Problem, routes } from "./TestHttp.ts";
 
 const decodeNamedProblem = Schema.decodeUnknownEffect(
@@ -38,7 +38,7 @@ layer(TestStore.platform, { buildPerTest: true })("request ids", (it) => {
         assert.strictEqual(refused.status, 401);
         const unknown = yield* send("/v1/no-such-route");
         assert.strictEqual(unknown.status, 404);
-        const healthy = yield* send("/v1/healthz");
+        const healthy = yield* send("/v1/live");
         assert.strictEqual(healthy.status, 200);
 
         const ids = Arr.map([refused, unknown, healthy], (sent) => sent.headers[REQUEST_ID_HEADER]);

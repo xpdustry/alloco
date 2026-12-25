@@ -3,7 +3,7 @@ import { describe } from "vitest";
 import { noRawContextCapture, noRawFork, noRawLoop } from "./noRawFibers.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
-const SERVICE = "packages/server/src/catalog/Domains.ts";
+const SERVICE = "packages/server/src/domains/DomainService.ts";
 
 describe("alloco/no-raw-fork", () => {
   const rule = ruleHarness(noRawFork, { filename: SERVICE });
@@ -83,17 +83,17 @@ describe("alloco/no-raw-fork", () => {
     'import * as Fx from "effect/Effect"; const done = Fx.succeed(1);',
   );
 
-  ruleHarness(noRawFork, { filename: "packages/server/src/fibers/Background.ts" }).valid(
+  ruleHarness(noRawFork, { filename: "packages/core/src/fibers/Background.ts" }).valid(
     "allows the raw fork where Background wraps it",
     "export const forkScoped = (effect) => Effect.forkScoped(detached(effect));",
   );
 
-  ruleHarness(noRawFork, { filename: "packages/server/src/fibers/Attached.ts" }).valid(
+  ruleHarness(noRawFork, { filename: "packages/core/src/fibers/Attached.ts" }).valid(
     "allows the raw fork where Attached wraps it",
     "export const during = (companion, use) => Effect.scoped(Effect.flatMap(Effect.forkScoped(companion), use));",
   );
 
-  ruleHarness(noRawFork, { filename: "packages/server/src/fibers/Loops.ts" }).invalid(
+  ruleHarness(noRawFork, { filename: "packages/core/src/fibers/Loops.ts" }).invalid(
     "reports a raw fork in the neighbouring module",
     "yield* Effect.forkScoped(loop);",
   );
@@ -177,12 +177,12 @@ describe("alloco/no-raw-loop", () => {
     "yield* events.pipe(Stream.mapEffect(handle), Stream.runDrain);",
   );
 
-  ruleHarness(noRawLoop, { filename: "packages/server/src/fibers/Bounded.ts" }).valid(
+  ruleHarness(noRawLoop, { filename: "packages/core/src/fibers/Bounded.ts" }).valid(
     "allows the raw retry where Bounded wraps it",
     "export const retry = (self, options) => Effect.retry(self, options);",
   );
 
-  ruleHarness(noRawLoop, { filename: "packages/server/src/fibers/Loops.ts" }).valid(
+  ruleHarness(noRawLoop, { filename: "packages/core/src/fibers/Loops.ts" }).valid(
     "allows the raw loop where Loops wraps it",
     "export const forever = (pass) => Effect.forever(Spans.apart(pass));",
   );
@@ -211,7 +211,7 @@ describe("alloco/no-raw-context-capture", () => {
   );
 
   ruleHarness(noRawContextCapture, {
-    filename: "packages/server/src/fibers/Spans.ts",
+    filename: "packages/core/src/fibers/Spans.ts",
   }).valid(
     "allows the raw capture where Spans wraps it",
     "export const services = () => Effect.map(Effect.context(), strip);",

@@ -1,19 +1,20 @@
 import { Access, Catalog, Runtime } from "@alloco/contract";
+import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Formatter from "effect/Formatter";
 import * as PubSub from "effect/PubSub";
-import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { ConsoleBroker } from "#console/ConsoleBroker.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import { type Activity, UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import type { Activity } from "#units/reconciler/UnitViews.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
+import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import {
   answers,
@@ -319,7 +320,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         for (const state of ["starting", "stopping", "running"]) {
           yield* commits.commit(
             Effect.as(
-              SqlClient.SqlClient.use(
+              WriteSql.use(
                 (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${first.id}`,
               ),
               { result: undefined },
@@ -546,9 +547,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
         const commits = yield* CommitCoordinator;
         yield* commits.commit(
           Effect.as(
-            SqlClient.SqlClient.use(
-              (sql) => sql`UPDATE run SET first_seq = NULL WHERE id = ${crashed.id}`,
-            ),
+            WriteSql.use((sql) => sql`UPDATE run SET first_seq = NULL WHERE id = ${crashed.id}`),
             { result: undefined },
           ),
         );

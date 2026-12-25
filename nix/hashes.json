@@ -1,0 +1,10 @@
+{
+  "bun": {
+    "x86_64-linux": "sha256-leV+7L4V1FcLA1O60Onu4zZWyKTlM67oZ3ga2+LacB0=",
+    "aarch64-linux": "sha256-JPAjC8twdHz0iSAZeiK6TgV9Z2NjgaOnZLanf3Bi8Vk="
+  },
+  "nodeModules": {
+    "x86_64-linux": "sha256-YksWnPjhKYuxngsXdqfFlMIFztkanoDyWsv6is3CDtE=",
+    "aarch64-linux": "sha256-YksWnPjhKYuxngsXdqfFlMIFztkanoDyWsv6is3CDtE="
+  }
+}

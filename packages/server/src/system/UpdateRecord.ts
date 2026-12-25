@@ -1,15 +1,14 @@
 /**
- * Persists `/data/update.json` outside SQLite so boot can read it before opening the store.
+ * Persists `update.json` outside SQLite so boot can read it before opening the store.
  * Writes atomically via temp file, fsync, rename, and directory fsync.
  */
 import { FileMode } from "@alloco/contract";
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import { BindMount, ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-
-import { ContainerId } from "#engine/Objects.ts";
-import { ImageId } from "#engine/SelfContainers.ts";
-import { Host } from "#host/Host.ts";
 
 const FILE = "update.json";
 export const DATABASE_COPY = "update.alloco.db";
@@ -21,13 +20,10 @@ const MAX_BYTES = 1024 * 1024;
 export const LaunchSettings = Schema.Struct({
   name: Schema.NonEmptyString,
   env: Schema.Record(Schema.String, Schema.String),
-  binds: Schema.Array(Schema.String),
-  networkMode: Schema.NonEmptyString,
-  /** Set to `"host"` so the control container can share host networking under `userns-remap`. */
-  usernsMode: Schema.NonEmptyString.pipe(Schema.optionalKey),
+  mounts: Schema.Array(BindMount),
+  /** Has the output of the node's containers. */
+  logDir: Schema.NonEmptyString,
   labels: Schema.Record(Schema.String, Schema.String).pipe(Schema.optionalKey),
-  /** Extra Linux capabilities such as `SYS_ADMIN` for project quotas (`quotactl_fd`). */
-  capAdd: Schema.Array(Schema.NonEmptyString).pipe(Schema.optionalKey),
 });
 export type LaunchSettings = typeof LaunchSettings.Type;
 

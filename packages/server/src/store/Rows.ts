@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { NotFound } from "./Errors.ts";
+import { NotFound } from "./StoreErrors.ts";
 
 /** Row decoders for SQL statements. Schema mismatch dies as a defect because SQL and schema are co-authored. */
 type Row<A> = Schema.Decoder<A>;

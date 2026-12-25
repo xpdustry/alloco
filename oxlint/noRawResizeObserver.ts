@@ -16,8 +16,7 @@ export const noRawResizeObserver = defineRule({
   meta: {
     type: "problem",
     docs: {
-      description:
-        "Disallow constructing ResizeObserver directly in panel code; use one shared resize hook.",
+      description: "Disallow constructing ResizeObserver directly in panel code; use watchSize.",
     },
   },
   create(context) {
@@ -27,7 +26,7 @@ export const noRawResizeObserver = defineRule({
         context.report({
           node: node.callee,
           message:
-            "Read element sizes through one shared resize hook that applies the size before paint (useLayoutEffect or useSyncExternalStore), not a raw ResizeObserver. React commits state set in a raw ResizeObserver callback after the paint, so layout derived from the observed size lands one frame late.",
+            "Watch an element's size with watchSize from ui/watchSize.ts, which also disconnects.",
         });
       },
     };

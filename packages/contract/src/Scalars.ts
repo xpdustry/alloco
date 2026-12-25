@@ -1,10 +1,10 @@
-/** Shared scalar wire schemas, each named once so OpenAPI emits a single `$ref`. */
 import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 
 export const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
   identifier: "Revision",
-  description: "Bumped by every change; send it back to refuse a change to a stale copy.",
+  description:
+    "Monotonic version number incremented on every update. Send the last read value back to prevent overwriting concurrent changes.",
 });
 
 export const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })).annotate({
@@ -25,7 +25,6 @@ const oneOf = (choices: ReadonlyArray<string>) =>
     ? (choices[0] ?? "")
     : `${choices.slice(0, -1).join(", ")} or ${choices.at(-1)}`;
 
-/** The values a schema of literals takes, quoted as they are sent. */
 const literalsOf = (ast: SchemaAST.AST): ReadonlyArray<string> | undefined => {
   if (ast._tag === "Literal") {
     return [typeof ast.literal === "string" ? `"${ast.literal}"` : String(ast.literal)];
@@ -35,7 +34,6 @@ const literalsOf = (ast: SchemaAST.AST): ReadonlyArray<string> | undefined => {
   return members.every((member) => member !== undefined) ? [...new Set(members.flat())] : undefined;
 };
 
-/** `an object whose "op" is …`: the key whose literal tells a union's objects apart. */
 const discriminatedBy = (ast: SchemaAST.AST): string | undefined => {
   if (ast._tag !== "Union") return undefined;
   const members = ast.types.flatMap((member) => (member._tag === "Objects" ? [member] : []));
@@ -54,8 +52,8 @@ const discriminatedBy = (ast: SchemaAST.AST): string | undefined => {
 };
 
 /**
- * `schema` refused as `Expected "tcp" or "udp"` where its `identifier`, kept for OpenAPI, would say
- * only `Expected Protocol`: a reader is told the choices, in the CLI, over HTTP and in MCP alike.
+ * Adds an explicit `Expected ...` error message listing allowed literal values so callers see
+ * valid options instead of only the OpenAPI schema identifier.
  */
 export const listingChoices = <S extends Schema.Top>(schema: S) => {
   const literals = literalsOf(schema.ast);

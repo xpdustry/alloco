@@ -1,8 +1,3 @@
-/**
- * Endpoint group for unit volume files: listing, reading, writing, archives, and chunked uploads.
- * Renames, deletions, archives and completing an upload answer `202` with the operation doing
- * them (a large extract outlasts any HTTP request); its `problem` says why one was refused.
- */
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
@@ -14,7 +9,7 @@ import {
   accepted,
   EngineRefusals,
   Query,
-  Refusals,
+  SharedRefusals,
   UnitParams,
   created,
   removed,
@@ -23,18 +18,17 @@ import {
 const PathQuery = { path: Files.FilePath };
 const UploadParams = { uploadId: Ids.UploadId };
 
-/** One byte range of a file, as a player seeking or a viewer paging asks for it. */
 const RangeHeaders = {
   range: Schema.optional(
     Schema.String.annotate({
       description:
-        "One byte range: `bytes=0-1023`, `bytes=1024-` or `bytes=-512`. Several ranges, or one this route cannot read, send the whole file.",
+        "Single byte range (`bytes=0-1023`, `bytes=1024-`, or `bytes=-512`). Multiple or unsupported ranges return the full file.",
     }),
   ),
   "if-range": Schema.optional(
     Schema.String.annotate({
       description:
-        "Sends `range` only if the file is unchanged. This route offers no validator to match, so with any `If-Range` the whole file is sent.",
+        "Conditional range header. Because this route does not expose a validator, any `If-Range` value returns the full file.",
     }),
   ),
 };
@@ -44,26 +38,26 @@ export class FilesGroup extends HttpApiGroup.make("files")
     HttpApiEndpoint.get("listFileRoots", "/units/:unitId/files/roots", {
       params: UnitParams,
       success: Files.FileRoots,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("listFiles", "/units/:unitId/files", {
       params: UnitParams,
       query: PathQuery,
       success: Files.FileListing,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("readFile", "/units/:unitId/files/content", {
       params: UnitParams,
       query: PathQuery,
       success: Files.FileContent,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("downloadFile", "/units/:unitId/files/download", {
       params: UnitParams,
       headers: RangeHeaders,
       query: PathQuery,
       success: Files.FileDownload,
-      error: [...Refusals, RangeNotSatisfiable],
+      error: [...SharedRefusals, RangeNotSatisfiable],
     }),
     HttpApiEndpoint.get("searchFile", "/units/:unitId/files/search", {
       params: UnitParams,
@@ -80,19 +74,19 @@ export class FilesGroup extends HttpApiGroup.make("files")
             Schema.isInt(),
             Schema.isBetween({ minimum: 1, maximum: Files.SEARCH_LIMIT }),
           ).annotate({
-            description: `The most matches to return, ${Files.SEARCH_LIMIT} at most. Defaults to ${Files.SEARCH_DEFAULT_LIMIT}.`,
+            description: `Maximum number of matches to return (up to ${Files.SEARCH_LIMIT}). Defaults to ${Files.SEARCH_DEFAULT_LIMIT}.`,
           }),
         ),
       },
       success: Files.FileSearched,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("previewFile", "/units/:unitId/files/media", {
       params: UnitParams,
       headers: RangeHeaders,
       query: PathQuery,
       success: Files.FileMedia,
-      error: [...Refusals, RangeNotSatisfiable],
+      error: [...SharedRefusals, RangeNotSatisfiable],
     }),
     HttpApiEndpoint.put("writeFile", "/units/:unitId/files/content", {
       params: UnitParams,
@@ -100,7 +94,7 @@ export class FilesGroup extends HttpApiGroup.make("files")
         "if-match": Schema.optional(
           Files.FileVersion.annotate({
             description:
-              "The version the save is based on, as the read's `ETag` named it: refused (`stale_revision`) once the file differs. `*` replaces whatever is there. Required unless `createOnly`.",
+              "Expected file `ETag` from a prior read; returns `stale_revision` if the file changed. Pass `*` to overwrite unconditionally. Required unless `createOnly` is true.",
           }),
         ),
       },
@@ -108,19 +102,20 @@ export class FilesGroup extends HttpApiGroup.make("files")
         ...PathQuery,
         createOnly: Schema.optional(
           Query.flag.annotate({
-            description: "`true` fails `already_exists` rather than replace an entry at `path`.",
+            description:
+              "When `true`, returns `already_exists` if an entry already exists at `path`.",
           }),
         ),
       },
       payload: Files.FileBytes,
       success: Files.FileSaved,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("makeDirectory", "/units/:unitId/files/mkdir", {
       params: UnitParams,
       payload: Files.FileTarget,
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("renameFile", "/units/:unitId/files/rename", {
       params: UnitParams,
@@ -150,24 +145,24 @@ export class FilesGroup extends HttpApiGroup.make("files")
       params: UnitParams,
       payload: Files.UploadCreate,
       success: created(Files.Upload),
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.put("appendUploadChunk", "/uploads/:uploadId/chunks", {
       params: UploadParams,
       query: { offset: Query.seq },
       payload: Files.FileBytes,
       success: Files.Upload,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("completeUpload", "/uploads/:uploadId/complete", {
       params: UploadParams,
       success: accepted,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.delete("abortUpload", "/uploads/:uploadId", {
       params: UploadParams,
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

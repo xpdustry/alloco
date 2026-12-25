@@ -20,11 +20,11 @@
 
 ---
 
-- **Fully containerized:** everything runs in [Docker](https://www.docker.com/), with no host configuration needed.
+- **Fully containerized:** everything, Alloco included, runs in [containerd](https://containerd.io/) containers.
 - **Game-server friendly:** live console, file manager, [YAML recipes](recipes/), and easy invites for friends.
 - **Automatic HTTPS & DNS:** [Caddy](https://caddyserver.com/) with built-in [Cloudflare](https://www.cloudflare.com/) support for automatic domain management.
 - **Secure by default:** isolated and restricted containers, isolated networks, per-org budgets and roles, encrypted secrets, and hardened workloads.
-- **Batteries included:** Docker Git builds, scheduled local and S3 backups, and shareable file access.
+- **Batteries included:** Dockerfile builds from Git, scheduled local and S3 backups, and shareable file access.
 - **AI-native:** practically all functionality is available to your agents via HTTP, CLI, and [MCP](https://modelcontextprotocol.io/).
 
 > [!WARNING]
@@ -34,7 +34,7 @@
 
 ### Server
 
-Requires Linux with cgroup v2, Docker 29+, curl and jq. Run as root to install the latest release.
+Requires Linux 6.3+ with cgroup v2, containerd 2 with `runc` and `ctr`, curl and jq. It works with systemd and with OpenRC. Disk limits need the install root and containerd's storage on ext4 or XFS with project quotas. Run as root to install the latest release.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xpdustry/alloco/master/install/install.sh | sudo bash -s -- --server
@@ -50,7 +50,7 @@ On standard installations, Alloco uses `/run` for managed files that live outsid
 
 ### CLI
 
-Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, Docker or Node.js.
+Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, containerd or Bun.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xpdustry/alloco/master/install/install.sh | bash -s -- --cli
@@ -69,7 +69,7 @@ Set `ALLOCO_NO_UPDATE_CHECK=1` to disable the daily update notice. Set `ALLOCO_R
 
 ### Nix
 
-On Linux x64 and arm64, run or build the CLI from a checkout with [Nix](https://nixos.org/). It supplies Node.js and the dependencies.
+On Linux x64 and arm64, run or build the CLI from a checkout with [Nix](https://nixos.org/). It supplies Bun and the dependencies.
 
 ```sh
 nix run . -- --help
@@ -144,35 +144,35 @@ For Claude Code, Codex and Cursor, set `ALLOCO_MCP_BEARER` in the client's envir
 
 ## Build
 
-Requires [Node.js](https://nodejs.org/) 26.9+ and [pnpm](https://pnpm.io/) (`packageManager` in `package.json`).
+Requires [Bun](https://bun.sh/) 1.5.0 or later.
 
 ```sh
-pnpm install
+bun install
 
 # Local dev (panel on :5173 + fake node on :4180, auto-signed in)
-pnpm dev
+bun run dev
 
 # Build panel and server bundle
-pnpm build
+bun run build
 
-# Build Docker images
-pnpm build:image
-pnpm build:gateway
+# Build the container images (needs Docker on the development machine)
+bun run build:image
+bun run build:gateway
 
 # Build the standalone CLI and checksum in dist/cli
-pnpm build:cli
+bun run build:cli
 ```
 
 ## Test
 
 ```sh
-pnpm check        # format, recipe schema check, lint, typecheck, fallow, and unit tests
-pnpm test         # unit tests
-pnpm test:deep    # crash sweeps, property tests, and model checks
-pnpm test:e2e     # Playwright panel smoke tests
-pnpm test:docker  # live Docker-in-Docker labs
-pnpm test:recipes # run built-in recipes against live upstreams
-pnpm mutate --since origin/master  # mutation-test the lines a branch changed
+bun run check        # format, recipe schema check, lint, typecheck, fallow, and unit tests
+bun run test         # unit tests
+bun run test:deep    # crash sweeps, property tests, and model checks
+bun run test:e2e     # Playwright panel smoke tests
+bun run test:containerd # live labs, as root on a disposable VM set up by packages/labs/src/containerd/provision.sh
+bun run test:recipes # run built-in recipes against live upstreams
+bun run mutate --since origin/master  # mutation-test the lines a branch changed
 ```
 
 ## Deploy from GitHub Actions
@@ -235,5 +235,4 @@ A moving tag needs the least privilege (`power.update` permits redeploying, upda
 
 ## Known gaps
 
-- Images that ship their source in a volume (e.g. [Nextcloud](https://hub.docker.com/_/nextcloud)) break, because Alloco persists the whole volume.
 - Nested volumes aren't supported yet.

@@ -1,13 +1,12 @@
+import * as VolumeStartLocks from "@alloco/core/locks/VolumeStartLocks.ts";
 import * as Layer from "effect/Layer";
 
-import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
-
 import * as DiskRoom from "./DiskRoom.ts";
-import * as Compressions from "./files/Compressions.ts";
+import * as Compressions from "./files/FileCompressions.ts";
 import * as KeyPatches from "./KeyPatches.ts";
 import * as ManagedFiles from "./ManagedFiles.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
-import * as Volumes from "./Volumes.ts";
+import * as Volumes from "./VolumeService.ts";
 import * as VolumeWrites from "./VolumeWrites.ts";
 
 export interface Options {
@@ -15,16 +14,10 @@ export interface Options {
   readonly volumesDir?: string;
   /** Host directory holding root-only (`0700`) bind-mounted managed files per unit. */
   readonly managedDir?: string;
-  /** Engine `userns-remap` offset applied to host IDs owned by containers. */
-  readonly usernsRemapOffset?: number;
 }
 
 export const layer = (options: Options = {}) =>
-  Layer.mergeAll(
-    VolumeProvisioner.layer(options),
-    ManagedFiles.layer(options),
-    KeyPatches.layer(options),
-  ).pipe(
+  Layer.mergeAll(VolumeProvisioner.layer, ManagedFiles.layer(options), KeyPatches.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         Volumes.layer(options),

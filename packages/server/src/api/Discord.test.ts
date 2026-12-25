@@ -5,17 +5,17 @@ import * as Fiber from "effect/Fiber";
 import * as Formatter from "effect/Formatter";
 import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { select } from "#access/TestAccess.ts";
-import { DiscordDelivery } from "#discord/Delivery.ts";
-import { FakeDiscord, pingedBy, type Seen, URL_PASTED } from "#discord/FakeDiscord.ts";
-import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
-import * as Alerts from "#ops/Alerts.ts";
+import * as Alerts from "#ops/AlertService.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import { DiscordDelivery } from "#system/discord/DiscordDelivery.ts";
+import { FakeDiscord, pingedBy, type Seen, URL_PASTED } from "#system/discord/FakeDiscord.ts";
+import { appendHistory } from "#units/reconciler/ReconcileRows.ts";
 
 import {
   answers,
@@ -116,7 +116,7 @@ const delivery = (send: Send, cookie: string, org: Ids.OrgId) =>
     Effect.map((list) => list.integrations[0]?.discord),
   );
 
-layer(TestStore.platform, { buildPerTest: true })("discord/Delivery", (it) => {
+layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it) => {
   describe("problems", () => {
     it.effect(
       "posts one message per problem, and edits that message as it is raised again, seen and resolved",
@@ -493,7 +493,7 @@ layer(TestStore.platform, { buildPerTest: true })("discord/Delivery", (it) => {
         assert.strictEqual(s3.status, 201, Formatter.format(s3.json));
         const bucket = yield* decodeIntegration(s3.json);
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               UPDATE integration SET credential_secret_version_id = (
                 SELECT credential_secret_version_id FROM integration WHERE id = ${bucket.id}

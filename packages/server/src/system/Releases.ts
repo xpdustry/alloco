@@ -3,15 +3,14 @@
  * node was configured with (never one a request names), over HTTPS, bounded in size and time, and
  * accepted only when every image in it is pinned by digest.
  */
+import { KiB, readText } from "@alloco/core/http/BoundedBody.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
-import { KiB, readText } from "#gateway/BoundedBody.ts";
-
-import { UpdaterUnavailable } from "./Errors.ts";
 import * as Manifest from "./Manifest.ts";
 import { parseVersion } from "./ReleaseVersion.ts";
+import { UpdaterUnavailable } from "./SystemErrors.ts";
 
 export const DEFAULT_MANIFEST_URL =
   "https://github.com/xpdustry/alloco/releases/latest/download/manifest.json";
@@ -47,7 +46,7 @@ const fetchText = Effect.fn("Releases.fetchText")(function* (url: URL) {
       .pipe(Effect.mapError(() => unavailable(`the release feed at ${at.host} does not answer`)));
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers["location"];
-      if (location === undefined || !URL.canParse(location, at)) {
+      if (location === undefined || !URL.canParse(location, at.href)) {
         return yield* unavailable(`the release feed at ${at.host} redirects nowhere`);
       }
       at = new URL(location, at);

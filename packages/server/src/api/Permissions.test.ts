@@ -6,12 +6,12 @@ import {
   Files,
   Gateway,
   Ids as ContractIds,
+  IdSuffix,
   Pairings,
   type Principal,
   Runtime,
   System,
 } from "@alloco/contract";
-import { IdSuffix } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -19,19 +19,19 @@ import * as Formatter from "effect/Formatter";
 import { HttpApi } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as Tuple from "effect/Tuple";
 
 import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
 import * as TestBuilds from "#builds/TestBuilds.ts";
-import { recipeYaml } from "#catalog/TestRecipes.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestOps from "#ops/TestOps.ts";
+import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
-import { type Admission, NAMED } from "./Named.ts";
+import { REQUEST_ID_POLICIES, type ResourceReferencePolicy } from "./RequestResourceReferences.ts";
 import { operations } from "./TestContract.ts";
 import {
   answers,
@@ -205,8 +205,8 @@ const FILTER = { status: 200, refused: SIGNED_IN } as const;
  * until the caller its grant keeps out is named with the refusal they get.
  */
 const CASES: Readonly<Record<string, Probe | Untenanted>> = {
-  "health.healthz": { ...PUBLIC, refused: null },
-  "health.readyz": { ...PUBLIC, refused: null },
+  "health.live": { ...PUBLIC, refused: null },
+  "health.ready": { ...PUBLIC, refused: null },
   "health.nodeStatus": ANY_NODE,
   "auth.startPairing": { ...PUBLIC, request: body({ name: "agent" }), refused: null },
   "auth.claimPairing": {
@@ -873,7 +873,7 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
   );
   const runId = yield* ContractIds.make("run");
   yield* (yield* CommitCoordinator).commit(
-    SqlClient.SqlClient.use((sql) =>
+    WriteSql.use((sql) =>
       Effect.as(
         sql`
           INSERT INTO run (id, unit_id, container_id, generation, started_at, engine_started_at)
@@ -962,12 +962,13 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
 
   it("lets no endpoint classified as naming no organisation take one of its ids", () => {
     // `node` and `cursor` ids name no organisation; every other admission is a tenant's id.
-    const named: Readonly<Record<string, Readonly<Record<string, Admission>>>> = NAMED;
+    const policies: Readonly<Record<string, Readonly<Record<string, ResourceReferencePolicy>>>> =
+      REQUEST_ID_POLICIES;
     const tenanted = Arr.flatMap(Rec.toEntries(CASES), ([key, entry]) => {
-      const fields = Object.entries(named[key] ?? {});
+      const fields = Object.entries(policies[key] ?? {});
       return isUntenanted(entry)
-        ? Arr.flatMap(fields, ([field, admission]) =>
-            admission === "node" || admission === "cursor" ? [] : [`${key} ${field}`],
+        ? Arr.flatMap(fields, ([field, policy]) =>
+            policy === "node" || policy === "cursor" ? [] : [`${key} ${field}`],
           )
         : [];
     });
@@ -1001,7 +1002,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
       const live = "org_2222222222222222k7m4t9k7m4";
       const short = "org_0k7m4t9k7m";
       yield* (yield* CommitCoordinator).commit(
-        SqlClient.SqlClient.use((sql) =>
+        WriteSql.use((sql) =>
           Effect.as(
             sql`INSERT INTO organisation (id, name, created_at, updated_at, deleted_at)
                   VALUES (${live}, 'live', 1, 1, NULL),
@@ -1026,7 +1027,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
     withAdmin(function* ({ send, cookie }) {
       const ids = ["org_k7m4t9", "org_k7m4t9k7m4", "org_k7m4t9k7m4t9"];
       yield* (yield* CommitCoordinator).commit(
-        SqlClient.SqlClient.use((sql) =>
+        WriteSql.use((sql) =>
           Effect.as(
             sql`INSERT INTO organisation (id, name, created_at, updated_at)
                   VALUES (${ids[0]}, 'six', 1, 1), (${ids[1]}, 'ten', 1, 1),
@@ -1169,7 +1170,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           const never = yield* oracle(send, () => credentials.stranger, probed, fake);
           yield* TestLifecycle.engineDown;
           const down = yield* walks;
-          yield* TestLifecycle.engineUp(false);
+          yield* TestLifecycle.engineUp;
           const after = yield* snapshot(send, cookie, real);
 
           const blind = Arr.filter(

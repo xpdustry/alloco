@@ -1,0 +1,34 @@
+@import "./styles/panel.css";
+@import "./styles/screenHeader.css";
+@import "./styles/imprime.css";
+@import "./styles/settingsNav.css";
+@import "./styles/sidebarProjects.css";
+@import "./styles/serverTable.css";
+
+@source not "../e2e";
+
+/* A tint of the element's own ink. */
+@utility accent-tile {
+  background-color: color-mix(in oklab, currentcolor 15%, transparent);
+}
+
+/* The kit's drawer says how far a finger moved the sheet. */
+@utility swipe-sheet {
+  &:not([data-starting-style], [data-ending-style]) {
+    transform: translateY(var(--drawer-swipe-movement-y, 0px));
+  }
+}
+.sheet-backdrop {
+  opacity: calc(1 - var(--drawer-swipe-progress, 0));
+  transition: opacity 200ms;
+  &[data-swiping] {
+    transition: none;
+  }
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}

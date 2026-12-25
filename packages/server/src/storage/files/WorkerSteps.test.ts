@@ -1,7 +1,6 @@
+import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
+import { RESULT_PREFIX } from "@alloco/runtime/worker/AllocoWorker.ts";
 import { assert, describe, it } from "@effect/vitest";
-
-import { inodeCapOf } from "#host/ProjectQuota.ts";
-import { RESULT_PREFIX } from "#worker/AllocoWorker.ts";
 
 import { archiveOutcomeOf, compressionOutcomeOf, roomOf } from "./WorkerSteps.ts";
 

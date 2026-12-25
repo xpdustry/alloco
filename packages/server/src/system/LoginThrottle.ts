@@ -3,6 +3,7 @@
  * (credential stuffing), and per account (highest ceiling to avoid cheap remote lockout).
  * Throttled requests fail before password derivation, and account keys are hashed to fixed size.
  */
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -12,9 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
-import * as Crypto from "#crypto/Crypto.ts";
-
-import { LoginThrottled } from "./Errors.ts";
+import { LoginThrottled } from "./SystemErrors.ts";
 
 interface Shape {
   /** Fails with `LoginThrottled` while any window covering `ip` and `username` is full. */

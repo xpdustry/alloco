@@ -5,6 +5,9 @@
  * and live output. Cookie-authenticated upgrades require an allowed `Origin` (`Security.ts`).
  */
 import { Errors, Ids } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
+import * as Spans from "@alloco/core/fibers/Spans.ts";
+import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as Effect from "effect/Effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Option from "effect/Option";
@@ -13,17 +16,14 @@ import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { ConsoleBroker } from "#console/ConsoleBroker.ts";
-import { EventBus } from "#events/EventBus.ts";
-import * as Spans from "#fibers/Spans.ts";
-import { ConsoleSends } from "#lifecycle/ConsoleSends.ts";
+import { ConsoleSends } from "#units/ConsoleSends.ts";
 
 import * as ConsoleSession from "./ConsoleSession.ts";
+import { problemResponse } from "./HttpSecurity.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 import { CONSOLE_PATH } from "./RouteNames.ts";
-import { problemResponse } from "./Security.ts";
 import { authenticate, queryOf } from "./StreamAdmission.ts";
-import { strayKeys } from "./Undeclared.ts";
+import { strayKeys } from "./UndeclaredFields.ts";
 import * as WebSocketTransport from "./WebSocketTransport.ts";
 
 const decodeUnit = Schema.decodeUnknownOption(Ids.UnitId);

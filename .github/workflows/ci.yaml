@@ -56,13 +56,18 @@ jobs:
       image_alloco: ${{ steps.plan.outputs.image_alloco }}
       image_gateway: ${{ steps.plan.outputs.image_gateway }}
       cli: ${{ steps.plan.outputs.cli }}
-      docker: ${{ steps.plan.outputs.docker }}
+      run_labs: ${{ steps.plan.outputs.run_labs }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
 
       - name: Plan test execution
         id: plan
@@ -74,7 +79,7 @@ jobs:
           # require CI's own push run. Releases always run everything.
           MERGED_SHA: ${{ github.workflow == 'CI' && github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.ref && inputs.mode != 'release' && github.sha || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/plan-ci.mjs
+        run: bun .github/scripts/plan-ci.mjs
 
   static:
     name: Static checks
@@ -91,15 +96,15 @@ jobs:
 
       - name: CI helper and workflow tests
         if: needs.plan.outputs.check_mode == 'full'
-        run: node --test .github/scripts/*.test.mjs
+        run: bun test --timeout 30000 ./.github/scripts/*.test.mjs
 
       - name: Format check (docs-only PR)
         if: needs.plan.outputs.check_mode == 'format'
-        run: pnpm format:check
+        run: bun run format:check
 
       - name: Check sources
         if: needs.plan.outputs.check_mode == 'full'
-        run: pnpm check:static
+        run: bun run check:static
 
   unit:
     name: Unit tests (${{ matrix.shard }})
@@ -118,17 +123,16 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - uses: ./.github/actions/install
-      - run: node packages/panel/genApi.ts
 
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard != 'selected'
-        run: pnpm test --shard=${{ matrix.shard }}
+        run: bun run test --shard=${{ matrix.shard }}
 
       - name: Selected tests
         if: matrix.shard == 'selected'
         env:
           FILTERS: ${{ needs.plan.outputs.tests }}
-        run: node .github/scripts/run-selected.mjs unit
+        run: bun .github/scripts/run-selected.mjs unit
 
   deep:
     name: Deep tests
@@ -143,9 +147,8 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - uses: ./.github/actions/install
-      - run: node packages/panel/genApi.ts
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
-        run: pnpm test:deep
+        run: bun run test:deep
 
   # The root-only unit tests: real loop-mounted XFS quotas, immutable files and other users' files.
   root:
@@ -171,9 +174,8 @@ jobs:
             sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
           fi
 
-      # sudo resets PATH: keep setup-node's node and pnpm on it.
       - name: Test as root
-        run: sudo env "PATH=$PATH" pnpm test:root --host
+        run: sudo env "PATH=$PATH" bun run test:root
 
   browser:
     name: Browser (${{ matrix.shard }})
@@ -196,22 +198,22 @@ jobs:
       # WebKit runs the touch contract as an iPhone, and Firefox the idle checks, so only that shard
       # installs them.
       - name: Install browsers
-        run: pnpm --filter @alloco/panel exec playwright install --with-deps --only-shell chromium ${{ matrix.shard == 'touch' && 'webkit firefox' || '' }}
+        run: bun --cwd packages/panel --bun playwright install --with-deps --only-shell chromium ${{ matrix.shard == 'touch' && 'webkit firefox' || '' }}
 
       # The built panel against the node over fakes, at desktop and phone widths.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard != 'touch'
-        run: pnpm test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
+        run: bun run test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
 
       # The panel that suite built stays within its size budget.
       - name: Bundle size
         if: matrix.shard != 'touch'
-        run: pnpm check:bundle
+        run: bun run check:bundle
 
       # The touch contract on an iPhone, and what the panel does left alone in Firefox.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard == 'touch'
-        run: pnpm test:e2e --project iphone --project firefox
+        run: bun run test:e2e --project iphone --project firefox
 
       - name: Upload traces
         if: failure()
@@ -252,11 +254,11 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Setup Node.js 26
+      - name: Setup Bun
         if: env.BUILD_IMAGE == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: "26"
+          bun-version: "1.5.0"
 
       # Computes the dev version from HEAD's fixed commit timestamp (UTC) and nearest v* tag.
       - name: Calculate version
@@ -268,7 +270,7 @@ jobs:
           if [[ -n $INPUT_VERSION ]]; then
             version=$INPUT_VERSION
           else
-            version=$(node packages/server/src/app/PrintVersion.ts)
+            version=$(bun scripts/PrintVersion.ts)
           fi
           [ -n "$version" ]
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -307,7 +309,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.lab_shards) }}
     needs: plan
-    if: needs.plan.outputs.docker == 'true'
+    if: needs.plan.outputs.run_labs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -316,88 +318,40 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # Labs own this disposable VM's daemon. Wake restarts it.
-      - name: Check the Docker host
-        run: |
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          systemctl is-active --quiet docker
-          DOCKER_API_VERSION=1.54 docker info > /dev/null
-          test "$(docker info --format '{{.LiveRestoreEnabled}}')" = false
-          running=$(docker ps -q)
-          test -z "$running"
-
-      - name: Docker Hub access
-        uses: ./.github/actions/docker-hub
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # Overlap the nested engine build with setup. The harness verifies the build again.
-      - name: Warm Docker-in-Docker
-        if: matrix.shard == '4/5' || matrix.shard == '5/5'
-        run: docker build --quiet - < docker/test.Dockerfile > "$RUNNER_TEMP/dind-build.log" 2>&1 &
-
       - uses: ./.github/actions/install
 
-      # The runner image ships these tools. apt only runs if it stops, as one failing third-party
-      # source on the image fails the update.
-      - name: Prepare lab images and bundles
-        id: prepare
-        env:
-          FILTERS: ${{ needs.plan.outputs.labs }}
-        run: |
-          node .github/scripts/prepare-labs.mjs ${{ matrix.shard }} &
-          prepare=$!
-          if [[ "${{ matrix.shard }}" != "4/5" && "${{ matrix.shard }}" != "5/5" ]] && ! dpkg -s xfsprogs e2fsprogs acl > /dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
-          fi
-          wait "$prepare"
+      # The cache is restored as the runner's user, who cannot create a directory in /var/cache.
+      - name: Create the download cache
+        run: sudo install -d -o "$USER" /var/cache/alloco-provision
 
-      - name: Build alloco image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: Restore containerd downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          context: .
-          file: docker/alloco.Dockerfile
-          build-contexts: ${{ steps.prepare.outputs.contexts }}
-          build-args: ALLOCO_VERSION=${{ steps.prepare.outputs.version }}
-          tags: alloco-lab/alloco:checkout
-          load: true
-          cache-from: type=gha,scope=alloco
+          path: /var/cache/alloco-provision
+          key: provision-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/labs/src/containerd/provision.sh') }}
 
-      - name: Verify the lab image
-        env:
-          VERSION: ${{ steps.prepare.outputs.version }}
-        run: test "$(docker run --rm alloco-lab/alloco:checkout alloco --version)" = "alloco v$VERSION"
-
-      - name: Build gateway image
-        if: steps.prepare.outputs.gateway == 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: docker/gateway.Dockerfile
-          tags: alloco-lab/alloco-gateway:checkout
-          load: true
-          cache-from: type=gha,scope=gateway
+      - name: Set up containerd
+        run: sudo packages/labs/src/containerd/provision.sh
 
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard != 'selected'
-        run: node .github/scripts/run-selected.mjs docker ${{ matrix.shard }}
+        run: bun .github/scripts/run-selected.mjs labs ${{ matrix.shard }}
 
-      - name: Selected Docker labs
+      - name: Selected labs
         if: matrix.shard == 'selected'
         env:
           FILTERS: ${{ needs.plan.outputs.labs }}
-        run: node .github/scripts/run-selected.mjs docker
+        run: bun .github/scripts/run-selected.mjs labs
 
-  docker:
+  # The ruleset of master requires a check of this name.
+  labs-result:
     name: Docker labs
     needs: [plan, labs]
-    if: ${{ !cancelled() && needs.plan.outputs.docker == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.run_labs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require each Docker shard
+      - name: Require each lab shard
         run: test "${{ needs.labs.result }}" = success
 
   # Standalone CLI smoke build on native Linux x64 and arm64 (releases invoke cli.yaml directly with upload=true).
@@ -444,7 +398,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -e '
-            (.plan.outputs | .browser = .smoke | .labs = .docker) as $plan |
+            (.plan.outputs | .browser = .smoke | .labs = .run_labs) as $plan |
             (.plan.result == "success" and .static.result == "success" and .image.result == "success") and
             ($plan.check_mode == "format" or $plan.check_mode == "full") and
             ([$plan.image_alloco, $plan.image_gateway] | all(. == "true" or . == "false")) and

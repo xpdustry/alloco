@@ -8,7 +8,6 @@ RuleTester.it = it;
 const tester = new RuleTester();
 
 interface HarnessOptions {
-  /** Filename passed to oxlint; the extension also selects the parser (for example `.tsx` for JSX). */
   readonly filename?: string;
 }
 

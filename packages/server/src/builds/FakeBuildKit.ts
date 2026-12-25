@@ -1,5 +1,12 @@
-/** Fake `BuildKit` backed by `FakeEngine` for tests and `serve:fake`: a build that succeeds leaves its archive in its scratch, as BuildKit does. */
-import { FileMode, Ids } from "@alloco/contract";
+/** Fake `BuildKit` backed by `FakeEngine` for tests and `serve:fake`: a build that succeeds streams its archive into its pipe, as BuildKit does. */
+import { Ids } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
+import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
+import { envLines, type Resolved } from "@alloco/runtime/engine/ContainerPolicy.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { archive, entry } from "@alloco/runtime/engine/TestTar.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,20 +16,12 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import * as Crypto from "#crypto/Crypto.ts";
-import { canonicalJson } from "#engine/CanonicalJson.ts";
-import { Engine } from "#engine/Engine.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { envLines, type Resolved } from "#engine/Policy.ts";
-import { archive, entry } from "#engine/TestTar.ts";
-import { Host } from "#host/Host.ts";
-
 import { BuildKit, imageTag, type Probe, type ResultReader, runOn } from "./BuildKit.ts";
 import { COMMIT_PREFIX } from "./FetchScript.ts";
 
 export const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
 
-/** The fake builder prints the result a real one writes to its scratch. */
+/** The fake builder prints the metadata a real one writes to its scratch. */
 const RESULT_PREFIX = "fake-result ";
 
 const printedResult: ResultReader = (_job, logs) =>
@@ -43,13 +42,26 @@ export const fakeImage = (build: Ids.BuildId) => {
     config: { User: "1000", Cmd: ["serve"] },
     rootfs: { type: "layers", diff_ids: [sha(layer)] },
   });
-  const manifest = canonicalJson([
-    { Config: blob(sha(config)), RepoTags: [imageTag(build)], Layers: [blob(sha(layer))] },
-  ]);
+  const manifest = canonicalJson({
+    schemaVersion: 2,
+    config: { digest: sha(config), size: config.length },
+    layers: [{ digest: sha(layer), size: layer.length }],
+  });
+  const index = canonicalJson({
+    schemaVersion: 2,
+    manifests: [
+      {
+        digest: sha(manifest),
+        size: manifest.length,
+        annotations: { "io.containerd.image.name": imageTag(build) },
+      },
+    ],
+  });
   const bytes = archive(
     entry({ name: blob(sha(config)), content: config }),
     entry({ name: blob(sha(layer)), content: new TextDecoder("latin1").decode(layer) }),
-    entry({ name: "manifest.json", content: manifest }),
+    entry({ name: blob(sha(manifest)), content: manifest }),
+    entry({ name: "index.json", content: index }),
   );
   return { bytes, digest: sha(manifest) };
 };
@@ -76,13 +88,10 @@ export const succeeded = (
       return { exitCode: 0, logs: `fetching the source\n${COMMIT_PREFIX}${fakeCommit(build)}\n` };
     }
     const image = fakeImage(build);
-    const result = canonicalJson({
-      imageBytes: image.bytes.length,
-      metadata: { "containerimage.digest": image.digest },
-    });
+    const result = canonicalJson({ "containerimage.digest": image.digest });
     return {
       exitCode: 0,
-      logs: `#1 [internal] load build definition from Dockerfile\n#2 exporting to docker image format\n${RESULT_PREFIX}${result}\n`,
+      logs: `#1 [internal] load build definition from Dockerfile\n#2 exporting to oci image format\n${RESULT_PREFIX}${result}\n`,
     };
   });
 
@@ -102,7 +111,7 @@ const USABLE: Probe = { usable: true, detail: "BuildKit starts (fake)" };
 
 const make = Effect.gen(function* () {
   const engine = yield* Engine;
-  const host = yield* Host;
+  const host = yield* FakeHostControl;
   const engineControl = yield* FakeEngineControl;
   yield* engineControl.addImage(FAKE_BUILDER_IMAGE);
   const answer = yield* Ref.make(USABLE);
@@ -125,15 +134,7 @@ const make = Effect.gen(function* () {
         runOn(engine, FAKE_BUILDER_IMAGE, printedResult)(context, job, onLine),
         (outcome) =>
           outcome.status === "ok"
-            ? host
-                .writeFileAt(job.scratch, "image.tar", fakeImage(job.buildId).bytes, {
-                  mode: FileMode.of({
-                    owner: { r: true, w: true },
-                    group: { r: true },
-                    other: { r: true },
-                  }),
-                })
-                .pipe(Effect.orDie)
+            ? host.feedPipe(`${job.pipe}/image`, fakeImage(job.buildId).bytes)
             : Effect.void,
       ),
   });

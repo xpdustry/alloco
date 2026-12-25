@@ -8,20 +8,20 @@
  * the current form once the hash is reproduced from the saved configuration and a memory limit the
  * container could have started with.
  */
-import { Catalog, Ids, TemplateSyntax } from "@alloco/contract";
-import { OperationSteps } from "@alloco/contract/pure";
+import { Catalog, Ids, OperationSteps, TemplateSyntax } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import * as Crypto from "#crypto/Crypto.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import * as Builtins from "./Builtins.ts";
+import * as Builtins from "./BuiltinVariables.ts";
 import * as Environment from "./Environment.ts";
 
 /** The operation step that applies saved limits to a running container. */
@@ -96,21 +96,24 @@ const memoryIn = (limits: string) => {
 
 const MiB = 1024 * 1024;
 
-/** Computes the `/tmp`, `/var/tmp` and `/dev/shm` size matching `engine/Hardening.ts` (min 64 MiB, or 1/4 of memory floored at Docker's 6 MiB). */
+/** Computes the `/tmp`, `/var/tmp` and `/dev/shm` size matching `@alloco/runtime/engine/Hardening.ts` (min 64 MiB, or 1/4 of memory floored at 6 MiB). */
 const workloadTmpBytes = (memoryMiB: number) =>
   Math.max(64 * MiB, Math.floor(Math.max(memoryMiB * MiB, 6 * MiB) / 4));
 
-const SpecFacts = Schema.Record(Schema.String, Schema.Unknown);
-const decodeSpec = Schema.decodeUnknownOption(Schema.fromJsonString(SpecFacts));
-const Overrides = Schema.Struct({
+const SpecRecord = Schema.Record(Schema.String, Schema.Unknown);
+const decodeSpecRecord = Schema.decodeUnknownOption(Schema.fromJsonString(SpecRecord));
+const SpecProjection = Schema.Struct({
+  env: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))),
   tmpfs: Schema.Struct({ path: Schema.String }).pipe(Schema.Array, Schema.optionalKey),
   shmSizeBytes: Schema.optionalKey(Schema.Int),
 });
-const decodeOverrides = Schema.decodeUnknownOption(Overrides);
+const decodeSpecProjection = Schema.decodeUnknownOption(Schema.fromJsonString(SpecProjection));
 
-/** The paths whose size follows the memory limit: those the spec does not size itself. */
-const derivedPaths = (spec: Readonly<Record<string, unknown>>) => {
-  const overrides = Option.getOrElse(decodeOverrides(spec), (): typeof Overrides.Type => ({}));
+const projectionOf = (json: unknown): typeof SpecProjection.Type =>
+  Option.getOrElse(decodeSpecProjection(json), (): typeof SpecProjection.Type => ({}));
+
+const derivedPaths = (json: unknown) => {
+  const overrides = projectionOf(json);
   const sized = new Set(
     Arr.map(overrides.tmpfs ?? [], (entry) => entry.path.replace(/(?!^)\/+$/u, "")),
   );
@@ -121,11 +124,8 @@ const derivedPaths = (spec: Readonly<Record<string, unknown>>) => {
 const placeKey = (volume: string, relPath: string) =>
   Crypto.sha256Hex(`${volume}/${relPath}`).slice(0, 32);
 
-const specOf = (json: unknown) =>
-  Option.getOrElse(decodeSpec(json), (): typeof SpecFacts.Type => ({}));
-
-/** The image's reference, apart from every other process setting. */
-const splitSpec = (spec: Readonly<Record<string, unknown>>) => {
+const splitSpec = (json: unknown) => {
+  const spec = Option.getOrElse(decodeSpecRecord(json), (): typeof SpecRecord.Type => ({}));
   const { image, ...process } = spec;
   return { image: image ?? null, process };
 };
@@ -136,7 +136,7 @@ const byName = Order.mapInput(Order.String, ([key]: readonly [string, string]) =
 
 /** Everything the saved configuration puts into a container, in the caller's SQLite snapshot. */
 const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const unit = yield* sql`
     SELECT u.name, u.bridge_ip, s.image_digest, s.spec_json
     FROM unit u LEFT JOIN effective_spec s ON s.id = u.desired_spec_id
@@ -189,7 +189,7 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
     byName,
   );
   const supplied = new Set(Arr.map(variables, (entry) => entry.key));
-  const fixed = specOf(unit[0]?.[3])["env"];
+  const fixed = projectionOf(unit[0]?.[3]).env;
   const fallback = Arr.filter(defaults, ([key]) => !supplied.has(key));
   const environmentBuiltins = Arr.filter(
     fallback,
@@ -235,7 +235,7 @@ type Saved = Effect.Success<ReturnType<typeof read>>;
 
 const sectionsOf = Effect.fnUntraced(function* (saved: Saved) {
   const [name, bridgeIp, digest, json] = saved.unit[0] ?? [];
-  const { image, process } = splitSpec(specOf(json));
+  const { image, process } = splitSpec(json);
   const sections: Fingerprint["sections"] = {
     image: yield* hashOf([digest, image]),
     process: yield* hashOf([name, bridgeIp, process]),
@@ -249,7 +249,7 @@ const sectionsOf = Effect.fnUntraced(function* (saved: Saved) {
 
 const tmpOf = (saved: Saved, bytes: number) => ({
   bytes,
-  paths: derivedPaths(specOf(saved.unit[0]?.[3])),
+  paths: derivedPaths(saved.unit[0]?.[3]),
 });
 
 const currentOf = Effect.fnUntraced(function* (saved: Saved) {
@@ -366,16 +366,16 @@ const legacyDifference = Effect.fnUntraced(function* (
   legacy: Legacy,
   saved: Saved,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const applied = yield* sql`
     SELECT s.image_digest, s.spec_json FROM unit u
     JOIN effective_spec s ON s.id = u.applied_spec_id WHERE u.id = ${unitId}
   `.pipe(Rows.oneOption(SpecRow));
   const [, , digest, json] = saved.unit[0] ?? [];
-  const now = splitSpec(specOf(json));
+  const now = splitSpec(json);
   const was = Option.map(applied, (row) => ({
     digest: row.image_digest,
-    ...splitSpec(specOf(row.spec_json)),
+    ...splitSpec(row.spec_json),
   }));
   const image = Option.exists(was, (w) => w.digest !== digest || w.image !== now.image);
   const before = yield* hashOf(Option.getOrNull(Option.map(was, (w) => w.process)));
@@ -421,7 +421,7 @@ export const behind = (unitId: Ids.UnitId, applied: string | null) =>
 const AppliedRow = Schema.Struct({ applied_config: Schema.NullOr(Schema.String) });
 
 const appliedOf = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT applied_config FROM unit WHERE id = ${unitId}`.pipe(
       Rows.oneOption(AppliedRow),
       Effect.map(Option.flatMap((row) => Option.fromNullishOr(row.applied_config))),
@@ -442,7 +442,7 @@ const upgraded = Effect.fnUntraced(function* (
 
 const LegacyRow = Schema.Struct({ id: Ids.UnitId, applied_config: Schema.String });
 
-const legacyRows = SqlClient.SqlClient.use((sql) =>
+const legacyRows = ReadSql.use((sql) =>
   sql`
     SELECT id, applied_config FROM unit
     WHERE deleted_at IS NULL AND applied_config NOT LIKE '{%'
@@ -486,7 +486,7 @@ const LIKELY_TMP_BYTES = Arr.map(Arr.range(1, 512), (step) => workloadTmpBytes(s
 export const convertLegacy = Effect.fn("UnitConfig.convertLegacy")(function* (
   created: ReadonlyMap<Ids.UnitId, ReadonlyArray<number>>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   for (const row of yield* legacyRows) {
     const stored = yield* parse(row.applied_config);
     const next = yield* upgraded(row.id, stored, created.get(row.id) ?? LIKELY_TMP_BYTES);
@@ -496,11 +496,11 @@ export const convertLegacy = Effect.fn("UnitConfig.convertLegacy")(function* (
   }
 });
 
-/** Updates `applied_config` and `applied_limits_json` after Docker applies live limit changes. */
+/** Updates `applied_config` and `applied_limits_json` after the engine applies live limit changes. */
 export const recordAppliedLimits = Effect.fn("UnitConfig.recordAppliedLimits")(function* (
   unitId: Ids.UnitId,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const row = yield* sql`
     SELECT limits_json, applied_config FROM unit WHERE id = ${unitId}
   `.pipe(Rows.oneOption(Schema.Struct({ ...LimitsRow.fields, ...AppliedRow.fields })));
@@ -526,7 +526,7 @@ export const recordRedacted = Effect.fn("UnitConfig.recordRedacted")(function* (
   volume: Ids.VolumeId,
   relPath: string,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const applied = yield* appliedOf(unitId);
   if (Option.isNone(applied)) return;
   const stored = yield* parse(applied.value);
@@ -548,7 +548,7 @@ const BehindRow = Schema.Struct({
 });
 
 export const limitsBehind = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT limits_json, applied_config FROM unit
       WHERE id = ${unitId} AND applied_config IS NOT NULL
@@ -572,7 +572,7 @@ export const limitsBehind = (unitId: Ids.UnitId) =>
 
 /** Whether an operation still has the unit's saved limits to apply, so none has failed yet. */
 export const applyingLimits = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     Effect.map(
       sql`
         SELECT 1 FROM operation o JOIN operation_step s ON s.operation_id = o.id

@@ -2,15 +2,15 @@
  * Managed files at the edges of where they land: a read-only mount they never touch, the inode a
  * new one takes in a volume, and a bound source that is no longer a file.
  */
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import { containerGid, containerUid } from "@alloco/runtime/host/Ownership.ts";
+import * as ProjectQuota from "@alloco/runtime/host/ProjectQuota.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { Variables } from "#catalog/Variables.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import { Host } from "#host/Host.ts";
-import { containerGid, containerUid } from "#host/Ownership.ts";
-import * as ProjectQuota from "#host/ProjectQuota.ts";
+import { Variables } from "#catalog/VariableService.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { ManagedFiles } from "./ManagedFiles.ts";

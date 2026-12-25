@@ -1,4 +1,9 @@
 import { Ownership, Access, Events, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
+import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
+import * as VolumeStartLocksLayer from "@alloco/core/locks/VolumeStartLocks.ts";
+import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
+import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -13,35 +18,31 @@ import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
-import { Roles } from "#access/Roles.ts";
+import { Roles } from "#access/RoleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as EventBus from "#events/EventBus.ts";
-import { VolumeStartLocks } from "#locks/VolumeStartLocks.ts";
-import * as VolumeStartLocksLayer from "#locks/VolumeStartLocks.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import { StoreBusy } from "#store/Errors.ts";
-import { Failpoints } from "#store/Failpoints.ts";
+import { FailpointsControl } from "#store/FailpointsControl.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
+import { StoreBusy } from "#store/StoreErrors.ts";
 import * as TestStore from "#store/TestStore.ts";
-import * as TestWorker from "#worker/TestWorker.ts";
-import * as WorkerRunner from "#worker/WorkerRunner.ts";
+import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import * as BudgetUsage from "./BudgetUsage.ts";
-import { StepFailed, StepRefused } from "./Errors.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
+import { StepFailed, StepRefused } from "./OperationErrors.ts";
 import { OperationQueries } from "./OperationQueries.ts";
 import * as OperationQueriesLayer from "./OperationQueries.ts";
-import { OperationRunner } from "./OperationRunner.ts";
-import * as OperationRunnerLayer from "./OperationRunner.ts";
-import * as Steps from "./Steps.ts";
+import * as StepDefinitions from "./StepDefinitions.ts";
 import * as TestCrash from "./TestCrash.ts";
+import { TestOperationRunner as OperationRunner } from "./TestOperationRunner.ts";
+import * as OperationRunnerLayer from "./TestOperationRunner.ts";
 import {
   held,
   onNode,
@@ -64,7 +65,7 @@ const onlyCreated = Effect.flatMap(TestWorker.created, (created) => {
     : Effect.die(`expected one container, got ${created.length}`);
 });
 
-const done: Steps.StepHandler = { run: () => Effect.void };
+const done: StepDefinitions.StepHandler = { run: () => Effect.void };
 
 /** Waits until a person's abandon of `id` is committed, and so claimed. */
 const abandonDecided = (id: Ids.OperationId) =>
@@ -97,15 +98,18 @@ const WRITER: Journal.WriterState = {
   resumeTo: "running",
 };
 
-const COPY: Steps.StepWorkerRequest = {
+const COPY: StepDefinitions.StepWorkerRequest = {
   kind: "file-helper",
   image: WORKER,
   command: ["sh", "-eu", "-c", "true"],
   user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+  volume: TestWorker.VOLUME,
   mounts: [{ type: "volume", name: "alloco.test.vol", target: "/v" }],
 };
 
-const workerStep = (writers: ReadonlyArray<Journal.WriterState> = []): Steps.StepHandler => ({
+const workerStep = (
+  writers: ReadonlyArray<Journal.WriterState> = [],
+): StepDefinitions.StepHandler => ({
   run: Effect.fn("copy")(function* (context) {
     if (writers.length > 0) yield* context.recordWriterStates(writers);
     yield* context.runWorker(COPY);
@@ -115,7 +119,7 @@ const workerStep = (writers: ReadonlyArray<Journal.WriterState> = []): Steps.Ste
 /** A resumeWriters hook that writes down every writer it is handed. */
 const resumed = Effect.fn("resumed")(function* () {
   const seen = yield* Ref.make<ReadonlyArray<string>>([]);
-  const hook: NonNullable<Steps.StepRegistry["resumeWriters"]> = (context) =>
+  const hook: NonNullable<StepDefinitions.StepRegistry["resumeWriters"]> = (context) =>
     Ref.update(seen, (all) => [
       ...all,
       ...Arr.map(
@@ -133,7 +137,7 @@ const addHelperImage = TestWorker.addImage(WORKER);
  * counted from when it is called.
  */
 const onFlakyReads = Effect.fn("onFlakyReads")(function* <A, E, R>(
-  steps: Steps.StepRegistry,
+  steps: StepDefinitions.StepRegistry,
   test: (failReadAt: (n: number) => Effect.Effect<void>) => Effect.Effect<A, E, R>,
 ) {
   const directory = yield* TestStore.dataDir;
@@ -178,9 +182,13 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       Effect.gen(function* () {
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        const calls: Array<{ reason: Steps.CleanupReason; input: unknown; live: number }> = [];
+        const calls: Array<{
+          reason: StepDefinitions.CleanupReason;
+          input: unknown;
+          live: number;
+        }> = [];
         const engineContext = yield* Effect.context<Effect.Services<typeof liveContainers>>();
-        const handler: Steps.StepHandler = {
+        const handler: StepDefinitions.StepHandler = {
           destructive: true,
           // The worker's wait is lost while it runs on: the step stops short, its worker live.
           run: (context) =>
@@ -188,9 +196,9 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               context.runWorker(COPY),
               Effect.andThen(node0.started, StepFailed.make({ reason: "lost the worker" })),
             ),
-          cleanup: Effect.fn("copy.cleanup")(function* (context) {
+          cleanup: Effect.fn("copy.cleanup")(function* (context, input) {
             const live = yield* Effect.orDie(Effect.provideContext(liveContainers, engineContext));
-            calls.push({ reason: context.reason, input: context.input, live: live.length });
+            calls.push({ reason: context.reason, input, live: live.length });
             if (calls.length === 1) {
               yield* Deferred.succeed(entered, undefined);
               yield* Deferred.await(release);
@@ -236,8 +244,8 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     return onNode(
       (node0) =>
         Effect.gen(function* () {
-          const calls: Array<Steps.CleanupReason> = [];
-          const handler: Steps.StepHandler = {
+          const calls: Array<StepDefinitions.CleanupReason> = [];
+          const handler: StepDefinitions.StepHandler = {
             destructive: true,
             run: (context) =>
               Effect.raceFirst(
@@ -278,7 +286,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   it.effect("fails a refused step's operation outright: cleaned up, nothing held, no retry", () =>
     onNode((node0) =>
       Effect.gen(function* () {
-        const reasons: Array<Steps.CleanupReason> = [];
+        const reasons: Array<StepDefinitions.CleanupReason> = [];
         let stored = false;
         return yield* node0.boot(
           registry({
@@ -405,7 +413,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       Effect.gen(function* () {
         const reasons: Array<string> = [];
         let breaks = true;
-        const failing = (destructive: boolean): Steps.StepHandler => ({
+        const failing = (destructive: boolean): StepDefinitions.StepHandler => ({
           destructive,
           run: () => (breaks ? StepFailed.make({ reason: "not yet" }) : Effect.void),
           cleanup: (context) =>
@@ -568,7 +576,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           const world = new Set<string>();
           const runs: Array<string> = [];
           let breaks = true;
-          const effectOf = (tag: string): Steps.StepHandler => ({
+          const effectOf = (tag: string): StepDefinitions.StepHandler => ({
             run: () =>
               Effect.sync(() => {
                 runs.push(tag);
@@ -733,7 +741,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   it.effect("abandons again after an abandon cleanup fails, never running the later step", () =>
     onNode((node0) =>
       Effect.gen(function* () {
-        const reasons: Array<Steps.CleanupReason> = [];
+        const reasons: Array<StepDefinitions.CleanupReason> = [];
         let stored = false;
         return yield* node0.boot(
           registry({
@@ -783,7 +791,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           const tail = yield* Ref.make(0);
           const cleaning = yield* Deferred.make<void>();
           const blockCleanup = yield* Ref.make(false);
-          const broken: Steps.StepHandler = {
+          const broken: StepDefinitions.StepHandler = {
             destructive: true,
             run: () =>
               Effect.andThen(
@@ -905,7 +913,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   );
 
   it.effect(
-    "takes a volume's durable lock only outside a start's check-to-docker-start window",
+    "takes a volume's durable lock only outside a start's check-to-container-start window",
     () =>
       onNode((node0) =>
         node0.boot(registry({ test: done }))(
@@ -914,7 +922,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const startLocks = yield* VolumeStartLocks;
             const inside = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
-            // What a start does under the barrier: its busy check, then `docker start`.
+            // What a start does under the barrier: its busy check, then an engine start.
             const start = yield* startLocks
               .withVolumes(
                 [volume],
@@ -932,7 +940,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               locks: [Locks.volumeLock(volume)],
               autoRun: false,
             }).pipe(Effect.forkChild({ startImmediately: true }));
-            // The store is node:sqlite, synchronous: these turns would see the submit committed
+            // The store is bun:sqlite, synchronous: these turns would see the submit committed
             // were it not waiting at the barrier.
             yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
             const meanwhile = yield* held;
@@ -956,7 +964,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           Effect.gen(function* () {
             const { org, paper, lobby } = yield* scene();
             const commits = yield* CommitCoordinator;
-            const inTx = <A, E>(body: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+            const inTx = <A, E>(body: Effect.Effect<A, E, Tx>) =>
               commits.commit(Effect.map(body, (result) => ({ result })));
             const limits = (cpuMillis: number, memoryMiB: number) => ({
               cpuMillis,
@@ -965,12 +973,12 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             });
             const setState = (unit: Ids.UnitId, state: string) =>
               TestStore.write(
-                SqlClient.SqlClient.use(
+                WriteSql.use(
                   (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${unit}`,
                 ),
               );
             yield* TestStore.write(
-              SqlClient.SqlClient.use(
+              WriteSql.use(
                 (sql) => sql`
                   UPDATE unit SET limits_json = CASE id
                     WHEN ${paper} THEN json_object('cpuMillis', 6000, 'memoryMiB', 4096, 'pidsLimit', 512)
@@ -994,7 +1002,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               }),
             );
             yield* TestStore.write(
-              SqlClient.SqlClient.use(
+              WriteSql.use(
                 (sql) =>
                   sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${Locks.unitLock(paper)}, ${held}, 0)`,
               ),
@@ -1025,7 +1033,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             // Over its budget, a running unit may still shrink, but not grow.
             yield* setState(paper, "running");
             yield* TestStore.write(
-              SqlClient.SqlClient.use(
+              WriteSql.use(
                 (sql) => sql`UPDATE organisation SET budget_cpu_millis = 1000 WHERE id = ${org}`,
               ),
             );
@@ -1040,16 +1048,6 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           }),
         ),
       ),
-  );
-
-  it.effect("merges zone registries, and dies naming a tag two of them claim", () =>
-    Effect.gen(function* () {
-      const merged = yield* Steps.merge({ a: done }, { b: done });
-      assert.deepStrictEqual(Object.keys(merged), ["a", "b"]);
-      const twice = yield* Effect.exit(Steps.merge({ a: done, b: done }, { b: done }, { a: done }));
-      assert.isTrue(twice._tag === "Failure");
-      assert.include(String(twice), "step tags registered more than once: b, a");
-    }),
   );
 
   it.effect("checks before writing, inside the submit's transaction", () =>
@@ -1076,7 +1074,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             ...submission(paper, ["step"]),
             beforeInsert: (actor) =>
               Effect.andThen(
-                SqlClient.SqlClient.use((sql) => sql`SELECT id FROM operation`),
+                ReadSql.use((sql) => sql`SELECT id FROM operation`),
                 Ref.update(actors, (all) => [...all, actor.kind]),
               ),
           });
@@ -1095,7 +1093,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           // Short IDs from a scrambled counter: the earlier operation's ID sorts last.
           const [earlier, later] = ["op_zt9k7m", "op_0k7m4t"];
           yield* TestStore.write(
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
                 INSERT INTO operation (id, kind, actor, state, scope, created_at)
                 VALUES (${later}, 'x', 'system', 'running', 'node', 2),
@@ -1107,7 +1105,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           const active = yield* readDb.read(Journal.listActive);
           assert.deepStrictEqual(active, [earlier, later]);
           yield* TestStore.write(
-            SqlClient.SqlClient.use((sql) => sql`DELETE FROM operation WHERE kind = 'x'`),
+            WriteSql.use((sql) => sql`DELETE FROM operation WHERE kind = 'x'`),
           );
         }),
       ),
@@ -1148,10 +1146,13 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     onNode((node0) =>
       Effect.gen(function* () {
         const ran = yield* Ref.make<ReadonlyArray<string>>([]);
-        const step = (name: string): Steps.StepHandler =>
-          Steps.define(Schema.Struct({ tag: Schema.String }), {
-            run: (_context, input) => Ref.update(ran, (all) => [...all, `${name}:${input.tag}`]),
-          });
+        const step = (name: string): StepDefinitions.StepHandler =>
+          StepDefinitions.define(
+            StepDefinitions.spec(name, Schema.Struct({ tag: Schema.String }), Schema.Never),
+            {
+              run: (_context, input) => Ref.update(ran, (all) => [...all, `${name}:${input.tag}`]),
+            },
+          );
         yield* node0.boot(registry({ first: step("one"), second: step("two") }))(
           Effect.gen(function* () {
             const { admin, org, games, paper } = yield* scene();
@@ -1281,7 +1282,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       Effect.gen(function* () {
         yield* addHelperImage;
         const failures = yield* Ref.make<ReadonlyArray<string>>([]);
-        const withheld: Steps.StepHandler = {
+        const withheld: StepDefinitions.StepHandler = {
           run: (context) =>
             context
               .runWorker({ ...COPY, redact: [Redacted.make("hunter2")], withholdLogs: true })
@@ -1321,7 +1322,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       Effect.gen(function* () {
         yield* addHelperImage;
         const failures = yield* Ref.make<ReadonlyArray<string>>([]);
-        const leaky: Steps.StepHandler = {
+        const leaky: StepDefinitions.StepHandler = {
           run: (context) =>
             context
               .runWorker({ ...COPY, redact: [Redacted.make("hunter2"), Redacted.make("")] })
@@ -1422,6 +1423,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               image: WORKER,
               command: ["true"],
               user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+              volume: TestWorker.VOLUME,
               mounts: [{ type: "volume", name: "alloco.test.vol", target: "/v" }],
             });
             const record = yield* operation(id);
@@ -1500,12 +1502,12 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       Effect.gen(function* () {
         yield* addHelperImage;
         const attempts = yield* Ref.make(0);
-        const retried: Steps.StepHandler = {
+        const retried: StepDefinitions.StepHandler = {
           destructive: true,
           run: (context) =>
             Effect.flatMap(
               Ref.updateAndGet(attempts, (n) => n + 1),
-              (n): Effect.Effect<void, Steps.StepError> =>
+              (n): Effect.Effect<void, StepDefinitions.StepError> =>
                 n === 1
                   ? Effect.fail(StepFailed.make({ reason: "crashed before harvesting" }))
                   : Effect.asVoid(context.runWorker(COPY)),
@@ -1550,7 +1552,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     onNode((node0) =>
       Effect.gen(function* () {
         const quiesced = yield* Deferred.make<void>();
-        const freeze: Steps.StepHandler = {
+        const freeze: StepDefinitions.StepHandler = {
           run: (context) =>
             context
               .recordWriterStates([WRITER])
@@ -1587,12 +1589,18 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     onNode((node0) =>
       Effect.gen(function* () {
         const resumed = yield* Ref.make(false);
-        const copied = Steps.define(Schema.Struct({ tag: Schema.String }), {
-          destructive: true,
-          state: Schema.Struct({ phase: Schema.Literals(["frozen", "copied"]) }),
-          run: (_context, _input, checkpoint) =>
-            Effect.andThen(checkpoint.read, Ref.set(resumed, true)),
-        });
+        const copied = StepDefinitions.define(
+          StepDefinitions.spec(
+            "copied",
+            Schema.Struct({ tag: Schema.String }),
+            Schema.Struct({ phase: Schema.Literals(["frozen", "copied"]) }),
+          ),
+          {
+            destructive: true,
+            run: (_context, _input, checkpoint) =>
+              Effect.andThen(checkpoint.read, Ref.set(resumed, true)),
+          },
+        );
         const steps = registry({ copied });
         const { id, paper } = yield* node0.boot(steps)(
           Effect.gen(function* () {
@@ -1626,7 +1634,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   it.effect("fails an operation whose step dies, never leaving it running", () =>
     onNode((node0) =>
       Effect.gen(function* () {
-        const crashing: Steps.StepHandler = { run: () => Effect.die("boom") };
+        const crashing: StepDefinitions.StepHandler = { run: () => Effect.die("boom") };
         const lines: Array<{ readonly message: unknown; readonly annotations: unknown }> = [];
         const capture = EffectLogger.make(({ message, fiber }) => {
           lines.push({ message, annotations: fiber.getRef(References.CurrentLogAnnotations) });
@@ -1664,7 +1672,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         const capture = EffectLogger.make(({ message, fiber }) => {
           lines.push({ message, annotations: fiber.getRef(References.CurrentLogAnnotations) });
         });
-        const refused: Steps.StepHandler = {
+        const refused: StepDefinitions.StepHandler = {
           run: () => StepRefused.make({ reason: "the input can never pass" }),
         };
         yield* node0.boot(registry({ refused }))(
@@ -1695,7 +1703,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       Effect.gen(function* () {
         const entered = yield* Deferred.make<void>();
         const attempts = yield* Ref.make(0);
-        const dying: Steps.StepHandler = {
+        const dying: StepDefinitions.StepHandler = {
           run: () =>
             Effect.flatMap(
               Ref.updateAndGet(attempts, (n) => n + 1),
@@ -1735,12 +1743,12 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   it.effect("fails a step that throws, and holds everything while its cleanup throws", () =>
     onNode((node0) =>
       Effect.gen(function* () {
-        const throwing: Steps.StepHandler = {
+        const throwing: StepDefinitions.StepHandler = {
           run: () => {
             throw new Error("thrown while starting");
           },
         };
-        const stuck: Steps.StepHandler = {
+        const stuck: StepDefinitions.StepHandler = {
           run: () => Effect.fail(StepFailed.make({ reason: "stuck" })),
           cleanup: () => {
             throw new Error("thrown while cleaning up");
@@ -1774,7 +1782,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
       Effect.gen(function* () {
         const attempts = yield* Ref.make(0);
         const cleanups = yield* Ref.make<ReadonlyArray<string>>([]);
-        const flaky: Steps.StepHandler = {
+        const flaky: StepDefinitions.StepHandler = {
           destructive: true,
           run: () =>
             Effect.flatMap(
@@ -1783,7 +1791,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
                 n === 1 ? Effect.fail(StepFailed.make({ reason: "first try fails" })) : Effect.void,
             ),
         };
-        const stuck: Steps.StepHandler = {
+        const stuck: StepDefinitions.StepHandler = {
           destructive: true,
           run: (context) =>
             Effect.andThen(
@@ -1874,14 +1882,14 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     onNode((node0) =>
       Effect.gen(function* () {
         const entered = yield* Deferred.make<void>();
-        const slow: Steps.StepHandler = {
+        const slow: StepDefinitions.StepHandler = {
           run: () => Effect.andThen(Deferred.succeed(entered, undefined), Effect.sleep("1 second")),
         };
         yield* node0.boot(registry({ slow }))(
           Effect.gen(function* () {
             const { admin, paper } = yield* scene();
             const operationRunner = yield* OperationRunner;
-            const failpoints = yield* Failpoints;
+            const failpoints = yield* FailpointsControl;
             const id = yield* submit(admin, paper, ["slow"]);
             yield* Deferred.await(entered);
             yield* failpoints.arm("sqliteFull", 3);
@@ -1904,7 +1912,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
   it.effect("preserves submit-time authorization on recovery, for a person or a token", () =>
     onNode((node0) =>
       Effect.gen(function* () {
-        const broken: Steps.StepHandler = {
+        const broken: StepDefinitions.StepHandler = {
           destructive: true,
           run: () => Effect.fail(StepFailed.make({ reason: "stopped for review" })),
         };
@@ -1990,7 +1998,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         yield* addHelperImage;
         const failCleanup = yield* Ref.make(true);
         const writers = yield* resumed();
-        const holdStep: Steps.StepHandler = {
+        const holdStep: StepDefinitions.StepHandler = {
           run: Effect.fn("hold")(function* (context) {
             yield* context.recordWriterStates([WRITER]);
             yield* context.runWorker(COPY);
@@ -2013,7 +2021,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           }),
         );
 
-        // Left waiting on a person with its worker still live, then abandoned while Docker is away.
+        // Left waiting on a person with its worker still live, then abandoned while the engine is away.
         yield* TestWorker.disconnect;
         yield* node0.boot(steps)(
           Effect.gen(function* () {
@@ -2029,7 +2037,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             assert.include(blockedOffline.error ?? "", "abandon could not stop worker");
             yield* expect(held, [Locks.unitLock(paper)]);
 
-            // Docker is back: the worker goes, but the cleanup still fails, so it is not cancelled.
+            // The engine is back: the worker goes, but the cleanup still fails, so it is not cancelled.
             yield* TestWorker.reconnect;
             const blockedCleanup = yield* operationRunner.recover(admin, id, "abandon");
             assert.strictEqual(blockedCleanup.state, "needs_attention");
@@ -2047,7 +2055,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         yield* expect(writers.seen, [`hold:${PAPER}->running`]);
 
         // Writers stopped with no hook to resume them: an abandon leaves it waiting, writers kept.
-        const unhooked: Steps.StepHandler = {
+        const unhooked: StepDefinitions.StepHandler = {
           run: (context) =>
             Effect.andThen(
               context.recordWriterStates([WRITER]),
@@ -2078,7 +2086,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         const attempts = yield* Ref.make(0);
         const inCleanup = yield* Deferred.make<void>();
         const finishCleanup = yield* Deferred.make<void>();
-        const racy: Steps.StepHandler = {
+        const racy: StepDefinitions.StepHandler = {
           destructive: true,
           run: () =>
             Effect.flatMap(
@@ -2113,7 +2121,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         const inCleanup = yield* Deferred.make<void>();
         const finishCleanup = yield* Deferred.make<void>();
         const failInitialCleanup = yield* Ref.make(true);
-        const racy: Steps.StepHandler = {
+        const racy: StepDefinitions.StepHandler = {
           destructive: true,
           run: Effect.fn("Ops.test.racyRun")(function* (context) {
             const first = yield* Ref.get(failInitialCleanup);
@@ -2210,7 +2218,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     onNode((node0) =>
       Effect.gen(function* () {
         const entered = yield* Deferred.make<void>();
-        const handler: Steps.StepHandler = {
+        const handler: StepDefinitions.StepHandler = {
           destructive: true,
           run: () => StepFailed.make({ reason: "needs operator" }),
           cleanup: ({ reason }) =>

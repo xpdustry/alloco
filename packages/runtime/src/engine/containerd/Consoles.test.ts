@@ -1,0 +1,102 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { assert, it, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
+
+import * as Fifo from "../../host/Fifo.ts";
+import * as Native from "../../host/Native.ts";
+import type { OutputChunk } from "../EngineTypes.ts";
+import * as Consoles from "./Consoles.ts";
+import * as Logs from "./Logs.ts";
+import * as TestConnection from "./TestConnection.ts";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+it.effect("removes the first pipe when the second cannot be made", () =>
+  Effect.gen(function* () {
+    const removed: Array<string> = [];
+    const consoles = Consoles.make({
+      libc: TestConnection.libc({
+        makeFifo: (path) =>
+          path.endsWith("stderr") ? { ok: false, errno: 28 } : { ok: true, value: undefined },
+      }),
+      fs: FileSystem.makeNoop({
+        makeDirectory: () => Effect.void,
+        remove: (path) => Effect.sync(() => removed.push(path)),
+      }),
+      dir: "/run/io",
+      logs: Logs.make({ fs: FileSystem.makeNoop({}), dir: "/logs" }),
+      owner: yield* Effect.scope,
+    });
+    const error = yield* Effect.flip(Effect.scoped(consoles.command("exec", "c", "e")));
+    assert.include(error.message, "ENOSPC");
+    assert.deepStrictEqual(removed, ["/run/io/c/e.stdout"]);
+  }),
+);
+
+/** The pipes of a container that an earlier alloco started and whose process wrote `text`. */
+const leftRunning = Effect.fnUntraced(function* (text: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const libc = yield* Native.loadContainers;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const logs = Logs.make({ fs, dir: `${dir}/logs` });
+  const consoles = Consoles.make({ libc, fs, dir, logs, owner: yield* Effect.scope });
+  yield* fs.makeDirectory(`${dir}/c`);
+  const shim = yield* Scope.make();
+  const ends = yield* Effect.forEach(
+    ["stdout", "stderr"],
+    (name) =>
+      Effect.andThen(
+        Fifo.make(libc, `${dir}/c/${name}`),
+        Scope.provide(fs.open(`${dir}/c/${name}`, { flag: "r+" }), shim),
+      ),
+    { concurrency: 1 },
+  );
+  yield* Effect.forEach(ends.slice(0, 1), (stdout) => stdout.writeAll(encoder.encode(text)), {
+    concurrency: 1,
+  });
+  return { consoles, logs, exit: Scope.close(shim, Exit.void) };
+});
+
+const textOf = (chunks: ReadonlyArray<OutputChunk>) =>
+  chunks.map(({ chunk }) => decoder.decode(chunk)).join("");
+
+layer(BunServices.layer, { buildPerTest: true })("consoles after a restart", (it) => {
+  it.effect("has a worker's whole output as soon as it is adopted", () =>
+    Effect.gen(function* () {
+      const { consoles, logs, exit } = yield* leftRunning("result\n");
+      yield* consoles.adopt("c", { console: false, output: "logged" });
+      yield* exit;
+      yield* consoles.settled("c");
+      const logged = yield* Stream.runCollect(logs.read("c"));
+      assert.strictEqual(textOf(logged), "result\n");
+    }),
+  );
+
+  it.effect("keeps streamed output for a session that attaches a moment later", () =>
+    Effect.gen(function* () {
+      const { consoles, exit } = yield* leftRunning("result\n");
+      const settings = { console: false, output: "streamed" } as const;
+      yield* consoles.adopt("c", settings);
+      yield* TestClock.adjust("9 seconds");
+      const { output } = yield* consoles.attach("c", { ...settings, isLive: true });
+      yield* exit;
+      const received = yield* Stream.runCollect(output);
+      assert.strictEqual(textOf(received), "result\n");
+    }),
+  );
+
+  it.effect("does not wait for a session once the container is removed", () =>
+    Effect.gen(function* () {
+      const { consoles, exit } = yield* leftRunning("result\n");
+      yield* consoles.adopt("c", { console: false, output: "streamed" });
+      yield* exit;
+      yield* consoles.remove("c");
+    }),
+  );
+});

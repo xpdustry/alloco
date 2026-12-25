@@ -5,39 +5,38 @@
  * Each phase records completion on the allocation and never re-runs, ensuring volumes already in
  * use are never re-chowned.
  */
-import { FileMode, Access, Ids } from "@alloco/contract";
-import { OperationSteps } from "@alloco/contract/pure";
+import { Access, FileMode, Ids, OperationSteps } from "@alloco/contract";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import * as Hardening from "@alloco/runtime/engine/Hardening.ts";
+import { objectName } from "@alloco/runtime/engine/Labels.ts";
+import { ownedVolume } from "@alloco/runtime/engine/VolumePresence.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import { diskGid, diskUid } from "@alloco/runtime/host/Ownership.ts";
+import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
+import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
+import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
+import type { WorkerDiskCapReached, WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { Registries } from "#catalog/Registries.ts";
-import { Engine } from "#engine/Engine.ts";
-import * as Hardening from "#engine/Hardening.ts";
-import { Label, objectName } from "#engine/Labels.ts";
-import { requirePresent } from "#engine/VolumePresence.ts";
-import { Host } from "#host/Host.ts";
-import { remapGid, remapUid } from "#host/Ownership.ts";
-import { inodeCapOf } from "#host/ProjectQuota.ts";
-import { QuotaGuard } from "#host/QuotaGuard.ts";
-import { StepFailed } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
+import { StepFailed } from "#ops/OperationErrors.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import * as Steps from "#ops/Steps.ts";
+import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import * as AllocoWorker from "#worker/AllocoWorker.ts";
-import type { WorkerDiskCapReached, WorkerFailed } from "#worker/Errors.ts";
 
-import { SeedCapExceeded, SeedFailed } from "./Errors.ts";
 import * as QuietVolume from "./QuietVolume.ts";
+import { SeedCapExceeded, SeedFailed } from "./StorageErrors.ts";
 import { ownershipIn } from "./VolumeOwnership.ts";
 import {
   DEFAULT_BLOCK_BYTES,
@@ -45,11 +44,11 @@ import {
   fetchVolume,
   type Preparation as Done,
   recordPreparation,
-  remapOffsetOf,
+  volumeLabels,
   type VolumeOwner,
   type VolumeRecord,
 } from "./VolumeRows.ts";
-import { Volumes } from "./Volumes.ts";
+import { Volumes } from "./VolumeService.ts";
 
 const VOLUME_DIRECTORY = FileMode.of({
   owner: { r: true, w: true, x: true },
@@ -86,6 +85,13 @@ const SeedInput = Schema.Struct({
   pinnedBy: Schema.optionalKey(Schema.String),
 });
 
+export const specs = {
+  allocate: StepDefinitions.spec(PREPARATION_STEPS.allocate, VolumeInput, Schema.Never),
+  seed: StepDefinitions.spec(PREPARATION_STEPS.seed, SeedInput, Schema.Never),
+  handOver: StepDefinitions.spec(PREPARATION_STEPS.handOver, VolumeInput, Schema.Never),
+  permissions: StepDefinitions.spec(PREPARATION_STEPS.permissions, VolumeInput, Schema.Never),
+};
+
 const seedInput = (seed: SeedSource) => ({
   unitId: seed.unitId,
   path: seed.path,
@@ -95,26 +101,13 @@ const seedInput = (seed: SeedSource) => ({
 
 const SEED_IMAGE = "/image";
 
-/**
- * Returns true when all preparation phases finished. Mounting before preparation completes would
- * cause Docker to auto-create an unlabeled root-owned volume. An incomplete seed (`"started"`) is
- * not prepared and must re-run.
- */
-export const isPrepared = (
-  done: Pick<Done, "engineVolume" | "seed" | "handOver" | "permissions">,
-) =>
-  done.engineVolume !== undefined &&
-  done.seed !== "started" &&
-  done.handOver === true &&
-  done.permissions !== undefined;
-
 const ImageRow = Schema.Struct({ image_digest: Schema.String });
-/** Subset of `lifecycle/UnitSteps.ts` (`Resolved`) written by the resolve step checkpoint. */
+/** Subset of `units/UnitSteps.ts` (`Resolved`) written by the resolve step checkpoint. */
 const PinnedState = Schema.Struct({ imageDigest: Schema.String });
 const decodePinned = Schema.decodeUnknownOption(PinnedState);
 
 const recordedImageOf = (unit: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT s.image_digest FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
       WHERE u.id = ${unit} AND u.deleted_at IS NULL
@@ -132,7 +125,7 @@ const seedImageOf = (operationId: Ids.OperationId, input: typeof SeedInput.Type)
 export const preparationSteps = (
   volume: Ids.VolumeId,
   options: PrepareOptions,
-): ReadonlyArray<Steps.StepDefinition> => {
+): ReadonlyArray<StepDefinitions.StepDefinition> => {
   const base = { volumeId: volume, workerImage: options.workerImage };
   return [
     { tag: PREPARATION_STEPS.allocate, input: base },
@@ -186,30 +179,20 @@ const permissionsScript = (gid: number, volume = "/v") =>
   );
 
 interface Shape {
-  readonly steps: Readonly<Record<string, Steps.StepHandler>>;
+  readonly steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]>;
 }
 
 export class VolumeProvisioner extends Context.Service<VolumeProvisioner, Shape>()(
   "alloco/storage/VolumeProvisioner",
 ) {}
 
-export interface Options {
-  readonly volumesDir?: string;
-  /**
-   * Engine `userns-remap` offset: host volume directories use remapped UIDs/GIDs while worker
-   * specs keep container-namespace IDs.
-   */
-  readonly usernsRemapOffset?: number;
-}
-
-const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {}) {
+const make = Effect.fn("VolumeProvisioner.make")(function* () {
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
   const registries = yield* Registries;
   const host = yield* Host;
   const quotaGuard = yield* QuotaGuard;
   const volumes = yield* Volumes;
-  const offset = yield* remapOffsetOf(options.usernsRemapOffset);
 
   const load = Effect.fn("VolumeProvisioner.load")(function* (volumeId: Ids.VolumeId) {
     const volume = yield* readDb.read(fetchVolume(volumeId));
@@ -225,7 +208,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
   });
 
   const requireUnmounted = (
-    context: Steps.StepContext,
+    context: StepDefinitions.StepContext,
     volume: VolumeRecord,
     engineVolume: string,
     directory: string,
@@ -238,15 +221,15 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
       new Map(),
     );
 
-  const record = (context: Steps.StepContext, allocation: Ids.AllocationId, done: Done) =>
+  const record = (context: StepDefinitions.StepContext, allocation: Ids.AllocationId, done: Done) =>
     context.commitStepData(Effect.as(recordPreparation(allocation, done), { result: undefined }));
 
   const hostOwner = (owner: VolumeOwner) => ({
-    uid: remapUid(owner.uid, offset),
-    gid: remapGid(owner.gid, offset),
+    uid: diskUid(owner.uid),
+    gid: diskGid(owner.gid),
   });
 
-  const allocate = Steps.define(VolumeInput, {
+  const allocate = StepDefinitions.define(specs.allocate, {
     run: Effect.fn("VolumeProvisioner.allocate")(function* (context, input) {
       const { volume, owner, allocation } = yield* load(input.volumeId);
       const done = allocation.preparation;
@@ -287,7 +270,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
       // Propagate any cap update committed while this step ran, serialized with `updateCap`.
       yield* volumes.reconcileQuota(volume.id);
       if (done.engineVolume !== undefined) {
-        yield* requirePresent(engine, done.engineVolume, volume.id);
+        yield* ownedVolume(engine, done.engineVolume, volume.id);
         return;
       }
       const name = objectName(engine.installation, volume.id);
@@ -295,11 +278,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
         name,
         kind: "volume",
         device: dir,
-        labels: {
-          [Label.volume]: volume.id,
-          [Label.project]: volume.projectId,
-          [Label.organisation]: volume.organisationId,
-        },
+        labels: volumeLabels(volume),
       });
       yield* record(context, allocation.id, { engineVolume: name });
     }),
@@ -331,7 +310,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
    * `DAC_OVERRIDE` (to read restricted image files) and `CHOWN` (to set volume ownership). The
    * worker checks quota room first and empties the volume before copying so retries start clean.
    */
-  const seedStep = Steps.define(SeedInput, {
+  const seedStep = StepDefinitions.define(specs.seed, {
     run: Effect.fn("VolumeProvisioner.seed")(function* (context, input) {
       const { volume, owner, allocation } = yield* load(input.volumeId);
       const done = allocation.preparation;
@@ -380,7 +359,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
             volume: "/v",
             optional: input.optional === true,
             room,
-            owner: ownershipIn(volume, owner, offset).container,
+            owner: ownershipIn(volume, owner).container,
           }),
           mounts: [
             { type: "volume", name: engineVolume, target: "/v" },
@@ -410,7 +389,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
     }),
   });
 
-  const handOver = Steps.define(VolumeInput, {
+  const handOver = StepDefinitions.define(specs.handOver, {
     run: Effect.fn("VolumeProvisioner.handOver")(function* (context, input) {
       const { volume, owner, allocation } = yield* load(input.volumeId);
       const engineVolume = allocation.preparation.engineVolume;
@@ -431,7 +410,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
           "chown",
           "-R",
           "-h",
-          `${owner.uid}:${ownershipIn(volume, owner, offset).container.gid}`,
+          `${owner.uid}:${ownershipIn(volume, owner).container.gid}`,
           "/v",
         ],
         mounts: [{ type: "volume", name: engineVolume, target: "/v" }],
@@ -441,7 +420,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
     }),
   });
 
-  const permissions = Steps.define(VolumeInput, {
+  const permissions = StepDefinitions.define(specs.permissions, {
     run: Effect.fn("VolumeProvisioner.permissions")(function* (context, input) {
       const { volume, owner, allocation } = yield* load(input.volumeId);
       const engineVolume = allocation.preparation.engineVolume;
@@ -475,4 +454,4 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
   });
 });
 
-export const layer = (options?: Options) => Layer.effect(VolumeProvisioner, make(options));
+export const layer = Layer.effect(VolumeProvisioner, make());

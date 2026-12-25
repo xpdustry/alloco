@@ -35,9 +35,15 @@ const typeName = (name: ESTree.TSTypeName): string =>
       ? `${typeName(name.left)}.${name.right.name}`
       : "this";
 
-const isSqlClient = (type: ESTree.TSType | undefined) =>
-  type?.type === "TSTypeReference" &&
-  ["SqlClient", "SqlClient.SqlClient"].includes(typeName(type.typeName));
+const isSqlClient = (type: ESTree.TSType | undefined): boolean =>
+  type?.type === "TSIndexedAccessType"
+    ? isSqlClient(type.objectType)
+    : type?.type === "TSUnionType"
+      ? type.types.some(isSqlClient)
+      : type?.type === "TSTypeReference" &&
+        ["SqlClient", "SqlClient.SqlClient", "ReadSql", "WriteSql", "Tx", "Query"].includes(
+          typeName(type.typeName),
+        );
 
 const isCallback = (type: ESTree.TSType | undefined): boolean =>
   type?.type === "TSFunctionType" ||

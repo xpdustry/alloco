@@ -1,5 +1,3 @@
-/* An open file on a phone, a screen of its own (files/FileEditor.tsx): the text runs from the header
-   to the foot and scrolls by itself, so Save never lies under the last line. */
 [data-shell="phone"] {
   /* The text's own height decides what still fits under it. */
   & [data-slot="file-editor"] {
@@ -30,10 +28,10 @@
   @variant phone {
     @apply h-auto min-h-32 flex-1 editor-plain;
     & .cm-editor {
-      font-size: var(--file-size, 1rem) !important;
+      font-size: var(--editor-size, var(--file-size, 1rem)) !important;
     }
     & .cm-scroller {
-      line-height: var(--file-line, 1.5rem) !important;
+      line-height: var(--editor-line, var(--file-line, 1.5rem)) !important;
       overscroll-behavior: contain;
     }
     /* The last line scrolls clear of the home indicator, and of the foot before there is one. */
@@ -48,6 +46,10 @@
       font-size: 0.6875rem;
     }
   }
+}
+@utility editor-dense {
+  --editor-size: 0.75rem;
+  --editor-line: 1rem;
 }
 @utility file-text-read {
   --file-size: 0.875rem;

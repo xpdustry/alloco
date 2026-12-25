@@ -11,8 +11,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 export interface Pool {
@@ -27,9 +27,11 @@ export const AddressPool = Context.Reference<Pool>("alloco/catalog/AddressPool",
   defaultValue: () => DEFAULT,
 });
 
-/** Project slots, the third octet: `.0` and `.255` stay unused. */
+/** Project slots, the third octet: `.0` stays unused, and `.255` is the builds network's. */
 export const FIRST_SLOT = 1;
 export const LAST_SLOT = 254;
+
+export const buildsSubnet = ({ a, b }: Pool) => `${a}.${b}.255.0/24`;
 
 const OCTET = /^(?:0|[1-9]\d{0,2})$/u;
 
@@ -76,7 +78,7 @@ const groupOf = (a: number, b: number) =>
 
 /**
  * Derives the companion ULA IPv6 `/64` (`fd0a:42:<pool>:<slot>::/64`) from a project's IPv4 `/24`.
- * Project bridges are node-local; published ports use Docker DNAT and outbound traffic masquerades.
+ * Project bridges are node-local; published ports use DNAT and outbound traffic masquerades.
  */
 export const ipv6NetworkOf = (subnet: string) =>
   Option.map(Option.fromNullishOr(SUBNET.exec(subnet)?.groups), (groups) => {
@@ -106,7 +108,7 @@ export const projectNetworks = (pool: Pool, subnets: ReadonlyArray<string>) => [
 const SubnetRow = Schema.Struct({ subnet: Schema.String });
 
 /** Every subnet a project, live or deleted, was given: a deleted one's bridge may linger. */
-export const projectSubnets = SqlClient.SqlClient.use((sql) =>
+export const projectSubnets = ReadSql.use((sql) =>
   sql`SELECT DISTINCT subnet FROM project ORDER BY subnet`.pipe(Rows.all(SubnetRow)),
 ).pipe(Effect.map(Arr.map((row) => row.subnet)));
 

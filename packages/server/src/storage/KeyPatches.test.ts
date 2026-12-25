@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Result from "effect/Result";
 
-import * as Patch from "./Patch.ts";
+import * as Patch from "./KeyPatchEngine.ts";
 import * as Codec from "./patch/Codec.ts";
 
 const set = (format: Codec.Format, text: string, entries: ReadonlyArray<Patch.PatchEntry>) =>

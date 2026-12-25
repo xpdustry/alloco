@@ -7,8 +7,16 @@
  * leave the node stopped so the next run can finish the moves using that map. Before the
  * commit, a failed run can safely restart the node with its original IDs.
  */
-import { FileMode, Ids } from "@alloco/contract";
-import { IdSuffix } from "@alloco/contract/pure";
+import { FileMode, Ids, IdSuffix } from "@alloco/contract";
+import { Logger } from "@alloco/core/observability/Logger.ts";
+import * as ConsoleBroker from "@alloco/runtime/console/ConsoleBroker.ts";
+import * as Engine from "@alloco/runtime/engine/Engine.ts";
+import type { ContainerSummary } from "@alloco/runtime/engine/EngineTypes.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { RestartPolicy, type SelfContainer } from "@alloco/runtime/engine/SelfObjects.ts";
+import { type Recorded, straysOf } from "@alloco/runtime/engine/UnitContainer.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -16,27 +24,24 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
-import * as ConsoleBroker from "#console/ConsoleBroker.ts";
-import * as Engine from "#engine/Engine.ts";
-import { Label } from "#engine/Labels.ts";
-import type { ContainerSummary } from "#engine/Objects.ts";
-import { type RestartPolicy, type SelfContainer, SelfContainers } from "#engine/SelfContainers.ts";
-import { type Recorded, straysOf } from "#engine/UnitContainer.ts";
-import { Host } from "#host/Host.ts";
-import * as GracefulStop from "#lifecycle/GracefulStop.ts";
-import * as Offline from "#store/Offline.ts";
+import * as OfflineStore from "#store/OfflineStore.ts";
 import * as Preflight from "#store/Preflight.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as StoreSchema from "#store/Schema.ts";
 import { WriteDb } from "#store/WriteDb.ts";
+import { WriteSql, provideSql } from "#store/WriteSql.ts";
+import * as GracefulStop from "#units/GracefulStop.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
+import { HELPER } from "./InstallSettings.ts";
+import * as NodeEngine from "./NodeEngine.ts";
 import * as Recovery from "./Recovery.ts";
-import { copyDurably, parkContainer, readSettings } from "./UpdateParts.ts";
+import { copyDurably, otherNode, parkContainer, readSettings } from "./UpdateParts.ts";
 
 const ID = `(?:org|prj|unt)_${IdSuffix.LONG_SUFFIX_PATTERN}`;
 const LONG = new RegExp(`(?<![0-9a-z])${ID}(?![0-9a-z])`, "gu");
@@ -47,11 +52,10 @@ const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const IdRows = Schema.decodeUnknownEffect(
   Schema.Array(Schema.Struct({ id: Schema.String, live: Schema.Finite })),
 );
-const POLICIES = ["always", "unless-stopped", "on-failure", "no"] as const;
 /** The node's restart policy, and the new ID of each old one once they are minted. */
 const Leftover = Schema.fromJsonString(
   Schema.Struct({
-    policy: Schema.Literals(POLICIES),
+    policy: RestartPolicy,
     ids: Schema.Record(Schema.String, Schema.String),
   }),
 );
@@ -63,7 +67,7 @@ const prefixOf = (id: string) =>
   id.startsWith("org") ? "org" : id.startsWith("prj") ? "prj" : "unt";
 
 /** The long IDs of organisations, then projects, then servers, oldest first; deleted ones too. */
-const longIds = SqlClient.SqlClient.use((sql) =>
+const longIds = ReadSql.use((sql) =>
   sql`
     SELECT id, live FROM (
       SELECT id, created_at, deleted_at IS NULL AS live, 1 AS o FROM organisation
@@ -76,11 +80,11 @@ const longIds = SqlClient.SqlClient.use((sql) =>
   ),
 );
 
-const schemaVersion = SqlClient.SqlClient.use(
+const schemaVersion = ReadSql.use(
   (sql) =>
     sql<{ v: number }>`SELECT coalesce(max(migration_id), 0) AS v FROM effect_sql_migrations`,
 );
-const installationId = SqlClient.SqlClient.use(
+const installationId = ReadSql.use(
   (sql) => sql<{ id: string }>`SELECT id FROM installation WHERE singleton = 1`,
 );
 
@@ -98,7 +102,7 @@ const visitColumn = Effect.fn("ShortenIds.visitColumn")(function* (
   column: string,
   keys: ReadonlyArray<string>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const c = quoted(column);
   const rows = yield* sql.unsafe<Record<string, unknown> & { v: string }>(
     `SELECT ${c} AS v, ${keys.map((key, i) => `${key} AS k${i}`).join(", ")}
@@ -126,7 +130,7 @@ const visit = Effect.fn("ShortenIds.visit")(function* (
   map: ReadonlyMap<string, string>,
   write: boolean,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const left: Array<string> = [];
   const tables = yield* sql<{ name: string; wr: number }>`
     SELECT name, wr FROM pragma_table_list
@@ -153,7 +157,7 @@ const visit = Effect.fn("ShortenIds.visit")(function* (
 export const rewrite = Effect.fn("ShortenIds.rewrite")(function* (
   map: ReadonlyMap<string, string>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   yield* sql`PRAGMA defer_foreign_keys = ON`;
   const triggers = yield* sql<{ name: string; sql: string }>`
     SELECT name, sql FROM sqlite_master WHERE type = 'trigger'`;
@@ -184,7 +188,7 @@ const planOf = (rows: ReadonlyArray<{ readonly id: string; readonly live: number
  * update, a restore-db or an operation is unfinished. Changes nothing.
  */
 const refuseUnfinished = Effect.fn("ShortenIds.refuseUnfinished")(function* (dataDir: string) {
-  const [schema] = yield* Offline.read(`${dataDir}/${Preflight.DATABASE}`, schemaVersion);
+  const [schema] = yield* OfflineStore.read(`${dataDir}/${Preflight.DATABASE}`, schemaVersion);
   const version = schema?.v ?? 0;
   if (version !== StoreSchema.LATEST_MIGRATION) {
     return yield* Recovery.refuse(
@@ -198,7 +202,7 @@ const refuseUnfinished = Effect.fn("ShortenIds.refuseUnfinished")(function* (dat
   if (swap.length > 0) {
     return yield* Recovery.refuse(`restore-db is unfinished (${swap.join(", ")}): finish it`);
   }
-  const [busy] = yield* Offline.unfinishedOperations(`${dataDir}/${Preflight.DATABASE}`);
+  const [busy] = yield* OfflineStore.unfinishedOperations(`${dataDir}/${Preflight.DATABASE}`);
   if (busy !== undefined) {
     return yield* Recovery.refuse(`operation ${busy.id} (${busy.kind}) is unfinished: wait for it`);
   }
@@ -208,7 +212,7 @@ const refuseUnfinished = Effect.fn("ShortenIds.refuseUnfinished")(function* (dat
 const backUp = Effect.fn("ShortenIds.backUp")(function* (dataDir: string, dir: string) {
   const fs = yield* FileSystem.FileSystem;
   const database = `${dataDir}/${Preflight.DATABASE}`;
-  yield* Offline.checkpoint(database);
+  yield* OfflineStore.checkpoint(database);
   yield* fs.makeDirectory(dir, { recursive: true, mode: PRIVATE_DIRECTORY });
   const id = yield* Ids.random("sbk");
   const sha256 = yield* copyDurably(database, dir, `${id}.db`);
@@ -386,11 +390,7 @@ export interface Copy {
   readonly backup: string;
   readonly dir: string;
   readonly installation: string;
-  readonly image: string;
-  readonly policy: RestartPolicy;
 }
-
-const policyOf = (name: string): RestartPolicy => POLICIES.find((known) => known === name) ?? "no";
 
 const writeLeftover = Effect.fn("ShortenIds.writeLeftover")(function* (
   dataDir: string,
@@ -427,7 +427,7 @@ const foundAs = Effect.fn("ShortenIds.foundAs")(function* (
   longLeft: boolean,
 ) {
   const pending = yield* readLeftover(folders.dataDir);
-  const own = policyOf(node.restartPolicy);
+  const own = node.restartPolicy;
   const ids = pending?.ids ?? {};
   const moves = new Map(Object.entries(ids));
   const parked = pending !== undefined && (!node.running || own === "no");
@@ -469,25 +469,27 @@ const leave = <E, R, R2>(
 export const run = Effect.fn("ShortenIds.run")(function* (options: {
   readonly dataDir: string;
   readonly container: string;
-  readonly engine: (installation: string) => Layer.Layer<Engine.Engine>;
+  readonly engine: (installation: string) => Layer.Layer<Engine.Engine, never, Logger>;
   readonly confirm: (plan: Plan) => Effect.Effect<boolean>;
   readonly copied: (copy: Copy) => Effect.Effect<void>;
-  readonly left: (where: Left, policy: RestartPolicy) => Effect.Effect<void>;
+  readonly left: (where: Left) => Effect.Effect<void>;
 }) {
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const containers = yield* SelfContainers;
   const { dataDir } = options;
   const database = `${dataDir}/${Preflight.DATABASE}`;
   const { env } = yield* readSettings(`${dataDir}/launch.json`);
   const backups = env["ALLOCO_BACKUPS_DIR"] ?? "/srv/alloco/backups";
+  const stateDir = env["ALLOCO_STATE_DIR"] ?? "/run/alloco";
   const folders: Folders = {
     dataDir,
     volumesDir: env["ALLOCO_VOLUMES_DIR"] ?? "/srv/alloco/volumes",
-    managedDir: env["ALLOCO_MANAGED_DIR"] ?? "/run/alloco-managed",
+    managedDir: NodeEngine.managedDirOf(stateDir),
   };
-  for (const dir of [folders.volumesDir, folders.managedDir, backups]) {
+  for (const dir of [folders.volumesDir, stateDir, backups]) {
     if (!(yield* fs.exists(dir))) {
-      return yield* Recovery.refuse(`${dir} is not here: run this with --volumes-from the node`);
+      return yield* Recovery.refuse(`${dir} is not here. Run this command with ${HELPER}.`);
     }
   }
   yield* Recovery.holdUpdater(dataDir);
@@ -495,7 +497,9 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
   const node = yield* containers.inspect(options.container);
   if (Option.isNone(node))
     return yield* Recovery.refuse(`no container is named ${options.container}`);
-  const rows = yield* Offline.read(database, longIds);
+  const other = otherNode(node.value, path.resolve(dataDir));
+  if (other !== undefined) return yield* Recovery.refuse(other);
+  const rows = yield* OfflineStore.read(database, longIds);
   const plan = planOf(rows);
   const none = (outcome: Outcome): Shortened => ({ ...plan, outcome, backup: null, stopped: 0 });
   const { policy, ids, moves, committed, parked, stale } = yield* foundAs(
@@ -516,7 +520,7 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
       Effect.andThen(forget),
     );
   // Report how to resume if this run or a previous run left the node stopped.
-  yield* Effect.addFinalizer(() => leave(stage, restore, (where) => options.left(where, policy)));
+  yield* Effect.addFinalizer(() => leave(stage, restore, options.left));
   if (!committed) {
     if (rows.length === 0) {
       if (stale) yield* forget;
@@ -524,17 +528,7 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
     }
     if (!(yield* options.confirm(plan))) return none("declined");
   }
-  const [installation] = yield* Offline.read(database, installationId);
-  const offline = yield* Layer.build(
-    ConsoleBroker.layer({ consoleDir: `${dataDir}/console` }).pipe(
-      Layer.provideMerge(options.engine(installation?.id ?? "")),
-    ),
-  );
-  if (!committed) {
-    const recorded = yield* Offline.read(database, AppliedContainers.all);
-    yield* Effect.provideContext(serversOf(recorded), offline);
-  }
-
+  const [installation] = yield* OfflineStore.read(database, installationId);
   yield* writeLeftover(dataDir, { policy, ids: committed ? ids : {} });
   stage = reached;
   yield* parkContainer(node.value, {
@@ -550,15 +544,20 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
       }
       yield* refuseUnfinished(dataDir);
       const store = yield* Layer.build(Recovery.offlineStore(dataDir));
+      // The node's own engine has let go of the networks by now.
+      const offline = yield* Layer.build(
+        ConsoleBroker.layer({ consoleDir: `${dataDir}/console` }).pipe(
+          Layer.provideMerge(options.engine(installation?.id ?? "")),
+        ),
+      );
       const context = Context.merge(store, offline);
-      const recorded = yield* Offline.read(database, AppliedContainers.all);
+      const recorded = yield* OfflineStore.read(database, AppliedContainers.all);
       const servers = yield* Effect.provideContext(serversOf(recorded), context);
       yield* intend(servers.running).pipe(Effect.provideContext(context));
       // Record planned stops before copying the database so a restore restarts the same servers.
       const dir = env["ALLOCO_SYSTEM_BACKUPS_DIR"] ?? `${backups}/system`;
       const backup = yield* backUp(dataDir, dir);
-      const { image } = node.value;
-      yield* options.copied({ backup, dir, installation: installation?.id ?? "", image, policy });
+      yield* options.copied({ backup, dir, installation: installation?.id ?? "" });
       yield* quiesce(servers).pipe(Effect.provideContext(context));
       const { sql } = Context.get(store, WriteDb);
       yield* Recovery.countOffline(dataDir, sql);
@@ -569,9 +568,7 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
       const map = new Map(long.map((id, i) => [id, shorts[i] ?? id]));
       // Kept until the moves are done: a run stopped after the commit needs it to finish them.
       yield* writeLeftover(dataDir, { policy, ids: Object.fromEntries(map) });
-      yield* sql.withTransaction(
-        rewrite(map).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
-      );
+      yield* sql.withTransaction(rewrite(map).pipe(provideSql(sql)));
       stage = "committed";
       yield* moveFolders(folders, map);
       const done: Shortened = {

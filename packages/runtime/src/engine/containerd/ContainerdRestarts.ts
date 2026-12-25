@@ -1,0 +1,32 @@
+/**
+ * The labels of containerd's restart monitor (`core/runtime/restart/restart.go`), which starts a
+ * container again within 10 seconds of its end, after a reboot too, whether or not alloco runs.
+ */
+import type { Labels } from "../Labels.ts";
+import type { RestartPolicy } from "../SelfObjects.ts";
+
+const STATUS = "containerd.io/restart.status";
+const POLICY = "containerd.io/restart.policy";
+const LOG_URI = "containerd.io/restart.loguri";
+const COUNT = "containerd.io/restart.count";
+
+/** containerd drops a label whose value is empty. */
+const DROPPED = "";
+
+export const WATCHED = { [STATUS]: "running", [COUNT]: DROPPED };
+export const UNWATCHED = { [STATUS]: DROPPED };
+
+export const labelsFor = (logPath: string, policy: RestartPolicy) => ({
+  [POLICY]: policy === "always" ? "always" : DROPPED,
+  [LOG_URI]: `file://${logPath}`,
+});
+
+export const isWatched = (labels: Labels) => labels[STATUS] === "running";
+export const policyOf = (labels: Labels): RestartPolicy =>
+  labels[POLICY] === "always" ? "always" : "no";
+export const countOf = (labels: Labels) => Number(labels[COUNT] ?? 0);
+
+export const relabelled = (id: string, labels: Labels) => ({
+  container: { id, labels },
+  update_mask: { paths: Object.keys(labels).map((label) => `labels.${label}`) },
+});

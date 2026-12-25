@@ -5,19 +5,18 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
-import { Ids } from "@alloco/contract";
-import { ShortIds } from "@alloco/contract/pure";
+import { Ids, ShortIds } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
-import { SqlClient } from "effect/sql";
 
 import { CommitCoordinator } from "./Commit.ts";
 import * as IdCounter from "./IdCounter.ts";
 import { ReadDb } from "./ReadDb.ts";
+import { ReadSql } from "./ReadSql.ts";
 import * as TestStore from "./TestStore.ts";
 
 const PACKAGE = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
@@ -99,7 +98,7 @@ layer(TestStore.platform, { buildPerTest: true })("ID counter", (it) => {
     assert.deepInclude(decide({ reserved: 5000, restore: true }), {
       start: 5000 + IdCounter.GAP,
     });
-    // Docker ahead of ids.next: the root was rolled back.
+    // The engine ahead of ids.next: the root was rolled back.
     assert.deepInclude(decide({ reserved: 5000, sightings: seen(7000, 12) }), {
       start: 7001 + IdCounter.GAP,
       ahead: true,
@@ -221,7 +220,7 @@ layer(TestStore.platform, { buildPerTest: true })("ID counter", (it) => {
           const readDb = yield* ReadDb;
           return yield* readDb.read(
             Effect.gen(function* () {
-              const sql = yield* SqlClient.SqlClient;
+              const sql = yield* ReadSql;
               const tables = yield* IdCounter.tablesWithId();
               const schemas = yield* Effect.forEach(
                 tables,
@@ -462,7 +461,11 @@ layer(TestStore.platform, { buildPerTest: true })("ID counter", (it) => {
         ],
         { cwd: PACKAGE, env: { PATH: path }, encoding: "utf8" },
       );
-      assert.match(ran.stdout, /^Failure .*minted before the ID counter was ready/u, ran.stderr);
+      assert.match(
+        ran.stdout,
+        /^Failure .*Cannot mint an entity ID before an ID counter is configured/u,
+        ran.stderr,
+      );
     }),
   );
 

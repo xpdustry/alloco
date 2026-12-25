@@ -1,22 +1,20 @@
-/**
- * Maps domain failures to RFC 9457 problems.
- * Internal store and host faults become defects so the router returns a bare 500 without leaking
- * internal details in response bodies.
- */
 import { type Access, Errors } from "@alloco/contract";
+import type * as ConsoleErrors from "@alloco/runtime/console/ConsoleErrors.ts";
+import type * as EngineErrors from "@alloco/runtime/engine/EngineErrors.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import type { SqlError } from "effect/sql";
 
-import type * as AccessErrors from "#access/Errors.ts";
-import type * as ConsoleErrors from "#console/Errors.ts";
-import type * as LifecycleErrors from "#lifecycle/Errors.ts";
-import type * as OpsErrors from "#ops/Errors.ts";
-import type * as StorageErrors from "#storage/Errors.ts";
-import { overCap, problemOf as filesProblem } from "#storage/files/Problems.ts";
-import type * as StoreErrors from "#store/Errors.ts";
-import type * as SystemErrors from "#system/Errors.ts";
+import type * as AccessErrors from "#access/AccessErrors.ts";
+import type * as BackupErrors from "#backups/BackupErrors.ts";
+import type * as BackupStoreErrors from "#backups/store/BackupStoreErrors.ts";
+import type * as OpsErrors from "#ops/OperationErrors.ts";
+import { overCap, problemOf as filesProblem } from "#storage/files/FileProblems.ts";
+import type * as StorageErrors from "#storage/StorageErrors.ts";
+import type * as StoreErrors from "#store/StoreErrors.ts";
+import type * as SystemErrors from "#system/SystemErrors.ts";
+import type * as UnitErrors from "#units/UnitErrors.ts";
 
 export type Known =
   | StoreErrors.NotFound
@@ -49,16 +47,15 @@ export type Known =
   | OpsErrors.OperationBusy
   | OpsErrors.OperationNotRecoverable
   | OpsErrors.BudgetExceeded
-  | LifecycleErrors.DiskLimitExceeded
-  | LifecycleErrors.EngineOffline
-  | LifecycleErrors.RootlessEngine
-  | LifecycleErrors.EngineError
-  | LifecycleErrors.EngineBadRequest
-  | LifecycleErrors.EngineNotFound
-  | LifecycleErrors.EngineConflict
-  | LifecycleErrors.BackupStoreError
-  | LifecycleErrors.BackupDestinationInvalid
-  | LifecycleErrors.UploadTooLarge
+  | UnitErrors.DiskLimitExceeded
+  | EngineErrors.EngineOffline
+  | EngineErrors.EngineError
+  | EngineErrors.EngineBadRequest
+  | EngineErrors.EngineNotFound
+  | EngineErrors.EngineConflict
+  | BackupStoreErrors.BackupStoreError
+  | BackupStoreErrors.BackupDestinationInvalid
+  | BackupErrors.UploadTooLarge
   | SystemErrors.LoginThrottled
   | SystemErrors.PairingInvalid
   | SystemErrors.PairingsFull
@@ -105,170 +102,156 @@ const unauthenticated = () => Errors.Unauthenticated.make({});
 const engineOffline = () => Errors.EngineOffline.make({});
 const notFound = (id: string) => Errors.NotFound.make({ id });
 
-/** Problems declared only on specific endpoints; anywhere else they become defects. */
 type Outage =
   | Errors.EngineOffline
   | Errors.Unavailable
   | Errors.TooManyRequests
   | Errors.PayloadTooLarge;
 
-const OUTAGES: ReadonlySet<string> = new Set<Outage["_tag"]>([
-  "EngineOffline",
-  "Unavailable",
-  "TooManyRequests",
-  "PayloadTooLarge",
-]);
-const isOutage = (problem: Problem | Outage): problem is Outage => OUTAGES.has(problem._tag);
-
-const problemOf = (error: Known): Problem | Outage | undefined =>
-  Match.valueTags(error, {
-    NotFound: (missing) => notFound(missing.resource),
-    Conflict: (clash) => conflict(clash.code, clash.detail),
-    Invalid: (bad) => invalid(bad.code, bad.detail, bad.pointer),
-    Unauthenticated: unauthenticated,
-    InvalidCredentials: unauthenticated,
-    InvalidBootstrapToken: unauthenticated,
-    Forbidden: (refused) => forbidden(refused.reason, refused.missing, refused.extendUrl),
-    GrantCeilingExceeded: (refused) =>
-      forbidden(
-        "You can only grant permissions you have on this resource.",
-        refused.missing,
-        refused.extendUrl,
-      ),
-    InviteInvalid: () => notFound("invite"),
-    PairingInvalid: () => notFound("pairing"),
-    PairingsFull: (full) =>
-      Errors.TooManyRequests.make({ retryAfterSeconds: full.retryAfterSeconds }),
-    BootstrapAlreadyCompleted: () =>
-      conflict("bootstrap_completed", "This node is already set up."),
-    LoginThrottled: (throttled) =>
-      Errors.TooManyRequests.make({ retryAfterSeconds: throttled.retryAfterSeconds }),
-    SystemBackupFailed: (failed) =>
-      Errors.Unavailable.make({ service: "backup_store", detail: failed.detail }),
-    UpdaterUnavailable: (failed) =>
-      Errors.Unavailable.make({ service: "updater", detail: failed.detail }),
-    FilesNotFound: filesProblem,
-    FilesExist: filesProblem,
-    VolumeHasBackups: (kept) =>
-      Errors.Conflict.make({
-        code: "volume_has_backups",
-        detail: kept.message,
-        backups: kept.backups,
+const handlers = {
+  NotFound: (missing) => notFound(missing.resource),
+  Conflict: (clash) => conflict(clash.code, clash.detail),
+  Invalid: (bad) => invalid(bad.code, bad.detail, bad.pointer),
+  Unauthenticated: unauthenticated,
+  InvalidCredentials: unauthenticated,
+  InvalidBootstrapToken: unauthenticated,
+  Forbidden: (refused) => forbidden(refused.reason, refused.missing, refused.extendUrl),
+  GrantCeilingExceeded: (refused) =>
+    forbidden(
+      "You can only grant permissions you have on this resource.",
+      refused.missing,
+      refused.extendUrl,
+    ),
+  InviteInvalid: () => notFound("invite"),
+  PairingInvalid: () => notFound("pairing"),
+  PairingsFull: (full) =>
+    Errors.TooManyRequests.make({ retryAfterSeconds: full.retryAfterSeconds }),
+  BootstrapAlreadyCompleted: () => conflict("bootstrap_completed", "This node is already set up."),
+  LoginThrottled: (throttled) =>
+    Errors.TooManyRequests.make({ retryAfterSeconds: throttled.retryAfterSeconds }),
+  SystemBackupFailed: (failed) =>
+    Errors.Unavailable.make({ service: "backup_store", detail: failed.detail }),
+  UpdaterUnavailable: (failed) =>
+    Errors.Unavailable.make({ service: "updater", detail: failed.detail }),
+  FilesNotFound: filesProblem,
+  FilesExist: filesProblem,
+  VolumeHasBackups: (kept) =>
+    Errors.Conflict.make({
+      code: "volume_has_backups",
+      detail: kept.message,
+      backups: kept.backups,
+    }),
+  VolumeBudgetExceeded: (over) =>
+    conflict("budget_exceeded", over.message, [
+      {
+        resource: "disk",
+        requested: over.requestedBytes,
+        available: over.availableBytes,
+        limit: over.budgetBytes,
+      },
+    ]),
+  BudgetExceeded: (over) =>
+    conflict("budget_exceeded", over.message, [
+      {
+        resource: over.resource,
+        requested: over.requested,
+        available: over.available,
+        limit: over.budget,
+      },
+    ]),
+  DiskLimitExceeded: (over) =>
+    conflict(
+      "disk_limit_exceeded",
+      over.message,
+      Arr.flatMap(over.volumes, (volume) => {
+        const items: Array<Errors.Capacity> = [];
+        if (volume.bytesUsed > volume.capBytes) {
+          items.push(overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk"));
+        }
+        if (volume.inodesUsed > volume.inodesCap) {
+          items.push(overCap(volume.volumeId, volume.inodesUsed, volume.inodesCap, 0, "inodes"));
+        }
+        return items.length > 0
+          ? items
+          : [overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk")];
       }),
-    VolumeBudgetExceeded: (over) =>
-      conflict("budget_exceeded", over.message, [
-        {
-          resource: "disk",
-          requested: over.requestedBytes,
-          available: over.availableBytes,
-          limit: over.budgetBytes,
-        },
-      ]),
-    BudgetExceeded: (over) =>
-      conflict("budget_exceeded", over.message, [
-        {
-          resource: over.resource,
-          requested: over.requested,
-          available: over.available,
-          limit: over.budget,
-        },
-      ]),
-    DiskLimitExceeded: (over) =>
-      conflict(
-        "disk_limit_exceeded",
-        over.message,
-        Arr.flatMap(over.volumes, (volume) => {
-          const items: Array<Errors.Capacity> = [];
-          if (volume.bytesUsed > volume.capBytes) {
-            items.push(overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk"));
-          }
-          if (volume.inodesUsed > volume.inodesCap) {
-            items.push(overCap(volume.volumeId, volume.inodesUsed, volume.inodesCap, 0, "inodes"));
-          }
-          return items.length > 0
-            ? items
-            : [overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk")];
-        }),
-      ),
-    OperationNotRecoverable: (settledAlready) =>
-      conflict(
-        "operation_not_recoverable",
-        `This operation is ${settledAlready.state}. Recovery is only available when it needs attention.`,
-      ),
-    NotCompressing: (not) => conflict("operation_not_stoppable", not.message),
-    ConsoleNotAttached: () =>
-      conflict(
-        "console_not_attached",
-        "The console is disconnected. Start the server or wait for it to reconnect.",
-      ),
-    ConsoleWriteFailed: () =>
-      conflict("console_write_failed", "The console did not accept the command."),
-    FilesOverDiskLimit: filesProblem,
-    UploadRejected: filesProblem,
-    OperationBusy: (busy) =>
-      Errors.Busy.make({
-        locks: busy.locks,
-        ...(busy.operations === undefined ? {} : { operations: busy.operations }),
-      }),
-    TemplateError: (bad) => invalid("template_error", bad.detail),
-    KeyPatchError: (bad) => invalid("key_patch_error", bad.message),
-    FilesPathRefused: filesProblem,
-    FilesHelperFailed: filesProblem,
-    EngineOffline: engineOffline,
-    RootlessEngine: engineOffline,
-    BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),
-    BackupDestinationInvalid: (bad) => conflict("backup_destination_invalid", bad.detail),
-    UploadTooLarge: (big) =>
-      Errors.PayloadTooLarge.make({ detail: big.detail, limitBytes: big.limitBytes }),
-    ConsoleRingError: defect,
-    HostFsError: defect,
-    SymlinkRefused: defect,
-    QuotaError: defect,
-    EngineError: defect,
-    EngineBadRequest: defect,
-    EngineNotFound: defect,
-    EngineConflict: defect,
-    StoreBusy: () => Errors.Busy.make({ locks: ["store"] }),
-    StoreError: defect,
-    StoreFull: defect,
-    FailpointTriggered: defect,
-    SecretDecryptError: defect,
-    SecretNotFound: defect,
-    SqlError: defect,
-  });
-
-const allowing = <O extends Outage["_tag"]>(...declared: ReadonlyArray<O>) => {
-  const isDeclared = (outage: Outage): outage is Extract<Outage, { readonly _tag: O }> =>
-    Arr.some(declared, (tag) => tag === outage._tag);
-  const fail = (
-    error: Known,
-  ): Effect.Effect<never, Problem | Extract<Outage, { readonly _tag: O }>> => {
-    const problem = problemOf(error);
-    if (problem === undefined) return Effect.die(error);
-    if (!isOutage(problem)) return Effect.fail(problem);
-    if (!isDeclared(problem)) return Effect.die(error);
-    // Log the full upstream failure before returning the redacted 503 problem.
-    const logged: Outage = problem;
-    return Effect.andThen(
-      logged._tag === "Unavailable"
-        ? Effect.logWarning(`${logged.service} unavailable`, error)
-        : Effect.void,
-      Effect.fail(problem),
-    );
-  };
-  return <A, E extends Known, R>(effect: Effect.Effect<A, E, R>) => Effect.catch(effect, fail);
+    ),
+  OperationNotRecoverable: (settledAlready) =>
+    conflict(
+      "operation_not_recoverable",
+      `This operation is ${settledAlready.state}. Recovery is only available when it needs attention.`,
+    ),
+  NotCompressing: (not) => conflict("operation_not_stoppable", not.message),
+  ConsoleNotAttached: () =>
+    conflict(
+      "console_not_attached",
+      "The console is disconnected. Start the server or wait for it to reconnect.",
+    ),
+  ConsoleWriteFailed: () =>
+    conflict("console_write_failed", "The console did not accept the command."),
+  FilesOverDiskLimit: filesProblem,
+  UploadRejected: filesProblem,
+  OperationBusy: (busy) =>
+    Errors.Busy.make({
+      locks: busy.locks,
+      ...(busy.operations === undefined ? {} : { operations: busy.operations }),
+    }),
+  TemplateError: (bad) => invalid("template_error", bad.detail),
+  KeyPatchError: (bad) => invalid("key_patch_error", bad.message),
+  FilesPathRefused: filesProblem,
+  FilesHelperFailed: filesProblem,
+  EngineOffline: engineOffline,
+  BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),
+  BackupDestinationInvalid: (bad) => conflict("backup_destination_invalid", bad.detail),
+  UploadTooLarge: (big) =>
+    Errors.PayloadTooLarge.make({ detail: big.detail, limitBytes: big.limitBytes }),
+  ConsoleRingError: defect,
+  HostFsError: defect,
+  SymlinkRefused: defect,
+  QuotaError: defect,
+  EngineError: defect,
+  EngineBadRequest: defect,
+  EngineNotFound: defect,
+  EngineConflict: defect,
+  StoreBusy: () => Errors.Busy.make({ locks: ["store"] }),
+  StoreError: defect,
+  StoreFull: defect,
+  FailpointTriggered: defect,
+  SecretDecryptError: defect,
+  SecretNotFound: defect,
+  SqlError: defect,
+} satisfies {
+  [K in Known["_tag"]]: (
+    error: Extract<Known, { readonly _tag: K }>,
+  ) => Problem | Outage | undefined;
 };
 
-export const problems = allowing<never>();
-export const problemsUpstream = allowing("Unavailable");
-export const problemsThrottled = allowing("TooManyRequests");
-export const problemsOnUpload = allowing("PayloadTooLarge");
-export const problemsOnEngine = allowing("EngineOffline");
+export type ProblemOf<E extends Known> = Exclude<
+  ReturnType<(typeof handlers)[E["_tag"]]>,
+  undefined
+>;
 
-/**
- * Rewrites any `NotFound` problem to reference `id` so hidden resources look identical to
- * nonexistent ones without leaking parent or related resource IDs.
- */
+export type Allowed = {
+  [K in Known["_tag"]]: ProblemOf<Extract<Known, { readonly _tag: K }>> extends Problem
+    ? Extract<Known, { readonly _tag: K }>
+    : never;
+}[Known["_tag"]];
+
+function translate<E extends Known>(error: E): Effect.Effect<never, ProblemOf<E>>;
+function translate(error: Known): Effect.Effect<never, Problem | Outage> {
+  const problem = Match.valueTags(error, handlers);
+  if (problem === undefined) return Effect.die(error);
+  return problem._tag === "Unavailable"
+    ? Effect.andThen(
+        Effect.logWarning(`${problem.service} unavailable`, error),
+        Effect.fail(problem),
+      )
+    : Effect.fail(problem);
+}
+
+export const problems = <A, E extends Known, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.catch(effect, (error) => translate(error));
+
 export const concealed =
   (id: string) =>
   <A, P extends { readonly _tag: string }, R>(

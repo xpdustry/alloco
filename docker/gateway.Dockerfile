@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 #
-# The managed gateway: Caddy with the Cloudflare DNS provider `gateway/Config.ts` uses for DNS-01
+# The managed gateway: Caddy with the Cloudflare DNS provider `domains/CaddyConfig.ts` uses for DNS-01
 # challenges.
 #
 #   docker build -f docker/gateway.Dockerfile -t alloco-gateway .
 #
-# `gateway/CaddyContainer.ts` runs this image as root with `NET_BIND_SERVICE`, `caddy run --resume`,
+# `domains/CaddyContainer.ts` runs this image as root with `NET_BIND_SERVICE`, `caddy run --resume`,
 # the admin API bound to `CADDY_ADMIN`, and `/data` and `/config` mounted as volumes. We omit the
 # file capability from the official image because `no-new-privileges` ignores it anyway.
 

@@ -1,73 +1,67 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-import { attribute, contains } from "./panelButton.ts";
+import { contains, viewCall } from "./htmlBuilder.ts";
 
-const CLOSES = /^(?:onClose|close)$/u;
+const CLOSE_MESSAGE = /(?:Close|Closed|Cancel|Cancelled|Dismiss|Dismissed)$/u;
 
-/** Finishing is an answer, which a sheet keeps. */
-const FINISHES = />\s*Done\s*</u;
+const messageName = (node: ESTree.Node | undefined): string | null => {
+  if (node?.type === "CallExpression") return messageName(node.callee);
+  if (node?.type === "MemberExpression") return messageName(node.property);
+  return node?.type === "Identifier" ? node.name : null;
+};
 
-/** What stands beside a button, however the button is chosen. Nothing when it is a footer by itself. */
-const besideOf = (button: ESTree.JSXElement): ReadonlyArray<ESTree.Node> => {
+/** What stands beside a button in a list, once the footer of a dialog holds that list. */
+const besideInFooter = (button: ESTree.Node): ReadonlyArray<ESTree.Node> => {
   let inner: ESTree.Node = button;
   let outer: ESTree.Node | null = button.parent;
   while (
     outer !== null &&
-    ["ConditionalExpression", "LogicalExpression", "JSXExpressionContainer"].includes(outer.type)
+    ["ConditionalExpression", "LogicalExpression", "ParenthesizedExpression"].includes(outer.type)
   ) {
     inner = outer;
     outer = outer.parent;
   }
-  return outer?.type === "JSXFragment" || outer?.type === "JSXElement"
-    ? outer.children.filter((child) => child !== inner)
-    : [];
+  const listed: ReadonlyArray<ESTree.Node | null> =
+    outer?.type === "ArrayExpression"
+      ? outer.elements
+      : outer?.type === "CallExpression"
+        ? outer.arguments
+        : [];
+  let above = outer;
+  while (
+    above !== null &&
+    !(above.type === "Property" && above.key.type === "Identifier" && above.key.name === "footer")
+  )
+    above = above.parent;
+  return above === null ? [] : listed.flatMap((each) => (each && each !== inner ? [each] : []));
 };
 
-/** A dialog keeps the surface it opened on, and a phone's sheet has one way out. */
+const WAY_OUT =
+  "A phone's sheet already closes by its ×. Use DialogCancel, with its own words, so the sheet leaves this button out.";
+
 export const panelDialog = defineRule({
   meta: {
     type: "problem",
-    docs: { description: "Give a dialog one way out on a phone and one surface while it is open." },
+    docs: { description: "Give a dialog one way out on a phone." },
   },
   create(context) {
     return {
-      JSXElement(node) {
-        const { openingElement: tag } = node;
-        if (tag.name.type !== "JSXIdentifier") return;
-        const { name } = tag.name;
-        if (["Dialog", "FormSurface", "FormDialog"].includes(name)) {
-          const side = attribute(tag, "side")?.value;
-          if (
-            side?.type === "JSXExpressionContainer" &&
-            ["ConditionalExpression", "LogicalExpression"].includes(side.expression.type)
-          )
-            context.report({
-              node: side,
-              message:
-                "A dialog that changes its side while open jumps and drops focus. Pass one side; Dialog already gives phones a sheet.",
-            });
-          return;
-        }
-        if (name !== "Button") return;
-        const click = attribute(tag, "onClick")?.value;
-        const size = attribute(tag, "size")?.value;
+      CallExpression(node) {
+        const view = viewCall(node);
+        if (view === null || view.name !== "Button") return;
+        const { options } = view;
+        const size = options.get("size");
+        const shown = options.get("children");
         if (
-          click?.type !== "JSXExpressionContainer" ||
-          click.expression.type !== "Identifier" ||
-          !CLOSES.test(click.expression.name) ||
+          !CLOSE_MESSAGE.test(messageName(options.get("onPress")) ?? "") ||
           (size && contains(size, (value) => value.includes("icon"))) ||
-          FINISHES.test(context.sourceCode.getText(node))
+          (shown && /["'`]Done["'`]/u.test(context.sourceCode.getText(shown)))
         )
           return;
-        const actions = besideOf(node).filter((each) =>
-          /<(?:Gated)?Button\b/u.test(context.sourceCode.getText(each)),
+        const actions = besideInFooter(node).filter((each) =>
+          /\bButton\(/u.test(context.sourceCode.getText(each)),
         );
-        if (actions.length > 0)
-          context.report({
-            node: tag,
-            message:
-              "A phone's sheet already closes by its ×. Use DialogCancel, with its own words as children, so the sheet leaves this button out.",
-          });
+        if (actions.length > 0) context.report({ node, message: WAY_OUT });
       },
     };
   },

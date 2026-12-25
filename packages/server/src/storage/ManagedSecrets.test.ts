@@ -5,24 +5,26 @@
  * extract, move, delete, save, upload), every kind of caller.
  */
 import { Access, Ids } from "@alloco/contract";
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { hostGid, hostUid } from "@alloco/runtime/host/Ownership.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Variables } from "#catalog/Variables.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import { hostGid, hostUid } from "#host/Ownership.ts";
+import { Variables } from "#catalog/VariableService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { versionOf } from "./files/PathAccess.ts";
-import { ManagedFiles, managedPathsIn } from "./ManagedFiles.ts";
+import { ManagedFiles } from "./ManagedFiles.ts";
+import { managedPathsIn } from "./ManagedPlaces.ts";
 import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 
@@ -637,7 +639,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
         if (secret === undefined) return assert.fail("the secret file is managed");
         // An operation holds the volume, so the dropped file cannot be blanked yet.
         const operation = Ids.OperationId.make("op_01m83gn9e8ef7bz15dxksj99sv");
-        const hold = (sql: SqlClient.SqlClient) =>
+        const hold = (sql: WriteSql["Service"]) =>
           Effect.andThen(
             sql`
               INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
@@ -650,10 +652,10 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
             `,
           );
         const run = (
-          change: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError.SqlError>,
+          change: (sql: WriteSql["Service"]) => Effect.Effect<unknown, SqlError.SqlError>,
         ) =>
           commits.commit(
-            Effect.map(Effect.flatMap(SqlClient.SqlClient, change), () => ({ result: undefined })),
+            Effect.map(Effect.flatMap(WriteSql, change), () => ({ result: undefined })),
           );
         yield* run(hold);
         yield* managed.delete(admin, unit, secret.id);

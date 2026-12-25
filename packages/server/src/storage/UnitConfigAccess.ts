@@ -1,20 +1,22 @@
 import { Access, Ids } from "@alloco/contract";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
-import type { Authorizer, Need } from "#access/Authorizer.ts";
+import type { Authorizer, Viewer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Environment from "#catalog/Environment.ts";
-import { resourceChanged } from "#events/Drafts.ts";
+import type { CommitBody } from "#store/Commit.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 export const readUnitConfig = <A, E>(
   authorizer: Authorizer["Service"],
   principal: Principal,
   unit: Ids.UnitId,
-  select: Effect.Effect<A, E, SqlClient.SqlClient>,
+  select: Effect.Effect<A, E, ReadSql>,
 ) =>
   authorizer.read(principal, (viewer) => {
     const allowed = viewer.require("config.read", { scope: Access.unitScope(unit) });
@@ -30,11 +32,28 @@ export const unitChanged = (unit: Ids.UnitId, now: number) =>
     now,
   });
 
-export const unitOfScope = (scope: Access.Scope) => {
-  const place = Access.parseScope(scope);
-  return place.kind === "unit"
-    ? Effect.succeed(place.id)
-    : Effect.die(`a unit scope was authorized, not ${scope}`);
+export interface ConfigNeed {
+  readonly action: "config.read" | "secret.reveal";
+  readonly targets: { readonly scope: Access.UnitScope | Access.ProjectScope };
+}
+
+export const runUnitConfig = <A, E>(
+  authorizer: Authorizer["Service"],
+  principal: Principal,
+  unit: Ids.UnitId,
+  body: (unit: Ids.UnitId) => CommitBody<A, E>,
+  additional: (
+    viewer: Viewer,
+    unit: Ids.UnitId,
+  ) => Effect.Effect<ReadonlyArray<ConfigNeed>, SqlError.SqlError, ReadSql> = () =>
+    Effect.succeed([]),
+) => {
+  const edit = { action: "config.write", targets: { scope: Access.unitScope(unit) } } as const;
+  return authorizer.runNeeding(
+    principal,
+    (viewer) => Effect.map(additional(viewer, unit), Arr.prepend(edit)),
+    () => body(unit),
+  );
 };
 
 const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
@@ -51,12 +70,12 @@ export const projectNeeds = Effect.fn("UnitConfigAccess.projectNeeds")(function*
 ) {
   const named = Arr.filter(project, ({ key }) => names.includes(key));
   if (named.length === 0) return [];
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const { project_id: owner } = yield* sql`
     SELECT project_id FROM unit WHERE id = ${unit}
   `.pipe(Rows.one(ProjectRow));
   const targets = { scope: Access.projectScope(owner) };
-  const reads: Need<"config.read" | "secret.reveal"> = { action: "config.read", targets };
-  const reveals: Need<"config.read" | "secret.reveal"> = { action: "secret.reveal", targets };
+  const reads: ConfigNeed = { action: "config.read", targets };
+  const reveals: ConfigNeed = { action: "secret.reveal", targets };
   return Environment.secretsOf(named).length > 0 ? [reads, reveals] : [reads];
 });

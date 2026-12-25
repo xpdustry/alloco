@@ -1,9 +1,9 @@
-import { Permissions } from "@alloco/contract/pure";
+import { Permissions } from "@alloco/contract";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql";
 
-import { Conflict } from "#store/Errors.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 
 /** Everything of the node itself, and every say over who holds what. */
 const ADMIN: ReadonlyArray<Permissions.PermissionId> = [
@@ -20,7 +20,7 @@ const ADMIN: ReadonlyArray<Permissions.PermissionId> = [
  * once: the app stores a role's list without repeats, but one edited by hand could make up the
  * count with a repeat and pass for an admin.
  */
-const count = SqlClient.SqlClient.use(
+const count = ReadSql.use(
   (sql) => sql`
     SELECT count(*) AS count FROM person p
     JOIN membership m ON m.person_id = p.id AND m.scope = 'node'

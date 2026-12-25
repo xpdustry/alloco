@@ -1,6 +1,3 @@
-/**
- * The Files tab's layout and editor on tight desktop and portrait phone widths.
- */
 import { expect, type Page } from "@playwright/test";
 
 import { checkCompactControls } from "./compact.ts";
@@ -364,7 +361,9 @@ test("opens unsaved text again after its file was deleted and the page reloaded 
   await page.reload();
   await expect(editor).toContainText("rescued: yes");
   await page.getByRole("button", { name: "Save as new file" }).click();
-  await expect.poll(() => node.read(doomed)).toContain("rescued: yes");
+  await expect(async () => {
+    expect(await node.read(doomed)).toContain("rescued: yes");
+  }).toPass();
   await expect(editor).toContainText("rescued: yes");
 });
 
@@ -483,12 +482,39 @@ test("keeps Hide explorer reachable with all three filters in a narrow split vie
 }) => {
   await page.setViewportSize({ width: 680, height: 840 });
   await page.route("**/managed-files", (route) =>
-    route.fulfill({ json: { files: [{ target: "/data/managed.yaml" }] } }),
+    route.fulfill({
+      json: {
+        cursor: "boot:1",
+        files: [
+          {
+            id: "mfl_222222",
+            unitId: node.paper,
+            target: "/data/managed.yaml",
+            executable: false,
+            content: "port: 80",
+            bytes: 8,
+            large: false,
+            revision: 1,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    }),
   );
   await page.route("**/key-patches", (route) =>
     route.fulfill({
       json: {
-        patches: [{ target: "/data/patched.yaml", entries: [{ key: "port", value: "80" }] }],
+        cursor: "boot:1",
+        patches: [
+          {
+            unitId: node.paper,
+            target: "/data/patched.yaml",
+            format: "yaml",
+            entries: [{ key: "port", value: "80" }],
+            revision: 1,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
       },
     }),
   );

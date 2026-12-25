@@ -7,6 +7,11 @@
  * them from there; from then on the env is ignored, with a warning naming what to remove.
  */
 import { Ids, System as Wire } from "@alloco/contract";
+import * as Background from "@alloco/core/fibers/Background.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as LiveLevel from "@alloco/core/observability/LiveLevel.ts";
+import * as Logger from "@alloco/core/observability/Logger.ts";
+import * as Telemetry from "@alloco/core/observability/Telemetry.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -14,40 +19,28 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
-import * as Background from "#fibers/Background.ts";
-import * as Loops from "#fibers/Loops.ts";
-import { CaddyContainer } from "#gateway/CaddyContainer.ts";
-import * as GatewayLimits from "#gateway/Limits.ts";
-import * as LiveLevel from "#observability/LiveLevel.ts";
-import * as Logger from "#observability/Logger.ts";
-import * as Telemetry from "#observability/Telemetry.ts";
+import { CaddyContainer } from "#domains/CaddyContainer.ts";
+import * as GatewayLimits from "#domains/GatewayLimits.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import { Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
+import { Conflict, Invalid } from "#store/StoreErrors.ts";
+import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 const BOUNDS = Wire.NODE_SETTINGS_BOUNDS;
 const DEFAULTS = Wire.DEFAULT_NODE_SETTINGS;
 
-const NAMES = [
-  "logLevel",
-  "keepSystemBackups",
-  "nodeName",
-  "otlpEndpoint",
-  "otlpHeaders",
-  "gatewayCpuMillis",
-  "gatewayMemoryMib",
-] as const;
-
-type Name = (typeof NAMES)[number];
+type Name = Exclude<keyof Wire.NodeSettingsUpdate, "revision">;
 
 /** The env each setting was read from before it moved into the app. */
 export const MOVED_ENV: Readonly<Record<Name, string>> = {
@@ -59,6 +52,8 @@ export const MOVED_ENV: Readonly<Record<Name, string>> = {
   gatewayCpuMillis: GatewayLimits.CPU_MILLIS.variable,
   gatewayMemoryMib: GatewayLimits.MEMORY_MIB.variable,
 };
+
+const NAMES: ReadonlyArray<Name> = Record.keys(MOVED_ENV);
 
 const Level = Wire.NodeLogLevel;
 const isLevel = Schema.is(Level);
@@ -96,12 +91,14 @@ export const DEFAULT_STORED: Stored = {
   gatewayMemoryMib: DEFAULTS.gatewayMemoryMib,
 };
 
-const RESTART_KEYS: ReadonlyArray<Wire.NodeRestartSetting> = [
-  "otlpEndpoint",
-  "otlpHeaders",
-  "gatewayCpuMillis",
-  "gatewayMemoryMib",
-];
+const RESTART_SETTINGS: Readonly<Record<Wire.NodeRestartSetting, true>> = {
+  otlpEndpoint: true,
+  otlpHeaders: true,
+  gatewayCpuMillis: true,
+  gatewayMemoryMib: true,
+};
+
+const RESTART_KEYS: ReadonlyArray<Wire.NodeRestartSetting> = Record.keys(RESTART_SETTINGS);
 
 const LOG_LEVELS: Readonly<Record<Wire.NodeLogLevel, LogLevel.LogLevel>> = {
   trace: "Trace",
@@ -134,7 +131,19 @@ const isControl = (text: string) => {
   return false;
 };
 
-const within = (name: "keepSystemBackups" | "gatewayCpuMillis" | "gatewayMemoryMib") => {
+type ValidatedSetting = Exclude<Name, "logLevel">;
+type NumericSetting = {
+  readonly [K in ValidatedSetting]: NonNullable<Wire.NodeSettingsUpdate[K]> extends number
+    ? K
+    : never;
+}[ValidatedSetting];
+type TextSetting = {
+  readonly [K in ValidatedSetting]: NonNullable<Wire.NodeSettingsUpdate[K]> extends string
+    ? K
+    : never;
+}[ValidatedSetting];
+
+const within = (name: NumericSetting) => {
   const { minimum, maximum } = BOUNDS[name];
   return (value: number) =>
     Number.isInteger(value) && value >= minimum && value <= maximum
@@ -142,20 +151,25 @@ const within = (name: "keepSystemBackups" | "gatewayCpuMillis" | "gatewayMemoryM
       : `is not a whole number from ${minimum} to ${maximum}`;
 };
 
-/** Why each value would not do, never quoting it: endpoints and headers may hold credentials. */
-const PROBLEMS = {
-  nodeName: (text: string) => {
+type SettingValidators = {
+  readonly [K in ValidatedSetting]: (
+    value: NonNullable<Wire.NodeSettingsUpdate[K]>,
+  ) => string | undefined;
+};
+
+const PROBLEMS: SettingValidators = {
+  nodeName: (text) => {
     if (text.trim() === "") return "cannot be blank: send null for the host's name";
     if (text.trim().length > BOUNDS.nodeName.maxLength) {
       return `is longer than ${BOUNDS.nodeName.maxLength} characters`;
     }
     return isControl(text) ? "holds a control character" : undefined;
   },
-  otlpEndpoint: (text: string) =>
+  otlpEndpoint: (text) =>
     text.length > BOUNDS.otlpEndpoint.maxLength
       ? `is longer than ${BOUNDS.otlpEndpoint.maxLength} characters`
       : Telemetry.endpointProblem(text),
-  otlpHeaders: (text: string) =>
+  otlpHeaders: (text) =>
     text.length > BOUNDS.otlpHeaders.maxLength
       ? `is longer than ${BOUNDS.otlpHeaders.maxLength} characters`
       : Result.match(Telemetry.parseHeadersStrictly(text), {
@@ -166,6 +180,13 @@ const PROBLEMS = {
   gatewayCpuMillis: within("gatewayCpuMillis"),
   gatewayMemoryMib: within("gatewayMemoryMib"),
 };
+
+const TEXT_SETTINGS: ReadonlyArray<TextSetting> = ["nodeName", "otlpEndpoint", "otlpHeaders"];
+const NUMERIC_SETTINGS: ReadonlyArray<NumericSetting> = [
+  "keepSystemBackups",
+  "gatewayCpuMillis",
+  "gatewayMemoryMib",
+];
 
 const invalid = (name: Name, problem: string) =>
   Invalid.make({
@@ -247,7 +268,7 @@ const Row = Schema.Struct({
   revision: Schema.Int,
 });
 
-const readRow = SqlClient.SqlClient.use((sql) =>
+const readRow = ReadSql.use((sql) =>
   sql`
     SELECT node_settings_json AS settings, node_applied_json AS applied,
       otlp_headers_secret_version_id AS headers, node_settings_revision AS revision
@@ -299,7 +320,7 @@ interface Shape {
   readonly read: Effect.Effect<
     Omit<Wire.NodeSettings, "restart" | "host">,
     SqlError.SqlError,
-    SqlClient.SqlClient
+    ReadSql
   >;
   /**
    * Saves `edit` on `revision` inside the caller's commit: the result, the names of the settings
@@ -315,7 +336,7 @@ interface Shape {
       readonly hotUpdates: ReadonlyArray<Effect.Effect<void>>;
     },
     Conflict | Invalid | SqlError.SqlError,
-    SqlClient.SqlClient
+    Tx
   >;
 }
 
@@ -349,7 +370,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
     const json = yield* Effect.orDie(encodeStored(imported.stored));
     yield* commits.commit(
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
+        const sql = yield* WriteSql;
         const headers =
           imported.headers === undefined
             ? null
@@ -405,7 +426,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
       ? Effect.void
       : commits
           .commit(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               sql`UPDATE installation SET node_applied_json = ${bootJson} WHERE singleton = 1`.pipe(
                 Effect.as({ result: undefined }),
               ),
@@ -442,7 +463,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
   );
 
   const write: Shape["write"] = Effect.fn("NodeSettings.write")(function* (edit, now) {
-    const sql = yield* SqlClient.SqlClient;
+    const sql = yield* WriteSql;
     const current = yield* readRow;
     if (current.revision !== edit.revision) {
       return yield* Conflict.make({
@@ -451,12 +472,12 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
       });
     }
     const { revision: _, ...given } = edit;
-    for (const name of ["nodeName", "otlpEndpoint", "otlpHeaders"] as const) {
+    for (const name of TEXT_SETTINGS) {
       const text = given[name];
       const problem = typeof text === "string" ? PROBLEMS[name](text) : undefined;
       if (problem !== undefined) return yield* invalid(name, problem);
     }
-    for (const name of ["keepSystemBackups", "gatewayCpuMillis", "gatewayMemoryMib"] as const) {
+    for (const name of NUMERIC_SETTINGS) {
       const value = given[name];
       const problem = value === undefined ? undefined : PROBLEMS[name](value);
       if (problem !== undefined) return yield* invalid(name, problem);

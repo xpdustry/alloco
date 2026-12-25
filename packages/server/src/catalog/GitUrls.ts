@@ -5,7 +5,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 
-import * as Hostnames from "./Hostnames.ts";
+import * as Hostnames from "#domains/Hostnames.ts";
 
 export type Canonical = { readonly url: string } | { readonly problem: string };
 

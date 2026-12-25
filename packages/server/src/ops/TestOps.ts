@@ -1,32 +1,32 @@
 import { Access, type Events, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
+import * as VolumeStartLocksLayer from "@alloco/core/locks/VolumeStartLocks.ts";
+import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
+import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import { SqlClient } from "effect/sql";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as VolumeStartLocksLayer from "#locks/VolumeStartLocks.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
-import * as TestWorker from "#worker/TestWorker.ts";
-import * as WorkerRunner from "#worker/WorkerRunner.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import * as Alerts from "./Alerts.ts";
+import * as Alerts from "./AlertService.ts";
 import * as BudgetUsage from "./BudgetUsage.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
 import * as OperationQueriesLayer from "./OperationQueries.ts";
-import { OperationRunner, type Submission } from "./OperationRunner.ts";
-import * as OperationRunnerLayer from "./OperationRunner.ts";
-import type * as Steps from "./Steps.ts";
+import type { Submission } from "./OperationSubmission.ts";
+import type * as StepDefinitions from "./StepDefinitions.ts";
 import type * as TestCrash from "./TestCrash.ts";
+import * as TestOperationRunner from "./TestOperationRunner.ts";
 
 const MiB = 1024 * 1024;
 
@@ -43,8 +43,9 @@ export const scriptedWorkers = TestWorker.scripted;
 
 export const workersOn = WorkerRunner.layer;
 
-export const operationRunner = <E, R>(registry: Effect.Effect<Steps.StepRegistry, E, R>) =>
-  Layer.unwrap(Effect.map(registry, OperationRunnerLayer.layer));
+export const operationRunner = <E, R>(
+  registry: Effect.Effect<StepDefinitions.StepRegistry, E, R>,
+) => Layer.unwrap(Effect.map(registry, TestOperationRunner.layer));
 
 export const budgetHolds = ReadDb.use((readDb) => readDb.read(BudgetUsage.holds())).pipe(
   Effect.map(Arr.map((hold) => [hold.unitId, hold.cpuMillis, hold.memoryMiB] as const)),
@@ -58,10 +59,10 @@ export const heldCpu = (unit: Ids.UnitId) =>
 const runtime = (
   directory: string,
   onEvents: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
-  stepRegistry: Steps.StepRegistry,
+  stepRegistry: StepDefinitions.StepRegistry,
   crash: TestCrash.Crash | undefined,
 ) =>
-  Layer.mergeAll(OperationRunnerLayer.layer(stepRegistry), OperationQueriesLayer.layer).pipe(
+  Layer.mergeAll(TestOperationRunner.layer(stepRegistry), OperationQueriesLayer.layer).pipe(
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
     Layer.provideMerge(
@@ -98,7 +99,7 @@ const node = Effect.fn("TestOps.node")(function* () {
     ]);
   /** One boot of alloco; with `crash`, every commit it makes is counted, and it may die at one. */
   const boot =
-    (stepRegistry: Steps.StepRegistry, crash?: TestCrash.Crash) =>
+    (stepRegistry: StepDefinitions.StepRegistry, crash?: TestCrash.Crash) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(TestStore.boot(runtime(directory, record, stepRegistry, crash)));
   return { boot, changes: Ref.get(changes), started: Queue.take(starts), starts };
@@ -120,9 +121,10 @@ export const onNode = Effect.fn("TestOps.onNode")(function* <A, E, R>(
 });
 
 export const registry = (
-  steps: Readonly<Record<string, Steps.StepHandler>>,
-  resumeWriters?: Steps.StepRegistry["resumeWriters"],
-): Steps.StepRegistry => (resumeWriters === undefined ? { steps } : { steps, resumeWriters });
+  steps: Readonly<Record<string, StepDefinitions.StepHandler>>,
+  resumeWriters?: StepDefinitions.StepRegistry["resumeWriters"],
+): StepDefinitions.StepRegistry =>
+  resumeWriters === undefined ? { steps } : { steps, resumeWriters };
 
 /** Raises a warning about `subject` on `scope`, as a pass or a step would, and names the alert. */
 export const alerted = Effect.fn("TestOps.alerted")(function* (
@@ -155,7 +157,7 @@ export const scene = Effect.fn("TestOps.scene")(function* () {
   const lobby = yield* TestAccess.unit(games, "lobby");
   const volume = yield* TestAccess.volume(games, "world", [paper]);
   yield* TestStore.write(
-    SqlClient.SqlClient.use(
+    WriteSql.use(
       (sql) => sql`
       UPDATE organisation SET budget_cpu_millis = 8000, budget_memory_bytes = ${8192 * MiB}
       WHERE id = ${org}
@@ -165,11 +167,13 @@ export const scene = Effect.fn("TestOps.scene")(function* () {
   return { admin, org, games, paper, lobby, volume };
 });
 
+type TestSubmission = Submission<never, StepDefinitions.Spec>;
+
 export const submission = (
   unit: Ids.UnitId,
   tags: ReadonlyArray<string>,
-  extra: Partial<Submission> = {},
-): Submission => ({
+  extra: Partial<TestSubmission> = {},
+): TestSubmission => ({
   kind: "test",
   scope: Access.unitScope(unit),
   steps: Arr.map(tags, (tag) => ({ tag, input: { tag } })),
@@ -181,9 +185,9 @@ export const submit = Effect.fn("TestOps.submit")(function* (
   principal: Principal,
   unit: Ids.UnitId,
   tags: ReadonlyArray<string>,
-  extra?: Partial<Submission>,
+  extra?: Partial<TestSubmission>,
 ) {
-  const operationRunner = yield* OperationRunner;
+  const operationRunner = yield* TestOperationRunner.TestOperationRunner;
   return yield* operationRunner.submit(
     principal,
     "power.restart",

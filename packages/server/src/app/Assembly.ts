@@ -1,79 +1,78 @@
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as Background from "@alloco/core/fibers/Background.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as Client from "@alloco/core/http/HttpClientConfig.ts";
+import * as McpServer from "@alloco/mcp/McpServer.ts";
+import * as ConsoleBroker from "@alloco/runtime/console/ConsoleBroker.ts";
+import type { Engine } from "@alloco/runtime/engine/Engine.ts";
+import type { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
+import type { WorkerRunner } from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
-import type * as Credentials from "#access/Credentials.ts";
+import type * as Credentials from "#access/CredentialSecrets.ts";
+import type * as Security from "#api/HttpSecurity.ts";
 import * as McpHttp from "#api/McpHttp.ts";
 import type * as PanelAssets from "#api/PanelAssets.ts";
 import * as Router from "#api/Router.ts";
-import type * as Security from "#api/Security.ts";
-import * as BackupStore from "#backup-store/BackupStore.ts";
-import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as BackupPolicies from "#backups/BackupPolicies.ts";
+import * as BackupScheduler from "#backups/BackupScheduler.ts";
+import * as Backups from "#backups/BackupService.ts";
+import * as BackupSteps from "#backups/BackupSteps.ts";
+import * as BackupStore from "#backups/store/BackupStore.ts";
+import * as S3Reach from "#backups/store/S3Reach.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
-import * as Builds from "#builds/Builds.ts";
+import * as Builds from "#builds/BuildService.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
-import { Domains } from "#catalog/Domains.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
-import * as ConsoleBroker from "#console/ConsoleBroker.ts";
-import * as DiscordDelivery from "#discord/Delivery.ts";
-import type { Discord } from "#discord/Webhook.ts";
-import type { Engine } from "#engine/Engine.ts";
-import type { SelfContainers } from "#engine/SelfContainers.ts";
-import * as Background from "#fibers/Background.ts";
-import * as Loops from "#fibers/Loops.ts";
-import { CaddyContainer } from "#gateway/CaddyContainer.ts";
-import type * as CaddyContainerOptions from "#gateway/CaddyContainer.ts";
-import type { CloudflareDns } from "#gateway/CloudflareDns.ts";
-import { Host } from "#host/Host.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
-import * as BackupPolicies from "#lifecycle/BackupPolicies.ts";
-import * as Backups from "#lifecycle/Backups.ts";
-import * as BackupScheduler from "#lifecycle/BackupScheduler.ts";
-import * as BackupSteps from "#lifecycle/BackupSteps.ts";
-import * as ConsoleAttach from "#lifecycle/ConsoleAttach.ts";
-import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
-import * as LifecycleLayer from "#lifecycle/LifecycleLayer.ts";
-import { MetricsLoop } from "#lifecycle/MetricsLoop.ts";
-import * as RecipeSteps from "#lifecycle/RecipeSteps.ts";
-import * as RunLines from "#lifecycle/RunLines.ts";
-import * as UnitChanges from "#lifecycle/UnitChanges.ts";
-import * as UnitContainers from "#lifecycle/UnitContainers.ts";
-import type * as UnitProbes from "#lifecycle/UnitProbes.ts";
-import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
-import * as UnitSteps from "#lifecycle/UnitSteps.ts";
-import * as VolumeWatch from "#lifecycle/VolumeWatch.ts";
-import * as McpServer from "#mcp/Server.ts";
+import { CaddyContainer } from "#domains/CaddyContainer.ts";
+import type * as CaddyContainerOptions from "#domains/CaddyContainer.ts";
+import type { CloudflareDns } from "#domains/CloudflareDns.ts";
+import { Domains } from "#domains/DomainService.ts";
+import * as GatewayPorts from "#domains/GatewayPorts.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TokenExpiry from "#ops/TokenExpiry.ts";
-import * as Files from "#storage/Files.ts";
+import * as RecipeSteps from "#recipes/RecipeSteps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
+import * as Files from "#storage/UnitFilesService.ts";
+import * as DiscordDelivery from "#system/discord/DiscordDelivery.ts";
+import type { Discord } from "#system/discord/DiscordWebhook.ts";
+import * as Retention from "#system/HistoryRetention.ts";
 import type * as LoginThrottle from "#system/LoginThrottle.ts";
+import { MetricsLoop } from "#system/MetricsLoop.ts";
 import * as NodeBuild from "#system/NodeBuild.ts";
 import * as NodeSettings from "#system/NodeSettings.ts";
-import * as Retention from "#system/Retention.ts";
 import * as SelfUpdate from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
 import * as SystemLayer from "#system/SystemLayer.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
-import type { WorkerRunner } from "#worker/WorkerRunner.ts";
+import * as ConsoleAttach from "#units/ConsoleAttach.ts";
+import { EngineWatcher } from "#units/EngineWatcher.ts";
+import { convertLegacyFingerprints } from "#units/LegacyConversion.ts";
+import * as ProjectBridges from "#units/ProjectBridges.ts";
+import * as RunLines from "#units/RunLines.ts";
+import * as UnitChanges from "#units/UnitChanges.ts";
+import * as UnitContainers from "#units/UnitContainers.ts";
+import type * as UnitProbes from "#units/UnitProbes.ts";
+import { UnitReconciler } from "#units/UnitReconciler.ts";
+import * as UnitsLayer from "#units/UnitsLayer.ts";
+import * as UnitSteps from "#units/UnitSteps.ts";
+import * as VolumeWatch from "#units/VolumeWatch.ts";
 
-import { convertLegacyFingerprints } from "./LegacyConversion.ts";
-import * as ProjectBridges from "./ProjectBridges.ts";
-import * as AppSteps from "./Steps.ts";
+import * as StepRegistry from "./StepRegistry.ts";
 
 export interface NodeOptions {
   readonly volumesDir: string;
   readonly managedDir: string;
-  readonly cgroupRoot: string;
-  readonly usernsRemapOffset: number;
   readonly backupsDir: string;
   readonly consoleDir: string;
   /** Pinned alloco image used by contained archive workers, recipe install steps, and build git fetches. */
@@ -83,20 +82,19 @@ export interface NodeOptions {
   readonly addressPool?: AddressPool.Pool | undefined;
   /** Every CIDR a project bridge may use, walled off from backup destinations. */
   readonly projectNetworks?: ReadonlyArray<string> | undefined;
-  /** Reads the host's Docker bridge subnets, walled off from backup destinations. */
-  readonly dockerBridges?: S3Reach.Bridges | undefined;
   readonly passwordHash?: Credentials.PasswordHash | undefined;
   /** Port alloco listens on; excluded from organisation port ranges. */
   readonly allocoPort?: number | undefined;
+  readonly gatewayPorts?: GatewayPorts.GatewayPorts | undefined;
   readonly systemBackupsDir?: string | undefined;
   readonly keepSystemBackups?: number | Effect.Effect<number> | undefined;
-  readonly gateway?: CaddyContainerOptions.Options | undefined;
+  readonly gateway?: Omit<CaddyContainerOptions.Options, "gatewayPorts"> | undefined;
   readonly loginThrottle?: LoginThrottle.Options | undefined;
   /** Directory holding `update.json`; scheduled backups pause while an update is unsettled. */
   readonly dataDir?: string | undefined;
   readonly logDir?: string | undefined;
   readonly imageDigest?: string | undefined;
-  readonly metrics?: LifecycleLayer.Options["metrics"] | undefined;
+  readonly metrics?: UnitsLayer.Options["metrics"] | undefined;
   /** Release feed and data directory for one-click updates from Node › System. */
   readonly update?: SelfUpdate.Options | undefined;
 }
@@ -133,7 +131,7 @@ export const buildDomain = <
     /** Cloudflare's DNS API: what integrations check tokens against and provisioning writes to. */
     readonly cloudflareDns: Layer.Layer<CloudflareDns, DE, DR>;
     readonly buildKit: Layer.Layer<BuildKit, BE, BR>;
-    /** The node's own Docker, which starts the updater container beside the node. */
+    /** Starts the updater container beside the node. */
     readonly selfContainers: Layer.Layer<SelfContainers, SE, SR>;
     /** Reaches the release feed on the public internet. */
     readonly releases: Layer.Layer<HttpClient.HttpClient, RE, RR>;
@@ -145,18 +143,16 @@ export const buildDomain = <
 ) => {
   const lifecycle = {
     volumesDir: node.volumesDir,
+    gatewayPorts: node.gatewayPorts,
     managedDir: node.managedDir,
-    cgroupRoot: node.cgroupRoot,
-    usernsRemapOffset: node.usernsRemapOffset,
     workerImage: node.workerImage,
     probe: platform.probe,
     ...(node.metrics === undefined ? {} : { metrics: node.metrics }),
   };
   const services = Layer.mergeAll(
-    LifecycleLayer.top(lifecycle),
+    UnitsLayer.top(lifecycle),
     Files.layer({
       volumesDir: node.volumesDir,
-      usernsRemapOffset: node.usernsRemapOffset,
       workerImage: node.workerImage,
     }),
     Backups.layer({
@@ -173,7 +169,6 @@ export const buildDomain = <
     BackupSteps.layer({
       volumesDir: node.volumesDir,
       backupsDir: node.backupsDir,
-      usernsRemapOffset: node.usernsRemapOffset,
     }),
     RecipeSteps.layer,
     UnitSteps.layer,
@@ -197,7 +192,10 @@ export const buildDomain = <
             keepScheduled: node.keepSystemBackups,
             held,
           },
-          gateway: node.gateway,
+          gateway:
+            node.gateway === undefined
+              ? undefined
+              : { ...node.gateway, gatewayPorts: node.gatewayPorts },
           loginThrottle: node.loginThrottle,
           logs: { dir: node.logDir },
         }),
@@ -221,23 +219,22 @@ export const buildDomain = <
     // Placed below EngineWatcher and above OperationRunner.
     Layer.provideMerge(Builds.layer),
     Layer.provideMerge(system),
-    Layer.provideMerge(AppSteps.layer),
+    Layer.provideMerge(StepRegistry.layer),
     Layer.provideMerge(steps),
     Layer.provideMerge(UnitContainers.layer),
     Layer.provideMerge(BuildLogs.layer),
-    Layer.provideMerge(LifecycleLayer.core(lifecycle)),
+    Layer.provideMerge(UnitsLayer.core(lifecycle)),
     Layer.provideMerge(ConsoleBroker.layer({ consoleDir: node.consoleDir })),
     Layer.provideMerge(
       StorageLayer.layer({
         volumesDir: node.volumesDir,
         managedDir: node.managedDir,
-        usernsRemapOffset: node.usernsRemapOffset,
       }),
     ),
     Layer.provideMerge(
       BackupStore.layerWith(
         undefined,
-        S3Reach.make(node.s3LoopbackOrigins ?? [], node.projectNetworks ?? [], node.dockerBridges),
+        S3Reach.make(node.s3LoopbackOrigins ?? [], node.projectNetworks ?? []),
       ).pipe(Layer.provide(platform.httpClient)),
     ),
     Layer.provideMerge(platform.gateway),
@@ -245,7 +242,11 @@ export const buildDomain = <
     Layer.provideMerge(Layer.unwrap(Effect.map(Host, (host) => HostPorts.layer(host.portsInUse)))),
     Layer.provideMerge(ProjectBridges.layer),
     Layer.provideMerge(
-      AccessLayer.layer({ passwordHash: node.passwordHash, allocoPort: node.allocoPort }),
+      AccessLayer.layer({
+        passwordHash: node.passwordHash,
+        allocoPort: node.allocoPort,
+        gatewayPorts: GatewayPorts.listOf(node.gatewayPorts ?? GatewayPorts.DEFAULT),
+      }),
     ),
     // Placed below NodeProbe so its builder check probes BuildKit.
     Layer.provideMerge(
@@ -253,7 +254,6 @@ export const buildDomain = <
         platform.buildKit,
         BuildDisks.layer({
           volumesDir: node.volumesDir,
-          usernsRemapOffset: node.usernsRemapOffset,
         }),
       ),
     ),
@@ -283,7 +283,7 @@ const mcpRoute = (options: Security.Options) =>
         Layer.provide(McpHttp.guard),
       );
     }),
-  ).pipe(Layer.provide(Layer.fresh(NodeHttpClient.layerNodeHttp)));
+  ).pipe(Layer.provide(Layer.fresh(Client.layer)));
 
 export const buildRouter = (options: Security.Options, panel?: PanelAssets.Options) =>
   Layer.merge(Router.layer(options, panel), mcpRoute(options));
@@ -324,7 +324,7 @@ const gatewayContainer = Effect.flatMap(
 
 /**
  * Hydrates runtime state from SQLite before serving requests, then forks background loops so the
- * API stays available while Docker is offline. Closing the layer scope interrupts all loops.
+ * API stays available while containerd is offline. Closing the layer scope interrupts all loops.
  */
 export const background = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -337,7 +337,6 @@ export const background = Layer.effectDiscard(
     yield* reconciler.boot;
     yield* watcher.start;
     yield* metrics.start;
-    yield* (yield* Backups.Backups).dropUnfinishedUploads;
     yield* scheduler.start;
     yield* (yield* VolumeWatch.VolumeWatch).start;
     yield* (yield* TokenExpiry.TokenExpiry).start;

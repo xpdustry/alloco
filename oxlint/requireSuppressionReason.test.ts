@@ -3,9 +3,7 @@ import { describe } from "vitest";
 import { requireSuppressionReason } from "./requireSuppressionReason.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
-const rule = ruleHarness(requireSuppressionReason, {
-  filename: "fixture.tsx",
-});
+const rule = ruleHarness(requireSuppressionReason);
 
 describe("alloco/require-suppression-reason", () => {
   rule.valid(
@@ -20,9 +18,9 @@ describe("alloco/require-suppression-reason", () => {
   rule.valid(
     "allows a directive explained by the comment above",
     `
-      // Positions are stable for a given string.
-      // oxlint-disable-next-line react/no-array-index-key
-      const items = ["a"].map((item, index) => <li key={index}>{item}</li>);
+      // This script reports to the terminal.
+      // oxlint-disable-next-line no-console
+      console.log("done");
     `,
   );
 
@@ -42,11 +40,6 @@ describe("alloco/require-suppression-reason", () => {
       // @ts-expect-error the fixture passes a string on purpose
       const count: number = "text";
     `,
-  );
-
-  rule.valid(
-    "allows a directive in a JSX comment with a reason",
-    `const el = <div>{/* oxlint-disable-next-line react/no-danger -- sanitized above */}</div>;`,
   );
 
   rule.valid("ignores enable directives", `/* oxlint-enable no-console */`);
@@ -75,20 +68,20 @@ describe("alloco/require-suppression-reason", () => {
   rule.invalid(
     "does not count a comment separated by a blank line",
     `
-      // Positions are stable for a given string.
+      // This script reports to the terminal.
 
-      // oxlint-disable-next-line react/no-array-index-key
-      const items = ["a"].map((item, index) => <li key={index}>{item}</li>);
+      // oxlint-disable-next-line no-console
+      console.log("done");
     `,
   );
 
   rule.valid(
     "allows an empty comment line between the reason and the directive",
     `
-      // Positions are stable for a given string.
+      // This script reports to the terminal.
       //
-      // oxlint-disable-next-line react/no-array-index-key
-      const items = ["a"].map((item, index) => <li key={index}>{item}</li>);
+      // oxlint-disable-next-line no-console
+      console.log("done");
     `,
   );
 
@@ -97,8 +90,8 @@ describe("alloco/require-suppression-reason", () => {
     `
       //
       /* */
-      // oxlint-disable-next-line react/no-array-index-key
-      const items = ["a"].map((item, index) => <li key={index}>{item}</li>);
+      // oxlint-disable-next-line no-console
+      console.log("done");
     `,
   );
 

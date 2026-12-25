@@ -1,0 +1,21 @@
+{
+  "name": "@alloco/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#*": "./src/*"
+  },
+  "exports": {
+    "./*": "./src/*"
+  },
+  "scripts": {
+    "cli": "bun src/main.ts"
+  },
+  "dependencies": {
+    "@alloco/contract": "workspace:*",
+    "@alloco/core": "workspace:*",
+    "@effect/platform-bun": "4.2.2",
+    "effect": "4.2.2"
+  }
+}

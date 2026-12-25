@@ -26,7 +26,7 @@ export const noRawBytesUnits = defineRule({
       if (unit === undefined) return;
       context.report({
         node,
-        message: `Write ${BINARY[unit] ?? "a binary unit"}, not ${unit}: alloco counts sizes in powers of 1024. Format numbers with contract/pure's Bytes helpers.`,
+        message: `Write ${BINARY[unit] ?? "a binary unit"}, not ${unit}: alloco counts sizes in powers of 1024. Format numbers with @alloco/contract's Bytes helpers.`,
       });
     };
     return {
@@ -35,9 +35,6 @@ export const noRawBytesUnits = defineRule({
       },
       TemplateElement(node) {
         check(node, node.value.cooked ?? node.value.raw);
-      },
-      JSXText(node) {
-        check(node, node.value);
       },
     };
   },

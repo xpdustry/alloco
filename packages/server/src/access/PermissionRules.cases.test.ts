@@ -2,8 +2,7 @@
  * The standing proof of who may do what: each holder here holds the built-in roles' permissions,
  * or a set spelled out, as the loader hands them to `PermissionRules`.
  */
-import { Access, Ids } from "@alloco/contract";
-import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
+import { Access, BuiltInRoles, Ids, Permissions, PermissionScopes } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
@@ -12,7 +11,7 @@ import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
 import * as PermissionRules from "./PermissionRules.ts";
-import { covers, NODE, type Place, scopeOf, touches } from "./Places.ts";
+import { covers, NODE, type Place, scopeOf, touches } from "./ResolvedScopes.ts";
 
 type Permission = Permissions.PermissionId;
 
@@ -98,7 +97,7 @@ const withFloor = (held: Held): ReadonlyArray<Permission> =>
  * a server no creating servers or projects.
  */
 const heldThere = (held: Held, place: Place): ReadonlyArray<Permission> =>
-  Arr.filter(withFloor(held), (id) => Places.reaches(id, place.kind));
+  Arr.filter(withFloor(held), (id) => PermissionScopes.reaches(id, place.kind));
 
 const ADMIN = holding([NODE, NODE_ADMIN]);
 /** Manages the node's people and nothing else. */
@@ -284,7 +283,7 @@ describe("access/PermissionRules cases", () => {
     assert.deepStrictEqual(held(inA), heldThere(VIEWER, inA));
     assert.deepStrictEqual(held(NODE), [], "nothing inside covers it");
     const settings = Arr.filter([...Permissions.closed(SETTINGS_ALL)], (id) =>
-      Places.reaches(id, "unit"),
+      PermissionScopes.reaches(id, "unit"),
     );
     assert.isTrue(Arr.every(settings, (id) => PermissionRules.holds(holder, id, onPaper)));
     assert.isFalse(Arr.every(settings, (id) => PermissionRules.holds(holder, id, onLobby)));
@@ -367,7 +366,7 @@ describe("access/PermissionRules cases", () => {
       "not on its project, where it would create servers",
     );
     const allItDoesThere = Arr.filter(Permissions.sorted(Permissions.closed(OWNER)), (id) =>
-      Places.reaches(id, "unit"),
+      PermissionScopes.reaches(id, "unit"),
     );
     assert.isTrue(
       canGrantRoleOnScope(holding([onPaper, allItDoesThere]), OWNER, onPaper),
@@ -386,7 +385,7 @@ describe("access/PermissionRules cases", () => {
     const asked = Arr.map(decision.extend ?? [], ({ permission }) => permission);
     assert.isAbove(asked.length, 0);
     assert.deepStrictEqual(
-      Arr.filter(asked, (id) => !Places.reaches(id, "unit")),
+      Arr.filter(asked, (id) => !PermissionScopes.reaches(id, "unit")),
       [],
     );
   });
@@ -814,7 +813,7 @@ describe("access/PermissionRules cases", () => {
     );
   });
 
-  it("names no server that shares a volume and that the caller cannot see", () => {
+  it("does not name a server that shares a volume when the caller cannot see it", () => {
     const shared = { place: inGames, mounters: [onPaper, onLobby] };
     assert.deepStrictEqual(decide(person(holding([onPaper, HOST])), "volume.update", shared), {
       status: "deny",

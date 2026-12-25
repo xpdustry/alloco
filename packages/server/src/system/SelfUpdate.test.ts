@@ -1,4 +1,8 @@
 import { VERSION } from "@alloco/contract";
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -6,14 +10,10 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
+import { Users } from "#access/PeopleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Users } from "#access/Users.ts";
-import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
-import { ContainerId } from "#engine/Objects.ts";
-import { ImageId } from "#engine/SelfContainers.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import * as Releases from "./Releases.ts";
 import { MANIFEST_FILE, SelfUpdate, UPDATER_LABEL, UPDATER_NAME } from "./SelfUpdate.ts";
@@ -29,19 +29,16 @@ const DATA = "/srv/alloco/data";
 const LAUNCH: UpdateRecord.LaunchSettings = {
   name: "alloco",
   env: {
-    ALLOCO_DATA_DIR: "/data",
+    ALLOCO_DATA_DIR: DATA,
     ALLOCO_PORT: "4180",
-    ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock",
+    ALLOCO_CONTAINERD_SOCKET: "/run/containerd/containerd.sock",
   },
-  binds: [
-    `${DATA}:/data`,
-    "/srv/alloco/volumes:/srv/alloco/volumes",
-    "/sys/fs/cgroup:/host/sys/fs/cgroup:ro",
-    "/var/run:/host/docker-sock:ro",
+  mounts: [
+    { source: DATA, target: DATA, readOnly: false },
+    { source: "/run", target: "/run", readOnly: false },
+    { source: "/etc/hosts", target: "/etc/hosts", readOnly: true },
   ],
-  networkMode: "host",
-  usernsMode: "host",
-  capAdd: ["SYS_ADMIN"],
+  logDir: "/srv/alloco/logs/node",
 };
 
 const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
@@ -57,7 +54,7 @@ interface Setup {
   readonly imageDigest?: string;
 }
 
-/** A bootstrapped node whose data directory, own Docker and release feed `setup` describes. */
+/** A bootstrapped node whose data directory, own containers and release feed `setup` describes. */
 const updating = <A, E, R>(
   test: (world: TestLifecycle.World) => Effect.Effect<A, E, R>,
   setup: Setup = {},
@@ -211,7 +208,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           assert.isNull(status.record);
           assert.isNull(status.available);
           assert.isFalse(status.inProgress);
-          // Checking still says what is out there; starting refuses before touching Docker.
+          // Checking still says what is out there; starting refuses before touching the engine.
           const checked = yield* updates.check(admin);
           assert.strictEqual(checked.available?.version, RELEASE.version);
           yield* refusedAs(updates.start(admin), "update_unsupported");
@@ -432,11 +429,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           image: RELEASE_ID,
           running: true,
           restartPolicy: "no",
-          networkMode: "host",
-          usernsMode: "host",
-          capAdd: undefined,
-          env: { ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock" },
-          binds: [`${DATA}:/data`, "/var/run:/host/docker-sock:ro"],
+          env: { ALLOCO_CONTAINERD_SOCKET: "/run/containerd/containerd.sock" },
+          mounts: LAUNCH.mounts,
           labels: {
             "org.opencontainers.image.version": RELEASE.version,
             [UPDATER_LABEL]: started.updateId,
@@ -446,9 +440,9 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
             "update",
             "run",
             "--manifest",
-            `/data/${MANIFEST_FILE}`,
+            `${DATA}/${MANIFEST_FILE}`,
             "--data-dir",
-            "/data",
+            DATA,
             "--container",
             "alloco",
             "--update-id",
@@ -528,7 +522,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
             name: UPDATER_NAME,
             image: RELEASE.images.alloco,
             running: false,
-            restartPolicy: "no",
+            restartPolicy: "no" as const,
             env: {},
           };
           containers.seed({ ...leftover, id: "stranger", labels: {} });
@@ -568,26 +562,6 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         assert.isUndefined(manifest);
         assert.deepStrictEqual(containers.calls(), []);
       }),
-    ),
-  );
-
-  it.effect("calls a launch.json without the Docker socket's bind unable to update", () =>
-    Effect.flatMap(
-      encodeLaunch({ ...LAUNCH, binds: LAUNCH.binds.filter((bind) => !bind.includes("docker")) }),
-      (launch) =>
-        updating(
-          ({ admin }) =>
-            Effect.gen(function* () {
-              const updates = yield* SelfUpdate;
-              const status = yield* updates.check(admin);
-              assert.isFalse(status.supported);
-              assert.include(status.unsupportedReason ?? "", "/host/docker-sock");
-              yield* refusedAs(updates.start(admin), "update_unsupported");
-              const containers = yield* FakeSelfContainersControl;
-              assert.deepStrictEqual(containers.calls(), []);
-            }),
-          { launch },
-        ),
     ),
   );
 
@@ -661,7 +635,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
       ),
     );
 
-    it.effect("refuses on a node install.sh did not make, before touching Docker", () =>
+    it.effect("refuses on a node install.sh did not make, before touching the engine", () =>
       updating(
         ({ admin }) =>
           Effect.gen(function* () {
@@ -703,7 +677,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
               image: RUNNING_ID,
               running: true,
               restartPolicy: "no",
-              binds: [`${DATA}:/data`, "/var/run:/host/docker-sock:ro"],
+              mounts: LAUNCH.mounts,
               labels: { [UPDATER_LABEL]: started.restartId },
               cmd: [
                 "alloco",
@@ -717,7 +691,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
                 "--target-digest",
                 RUNNING_DIGEST,
                 "--data-dir",
-                "/data",
+                DATA,
                 "--container",
                 "alloco",
                 "--update-id",

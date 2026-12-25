@@ -1,13 +1,9 @@
-/**
- * Wire schemas for editing unit volume files and resumable uploads. Paths are absolute,
- * normalized container paths with no `..` segments or symlink traversal.
- */
 import { HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import { UnitMount } from "./Catalog.ts";
 import * as Ids from "./Ids.ts";
-import * as Media from "./pure/Media.ts";
+import * as Media from "./Media.ts";
 import { OctalFileMode } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -17,13 +13,12 @@ export const FilePath = Schema.String.check(
   Schema.isMaxLength(4096),
 ).annotate({
   identifier: "FilePath",
-  description: "An absolute, normalized path inside the container, below one of its volumes.",
+  description: "Absolute, normalized container path inside one of the unit's mounted volumes.",
 });
 
 export const FileRoots = Schema.Struct({ mounts: Schema.Array(UnitMount) }).annotate({
   identifier: "FileRoots",
-  description:
-    "The unit's volume mounts, for whoever may read its files: every other path here is below one.",
+  description: "Mounted volume roots accessible for file operations on this unit.",
 });
 export type FileRoots = typeof FileRoots.Type;
 
@@ -51,30 +46,28 @@ export const FileListing = Schema.Struct({
   truncated: Schema.Boolean,
 }).annotate({
   identifier: "FileListing",
-  description: "`truncated`: the directory holds more entries than one listing returns.",
+  description:
+    "`truncated` is true when the directory contains more entries than returned in one listing.",
 });
 export type FileListing = typeof FileListing.Type;
 
-/** Response header carrying a file's permission bits on read. */
 export const FILE_MODE_HEADER = "x-alloco-file-mode";
 
-/** Raw file bytes transferred as `application/octet-stream` (never base64 in JSON). */
 export const FileBytes = Schema.Uint8Array.pipe(
   HttpApiSchema.asUint8Array({ contentType: "application/octet-stream" }),
 ).annotate({ identifier: "FileBytes" });
 
-/** Response header carrying a strong ETag of the file's bytes, echoed in `If-Match` on save. */
 export const FILE_VERSION_HEADER = "etag";
 
 export const FileVersion = Schema.String.check(Schema.isMinLength(1)).annotate({
   identifier: "FileVersion",
   description:
-    "A file's version as its read's `ETag` named it, or `*` to replace whatever is there unseen.",
+    "File version from a read response's `ETag` header, or `*` to overwrite unconditionally.",
 });
 
 export const FileSaved = Schema.Struct({ version: FileVersion }).annotate({
   identifier: "FileSaved",
-  description: "The version the save left the file at: what the next save based on it presents.",
+  description: "Updated file version to send in `If-Match` on subsequent saves.",
 });
 export type FileSaved = typeof FileSaved.Type;
 
@@ -85,14 +78,12 @@ const downloadBody = (status: 200 | 206) =>
   ).annotate({
     description:
       status === 200
-        ? "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read. Without a `Range`, with one it cannot honour, or with any `If-Range`, the whole file is sent."
-        : "The one `Range` asked for (`bytes=a-b`, `a-` or `-n`), its place in the file in `Content-Range`: what a viewer pages through a file too large to read whole. A range starting past the end answers `416` with `Content-Range: bytes */size`.",
+        ? "File streamed as an attachment (`Content-Disposition` carries the filename). `Content-Length` reflects the size when the download began; the stream ends early if the file shrinks or is removed mid-download. `x-alloco-file-secret: rendered` marks a managed file containing a rendered secret. Sends the full file when `Range` is omitted or unsupported, or when `If-Range` is sent."
+        : "Requested byte range (`bytes=a-b`, `a-`, or `-n`) with `Content-Range` specifying its position. Ranges starting past the end of the file return `416` with `Content-Range: bytes */size`.",
   });
 
-/** The whole file (`200`) or a range of it (`206`). */
 export const FileDownload = [downloadBody(200), downloadBody(206)] as const;
 
-/** Most matches one search returns. */
 export const SEARCH_LIMIT = 500;
 export const SEARCH_DEFAULT_LIMIT = 200;
 
@@ -103,7 +94,7 @@ export const SearchText = Schema.String.check(
 ).annotate({
   identifier: "SearchText",
   description:
-    "Literal text to find within a line, never a pattern: `.` or `*` match only themselves.",
+    "Literal single-line substring to search for. Characters like `.` and `*` are matched literally, not as patterns.",
 });
 
 export const FileSearchMatch = Schema.Struct({
@@ -117,7 +108,7 @@ export const FileSearchMatch = Schema.Struct({
 }).annotate({
   identifier: "FileSearchMatch",
   description:
-    "One match: its 1-based `line` and the `offset` of its first byte in the file. `text` is its line, or the part of a long line around it (`clippedBefore` and `clippedAfter` say a side was cut); the match spans `from` to `to` in it, counted in UTF-16 code units.",
+    "Single search match with 1-based `line` number and byte `offset`. `text` contains the matching line or a window around the match (`clippedBefore`/`clippedAfter` indicate truncation). `from` and `to` are UTF-16 code unit offsets within `text`.",
 });
 export type FileSearchMatch = typeof FileSearchMatch.Type;
 
@@ -128,7 +119,7 @@ export const FileSearch = Schema.Struct({
 }).annotate({
   identifier: "FileSearch",
   description:
-    "Every match of a literal text in a file, in order, read from disk as it is now. `size` is the file's size when the search began; bytes written after it are not searched. `truncated`: the search stopped at `limit` matches, and there may be more. Case-insensitive searches fold each character of the query and the file alike, to its Unicode lowercase where that keeps its length in UTF-8 (ASCII letters always fold); a character that would change length (`İ`, `ẞ`, the Kelvin sign) matches only itself.",
+    "Literal substring matches in file order. `size` is the file size when the search started; bytes appended later are not searched. `truncated` is true if the search stopped at `limit` matches. Case-insensitive matching folds Unicode characters whose UTF-8 byte length stays unchanged (including all ASCII letters); characters whose length changes (`İ`, `ẞ`, Kelvin sign) match only themselves.",
 });
 export type FileSearch = typeof FileSearch.Type;
 
@@ -139,31 +130,24 @@ const mediaBody = (contentType: string, status: 200 | 206) =>
   ).annotate({
     description:
       status === 200
-        ? "An image, video or audio file a browser shows inline, typed by its extension: png, jpg, jpeg, gif, webp, avif, bmp, ico, svg, mp4, m4v, webm, ogv, mp3, ogg, oga, opus, wav, flac, m4a or aac. Any other name is refused (`path_refused`). It is sent with `Content-Security-Policy: sandbox` so an SVG opened on its own runs no script. Without a `Range`, with one it cannot honour, or with any `If-Range`, the whole file is sent."
-        : "The one `Range` asked for (`bytes=a-b`, `a-` or `-n`), its place in the file in `Content-Range`. A range starting past the end answers `416` with `Content-Range: bytes */size`.",
+        ? "Inline media file typed by extension (`png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `bmp`, `ico`, `svg`, `mp4`, `m4v`, `webm`, `ogv`, `mp3`, `ogg`, `oga`, `opus`, `wav`, `flac`, `m4a`, `aac`). Unsupported extensions return `path_refused`. Served with `Content-Security-Policy: sandbox` so SVGs cannot run scripts. Sends the full file when `Range` is omitted or unsupported, or when `If-Range` is sent."
+        : "Requested byte range (`bytes=a-b`, `a-`, or `-n`) with `Content-Range` specifying its position. Ranges starting past the end of the file return `416` with `Content-Range: bytes */size`.",
   });
 
-/** One body per type the media route sends, the whole file (`200`) or a range of it (`206`). */
 export const FileMedia = [
   ...Media.CONTENT_TYPES.map((contentType) => mediaBody(contentType, 200)),
   ...Media.CONTENT_TYPES.map((contentType) => mediaBody(contentType, 206)),
 ] as const;
 
-/**
- * Response header set on a read or download of a managed file that may hold a secret alloco wrote
- * there: a template's rendering, or one waiting to be written over or blanked. Only a caller
- * allowed to reveal that secret reads the file at all, so it tells no one else anything.
- */
 export const FILE_SECRET_HEADER = "x-alloco-file-secret";
 
 const SecretHeader = {
   [FILE_SECRET_HEADER]: Schema.optionalKey(Schema.Literal("rendered")).annotate({
     description:
-      "`rendered`: what alloco wrote into this managed file may hold a secret, from a template or not written over yet.",
+      "`rendered` indicates this managed file on disk may contain a rendered secret value.",
   }),
 };
 
-/** A search, marked as a read is when its file may hold a rendered secret. */
 export const FileSearched = HttpApiSchema.WithHeaders(FileSearch, SecretHeader);
 
 export const FileContent = HttpApiSchema.WithHeaders(FileBytes, {
@@ -179,7 +163,7 @@ export type FileTarget = typeof FileTarget.Type;
 
 export const FileRename = Schema.Struct({ from: FilePath, to: FilePath }).annotate({
   identifier: "FileRename",
-  description: "Never replaces what `to` already names.",
+  description: "Renames a file or directory. Fails with `already_exists` if `to` already exists.",
 });
 export type FileRename = typeof FileRename.Type;
 
@@ -190,23 +174,25 @@ export const ArchiveExtract = Schema.Struct({
 }).annotate({
   identifier: "ArchiveExtract",
   description:
-    "Extracts a tar (plain, gzip, xz, zstd or bzip2) or zip archive into a folder. The format is detected from its contents. Validation covers the full archive before extraction. Paths outside the destination, FIFOs and devices are rejected. Archives exceeding the volume cap return `disk_limit_exceeded`. Existing items return `already_exists` with a count in `entries`, unless `replace` is true. Existing folders are merged in either case.",
+    "Extracts a tar (plain, gzip, xz, zstd, or bzip2) or zip archive into a directory. Format is detected from file contents and validated before extraction. Paths outside the destination, FIFOs, and device nodes are rejected. Exceeding the volume cap returns `disk_limit_exceeded`. Existing items return `already_exists` with a count in `entries` unless `replace` is true. Existing directories are merged.",
 });
 export type ArchiveExtract = typeof ArchiveExtract.Type;
 
-/** Most files and folders one archive is made of: what a person selects by hand. */
 export const COMPRESS_SOURCES_LIMIT = 1000;
 
 export const ArchiveCompress = Schema.Struct({
   sources: Schema.Array(FilePath)
     .check(Schema.isMinLength(1), Schema.isMaxLength(COMPRESS_SOURCES_LIMIT))
-    .annotate({ description: "Files and folders of one folder, archived under their own names." }),
+    .annotate({
+      description:
+        "Files and directories within one parent directory to archive under their basenames.",
+    }),
   archive: FilePath,
   replace: Schema.Boolean,
 }).annotate({
   identifier: "ArchiveCompress",
   description:
-    "Compresses files and folders into one archive while the server keeps running. Cancel the operation to stop early: nothing is left behind. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true.",
+    "Compresses files and directories into an archive while the server keeps running. Cancelling the operation removes partial output. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip`, or `.tar`. `.tar.bz2` supports extraction only. Returns `already_exists` if `archive` exists unless `replace` is true.",
 });
 export type ArchiveCompress = typeof ArchiveCompress.Type;
 
@@ -217,7 +203,7 @@ export const UploadCreate = Schema.Struct({
 }).annotate({
   identifier: "UploadCreate",
   description:
-    "Controls replacement, checked when the upload starts and finishes. `null` requires a new path or returns `already_exists`. A version requires the file to be unchanged since that read or returns `stale_revision`. `*` replaces any version.",
+    "Starts a resumable upload. `ifMatch` is checked at start and completion: `null` requires a new path (`already_exists` if present), a version string requires the file to match (`stale_revision` if changed), and `*` overwrites unconditionally.",
 });
 export type UploadCreate = typeof UploadCreate.Type;
 
@@ -231,6 +217,6 @@ export const Upload = Schema.Struct({
 }).annotate({
   identifier: "Upload",
   description:
-    "Send `chunkBytes` at a time at `offset`, the last chunk shorter; then complete. Forgotten at `expiresAt` unless a chunk lands first.",
+    "Upload session state. Send chunks of `chunkBytes` starting at `offset` (the final chunk may be shorter), then call complete. Expires at `expiresAt` if no chunks arrive.",
 });
 export type Upload = typeof Upload.Type;

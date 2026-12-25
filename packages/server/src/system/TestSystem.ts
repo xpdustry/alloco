@@ -1,16 +1,16 @@
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as LogFile from "@alloco/runtime/host/LogFile.ts";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import * as BackupStore from "#backup-store/BackupStore.ts";
-import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
-import { ContainerId } from "#engine/Objects.ts";
-import { ImageId } from "#engine/SelfContainers.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import { Host } from "#host/Host.ts";
-import * as LogFile from "#host/LogFile.ts";
+import * as BackupStore from "#backups/store/BackupStore.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
@@ -85,7 +85,7 @@ export const RELEASE = {
   },
 } satisfies Manifest.Manifest;
 
-/** Also exposes `FakeSelfContainersControl`, the node's own Docker the updater would start in. */
+/** Also exposes `FakeSelfContainersControl`, where the updater would start. */
 export const layer = (options: Options = {}) =>
   Layer.mergeAll(
     SystemLayer.layer(options).pipe(Layer.provide(BackupStore.layer.pipe(Layer.provide(noHttp)))),

@@ -12,10 +12,9 @@
  * in pieces, each piece keeping the end of the one before it so a match across the cut is found
  * once, and so one huge line never piles up in memory.
  */
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-
-import * as Bounded from "#fibers/Bounded.ts";
 
 export interface Match {
   /** 1-based line of the match's first byte. */

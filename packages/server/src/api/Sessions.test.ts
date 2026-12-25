@@ -3,10 +3,10 @@ import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import { ADMIN } from "#access/TestAccess.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
@@ -34,7 +34,7 @@ const Metadata = Schema.Struct({
 /** Where each stored session signed in from, straight from SQLite. */
 const metadata = Effect.flatMap(ReadDb, (readDb) =>
   readDb.read(
-    SqlClient.SqlClient.use((sql) =>
+    ReadSql.use((sql) =>
       sql`SELECT id, user_agent, ip FROM session`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Metadata))),
       ),

@@ -1,11 +1,3 @@
-/*
- * Callout layout (ui/Callout.tsx over ui/reui/alert.tsx). Both layouts keep the icon and the text
- * together in a lead group, so the icon stays on the text's first line however the rest wraps.
- *
- * A block callout is its own container: the lead, then the actions below it, indented to the text.
- * Once it is 36rem wide, up to two actions sit beside the lead, and the shorter of the two is
- * centred on the other; narrower, or with more actions, they wrap below it.
- */
 @layer components {
   [data-slot="alert-lead"] > svg {
     color: var(--alert-ink);

@@ -12,14 +12,14 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
-import { StoreBusy } from "./Errors.ts";
 import { WAL_SIZE_LIMIT_BYTES } from "./Schema.ts";
+import { StoreBusy } from "./StoreErrors.ts";
 import * as TestStore from "./TestStore.ts";
 import { WriteDb } from "./WriteDb.ts";
+import { WriteSql } from "./WriteSql.ts";
 
 const { addOrganisation, durable } = TestStore;
 const decodePageCount = Schema.decodeUnknownEffect(Schema.Tuple([Schema.Tuple([Schema.Int])]));
@@ -135,7 +135,7 @@ layer(TestStore.platform, { buildPerTest: true, concurrent: true })("store durab
           const commits = yield* CommitCoordinator;
           // One transaction larger than the limit grows the log past it.
           yield* commits.commit(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               Effect.andThen(
                 sql.unsafe("CREATE TABLE bulk (payload BLOB)"),
                 sql.unsafe(`INSERT INTO bulk VALUES (zeroblob(${WAL_SIZE_LIMIT_BYTES + 4096}))`),

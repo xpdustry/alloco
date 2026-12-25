@@ -6,7 +6,7 @@
  * - Preflight refuses databases migrated by a newer build.
  * - Soft-deleted/revoked rows stay for history; enforce active uniqueness with partial indexes.
  */
-import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
+import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 
 import * as Migration0001 from "./migrations/0001_schema.ts";
 import * as Migration0002 from "./migrations/0002_node_permissions.ts";

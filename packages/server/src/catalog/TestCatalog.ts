@@ -1,4 +1,5 @@
 import type { Access, Gateway, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -10,31 +11,30 @@ import * as Redacted from "effect/Redacted";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import { Authorizer } from "#access/Authorizer.ts";
-import { Organisations } from "#access/Organisations.ts";
+import { Organisations } from "#access/OrganisationService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ALLOCO_PORT, BUDGET, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
-import * as EventBus from "#events/EventBus.ts";
-import type * as CaddySync from "#gateway/CaddySync.ts";
-import * as FakeCaddy from "#gateway/FakeCaddy.ts";
-import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
-import * as TestCloudflare from "#gateway/TestCloudflare.ts";
+import type * as CaddySync from "#domains/CaddySync.ts";
+import * as DnsCheck from "#domains/DnsCheck.ts";
+import { Domains } from "#domains/DomainService.ts";
+import * as DomainsLayer from "#domains/DomainsLayer.ts";
+import * as FakeCaddy from "#domains/FakeCaddy.ts";
+import * as FakeCloudflareDns from "#domains/FakeCloudflareDns.ts";
+import * as NodeIdentity from "#domains/NodeIdentity.ts";
+import * as TestCloudflare from "#domains/TestCloudflare.ts";
 import * as CommitHooks from "#store/CommitHooks.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as CatalogLayer from "./CatalogLayer.ts";
-import * as DnsCheck from "./DnsCheck.ts";
-import { Domains } from "./Domains.ts";
-import * as GatewayLayer from "./GatewayLayer.ts";
 import * as HostPorts from "./HostPorts.ts";
-import { Integrations } from "./Integrations.ts";
-import * as NodeIdentity from "./NodeIdentity.ts";
-import { Projects } from "./Projects.ts";
+import { Integrations } from "./IntegrationService.ts";
+import { Projects } from "./ProjectService.ts";
 import * as TestHostPorts from "./TestHostPorts.ts";
 import * as TestProjectNetworks from "./TestProjectNetworks.ts";
 import { fetchUnit } from "./UnitRows.ts";
-import { retireUnit, Units } from "./Units.ts";
+import { retireUnit, Units } from "./UnitService.ts";
 
 export const NODE_IP = "203.0.113.7";
 export const NODE_NAME = "test-node";
@@ -109,7 +109,7 @@ export const gateway = (options: {
   readonly checkEvery?: Duration.Duration | null;
   readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
 }) =>
-  GatewayLayer.layer({
+  DomainsLayer.layer({
     adminSocket: options.adminSocket,
     panelPort: options.panelPort,
     cloudflareEvery: null,

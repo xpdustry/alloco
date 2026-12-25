@@ -3,7 +3,7 @@
 The README's screenshot, made from the panel itself.
 
 ```sh
-pnpm screenshots
+bun run screenshots
 ```
 
 It builds the panel, serves it from the fake node with the showcase seed (an organisation shaped
@@ -16,6 +16,6 @@ writing months of history.
 - `print.ts` draws the Imprimé print with the inks it reads from the panel's styles.
 - `phone.ts` draws the phone frame.
 
-Playwright's Chromium is used by default (`pnpm --filter @alloco/marketing exec playwright install
+Playwright's Chromium is used by default (`bun run --filter @alloco/marketing playwright install
 chromium`). Where it won't run, point `CHROMIUM` at a system Chromium. `ALLOCO_PORT` moves the
 fake node off 4199.

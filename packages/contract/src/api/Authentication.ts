@@ -1,14 +1,11 @@
-/** `/v1` authentication: a `Bearer` agent token or the panel's session cookie. */
 import * as Context from "effect/Context";
 import { HttpApiMiddleware, HttpApiSecurity } from "effect/http-api";
 
 import { Unauthenticated } from "../Errors.ts";
 import type * as Ids from "../Ids.ts";
 
-/** `HttpOnly` cookie name for browser sessions. */
 export const SESSION_COOKIE = "alloco_session";
 
-/** Request credential; holder details and permissions are loaded fresh on every request. */
 export type Principal =
   | { readonly kind: "session"; readonly id: Ids.SessionId }
   | { readonly kind: "token"; readonly id: Ids.TokenId };

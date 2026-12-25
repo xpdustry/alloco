@@ -2,12 +2,11 @@
  * The node an update leaves behind restarts `always` on every path it finishes: host tooling that
  * set it to `no` meanwhile would otherwise leave the node down after the next crash or reboot.
  */
+import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-
-import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
 
 import {
   DEADLINE_SECONDS,
@@ -73,7 +72,7 @@ describe("the node an update leaves", () => {
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
       node.script.newNode = "down";
-      // Docker refuses to update a container between two of its policy's starts.
+      // The engine refuses to update a container between two of its policy's starts.
       node.script.crashLoop = true;
       yield* finishedAt("rolled_back");
       const containers = yield* FakeSelfContainersControl;

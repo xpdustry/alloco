@@ -1,53 +1,45 @@
-/** Endpoint group for Node People, System, and Logs: accounts, `alloco.db` backups, node state, updates, and server logs. */
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Ids from "../Ids.ts";
 import * as System from "../System.ts";
 import { Authentication } from "./Authentication.ts";
-import { Query, Refusals, UpstreamRefusals, created, removed } from "./Endpoints.ts";
+import { Query, SharedRefusals, UpstreamRefusals, created, removed } from "./Endpoints.ts";
 
 const PersonParams = { personId: Ids.PersonId };
 
-/**
- * The node's own endpoints: people take Access on the `node` scope, the rest the Node category
- * there, for a person and for a token alike. Backup routes return `unavailable` when the backup
- * directory is inaccessible.
- */
 export class SystemGroup extends HttpApiGroup.make("system")
   .add(
     HttpApiEndpoint.get("listPeople", "/people", {
       success: System.PersonList,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("createPerson", "/people", {
       payload: System.PersonCreate,
       success: created(System.Person),
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.patch("updatePerson", "/people/:personId", {
       params: PersonParams,
       payload: System.PersonUpdate,
       success: System.Person,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("resetPassword", "/people/:personId/reset-password", {
       params: PersonParams,
       payload: System.PasswordReset,
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
-    // The caller's session sees the node as this person, read-only, until `DELETE /me/view` or an
-    // hour passes.
     HttpApiEndpoint.post("viewAsPerson", "/people/:personId/view", {
       params: PersonParams,
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.delete("revokePersonSessions", "/people/:personId/sessions", {
       params: PersonParams,
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getSystem", "/system/status", {
       success: System.SystemStatus,
@@ -55,7 +47,7 @@ export class SystemGroup extends HttpApiGroup.make("system")
     }),
     HttpApiEndpoint.get("getSystemUpdate", "/system/update", {
       success: System.SystemUpdateStatus,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("checkSystemUpdate", "/system/update/check", {
       success: System.SystemUpdateStatus,
@@ -72,60 +64,63 @@ export class SystemGroup extends HttpApiGroup.make("system")
     }),
     HttpApiEndpoint.get("getNodeSettings", "/system/settings", {
       success: System.NodeSettings,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.patch("updateNodeSettings", "/system/settings", {
       payload: System.NodeSettingsUpdate,
       success: System.NodeSettings,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("readSystemLogs", "/system/logs", {
       query: {
         limit: Schema.optional(
-          Query.logLimit.annotate({ description: "Lines a page holds: 100 unless asked." }),
+          Query.logLimit.annotate({
+            description: "Maximum lines returned per page. Defaults to 100.",
+          }),
         ),
         levels: Schema.optional(
           Query.logLevels.annotate({
-            description: "The severity buckets kept, as `INFO,WARN`: every one unless asked.",
+            description:
+              "Comma-separated severity buckets to include (for example `INFO,WARN`). Defaults to all.",
           }),
         ),
         search: Schema.optional(
           Schema.String.annotate({
             description:
-              "Kept only where the line's message, annotations, cause or text holds it, case aside.",
+              "Case-insensitive substring matched against log message, annotations, cause, or raw line.",
           }),
         ),
         before: Schema.optional(System.SystemLogCursor),
       },
       success: System.SystemLogsResponse,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getBuildSettings", "/system/builds", {
       success: System.RevisedBuildSettings,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.put("updateBuildSettings", "/system/builds", {
       payload: System.RevisedBuildSettings,
       success: System.RevisedBuildSettings,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getStartSettings", "/system/starts", {
       success: System.RevisedStartSettings,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.put("updateStartSettings", "/system/starts", {
       payload: System.RevisedStartSettings,
       success: System.RevisedStartSettings,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getDockerHubCredential", "/system/registry/docker-hub", {
       success: System.DockerHubCredential,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.put("updateDockerHubCredential", "/system/registry/docker-hub", {
       payload: System.DockerHubCredentialUpdate,
       success: System.DockerHubCredential,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("listSystemBackups", "/system/backups", {
       success: System.SystemBackupList,

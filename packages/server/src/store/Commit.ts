@@ -1,4 +1,8 @@
 import type { Events } from "@alloco/contract";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+import * as TxScope from "@alloco/core/locks/TxScope.ts";
+import * as Metrics from "@alloco/core/observability/Metrics.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -8,14 +12,10 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
-
-import * as Lease from "#locks/Lease.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
-import * as TxScope from "#locks/TxScope.ts";
-import * as Metrics from "#observability/Metrics.ts";
 
 import { CommitHooks } from "./CommitHooks.ts";
+import { Failpoints } from "./Failpoints.ts";
+import * as Rows from "./Rows.ts";
 import {
   FailpointTriggered,
   mapSqlError,
@@ -25,10 +25,9 @@ import {
   StoreFull,
   type StoreFailure,
   type WithoutSqlError,
-} from "./Errors.ts";
-import { Failpoints } from "./Failpoints.ts";
-import * as Rows from "./Rows.ts";
+} from "./StoreErrors.ts";
 import { WriteDb } from "./WriteDb.ts";
+import { type Tx, provideSql } from "./WriteSql.ts";
 
 /** Return value of a commit body; applied to memory and subscribers only after SQLite commits. */
 interface CommitOutcome<A> {
@@ -40,12 +39,12 @@ interface CommitOutcome<A> {
 
 export type CommitFailure = StoreFailure | FailpointTriggered;
 
-export type CommitBody<A, E> = Effect.Effect<CommitOutcome<A>, E, SqlClient.SqlClient>;
+export type CommitBody<A, E> = Effect.Effect<CommitOutcome<A>, E, Tx>;
 
 interface Shape {
   /**
-   * Runs `body` uninterruptibly in the single SQLite write transaction. `body` must be idempotent
-   * across `SQLITE_BUSY` retries, must not nest commits, and only receives `SqlClient`.
+   * Runs `body` uninterruptibly in the single SQLite write transaction.
+   * `body` must be idempotent across `SQLITE_BUSY` retries.
    */
   readonly commit: <A, E>(
     body: CommitBody<A, E>,
@@ -101,6 +100,7 @@ const make = Effect.gen(function* () {
   /** Closed just before `COMMIT` and reopened after commit hooks publish events. */
   const publication = Latch.makeUnsafe(true);
   const sql = writeDb.sql;
+  const inTransaction = provideSql(sql);
   let refused: Option.Option<string> = Option.none();
   const noteRefusal = (error: unknown) =>
     Effect.sync(() => {
@@ -131,7 +131,7 @@ const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const outcome = yield* body.pipe(
-            Effect.provideService(SqlClient.SqlClient, sql),
+            inTransaction,
             TxScope.insideWriteTx,
             refineSqlError("commit"),
           );

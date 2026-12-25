@@ -1,0 +1,224 @@
+import { Events, type Ids } from "@alloco/contract";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import { Sse } from "effect/encoding";
+import { HttpClient } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { Query } from "effect/ui";
+
+import { problemOf } from "../ui/problem.ts";
+import { changeOf } from "./changes.ts";
+import { CursorSync } from "./CursorSync.ts";
+import { eyesOf, GetMe } from "./session.ts";
+import { SessionClient } from "./SessionApi.ts";
+
+export const Liveness = Schema.Struct({
+  state: Schema.Literals(["connecting", "live", "reconnecting", "updating", "offline"]),
+  since: Schema.NullOr(Schema.Finite),
+});
+export type Liveness = typeof Liveness.Type;
+
+export const CONNECTING: Liveness = { state: "connecting", since: null };
+const LIVE: Liveness = { state: "live", since: null };
+
+/** The node sends a heartbeat every 15 seconds. */
+const SILENCE = Duration.seconds(40);
+const CONNECT = Duration.seconds(10);
+
+const FIRST_WAIT = Duration.seconds(1);
+const LONGEST_WAIT = Duration.seconds(30);
+const STEADY = Duration.seconds(15);
+
+/** The updater's own budget. After it, the node is down rather than updating. */
+const UPDATE_BUDGET = Duration.minutes(3);
+const UPDATE_WAIT = Duration.seconds(1);
+
+const isOffline = Effect.sync(() => globalThis.navigator.onLine === false);
+
+const backOnline = Effect.callback<void>((resume) => {
+  const onOnline = () => resume(Effect.void);
+  globalThis.addEventListener("online", onOnline, { once: true });
+  return Effect.sync(() => globalThis.removeEventListener("online", onOnline));
+});
+
+/** A connection from before the network went or came back, or from a page kept for Back, may be dead without saying so. */
+const mayBeDead = Effect.callback<void>((resume) => {
+  const listening = new AbortController();
+  for (const change of ["online", "offline"])
+    globalThis.addEventListener(change, () => resume(Effect.void), listening);
+  globalThis.addEventListener(
+    "pageshow",
+    ({ persisted }) => {
+      if (persisted) resume(Effect.void);
+    },
+    listening,
+  );
+  return Effect.sync(() => listening.abort());
+});
+
+const waitBefore = (attempt: number) =>
+  Duration.min(Duration.times(FIRST_WAIT, 2 ** (attempt - 1)), LONGEST_WAIT);
+
+export type Reading = (typeof Events.UnitMetricsEvent.Type)["data"] & {
+  readonly unitId: Ids.UnitId;
+};
+
+// A newer node may send an event type that this panel does not know.
+const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Events.Event));
+
+class StreamEnded extends Schema.TaggedError<StreamEnded>()("StreamEnded", {}) {}
+
+class StreamReset extends Schema.TaggedError<StreamReset>()("StreamReset", {}) {}
+
+export class LiveEvents extends Context.Service<
+  LiveEvents,
+  {
+    readonly follow: Stream.Stream<Liveness>;
+    readonly readings: Stream.Stream<Reading>;
+  }
+>()("panel/LiveEvents") {
+  static readonly layer = Layer.effect(
+    LiveEvents,
+    Effect.gen(function* () {
+      const http = yield* Effect.map(HttpClient.HttpClient, HttpClient.filterStatusOk);
+      const client = yield* SessionClient;
+      const cache = yield* Query.Cache;
+      const sync = yield* CursorSync;
+      const readings = yield* PubSub.sliding<Reading>(1024);
+      const build = yield* Ref.make<string | null>(null);
+      const cursor = yield* Ref.make<string | null>(null);
+      const announced = yield* Ref.make<number | null>(null);
+      const cutAt = yield* Ref.make<number | null>(null);
+
+      const viewer = yield* Effect.context<GetMe | Query.Cache>();
+      const eyes = yield* Ref.make<string | null>(null);
+      const identify = cache
+        .invalidate(GetMe)
+        .pipe(
+          Effect.andThen(GetMe.get({})),
+          Effect.timeout(CONNECT),
+          Effect.provideContext(viewer),
+        );
+
+      const startOver = Effect.fn("LiveEvents.startOver")(function* (buildId: string) {
+        const loaded = yield* Ref.getAndSet(build, buildId);
+        if (loaded !== null && loaded !== buildId)
+          yield* Effect.sync(() => globalThis.location.reload());
+        const me = yield* client.auth.me();
+        const before = yield* Ref.getAndSet(eyes, eyesOf(me));
+        if (before !== null && before !== eyesOf(me)) {
+          yield* cache.invalidate(GetMe);
+          return yield* Effect.never;
+        }
+        yield* sync.reopen(me.cursor);
+        yield* Ref.set(cursor, me.cursor);
+        return yield* StreamReset.make();
+      });
+
+      const receive = Effect.fn("LiveEvents.receive")(function* (event: Events.Event) {
+        if (event.type === "node.updating") {
+          const now = yield* Clock.currentTimeMillis;
+          return yield* Ref.set(announced, now);
+        }
+        if (event.type === "reset") return yield* startOver(event.data.buildId);
+        if (event.type === "unit.metrics")
+          return yield* PubSub.publish(readings, { ...event.data, unitId: event.resourceId });
+        yield* sync.advance(event.id, changeOf(event));
+        return yield* Ref.set(cursor, event.id);
+      });
+
+      const connection = Effect.fn("LiveEvents.connection")(function* (
+        tell: (state: Liveness) => Effect.Effect<unknown>,
+        again: boolean,
+      ) {
+        if (again) yield* identify;
+        else
+          yield* GetMe.get({}).pipe(
+            Effect.provideContext(viewer),
+            Effect.flatMap((me) => Ref.set(eyes, eyesOf(me))),
+            Effect.ignore,
+          );
+        const after = (yield* Ref.get(cursor)) ?? (yield* sync.oldest);
+        const response = yield* http
+          .get("/v1/events", { urlParams: { scope: "all", ...(after === null ? {} : { after }) } })
+          .pipe(Effect.timeout(CONNECT));
+        yield* Ref.set(announced, null);
+        yield* Ref.set(cutAt, null);
+        yield* tell(LIVE);
+        yield* sync.retryUnread;
+        yield* response.stream.pipe(
+          Stream.timeoutOrElse({
+            duration: SILENCE,
+            orElse: () => Stream.fail(StreamEnded.make()),
+          }),
+          Stream.decodeText,
+          Stream.pipeThroughChannel(Sse.decode()),
+          Stream.map(({ data }) => Option.toArray(decodeEvent(data))),
+          Stream.flattenIterable,
+          Stream.runForEach((event) => receive(event)),
+          Effect.raceFirst(mayBeDead),
+        );
+        return yield* StreamEnded.make();
+      });
+
+      const refused = (status: number) =>
+        status === 401 ? cache.invalidate(GetMe) : sync.retryAll;
+
+      const cut = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const since = yield* Ref.updateAndGet(cutAt, (at) => at ?? now);
+        if (yield* isOffline) return { state: "offline", since } as const;
+        const at = yield* Ref.get(announced);
+        return at !== null && now - at < Duration.toMillis(UPDATE_BUDGET)
+          ? ({ state: "updating", since } as const)
+          : ({ state: "reconnecting", since } as const);
+      });
+
+      const follow = Effect.fn("LiveEvents.follow")(function* (
+        tell: (state: Liveness) => Effect.Effect<unknown>,
+      ) {
+        let attempt = 0;
+        let again = false;
+        while (true) {
+          const opened = yield* Clock.currentTimeMillis;
+          const error = yield* Effect.flip(connection(tell, again));
+          again = true;
+          const lasted = (yield* Clock.currentTimeMillis) - opened;
+          attempt = lasted >= Duration.toMillis(STEADY) ? 1 : attempt + 1;
+          // The node answers a cursor it cannot replay with a reset, then ends the stream.
+          if (error._tag === "StreamReset" && attempt === 1) continue;
+          const now = yield* cut;
+          yield* tell(now);
+          const { status } = problemOf(error);
+          if (status === 401 || status === 403) {
+            yield* refused(status);
+            yield* Effect.sleep(LONGEST_WAIT);
+          } else
+            yield* Effect.race(
+              Effect.sleep(
+                now.state === "offline"
+                  ? LONGEST_WAIT
+                  : now.state === "updating"
+                    ? UPDATE_WAIT
+                    : waitBefore(attempt),
+              ),
+              backOnline,
+            );
+        }
+      });
+
+      return LiveEvents.of({
+        follow: Stream.callback((states) => follow((state) => Queue.offer(states, state))),
+        readings: Stream.fromPubSub(readings),
+      });
+    }),
+  );
+}

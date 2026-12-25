@@ -1,6 +1,5 @@
-import { Terminal } from "@alloco/contract/pure";
-import Anser from "anser";
-import type { CSSProperties } from "react";
+import { Terminal } from "@alloco/contract";
+import * as Anser from "anser";
 
 import { cn } from "../ui/cn.ts";
 
@@ -87,10 +86,15 @@ const paintOf = (
   return className === undefined ? null : { className };
 };
 
+interface AnsiStyle {
+  readonly color?: string;
+  readonly backgroundColor?: string;
+}
+
 export interface AnsiSpan {
   readonly text: string;
   readonly className: string;
-  readonly style: CSSProperties | undefined;
+  readonly style: AnsiStyle | undefined;
 }
 
 const decorationClasses = (decorations: ReadonlyArray<string>) => {
@@ -106,7 +110,7 @@ const decorationClasses = (decorations: ReadonlyArray<string>) => {
 const spanOf = (entry: Anser.AnserJsonEntry): AnsiSpan => {
   const fg = paintOf(entry.fg, entry.fg_truecolor, FOREGROUNDS);
   const bg = paintOf(entry.bg, entry.bg_truecolor, BACKGROUNDS);
-  const style: CSSProperties = {
+  const style: AnsiStyle = {
     ...(fg !== null && "color" in fg ? { color: fg.color } : {}),
     ...(bg !== null && "color" in bg ? { backgroundColor: bg.color } : {}),
   };
@@ -125,7 +129,8 @@ const spanOf = (entry: Anser.AnserJsonEntry): AnsiSpan => {
 export const ansiSpans = (line: string): ReadonlyArray<AnsiSpan> => {
   const text = Terminal.keepStyles(line);
   if (!text.includes(ESC)) return [{ text, className: "", style: undefined }];
-  return Anser.ansiToJson(text, { use_classes: true, remove_empty: true })
+  return Anser.default
+    .ansiToJson(text, { use_classes: true, remove_empty: true })
     .map(spanOf)
     .filter((span) => span.text !== "");
 };

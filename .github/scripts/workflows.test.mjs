@@ -6,13 +6,15 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
+import { incremental, matrices, outputs, plan, recipeShards } from "./plan-ci.mjs";
 import {
   canShareEngine,
-  requiresGateway,
-} from "../../packages/server/src/app/docker-labs/DindPlan.ts";
-import { incremental, matrices, outputs, plan } from "./plan-ci.mjs";
-import { planRecipeShards, RECIPE_SUFFIX, recipeShards } from "./recipes.mjs";
-import { dindShards, labArgs, labShards } from "./run-selected.mjs";
+  LAB_SUFFIX,
+  labRuns,
+  packLabs,
+  packRecipes,
+  RECIPE_SUFFIX,
+} from "./run-selected.mjs";
 
 const { parse } = NodeModule.createRequire(
   new URL("../../packages/server/package.json", import.meta.url),
@@ -104,7 +106,7 @@ await NodeTest.test("Check blocks failures and unexpected skips including a fail
   const { jobs } = workflow("ci");
   const check = jobs.check;
   NodeAssert.match(check.if, /!cancelled\(\)/u);
-  const gates = { unit: "unit", deep: "deep", root: "root", browser: "smoke", labs: "docker" };
+  const gates = { unit: "unit", deep: "deep", root: "root", browser: "smoke", labs: "run_labs" };
   const plan = { check_mode: "full", image_alloco: "true", image_gateway: "false" };
   const needs = Object.fromEntries(check.needs.map((name) => [name, { result: "success" }]));
   needs.plan.outputs = plan;
@@ -187,7 +189,7 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
     const marker = job.steps.find(
       (step) => step.name === "Full suite at ${{ needs.plan.outputs.checkpoint }}",
     );
-    NodeAssert.match(marker.run, key === "labs" ? /run-selected.mjs docker/u : /^pnpm test/u);
+    NodeAssert.match(marker.run, key === "labs" ? /run-selected.mjs labs/u : /^bun run test/u);
     if (key !== "deep") {
       const field = (key === "labs" ? "lab" : key) + "_shards";
       NodeAssert.equal(
@@ -206,12 +208,12 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
       NodeAssert.equal(selected.env.FILTERS, "${{ needs.plan.outputs." + field + " }}");
       NodeAssert.equal(
         selected.run,
-        "node .github/scripts/run-selected.mjs " + (key === "unit" ? "unit" : "docker"),
+        "bun .github/scripts/run-selected.mjs " + (key === "unit" ? "unit" : "labs"),
       );
     }
     NodeAssert.ok(jobs.check.needs.includes(key));
   }
-  NodeAssert.deepEqual(jobs.docker.needs, ["plan", "labs"]);
+  NodeAssert.deepEqual(jobs["labs-result"].needs, ["plan", "labs"]);
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
   NodeAssert.deepEqual(matrices(plan([])), {
     unit_shards: ["1/3", "2/3", "3/3"],
@@ -219,10 +221,7 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
     lab_shards: ["1/5", "2/5", "3/5", "4/5", "5/5"],
   });
   const selected = matrices(
-    plan([
-      "packages/server/src/cli/api/Exit.test.ts",
-      "packages/server/src/app/docker-labs/VolumeTrees.ts",
-    ]),
+    plan(["packages/cli/src/CliErrors.test.ts", "packages/labs/src/containerd/VolumeTrees.ts"]),
   );
   NodeAssert.deepEqual(selected.unit_shards, ["selected"]);
   NodeAssert.deepEqual(selected.lab_shards, ["selected"]);
@@ -255,7 +254,8 @@ await NodeTest.test("the names GitHub reports unlock reuse only with every shard
 
 await NodeTest.test("invalid shard names and filters fail before starting a test runner", () => {
   for (const [args, filters] of [
-    [["docker", "3/2"], ["should-not-run"]],
+    [["labs", "3/2"], ["should-not-run"]],
+    [["recipes", "4/3"], ["should-not-run"]],
     [["unit"], ["--passWithNoTests"]],
     [["unit"], []],
     [["unknown"], ["test.ts"]],
@@ -271,76 +271,89 @@ await NodeTest.test("invalid shard names and filters fail before starting a test
     NodeAssert.equal(attempt.status, 1);
     NodeAssert.match(
       attempt.stderr,
-      /Error: (?:Invalid test suite|Missing or invalid test filters)/u,
+      /error: (?:Invalid test suite|Missing or invalid test filters)/u,
     );
   }
 });
 
-await NodeTest.test("hosted shards cover every lab once and keep exclusive files serial", () => {
-  const shards = labShards();
+await NodeTest.test("hosted shards cover every lab once", () => {
+  const shards = packLabs();
   NodeAssert.equal(shards.length, 5);
-  // Hosted runners can hold 443 themselves, so every lab that needs a gateway runs in DinD.
+  NodeAssert.ok(shards.every((files) => files.length > 0));
+  const labs = Array.from(NodeFS.globSync(`packages/labs/src/containerd/*${LAB_SUFFIX}`));
   NodeAssert.deepEqual(
-    shards
-      .slice(-2)
-      .map((files) => files.map((file) => NodePath.basename(file, ".docker.test.ts"))),
-    [["InstallDrill"], ["Gateway", "GatewayFence", "Hardening"]],
+    shards.flat().toSorted((a, b) => a.localeCompare(b)),
+    labs.toSorted((a, b) => a.localeCompare(b)),
   );
-  const labs = Array.from(NodeFS.globSync("packages/server/src/**/*.docker.test.ts"));
-  NodeAssert.deepEqual(shards.flat().sort(), labs.sort());
-  const unclassified = labs.filter((file) => !canShareEngine(file) && !requiresGateway(file));
-  NodeAssert.deepEqual(
-    unclassified.map((file) => NodePath.basename(file, ".docker.test.ts")).sort(),
-    ["Exec", "Wake"],
-    "Add a new lab to SHARED or GATEWAYS in DindPlan.ts, or here if it needs its own engine but no gateway",
+  for (const files of shards) NodeAssert.equal(new Set(files.map(canShareEngine)).size, 1);
+});
+
+await NodeTest.test("a lab that changes containerd for the whole host never shares it", () => {
+  const labs = NodeFS.globSync(`packages/labs/src/containerd/*${LAB_SUFFIX}`);
+  const disruptive = labs.filter((file) =>
+    /restartContainerd|systemctl|buildCheckoutImage/u.test(NodeFS.readFileSync(file, "utf8")),
   );
-  for (const files of shards.slice(0, 2)) {
-    NodeAssert.deepEqual(labArgs(files), ["--fileParallelism", "--maxWorkers=4", ...files]);
-  }
-  for (const files of shards.slice(2)) NodeAssert.deepEqual(labArgs(files), files);
-  for (const name of ["Wake", "InstallDrill", "Gateway", "New"]) {
-    const pair = [name + ".docker.test.ts", "Runs.docker.test.ts"];
-    NodeAssert.deepEqual(labArgs(pair), pair);
+  NodeAssert.ok(disruptive.length >= 3);
+  NodeAssert.deepEqual(disruptive.filter(canShareEngine), []);
+});
+
+await NodeTest.test("selected labs run in parallel first, then the ones that need the host", () => {
+  const dir = "packages/labs/src/containerd/";
+  const [gateway, wake, unlisted] = ["Gateway", "Wake", "Unlisted"].map(
+    (name) => dir + name + LAB_SUFFIX,
+  );
+  const parallel = ["--fileParallelism", "--maxWorkers=4", gateway];
+  NodeAssert.deepEqual(labRuns([wake, gateway, unlisted]), [
+    parallel,
+    ["--no-file-parallelism", wake, unlisted],
+  ]);
+  NodeAssert.deepEqual(labRuns([gateway]), [parallel]);
+  const restart = dir + "Gateway.restart" + LAB_SUFFIX;
+  NodeAssert.deepEqual(labRuns([restart]), [["--no-file-parallelism", restart]]);
+});
+
+await NodeTest.test("each job that provisions containerd restores its downloads first", () => {
+  const jobs = [workflow("ci").jobs.labs, workflow("recipes").jobs.recipes];
+  for (const { steps } of jobs) {
+    const restore = steps.findIndex((step) => step.with?.path === "/var/cache/alloco-provision");
+    const provision = steps.findIndex((step) => step.run?.includes("provision.sh"));
+    NodeAssert.ok(restore >= 0 && restore < provision);
+    NodeAssert.equal(
+      steps[restore - 1].run,
+      'sudo install -d -o "$USER" /var/cache/alloco-provision',
+    );
+    NodeAssert.match(steps[restore].uses, /^actions\/cache@[0-9a-f]{40}$/u);
+    NodeAssert.match(steps[restore].with.key, /runner\.arch.*hashFiles\('.*provision\.sh'\)/u);
   }
 });
 
-await NodeTest.test("gateway labs get a nested engine on every DinD shard", () => {
-  const { steps } = workflow("ci").jobs.labs;
-  const prepare = steps.find((step) => step.id === "prepare");
-  NodeAssert.equal(
-    steps.find((step) => step.name === "Warm Docker-in-Docker").if,
-    dindShards.map((shard) => `matrix.shard == '${shard}'`).join(" || "),
-  );
-  for (const shard of dindShards) {
-    NodeAssert.ok(prepare.run.includes(`"\${{ matrix.shard }}" != "${shard}"`));
-  }
-});
-
-await NodeTest.test("host labs refuse a persistent runner before invoking sudo", () => {
-  const attempt = NodeChildProcess.spawnSync(
-    NodeProcess.execPath,
-    [".github/scripts/run-selected.mjs", "docker"],
-    {
-      env: {
-        ...NodeProcess.env,
-        RUNNER_ENVIRONMENT: "self-hosted",
-        FILTERS: '["Wake.docker.test.ts"]',
+await NodeTest.test("labs and recipes refuse a persistent runner before invoking sudo", () => {
+  for (const args of [["labs"], ["labs", "1/5"], ["recipes", "1/3"]]) {
+    const attempt = NodeChildProcess.spawnSync(
+      NodeProcess.execPath,
+      [".github/scripts/run-selected.mjs", ...args],
+      {
+        env: {
+          ...NodeProcess.env,
+          RUNNER_ENVIRONMENT: "self-hosted",
+          FILTERS: '["Wake.containerd.test.ts"]',
+        },
+        encoding: "utf8",
       },
-      encoding: "utf8",
-    },
-  );
-  NodeAssert.equal(attempt.status, 1);
-  NodeAssert.match(attempt.stderr, /Expected a hosted runner/u);
+    );
+    NodeAssert.equal(attempt.status, 1);
+    NodeAssert.match(attempt.stderr, /Expected a hosted runner/u);
+  }
 });
 
 await NodeTest.test("stable browser and lab gates require the entire matrix to succeed", () => {
   const { jobs } = workflow("ci");
-  for (const [gate, matrix] of [
-    ["smoke", "browser"],
-    ["docker", "labs"],
+  for (const [gate, output, matrix] of [
+    ["smoke", "smoke", "browser"],
+    ["labs-result", "run_labs", "labs"],
   ]) {
     const job = jobs[gate];
-    NodeAssert.equal(job.if, "${{ !cancelled() && needs.plan.outputs." + gate + " == 'true' }}");
+    NodeAssert.equal(job.if, "${{ !cancelled() && needs.plan.outputs." + output + " == 'true' }}");
     for (const result of ["success", "skipped", "cancelled", "failure"]) {
       const script = job.steps[0].run.replace("${{ needs." + matrix + ".result }}", result);
       NodeAssert.equal(
@@ -354,9 +367,9 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
 await NodeTest.test("recipe shards cover every recipe test file and every shipped recipe", () => {
   const { recipes } = workflow("recipes").jobs;
   NodeAssert.deepEqual(recipes.strategy.matrix.shard, recipeShards);
-  const shards = planRecipeShards();
+  const shards = packRecipes();
   NodeAssert.equal(shards.length, recipeShards.length);
-  const files = Array.from(NodeFS.globSync(`packages/server/src/**/*${RECIPE_SUFFIX}`));
+  const files = Array.from(NodeFS.globSync(`packages/labs/src/containerd/*${RECIPE_SUFFIX}`));
   NodeAssert.deepEqual(
     shards.flat().toSorted((a, b) => a.localeCompare(b)),
     files.toSorted((a, b) => a.localeCompare(b)),
@@ -372,42 +385,10 @@ await NodeTest.test("recipe shards cover every recipe test file and every shippe
   }
 });
 
-await NodeTest.test(
-  "recipe helper rejects invalid shards and persistent runners before sudo",
-  () => {
-    for (const args of [
-      ["unknown", "1/3"],
-      ["prepare", "4/3"],
-      ["run", "bad"],
-    ]) {
-      const attempt = NodeChildProcess.spawnSync(
-        NodeProcess.execPath,
-        [".github/scripts/recipes.mjs", ...args],
-        { encoding: "utf8" },
-      );
-      NodeAssert.equal(attempt.status, 1);
-      NodeAssert.match(
-        attempt.stderr,
-        /Error: (?:Invalid recipe command|Missing or invalid recipe shard)/u,
-      );
-    }
-    const persistent = NodeChildProcess.spawnSync(
-      NodeProcess.execPath,
-      [".github/scripts/recipes.mjs", "run", "1/3"],
-      {
-        env: { ...NodeProcess.env, RUNNER_ENVIRONMENT: "self-hosted" },
-        encoding: "utf8",
-      },
-    );
-    NodeAssert.equal(persistent.status, 1);
-    NodeAssert.match(persistent.stderr, /Expected a hosted runner/u);
-  },
-);
-
 await NodeTest.test("every Docker job pulls Docker Hub images through the mirror", () => {
   const jobs = ["ci", "recipes", "release"].flatMap((name) => Object.values(workflow(name).jobs));
   const docker = jobs.filter((job) => job.steps?.some((step) => step.uses?.startsWith("docker/")));
-  NodeAssert.ok(docker.length >= 4);
+  NodeAssert.ok(docker.length >= 2);
   for (const { steps } of docker) {
     const access = steps.findIndex((step) => step.uses === "./.github/actions/docker-hub");
     const pull = steps.findIndex((step) => /^docker\/(?:setup-buildx|build-push)/u.test(step.uses));
@@ -424,4 +405,17 @@ await NodeTest.test("every Docker job pulls Docker Hub images through the mirror
       );
     }
   }
+});
+
+await NodeTest.test("the labs' containerd pulls Docker Hub images through the mirror", () => {
+  const provision = NodeFS.readFileSync("packages/labs/src/containerd/provision.sh", "utf8");
+  const written = (file) => provision.split(`cat >${file} <<'TOML'\n`)[1]?.split("\nTOML\n")[0];
+  NodeAssert.match(
+    written("/etc/containerd/certs.d/docker.io/hosts.toml") ?? "",
+    /\[host\."https:\/\/mirror\.gcr\.io"\]\n  capabilities = \["pull", "resolve"\]/u,
+  );
+  NodeAssert.match(
+    written("/etc/buildkit/buildkitd.toml") ?? "",
+    /mirrors = \["mirror\.gcr\.io"\]/u,
+  );
 });

@@ -1,0 +1,115 @@
+/**
+ * Quiet and present volumes against the live engine, which runs any container anyone starts over a
+ * volume's directory. alloco never starts a server or a worker on a lost volume, never backs up or
+ * restores beside a container it does not own.
+ */
+import type { Ids } from "@alloco/contract";
+import { Backups } from "@alloco/server/backups/BackupService.ts";
+import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
+import { NodeProbe } from "@alloco/server/system/NodeProbe.ts";
+import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+
+import { unitNamed } from "#TestNode.ts";
+
+import * as Lab from "./Lab.ts";
+
+const echo = Effect.gen(function* () {
+  const scene = yield* Lab.setUp("/data/eula.txt");
+  const unit = yield* Lab.created(scene, Lab.echoGame(scene));
+  const allocation = yield* Lab.allocationOf(scene);
+  return { scene, unit, directory: allocation.directory };
+});
+
+/** Submits an operation and waits for it to end, however it ends. */
+const ran = <E, R>(
+  submit: Effect.Effect<Ids.OperationId | { readonly operationId: Ids.OperationId }, E, R>,
+) =>
+  Effect.flatMap(submit, (submitted) =>
+    Effect.flatMap(OperationRunner, (operationRunner) =>
+      operationRunner.awaitOperation(
+        typeof submitted === "string" ? submitted : submitted.operationId,
+      ),
+    ),
+  );
+
+const listed = (scene: Lab.Scene) =>
+  Effect.flatMap(Backups, (backups) => backups.list(scene.admin, scene.project.id));
+
+layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volumes", (it) => {
+  it.effect(
+    "refuses a volume a hand-made container mounts, then one whose directory someone moved",
+    () =>
+      Lab.live(() =>
+        Effect.gen(function* () {
+          const { scene, unit, directory } = yield* echo;
+          const backups = yield* Backups;
+          const good = yield* ran(backups.backup(scene.admin, scene.volume.id));
+          assert.strictEqual(good.state, "done", good.error ?? "");
+          const [backup] = (yield* listed(scene)).value;
+          assert.isDefined(backup);
+          if (backup === undefined) return;
+
+          // A hand-made container mounts the volume: nothing is backed up, restored or stopped.
+          const handmade = `handmade-${scene.volume.id}`;
+          yield* Lab.byHand(
+            {
+              name: handmade,
+              image: Lab.TOOLS_TAG,
+              mounts: [{ source: directory, target: "/data" }],
+            },
+            ["sleep", "600"],
+          );
+          const blocked = yield* ran(backups.backup(scene.admin, scene.volume.id));
+          assert.strictEqual(blocked.state, "failed");
+          assert.include(blocked.error ?? "", `handmade-${scene.volume.id}`);
+          const refused = yield* ran(
+            backups.restore(scene.admin, backup.id, { keepStopped: false }),
+          );
+          assert.strictEqual(refused.state, "failed");
+          assert.include(refused.error ?? "", `handmade-${scene.volume.id}`);
+          const stillRunning = yield* Lab.runs(handmade);
+          assert.isTrue(stillRunning, "alloco never stops what it does not own");
+          const game = yield* Effect.flatMap(unitNamed(scene, "echo"), Effect.fromOption);
+          assert.strictEqual(game.observedState, "running", "the game was not stopped");
+          yield* Lab.removeByHand(handmade);
+          const restoredBeside = yield* ran(
+            backups.restore(scene.admin, backup.id, { keepStopped: false }),
+          );
+          assert.strictEqual(restoredBeside.state, "done", restoredBeside.error ?? "");
+          const back = yield* Effect.flatMap(unitNamed(scene, "echo"), Effect.fromOption);
+          assert.strictEqual(back.observedState, "running");
+          assert.strictEqual(back.id, unit.id);
+
+          yield* TestLifecycle.stopNow(scene.admin, unit.id);
+          yield* Lab.host("mv", [directory, `${directory}.moved`]);
+          const started = yield* Effect.flip(TestLifecycle.startNow(unit.id));
+          assert.include(started.message, "is lost; it is never recreated empty");
+          const backedUp = yield* ran(backups.backup(scene.admin, scene.volume.id));
+          assert.strictEqual(backedUp.state, "failed");
+          assert.include(backedUp.error ?? "", "is lost; it is never recreated empty");
+          const scheduled = yield* ran(backups.scheduled(scene.volume.id));
+          assert.strictEqual(scheduled.state, "failed");
+          const restored = yield* ran(
+            backups.restore(scene.admin, backup.id, { keepStopped: false }),
+          );
+          assert.strictEqual(restored.state, "failed");
+          const fs = yield* FileSystem.FileSystem;
+          const again = yield* fs.exists(directory);
+          assert.isFalse(again, "alloco made the lost volume again");
+          const report = yield* (yield* NodeProbe).runSystem;
+          const lost = Arr.findFirst(report.checks, (check) => check.id === "lost-volumes");
+          assert.isTrue(Option.isSome(lost));
+          if (Option.isSome(lost)) {
+            assert.strictEqual(lost.value.status, "degraded");
+            assert.include(lost.value.found, scene.volume.id);
+          }
+          yield* Lab.noLockOrderViolations;
+        }),
+      ),
+  );
+});

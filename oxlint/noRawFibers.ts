@@ -67,7 +67,8 @@ const refusing = (options: {
  * fiber makes still joins its trace, which grows until the tracing backend rejects it.
  */
 export const noRawFork = refusing({
-  description: "Fibers start through fibers/Background.ts or fibers/Attached.ts, never a raw fork.",
+  description:
+    "Fibers start through core/fibers/Background.ts or core/fibers/Attached.ts, never a raw fork.",
   members: new Set([
     "Effect.forkChild",
     "Effect.forkDetach",
@@ -81,7 +82,7 @@ export const noRawFork = refusing({
   ]),
   home: /(?:^|\/)fibers\/(?:Attached|Background)\.ts$/u,
   message: (member) =>
-    `Start this fiber with Background (fibers/Background.ts) if it outlives what starts it, or with Attached (fibers/Attached.ts) if it ends with it. ${member} keeps the span it is forked under: everything the fiber ever does would join that trace.`,
+    `Start this fiber with Background (core/fibers/Background.ts) if it outlives what starts it, or with Attached (core/fibers/Attached.ts) if it ends with it. ${member} keeps the span it is forked under: everything the fiber ever does would join that trace.`,
 });
 
 const LOOPS: Readonly<Record<string, string>> = {
@@ -104,11 +105,11 @@ const LOOPS: Readonly<Record<string, string>> = {
 /** A loop inside a span puts every pass it ever makes into that span's trace. */
 export const noRawLoop = refusing({
   description:
-    "Loops, stream handlers and retries run through fibers/Loops.ts or fibers/Bounded.ts, never the raw Effect or Stream ones.",
+    "Loops, stream handlers and retries run through core/fibers/Loops.ts or core/fibers/Bounded.ts, never the raw Effect or Stream ones.",
   members: new Set(Object.keys(LOOPS)),
   home: /(?:^|\/)fibers\/(?:Bounded|Loops)\.ts$/u,
   message: (member) =>
-    `Use ${LOOPS[member] ?? "Loops"} (fibers/Loops.ts, fibers/Bounded.ts). Inside a span, ${member} puts every pass it ever makes into that span's trace. Loops leaves the span; Bounded stays in it, for what is known to end.`,
+    `Use ${LOOPS[member] ?? "Loops"} (core/fibers/Loops.ts, core/fibers/Bounded.ts). Inside a span, ${member} puts every pass it ever makes into that span's trace. Loops leaves the span; Bounded stays in it, for what is known to end.`,
 });
 
 /** A context captured inside a span carries that span to wherever it is replayed. */
@@ -117,5 +118,5 @@ export const noRawContextCapture = refusing({
   members: new Set(["Effect.context", "Effect.contextWith"]),
   home: /(?:^|\/)fibers\/Spans\.ts$/u,
   message: () =>
-    "Capture the context with Spans.services (fibers/Spans.ts). The whole context also holds the span and the locks held here, and replaying it later would add to a trace that has ended.",
+    "Capture the context with Spans.services (core/fibers/Spans.ts). The whole context also holds the span and the locks held here, and replaying it later would add to a trace that has ended.",
 });

@@ -1,12 +1,10 @@
-/**
- * Places dividers where the console's output crosses from one run to the next. A run's output
- * starts at its `firstSeq` and ends where the next run's starts.
- */
-import type { Schemas } from "../api/client.ts";
-import type { Row } from "../api/console.ts";
+import type { Console, Runtime } from "@alloco/contract";
+import * as DateTime from "effect/DateTime";
+
+import type { Hole } from "../api/consoleBuffer.ts";
 
 type Run = Pick<
-  Schemas["UnitRun"],
+  Runtime.UnitRun,
   "id" | "firstSeq" | "startedAt" | "exitedAt" | "exitCode" | "cause"
 >;
 
@@ -15,14 +13,30 @@ export interface RunMark<R extends Run = Run> {
   readonly run: R;
 }
 
-export type MarkedRow<R extends Run = Run> =
-  | Row
-  | { readonly kind: "mark"; readonly mark: RunMark<R> };
+type Row =
+  | { readonly kind: "line"; readonly line: Console.ConsoleLine }
+  | { readonly kind: "hole"; readonly hole: Hole };
+
+type MarkedRow<R extends Run = Run> = Row | { readonly kind: "mark"; readonly mark: RunMark<R> };
+
+export const rowsOf = (
+  lines: ReadonlyArray<Console.ConsoleLine>,
+  holes: ReadonlyArray<Hole>,
+): ReadonlyArray<Row> => {
+  const rows: Array<Row> = [];
+  let next = 0;
+  for (const line of lines) {
+    for (let hole = holes[next]; hole !== undefined && hole.from < line.seq; hole = holes[next]) {
+      rows.push({ kind: "hole", hole });
+      next += 1;
+    }
+    rows.push({ kind: "line", line });
+  }
+  return [...rows, ...holes.slice(next).map((hole) => ({ kind: "hole", hole }) as const)];
+};
 
 const spanOf = (row: Row) =>
-  row.kind === "line"
-    ? { from: row.line.seq, to: row.line.seq }
-    : { from: row.hole.from, to: row.hole.to };
+  row.kind === "line" ? { from: row.line.seq, to: row.line.seq } : row.hole;
 
 interface PlacedRun<R extends Run> {
   readonly run: R;
@@ -40,7 +54,7 @@ const RESTART_GAP_MS = 10_000;
 
 const quickRestart = (previous: Run | undefined, next: Run) => {
   if (previous?.cause !== "planned_stop" || previous.exitedAt === null) return false;
-  const gap = Date.parse(next.startedAt) - Date.parse(previous.exitedAt);
+  const gap = DateTime.toEpochMillis(next.startedAt) - DateTime.toEpochMillis(previous.exitedAt);
   return gap >= 0 && gap <= RESTART_GAP_MS;
 };
 
@@ -70,11 +84,6 @@ const stepBoundary = <R extends Run>(
   return begun;
 };
 
-/**
- * A boundary is marked only where the view shows both of its sides, or starts exactly on it: a
- * view that opens mid-run, or a boundary lost inside a hole, gets no divider. Runs that exited
- * silently share their `firstSeq` with the next run, so they close before the next run's output.
- */
 export const withRunMarks = <R extends Run>(
   rows: ReadonlyArray<Row>,
   runs: ReadonlyArray<R>,
@@ -82,7 +91,9 @@ export const withRunMarks = <R extends Run>(
   const placed: ReadonlyArray<PlacedRun<R>> = runs
     .flatMap((run) => (run.firstSeq == null ? [] : [{ run, first: run.firstSeq }]))
     .toSorted(
-      (a, b) => a.first - b.first || Date.parse(a.run.startedAt) - Date.parse(b.run.startedAt),
+      (a, b) =>
+        a.first - b.first ||
+        DateTime.toEpochMillis(a.run.startedAt) - DateTime.toEpochMillis(b.run.startedAt),
     );
   const marked: Array<MarkedRow<R>> = [];
   let next = 0;

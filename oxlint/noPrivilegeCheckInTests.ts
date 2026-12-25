@@ -7,7 +7,7 @@ const UID_READS = new Set(["getuid", "geteuid"]);
 const EQUALITY = new Set(["===", "!==", "==", "!="]);
 
 const MESSAGE =
-  "A test that branches on running as root skips or passes silently in the other run. Tag the row `root` or `unprivileged` (vitest.config.ts decides which run takes it, and `pnpm test:root` counts them).";
+  "A test that branches on running as root skips or passes silently in the other run. Tag the row `root` or `unprivileged` (vitest.config.ts decides which run takes it, and `bun run test:root` counts them).";
 
 /** Matches `process.getuid()`, `NodeProcess.getuid?.()`, and `?? fallback` wrappers. */
 const isUidRead = (node: unknown): boolean =>

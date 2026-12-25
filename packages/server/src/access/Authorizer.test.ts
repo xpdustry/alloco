@@ -1,31 +1,30 @@
-import { Access, Ids } from "@alloco/contract";
-import { Permissions, TokenExtension } from "@alloco/contract/pure";
+import { Access, Ids, Permissions, TokenExtension } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
+import type { ActionTargets } from "./ActionTargets.ts";
 import { Authenticator } from "./Authenticator.ts";
 import { type Authorized, Authorizer, type Check, rightsChanged } from "./Authorizer.ts";
-import { Memberships } from "./Memberships.ts";
-import { Organisations } from "./Organisations.ts";
+import { Memberships } from "./MembershipService.ts";
+import { Organisations } from "./OrganisationService.ts";
+import { Users } from "./PeopleService.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
-import type { ActionTargets } from "./Targets.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./Tokens.ts";
-import { Users } from "./Users.ts";
+import { Tokens } from "./TokenService.ts";
 
 type Restart = Authorized<"power.restart", ActionTargets["power.restart"]>;
 
 /** A stand-in for a power operation: one History row per run, naming who ran it. */
 const recordRestart = Effect.fn("recordRestart")(function* (proof: Restart) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const id = yield* Ids.make("aud");
   yield* sql`
     INSERT INTO history_entry (id, at, actor, verb, unit_id)
@@ -764,7 +763,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
             });
             const destination = yield* TestAccess.project(other.id, "destination");
             yield* commits.commit(
-              SqlClient.SqlClient.use((sql) =>
+              WriteSql.use((sql) =>
                 Effect.as(
                   loss === "target"
                     ? sql`UPDATE unit SET deleted_at = 1 WHERE id = ${paper}`

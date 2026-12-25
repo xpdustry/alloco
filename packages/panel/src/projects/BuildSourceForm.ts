@@ -1,0 +1,277 @@
+import { Builds, Ids } from "@alloco/contract";
+import { AsyncResult } from "effect/reactivity";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { Command, UiSchema } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
+
+import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { ListIntegrations } from "../api/sharedQueries.ts";
+import { Advanced } from "../ui/Advanced.ts";
+import { buttonLook } from "../ui/Button.ts";
+import { Callout, ProblemBanner } from "../ui/Callout.ts";
+import { Icon } from "../ui/Icons.ts";
+import { Menu } from "../ui/Menu.ts";
+import { Problem, problemOf } from "../ui/problem.ts";
+import { SelectField } from "../ui/SelectField.ts";
+import { UnitTextField } from "../unit-sections/unitFormFields.ts";
+import { BuildArgsEditor } from "./BuildArgsEditor.ts";
+import {
+  BuildArgDraft,
+  buildCreateOf,
+  BuildSourceDraft,
+  buildSourceProblems,
+  EMPTY_BUILD_SOURCE,
+  isBuildable,
+  isBuildSourceEdited,
+  recentRepositories,
+  repositoryLabel,
+} from "./buildSourceView.ts";
+
+const TextFieldName = Schema.Literals(["repository", "ref", "context", "dockerfile"]);
+
+export const BuildSourceMessage = UiSchema.TaggedEnum({
+  UpdatedText: { field: TextFieldName, value: Schema.String },
+  PickedIntegration: { integrationId: Schema.NullOr(Ids.IntegrationId) },
+  PickedRecent: {
+    repository: Schema.String,
+    ref: Schema.String,
+    context: Schema.String,
+    dockerfile: Schema.String,
+    integrationId: Schema.NullOr(Ids.IntegrationId),
+  },
+  ChangedArgs: { args: Schema.Array(BuildArgDraft) },
+  ToggledAdvanced: { open: Schema.Boolean },
+  SubmittedForm: {},
+  ReceivedProblem: {},
+});
+
+export const BuildSourceEvents = UiSchema.TaggedEnum({
+  Edited: { edited: Schema.Boolean, ready: Schema.Boolean },
+  Submitted: { build: Schema.Redacted(Schema.toType(Builds.BuildCreate)) },
+});
+
+const ProblemNotice = Html.ref("BuildSourceProblem", "div");
+
+const NO_INTEGRATION = "none";
+const REFUSED: ReadonlySet<number | null> = new Set([401, 403, 404]);
+const isRefused = (cause: unknown) => REFUSED.has(problemOf(cause).status);
+const isIntegrationId = Schema.is(Ids.IntegrationId);
+
+export const BuildSourceForm = Html.component({
+  name: "BuildSourceForm",
+  props: Schema.Struct({
+    orgId: Ids.OrgId,
+    formId: Schema.String,
+    recent: Schema.Array(Schema.toType(Builds.Build)),
+    pending: Schema.Boolean,
+    problem: Schema.NullOr(Problem),
+  }),
+  model: Schema.Struct({
+    draft: BuildSourceDraft,
+    advanced: Schema.Boolean,
+  }),
+  message: BuildSourceMessage,
+  events: BuildSourceEvents,
+  queries: {
+    integrations: {
+      query: ListIntegrations,
+      args: ({ props }) => ({ params: { orgId: props.orgId } }),
+    },
+  },
+}).make({
+  init: () => ({ draft: EMPTY_BUILD_SOURCE, advanced: false }),
+  onPropsChange: ({ problem }, previous) =>
+    problem !== null && previous.problem === null
+      ? BuildSourceMessage.ReceivedProblem()
+      : undefined,
+  update: ($, message) => {
+    const edit = (fields: Partial<BuildSourceDraft>) => {
+      const draft = { ...$.model.draft, ...fields };
+      return $.evolve({ draft }).emit(
+        BuildSourceEvents.Edited({ edited: isBuildSourceEdited(draft), ready: isBuildable(draft) }),
+      );
+    };
+    return BuildSourceMessage.match(message, {
+      UpdatedText: ({ field, value }) => edit({ [field]: value }),
+      PickedIntegration: ({ integrationId }) => edit({ integrationId }),
+      PickedRecent: ({ _tag, ...source }) => edit({ ...EMPTY_BUILD_SOURCE, ...source }),
+      ChangedArgs: ({ args }) => edit({ args }),
+      ToggledAdvanced: ({ open }) => $.evolve({ advanced: open }),
+      ReceivedProblem: () =>
+        $.run(
+          HtmlCommand.ScrollIntoView.make({
+            ref: ProblemNotice,
+            options: { block: "nearest" },
+          }).pipe(Command.asNoop),
+        ),
+      SubmittedForm: () => {
+        const { draft } = $.model;
+        if ($.props.pending) return $.model;
+        return isBuildable(draft)
+          ? $.emit(BuildSourceEvents.Submitted({ build: Redacted.make(buildCreateOf(draft)) }))
+          : $.model;
+      },
+    });
+  },
+  view: (h, { draft, advanced }) => {
+    const { formId, recent, pending, problem } = h.props;
+    const problems = buildSourceProblems(draft);
+    const integrations = h.queries.integrations;
+    const accounts =
+      retainedQueryValue(integrations)?.integrations.filter(({ kind }) => kind === "git") ?? [];
+    const missing =
+      draft.integrationId !== null && !accounts.some(({ id }) => id === draft.integrationId);
+    const showAccess = accounts.length > 0 || missing;
+    const repositories = recentRepositories(recent);
+    const text = (field: typeof TextFieldName.Type) => ({
+      mono: true,
+      value: draft[field],
+      disabled: pending,
+      onUpdate: (value: string) => BuildSourceMessage.UpdatedText({ field, value }),
+    });
+    const path = `${draft.context.trim().replace(/\/$/u, "") || "."}/${draft.dockerfile.trim() || "Dockerfile"}`;
+    const named = draft.args.filter(({ name }) => name.trim() !== "").length;
+    return h.form
+      .id(formId)
+      .class("grid min-w-0 gap-4 sm:grid-cols-2")
+      .attrs({ autocapitalize: "none", autocorrect: "off" })
+      .on("submit", BuildSourceMessage.SubmittedForm(), { preventDefault: true })
+      .children(
+        repositories.length === 0
+          ? null
+          : h.div
+              .key("recent")
+              .class("justify-self-start sm:col-span-2")
+              .children(
+                Menu(h, {
+                  key: "recent",
+                  props: {
+                    label: "Recent repositories",
+                    look: buttonLook({ variant: "outline", size: "toolbar" }),
+                    align: "start",
+                    entries: repositories.map(({ repository }) => ({
+                      value: repository,
+                      label: repositoryLabel(repository),
+                      ...(repository === draft.repository ? { current: true } : {}),
+                    })),
+                  },
+                  onEmit: {
+                    Picked: ({ value }) => {
+                      const build = repositories.find(({ repository }) => repository === value);
+                      return build === undefined
+                        ? undefined
+                        : BuildSourceMessage.PickedRecent({
+                            repository: build.repository,
+                            ref: build.ref,
+                            context: build.context,
+                            dockerfile: build.dockerfile,
+                            integrationId: build.integrationId,
+                          });
+                    },
+                  },
+                  slots: { trigger: ["Recent repositories", Icon(h, "chevronDown", "size-4")] },
+                }),
+              ),
+        UnitTextField(h, {
+          key: "repository",
+          className: "sm:col-span-2",
+          label: showAccess ? "Repository" : "Public repository",
+          placeholder: "https://host/org/repo",
+          error: draft.repository.trim() === "" ? null : problems.repository,
+          decorate: (input) => input.attr("inputmode", "url"),
+          ...text("repository"),
+        }),
+        UnitTextField(h, {
+          key: "ref",
+          className: showAccess ? "" : "sm:col-span-2",
+          label: "Branch, tag, or commit",
+          placeholder: "main",
+          error: problems.ref,
+          ...text("ref"),
+        }),
+        showAccess
+          ? SelectField(h, {
+              key: "integration",
+              props: {
+                labelLook: "plain",
+                label: "Access",
+                value: missing ? null : (draft.integrationId ?? NO_INTEGRATION),
+                placeholder: "Choose access",
+                disabled: pending,
+                ...(missing ? { hint: "Choose an available Git integration." } : {}),
+                options: [
+                  { value: NO_INTEGRATION, label: "Public repository" },
+                  ...accounts.map(({ id, name, address }) => ({
+                    value: id,
+                    label: `${name} (${address})`,
+                  })),
+                ],
+              },
+              onEmit: {
+                Picked: ({ value }) =>
+                  BuildSourceMessage.PickedIntegration({
+                    integrationId: isIntegrationId(value) ? value : null,
+                  }),
+              },
+            })
+          : null,
+        AsyncResult.isFailure(integrations) &&
+          retainedQueryValue(integrations) === null &&
+          !isRefused(integrations.cause)
+          ? h.div
+              .key("integrations-failed")
+              .class("sm:col-span-2")
+              .children(
+                Callout(h, {
+                  tone: "warning",
+                  children: [h.p("Couldn’t load Git integrations for private repositories.")],
+                }),
+              )
+          : null,
+        Advanced(h, {
+          key: "advanced",
+          className: "sm:col-span-2",
+          summary: named === 0 ? path : `${path}, ${named} argument${named === 1 ? "" : "s"}`,
+          open: advanced,
+          invalid:
+            problems.context !== null ||
+            problems.dockerfile !== null ||
+            problems.args.some((each) => each !== null),
+          onToggle: (open) => BuildSourceMessage.ToggledAdvanced({ open }),
+          children: [
+            UnitTextField(h, {
+              key: "context",
+              className: "sm:col-span-3",
+              label: "Context",
+              placeholder: ".",
+              hint: "Use the repository root (.) to include Git history and tags.",
+              error: problems.context,
+              ...text("context"),
+            }),
+            UnitTextField(h, {
+              key: "dockerfile",
+              className: "sm:col-span-3",
+              label: "Dockerfile",
+              placeholder: "Dockerfile",
+              hint: "Relative to the context directory.",
+              error: problems.dockerfile,
+              ...text("dockerfile"),
+            }),
+            BuildArgsEditor(h, {
+              key: "args",
+              props: { args: draft.args, disabled: pending },
+              onEmit: { Changed: ({ args }) => BuildSourceMessage.ChangedArgs({ args }) },
+            }),
+          ],
+        }),
+        problem === null
+          ? null
+          : h.div
+              .key("problem")
+              .ref(ProblemNotice)
+              .class("sm:col-span-2")
+              .children(ProblemBanner(h, { title: "Could not start the build", error: problem })),
+      );
+  },
+});

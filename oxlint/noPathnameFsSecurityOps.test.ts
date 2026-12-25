@@ -4,7 +4,7 @@ import { noPathnameFsSecurityOps } from "./noPathnameFsSecurityOps.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noPathnameFsSecurityOps, {
-  filename: "packages/server/src/host/LiveHost.ts",
+  filename: "packages/runtime/src/host/LiveHost.ts",
 });
 
 describe("alloco/no-pathname-fs-security-ops", () => {

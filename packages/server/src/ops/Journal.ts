@@ -1,14 +1,15 @@
 import { Access, Events, Ids, Runtime } from "@alloco/contract";
+import { WorkerCheckpoint } from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import { type RecordedCheck, recorded } from "#access/Authorizer.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { WorkerCheckpoint } from "#worker/WorkerRunner.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 /** Shared-volume writer quiesced by a step and the target state cleanup restores it to. */
 export const WriterState = Schema.Struct({
@@ -111,7 +112,7 @@ const toStep = (row: typeof StepRow.Type): StepRecord => ({
 export const readOperation = Effect.fn("Journal.readOperation")(function* (
   operationId: Ids.OperationId,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const found = yield* sql`
     SELECT id, kind, actor, state, scope, input_json, error, created_at, finished_at
     FROM operation WHERE id = ${operationId}
@@ -138,7 +139,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
   });
 });
 
-export const listActive = SqlClient.SqlClient.use(
+export const listActive = ReadSql.use(
   (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY created_at, id`,
 ).pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id)));
 
@@ -159,7 +160,7 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
   readonly steps: ReadonlyArray<{ readonly tag: string; readonly input: unknown }>;
   readonly now: number;
 }) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const envelope = yield* Effect.orDie(
     encodeEnvelopeJson({ input: operation.input, requiredChecks: operation.requiredChecks ?? [] }),
   );
@@ -195,7 +196,7 @@ export const setOperationState = (
   error: string | null,
   now: number,
 ) =>
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`
       UPDATE operation
       SET state = ${state}, error = ${error}, finished_at = ${isFinal(state) ? now : null}
@@ -204,7 +205,7 @@ export const setOperationState = (
   ).pipe(Effect.asVoid);
 
 export const markStepRunning = (operationId: Ids.OperationId, idx: number, now: number) =>
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`
       UPDATE operation_step
       SET state = 'running', attempts = attempts + 1, started_at = ${now}, finished_at = NULL
@@ -218,7 +219,7 @@ export const setStepState = (
   state: Events.StepState,
   now: number,
 ) =>
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`
       UPDATE operation_step SET state = ${state}, finished_at = ${isFinal(state) ? now : null}
       WHERE operation_id = ${operationId} AND idx = ${idx}
@@ -234,7 +235,7 @@ export const markStepFailed = Effect.fn("Journal.markStepFailed")(function* (
   now: number,
   problem?: Runtime.OperationProblem,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const problemJson =
     problem === undefined ? null : yield* Effect.orDie(encodeProblemJson(problem));
   const checkpoint =
@@ -248,7 +249,7 @@ export const markStepFailed = Effect.fn("Journal.markStepFailed")(function* (
 });
 
 export const cancelOpenSteps = (operationId: Ids.OperationId, now: number) =>
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`
       UPDATE operation_step SET state = 'cancelled', finished_at = ${now}
       WHERE operation_id = ${operationId} AND state NOT IN ('done', 'failed')
@@ -260,7 +261,7 @@ export const writeCheckpoint = Effect.fn("Journal.writeCheckpoint")(function* (
   idx: number,
   checkpoint: StepCheckpoint,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const json = yield* encodeCheckpoint(checkpoint);
   const deadlineAt =
     checkpoint.worker?.phase === "started" || checkpoint.worker?.phase === "timed_out"
@@ -277,7 +278,7 @@ export const writeWriters = Effect.fn("Journal.writeWriters")(function* (
   idx: number,
   writers: ReadonlyArray<WriterState>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const json = yield* encodeWriters(writers);
   yield* sql`
     UPDATE operation_step SET writer_states_json = ${json}
@@ -292,7 +293,7 @@ const StateRow = Schema.Struct({ checkpoint_json: CheckpointJson });
  * and step progress commit atomically (making a step crash-idempotent across replays).
  */
 export const writeStepStateInTx = (operationId: Ids.OperationId, idx: number, stateJson: string) =>
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`
       UPDATE operation_step
       SET checkpoint_json = json_set(checkpoint_json, '$.state', json(${stateJson}))
@@ -302,7 +303,7 @@ export const writeStepStateInTx = (operationId: Ids.OperationId, idx: number, st
 
 /** Returns the encoded `checkpoint_json.state` of the first step matching `tag` in `operationId`. */
 export const stepStateByTag = (operationId: Ids.OperationId, tag: string) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT checkpoint_json FROM operation_step
       WHERE operation_id = ${operationId} AND tag = ${tag}

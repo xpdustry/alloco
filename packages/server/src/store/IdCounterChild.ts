@@ -7,7 +7,7 @@
 import * as NodeFS from "node:fs";
 
 import { Ids } from "@alloco/contract";
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as Effect from "effect/Effect";
 
 import { CommitCoordinator } from "./Commit.ts";
@@ -55,7 +55,7 @@ const mintForever = Effect.gen(function* () {
 });
 
 if (import.meta.main) {
-  NodeRuntime.runMain(
+  BunRuntime.runMain(
     Effect.scoped(mintForever).pipe(
       TestStore.boot(TestStore.database(directory)),
       Effect.provide(TestStore.platform),

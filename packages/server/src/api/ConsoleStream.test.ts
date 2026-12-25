@@ -1,4 +1,6 @@
 import { Access, type Catalog, Console, History } from "@alloco/contract";
+import type { Signal } from "@alloco/core/events/EventBus.ts";
+import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -9,17 +11,15 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { ConsoleBroker } from "#console/ConsoleBroker.ts";
-import type { Signal } from "#events/EventBus.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import { Failpoints } from "#store/Failpoints.ts";
+import { FailpointsControl } from "#store/FailpointsControl.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import * as ConsoleSession from "./ConsoleSession.ts";
 import {
@@ -270,7 +270,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       withConsole(function* (scene) {
         // As the reconciler does when it adopts a container it did not make (`takeContainer`).
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`UPDATE unit SET applied_spec_id = NULL WHERE id = ${scene.unit.id}`,
           ),
         );
@@ -288,7 +288,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "sends a command the store cannot file, and files the next",
       withConsole(function* (scene) {
-        const failpoints = yield* Failpoints;
+        const failpoints = yield* FailpointsControl;
         const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
           cookie: scene.cookie,
         });
@@ -857,7 +857,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     it.effect(
       "sends a command the store cannot file, and files the next",
       withConsole(function* (scene) {
-        const failpoints = yield* Failpoints;
+        const failpoints = yield* FailpointsControl;
         const post = answers(
           scene.send.post(`/v1/units/${scene.unit.id}/console/commands`, scene.cookie, {
             command: "stop",

@@ -1,10 +1,7 @@
-/**
- * An admin sees the node as somebody else: their pages, nothing beyond them, and no way to act,
- * even where that person may.
- */
 import { expect } from "@playwright/test";
 
-import { ADMIN, isCompactViewport, test } from "./harness.ts";
+import { isCompactViewport, test } from "./harness.ts";
+import { ADMIN } from "./nodes.ts";
 
 const OPERATOR = "rol_00000000000000000000000002";
 

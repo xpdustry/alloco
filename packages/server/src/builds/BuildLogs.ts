@@ -3,13 +3,12 @@
  * `epoch`; finished builds read from the operation journal use `JOURNAL_EPOCH`.
  */
 import type { Ids } from "@alloco/contract";
+import { randomHex } from "@alloco/core/crypto/Crypto.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-
-import { randomHex } from "#crypto/Crypto.ts";
 
 export interface Line {
   readonly seq: number;
@@ -44,7 +43,6 @@ interface Shape {
   /** Per-process sequence epoch so clients reset cursors across restarts. */
   readonly epoch: string;
   readonly append: (build: Ids.BuildId, lines: ReadonlyArray<string>) => Effect.Effect<void>;
-  /** Returns up to one page of lines after `after`, or `None` if this process holds no buffer for `build`. */
   readonly read: (build: Ids.BuildId, after: number) => Effect.Effect<Option.Option<Page>>;
 }
 

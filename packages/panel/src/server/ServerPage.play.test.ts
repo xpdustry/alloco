@@ -1,0 +1,209 @@
+import { Ids } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { Component, Subscription, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
+
+import { LiveEvents } from "../api/LiveEvents.ts";
+import { DeleteUnit, PowerUnit, RenameUnit } from "../api/serverCommands.ts";
+import { CheckAccess, GetNodeIdentity, GetProject } from "../api/sharedQueries.ts";
+import { refusal, TestNode } from "../api/TestNode.ts";
+import { PanelTest, pass, slowly } from "../api/TestPanel.ts";
+import { PanelLive } from "../api/TestPanel.ts";
+import { unitWith } from "../api/TestUnits.ts";
+import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
+import { LocalChoices } from "../browser/localChoices.ts";
+import { FileTransfers } from "../files/fileTransfers.ts";
+import { GoTo, LeavePlace } from "../navigation/Navigation.ts";
+import { ShellDialogs } from "../shell/ShellDialogs.ts";
+import { Toaster } from "../ui/toasts.ts";
+import { Viewport } from "../ui/Viewport.ts";
+import { allowEverything } from "../unit-sections/TestUnitSections.ts";
+import { ServerPageNoDeps } from "./ServerPage.ts";
+
+const ServerPageTest = ServerPageNoDeps.pipe(
+  Component.provide([
+    PowerUnit.layerLasting,
+    RenameUnit.layerLasting,
+    DeleteUnit.layerLasting,
+    LeavePlace.layer,
+    GoTo.layer,
+  ]),
+);
+
+const consoleUnpinned = Layer.succeed(
+  LocalChoices,
+  LocalChoices.of({ read: () => "off", write: () => undefined, follow: () => Stream.make("off") }),
+);
+
+const StageMessage = UiSchema.TaggedEnum({ ClickedAway: {} });
+
+const Stage = Html.component({
+  name: "Stage",
+  props: Schema.Struct({ unitId: Ids.UnitId }),
+  model: Schema.Struct({ left: Schema.Boolean }),
+  message: StageMessage,
+})
+  .make({
+    init: () => ({ left: false }),
+    update: { ClickedAway: () => ({ left: true }) },
+    subscriptions: () => [
+      Subscription.make(
+        "live",
+        Stream.unwrap(Effect.map(LiveEvents, ({ follow }) => follow)).pipe(Stream.drain),
+      ),
+    ],
+    view: (h, { left }) =>
+      Viewport(h, {
+        props: { initial: "desktop" },
+        view: () =>
+          Toaster(h, [
+            h.button.on("click", StageMessage.ClickedAway()).children("Go elsewhere"),
+            ShellDialogs(h, {
+              key: "dialogs",
+              view: () =>
+                h.div.children(
+                  left
+                    ? null
+                    : ServerPageTest(h, {
+                        key: "page",
+                        props: { unitId: h.props.unitId, tab: "overview", search: "" },
+                      }),
+                ),
+            }),
+          ]),
+      }),
+  })
+  .pipe(
+    Component.provide(
+      Layer.mergeAll(
+        backupsOpsAlertsHistoryLayer,
+        CheckAccess.layerLive,
+        GetProject.layerLive,
+        GetNodeIdentity.layerLive,
+        consoleUnpinned,
+        FileTransfers.layer,
+      ).pipe(Layer.provideMerge(PanelLive)),
+    ),
+  );
+
+const toast = (words: string) =>
+  Locator.text(words).pipe(Locator.inside(Locator.className("toast-root")));
+
+const refreshProblem = Locator.make("the refresh problem", (root) =>
+  Locator.attr("data-slot", "alert")
+    .all(root)
+    .filter((alert) => Locator.text("Could not refresh this server").all(alert).length > 0),
+);
+
+const title = HtmlLocator.role("heading", { level: 1 });
+const unitId = unitWith().id;
+
+layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
+  it.effect("catches up with a burst of events without cutting off a read", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      yield* pass(100);
+      yield* play.expect(title).toHaveText(/^survivalRunning/u);
+      const { reads } = yield* node.served;
+
+      for (let index = 0; index < 200; index += 1) {
+        yield* node.rename(`survival-${index}`);
+        yield* pass(1);
+      }
+      yield* pass(200);
+
+      yield* play.expect(title).toHaveText(/^survival-199Running/u);
+      const after = yield* node.served;
+      assert.strictEqual(after.cut, 0);
+      assert.isAtMost(after.reads - reads, 7);
+    }),
+  );
+
+  it.effect("never shows the old name again once someone renames", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* node.answer("POST /v1/checks", allowEverything);
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      yield* pass(100);
+      yield* node.rename("survival-eu");
+      yield* pass(4);
+
+      yield* play.click(HtmlLocator.role("button", { name: "More actions" }));
+      yield* play.click(HtmlLocator.role("menuitem", { name: "Rename" }));
+      yield* play.expect(HtmlLocator.role("dialog")).toHaveAccessibleName("Rename server");
+      yield* play.type(HtmlLocator.role("textbox", { name: "Name" }), "creative");
+      yield* play.click(HtmlLocator.role("button", { name: "Rename" }));
+
+      for (let step = 0; step < 200; step += 1) {
+        yield* play.expect(title).toHaveText(/^creativeRunning/u);
+        yield* pass(1);
+      }
+      const { unit } = yield* node.served;
+      assert.strictEqual(unit.name, "creative");
+      yield* play.expect(HtmlLocator.role("dialog")).toBeAbsent();
+    }),
+  );
+
+  it.effect("keeps showing a server it cannot refresh, and drops one that is gone", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      yield* pass(100);
+      const read = `GET /v1/units/${unitId}`;
+      yield* node.answer(read, Effect.succeed(refusal(503, "The node is starting")));
+      yield* node.rename("survival-eu");
+      yield* pass(100);
+      yield* play.expect(title).toHaveText(/^survivalRunning/u);
+      yield* play.expect(Locator.text("Could not refresh this server")).toHaveCount(1);
+      yield* node.answer(read, Effect.succeed(refusal(404, "Not found")));
+      yield* play.click(
+        HtmlLocator.role("button", { name: "Try again" }).pipe(Locator.inside(refreshProblem)),
+      );
+      yield* pass(100);
+      yield* play.expect(Locator.text("Server not found")).toHaveCount(1);
+    }),
+  );
+
+  it.effect.each([
+    {
+      says: [
+        "Could not stop survival",
+        "Not enough disk space on the node. Free up space and try again. The disk is full.",
+      ],
+      status: 409,
+      body: `{"type":"https://alloco.dev/problems/conflict","status":409,"title":"Conflict","code":"node_disk_full","detail":"The disk is full."}`,
+    },
+    {
+      says: ["survival stopped"],
+      status: 200,
+      body: `{"unitId":"${unitId}","action":"stop","state":"stopped"}`,
+    },
+  ])("finishes a stop someone walked away from, and says $says.0", ({ says, status, body }) =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const { reply, sent } = yield* slowly("300 millis", { status, body });
+      yield* node.answer(`POST /v1/units/${unitId}/actions/stop`, reply);
+      yield* node.answer("POST /v1/checks", allowEverything);
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      yield* pass(100);
+      yield* play.click(HtmlLocator.role("button", { name: "Stop" }));
+      yield* pass(10);
+      yield* play.click(HtmlLocator.role("button", { name: "Go elsewhere" }));
+      yield* play.expect(title).toBeAbsent();
+      const early = yield* sent;
+      assert.isFalse(early);
+
+      yield* pass(100);
+      const finished = yield* sent;
+      assert.isTrue(finished, "the request is not cut off");
+      for (const words of says) yield* play.expect(toast(words)).toHaveCount(1);
+    }),
+  );
+});

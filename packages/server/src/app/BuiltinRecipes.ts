@@ -5,6 +5,7 @@
 import * as NodeURL from "node:url";
 
 import type { Catalog } from "@alloco/contract";
+import { Logger } from "@alloco/core/observability/Logger.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,9 +13,8 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
-import { Recipes } from "#catalog/Recipes.ts";
-import { Logger } from "#observability/Logger.ts";
-import * as Parser from "#recipe-format/Parser.ts";
+import * as Parser from "#recipes/format/Parser.ts";
+import { Recipes } from "#recipes/RecipeService.ts";
 
 export const DEFAULT_DIR = NodeURL.fileURLToPath(new URL("../../../../recipes", import.meta.url));
 

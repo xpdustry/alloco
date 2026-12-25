@@ -1,4 +1,8 @@
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -6,12 +10,9 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import { Reactivity } from "effect/reactivity";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
-import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
-import { ContainerId } from "#engine/Objects.ts";
-import { SelfContainers } from "#engine/SelfContainers.ts";
-import { Host } from "#host/Host.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as BootGuard from "./BootGuard.ts";
 import {
@@ -62,13 +63,13 @@ const WAITING_OP = "op_waiting";
 
 /** Writes straight to the store, as the node being updated would while it still runs. */
 const onStore = Effect.fn("onStore")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
+  statement: Effect.Effect<unknown, SqlError.SqlError, WriteSql>,
 ) {
   const { dataDir } = yield* UpdateWorld;
   yield* Effect.scoped(
     Effect.provideServiceEffect(
       statement,
-      SqlClient.SqlClient,
+      WriteSql,
       SqliteClient.make({ filename: `${dataDir}/alloco.db` }),
     ),
   ).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), Effect.orDie);
@@ -76,7 +77,7 @@ const onStore = Effect.fn("onStore")(function* (
 
 const unfinished = (id: string, state: "running" | "needs_attention") =>
   onStore(
-    SqlClient.SqlClient.use(
+    WriteSql.use(
       (sql) => sql`
       INSERT INTO operation (id, kind, actor, state, scope, created_at)
       VALUES (${id}, 'backup', 'system', ${state}, 'node', 1)
@@ -85,7 +86,7 @@ const unfinished = (id: string, state: "running" | "needs_attention") =>
   );
 
 const finishAll = onStore(
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`UPDATE operation SET state = 'done', finished_at = 2 WHERE finished_at IS NULL`,
   ),
 );
@@ -222,7 +223,7 @@ describe("Updater", () => {
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(
         record.failure,
-        `check: 0.1.0 failed to start: after ${DEADLINE_SECONDS}s, it does not answer. Read its log: docker logs ${FAILED_NAME}`,
+        `check: 0.1.0 failed to start: after ${DEADLINE_SECONDS}s, it does not answer. Read its log: alloco-node logs ${FAILED_NAME}`,
       );
       assert.strictEqual(record.backup?.database, original);
       yield* restored(record);
@@ -243,7 +244,7 @@ describe("Updater", () => {
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(
         record.failure,
-        `check: 0.1.0 failed to start: the container restarted 2 time(s) during startup. Read its log: docker logs ${FAILED_NAME}`,
+        `check: 0.1.0 failed to start: the container restarted 2 time(s) during startup. Read its log: alloco-node logs ${FAILED_NAME}`,
       );
       // Well before the deadline: nothing waits on a node that cannot boot.
       assert.isBelow(record.updatedAt - record.startedAt, DEADLINE_SECONDS * 1000);
@@ -307,7 +308,7 @@ describe("Updater", () => {
       node.script.oldDown = true;
       yield* stops(
         runOnce({ deadlineSeconds: 3 }),
-        "The previous release is not ready: after 3s, it does not answer. Run `docker logs alloco`",
+        "The previous release is not ready: after 3s, it does not answer. Run `alloco-node logs alloco`",
       );
       const left = yield* recordedAt("awaiting_previous");
       assert.include(left.failure, "check: 0.1.0 failed to start");
@@ -381,7 +382,7 @@ describe("Updater", () => {
         const containers = yield* FakeSelfContainersControl;
         containers.removeRemote(OLD_IMAGE);
         yield* pruneOld(true);
-        yield* stops(runOnce(), `docker pull ${OLD_IMAGE}`);
+        yield* stops(runOnce(), `ctr -n alloco images pull ${OLD_IMAGE}`);
         yield* recordedAt("awaiting_previous");
         containers.addRemote(OLD_IMAGE, { id: OLD_IMAGE_ID, repoDigests: [OLD_IMAGE] });
         const record = yield* finishes(runOnce({ target: undefined }), "rolled_back");
@@ -478,12 +479,10 @@ describe("Updater", () => {
       const { dataDir } = yield* UpdateWorld;
       const file = `${dataDir}/launch.json`;
       const launch = yield* fs.readFileString(file);
-      const old = launch
-        .replace(
-          '"ALLOCO_PORT":"4180"',
-          '"ALLOCO_PORT":"4180","ALLOCO_GATEWAY_IMAGE":"gateway@sha256:old","ALLOCO_BUILDER_IMAGE":"buildkit@sha256:old","ALLOCO_VOLUMES_DIR":"/srv/alloco/volumes","ALLOCO_MANAGED_DIR":"/srv/alloco/managed"',
-        )
-        .replace('"binds":[', '"binds":["/srv/alloco/managed:/srv/alloco/managed",');
+      const old = launch.replace(
+        '"ALLOCO_PORT":"4180"',
+        '"ALLOCO_PORT":"4180","ALLOCO_GATEWAY_IMAGE":"gateway@sha256:old","ALLOCO_BUILDER_IMAGE":"buildkit@sha256:old"',
+      );
       yield* fs.writeFileString(file, old);
       containers.addImage(GATEWAY, { id: imageId("e"), repoDigests: [GATEWAY] });
       containers.addRemote(BUILDER, { id: imageId("b"), repoDigests: [BUILDER] });
@@ -505,12 +504,6 @@ describe("Updater", () => {
         });
         const launch = yield* fs.readFileString(file);
         assert.include(launch, GATEWAY);
-        assert.include(launch, "/run/alloco-managed:/run/alloco-managed");
-        assert.notInclude(launch, "/srv/alloco/managed");
-        assert.strictEqual(
-          containers.byName("alloco")?.env["ALLOCO_MANAGED_DIR"],
-          "/run/alloco-managed",
-        );
         const { dataDir } = yield* UpdateWorld;
         const copy = yield* fs.readFileString(`${dataDir}/${UpdateRecord.SETTINGS_COPY}`);
         assert.strictEqual(copy, old);
@@ -530,11 +523,6 @@ describe("Updater", () => {
         assert.deepInclude(containers.byName("alloco")?.env ?? {}, {
           ALLOCO_GATEWAY_IMAGE: "gateway@sha256:old",
           ALLOCO_BUILDER_IMAGE: "buildkit@sha256:old",
-        });
-        assert.deepInclude(containers.byName("alloco")?.mounts ?? [], {
-          source: "/srv/alloco/managed",
-          target: "/srv/alloco/managed",
-          readOnly: false,
         });
         const putBack = yield* fs.readFileString(file);
         assert.strictEqual(putBack, old);
@@ -606,6 +594,32 @@ describe("Updater", () => {
       const containers = yield* FakeSelfContainersControl;
       containers.addImage(TARGET.image, { id: imageId("b"), repoDigests: [] });
       yield* stops(runOnce(), "is not sha256:new");
+      yield* untouched;
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("refuses a container that uses another data directory, changing nothing", () =>
+    Effect.gen(function* () {
+      const containers = yield* FakeSelfContainersControl;
+      const node = Option.getOrThrow(Option.fromNullishOr(containers.byName("alloco")));
+      containers.seed({ ...node, env: { ...node.env, ALLOCO_DATA_DIR: "/srv/blue/data" } });
+      yield* stops(runOnce(), "Container alloco does not use the data directory");
+      yield* untouched;
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("says that a node of a Docker release has to be reinstalled", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir } = yield* UpdateWorld;
+      yield* fs.writeFileString(
+        `${dataDir}/launch.json`,
+        '{"name": "alloco", "env": {}, "binds": [], "networkMode": "host"}',
+      );
+      yield* stops(
+        runOnce(),
+        "This node runs on Docker. This release requires containerd. Reinstall with install.sh.",
+      );
       yield* untouched;
     }).pipe(Effect.provide(world)),
   );

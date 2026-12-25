@@ -180,11 +180,6 @@ const splicesOf = (source: string, recipe: unknown): ReadonlyArray<Splice> => [
     .flatMap((entry) => textSplice(source, entry.get("value", true), true)),
 ];
 
-/**
- * A recipe's YAML under today's grammar, its comments and layout kept: only the parts that change
- * are. Where that does not read back as it should (an alias sharing text, say), the whole document
- * is written anew, without its comments. YAML that cannot be read names no recipe and stays.
- */
 const yamlNow = (source: string): string => {
   const found = read(source);
   if (Result.isFailure(found) || !isFields(found.success.value)) return source;

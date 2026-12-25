@@ -1,9 +1,5 @@
-/**
- * Registers `/v1/events` (SSE) and `/v1/units/{unitId}/console` (WebSocket) in the OpenAPI
- * document with named frame schemas, since both are served alongside `HttpApi` rather than through it.
- */
+import type { OpenApi } from "effect/http-api";
 import * as JsonSchema from "effect/JsonSchema";
-import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import { ConsoleClientFrame, ConsoleServerFrame } from "../Console.ts";
@@ -25,48 +21,49 @@ const problem = (description: string, name: string) => ({
   description,
   content: { "application/problem+json": { schema: ref(name) } },
 });
-const REFUSALS = {
-  "400": problem("A malformed scope or cursor.", "BadRequestProblemEncoded"),
-  "401": problem("Sign in, or present a token that is still valid.", "UnauthenticatedEncoded"),
-  "403": problem("The caller lacks a right this needs.", "ForbiddenEncoded"),
-  "404": problem("No such resource, or one the caller cannot see.", "NotFoundEncoded"),
+const REFUSALS: OpenApi.OpenAPISpecResponses = {
+  "400": problem("Malformed scope or cursor.", "BadRequestProblemEncoded"),
+  "401": problem("Sign in or provide a valid token.", "UnauthenticatedEncoded"),
+  "403": problem("Missing required permission.", "ForbiddenEncoded"),
+  "404": problem("Resource not found or inaccessible.", "NotFoundEncoded"),
 };
-const SECURITY = [{ bearer: [] }, { cookie: [] }];
+const SECURITY: Array<OpenApi.OpenAPISecurityRequirement> = [{ bearer: [] }, { cookie: [] }];
 
-const EVENTS = {
+const EVENTS: OpenApi.OpenAPISpecPathItem = {
   get: {
     tags: ["events"],
     operationId: "events.stream",
-    summary: "One `text/event-stream` per scope, each `data:` an `Event`.",
+    summary: "Server-Sent Events (`text/event-stream`) delivering `Event` payloads for a scope.",
     description:
-      "Fetch snapshots first, then subscribe from their `cursor` as `after`. A reconnect sends `Last-Event-ID`, which wins over `after`. A cursor the stream can no longer replay answers a `reset` event: fetch fresh snapshots and subscribe again. Comment lines are heartbeats.",
+      "Fetch initial snapshots first, then subscribe using their `cursor` as `after`. On reconnect, `Last-Event-ID` takes precedence over `after`. If the cursor can no longer be replayed, the server sends a `reset` event; fetch fresh snapshots and resubscribe. Comment lines act as heartbeats.",
     parameters: [
       {
         name: "scope",
         in: "query",
         required: true,
-        description: "`node`, `me`, `org:<id>`, `project:<id>` or `unit:<id>`.",
+        description:
+          "Target scope: `all`, `node`, `me`, `org:<id>`, `project:<id>`, or `unit:<id>`. `all` streams your own account and every organisation you can see over one connection, and follows the organisations you join or leave. It includes the node's own events if you can read the node, and changes to the recipes you can see.",
         schema: { type: "string" },
       },
       {
         name: "after",
         in: "query",
         required: false,
-        description: "The `cursor` of the snapshot read last.",
+        description: "Snapshot `cursor` to resume from.",
         schema: ref("Cursor"),
       },
       {
         name: "Last-Event-ID",
         in: "header",
         required: false,
-        description: "Set by `EventSource` on reconnect: the last event's `id`.",
+        description: "Last received event `id`, sent automatically by `EventSource` on reconnect.",
         schema: { type: "string" },
       },
     ],
     security: SECURITY,
     responses: {
       "200": {
-        description: "Events, as they commit, for as long as the credential holds.",
+        description: "Stream of committed events while the credential remains valid.",
         content: { "text/event-stream": { schema: ref("Event") } },
       },
       ...REFUSALS,
@@ -74,27 +71,27 @@ const EVENTS = {
   },
 };
 
-const CONSOLE = {
+const CONSOLE: OpenApi.OpenAPISpecPathItem = {
   get: {
     tags: ["console"],
     operationId: "console.connect",
-    summary: "A unit's console over a WebSocket: JSON text frames each way.",
+    summary: "Interactive unit console over WebSocket using JSON text frames.",
     description:
-      "The server sends `ConsoleServerFrame`s: lines after `after` replayed (or a `gap` to read over REST), then `ready`, then live lines. A caller holding `console.send` sends `ConsoleClientFrame`s, each answered by `sent`. The socket closes when the caller's `console.read` lapses.",
+      "The server emits `ConsoleServerFrame` messages: replayed lines after `after` (or a `gap` frame to fetch over REST), then `ready`, then live lines. Callers with `console.send` can send `ConsoleClientFrame` commands, each acknowledged with `sent`. The connection closes if `console.read` is revoked.",
     parameters: [
       { name: "unitId", in: "path", required: true, schema: ref("UnitId") },
       {
         name: "after",
         in: "query",
         required: false,
-        description: "Replay from the line after this `seq`.",
+        description: "Replay lines after this sequence number (`seq`).",
         schema: { type: "string" },
       },
     ],
     security: SECURITY,
     responses: {
       "101": {
-        description: "Switched to the WebSocket protocol.",
+        description: "Upgraded to WebSocket.",
         content: {
           "application/json": {
             schema: { oneOf: [ref("ConsoleServerFrame"), ref("ConsoleClientFrame")] },
@@ -102,27 +99,26 @@ const CONSOLE = {
         },
       },
       ...REFUSALS,
-      "426": problem("Upgrade to a WebSocket.", "BadRequestProblemEncoded"),
+      "426": problem("WebSocket upgrade required.", "BadRequestProblemEncoded"),
     },
   },
 };
 
-const record = (value: unknown): Record<string, unknown> =>
-  Predicate.isObject(value) ? { ...value } : {};
-
-export const withStreams = (spec: Record<string, unknown>): Record<string, unknown> => {
-  const components = record(spec["components"]);
-  const schemas = record(components["schemas"]);
-  const frames = Object.assign({}, ...FRAMES.map(definitionsOf));
-  const tags = Array.isArray(spec["tags"]) ? spec["tags"] : [];
-  return {
-    ...spec,
-    paths: {
-      ...record(spec["paths"]),
-      "/v1/events": EVENTS,
-      "/v1/units/{unitId}/console": CONSOLE,
-    },
-    components: { ...components, schemas: { ...frames, ...schemas } },
-    tags: [...tags, { name: "events" }],
-  };
-};
+export const withStreams = ({
+  components,
+  paths,
+  tags = [],
+  ...spec
+}: Partial<OpenApi.OpenAPISpec>) => ({
+  ...spec,
+  paths: {
+    ...paths,
+    "/v1/events": EVENTS,
+    "/v1/units/{unitId}/console": CONSOLE,
+  },
+  components: {
+    ...components,
+    schemas: Object.assign({}, ...FRAMES.map(definitionsOf), components?.schemas),
+  },
+  tags: [...tags, { name: "events" }],
+});

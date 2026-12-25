@@ -1,7 +1,3 @@
-/**
- * The touch contract on every touchscreen project: an Android phone and an iPhone. Each main screen keeps a 44 px hit area for every visible control (see touch.ts), and its
- * compact controls keep their 32 px paint.
- */
 import { expect, type Page } from "@playwright/test";
 
 import { checkCompactControls } from "./compact.ts";
@@ -29,6 +25,15 @@ const checkScreens = async (page: Page, screens: ReadonlyArray<readonly [string,
     await checkCompactControls(page);
     await expectNoMisses(page, `${name} (${path})`);
   }
+};
+
+const mintToken = async (node: WorkerNode, name: string) => {
+  const { token } = await node.call<{ readonly token: { readonly id: string } }>(
+    "POST",
+    "/v1/me/tokens",
+    { name, grants: [{ scope: `org:${node.org}`, permission: "files.read" }], expiresAt: null },
+  );
+  return token.id;
 };
 
 const PROJECT_TABS = ["builds", "volumes", "variables", "network", "access", "history"];
@@ -61,6 +66,7 @@ test("gives an open menu and dialog 44px targets", { tag: "@touch" }, async ({ p
   await waitUntilSettled(page);
   await page.getByRole("button", { name: /^Filter by state/u }).click();
   await expect(page.getByRole("menu")).toBeVisible();
+  await waitUntilSettled(page);
   await expectNoMisses(page, "state menu", "[role=menu]");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
@@ -166,6 +172,52 @@ test(
     ]);
   },
 );
+
+test("sorts several tokens by touch and by keyboard", { tag: "@touch" }, async ({ page, node }) => {
+  const names = ["sort-a", "sort-b"].map((name) => `${name}-${Date.now().toString(36)}`);
+  const [first = "", second = ""] = names;
+  const minted: Array<string> = [];
+  try {
+    for (const name of names) minted.push(await mintToken(node, name));
+    await page.goto("/account");
+    await waitUntilSettled(page);
+    await expectNoMisses(page, "account with several tokens");
+
+    const table = page.getByRole("table", { name: "Agent tokens" });
+    for (const name of ["Name", "Last used", "Expires"])
+      await expect(table.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+    const ordered = async () =>
+      (await table.getByRole("row").allTextContents()).flatMap((text) =>
+        names.filter((name) => text.includes(name)),
+      );
+    const byName = table.getByRole("columnheader", { name: "Name", exact: true });
+    await byName.getByRole("button").tap();
+    await expect(byName).toHaveAttribute("aria-sort", "ascending");
+    await expect.poll(ordered).toEqual([first, second]);
+    await byName.getByRole("button").press("Enter");
+    await expect(byName).toHaveAttribute("aria-sort", "descending");
+    await expect.poll(ordered).toEqual([second, first]);
+  } finally {
+    for (const id of minted) await node.call("DELETE", `/v1/me/tokens/${id}`);
+  }
+});
+
+test("offers no sorting for a single token", { tag: "@touch" }, async ({ page, node }) => {
+  const id = await mintToken(node, "sort-alone");
+  await page.route("**/v1/me/tokens", async (route) => {
+    const answer = await route.fetch();
+    const { tokens, ...rest }: { tokens: ReadonlyArray<unknown> } = await answer.json();
+    await route.fulfill({ response: answer, json: { ...rest, tokens: tokens.slice(0, 1) } });
+  });
+  try {
+    await page.goto("/account");
+    const table = page.getByRole("table", { name: "Agent tokens" });
+    await expect(table.locator("[data-token-row]")).toHaveCount(1);
+    await expect(table.locator("thead").getByRole("button")).toHaveCount(0);
+  } finally {
+    await node.call("DELETE", `/v1/me/tokens/${id}`);
+  }
+});
 
 test(
   "gives open roles, people and a role's sheet 44px targets",

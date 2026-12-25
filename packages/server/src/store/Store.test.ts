@@ -1,8 +1,7 @@
 import * as NodeUtil from "node:util";
 
-import { Access, Ids } from "@alloco/contract";
-import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import { Access, BuiltInRoles, Ids, Permissions } from "@alloco/contract";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
@@ -13,14 +12,17 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
+import { expectTypeOf } from "vitest";
 
 import { CommitCoordinator } from "./Commit.ts";
 import { installationId, ReadDb } from "./ReadDb.ts";
+import { ReadSql, reader } from "./ReadSql.ts";
 import * as Rows from "./Rows.ts";
 import * as StoreSchema from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
 import { WriteDb } from "./WriteDb.ts";
+import { type Tx, WriteSql } from "./WriteSql.ts";
 
 const TABLES = [
   "alert",
@@ -139,17 +141,15 @@ const InstallationRow = Schema.Struct({
 });
 const TableRow = Schema.Struct({ name: Schema.String, strict: Schema.Literal(1) });
 
-const countOrganisations = SqlClient.SqlClient.use(
+const countOrganisations = ReadSql.use(
   (sql) => sql`SELECT count(*) AS count FROM organisation`,
 ).pipe(Rows.count);
 
 const pragma = (name: string) =>
-  SqlClient.SqlClient.use((sql) =>
-    Effect.map(sql.unsafe(`PRAGMA ${name}`).values, (rows) => rows[0]?.[0]),
-  );
+  ReadSql.use((sql) => Effect.map(sql`PRAGMA ${sql(name)}`.values, (rows) => rows[0]?.[0]));
 
 /** Runs `write` in its own commit and reports whether SQLite accepted it. */
-type Write = Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>;
+type Write = Effect.Effect<unknown, SqlError.SqlError, Tx>;
 
 const accepts = Effect.fn("accepts")(function* (write: Write) {
   const commits = yield* CommitCoordinator;
@@ -179,12 +179,10 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
       Effect.gen(function* () {
         const readDb = yield* ReadDb;
         yield* readDb.read(
-          SqlClient.SqlClient.use((sql) => sql`SELECT * FROM installation`).pipe(
-            Rows.one(InstallationRow),
-          ),
+          ReadSql.use((sql) => sql`SELECT * FROM installation`).pipe(Rows.one(InstallationRow)),
         );
         const tables = yield* readDb.read(
-          SqlClient.SqlClient.use((sql) =>
+          ReadSql.use((sql) =>
             sql`
             SELECT name, strict FROM pragma_table_list
             WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'
@@ -201,12 +199,12 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
     ),
   );
 
-  it.effect("keeps alive every secret version a column can name, or says why it names none", () =>
+  it.effect("keeps alive every secret version a column can name, or says why not", () =>
     unseeded(
       Effect.gen(function* () {
         const readDb = yield* ReadDb;
         const [columns, [view]] = yield* readDb.read(
-          SqlClient.SqlClient.use((sql) =>
+          ReadSql.use((sql) =>
             Effect.all(
               [
                 sql`
@@ -244,7 +242,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
       Effect.gen(function* () {
         const readDb = yield* ReadDb;
         const roles = yield* readDb.read(
-          SqlClient.SqlClient.use((sql) =>
+          ReadSql.use((sql) =>
             sql`
             SELECT id, name, permissions_json AS permissions
             FROM role WHERE organisation_id IS NULL ORDER BY id
@@ -272,7 +270,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const commits = yield* CommitCoordinator;
         yield* commits.commit(
           Effect.as(
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) =>
                 sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${newer}, 'future')`,
             ),
@@ -320,8 +318,8 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             busyTimeout: pragma("busy_timeout"),
           },
           { concurrency: 1 },
-        ).pipe(Effect.provideService(SqlClient.SqlClient, writeDb.sql));
-        const reader = yield* readDb.read(
+        ).pipe(Effect.provideService(ReadSql, reader(writeDb.sql)));
+        const pragmas = yield* readDb.read(
           Effect.all(
             {
               journalMode: pragma("journal_mode"),
@@ -337,7 +335,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           synchronous: 2,
           busyTimeout: 250,
         });
-        assert.deepStrictEqual(reader, { journalMode: "wal", foreignKeys: 1, busyTimeout: 250 });
+        assert.deepStrictEqual(pragmas, { journalMode: "wal", foreignKeys: 1, busyTimeout: 250 });
       }),
     ),
   );
@@ -348,45 +346,57 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const readDb = yield* ReadDb;
         const commits = yield* CommitCoordinator;
         const writeDb = yield* WriteDb;
-        const read = yield* readDb.read(SqlClient.SqlClient);
-        assert.notStrictEqual(read, writeDb.sql);
-        const committed = yield* commits.commit(
-          Effect.map(SqlClient.SqlClient, (result) => ({ result })),
-        );
+        const read = yield* readDb.read(ReadSql);
+        // @ts-expect-error -- a read cannot insert records.
+        assert.isUndefined(read.insert);
+        // @ts-expect-error -- a read cannot update records.
+        assert.isUndefined(read.update);
+        // @ts-expect-error -- a read cannot update a batch.
+        assert.isUndefined(read.updateValues);
+        // @ts-expect-error -- a read cannot execute unchecked SQL.
+        assert.isUndefined(read.unsafe);
+        const insert = TestStore.insertOrganisation("org_x", "acme");
+        // @ts-expect-error -- a write requires the transaction's WriteSql.
+        expectTypeOf(insert).toExtend<Parameters<typeof readDb.read>[0]>();
+        // @ts-expect-error -- a snapshot has the same read-only boundary.
+        expectTypeOf(insert).toExtend<Parameters<typeof readDb.snapshotRead>[1]>();
+        const committed = yield* commits.commit(Effect.map(WriteSql, (result) => ({ result })));
         assert.strictEqual(committed, writeDb.sql);
 
-        // SQLite itself refuses a write on the read connection.
         const refused = yield* Effect.flip(
-          readDb.read(TestStore.insertOrganisation("org_x", "acme")),
+          readDb.read(ReadSql.use((sql) => sql`DELETE FROM organisation`)),
         );
         assert.strictEqual(refused._tag, "StoreError");
         assert.match(NodeUtil.inspect(refused.cause, { depth: null }), /readonly database/);
-        yield* commits.commit(
-          Effect.as(TestStore.insertOrganisation("org_x", "acme"), { result: undefined }),
+        const inside = yield* commits.commit(
+          Effect.gen(function* () {
+            yield* insert;
+            const query = yield* ReadSql;
+            assert.isFalse("insert" in query || "update" in query || "updateValues" in query);
+            return { result: yield* countOrganisations };
+          }),
         );
+        assert.strictEqual(inside, 1);
         const count = yield* readDb.read(countOrganisations);
         assert.strictEqual(count, 1);
 
-        // Rows.one / Rows.count die unless the statement returns exactly one row.
         const multi = yield* Effect.exit(
           readDb.read(
-            SqlClient.SqlClient.use(
-              (sql) => sql`SELECT 1 AS count UNION ALL SELECT 2 AS count`,
-            ).pipe(Rows.count),
+            ReadSql.use((sql) => sql`SELECT 1 AS count UNION ALL SELECT 2 AS count`).pipe(
+              Rows.count,
+            ),
           ),
         );
         assert.isTrue(Exit.isFailure(multi) && Cause.hasDies(multi.cause));
         const empty = yield* Effect.exit(
-          readDb.read(
-            SqlClient.SqlClient.use((sql) => sql`SELECT 1 AS count WHERE 0`).pipe(Rows.count),
-          ),
+          readDb.read(ReadSql.use((sql) => sql`SELECT 1 AS count WHERE 0`).pipe(Rows.count)),
         );
         assert.isTrue(Exit.isFailure(empty) && Cause.hasDies(empty.cause));
       }),
     ),
   );
 
-  it.effect("lets no service but SqlClient into a read or a commit", () =>
+  it.effect("rejects nested commits in reads and writes", () =>
     store(
       Effect.gen(function* () {
         const readDb = yield* ReadDb;
@@ -394,15 +404,13 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const nested = CommitCoordinator.use((inner) =>
           inner.commit(Effect.succeed({ result: undefined })),
         );
-        // @ts-expect-error -- a read needs SqlClient alone: another service cannot run inside it.
-        // @effect-diagnostics-next-line missingEffectContext:off
-        const inRead = readDb.read(nested);
-        // @ts-expect-error -- a commit needs SqlClient alone: it cannot commit from inside itself.
-        // @effect-diagnostics-next-line missingEffectContext:off
-        const inCommit = commits.commit(Effect.as(nested, { result: undefined }));
-        assert.isTrue(Effect.isEffect(inRead));
-        // At runtime the context still holds the coordinator: it refuses the re-entry itself.
-        const exit = yield* Effect.exit(inCommit);
+        // @ts-expect-error -- reads cannot require the coordinator.
+        expectTypeOf(nested).toExtend<Parameters<typeof readDb.read>[0]>();
+        const body = Effect.as(nested, { result: undefined });
+        // @ts-expect-error -- a write cannot require the coordinator.
+        expectTypeOf(body).toExtend<Parameters<typeof commits.commit>[0]>();
+        const captured = commits.commit(Effect.succeed({ result: undefined }));
+        const exit = yield* Effect.exit(commits.commit(Effect.as(captured, { result: undefined })));
         assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause));
       }),
     ),
@@ -497,7 +505,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
       const backupInfo = yield* fs.stat(backupFile);
       const restored = yield* SqliteClient.make({ filename: backupFile, readonly: true });
       const organisations = yield* countOrganisations.pipe(
-        Effect.provideService(SqlClient.SqlClient, restored),
+        Effect.provideService(ReadSql, reader(restored)),
       );
       const eventSeq = yield* restored`SELECT event_seq FROM installation`.values;
       const integrity = yield* restored.unsafe("PRAGMA integrity_check").values;
@@ -518,7 +526,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const project = yield* Ids.make("prj");
         const hex = `sha256:${"0a".repeat(32)}`;
         const build = (imageId: string | null, manifestDigest: string | null) =>
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.flatMap(Ids.make("bld"), (id) =>
               Effect.flatMap(
                 Ids.make("op"),
@@ -533,7 +541,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           );
         const kept = yield* outcomes([
           TestStore.insertOrganisation(org, "builders"),
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
             INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
             VALUES (${project}, ${org}, 'web', '10.0.0.0/24', 0, 0)
@@ -559,7 +567,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const person = yield* Ids.make("per");
         const token = yield* Ids.make("tok");
         const role = (name: string, owner: string | null, permissions: string) =>
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.flatMap(
               Ids.make("rol"),
               (id) => sql`
@@ -570,7 +578,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             ),
           );
         const grant = (scope: string, permission: string) =>
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO token_grant (token_id, scope, permission, created_at)
               VALUES (${token}, ${scope}, ${permission}, 0)
@@ -578,13 +586,13 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           );
         const placed = yield* outcomes([
           TestStore.insertOrganisation(org, "acme"),
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO person (id, username, password_hash, created_at, updated_at)
               VALUES (${person}, 'ada', 'hash', 0, 0)
             `,
           ),
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
               VALUES (${token}, ${person}, 'ci', 'h', 0, 9)
@@ -631,7 +639,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           role: string,
           codeHash: string,
         ) =>
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.flatMap(
               Ids.make("inv"),
               (id) => sql`
@@ -642,7 +650,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             ),
           );
         const token = (follows: number) =>
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.flatMap(
               Ids.make("tok"),
               (id) => sql`
@@ -654,7 +662,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           );
         const placed = yield* outcomes([
           TestStore.insertOrganisation(org, "acme"),
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO person (id, username, password_hash, created_at, updated_at)
               VALUES (${person}, 'ada', 'hash', 0, 0)
@@ -696,7 +704,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             destination: string,
             expiresAt: number | null,
           ) =>
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
                 INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
                   object_key, state, uploaded_by, created_at, expires_at)
@@ -709,18 +717,18 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           const fresh = (kind: string, destination: string, expiresAt: number | null) =>
             Effect.flatMap(Ids.make("bak"), (id) => backup(id, kind, destination, expiresAt));
           const pin = (id: string) =>
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`UPDATE volume SET restore_safety_id = ${id} WHERE id = ${volume}`,
             );
           const placed = yield* outcomes([
             TestStore.insertOrganisation(org, "acme"),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
                 INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
                 VALUES (${project}, ${org}, 'games', '10.0.0.0/24', 0, 0)
               `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
                 INSERT INTO volume (id, project_id, name, cap_bytes, created_at, updated_at)
                 VALUES (${volume}, ${project}, 'world', 0, 0, 0)
@@ -752,21 +760,19 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const recipe = yield* Ids.make("rcp");
         const revision = yield* Ids.make("rcv");
         const kept = yield* outcomes([
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO recipe (id, slug, name, created_at, updated_at)
               VALUES (${recipe}, 'paper', 'Paper', 0, 0)
             `,
           ),
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
               VALUES (${revision}, ${recipe}, 1, 'slug: paper', 'sha256:0', 0)
             `,
           ),
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE recipe_revision SET yaml = '' WHERE id = ${revision}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE recipe_revision SET yaml = '' WHERE id = ${revision}`),
         ]);
         assert.deepStrictEqual(kept, [true, true, false]);
       }),
@@ -788,21 +794,21 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const allocation = yield* Ids.make("val");
         const nextAllocation = yield* Ids.make("val");
         const insertProject = (id: string, subnet: string) =>
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
           INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
           VALUES (${id}, ${other}, 'web', ${subnet}, 0, 0)
         `,
           );
         const insertShare = (id: string) =>
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
           INSERT INTO share (id, source_organisation_id, scope, receiving_organisation_id, created_at)
           VALUES (${id}, ${other}, ${`org:${other}`}, ${reborn}, 0)
         `,
           );
         const insertAllocation = (id: string, volumeId: string) =>
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
           INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
           VALUES (${id}, ${volumeId}, ${`/data/${id}`}, 7, 0)
@@ -813,9 +819,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           TestStore.insertOrganisation(org, "acme"),
           TestStore.insertOrganisation(other, "other"),
           TestStore.insertOrganisation(reborn, "acme"),
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE organisation SET deleted_at = 1 WHERE id = ${org}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE organisation SET deleted_at = 1 WHERE id = ${org}`),
           TestStore.insertOrganisation(reborn, "acme"),
         ]);
         assert.deepStrictEqual(organisations, [true, true, false, true, true]);
@@ -823,9 +827,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const projects = yield* outcomes([
           insertProject(project, "10.42.1.0/24"),
           insertProject(nextProject, "10.42.2.0/24"),
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE project SET deleted_at = 1 WHERE id = ${project}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE project SET deleted_at = 1 WHERE id = ${project}`),
           insertProject(nextProject, "10.42.1.0/24"),
         ]);
         assert.deepStrictEqual(projects, [true, false, true, true], "name and subnet");
@@ -833,15 +835,13 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const shares = yield* outcomes([
           insertShare(share),
           insertShare(nextShare),
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE share SET revoked_at = 1 WHERE id = ${share}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE share SET revoked_at = 1 WHERE id = ${share}`),
           insertShare(nextShare),
         ]);
         assert.deepStrictEqual(shares, [true, false, true, true]);
 
         const allocations = yield* outcomes([
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
             INSERT INTO volume
               (id, project_id, name, cap_bytes, owner_uid, owner_gid, created_at, updated_at)
@@ -851,7 +851,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           ),
           insertAllocation(allocation, volume),
           insertAllocation(nextAllocation, nextVolume),
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`UPDATE volume_allocation SET released_at = 1 WHERE id = ${allocation}`,
           ),
           insertAllocation(nextAllocation, nextVolume),
@@ -874,7 +874,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           const secondRange = yield* Ids.make("rng");
           const managedFile = yield* Ids.make("mfl");
           const insertRange = (id: string, from: number, to: number) =>
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
             VALUES (${id}, ${org}, ${from}, ${to}, 0)
@@ -883,21 +883,21 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
 
           const history = yield* outcomes([
             TestStore.insertOrganisation(org, "acme"),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             INSERT INTO history_entry (id, at, actor, verb) VALUES (${entry}, 0, 'system', 'booted')
           `,
             ),
             // Each entry once.
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             INSERT INTO history_entry (id, at, actor, verb) VALUES (${entry}, 1, 'system', 'again')
           `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`UPDATE history_entry SET verb = 'edited' WHERE id = ${entry}`,
             ),
-            SqlClient.SqlClient.use((sql) => sql`DELETE FROM history_entry WHERE id = ${entry}`),
+            WriteSql.use((sql) => sql`DELETE FROM history_entry WHERE id = ${entry}`),
           ]);
           assert.deepStrictEqual(history, [true, true, false, false, true]);
 
@@ -905,61 +905,59 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             insertRange(range, 25_000, 25_099),
             insertRange("rng_overlapping", 25_050, 25_150),
             insertRange(secondRange, 26_000, 26_099),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             UPDATE port_range SET from_port = 25_050, to_port = 25_150 WHERE id = ${secondRange}
           `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             UPDATE port_range SET from_port = 26_000, to_port = 26_199 WHERE id = ${secondRange}
           `,
             ),
-            SqlClient.SqlClient.use(
-              (sql) => sql`UPDATE port_range SET released_at = 1 WHERE id = ${range}`,
-            ),
+            WriteSql.use((sql) => sql`UPDATE port_range SET released_at = 1 WHERE id = ${range}`),
             insertRange("rng_reused", 25_050, 25_150),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`UPDATE port_range SET released_at = NULL WHERE id = ${range}`,
             ),
           ]);
           assert.deepStrictEqual(ranges, [true, false, true, false, true, true, true, false]);
 
           const filesAndPatches = yield* outcomes([
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
             VALUES (${project}, ${org}, 'game', '10.42.9.0/24', 0, 0)
           `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             INSERT INTO unit
               (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
             VALUES (${unit}, ${project}, 'paper', 'game', '10.42.9.2', '{}', 'stopped', 0, 0)
           `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             INSERT INTO managed_file
               (id, unit_id, target, kind, content, created_at, updated_at)
             VALUES (${managedFile}, ${unit}, '/data/ops.json', 'text', '[]', 0, 0)
           `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             INSERT INTO key_patch
               (unit_id, target, format, entries_json, created_at, updated_at)
             VALUES (${unit}, '/data/server.properties', 'properties', '{}', 0, 0)
           `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             UPDATE key_patch SET target = '/data/ops.json'
             WHERE unit_id = ${unit} AND target = '/data/server.properties'
           `,
             ),
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             UPDATE managed_file SET target = '/data/server.properties' WHERE id = ${managedFile}
           `,

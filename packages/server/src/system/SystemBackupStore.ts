@@ -1,15 +1,15 @@
 /** Owns the system backup destination. Only the writer sees stable reads and mutations. */
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import { BackupStore } from "#backup-store/BackupStore.ts";
-import type { Body, Destination, Written } from "#backup-store/Destination.ts";
-import * as Lease from "#locks/Lease.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
+import type { Body, Destination, Written } from "#backups/store/BackupDestination.ts";
+import { BackupStore } from "#backups/store/BackupStore.ts";
 
 import { decode as decodeManifest, type Manifest } from "./BackupManifests.ts";
-import { SystemBackupFailed } from "./Errors.ts";
+import { SystemBackupFailed } from "./SystemErrors.ts";
 
 /**
  * Wraps a backup failure with an operator-safe `detail` and keeps the raw error as `cause` for

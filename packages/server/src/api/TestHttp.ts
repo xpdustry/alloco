@@ -1,4 +1,6 @@
 import { Access, Catalog, Console, Events, Ids, Runtime, SESSION_COOKIE } from "@alloco/contract";
+import { Logger } from "@alloco/core/observability/Logger.ts";
+import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
@@ -26,13 +28,11 @@ import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import { ADMIN } from "#access/TestAccess.ts";
-import * as Builds from "#builds/Builds.ts";
-import { ConsoleBroker } from "#console/ConsoleBroker.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import * as UnitChanges from "#lifecycle/UnitChanges.ts";
-import { Logger } from "#observability/Logger.ts";
+import * as Builds from "#builds/BuildService.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestSystem from "#system/TestSystem.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
+import * as UnitChanges from "#units/UnitChanges.ts";
 
 import * as Router from "./Router.ts";
 

@@ -37,10 +37,10 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: "26"
+          bun-version: "1.5.0"
 
       # Compute version once from HEAD's fixed commit timestamp (UTC) or the explicit CalVer
       # tag, and pass version + tag + sha unchanged to every downstream verification and publish job.
@@ -65,7 +65,7 @@ jobs:
           sha=$(git rev-parse HEAD)
           args=(--release)
           [[ -n $explicit_tag ]] && args+=(--tag "$explicit_tag")
-          version=$(node packages/server/src/app/PrintVersion.ts "${args[@]}")
+          version=$(bun scripts/PrintVersion.ts "${args[@]}")
           [[ -n $version && $version != v* ]] || {
             echo "::error::Invalid computed version: $version"
             exit 1
@@ -129,7 +129,7 @@ jobs:
           exit "$status"
 
   # Full CI verification on the exact released commit (check, deep, panel build, root, browser smoke,
-  # image builds, and Docker labs).
+  # image builds, and containerd labs).
   verify:
     name: Verify
     permissions:
@@ -183,11 +183,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
 
       - name: Download linux-x64 CLI artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -278,26 +273,6 @@ jobs:
             > manifest.json
           cat manifest.json
 
-      # Until publication, GitHub's latest manifest still points at the previous release.
-      - name: Validate manifest.json with the installer
-        env:
-          ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
-        run: |
-          for image in $(jq -r '.images[]' manifest.json); do
-            [[ $image == *@sha256:* ]] || { echo "::error::$image is not pinned by digest"; exit 1; }
-            docker buildx imagetools inspect "$image" >/dev/null
-          done
-          [[ $(jq -r .images.alloco manifest.json) == "$ALLOCO" ]]
-          launch=$(bash install/install.sh --server --manifest manifest.json --root=/srv/custom-alloco --dry-run 2>install.log) ||
-            { cat install.log; exit 1; }
-          cat install.log
-          jq -e --slurpfile manifest manifest.json '
-            .env.ALLOCO_GATEWAY_IMAGE == $manifest[0].images.gateway
-            and .env.ALLOCO_BUILDER_IMAGE == $manifest[0].images.builder
-            and .env.ALLOCO_VOLUMES_DIR == "/srv/custom-alloco/volumes"
-            and (.binds | index("/srv/custom-alloco/data:/data") != null)' <<<"$launch"
-          grep -qF "$ALLOCO" install.log
-
       # A package GHCR has never seen is private: installs pull anonymously, so check as they do.
       - name: Check anonymous pulls
         run: |
@@ -308,6 +283,26 @@ jobs:
               exit 1
             }
           done
+
+      # Until publication, GitHub's latest manifest still points at the previous release.
+      - name: Validate manifest.json with the installer
+        env:
+          ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
+        run: |
+          for image in $(jq -r '.images[]' manifest.json); do
+            [[ $image == *@sha256:* ]] || { echo "::error::$image is not pinned by digest"; exit 1; }
+            docker buildx imagetools inspect "$image" >/dev/null
+          done
+          [[ $(jq -r .images.alloco manifest.json) == "$ALLOCO" ]]
+          launch=$(sudo bash install/install.sh --server --manifest manifest.json --root=/srv/custom-alloco --dry-run 2>install.log) ||
+            { cat install.log; exit 1; }
+          cat install.log
+          jq -e --slurpfile manifest manifest.json '
+            .env.ALLOCO_GATEWAY_IMAGE == $manifest[0].images.gateway
+            and .env.ALLOCO_BUILDER_IMAGE == $manifest[0].images.builder
+            and .env.ALLOCO_VOLUMES_DIR == "/srv/custom-alloco/volumes"
+            and any(.mounts[]; .source == "/srv/custom-alloco/data")' <<<"$launch"
+          grep -qF "$ALLOCO" install.log
 
       # Pass all assets to `gh release create` so it creates a draft, uploads every file, and
       # publishes in one flow, keeping compatibility with GitHub Immutable Releases. install.sh is

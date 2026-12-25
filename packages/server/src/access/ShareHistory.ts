@@ -2,8 +2,8 @@ import { Access, type Events, Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 import { append } from "./AccessHistory.ts";
@@ -59,7 +59,7 @@ export const file = Effect.fn("ShareHistory.file")(function* (change: {
   const events: Array<Events.EventDraft> = [];
   const { actor, at, acting, because } = change;
   if (change.shares.length === 0) return events;
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const seen = yield* seenBy(actor, at);
   for (const shareId of change.shares) {
     const found = yield* sql`

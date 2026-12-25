@@ -1,10 +1,5 @@
-/**
- * One rhythm on every screen (see rhythm.ts), at the widths where layouts change, and a toolbar that
- * holds still while a list is filtered.
- */
 import { expect, type Page } from "@playwright/test";
 
-import type { Schemas } from "../src/api/client.ts";
 import {
   manageKeys,
   openChangedFile,
@@ -15,6 +10,7 @@ import {
 } from "./harness.ts";
 import { headOf, probeLook, probeRhythm } from "./rhythm.ts";
 import { test, waitUntilSettled } from "./visualHelpers.ts";
+import type { Schemas } from "./wire.ts";
 
 const problemsOn = async (page: Page) => [
   ...(await page.evaluate(probeRhythm)),
@@ -26,8 +22,8 @@ const under = (path: string, tabs: ReadonlyArray<string>) => [
   ...tabs.map((tab) => `${path}/${tab}`),
 ];
 
-const tokenNamed = (name: string): Schemas["AgentToken"] => ({
-  id: `tok_${name}`,
+const tokenNamed = (id: string, name: string): Schemas["AgentToken"] => ({
+  id,
   name,
   ownerId: "per_rhythm",
   grants: [],
@@ -79,7 +75,10 @@ for (const [area, screens] of Object.entries(AREAS)) {
     });
     // Nor does it have agent tokens, whose columns take names once there are two.
     await patchJson<{ tokens: Array<Schemas["AgentToken"]> }>(page, "**/v1/me/tokens", (data) => {
-      data.tokens = [tokenNamed("deploy-bot"), tokenNamed("nightly-backup-of-every-server")];
+      data.tokens = [
+        tokenNamed("tok_dep10y", "deploy-bot"),
+        tokenNamed("tok_n1ght1", "nightly-backup-of-every-server"),
+      ];
     });
     for (const path of screens(node)) {
       await page.setViewportSize({ width, height });

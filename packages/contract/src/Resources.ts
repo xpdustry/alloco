@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import * as Ids from "./Ids.ts";
-import { LINK_PATTERN } from "./pure/IdSuffix.ts";
+import { LINK_PATTERN } from "./IdSuffix.ts";
 import { listingChoices } from "./Scalars.ts";
 
 export const LinkKind = Schema.Literals(["org", "project", "unit"])
@@ -24,7 +24,6 @@ export const LinkTarget = Schema.Struct({
 });
 export type LinkTarget = typeof LinkTarget.Type;
 
-/** An ID whose routes also name its parent: the unit or organisation it belongs to. */
 export const ChildId = Schema.Union([
   Ids.PortId,
   Ids.DomainClaimId,
@@ -43,6 +42,6 @@ export const ResourceParent = Schema.Struct({
 }).annotate({
   identifier: "ResourceParent",
   description:
-    "`parentId` is the unit of a port, domain, managed file or run, and the organisation of an integration, backup policy, role or port range. Answered only to who may list the resource under it; a hidden one is `404`, as a missing one is.",
+    "Parent resource for a child ID: the owning unit for a port, domain, managed file, or run, and the owning organisation for an integration, backup policy, role, or port range. Returns 404 if missing or inaccessible.",
 });
 export type ResourceParent = typeof ResourceParent.Type;
