@@ -41,7 +41,12 @@ const portFromEnv = (name: string, description: string, variable: string) =>
   );
 
 const flags = {
-  image: fromEnv("image", "IMAGE", "alloco image (wins over the manifest's)", "ALLOCO_IMAGE"),
+  image: fromEnv(
+    "image",
+    "IMAGE",
+    "alloco image (wins over the manifest's; default: the installed node's)",
+    "ALLOCO_IMAGE",
+  ),
   manifest: fromEnv("manifest", "FILE", "Release manifest naming the images", "ALLOCO_MANIFEST"),
   builderImage: fromEnv(
     "builder-image",
@@ -83,7 +88,9 @@ const flags = {
     GatewayPorts.HTTPS_VARIABLE,
   ),
   root: valued("root", "DIR", `Node data root (default: ${InstallSettings.DEFAULT_ROOT})`).pipe(
-    Flag.withDefault(InstallSettings.DEFAULT_ROOT),
+    Flag.withFallbackConfig(
+      Config.NonEmptyString("ALLOCO_ROOT").pipe(Config.withDefault(InstallSettings.DEFAULT_ROOT)),
+    ),
   ),
   logDir: valued(
     "log-dir",
@@ -94,11 +101,19 @@ const flags = {
     "name",
     "NAME",
     `Node container name (default: ${InstallSettings.DEFAULT_NAME})`,
-  ).pipe(Flag.withDefault(InstallSettings.DEFAULT_NAME)),
+  ).pipe(
+    Flag.withFallbackConfig(
+      Config.NonEmptyString("ALLOCO_CONTAINER").pipe(
+        Config.withDefault(InstallSettings.DEFAULT_NAME),
+      ),
+    ),
+  ),
   port: Flag.Int("port").pipe(
     Flag.withDescription(`Loopback port (default: ${InstallSettings.DEFAULT_PORT})`),
     Flag.withMetavar("PORT"),
-    Flag.withDefault(InstallSettings.DEFAULT_PORT),
+    Flag.withFallbackConfig(
+      Config.Int("ALLOCO_PORT").pipe(Config.withDefault(InstallSettings.DEFAULT_PORT)),
+    ),
   ),
   reconfigure: Flag.Boolean("reconfigure").pipe(
     Flag.withDescription("Replace launch.json and the node container"),
@@ -106,10 +121,6 @@ const flags = {
   ),
   dryRun: Flag.Boolean("dry-run").pipe(
     Flag.withDescription("Change nothing: launch.json on stdout, steps on stderr"),
-    Flag.withDefault(false),
-  ),
-  contained: Flag.Boolean("contained").pipe(
-    Flag.withDescription("Runs in a container that mounts the host's paths (set by install.sh)"),
     Flag.withDefault(false),
   ),
   socket,
@@ -139,6 +150,13 @@ const manifestOf = Effect.fn("InstallCommand.manifestOf")(function* (file: Optio
   return manifest;
 });
 
+/** The image of the node called `name`, which a reconfiguration without an image keeps. */
+const runningImage = Effect.fn("InstallCommand.runningImage")(function* (name: string) {
+  const containers = yield* SelfContainers.SelfContainers;
+  const node = yield* containers.inspect(name);
+  return Option.getOrUndefined(Option.map(node, ({ imageId }) => imageId));
+});
+
 const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
   args: Args,
   platform: Platform,
@@ -150,9 +168,16 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
   });
   if (problems.length > 0) return yield* usage(problems.join("\n"));
   const manifest = yield* manifestOf(args.manifest);
-  const image = Option.getOrUndefined(args.image) ?? manifest?.images.alloco;
+  const containerdSocket = yield* socketOf(args.socket);
+  const given = Option.getOrUndefined(args.image) ?? manifest?.images.alloco;
+  const image =
+    given ??
+    // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the engine socket is a flag.
+    (yield* runningImage(args.name).pipe(Effect.provide(platform(containerdSocket))));
   if (image === undefined) {
-    return yield* usage("--image or --manifest (or ALLOCO_IMAGE or ALLOCO_MANIFEST) is required");
+    return yield* usage(
+      `--image or --manifest (or ALLOCO_IMAGE or ALLOCO_MANIFEST) is required: no container is named ${args.name}`,
+    );
   }
   const gatewayImage =
     Option.getOrUndefined(args.gatewayImage) ?? Manifest.imageOf(manifest?.images.gateway);
@@ -162,10 +187,10 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
       "warning: a gateway image without --node-addresses: a domain not proxied by Cloudflare never passes its DNS check; give this host's public addresses",
     );
   }
-  const containerdSocket = yield* socketOf(args.socket);
   const launch = yield* Installer.install({
     ...args,
     image,
+    keepsImage: given === undefined,
     manifest,
     gatewayImage: Option.getOrUndefined(args.gatewayImage),
     builderImage: Option.getOrUndefined(args.builderImage),

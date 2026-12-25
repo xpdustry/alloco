@@ -9,7 +9,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
-import { HELPER } from "../InstallSettings.ts";
 import * as NodeEngine from "../NodeEngine.ts";
 import * as Recovery from "../Recovery.ts";
 import { UPDATER_LABEL } from "../SelfUpdate.ts";
@@ -26,7 +25,7 @@ const find = Effect.fn("NodeCommand.find")(function* (name: string) {
   const found = yield* containers.inspect(name);
   return Option.isSome(found)
     ? found.value
-    : yield* refuse(`No container is named ${name}. Run \`${HELPER} list\` to see alloco's own.`);
+    : yield* refuse(`No container is named ${name}. Run \`alloco node list\` to see alloco's own.`);
 });
 
 const start = Effect.fn("NodeCommand.start")(function* (name: string) {
@@ -34,7 +33,7 @@ const start = Effect.fn("NodeCommand.start")(function* (name: string) {
   const { id, labels } = yield* find(name);
   if (labels[UPDATER_LABEL] !== undefined) {
     return yield* refuse(
-      `${name} runs once per update. Run \`${HELPER} update status\` for the command that resumes it.`,
+      `${name} runs once per update. Run \`alloco update status\` for the command that resumes it.`,
     );
   }
   yield* containers.setRestartPolicy(id, "always");
@@ -46,13 +45,14 @@ const stop = Effect.fn("NodeCommand.stop")(function* (name: string) {
   const containers = yield* SelfContainers;
   const { id } = yield* find(name);
   yield* containers.stop(id, { timeoutSeconds: STOP_SECONDS });
-  yield* Console.log(`${name} is stopped, and stays so until \`${HELPER} start ${name}\``);
+  yield* Console.log(`${name} is stopped, and stays so until \`alloco node start ${name}\``);
 });
 
 const remove = Effect.fn("NodeCommand.remove")(function* (name: string) {
   const containers = yield* SelfContainers;
   const { id, running } = yield* find(name);
-  if (running) return yield* refuse(`${name} runs. Stop it first with \`${HELPER} stop ${name}\`.`);
+  if (running)
+    return yield* refuse(`${name} runs. Stop it first with \`alloco node stop ${name}\`.`);
   yield* containers.remove(id);
   yield* Console.log(`${name} is removed`);
 });
@@ -106,6 +106,16 @@ const logs = Effect.fn("NodeCommand.logs")(function* (
   for (const line of Arr.takeRight(lines, tail)) yield* Console.log(line);
 });
 
+const NETWORK_TOOLS = ["ip", "nft", "conntrack"] as const;
+
+/** The node's image has them, but this runs on the host. */
+const requireNetworkTools = Effect.suspend(() => {
+  const missing = NETWORK_TOOLS.filter((tool) => Bun.which(tool) === null);
+  return missing.length === 0
+    ? Effect.void
+    : refuse(`Install ${missing.join(", ")} on this host first. Removing networks needs them.`);
+});
+
 const clear = Effect.fn("NodeCommand.clear")(function* () {
   const engine = yield* Engine;
   const gone = { EngineNotFound: () => Effect.void } as const;
@@ -131,9 +141,7 @@ export const nodeCommand = (platform: Platform) => {
     // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the engine socket is a flag.
     Effect.provide(effect, platform(socketPath));
   return Command.make("node").pipe(
-    Command.withDescription(
-      `Manage alloco's own containers on this host. \`${HELPER}\` runs these commands.`,
-    ),
+    Command.withDescription(`Manage alloco's own containers on this host.`),
     Command.withSubcommands([
       Command.make("list", { socket }, (args) => onHost(args.socket, list)).pipe(
         Command.withDescription("List alloco's own containers"),
@@ -178,7 +186,11 @@ export const nodeCommand = (platform: Platform) => {
         (args) =>
           Effect.scoped(Effect.andThen(Recovery.holdStore(args.dataDir), clear())).pipe(
             // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the installation is a flag.
-            Effect.provide(NodeEngine.layer(args.installation, { socketPath: args.socket })),
+            Effect.provide(
+              NodeEngine.layer(args.installation, { socketPath: args.socket, onlyRemoves: true }),
+            ),
+            // First, as the engine itself runs these tools when it starts.
+            (cleared) => Effect.andThen(requireNetworkTools, cleared),
             (effect) => onHost(args.socket, effect),
           ),
       ).pipe(

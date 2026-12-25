@@ -167,7 +167,12 @@ const assertHardened = (
   assert.strictEqual(inside.get("NoNewPrivs"), "1", `${what}: NoNewPrivs inside`);
   assert.strictEqual(inside.get("Seccomp"), "2", `${what}: a seccomp filter inside`);
   if (confined) {
-    assert.strictEqual(inside.get("apparmor"), `${PROFILE} (enforce)`, `${what}: AppArmor`);
+    // Newer kernels name the unconfined profile it was stacked on. The container keeps both limits.
+    assert.include(
+      [`${PROFILE} (enforce)`, `${PROFILE}//&unconfined (enforce)`],
+      inside.get("apparmor"),
+      `${what}: AppArmor`,
+    );
   }
   const refused = (key: string) => {
     const status = inside.get(key);

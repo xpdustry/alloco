@@ -43,6 +43,24 @@ export const unlimited = (connection: Grpc.Connection) => ({
       { ...keyOf(id), parent: chainId },
       { operation, lease, target: { kind: "image", id: chainId } },
     ),
+  /** The host directories of an image's layers, the topmost first, for as long as `key` exists. */
+  layers: (
+    operation: string,
+    lease: Grpc.LeaseId,
+    { key, chainId }: { readonly key: string; readonly chainId: string },
+  ) =>
+    Effect.map(
+      connection.call(
+        Snapshots.View,
+        { ...keyOf(key), parent: chainId },
+        { operation, lease, target: { kind: "image", id: chainId } },
+      ),
+      ({ mounts }) => {
+        const lower = optionOf(mounts, "lowerdir");
+        // A single layer has nothing to overlay, so it is a bind mount.
+        return lower === undefined ? Arr.map(mounts, ({ source }) => source) : lower.split(":");
+      },
+    ),
   mounts: (operation: string, id: string) =>
     Effect.map(
       connection.call(Snapshots.Mounts, keyOf(id), {

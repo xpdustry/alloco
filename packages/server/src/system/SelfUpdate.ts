@@ -36,6 +36,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import { Conflict, type NotFound, type StoreFailure } from "#store/StoreErrors.ts";
 
+import * as InstallSettings from "./InstallSettings.ts";
 import * as Manifest from "./Manifest.ts";
 import * as Releases from "./Releases.ts";
 import { UpdaterUnavailable } from "./SystemErrors.ts";
@@ -66,7 +67,7 @@ export type Settling = "update" | "restart" | "unreadable";
 
 /** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
-  "update.json is unreadable: run `alloco-node update status` on the host.";
+  "update.json is unreadable: run `alloco update status` on the host.";
 
 interface Shape {
   readonly status: (
@@ -126,11 +127,12 @@ export const updaterSpec = (
   const socket = settings.env["ALLOCO_CONTAINERD_SOCKET"];
   if (dataDir === undefined) return "launch.json has no ALLOCO_DATA_DIR";
   if (socket === undefined) return "launch.json has no ALLOCO_CONTAINERD_SOCKET";
+  const binDir = InstallSettings.binDirOf(dataDir);
   return {
     name: UPDATER_NAME,
     image,
     env: { ALLOCO_CONTAINERD_SOCKET: socket },
-    mounts: settings.mounts,
+    mounts: [...settings.mounts, { source: binDir, target: binDir, readOnly: false }],
     logDir: settings.logDir,
     labels: { [UPDATER_LABEL]: updateId },
     restartPolicy: "no",
@@ -335,7 +337,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     const last = dataDir === undefined ? Option.none() : yield* record(dataDir);
     if (Option.exists(last, (update) => !UpdateRecord.isFinal(update.stage))) {
       return yield* conflict("update_in_progress")(
-        "An earlier update was interrupted before it finished. Run `alloco-node update status` on the host for the command that resumes it.",
+        "An earlier update was interrupted before it finished. Run `alloco update status` on the host for the command that resumes it.",
       );
     }
   });
@@ -347,7 +349,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     if (found.value.labels[UPDATER_LABEL] === undefined) {
       return yield* Conflict.make({
         code: "name_taken",
-        detail: `A container named ${UPDATER_NAME} exists that alloco did not start. Remove it (alloco-node remove ${UPDATER_NAME}) and try again.`,
+        detail: `A container named ${UPDATER_NAME} exists that alloco did not start. Remove it (alloco node remove ${UPDATER_NAME}) and try again.`,
       });
     }
     yield* containers.remove(found.value.id).pipe(Effect.mapError(engineDown));

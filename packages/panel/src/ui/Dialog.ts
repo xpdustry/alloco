@@ -35,10 +35,16 @@ const SurfaceMessage = UiSchema.TaggedEnum({
 
 /** Turning a phone over a search leaves the button that opened it behind, with the other shell. */
 const FocusSearch = Command.make("FocusSearch", {}, () =>
-  Effect.sync(() => {
-    const focused = document.activeElement;
-    if (focused === null || focused === document.body)
-      document.querySelector<HTMLElement>("[data-search-trigger]")?.focus();
+  Effect.callback<void>((resume) => {
+    const look = () => {
+      const focused = document.activeElement;
+      if (focused === null || focused === document.body || !focused.checkVisibility()) {
+        document.querySelector<HTMLElement>("[data-search-trigger]")?.focus();
+      }
+      resume(Effect.void);
+    };
+    // The kit hands focus back a frame after it settles, which fails when that button is hidden.
+    requestAnimationFrame(() => requestAnimationFrame(look));
   }),
 );
 

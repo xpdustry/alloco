@@ -373,7 +373,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           assert.deepInclude(unreadable.json, {
             type: "https://alloco.dev/problems/unavailable",
             detail:
-              "alloco cannot tell whether an update or restart is still settling. update.json is unreadable: run `alloco-node update status` on the host.",
+              "alloco cannot tell whether an update or restart is still settling. update.json is unreadable: run `alloco update status` on the host.",
           });
 
           yield* recordAt("done", "restart");

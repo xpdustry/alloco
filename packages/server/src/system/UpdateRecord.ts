@@ -67,8 +67,17 @@ export const UpdateRecord = Schema.Struct({
   }),
   imageId: ImageId,
   settingsFile: Schema.NonEmptyString,
-  /** SHA-256 digests of the pre-update database and settings copies; rollback verifies both before restoring. */
-  backup: Schema.NullOr(Schema.Struct({ database: Schema.String, settings: Schema.String })),
+  /**
+   * SHA-256 digests of the pre-update copies, which rollback verifies before restoring. `binary` is
+   * the host's `alloco`, absent when the update does not replace it.
+   */
+  backup: Schema.NullOr(
+    Schema.Struct({
+      database: Schema.String,
+      settings: Schema.String,
+      binary: Schema.String.pipe(Schema.optionalKey),
+    }),
+  ),
   failure: Schema.NullOr(Schema.String),
   /** Seconds a node has to answer ready, when the run that started the update set it. */
   deadlineSeconds: Schema.Int.pipe(Schema.optionalKey),

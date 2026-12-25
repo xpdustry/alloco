@@ -24,7 +24,7 @@ export interface Report {
   readonly problems: ReadonlyArray<Problem>;
 }
 
-export const logsCommand = "alloco-node recover logs";
+export const logsCommand = "alloco recover logs";
 
 export const examine = Effect.fn("DoctorNode.examine")(function* (dataDir: string) {
   const path = yield* Path.Path;

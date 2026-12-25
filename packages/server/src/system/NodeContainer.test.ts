@@ -54,7 +54,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
           });
           assert.deepInclude(restart, {
             status: "degraded",
-            fix: "alloco-node start edge",
+            fix: "alloco node start edge",
           });
           assert.include(restart?.found, "uses restart policy `no`");
           assert.deepInclude(update, { status: "report" });
@@ -76,7 +76,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
           }),
           lastUpdate: Effect.succeedNone,
         });
-        assert.deepInclude(restart, { status: "degraded", fix: "alloco-node start blue" });
+        assert.deepInclude(restart, { status: "degraded", fix: "alloco node start blue" });
         assert.include(restart?.found, "containerd does not watch container blue");
       }),
     );

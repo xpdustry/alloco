@@ -223,7 +223,7 @@ describe("Updater", () => {
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(
         record.failure,
-        `check: 0.1.0 failed to start: after ${DEADLINE_SECONDS}s, it does not answer. Read its log: alloco-node logs ${FAILED_NAME}`,
+        `check: 0.1.0 failed to start: after ${DEADLINE_SECONDS}s, it does not answer. Read its log: alloco node logs ${FAILED_NAME}`,
       );
       assert.strictEqual(record.backup?.database, original);
       yield* restored(record);
@@ -244,7 +244,7 @@ describe("Updater", () => {
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(
         record.failure,
-        `check: 0.1.0 failed to start: the container restarted 2 time(s) during startup. Read its log: alloco-node logs ${FAILED_NAME}`,
+        `check: 0.1.0 failed to start: the container restarted 2 time(s) during startup. Read its log: alloco node logs ${FAILED_NAME}`,
       );
       // Well before the deadline: nothing waits on a node that cannot boot.
       assert.isBelow(record.updatedAt - record.startedAt, DEADLINE_SECONDS * 1000);
@@ -308,7 +308,7 @@ describe("Updater", () => {
       node.script.oldDown = true;
       yield* stops(
         runOnce({ deadlineSeconds: 3 }),
-        "The previous release is not ready: after 3s, it does not answer. Run `alloco-node logs alloco`",
+        "The previous release is not ready: after 3s, it does not answer. Run `alloco node logs alloco`",
       );
       const left = yield* recordedAt("awaiting_previous");
       assert.include(left.failure, "check: 0.1.0 failed to start");

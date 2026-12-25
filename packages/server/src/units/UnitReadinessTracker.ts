@@ -175,7 +175,7 @@ export const heldGatewayCheck = (
       found: `The gateway's admin socket has answered nothing${silent}. alloco restarted the gateway ${MAX_ADMIN_RESTARTS} times in a row, then stopped at ${DateTime.formatIso(container.restartsHeldSince)}.`,
       effect:
         "The gateway keeps serving its last configuration, but new domains and route changes wait until it answers.",
-      fix: "Read the gateway's log with `alloco-node logs gateway`. Then select Sync gateway on Node › Health to restart it and try again.",
+      fix: "Read the gateway's log with `alloco node logs gateway`. Then select Sync gateway on Node › Health to restart it and try again.",
       ranAt: DateTime.makeUnsafe(observedAt),
     },
   ];
@@ -237,7 +237,7 @@ const asHealthCheck = (
       : "Affected work is blocked. Updates would roll back.",
     fix: ready
       ? null
-      : "Read alloco's log with `alloco-node logs` and fix the failing service. Readiness updates automatically.",
+      : "Read alloco's log with `alloco node logs` and fix the failing service. Readiness updates automatically.",
     ranAt: DateTime.makeUnsafe(observedAt),
   };
 };

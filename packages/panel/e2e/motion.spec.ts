@@ -159,6 +159,8 @@ for (const motion of ["no-preference", "reduce"] as const) {
 
     for (const [area, screens] of Object.entries(AREAS)) {
       test(`folds calmly on ${area}`, { tag: "@mobile" }, async ({ page, node }) => {
+        // Opens every fold of an area.
+        test.slow();
         const seen = new Set<string>();
         // Late enough to land in a fold that is still opening.
         await page.route("**/v1/operations/*", async (route) => {

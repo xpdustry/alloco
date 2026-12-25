@@ -77,6 +77,12 @@ export interface SelfContainersShape {
   /** Finds a container by its name or ID. */
   readonly inspect: (ref: string) => Call<Option.Option<SelfContainer>>;
   readonly inspectImage: (ref: string) => Call<Option.Option<ImageFound>>;
+  /** Runs `use` with the host path of a file in an image. The path is gone once `use` ends. */
+  readonly withImageFile: <A, E, R>(
+    image: ImageId,
+    file: string,
+    use: (path: string) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | EngineFailure, R>;
   readonly create: (spec: SelfSpec) => Call<ContainerId>;
   readonly start: (id: ContainerId) => Call<void>;
   /** Stays stopped, whatever its restart policy is. */

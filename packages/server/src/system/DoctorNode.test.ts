@@ -62,7 +62,7 @@ describe("recover doctor, with the engine's socket", () => {
         const report = yield* Doctor.examine(dirs);
         assert.deepStrictEqual(codes(report), ["node-restart-policy"]);
         assert.include(report.problems[0]?.what, "Container edge uses restart policy `no`");
-        assert.strictEqual(report.problems[0]?.fix, "alloco-node start edge");
+        assert.strictEqual(report.problems[0]?.fix, "alloco node start edge");
         assert.deepInclude(report.node.container, { name: "edge", restartPolicy: "no" });
       }).pipe(Effect.scoped, Effect.provide([platform, FakeSelfContainers.layer])),
   );

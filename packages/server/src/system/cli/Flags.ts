@@ -18,7 +18,6 @@ export const dataDir = valued("data-dir", "DIR", "Node data directory (or ALLOCO
 
 const ownName = Config.NonEmptyString("ALLOCO_CONTAINER").pipe(Config.withDefault(DEFAULT_NAME));
 
-/** `alloco-node` sets the name its installation was given. */
 export const node = valued(
   "container",
   "NAME",

@@ -307,7 +307,7 @@ describe("alloco update", () => {
       Effect.gen(function* () {
         const { dataDir } = yield* TestUpdater.UpdateWorld;
         const left = yield* interrupted;
-        const command = `ALLOCO_IMAGE=${left.to.image} alloco-node update resume`;
+        const command = "alloco update resume";
         const status = yield* expect(0, ["update", "status", "--data-dir", dataDir]);
         assert.include(status.out, command);
         const inside = yield* insideNode;
@@ -387,7 +387,7 @@ describe("alloco update", () => {
           const refused = yield* update(["update", "run", "--data-dir", world.dataDir, ...argv]);
           assert.strictEqual(refused.code, 1, refused.err);
           assert.include(refused.err, "`alloco update run` would stop the container it runs in");
-          assert.include(refused.err, "alloco-node update run");
+          assert.include(refused.err, "alloco update run");
         }
         const status = yield* expect(0, [
           "update",
@@ -554,7 +554,7 @@ describe("alloco node", () => {
       });
       const refused = yield* node("start", SelfUpdate.UPDATER_NAME);
       assert.strictEqual(refused.code, 1);
-      assert.include(refused.err, "alloco-node update status");
+      assert.include(refused.err, "alloco update status");
       assert.deepInclude(control.byName(SelfUpdate.UPDATER_NAME), {
         running: false,
         restartPolicy: "no",

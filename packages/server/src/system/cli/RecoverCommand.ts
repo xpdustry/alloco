@@ -15,7 +15,6 @@ import * as Str from "effect/String";
 
 import * as Doctor from "../Doctor.ts";
 import * as DoctorNode from "../DoctorNode.ts";
-import { HELPER } from "../InstallSettings.ts";
 import * as Recovery from "../Recovery.ts";
 import { OfflineFailed, usage } from "./Failure.ts";
 import { backupsDir, dataDir, valued, volumesDir } from "./Flags.ts";
@@ -130,7 +129,7 @@ const accountsProblem = {
 
 const replacedProblem = (installation: string) => ({
   what: `Containers from installation ${installation} may still be on this host. Its gateway can block ports 80 and 443.`,
-  fix: `${HELPER} clear --installation ${installation}`,
+  fix: `alloco node clear --installation ${installation}`,
 });
 
 const problemLines = (problem: { readonly what: string; readonly fix: string }) => [
@@ -156,7 +155,7 @@ const describe = (report: Doctor.Report): ReadonlyArray<string> => [
       "lock",
       report.lock === "held"
         ? "held (alloco is running)"
-        : `free (no node runs: once recovered, \`${HELPER} start\` brings it back)`,
+        : `free (no node runs: once recovered, \`alloco node start\` brings it back)`,
     ],
     ["updater lock", report.updaterLock === "held" ? "held (an update or install runs)" : "free"],
     ["update", report.update === null ? "-" : `${report.update.updateId} ${report.update.stage}`],

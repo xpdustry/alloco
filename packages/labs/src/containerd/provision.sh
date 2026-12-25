@@ -45,7 +45,7 @@ fetch() {
   local sum=$1 file=$2 url=$3 cached=$cache/$1
   if ! sha256sum --check --status <<<"$sum  $cached"; then
     part=$(mktemp "$cache/.tmp.XXXXXX")
-    curl -fsSL -o "$part" "$url"
+    curl -fsSL --retry 5 --retry-all-errors -o "$part" "$url"
     sha256sum --check --quiet <<<"$sum  $part"
     chmod 0644 "$part"
     mv "$part" "$cached"

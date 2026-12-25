@@ -13,6 +13,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import { Command, Flag } from "effect/cli";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as EffectExit from "effect/Exit";
@@ -29,6 +30,7 @@ import { recoverCommand } from "#system/cli/RecoverCommand.ts";
 import { selfUpdateCommand } from "#system/cli/SelfUpdateCommand.ts";
 import { live, type Platform, updateCommand } from "#system/cli/UpdateCommand.ts";
 import * as UpdateNotice from "#system/cli/UpdateNotice.ts";
+import * as HostBinary from "#system/HostBinary.ts";
 
 const SESSION_FLAG = "unsafe-person-session";
 
@@ -193,6 +195,8 @@ export const main = (argv: ReadonlyArray<string>) =>
   run(argv).pipe(
     Effect.tap(() => UpdateNotice.after(argv)),
     Effect.provideService(Logger.LogToStderr, true),
+    // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the settings depend on which binary runs.
+    Effect.provide(ConfigProvider.layerAdd(HostBinary.settingsFor(process.execPath))),
     Effect.provide([BunServices.layer, PublicClient.layer]),
     BunRuntime.runMain({ teardown: Exit.teardown }),
   );

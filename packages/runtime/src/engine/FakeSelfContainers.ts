@@ -22,6 +22,7 @@ type Operation = Exclude<
   | "restartMonitor"
   | "gatewayLogs"
   | "boundLogs"
+  | "withImageFile"
 >;
 
 type FakeImage = Omit<ImageFound, "labels"> & { readonly labels?: ImageFound["labels"] };
@@ -42,6 +43,8 @@ interface Shape {
     },
   ) => void;
   readonly addImage: (ref: string, image: FakeImage) => void;
+  /** Gives an image a file, whose content is that of `source` on this host. */
+  readonly addImageFile: (image: string, file: string, source: string) => void;
   readonly removeImage: (ref: string) => void;
   readonly addRemote: (ref: string, image: FakeImage) => void;
   readonly removeRemote: (ref: string) => void;
@@ -64,6 +67,7 @@ export class FakeSelfContainersControl extends Context.Service<FakeSelfContainer
 const make = Effect.sync(() => {
   const containers = new Map<string, FakeSelfContainer>();
   const images = new Map<string, ImageFound>();
+  const imageFiles = new Map<string, string>();
   const remote = new Map<string, ImageFound>();
   let engineVersion: Effect.Effect<string, EngineFailure> = Effect.succeed("2.4.4");
   let restartMonitor: Effect.Effect<void, EngineFailure> = Effect.void;
@@ -208,6 +212,18 @@ const make = Effect.sync(() => {
           ),
         ),
       ),
+    withImageFile: Effect.fn("FakeSelfContainers.withImageFile")(function* (image, file, use) {
+      yield* callHook("withImageFile");
+      const source = imageFiles.get(`${image} ${file}`);
+      if (source === undefined) {
+        return yield* EngineNotFound.make({
+          operation: "withImageFile",
+          kind: "image",
+          id: image,
+        });
+      }
+      return yield* use(source);
+    }),
     create: (spec) => hooked("create", create(spec)),
     start: (id) =>
       hooked(
@@ -284,6 +300,9 @@ const make = Effect.sync(() => {
     },
     addImage: (ref, image) => {
       images.set(ref, imageOf(image));
+    },
+    addImageFile: (image, file, source) => {
+      imageFiles.set(`${image} ${file}`, source);
     },
     removeImage: (ref) => {
       const found = images.get(ref);

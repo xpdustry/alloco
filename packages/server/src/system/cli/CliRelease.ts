@@ -17,6 +17,7 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import * as HostBinary from "../HostBinary.ts";
 import * as Releases from "../Releases.ts";
 import { OfflineFailed } from "./Failure.ts";
 
@@ -35,8 +36,10 @@ export interface StandaloneCli {
 
 export const Running = Context.Reference<Option.Option<StandaloneCli>>("alloco/system/Running", {
   defaultValue: () =>
+    Bun.isStandaloneExecutable &&
     // oxlint-disable-next-line effecttsgo/process-env -- the node image and the Nix package set it, fixed for the process.
-    Bun.isStandaloneExecutable && process.env["ALLOCO_PACKAGED"] === undefined
+    process.env["ALLOCO_PACKAGED"] === undefined &&
+    HostBinary.nodeRootOf(process.execPath) === undefined
       ? Option.some({
           path: process.execPath,
           // oxlint-disable-next-line alloco/no-global-process-runtime -- which binary this is, fixed when it was built.

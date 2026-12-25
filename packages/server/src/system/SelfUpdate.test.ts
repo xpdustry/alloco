@@ -40,6 +40,11 @@ const LAUNCH: UpdateRecord.LaunchSettings = {
   ],
   logDir: "/srv/alloco/logs/node",
 };
+/** The updater also replaces the host's `alloco`. */
+const UPDATER_MOUNTS = [
+  ...LAUNCH.mounts,
+  { source: "/srv/alloco/bin", target: "/srv/alloco/bin", readOnly: false },
+];
 
 const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 const decodeManifest = Schema.decodeUnknownEffect(
@@ -430,7 +435,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           running: true,
           restartPolicy: "no",
           env: { ALLOCO_CONTAINERD_SOCKET: "/run/containerd/containerd.sock" },
-          mounts: LAUNCH.mounts,
+          mounts: UPDATER_MOUNTS,
           labels: {
             "org.opencontainers.image.version": RELEASE.version,
             [UPDATER_LABEL]: started.updateId,
@@ -677,7 +682,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
               image: RUNNING_ID,
               running: true,
               restartPolicy: "no",
-              mounts: LAUNCH.mounts,
+              mounts: UPDATER_MOUNTS,
               labels: { [UPDATER_LABEL]: started.restartId },
               cmd: [
                 "alloco",

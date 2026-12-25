@@ -96,6 +96,7 @@ export const copyDurably = Effect.fn("UpdateParts.copyDurably")(function* (
   source: string,
   dir: string,
   to: string,
+  mode: FileMode.FileMode = PRIVATE_FILE,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
@@ -108,7 +109,7 @@ export const copyDurably = Effect.fn("UpdateParts.copyDurably")(function* (
     ),
   );
   yield* host.writeStreamToFile(dir, to, content, {
-    mode: PRIVATE_FILE,
+    mode,
     maxBytes: Number.MAX_SAFE_INTEGER,
   });
   return hash.digestHex();

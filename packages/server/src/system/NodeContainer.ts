@@ -55,7 +55,7 @@ export const restartPolicyProblem = ({
   restartPolicy,
   watched,
 }: Omit<Container, "id">): Option.Option<Problem> => {
-  const fix = `alloco-node start ${name}`;
+  const fix = `alloco node start ${name}`;
   if (restartPolicy !== "always") {
     return Option.some({
       what: `Container ${name} uses restart policy \`${restartPolicy}\`. Set it to \`always\` for automatic recovery.`,
@@ -117,7 +117,7 @@ export const lastUpdateCheck = (
       status: "report",
       found: `update.json is unreadable: ${read.failure}`,
       effect: "Updates and recovery are blocked until the update record can be read.",
-      fix: "Run `alloco-node update status` for recovery steps.",
+      fix: "Run `alloco update status` for recovery steps.",
     });
   }
   return Option.map(read.success, (update): Check => {
@@ -137,7 +137,7 @@ export const lastUpdateCheck = (
           status: "report",
           found: `The update to ${update.version} rolled back at ${iso(update.at)}: ${update.failure ?? "no reason recorded"}`,
           effect: "The previous release is running.",
-          fix: "Fix the reported problem, then retry the update. Run `alloco-node update status` for details.",
+          fix: "Fix the reported problem, then retry the update. Run `alloco update status` for details.",
         };
       case "running":
       case "rolling_back":
@@ -147,7 +147,7 @@ export const lastUpdateCheck = (
           status: "report",
           found: `Update to ${update.version}: ${update.stage.replace("_", " ")} since ${iso(update.at)}`,
           effect: "Scheduled backups are paused until the update finishes or rolls back.",
-          fix: "Run `alloco-node update status` for next steps.",
+          fix: "Run `alloco update status` for next steps.",
         };
     }
   });
@@ -170,7 +170,7 @@ const restartCheck = (restart: LastUpdate): Check => {
         status: "report",
         found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
         effect: "alloco runs as it did before the restart; saved settings still wait for one.",
-        fix: "Fix the reported problem in Node › System, then restart again. Run `alloco-node update status` for details.",
+        fix: "Fix the reported problem in Node › System, then restart again. Run `alloco update status` for details.",
       };
     case "running":
     case "rolling_back":
@@ -180,7 +180,7 @@ const restartCheck = (restart: LastUpdate): Check => {
         status: "report",
         found: `Restart: ${restart.stage.replace("_", " ")} since ${iso(restart.at)}`,
         effect: "Scheduled backups are paused until the restart finishes or rolls back.",
-        fix: "Run `alloco-node update status` for next steps.",
+        fix: "Run `alloco update status` for next steps.",
       };
   }
 };
