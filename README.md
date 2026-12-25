@@ -64,6 +64,32 @@ Releases up to `v2026.12.12` ran on Docker. This release requires containerd. Ru
 - **Images built from Git must be built again.** They were only in Docker's image store. A server that uses one cannot start until you build it again in **Project → Builds** and deploy the new build. Images from a registry are pulled as usual.
 - **Keep the `data.docker-*` copy until you no longer need to go back.** This release changes the database, and older releases refuse to start on it.
 
+#### Shipping server logs
+
+Grafana Alloy can read the output of every server, of the gateway and of Git builds, with the builds' secrets masked. Alloco tells it where each log is, and labels it with `service_name` (`organisation/project/server`, `organisation/project/build` or `alloco/gateway`), `kind` (`server`, `build` or `gateway`), `organisation`, `project`, `server` and `server_id`. Names are the ones from when the container was made. Use `server_id` in queries that must survive a rename:
+
+```alloy
+discovery.file "alloco" {
+  files = ["/srv/alloco/engine/log-targets/*.json"]
+}
+local.file_match "alloco" {
+  path_targets = discovery.file.alloco.targets
+}
+loki.source.file "alloco" {
+  targets    = local.file_match.alloco.targets
+  forward_to = [loki.process.alloco.receiver]
+}
+loki.process "alloco" {
+  stage.cri { }
+  stage.label_drop {
+    values = ["filename"]
+  }
+  forward_to = [loki.write.default.receiver]
+}
+```
+
+Server output can contain secrets, so only root can read it. If Alloy runs as another user, run `systemctl edit alloy` and add `AmbientCapabilities=CAP_DAC_READ_SEARCH` under `[Service]`. Alloy can then read every file on the host, but not change any.
+
 ### CLI
 
 Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, containerd or Bun.

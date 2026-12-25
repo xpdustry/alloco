@@ -690,6 +690,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
       managedDir,
       backupsDir: `${root}/backups`,
       consoleDir: `${root}/console`,
+      engineDir: `${root}/engine`,
       workerImage: worker,
       addressPool,
       gatewayPorts,

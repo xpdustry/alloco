@@ -1,5 +1,6 @@
 import { Ids } from "@alloco/contract";
 import * as VolumeStartLocks from "@alloco/core/locks/VolumeStartLocks.ts";
+import * as BuildOutput from "@alloco/runtime/engine/BuildOutput.ts";
 import type { Resolved } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -106,7 +107,7 @@ const zone = (
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
+    Layer.provideMerge(Layer.mergeAll(FakeBuildKit.layer, BuildLogs.layer, BuildOutput.layerNone)),
     Layer.provideMerge(Layer.mergeAll(Secrets.layer, VolumeStartLocks.layer, FakeHost.layer)),
     Layer.provideMerge(Layer.fresh(TestOps.workersOn)),
     Layer.provideMerge(Layer.effect(Engine, Effect.flatMap(Engine, decorate))),

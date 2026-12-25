@@ -7,6 +7,7 @@
 import { Bytes, Ids, OperationSteps, System } from "@alloco/contract";
 import * as Attached from "@alloco/core/fibers/Attached.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
+import { BuildOutput } from "@alloco/runtime/engine/BuildOutput.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { Pipe } from "@alloco/runtime/host/HostResults.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
@@ -152,6 +153,7 @@ const workerLogs = (error: { readonly _tag: string }) =>
   "logs" in error && typeof error.logs === "string" ? error.logs : "";
 
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
+const NamesRow = Schema.Struct({ project: Schema.String, organisation: Schema.String });
 const CredentialRow = Schema.Struct({
   address: Schema.String,
   credential_secret_version_id: Schema.NullOr(Ids.SecretVersionId),
@@ -163,6 +165,14 @@ const organisationOf = (project: Ids.ProjectId) =>
       Rows.oneOr(OrgRow, () => StepFailed.make({ reason: `project ${project} is gone` })),
       Effect.map((row) => row.organisation_id),
     ),
+  );
+
+const namesOf = (project: Ids.ProjectId) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT p.name AS project, o.name AS organisation
+      FROM project p JOIN organisation o ON o.id = p.organisation_id WHERE p.id = ${project}
+    `.pipe(Rows.oneOr(NamesRow, () => StepFailed.make({ reason: `project ${project} is gone` }))),
   );
 
 const credentialOf = (row: BuildRows.Row) =>
@@ -203,6 +213,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const secrets = yield* Secrets;
   const buildKit = yield* BuildKit;
   const logs = yield* BuildLogs;
+  const output = yield* BuildOutput;
   const commits = yield* CommitCoordinator;
   const disks = yield* BuildDisks;
   const registries = yield* RegistryAuths;
@@ -230,6 +241,15 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         ),
       ),
     );
+
+  const openOutput = Effect.fn("BuildSteps.openOutput")(function* (row: BuildRows.Row) {
+    const names = yield* readDb.read(namesOf(row.project_id));
+    yield* output.open({ id: row.id, ...names });
+    yield* output.append(row.id, [`Build ${row.id} of ${row.repository} at ${row.ref}`]);
+  });
+
+  const say = (row: BuildRows.Row, lines: ReadonlyArray<string>) =>
+    Effect.andThen(logs.append(row.id, lines), output.append(row.id, lines));
 
   const settle = (
     context: StepDefinitions.StepContext,
@@ -396,6 +416,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
                   Effect.andThen(BuildObjects.removeAll(engine, context.operationId)),
                   Effect.andThen(disks.removeScratch(row.id)),
                   Effect.andThen(discardImage(row.id)),
+                  Effect.andThen(output.close(row.id)),
                 ),
               { concurrency: 1, discard: true },
             ),
@@ -431,6 +452,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
       const row = found.value;
+      yield* openOutput(row);
       const credential = yield* opened(row);
       const network = BuildObjects.networkName(engine.installation);
       const request = FetchScript.fetchRequest(
@@ -458,7 +480,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         ),
       );
       if (Option.isNone(ran)) return;
-      yield* logs.append(row.id, Str.split(Str.trimEnd(ran.value.logs), "\n"));
+      yield* say(row, Str.split(Str.trimEnd(ran.value.logs), "\n"));
       const commit = FetchScript.commitOf(ran.value.logs);
       if (Option.isNone(commit)) {
         return yield* fail(context, row, `${row.ref} resolved to no commit.`);
@@ -648,6 +670,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         yield* disks.trimCache(row.project_id, diskBytes);
         return yield* failOrCancel(context, row, IMAGE_LOST);
       }
+      yield* openOutput(row);
       const job = yield* jobOf(row, input.limits);
       if (Option.isNone(saved)) {
         const hold = yield* readDb.read(holdCache(row, context));
@@ -663,7 +686,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           whileCancellable(
             context,
             row,
-            buildKit.run(context, job, (lines) => logs.append(row.id, lines)),
+            buildKit.run(context, job, (lines) => say(row, lines)),
           ),
         );
         if (Result.isFailure(ran)) {
@@ -773,6 +796,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         yield* engine
           .removeImage(imageTag(row.id))
           .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
+      const reason = row.error === null ? "" : `: ${row.error.split("\n")[0] ?? ""}`;
+      yield* output.append(row.id, [`Build ${row.id} ${row.outcome ?? "ended"}${reason}`]);
+      yield* output.close(row.id);
       yield* prune(context, row);
       yield* BuildObjects.sweepImages(engine, readDb);
       if (row.outcome === "failed") {

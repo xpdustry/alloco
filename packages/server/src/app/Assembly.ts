@@ -3,6 +3,7 @@ import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import * as McpServer from "@alloco/mcp/McpServer.ts";
 import * as ConsoleBroker from "@alloco/runtime/console/ConsoleBroker.ts";
+import * as BuildOutput from "@alloco/runtime/engine/BuildOutput.ts";
 import type { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
@@ -73,6 +74,8 @@ export interface NodeOptions {
   readonly managedDir: string;
   readonly backupsDir: string;
   readonly consoleDir: string;
+  /** Where build output goes for log shippers. Without it, only the panel, CLI and MCP have it. */
+  readonly engineDir?: string;
   /** Pinned alloco image used by contained archive workers, recipe install steps, and build git fetches. */
   readonly workerImage: string;
   readonly s3LoopbackOrigins?: ReadonlyArray<string> | undefined;
@@ -218,7 +221,14 @@ export const buildDomain = <
     Layer.provideMerge(StepRegistry.layer),
     Layer.provideMerge(steps),
     Layer.provideMerge(UnitContainers.layer),
-    Layer.provideMerge(BuildLogs.layer),
+    Layer.provideMerge(
+      Layer.merge(
+        BuildLogs.layer,
+        node.engineDir === undefined
+          ? BuildOutput.layerNone
+          : BuildOutput.layer({ engineDir: node.engineDir }),
+      ),
+    ),
     Layer.provideMerge(UnitsLayer.core(lifecycle)),
     Layer.provideMerge(ConsoleBroker.layer({ consoleDir: node.consoleDir })),
     Layer.provideMerge(

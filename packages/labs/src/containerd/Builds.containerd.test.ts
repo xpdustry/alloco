@@ -137,6 +137,13 @@ layer(Lab.platform, { excludeTestServices: true })(
             assert.isTrue(build.imageAvailable);
             const fs = yield* FileSystem.FileSystem;
             const { dir } = yield* Lab.settings;
+            const shipped = yield* Lab.host("sh", [
+              "-c",
+              `cat ${dir}/node-*/engine/logs/${build.id}/*.log`,
+            ]);
+            assert.include(shipped, "[REDACTED]");
+            assert.notInclude(shipped, LAB_SECRET);
+            assert.include(shipped, `stdout F Build ${build.id} succeeded`);
             yield* fs.writeFileString(
               `${dir}/git-build-evidence.json`,
               canonicalJson({ build, operation: finished, log }),

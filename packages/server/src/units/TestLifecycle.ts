@@ -5,6 +5,7 @@ import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { silent } from "@alloco/core/observability/Logger.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as ConsoleBrokerLayer from "@alloco/runtime/console/ConsoleBroker.ts";
+import * as BuildOutput from "@alloco/runtime/engine/BuildOutput.ts";
 import type { Resolved } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { ContainerId, type ExecSpec } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -167,7 +168,7 @@ const zone = (directory: string, options: Options) => {
       }),
     ),
     Layer.provideMerge(TestCatalog.zone(directory, options.ring ?? {})),
-    Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
+    Layer.provideMerge(Layer.mergeAll(FakeBuildKit.layer, BuildLogs.layer, BuildOutput.layerNone)),
     Layer.provideMerge(workersOf(options.helpers)),
     Layer.provideMerge(FakeHost.layer),
     Layer.provideMerge(FakeDiscord.layer),
