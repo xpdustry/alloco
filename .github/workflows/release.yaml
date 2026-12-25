@@ -295,7 +295,7 @@ jobs:
           sed "s|^release=.*|release=$base|" install/install.sh > release/install.sh
           bash release/install.sh --cli --dry-run | grep -F "Would install $base/alloco-linux-x64 "
 
-      # Until publication, GitHub's latest manifest still points at the previous release.
+      # This release's manifest is not published yet, so pass the local file.
       - name: Validate manifest.json with the installer
         env:
           ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
