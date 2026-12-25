@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the standalone CLI or run the server installer from its container image.
+# Install the standalone CLI, or a node with the `alloco` binary of its image.
 set -euo pipefail
 export LC_ALL=C # character classes mean ASCII, whatever the operator's locale
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -10,7 +10,7 @@ clean_path() { [[ $1 == /* && $1/ != *//* && $1/ != */./* && $1/ != */../* && $1
 latest=https://github.com/xpdustry/alloco/releases/latest/download
 mode='' image='' manifest='' root=/srv/alloco log_dir=
 socket=${ALLOCO_CONTAINERD_SOCKET:-/run/containerd/containerd.sock}
-dry_run=0 args=() own=()
+dry_run=0 args=() own=() download='' stage=''
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h | --help)
@@ -18,7 +18,7 @@ while [[ $# -gt 0 ]]; do
         "       install.sh [--server] [--manifest FILE|URL] [--image IMAGE] [--dry-run] [FLAG...]" \
         "--cli installs the latest Linux CLI into ~/.local/bin without sudo." \
         "--server (default) requires containerd 2 and its ctr command. Pass --image to skip manifest lookup with jq." \
-        "Server flags: after an install, $root/bin/alloco-node install --help"
+        "Server flags: after an install, $root/bin/alloco install --help"
       exit 0 ;;
     --server | --cli)
       [[ -z $mode ]] || die "choose either --server or --cli"
@@ -28,7 +28,7 @@ while [[ $# -gt 0 ]]; do
     --image | --manifest | --root | --log-dir | --socket)
       [[ $# -ge 2 && -n $2 ]] || die "$1 takes a value"
       name=${1#--} && printf -v "${name//-/_}" '%s' "$2"
-      [[ $1 == --manifest || $1 == --socket ]] || args+=("$1" "$2")
+      [[ $1 == --manifest || $1 == --socket || $1 == --root ]] || args+=("$1" "$2")
       shift ;;
     # alloco install would read a boolean word after it as its value: the shim takes none.
     --dry-run) [[ ${2:-} =~ ^(true|yes|on|1|y|false|no|off|0|n)$ ]] && set -- --dry-run= "${@:3}" && continue
@@ -70,6 +70,7 @@ image=${image:-${ALLOCO_IMAGE:-}}
 manifest=${manifest:-${ALLOCO_MANIFEST:-}}
 # The shim's own flags go first: past a `--`, alloco install would read them as given.
 [[ $dry_run -eq 0 ]] || own+=(--dry-run)
+own+=(--root "$root")
 
 [[ $dry_run -eq 1 || $(id -u) -eq 0 ]] || die "run as root (or try --dry-run)"
 command -v ctr >/dev/null || die "install containerd 2, which comes with ctr"
@@ -83,6 +84,14 @@ for flag in root log-dir socket; do
 done
 [[ -z $log_dir || ($log_dir/ != "$root"/* && $root/ != "$log_dir"/*) ]] || die "--log-dir must be outside --root: $log_dir"
 
+
+# Root runs $root/bin/alloco, so nobody else may replace it.
+if [[ -d $root && (! -O $root || -n $(find "$root" -maxdepth 0 -perm /022)) ]]; then
+  unsafe="another user can change $root. Run: chown root: $root && chmod go-w $root"
+  [[ $dry_run -eq 1 ]] || die "$unsafe"
+  echo "warning: $unsafe" >&2
+fi
+trap '[[ -z $download ]] || rm -f -- "$download"; [[ -z $stage ]] || rm -rf -- "$stage"' EXIT
 
 # Prints how to remove what a Docker-era node of $root left in the local Docker daemon. A container
 # is this node's only if it is the node mounting $root/data, the gateway binding $root/run/gateway,
@@ -188,13 +197,13 @@ Then run install.sh again with --reconfigure."
   fi
 fi
 
-# Resolve latest once. The container reads the same manifest that selected its image.
+# Resolve latest once. The installer reads the same manifest that selected its image.
 if [[ -z $image ]]; then
   command -v jq >/dev/null || die "install jq to read the release manifest"
   manifest=${manifest:-$latest/manifest.json}
 fi
 if [[ $manifest == https://* ]]; then
-  download=$(mktemp) && trap 'rm -f -- "$download"' EXIT
+  download=$(mktemp)
   curl -fsSL --proto '=https' "$manifest" -o "$download" || die "cannot download $manifest"
   manifest=$download
 fi
@@ -216,39 +225,29 @@ ref=$image host=${image%%/*}
 [[ ${ref##*/} == *[:@]* ]] || ref+=:latest
 [[ -n $(ctr images ls -q "name==$ref") ]] || ctr images pull "$ref" >&2 || die "cannot pull $ref"
 
-# Read-only in a dry run. The root is made 0711, so a log shipper reaches only its logs.
-rw=rw options=()
-[[ $dry_run -eq 0 ]] || rw=ro
+# The root is made 0711, so a log shipper reaches only its logs. A dry run leaves it alone.
 [[ $dry_run -eq 1 || -d $root ]] || install -d -m 0711 -- "$root"
-[[ $dry_run -eq 1 || -z $log_dir || -d $log_dir ]] || install -d -m 0755 -- "$log_dir"
-bind() { options+=(--mount "type=bind,src=$1,dst=$2,options=rbind:rslave:$3"); }
-for dir in "$root" ${log_dir:+"$log_dir"}; do [[ ! -d $dir ]] || bind "$dir" "$dir" "$rw"; done
-bind "${socket%/*}" "${socket%/*}" ro
-bind /sys /sys ro
-if [[ -n $manifest ]]; then
-  # A copy, because `ctr --mount` cannot take every path.
-  copy=$(mktemp) && trap 'rm -f -- "${download:-}" "$copy"' EXIT
-  cat -- "$manifest" >"$copy"
-  bind "$copy" /manifest.json ro && own+=(--manifest /manifest.json)
-fi
-for name in ALLOCO_IMAGE ALLOCO_BUILDER_IMAGE ALLOCO_GATEWAY_IMAGE ALLOCO_NODE_ADDRESSES ALLOCO_ORIGINS \
-  ALLOCO_S3_LOOPBACK_ORIGINS ALLOCO_ADDRESS_POOL ALLOCO_HTTP_PORT ALLOCO_HTTPS_PORT; do
-  [[ -z ${!name:-} ]] || options+=(--env "$name=${!name}")
-done
-
+if [[ $dry_run -eq 1 ]]; then stage=$(mktemp -d); else stage=$(mktemp -d "$root/.install.XXXXXXXX"); fi
 # Without its own stdin, it would read the rest of this script from `curl | bash`.
-ctr run --rm --net-host --label alloco.tool=true "${options[@]}" "$ref" "alloco-install-$$-$(date +%s)" \
-  alloco install --contained --socket "$socket" "${own[@]}" "${args[@]}" </dev/null
+ctr run --rm --label alloco.tool=true --mount "type=bind,src=$stage,dst=/out,options=rbind:rw" \
+  "$ref" "alloco-install-$$-$(date +%s)" cp /usr/local/bin/alloco /out/alloco </dev/null ||
+  die "cannot copy alloco out of $ref"
+"$stage/alloco" --version >&2 || die "the alloco binary does not run on this host. It needs glibc."
+[[ -z $manifest ]] || own+=(--manifest "$manifest")
+"$stage/alloco" install --socket "$socket" "${own[@]}" "${args[@]}" </dev/null
 [[ $dry_run -eq 0 ]] || exit 0
 
-link=/usr/local/bin/alloco-node
-if [[ ! -e $link || $(readlink -f -- "$link") == "$root/bin/alloco-node" ]]; then
-  ln -sfn -- "$root/bin/alloco-node" "$link"
+link=/usr/local/bin/alloco
+if [[ ! -e $link || $(readlink -f -- "$link") == "$root/bin/alloco" ]]; then
+  ln -sfn -- "$root/bin/alloco" "$link"
 else
-  echo "$link belongs to another installation. Use $root/bin/alloco-node for this one." >&2
+  echo "warning: $link is another alloco. Use $root/bin/alloco for this node." >&2
 fi
+first=$(type -P alloco || true)
+[[ -z $first || $(readlink -f -- "$first") == "$root/bin/alloco" || $first == "$link" ]] ||
+  echo "warning: \`alloco\` runs $first in this shell. Use $root/bin/alloco for this node." >&2
 if [[ -d /run/systemd/system ]]; then
   systemctl is-enabled --quiet containerd || echo "warning: containerd does not start at boot. Run: systemctl enable containerd" >&2
 elif command -v rc-update >/dev/null; then
-  rc-update show default | grep -qw containerd || echo "warning: containerd does not start at boot. Run: rc-update add containerd default" >&2
+  rc-update show default | grep -w containerd >/dev/null || echo "warning: containerd does not start at boot. Run: rc-update add containerd default" >&2
 fi

@@ -173,15 +173,15 @@ export const certificates = Effect.fn("certificates")(function* (dir: string) {
   return yield* fs.readFileString(`${dir}/ca.pem`);
 });
 
-/** Alloco's image, its git trusting the lab's CA. */
+/** Alloco's image, its git trusting the lab's CA, with the Bun that runs the lab's git server. */
 export const trustingWorker = Effect.fn("trustingWorker")(function* (ca: string) {
   // BuildKit resolves a FROM by name, not by a bare image id.
-  const { workerImage: worker } = yield* Lab.settings;
+  const { workerImage: worker, nodeImage } = yield* Lab.settings;
   // This image is unique to the temporary CA and cannot be reused by later runs.
   return yield* Effect.acquireRelease(
     Lab.build(
       "alloco-lab/worker-lab-ca",
-      `FROM ${worker}\nCOPY <<'PEM' /etc/alloco-lab/ca.pem\n${ca}PEM\nENV GIT_SSL_CAINFO=/etc/alloco-lab/ca.pem\n`,
+      `FROM ${worker}\nCOPY --from=${nodeImage} /usr/local/bin/bun /usr/local/bin/bun\nCOPY <<'PEM' /etc/alloco-lab/ca.pem\n${ca}PEM\nENV GIT_SSL_CAINFO=/etc/alloco-lab/ca.pem\n`,
     ),
     (id) => Effect.ignore(Lab.removeImage(id)),
   );

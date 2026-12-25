@@ -15,7 +15,6 @@ import * as Schema from "effect/Schema";
 import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
-import * as ResumeCommand from "./ResumeCommand.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
@@ -28,7 +27,7 @@ const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 export const refusal = (
   record: UpdateRecord.UpdateRecord | undefined,
   ticket: string | undefined,
-  resume = "alloco-node update resume",
+  resume = "alloco update resume",
 ): string | undefined => {
   if (record === undefined || UpdateRecord.isFinal(record.stage)) return undefined;
   const finish = `Finish it on the host: \`${resume}\``;
@@ -101,8 +100,7 @@ export const layer = ({ dataDir, updateId, systemBackupsDir }: Options) =>
       yield* fs.makeDirectory(dataDir, { recursive: true, mode: PRIVATE_DIRECTORY });
       yield* host.acquireStoreLock(`${dataDir}/store.lock`);
       const record = yield* UpdateRecord.read(dataDir);
-      const resume = Option.isSome(record) ? ResumeCommand.of(record.value) : undefined;
-      const reason = refusal(Option.getOrUndefined(record), updateId, resume);
+      const reason = refusal(Option.getOrUndefined(record), updateId);
       if (reason !== undefined) return yield* BootRefused.make({ reason });
     }),
   );

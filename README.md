@@ -34,7 +34,7 @@
 
 ### Server
 
-Requires Linux 6.3+ with cgroup v2, containerd 2 with `runc` and `ctr`, curl and jq. It works with systemd and with OpenRC. Disk limits need the install root and containerd's storage on ext4 or XFS with project quotas. Run as root to install the latest release.
+Requires Linux 6.3+ with cgroup v2, containerd 2 with `runc` and `ctr`, curl and jq. The host also needs glibc 2.28+, `libstdc++` and `libatomic` for the `alloco` command. It works with systemd and with OpenRC. Disk limits need the install root and containerd's storage on ext4 or XFS with project quotas. Run as root to install the latest release.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xpdustry/alloco/master/install/install.sh | sudo bash -s -- --server
@@ -44,6 +44,15 @@ Forward the control plane over SSH and open the setup link printed by the instal
 
 ```sh
 ssh -L 4180:127.0.0.1:4180 root@<host>
+```
+
+The installer also puts the node's own `alloco` at `/srv/alloco/bin/alloco`, linked from `/usr/local/bin/alloco`. It is always the version the node runs: an update replaces it, and a rollback puts the previous one back.
+
+```sh
+sudo alloco recover doctor                # Check the node
+sudo alloco node logs                     # Read its log, even when it does not start
+sudo alloco update status                 # See the last update
+sudo alloco install --reconfigure --help  # Change its settings
 ```
 
 On standard installations, Alloco uses `/run` for managed files that live outside a volume. If one of these files contains a secret, its host directory must be on tmpfs or ramfs. Check **Node → Health** after upgrading. The old `<install-root>/managed` directory may contain plaintext secrets. Remove it only after all affected servers have restarted with the new mounts and you no longer need to roll back.
@@ -159,15 +168,12 @@ bun install
 # Local dev (panel on :5173 + fake node on :4180, auto-signed in)
 bun run dev
 
-# Build panel and server bundle
+# Build the panel and the alloco binary (CLI and `alloco serve`) with its checksum in dist
 bun run build
 
 # Build the container images (needs Docker on the development machine)
 bun run build:image
 bun run build:gateway
-
-# Build the standalone CLI and checksum in dist/cli
-bun run build:cli
 ```
 
 ## Test

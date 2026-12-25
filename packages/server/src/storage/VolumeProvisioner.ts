@@ -16,7 +16,6 @@ import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
 import type { WorkerDiskCapReached, WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
-import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -32,6 +31,7 @@ import * as Locks from "#ops/Locks.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
+import sharePermissions from "#shell/share-permissions.sh" with { type: "text" };
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -168,17 +168,6 @@ export const prepare = Effect.fn("VolumeProvisioner.prepare")(function* (
     },
   );
 });
-
-const permissionsScript = (gid: number, volume = "/v") =>
-  Arr.join(
-    [
-      `find ${volume} -type d -exec chmod u+rwx,g+rwxs {} +`,
-      `find ${volume} -type f -exec chmod g+rw {} +`,
-      `setfacl -R -P -m g:${gid}:rwX,m::rwX ${volume}`,
-      `find ${volume} -type d -exec setfacl -m d:g:${gid}:rwX,d:m::rwX {} +`,
-    ],
-    "\n",
-  );
 
 interface Shape {
   readonly steps: StepDefinitions.HandlerMap<(typeof specs)[keyof typeof specs]>;
@@ -445,7 +434,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
       yield* context.runWorker({
         kind: "permissions",
         image: input.workerImage,
-        command: ["sh", "-eu", "-c", permissionsScript(gid)],
+        command: ["sh", "-c", sharePermissions, "share-permissions", String(gid)],
         user: owner,
         groupAdd: [gid],
         mounts: [{ type: "volume", name: engineVolume, target: "/v" }],

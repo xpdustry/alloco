@@ -21,7 +21,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
       Effect.gen(function* () {
         const node = yield* Installation;
         assert.include(node.words, `alloco runs as container ${NAME} on 127.0.0.1:${PORT}`);
-        assert.include(node.words, "alloco-node recover doctor");
+        assert.include(node.words, "alloco recover doctor");
         const running = yield* Installed.nodeRuns;
         assert.isTrue(running);
         const container = yield* Installed.nodeContainer;
@@ -121,7 +121,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         const away = `${node.data}.unmounted`;
         yield* Installed.stop(node);
         yield* fs.rename(node.data, away);
-        const refused = yield* Installed.run(node, ["start", NAME]);
+        const refused = yield* Installed.run(node, ["node", "start", NAME]);
         const exists = yield* fs.exists(node.data);
         yield* fs.rename(away, node.data);
         assert.notStrictEqual(refused.code, 0, refused.output);
@@ -167,12 +167,51 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         yield* Lab.ctr(["containers", "label", id, "containerd.io/restart.status="]);
         const sick = yield* Installed.run(node, ["recover", "doctor"]);
         assert.include(sick.output, `containerd does not watch container ${NAME}`);
-        const started = yield* Installed.run(node, ["start"]);
+        const started = yield* Installed.run(node, ["node", "start"]);
         assert.include(started.output, `${NAME} runs, and restarts after a crash or a reboot`);
         yield* Installed.doctorFindsNothing(node);
         yield* Effect.flatMap(Installed.nodeContainer, Lab.kill);
         yield* Installed.ready;
       }),
+    );
+
+    it.effect(
+      "puts the node's own alloco on the PATH, which knows its node and who updates it",
+      () =>
+        Effect.gen(function* () {
+          const node = yield* Installation;
+          const command = (...args: ReadonlyArray<string>) => Lab.hostRun("alloco", args);
+          const which = yield* Lab.hostRun("readlink", ["-f", Installed.LINK]);
+          assert.strictEqual(Str.trim(which.output), node.layout.binary);
+          const readiness = yield* Effect.flatMap(Installed.v1(), (api) => api.health.ready());
+          const version = yield* command("--version");
+          assert.strictEqual(Str.trim(version.output), `alloco v${readiness.version}`);
+          const nobody = yield* Lab.hostRun("setpriv", [
+            "--reuid=65534",
+            "--regid=65534",
+            "--clear-groups",
+            "alloco",
+            "--version",
+          ]);
+          assert.strictEqual(nobody.output, version.output, "any user may run it");
+
+          const refused = yield* command("self-update");
+          assert.notStrictEqual(refused.code, 0);
+          assert.include(refused.output, "A node replaces its own when it updates");
+          const status = yield* command("update", "status");
+          assert.include(status.output, "no update recorded");
+          const doctor = yield* command("recover", "doctor");
+          assert.strictEqual(doctor.code, 0, doctor.output);
+
+          const before = yield* Installed.nodeContainer;
+          const again = yield* command("install", "--reconfigure", "--node-addresses", "127.0.0.1");
+          assert.strictEqual(again.code, 0, again.output);
+          const after = yield* Installed.nodeContainer;
+          assert.notStrictEqual(after, before);
+          yield* Installed.ready;
+          yield* Installed.gatewayOf(node);
+          yield* Installed.doctorFindsNothing(node);
+        }),
     );
 
     it.effect("keeps every secret it was given out of its logs", () =>
@@ -182,8 +221,8 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         const gateway = yield* Installed.gatewayOf(node);
         const own = yield* Installed.run(node, ["recover", "logs"]);
         assert.include(own.output, "node.boot", "the node's own log was read");
-        const nodeLogs = yield* Installed.run(node, ["logs", NAME]);
-        const gatewayLogs = yield* Installed.run(node, ["logs", "gateway"]);
+        const nodeLogs = yield* Installed.run(node, ["node", "logs", NAME]);
+        const gatewayLogs = yield* Installed.run(node, ["node", "logs", "gateway"]);
         assert.strictEqual(gatewayLogs.code, 0, gatewayLogs.output);
         assert.include(
           gatewayLogs.output,
@@ -201,7 +240,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         assert.include(node.words, `http://127.0.0.1:${PORT}/bootstrap#code=${node.bootstrapCode}`);
         const sources: ReadonlyArray<readonly [string, string]> = [
           ["install.sh", node.words],
-          ["alloco-node logs", nodeLogs.output],
+          ["alloco node logs", nodeLogs.output],
           ["the gateway's output", gatewayLogs.output],
           ["alloco recover logs", own.output],
           [logDir, Arr.join(written, "\n")],

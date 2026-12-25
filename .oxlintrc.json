@@ -423,7 +423,8 @@
     {
       "files": [
         "packages/contract/**/*.test.ts",
-        "packages/{cli,core,labs,mcp,runtime,server,worker}/**/*.test.ts"
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/**/*.test.ts",
+        "scripts/**/*.test.ts"
       ],
       "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
       "rules": {

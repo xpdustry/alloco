@@ -42,7 +42,7 @@ const twoNodes = Effect.gen(function* () {
 const provided = Effect.provide([FakeSelfContainers.layer, HostLayer.layer(), BunServices.layer]);
 
 describe("alloco node", () => {
-  it.effect("acts on the node that alloco-node belongs to unless given another", () =>
+  it.effect("acts on the node that alloco belongs to unless given another", () =>
     Effect.gen(function* () {
       const { control, alloco } = yield* twoNodes;
       yield* alloco(["stop"], { ALLOCO_CONTAINER: "blue" });

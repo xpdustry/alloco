@@ -165,6 +165,30 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
       Effect.catchTags({ EngineNotFound: () => Effect.succeedNone }),
     );
 
+  const withImageFile: SelfContainersShape["withImageFile"] = Effect.fn(
+    "SelfContainers.withImageFile",
+  )(function* (image, file, use) {
+    const operation = `read ${file} from an image`;
+    const { chainId } = yield* images.resolve(operation, image);
+    const key = `${PREFIX}view-${Crypto.randomHex(16)}`;
+    return yield* withLease(connection, operation, (lease) =>
+      Effect.acquireUseRelease(
+        snapshots.layers(operation, lease, { key, chainId }),
+        Effect.fnUntraced(function* (layers) {
+          const paths = Arr.map(layers, (layer) => path.join(layer, file));
+          const found = yield* Effect.findFirst(paths, (each) =>
+            Effect.orElseSucceed(fs.exists(each), () => false),
+          );
+          if (Option.isNone(found)) {
+            return yield* EngineError.make({ operation, detail: `${image} does not have it.` });
+          }
+          return yield* use(found.value);
+        }),
+        () => Effect.ignore(snapshots.remove(operation, key)),
+      ),
+    );
+  });
+
   const create: SelfContainersShape["create"] = Effect.fn("SelfContainers.create")(function* (
     spec: SelfSpec,
   ) {
@@ -354,6 +378,7 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
     ),
     inspect,
     inspectImage,
+    withImageFile,
     create,
     start,
     stop,

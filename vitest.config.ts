@@ -4,6 +4,8 @@ import * as NodeOS from "node:os";
 import { configDefaults, defineConfig } from "vitest/config";
 import type { Reporter } from "vitest/reporters";
 
+import { shellText } from "./vitest.shell.ts";
+
 const isLinux = process.platform === "linux";
 const asRoot = isLinux && process.getuid?.() === 0;
 
@@ -113,6 +115,7 @@ export default defineConfig(({ mode }) => {
   }
   const tmpdir = testTmpdir();
   return {
+    plugins: [shellText],
     test: {
       isolate: false,
       maxWorkers: Math.min(12, NodeOS.availableParallelism()),
@@ -149,6 +152,7 @@ export default defineConfig(({ mode }) => {
             },
             include: [
               "oxlint/**/*.test.ts",
+              "scripts/*.test.ts",
               ...(isLinux
                 ? ["packages/*/src/**/*.test.ts"]
                 : ["packages/contract/src/**/*.test.ts", "packages/panel/src/**/*.test.ts"]),

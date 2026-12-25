@@ -1,38 +1,7 @@
-import * as NodeChildProcess from "node:child_process";
-import * as NodeProcess from "node:process";
-
 import { assert, describe, it } from "@effect/vitest";
 import * as Result from "effect/Result";
 
 import * as InstallSettings from "./InstallSettings.ts";
-
-/** Runs `script` with a `ctr` that prints what it is asked to run, one argument a line. */
-const ranBy = (script: string, args: ReadonlyArray<string>, self: string) => {
-  const ran = NodeChildProcess.spawnSync(
-    "bash",
-    [
-      "-c",
-      `exec() { "$@"; }
-ctr() {
-  case "$1 $2" in
-    "containers ls") case "$3" in *"==edge") ;; *) printf 'CONTAINER IMAGE RUNTIME\\nalloco-1 ${self} runc\\n' ;; esac ;;
-    "images ls") echo "\${4#name==}" ;;
-    *) printf '%s\\n' "$@" ;;
-  esac
-}
-${script}`,
-      "alloco-node",
-      ...args,
-    ],
-    {
-      encoding: "utf8",
-      // oxlint-disable-next-line effecttsgo/process-env -- locate Bash without inheriting shell startup settings
-      env: { PATH: NodeProcess.env["PATH"] },
-    },
-  );
-  assert.strictEqual(ran.status, 0, ran.stderr);
-  return ran.stdout.trimEnd().split("\n");
-};
 
 const closing = (code?: string) =>
   InstallSettings.closingWords(
@@ -312,38 +281,6 @@ describe("install settings", () => {
       ALLOCO_BUILDER_IMAGE: "buildkit@sha256:2",
       ALLOCO_LOG_LEVEL: "debug",
     });
-  });
-
-  it("runs an alloco command in a container of its own, on the image the node uses", () => {
-    const launch = {
-      ...InstallSettings.launchSettingsOf(nodeAt("/opt/alloco")),
-      name: "blue",
-    };
-    const script = InstallSettings.helperScript(launch);
-    const image = "registry.example/alloco:1";
-    const args = ranBy(script, ["recover", "doctor"], image);
-    assert.deepStrictEqual(args.slice(0, 2), ["run", "--rm"]);
-    const after = (flag: string) => args.filter((_, at) => args[at - 1] === flag);
-    assert.includeMembers(after("--mount"), [
-      "type=bind,src=/opt/alloco/data,dst=/opt/alloco/data,options=rbind:rslave:rw",
-      "type=bind,src=/run,dst=/run,options=rbind:rslave:rw",
-    ]);
-    assert.includeMembers(after("--env"), [
-      "ALLOCO_CONTAINER=blue",
-      "ALLOCO_DATA_DIR=/opt/alloco/data",
-      "ALLOCO_CONTAINERD_SOCKET=/run/containerd/containerd.sock",
-    ]);
-    assert.notInclude(args.join(" "), "ALLOCO_PORT");
-    const command = args.slice(args.indexOf(image));
-    assert.match(command[1] ?? "", /^alloco-tool-\d+-\d+$/u);
-    assert.deepStrictEqual(command.slice(2), ["alloco", "recover", "doctor"]);
-    assert.deepStrictEqual(ranBy(script, ["logs", "--tail", "5"], image).slice(-5), [
-      "alloco",
-      "node",
-      "logs",
-      "--tail",
-      "5",
-    ]);
   });
 });
 

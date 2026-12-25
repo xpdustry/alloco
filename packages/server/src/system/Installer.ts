@@ -27,6 +27,7 @@ import * as OfflineStore from "#store/OfflineStore.ts";
 import * as Preflight from "#store/Preflight.ts";
 
 import * as DockerNode from "./DockerNode.ts";
+import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import { imageOf, type Manifest } from "./Manifest.ts";
 import { holdUpdaterLock, lacking, nodeSpec, probeReady } from "./UpdateParts.ts";
@@ -34,6 +35,8 @@ import * as UpdateRecord from "./UpdateRecord.ts";
 
 export interface InstallOptions {
   readonly image: string;
+  /** `image` is the one the node runs, so its gateway and builder images stay. */
+  readonly keepsImage: boolean;
   /** Manifest that supplied `image`; its version is verified against the image's OCI version label. */
   readonly manifest: Manifest | undefined;
   /**
@@ -55,8 +58,6 @@ export interface InstallOptions {
   readonly port: number;
   readonly reconfigure: boolean;
   readonly dryRun: boolean;
-  /** Runs in `install.sh`'s container, where a missing path is one the host did not mount. */
-  readonly contained: boolean;
   readonly containerdSocket: string;
   readonly owner: { readonly uid: HostUid; readonly gid: HostGid };
   readonly pollEvery?: Duration.Duration | undefined;
@@ -189,7 +190,7 @@ const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: s
   const { stage } = found.value;
   if (!UpdateRecord.isFinal(stage)) {
     return yield* refuse(
-      `Update stage is ${stage} in ${file}. Run \`alloco-node update resume\` to finish it first.`,
+      `Update stage is ${stage} in ${file}. Run \`alloco update resume\` to finish it first.`,
     );
   }
   yield* say(`update record: ${stage}`);
@@ -201,7 +202,7 @@ const repositoryOf = (ref: string) => {
   return colon > slash ? ref.slice(0, colon) : ref;
 };
 
-// The installer container does not have registry credentials; private images must be pulled on the host first.
+// The installer does not have registry credentials; private images must be pulled on the host first.
 const localImage = Effect.fn("Installer.localImage")(function* (run: Run, ref: string) {
   const containers = yield* SelfContainers;
   const local = yield* containers.inspectImage(ref);
@@ -336,21 +337,26 @@ const releaseImages = Effect.fn("Installer.releaseImages")(function* (
   env: Readonly<Record<string, string>> | undefined,
 ) {
   const keepsOther =
-    run.reconfigure && Option.isSome(node) && node.value.imageId !== (yield* imageIdOf(pinned)).id;
+    run.keepsImage ||
+    (run.reconfigure &&
+      Option.isSome(node) &&
+      node.value.imageId !== (yield* imageIdOf(pinned)).id);
   if (!keepsOther) {
     return {
       gateway: run.gatewayImage ?? imageOf(run.manifest?.images.gateway),
       builder: run.builderImage ?? imageOf(run.manifest?.images.builder),
     };
   }
-  if (run.gatewayImage === undefined || run.builderImage === undefined) {
+  if (!run.keepsImage && (run.gatewayImage === undefined || run.builderImage === undefined)) {
     yield* say(
       `container ${run.name} runs another release than ${pinned}: keeping its gateway and builder images where no flag names them`,
     );
   }
+  // The node still has them when `launch.json` is lost.
+  const kept = env ?? Option.getOrUndefined(node)?.env;
   return {
-    gateway: run.gatewayImage ?? env?.["ALLOCO_GATEWAY_IMAGE"],
-    builder: run.builderImage ?? env?.["ALLOCO_BUILDER_IMAGE"],
+    gateway: run.gatewayImage ?? kept?.["ALLOCO_GATEWAY_IMAGE"],
+    builder: run.builderImage ?? kept?.["ALLOCO_BUILDER_IMAGE"],
   };
 });
 
@@ -398,18 +404,20 @@ const writeLaunch = Effect.fn("Installer.writeLaunch")(function* (
   );
 });
 
-const writeHelper = Effect.fn("Installer.writeHelper")(function* (
+/** Before the node starts, so its commands are there when it does not. */
+const placeBinary = Effect.fn("Installer.placeBinary")(function* (
   run: Run,
-  launch: UpdateRecord.LaunchSettings,
+  node: Option.Option<SelfContainer>,
+  pinned: string,
 ) {
-  const host = yield* Host;
-  const { helper, root } = run.layout;
-  const script = new TextEncoder().encode(InstallSettings.helperScript(launch));
-  yield* step(
-    run,
-    `write ${helper}`,
-    host.writeFileAt(`${root}/bin`, InstallSettings.HELPER, script, { mode: PRIVATE_DIRECTORY }),
-  );
+  const { binary, binDir } = run.layout;
+  const placed = Effect.gen(function* () {
+    const image = Option.isSome(node)
+      ? yield* decodeImageId(node.value.imageId)
+      : (yield* imageIdOf(pinned)).id;
+    yield* HostBinary.place(binDir, image);
+  });
+  yield* step(run, `write ${binary}`, placed);
 });
 
 /** Preserves an existing directory's mode because `--root` or `--log-dir` may be shared, such as `/srv`. */
@@ -421,9 +429,6 @@ const makeShared = Effect.fn("Installer.makeShared")(function* (
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
   if (!(yield* fs.exists(dir))) {
-    if (run.contained && !run.dryRun) {
-      return yield* refuse(`${dir} is not mounted here. Run alloco install through install.sh.`);
-    }
     yield* step(
       run,
       `mkdir -p -m ${FileMode.toOctal(mode)} ${InstallSettings.shellQuote(dir)}`,
@@ -461,10 +466,8 @@ const dataDirsOf = Effect.fn("Installer.dataDirsOf")(function* (
   const current = dataDirOf(node);
   if (Option.isNone(current) || current.value === run.layout.dataDir) return [run.layout.dataDir];
   if (!(yield* fs.exists(current.value))) {
-    // On the host itself, no update can run against a directory that does not exist.
-    if (!run.contained) return [run.layout.dataDir];
     return yield* refuse(
-      `Cannot lock updates for ${run.name}. Its data directory ${current.value} is not mounted. Install with the --root that has it.`,
+      `Cannot lock updates for ${run.name}. Its data directory ${current.value} does not exist. Mount it, or remove that container first.`,
     );
   }
   return [run.layout.dataDir, current.value].toSorted();
@@ -623,7 +626,7 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
 const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, placed: Placed) {
   const containers = yield* SelfContainers;
   const found = yield* containers.inspect(placed.id);
-  const logs = `see \`${run.layout.helper} logs ${run.name}\``;
+  const logs = `see \`${run.layout.binary} node logs ${run.name}\``;
   if (Option.isNone(found) || found.value.name !== run.name) {
     return yield* refuse(`container ${run.name} (${placed.id}) is gone: ${logs}`);
   }
@@ -659,7 +662,7 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
     yield* Effect.sleep(run.pollEvery ?? DEFAULT_POLL);
   }
   return yield* refuse(
-    `The node is not ready after ${Duration.format(HEALTH_DEADLINE)} (${seen}). Check \`${run.layout.helper} logs ${run.name}\`.`,
+    `The node is not ready after ${Duration.format(HEALTH_DEADLINE)} (${seen}). Check \`${run.layout.binary} node logs ${run.name}\`.`,
   );
 });
 
@@ -699,7 +702,7 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
 
   yield* makeDirectories(run);
   if (plan.write) yield* writeLaunch(run, text, plan.previous);
-  yield* writeHelper(run, launch);
+  yield* placeBinary(run, node, pinned);
   const placed = yield* placeNode(run, launch, node, pinned);
   if (placed === undefined) return text;
   yield* awaitReady(run, placed);

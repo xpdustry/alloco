@@ -17,6 +17,7 @@ import * as CaddyContainer from "@alloco/server/domains/CaddyContainer.ts";
 import type * as OpsSteps from "@alloco/server/ops/StepDefinitions.ts";
 import * as Parser from "@alloco/server/recipes/format/Parser.ts";
 import * as StepCompiler from "@alloco/server/recipes/StepCompiler.ts";
+import sharePermissions from "@alloco/server/shell/share-permissions.sh" with { type: "text" };
 import * as ContainerSpec from "@alloco/server/units/ContainerSpec.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -339,7 +340,7 @@ const permissions: Specs.WorkerRequest = {
   stepIdx: 2,
   kind: "permissions",
   image: WORKER,
-  command: ["sh", "-eu", "-c", "setfacl -R -P -m g:2002:rwX,m::rwX /v"],
+  command: ["sh", "-c", sharePermissions, "share-permissions", "2002"],
   user: owner,
   groupAdd: [2002],
   mounts: [{ type: "volume", name: "alloco.inst1.vol", target: "/v" }],

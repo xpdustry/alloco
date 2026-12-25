@@ -2,6 +2,7 @@ import * as NodeNet from "node:net";
 
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import type { BindMount } from "@alloco/runtime/engine/SelfObjects.ts";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 
 import * as AddressPool from "#catalog/AddressPool.ts";
@@ -15,7 +16,6 @@ export const DEFAULT_PORT = GatewayPorts.DEFAULT_PANEL;
 
 /** Emptied at each boot, like everything the engine keeps in it. */
 const STATE_DIR = "/run/alloco";
-export const HELPER = "alloco-node";
 
 /** Raw `alloco install` flags with comma-separated list fields preserved. */
 export interface Values {
@@ -144,8 +144,9 @@ export interface Layout {
   readonly stateDir: string;
   /** Holds the gateway's logs, `gateway`, and the node's output, `node`. */
   readonly logDir: string;
-  /** Runs an alloco command on the host, in a container. */
-  readonly helper: string;
+  readonly binDir: string;
+  /** The `alloco` command on the host. */
+  readonly binary: string;
 }
 
 export const layoutOf = (root: string, logDir?: string): Layout => ({
@@ -158,23 +159,22 @@ export const layoutOf = (root: string, logDir?: string): Layout => ({
   stateDir:
     root === DEFAULT_ROOT ? STATE_DIR : `${STATE_DIR}-${Crypto.sha256Hex(root).slice(0, 20)}`,
   logDir: logDir ?? `${root}/logs`,
-  helper: `${root}/bin/${HELPER}`,
+  binDir: `${root}/bin`,
+  binary: `${root}/bin/alloco`,
 });
 
 const nodeLogs = (layout: Layout) => `${layout.logDir}/node`;
 
 /**
- * Directories alloco owns, in creation order: private (0700) but for the gateway's logs (0755),
- * which a log shipper running as another user reads. A `--log-dir` of the operator's keeps its mode.
+ * Directories alloco owns, in creation order: private (0700) but for the `alloco` command and the
+ * gateway's logs (0755), which a log shipper running as another user reads. A `--log-dir` of the operator's keeps its mode.
  */
 export const ownDirectories = (layout: Layout) => [
-  ...[
-    layout.dataDir,
-    layout.volumesDir,
-    layout.backupsDir,
-    layout.engineDir,
-    `${layout.root}/bin`,
-  ].map((path) => ({ path, readable: false })),
+  ...[layout.dataDir, layout.volumesDir, layout.backupsDir, layout.engineDir].map((path) => ({
+    path,
+    readable: false,
+  })),
+  { path: layout.binDir, readable: true },
   ...(layout.logDir === `${layout.root}/logs` ? [{ path: layout.logDir, readable: true }] : []),
   { path: nodeLogs(layout), readable: false },
   { path: `${layout.logDir}/gateway`, readable: true },
@@ -339,8 +339,9 @@ export const holdsControl = (settings: UpdateRecord.LaunchSettings) =>
 export const shellQuote = (word: string) =>
   /^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 
-const HELPER_ENV = new Set([
+const COMMAND_ENV = new Set([
   "ALLOCO_DATA_DIR",
+  "ALLOCO_PORT",
   "ALLOCO_VOLUMES_DIR",
   "ALLOCO_BACKUPS_DIR",
   "ALLOCO_SYSTEM_BACKUPS_DIR",
@@ -349,38 +350,15 @@ const HELPER_ENV = new Set([
   "ALLOCO_CONTAINERD_SOCKET",
 ]);
 
-/**
- * The script behind `alloco-node`: the host may have no `alloco`, and a command that replaces the
- * node cannot run in the node's own container.
- */
-export const helperScript = ({ name, env, mounts }: UpdateRecord.LaunchSettings) => {
-  const socket = env["ALLOCO_CONTAINERD_SOCKET"] ?? "";
-  const passed = [
-    ["ALLOCO_CONTAINER", name],
-    ...Object.entries(env).filter(([key]) => HELPER_ENV.has(key)),
-  ];
-  return `#!/bin/sh
-# Runs an alloco command on this host. \`alloco install\` wrote this file and replaces it.
-set -eu
-export CONTAINERD_ADDRESS=${shellQuote(socket)} CONTAINERD_NAMESPACE=alloco
-image_of() { ctr containers ls "$1" | awk 'NR == 2 { print $2 }'; }
-image=\${ALLOCO_IMAGE:-$(image_of 'labels."alloco.self"==${name}')}
-image=\${image:-$(image_of 'labels."alloco.self"')}
-[ -n "$image" ] || { echo "error: No alloco image is in use here. Set ALLOCO_IMAGE to one." >&2; exit 1; }
-[ -n "$(ctr images ls -q "name==$image")" ] || ctr images pull "$image" >&2
-case \${1:-} in list | start | stop | remove | rename | logs | clear) set -- node "$@" ;; esac
-exec ctr run --rm --net-host --with-ns pid:/proc/1/ns/pid --privileged --label alloco.tool=true \\
-${mounts
-  .filter(({ target }) => !target.startsWith("/etc/"))
-  .map(
-    ({ source, target, readOnly }) =>
-      `  --mount type=bind,src=${source},dst=${target},options=rbind:rslave:${readOnly ? "ro" : "rw"} \\\n`,
-  )
-  .join(
-    "",
-  )}${passed.map(([key, value]) => `  --env ${shellQuote(`${key}=${value}`)} \\\n`).join("")}  "$image" "alloco-tool-$$-$(date +%s)" alloco "$@"
-`;
-};
+/** What `alloco` commands on the host need to know about their node. */
+export const commandEnvOf = ({ name, env }: UpdateRecord.LaunchSettings) => ({
+  ALLOCO_CONTAINER: name,
+  ...Record.filter(env, (_, key) => COMMAND_ENV.has(key)),
+});
+
+/** The directory of the host's `alloco`, beside the node's data directory. */
+export const binDirOf = (dataDir: string) =>
+  layoutOf(dataDir.slice(0, dataDir.lastIndexOf("/"))).binDir;
 
 /** Formats copy-pasteable operator commands for accessing, updating, and recovering the node. */
 export const closingWords = (
@@ -406,13 +384,13 @@ export const closingWords = (
     `alloco runs as container ${name} on 127.0.0.1:${port}.`,
     "",
     ...firstAdmin,
-    `  Commands:    ${layout.helper} runs alloco commands on this host, as root`,
-    `  Stopped:     a crash or a reboot restarts it; after \`${HELPER} stop\`: ${HELPER} start`,
-    `  Logs:        ${HELPER} logs`,
-    `  An update:   \`${HELPER} update status\` says where it stands and what is next`,
+    `  Commands:    ${layout.binary}, the same version as the node`,
+    `  Stopped:     a crash or a reboot restarts it; after \`alloco node stop\`: alloco node start`,
+    `  Logs:        alloco node logs`,
+    `  An update:   \`alloco update status\` says where it stands and what is next`,
     "  Updates:     Node › System in the panel, or with a release's manifest.json:",
     `               cp manifest.json ${layout.dataDir}/manifest.json`,
-    `               ALLOCO_IMAGE='REPLACE_WITH_ITS_IMAGES_ALLOCO' ${HELPER} update run --container ${name} --manifest ${layout.dataDir}/manifest.json`,
-    `  Recovery:    ${HELPER} recover doctor`,
+    `               alloco update run --container ${name} --manifest ${layout.dataDir}/manifest.json`,
+    `  Recovery:    alloco recover doctor`,
   ];
 };

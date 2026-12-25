@@ -304,7 +304,7 @@ const showUpdate = Render.answer(System.SystemUpdateStatus, (status) =>
       ? [
           [
             "recovery",
-            "interrupted. Run `alloco-node update status` on the host for the command that resumes it.",
+            "interrupted. Run `alloco update status` on the host for the command that resumes it.",
           ] as const,
         ]
       : []),

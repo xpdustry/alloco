@@ -18,8 +18,6 @@ import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as DoctorNode from "./DoctorNode.ts";
-import { HELPER } from "./InstallSettings.ts";
-import * as ResumeCommand from "./ResumeCommand.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 export interface Problem {
@@ -155,7 +153,7 @@ const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) 
               {
                 code: "update-unfinished",
                 what: `update ${record.updateId} stopped while ${record.stage}`,
-                fix: `resume it: \`${ResumeCommand.of(record)}\``,
+                fix: "resume it: `alloco update resume`",
               },
             ]
           : [];
@@ -168,7 +166,7 @@ const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) 
           {
             code: "update-record-unreadable" as const,
             what: error.message,
-            fix: `run \`${HELPER} list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`${HELPER} start\``,
+            fix: `run \`alloco node list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`alloco node start\``,
           },
         ],
       }),
@@ -206,7 +204,7 @@ const keyRingState = Effect.fn("Doctor.keyRingState")(function* (file: string) {
 const updaterLockHeld = (dataDir: string): Problem => ({
   code: "updater-lock-held",
   what: `an \`alloco update run\` or \`alloco install\` holds ${dataDir}/updater.lock and may move the node and its store`,
-  fix: `let it finish before recovering anything (\`${HELPER} update status\` says where it stands)`,
+  fix: `let it finish before recovering anything (\`alloco update status\` says where it stands)`,
 });
 
 const databaseMissing = (

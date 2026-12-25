@@ -16,7 +16,7 @@ export const fixOf = (error: unknown): string | undefined => {
     case "StoreFull":
       return "Free up space on the data directory's filesystem (`df -h`), then start alloco again.";
     case "LockHeld":
-      return "Another alloco instance is using this data directory. Run `alloco-node list` to find it. Run only one instance per data directory.";
+      return "Another alloco instance is using this data directory. Run `alloco node list` to find it. Run only one instance per data directory.";
     default:
       return undefined;
   }

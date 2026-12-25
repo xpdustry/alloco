@@ -3,6 +3,7 @@
  * a scripted `/v1/ready` responder that enforces `BootGuard.refusal`. Every handled request is
  * queued so `driver` advances `TestClock` only after the updater is waiting on its next poll.
  */
+import { FileMode } from "@alloco/contract";
 import { silent } from "@alloco/core/observability/Logger.ts";
 import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
@@ -27,6 +28,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BootGuard from "./BootGuard.ts";
+import * as InstallSettings from "./InstallSettings.ts";
 import { FAILED_NAME, OLD_NAME, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
@@ -61,6 +63,8 @@ interface Script {
   newNode: "ready" | "other-build" | "no-engine" | "down";
   crashLoop: boolean;
   oldDown: boolean;
+  /** The one path at which the old release serves readiness. Its others are 404. */
+  oldReadyPath: string;
   /** Simulates external host tooling overriding the restart policy of started update containers. */
   policyOnStart: "no" | undefined;
   oldBuild: string | undefined;
@@ -93,6 +97,9 @@ const json = (request: Incoming, body: unknown) =>
 
 const unavailable = (request: Incoming) =>
   HttpClientResponse.fromWeb(request, new Response("", { status: 503 }));
+
+const missing = (request: Incoming) =>
+  HttpClientResponse.fromWeb(request, new Response("", { status: 404 }));
 
 const answering = (version: string, buildId: string, engine: boolean) => ({
   version,
@@ -127,6 +134,7 @@ export const template = Effect.gen(function* () {
   return dataDir;
 });
 
+const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const STORE_FILES = ["alloco.db", "master.key"];
 const OLD_ID = "old-1";
 
@@ -135,7 +143,13 @@ const make = Effect.fn("TestUpdater.make")(function* (
   from: string | undefined,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const dataDir = yield* TestStore.dataDir;
+  const root = yield* TestStore.dataDir;
+  const dataDir = `${root}/data`;
+  yield* fs.makeDirectory(dataDir, { mode: PRIVATE_DIRECTORY });
+  const binDir = `${root}/bin`;
+  yield* fs.makeDirectory(binDir);
+  yield* fs.writeFileString(`${binDir}/alloco`, OLD_VERSION);
+  yield* fs.writeFileString(`${root}/shipped`, TARGET.version);
   if (from === undefined) yield* TestStore.boot(TestStore.layer(dataDir))(Effect.void);
   else {
     yield* Effect.forEach(
@@ -162,9 +176,11 @@ const make = Effect.fn("TestUpdater.make")(function* (
     env: { ...env, ALLOCO_IMAGE_DIGEST: OLD_DIGEST },
   });
   control.addImage(TARGET.image, { id: IMAGE_ID, repoDigests: [TARGET.image] });
+  control.addImageFile(IMAGE_ID, "/usr/local/bin/alloco", `${root}/shipped`);
   const script: Script = {
     newNode: "ready",
     oldDown: false,
+    oldReadyPath: "/v1/readyz",
     policyOnStart: undefined,
     oldBuild: undefined,
     oldSurvivesStop: false,
@@ -216,14 +232,15 @@ const make = Effect.fn("TestUpdater.make")(function* (
     Effect.orDie,
   );
 
-  const asPrevious = (request: Incoming, node: SelfContainer) =>
-    script.oldDown && node.labels[UPDATE_LABEL] !== undefined
-      ? unavailable(request)
-      : ready(
-          request,
-          OLD_VERSION,
-          script.oldBuild ?? node.env["ALLOCO_IMAGE_DIGEST"] ?? OLD_VERSION,
-        );
+  const asPrevious = (request: Incoming, node: SelfContainer) => {
+    if (script.oldDown && node.labels[UPDATE_LABEL] !== undefined) return unavailable(request);
+    if (!request.url.endsWith(script.oldReadyPath)) return missing(request);
+    return ready(
+      request,
+      OLD_VERSION,
+      script.oldBuild ?? node.env["ALLOCO_IMAGE_DIGEST"] ?? OLD_VERSION,
+    );
+  };
 
   let candidateAnswers = 0;
   const answer = (request: Incoming) =>
@@ -461,6 +478,17 @@ export const finishes = Effect.fn("finishes")(function* <A, E, R>(
   return yield* recordedAt(stage);
 });
 
+/** The host's `alloco` runs, is `version`, and no copy of another is left. */
+const hostRuns = Effect.fn("hostRuns")(function* (version: string) {
+  const { dataDir } = yield* UpdateWorld;
+  const fs = yield* FileSystem.FileSystem;
+  const binDir = InstallSettings.binDirOf(dataDir);
+  const files = yield* fs.readDirectory(binDir);
+  assert.deepStrictEqual(files, ["alloco"]);
+  const binary = yield* fs.readFileString(`${binDir}/alloco`);
+  assert.strictEqual(binary, version);
+});
+
 /** The swap left one node, the new one, running under the node's name and restarted by the engine. */
 export const swapped = Effect.gen(function* () {
   const containers = yield* FakeSelfContainersControl;
@@ -477,6 +505,7 @@ export const swapped = Effect.gen(function* () {
   assert.lengthOf(containers.all(), 1);
   // Nothing rolls a `done` update back: its database copy is gone, the settings copy kept.
   const { dataDir } = yield* UpdateWorld;
+  yield* hostRuns(TARGET.version);
   const fs = yield* FileSystem.FileSystem;
   const copies = yield* Effect.forEach(
     [UpdateRecord.DATABASE_COPY, UpdateRecord.SETTINGS_COPY],
@@ -503,6 +532,7 @@ export const restored = Effect.fn("restored")(function* (record: UpdateRecord.Up
   const failed = containers.byName(FAILED_NAME);
   if (failed !== undefined) assert.deepInclude(failed, { running: false, restartPolicy: "no" });
   assert.lengthOf(containers.all(), failed === undefined ? 1 : 2);
+  yield* hostRuns(OLD_VERSION);
   // Without a copy, nothing but the old node ever wrote the store: it stays as that node left it.
   if (record.backup === null) return;
   const database = yield* sha256Of(`${dataDir}/alloco.db`);

@@ -31,7 +31,7 @@ import * as Lab from "./Lab.ts";
 export const NAME = "alloco-lab-install";
 export const PORT = 4188;
 const BASE = `http://127.0.0.1:${PORT}`;
-const LINK = "/usr/local/bin/alloco-node";
+export const LINK = "/usr/local/bin/alloco";
 export const PROJECT = "install";
 /** Host paths outside the root an install once wrote and must not: refused if any already exists. */
 export const OUTSIDE_ROOT = ["/var/log/alloco", "/etc/tmpfiles.d/alloco.conf"];
@@ -86,7 +86,7 @@ export const ready = Effect.flatMap(v1(), (api) =>
   Lab.eventually(api.health.ready(), { within: "4 minutes", every: "1 second" }),
 ).pipe(
   Effect.tapError(() =>
-    Effect.flatMap(Lab.hostRun("alloco-node", ["logs", NAME]), (logs) =>
+    Effect.flatMap(Lab.hostRun("alloco", ["node", "logs", NAME]), (logs) =>
       Effect.logError(`${NAME} never answered ready`, logs.output.slice(-8000)),
     ),
   ),
@@ -94,14 +94,14 @@ export const ready = Effect.flatMap(v1(), (api) =>
 
 /** An alloco command on the host, as the install's closing words print it. */
 export const run = (node: Shape, args: ReadonlyArray<string>) =>
-  Lab.hostRun(node.layout.helper, args);
+  Lab.hostRun(node.layout.binary, args);
 
 const succeeds = Effect.fnUntraced(function* (node: Shape, args: ReadonlyArray<string>) {
   const ran = yield* run(node, args);
   assert.strictEqual(ran.code, 0, ran.output);
 });
-export const stop = (node: Shape) => succeeds(node, ["stop", NAME]);
-export const start = (node: Shape) => succeeds(node, ["start", NAME]);
+export const stop = (node: Shape) => succeeds(node, ["node", "stop", NAME]);
+export const start = (node: Shape) => succeeds(node, ["node", "start", NAME]);
 
 export const doctorFindsNothing = Effect.fn("Installed.doctorFindsNothing")(function* (
   node: Shape,
@@ -171,15 +171,15 @@ const installationIn = (data: string) =>
 
 /** Everything the install made on the engine and the host, gone. */
 const uninstall = Effect.fn("Installed.uninstall")(function* (root: string) {
-  const { dataDir, helper, stateDir } = layoutOf(root);
+  const { binary, dataDir, stateDir } = layoutOf(root);
   const installation = yield* installationIn(dataDir);
   const cleared = Option.map(installation, (id) => ["clear", "--installation", id]);
   for (const args of [["stop", NAME], ...Option.toArray(cleared), ["remove", NAME]]) {
-    const ran = yield* Lab.hostRun(helper, args);
-    if (ran.code !== 0) yield* Effect.logError(`alloco-node ${args.join(" ")}`, ran.output);
+    const ran = yield* Lab.hostRun(binary, ["node", ...args]);
+    if (ran.code !== 0) yield* Effect.logError(`alloco node ${args.join(" ")}`, ran.output);
   }
   const link = yield* Lab.hostRun("readlink", [LINK]);
-  if (Str.trim(link.output) === helper) yield* Lab.hostRun("rm", [LINK]);
+  if (Str.trim(link.output) === binary) yield* Lab.hostRun("rm", [LINK]);
   yield* Effect.flatMap(FileSystem.FileSystem, (fs) => fs.remove(stateDir, { recursive: true }));
 });
 

@@ -100,6 +100,11 @@ const world = Effect.gen(function* () {
     id: ImageId.make(`sha256:${"b".repeat(64)}`),
     repoDigests: [GATEWAY_PINNED],
   });
+  yield* fs.writeFileString(`${prefix}/shipped`, "alloco 0.1.0");
+  /** Gives an image the binary that every alloco image has. */
+  const ships = (image: ImageId) =>
+    control.addImageFile(image, "/usr/local/bin/alloco", `${prefix}/shipped`);
+  ships(IMAGE_ID);
   const operations: Array<string> = [];
   control.onCall((operation) => Effect.sync(() => operations.push(operation)));
   /** `engine`: the node reaches the engine, so it is ready. */
@@ -140,7 +145,7 @@ const world = Effect.gen(function* () {
   const engine = yield* SelfContainers;
   const platform = Context.make(Host, host).pipe(Context.add(SelfContainers, engine));
   const port = yield* freePort;
-  const base = ["install", "--contained", "--socket", SOCKET];
+  const base = ["install", "--socket", SOCKET];
   const alloco = (argv: ReadonlyArray<string>, env?: Readonly<Record<string, string>>) => {
     const root = Commands.root([installCommand(() => Layer.succeedContext(platform))]);
     return ran(
@@ -162,6 +167,7 @@ const world = Effect.gen(function* () {
     prefix,
     root: nodeRoot,
     control,
+    ships,
     operations,
     health,
     probed,
@@ -217,16 +223,20 @@ describe("alloco install", () => {
         expect(done, 0);
         // The root is the host's; what alloco owns under it is private but for the gateway's logs.
         yield* w.hasMode(w.root, 0o755);
-        for (const dir of ["data", "volumes", "backups", "engine", "bin", "logs/node"]) {
+        for (const dir of ["data", "volumes", "backups", "engine", "logs/node"]) {
           yield* w.hasMode(`${w.root}/${dir}`, 0o700);
         }
         yield* w.hasMode(`${w.root}/logs`, 0o755);
         yield* w.hasMode(`${w.root}/logs/gateway`, 0o755);
         const fs = yield* FileSystem.FileSystem;
         const top = yield* fs.readDirectory(w.prefix);
-        assert.deepStrictEqual(top, ["alloco"], "nothing outside the root");
+        assert.sameMembers(top, ["alloco", "shipped"], "nothing outside the root");
         yield* w.hasMode(`${w.root}/data/launch.json`, 0o600);
-        yield* w.hasMode(`${w.root}/bin/alloco-node`, 0o700);
+        // Anyone on the host may run the command.
+        yield* w.hasMode(`${w.root}/bin`, 0o755);
+        yield* w.hasMode(`${w.root}/bin/alloco`, 0o755);
+        const binary = yield* fs.readFileString(`${w.root}/bin/alloco`);
+        assert.strictEqual(binary, "alloco 0.1.0");
 
         const launch = yield* w.launch;
         assert.deepStrictEqual(launch.env, {
@@ -277,8 +287,8 @@ describe("alloco install", () => {
           "start:alloco",
         ]);
         assert.include(done.err, "alloco runs as container alloco");
-        assert.include(done.err, "alloco-node update run --container alloco --manifest ");
-        assert.include(done.err, "alloco-node recover doctor");
+        assert.include(done.err, "alloco update run --container alloco --manifest ");
+        assert.include(done.err, "alloco recover doctor");
         assert.notInclude(done.err, "a gateway image without --node-addresses");
 
         // Again, as it was: nothing to do but say so, and the log directory readable again.
@@ -366,7 +376,7 @@ describe("alloco install", () => {
           assert.include(refused.err, refusal, argv.join(" "));
         }
         yield* untouched(w);
-        assert.deepStrictEqual(w.operations, []);
+        assert.deepStrictEqual(w.operations, ["inspect"], "looked for a node to take its image");
       }),
     ),
   );
@@ -650,7 +660,7 @@ describe("alloco install", () => {
         expect(exited, 1);
         assert.include(
           exited.err,
-          `container alloco exited: see \`${w.root}/bin/alloco-node logs alloco\``,
+          `container alloco exited: see \`${w.root}/bin/alloco node logs alloco\``,
         );
         assert.notInclude(exited.err, "alloco runs as container");
 
@@ -661,7 +671,7 @@ describe("alloco install", () => {
         expect(restarted, 1);
         assert.include(
           restarted.err,
-          `container alloco restarted: see \`${w.root}/bin/alloco-node logs alloco\``,
+          `container alloco restarted: see \`${w.root}/bin/alloco node logs alloco\``,
         );
 
         // A start by hand counts restarts afresh: a crash after it reads below the count before.
@@ -808,15 +818,12 @@ describe("alloco install", () => {
             readOnly: false,
           });
 
-          // install.sh binds only the new root: the old one's lock and record are out of reach.
-          seed("/srv/elsewhere/data");
+          // Its disk may not be mounted.
+          seed(w.at("/gone/data"));
           const calls = w.control.calls().length;
-          const unbound = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
-          expect(unbound, 1);
-          assert.include(
-            unbound.err,
-            "Cannot lock updates for alloco. Its data directory /srv/elsewhere/data is not mounted.",
-          );
+          const gone = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
+          expect(gone, 1);
+          assert.include(gone.err, `Its data directory ${w.at("/gone/data")} does not exist.`);
           assert.strictEqual(w.control.calls().length, calls);
         }),
       ),
@@ -842,6 +849,7 @@ describe("alloco install", () => {
         const node = w.control.byName("alloco");
         if (node === undefined) return assert.fail("the node was made");
         const newer = ImageId.make(`sha256:${"c".repeat(64)}`);
+        w.ships(newer);
         w.control.addImage(newer, { id: newer, repoDigests: [], labels: ALLOCO_LABELS });
         w.control.seed({
           ...node,
@@ -997,6 +1005,7 @@ describe("alloco install", () => {
           [v2.builder, `sha256:${"5".repeat(64)}`],
         ] as const) {
           w.control.addImage(ref, { id: ImageId.make(id), repoDigests: [], labels: ALLOCO_LABELS });
+          w.ships(ImageId.make(id));
         }
         const node = w.control.byName("alloco");
         if (node === undefined) return assert.fail("the node was made");
@@ -1177,13 +1186,23 @@ describe("alloco install", () => {
       ),
   );
 
-  it.effect("refuses a root install.sh did not bind", () =>
+  it.effect("reconfigures the node it finds, with its images, when not given one", () =>
     run(
       Effect.fn(function* (w) {
-        const refused = yield* w.alloco(["--image", IMAGE, "--root", w.at("/elsewhere")]);
-        expect(refused, 1);
-        assert.include(refused.err, `${w.at("/elsewhere")} is not mounted here`);
-        assert.isUndefined(w.control.byName("alloco"));
+        const none = yield* w.alloco(["--reconfigure"]);
+        expect(none, 2);
+        assert.include(none.err, "no container is named alloco");
+        const images = ["--image", IMAGE, "--gateway-image", GATEWAY];
+        const installed = yield* w.alloco([...images, "--node-addresses", "203.0.113.7"]);
+        expect(installed, 0);
+        const before = w.control.byName("alloco");
+        const again = yield* w.alloco(["--reconfigure", "--node-addresses", "203.0.113.8"]);
+        expect(again, 0);
+        const after = w.control.byName("alloco");
+        assert.strictEqual(after?.imageId, before?.imageId);
+        assert.strictEqual(after?.env["ALLOCO_IMAGE_DIGEST"], DIGEST);
+        assert.strictEqual(after?.env["ALLOCO_GATEWAY_IMAGE"], GATEWAY_PINNED);
+        assert.strictEqual(after?.env["ALLOCO_NODE_ADDRESSES"], "203.0.113.8");
       }),
     ),
   );
@@ -1217,16 +1236,11 @@ describe("alloco install", () => {
     ),
   );
 
-  it.effect("puts the gateway's logs in a --log-dir install.sh bound, keeping its mode", () =>
+  it.effect("puts the gateway's logs in a --log-dir, keeping its mode", () =>
     run(
       Effect.fn(function* (w) {
         const fs = yield* FileSystem.FileSystem;
         const logs = w.at("/logs");
-        const unbound = yield* w.alloco(["--image", IMAGE, "--log-dir", logs]);
-        expect(unbound, 1);
-        assert.include(unbound.err, `${logs} is not mounted here`);
-        assert.isUndefined(w.control.byName("alloco"));
-
         yield* fs.makeDirectory(logs);
         yield* fs.chmod(logs, 0o775);
         const done = yield* w.alloco(["--image", IMAGE, "--log-dir", logs]);

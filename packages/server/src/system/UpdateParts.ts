@@ -96,6 +96,7 @@ export const copyDurably = Effect.fn("UpdateParts.copyDurably")(function* (
   source: string,
   dir: string,
   to: string,
+  mode: FileMode.FileMode = PRIVATE_FILE,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
@@ -108,7 +109,7 @@ export const copyDurably = Effect.fn("UpdateParts.copyDurably")(function* (
     ),
   );
   yield* host.writeStreamToFile(dir, to, content, {
-    mode: PRIVATE_FILE,
+    mode,
     maxBytes: Number.MAX_SAFE_INTEGER,
   });
   return hash.digestHex();
@@ -164,12 +165,21 @@ export const lacking = (answer: ReadyAnswer) =>
     .map((check) => `${check.name}: ${check.detail}`)
     .join("; ") || "it says it is not ready";
 
+/** Releases serve readiness at one of these, and a rollback starts an older release than this one. */
+const READY_PATHS = ["/v1/ready", "/v1/readyz"] as const;
+
+const getReady = Effect.fn("UpdateParts.getReady")(function* (base: string) {
+  const http = yield* HttpClient.HttpClient;
+  const [path, otherPath] = READY_PATHS;
+  const response = yield* http.get(`${base}${path}`);
+  return response.status === 404 ? yield* http.get(`${base}${otherPath}`) : response;
+});
+
 export const probeReady = Effect.fn("UpdateParts.probeReady")(function* (
   base: string,
   within: Duration.Duration = PROBE_TIMEOUT,
 ) {
-  const http = yield* HttpClient.HttpClient;
-  return yield* http.get(`${base}/v1/ready`).pipe(
+  return yield* getReady(base).pipe(
     Effect.flatMap((response) =>
       response.status === 200 || response.status === 503
         ? response.pipe(

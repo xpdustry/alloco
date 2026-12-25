@@ -2,7 +2,6 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { HELPER } from "../InstallSettings.ts";
 import { OfflineFailed } from "./Failure.ts";
 
 const NodeContainer = Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER"));
@@ -10,7 +9,7 @@ const NodeContainer = Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER
 /** Replacing the node ends every process in its container, this command included. */
 export const refuseInsideNode = Effect.fn("Init.refuseInsideNode")(function* (
   command: string,
-  instead: string = `${HELPER} ${command}`,
+  instead: string = `alloco ${command}`,
 ) {
   const container = yield* NodeContainer;
   if (Option.isNone(container)) return;

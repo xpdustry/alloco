@@ -5,8 +5,8 @@ Alloco is a single-node PaaS for web apps and game servers built on TypeScript, 
 ## Stack & Workspace
 
 - **Runtime:** Bun 1.5, Effect, SQLite (`@effect/sql-sqlite-bun`), `containerd >= 2.0` + `runc`, Alloco Linux networking (`nftables`, policy routing, bridges, embedded DNS), ext4/XFS project quotas, and an `effect/ui` web panel.
-- **Packages:** `@alloco/contract` (API endpoints, schemas, IDs, permissions, recipe format; `bun run gen:api` updates `recipe.schema.json`), `@alloco/core` (locks/leases, fibers, events, crypto, telemetry), `@alloco/worker` (contained file/archive jobs), `@alloco/runtime` (`containerd` engine, `net/`, host FFI/quotas, consoles), `@alloco/server` (node API, SQLite store, reconciler, domains/Caddy, backups, builds, `Boot.ts`/`Cli.ts`), `@alloco/cli`, `@alloco/mcp`, `@alloco/panel`, and `@alloco/labs` (fake node and containerd labs).
-- **Checks:** `bun run check:static` (format, recipe schema, oxlint, typecheck, fallow), `bun run test`, `bun run check`, `bun run build`, `bun run build:cli`, and `bun run check:bundle`.
+- **Packages:** `@alloco/contract` (API endpoints, schemas, IDs, permissions, recipe format; `bun run gen:api` updates `recipe.schema.json`), `@alloco/core` (locks/leases, fibers, events, crypto, telemetry), `@alloco/worker` (contained file/archive jobs), `@alloco/runtime` (`containerd` engine, `net/`, host FFI/quotas, consoles), `@alloco/server` (node API, SQLite store, reconciler, domains/Caddy, backups, builds, `Main.ts`/`Cli.ts`/`Boot.ts`), `@alloco/cli`, `@alloco/mcp`, `@alloco/panel`, and `@alloco/labs` (fake node and containerd labs).
+- **Checks:** `bun run check:static` (format, recipe schema, oxlint, typecheck, fallow), `bun run test`, `bun run check`, `bun run build`, `bun run build:binary`, and `bun run check:bundle`.
 
 ## Core Engineering Rules
 

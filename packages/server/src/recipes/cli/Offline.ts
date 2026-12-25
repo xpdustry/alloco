@@ -24,7 +24,7 @@ const consoleLayer = Layer.unwrap(
   ),
 );
 
-/** Beside the node's own directories, which `alloco-node` mounts where runc can read them. */
+/** Beside the node's own directories, which `alloco` mounts where runc can read them. */
 const engine = ({ socket }: Runner.RecipeTestArgs) =>
   Layer.unwrap(
     Effect.gen(function* () {

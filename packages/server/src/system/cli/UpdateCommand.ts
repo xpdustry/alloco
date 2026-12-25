@@ -7,9 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import { HELPER } from "../InstallSettings.ts";
 import * as Manifest from "../Manifest.ts";
-import * as ResumeCommand from "../ResumeCommand.ts";
 import * as Updater from "../Updater.ts";
 import * as UpdateRecord from "../UpdateRecord.ts";
 import { OfflineFailed, usage } from "./Failure.ts";
@@ -28,7 +26,7 @@ const STAGES: Record<UpdateRecord.Stage, { readonly means: string; readonly next
   },
   awaiting_previous: {
     means: "the store is back; the previous version has not answered ready yet",
-    next: `fix what \`${HELPER} logs\` shows, then resume it: it starts the previous version again`,
+    next: `fix what \`alloco node logs\` shows, then resume it: it starts the previous version again`,
   },
   done: { means: "the new version answered ready for the settle period", next: "nothing" },
   rolled_back: {
@@ -235,7 +233,7 @@ const resumeUpdate = Effect.fn("UpdateCommand.resumeUpdate")(function* (
     });
   }
   const left = found.value;
-  yield* refuseInsideNode("update resume", ResumeCommand.of(left));
+  yield* refuseInsideNode("update resume");
   yield* Console.error(resuming(left));
   const record = yield* Updater.run({
     dataDir: args.dataDir,
@@ -253,7 +251,7 @@ const showStatus = Effect.fn("UpdateCommand.showStatus")(function* (
   const found = yield* UpdateRecord.read(directory);
   const record = Option.getOrNull(found);
   const resume =
-    record === null || UpdateRecord.isFinal(record.stage) ? undefined : ResumeCommand.of(record);
+    record === null || UpdateRecord.isFinal(record.stage) ? undefined : "alloco update resume";
   yield* print(json, record, (shown) => describe(shown, resume));
 });
 

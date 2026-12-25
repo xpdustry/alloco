@@ -90,7 +90,7 @@ const selfUpdate = Effect.fn("SelfUpdateCommand.selfUpdate")(function* (
   const running = yield* CliRelease.Running;
   if (Option.isNone(running)) {
     return yield* failed(
-      "this alloco is not a standalone binary, so it cannot update itself. On a node it comes with the node's image (alloco update run); from Nix, upgrade the package (nix profile upgrade); from a checkout, pull and rebuild",
+      "this alloco is not a release download, so it cannot update itself. A node replaces its own when it updates (Node › System); from Nix, upgrade the package (nix profile upgrade); from a checkout, pull and rebuild",
     );
   }
   const latest = yield* CliRelease.latestVersion;

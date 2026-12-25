@@ -7,10 +7,10 @@
  * Stages are recorded only after their postcondition is observed (`done` after `/v1/ready` stays
  * healthy for the settle window; `rolled_back` after the previous node answers ready).
  *
- * | stage               | invariant                                                | `alloco-node update resume` (`run` without a target does the same)           |
+ * | stage               | invariant                                                | `alloco update resume` (`run` without a target does the same)          |
  * | ------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------- |
  * | none                | no update recorded                                       | refuses: a target starts one                                           |
- * | `running`, no copy  | old node runs or is parked as `alloco-old`; only the     | stops old node, copies store and settings, then continues below        |
+ * | `running`, no copy  | old node runs or is parked as `alloco-old`; only the     | stops old node, copies store, settings and host binary, continues below |
  * |                     | candidate may boot; no other build wrote the store       |                                                                        |
  * | `running`, copied   | pre-update copies are durable; old node is parked        | starts candidate and waits for settle window -> `done`, else           |
  * |                     |                                                          | transitions to `rolling_back`                                          |
@@ -38,8 +38,8 @@ import * as Schema from "effect/Schema";
 
 import * as OfflineStore from "#store/OfflineStore.ts";
 
+import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
-import * as ResumeCommand from "./ResumeCommand.ts";
 import {
   baseUrlOf,
   copyDurably,
@@ -109,6 +109,7 @@ type Record = UpdateRecord.UpdateRecord;
 
 interface Run {
   readonly dataDir: string;
+  readonly binDir: string;
   readonly deadlineSeconds: number;
   readonly settleSeconds: number;
   readonly timing: Timing;
@@ -196,7 +197,7 @@ const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target:
   const old = yield* containers.inspect(options.container);
   if (Option.isNone(old) || !old.value.running) {
     return yield* UpdateRefused.make({
-      detail: `Container ${options.container} is not running. Run \`alloco-node start ${options.container}\` before updating.`,
+      detail: `Container ${options.container} is not running. Run \`alloco node start ${options.container}\` before updating.`,
     });
   }
   const other = otherNode(old.value, path.resolve(options.dataDir));
@@ -284,9 +285,12 @@ const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Reco
       if (busy !== undefined) return yield* refuse("handover", busy);
       const database = path.join(run.dataDir, DATABASE);
       yield* OfflineStore.checkpoint(database);
+      const binary =
+        record.kind === "restart" ? Option.none<string>() : yield* HostBinary.keep(run.binDir);
       const backup = {
         database: yield* copyDurably(database, run.dataDir, UpdateRecord.DATABASE_COPY),
         settings: yield* copyDurably(record.settingsFile, run.dataDir, UpdateRecord.SETTINGS_COPY),
+        ...Option.match(binary, { onNone: () => ({}), onSome: (sha256) => ({ binary: sha256 }) }),
       };
       return yield* advance(run, { ...record, backup });
     }),
@@ -312,7 +316,7 @@ const ensureNode = Effect.fn("Updater.ensureNode")(function* (
     if (found.value.labels[UPDATE_LABEL] === ticket) return yield* containers.start(found.value.id);
     return yield* refuse(
       "start",
-      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: run \`alloco-node stop ${run.settings.name}\` and \`alloco-node remove ${run.settings.name}\`, then run \`alloco-node update resume\``,
+      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: run \`alloco node stop ${run.settings.name}\` and \`alloco node remove ${run.settings.name}\`, then run \`alloco update resume\``,
     );
   }
   const id = yield* containers.create(
@@ -387,7 +391,7 @@ const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
   const what = record.kind === "restart" ? "The restarted node" : record.to.version;
   return yield* refuse(
     "check",
-    `${what} failed to start: ${failed}. Read its log: alloco-node logs ${FAILED_NAME}`,
+    `${what} failed to start: ${failed}. Read its log: alloco node logs ${FAILED_NAME}`,
   );
 });
 
@@ -417,13 +421,18 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
   yield* restartAlways(run).pipe(
     Effect.catch((error) =>
       Effect.logWarning(
-        `Container ${run.settings.name} may not restart automatically: ${error.message}. Run \`alloco-node start ${run.settings.name}\``,
+        `Container ${run.settings.name} may not restart automatically: ${error.message}. Run \`alloco node start ${run.settings.name}\``,
       ),
     ),
   );
   yield* removeOld(run, record).pipe(
     Effect.catch((error) =>
       Effect.logWarning(`the old container stays stopped as ${OLD_NAME}: ${error.message}`),
+    ),
+  );
+  yield* HostBinary.drop(run.binDir).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(`the copy of the previous alloco stays in ${run.binDir}: ${error.message}`),
     ),
   );
   if (record.stage !== "done") return;
@@ -455,6 +464,10 @@ const releaseSettings = Effect.fn("Updater.releaseSettings")(function* (run: Run
 
 const startAndCheck = Effect.fn("Updater.startAndCheck")(function* (before: Run, record: Record) {
   const run = yield* releaseSettings(before, record).pipe(failedAs("settings"));
+  // Before the candidate starts: whoever resumes this update by hand does so with its own release.
+  if (record.backup?.binary !== undefined) {
+    yield* HostBinary.place(run.binDir, record.imageId).pipe(failedAs("binary"));
+  }
   yield* ensureNode(run, record, "candidate", {
     id: record.imageId,
     digest: record.to.digest,
@@ -479,7 +492,7 @@ const previousImage = Effect.fn("Updater.previousImage")(function* (record: Reco
   }
   return yield* refuse(
     "previous",
-    `the previous image ${imageId} is gone from this node: pull it again (ctr -n alloco images pull ${image}), then run \`alloco-node update resume\``,
+    `the previous image ${imageId} is gone from this node: pull it again (ctr -n alloco images pull ${image}), then run \`alloco update resume\``,
   );
 });
 
@@ -497,8 +510,11 @@ const revive = Effect.fn("Updater.revive")(function* (run: Run, record: Record) 
   if (failed !== undefined) {
     return yield* refuse(
       "previous",
-      `The previous release is not ready: ${failed}. Run \`alloco-node logs ${settings.name}\`, then \`alloco-node update resume\``,
+      `The previous release is not ready: ${failed}. Run \`alloco node logs ${settings.name}\`, then \`alloco update resume\``,
     );
+  }
+  if (record.backup?.binary !== undefined) {
+    yield* HostBinary.restore(run.binDir, record.backup.binary);
   }
   const rolledBack = yield* advance(run, { ...record, stage: "rolled_back" });
   yield* clear(run, rolledBack);
@@ -611,6 +627,7 @@ const runOf = Effect.fn("Updater.runOf")(function* (
   );
   const run: Run = {
     dataDir: options.dataDir,
+    binDir: InstallSettings.binDirOf(path.resolve(options.dataDir)),
     deadlineSeconds: options.deadlineSeconds ?? recordedDeadline ?? DEFAULT_DEADLINE_SECONDS,
     settleSeconds: options.settleSeconds ?? DEFAULT_SETTLE_SECONDS,
     timing: {
@@ -638,7 +655,7 @@ const refuseElsewhere = Effect.fn("Updater.refuseElsewhere")(function* (
   if (path.resolve(path.dirname(settingsFile)) === path.resolve(dataDir)) return;
   if (yield* fs.exists(settingsFile)) return;
   return yield* UpdateRefused.make({
-    detail: `Update ${record.updateId} cannot find the recorded settings at ${settingsFile}. Nothing changed. Resume with the original directories: \`${ResumeCommand.of(record)}\``,
+    detail: `Update ${record.updateId} cannot find the recorded settings at ${settingsFile}. Nothing changed. Resume with the original directories: \`alloco update resume\``,
   });
 });
 
@@ -657,7 +674,7 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
     if (!finished) {
       if (options.target !== undefined && !sameTarget(record, options.target)) {
         return yield* UpdateRefused.make({
-          detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco-node update resume\` to finish it first.`,
+          detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco update resume\` to finish it first.`,
         });
       }
       return yield* forward(current, record);

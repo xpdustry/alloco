@@ -1,6 +1,9 @@
 import { defineConfig } from "vitest/config";
 
+import { shellText } from "./vitest.shell.ts";
+
 export default defineConfig({
+  plugins: [shellText],
   test: {
     name: "recipes",
     include: ["packages/labs/src/containerd/*.recipes.test.ts"],

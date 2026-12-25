@@ -377,7 +377,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           assert.strictEqual(commands[1], `0:0 [CHOWN,DAC_READ_SEARCH] + chown -R -h 1000:2000 /v`);
           assert.match(
             commands[2] ?? "",
-            /^1000:1000 \[\] \+2000 sh -eu -c .*setfacl -R -P -m g:2000:rwX,m::rwX \/v/su,
+            /^1000:1000 \[\] \+2000 sh -c .*setfacl -R -P .* share-permissions 2000$/su,
           );
           assert.notInclude(commands[2] ?? "", "777");
 

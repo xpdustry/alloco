@@ -17,9 +17,9 @@ afterAll(() => NodeFS.rmSync(scratch, { recursive: true, force: true }));
 let runs = 0;
 
 /**
- * `ctr`, `curl` and `id` stand-ins: each says what it was asked in `calls`, `ctr run` keeps its
- * arguments one a line in `run` and the manifest it mounts in `manifest`, and `curl` serves the
- * manifest or the requested CLI asset. `ln` stays off the host's own `/usr/local/bin`.
+ * `ctr`, `curl` and `id` stand-ins: each says what it was asked in `calls`, and `curl` serves the
+ * manifest or the requested CLI asset. `ctr run` copies out an `alloco` that keeps its arguments one
+ * a line in `run` and the manifest it was given in `manifest`. `ln` stays off the host's own `/usr/local/bin`.
  */
 const STUBS = {
   ctr: `#!/usr/bin/env bash
@@ -28,11 +28,17 @@ case "$1 \${2:-}" in
   version*) exit "\${CONTAINERD_DOWN:-0}" ;;
   "images ls") [[ -n \${IMAGE_MISSING:-} ]] || echo "\${4#name==}" ;;
   run*)
-    printf '%s\\n' "$@" >"$STUB/run"
-    for arg; do
-      [[ $arg != type=bind,src=*,dst=/manifest.json,* ]] || { arg=\${arg#*src=}; cat "\${arg%%,*}" >"$STUB/manifest"; }
-    done
-    printf '{"name":"alloco"}\\n' && exit "\${RUN_EXIT:-0}" ;;
+    [[ -z \${NO_BINARY:-} ]] || exit 1
+    out="$*" && out=\${out#*src=}
+    cat >"\${out%%,*}/alloco" <<'ALLOCO'
+#!/usr/bin/env bash
+[[ $1 != --version ]] || { echo "alloco v0.1.0"; exit; }
+printf '%s\\n' "$@" >"$STUB/run"
+dirname "$0" >"$STUB/stage"
+while [[ $# -gt 0 ]]; do [[ $1 != --manifest ]] || cat "$2" >"$STUB/manifest"; shift; done
+printf '{"name":"alloco"}\\n' && exit "\${RUN_EXIT:-0}"
+ALLOCO
+    chmod +x "\${out%%,*}/alloco" ;;
 esac`,
   ln: `#!/usr/bin/env bash
 printf 'ln %s\\n' "$*" >>"$STUB/calls"`,
@@ -83,10 +89,12 @@ interface Shim {
   readonly stderr: string;
   /** Every stub call, in order. */
   readonly calls: ReadonlyArray<string>;
-  /** `ctr run`'s arguments, `[]` when it never ran. */
+  /** The arguments of the image's `alloco`, `[]` when it never ran. */
   readonly run: ReadonlyArray<string>;
-  /** The manifest the container read. */
+  /** The manifest it read. */
   readonly manifest: string;
+  /** The directory it ran from. */
+  readonly stage: string;
   /** The directory the stubs worked in, which `install.sh` may write to as `cwd`. */
   readonly dir: string;
 }
@@ -122,7 +130,16 @@ const finishRun = (dir: string, status: number | null, stdout: string, stderr: s
       ? NodeFS.readFileSync(`${dir}/${file}`, "utf8").trimEnd().split("\n")
       : [];
   const manifest = lines("manifest").join("\n");
-  return { status, stdout, stderr, calls: lines("calls"), run: lines("run"), manifest, dir };
+  return {
+    status,
+    stdout,
+    stderr,
+    calls: lines("calls"),
+    run: lines("run"),
+    manifest,
+    stage: lines("stage").join(""),
+    dir,
+  };
 };
 
 /**
@@ -167,26 +184,21 @@ const shimEffect = (
 
 const SHIM_CONCURRENCY = 8;
 
-/** The binds of a `ctr run`, as `source:target:mode`. */
-const bindsOf = (run: ReadonlyArray<string>) =>
-  run.flatMap((arg, index) =>
-    run[index - 1] === "--mount"
-      ? [arg.replace(/^type=bind,src=(.*),dst=(.*),options=rbind:rslave:(r[ow])$/u, "$1:$2:$3")]
-      : [],
-  );
-
-/** The image a `ctr run` starts, which comes before the container's ID and `alloco install`. */
-const imageOf = (run: ReadonlyArray<string>) => run[run.indexOf("install") - 3];
-
-/** What `ctr run` hands `alloco install` past the socket and root. */
+/** What the image's `alloco` was told, past the socket and root. */
 const installArgs = (run: ReadonlyArray<string>) => {
-  const args = run.slice(run.indexOf("install") + 1);
-  assert.deepStrictEqual(args.slice(0, 2), ["--contained", "--socket"]);
-  const rest = args.slice(3);
+  assert.deepStrictEqual(run.slice(0, 2), ["install", "--socket"]);
+  const rest = run.slice(3);
   const root = rest.indexOf("--root");
   const ended = rest.indexOf("--");
   return root < 0 || (ended >= 0 && ended < root) ? rest : rest.toSpliced(root, 2);
 };
+
+/** The image whose binary was copied out. */
+const imageOf = ({ calls }: Shim) =>
+  calls
+    .find((call) => call.startsWith("ctr run "))
+    ?.split(" ")
+    .at(-5);
 
 const PRETTY = `{
   "version": "0.1.0",
@@ -204,7 +216,7 @@ describe("install.sh", () => {
     assert.strictEqual(help.status, 0, help.stderr);
     assert.include(help.stdout, "install.sh --cli");
     assert.include(help.stdout, "--server");
-    assert.include(help.stdout, "alloco-node install --help");
+    assert.include(help.stdout, "alloco install --help");
     assert.deepStrictEqual(help.calls, []);
   });
 
@@ -355,16 +367,14 @@ describe("install.sh", () => {
     assert.lengthOf(fetched, 1);
     assert.include(fetched[0], `curl -fsSL --proto =https ${LATEST} -o `);
     assert.strictEqual(result.manifest, PRETTY.trimEnd());
-    const bound = bindsOf(result.run).find((bind) => bind.endsWith(":/manifest.json:ro"));
-    assert.isFalse(NodeFS.existsSync(bound?.split(":")[0] ?? "/"), "its copy is gone");
+    assert.isFalse(NodeFS.existsSync(result.stage), "its copy is gone");
     assert.include(result.calls, `ctr images ls -q name==${image}`);
-    assert.strictEqual(imageOf(result.run), image);
-    assert.deepStrictEqual(installArgs(result.run), [
-      "--manifest",
-      "/manifest.json",
-      "--node-addresses",
-      "203.0.113.7",
-    ]);
+    assert.strictEqual(imageOf(result), image);
+    const args = installArgs(result.run);
+    assert.deepStrictEqual(
+      [args[0], ...args.slice(2)],
+      ["--manifest", "--node-addresses", "203.0.113.7"],
+    );
   });
 
   it("pins a local release without downloading latest", () => {
@@ -373,7 +383,7 @@ describe("install.sh", () => {
     );
     assert.strictEqual(local.status, 0, local.stderr);
     assert.isFalse(local.calls.some((call) => call.startsWith("curl")));
-    assert.include(local.run, `registry.example/alloco@sha256:${"a".repeat(64)}`);
+    assert.strictEqual(imageOf(local), `registry.example/alloco@sha256:${"a".repeat(64)}`);
     assert.strictEqual(local.manifest, PRETTY.trimEnd());
   });
 
@@ -414,7 +424,7 @@ describe("install.sh", () => {
     assert.deepStrictEqual(installArgs(local.run), [
       "--dry-run",
       "--manifest",
-      "/manifest.json",
+      `${local.dir}/release/manifest.json`,
       "--image",
       "registry.example/alloco:dev",
     ]);
@@ -429,7 +439,7 @@ describe("install.sh", () => {
       ),
     );
     assert.strictEqual(downloaded.manifest, PRETTY.trimEnd());
-    assert.include(downloaded.run, `registry.example/alloco@sha256:${"a".repeat(64)}`);
+    assert.strictEqual(imageOf(downloaded), `registry.example/alloco@sha256:${"a".repeat(64)}`);
 
     const imageOnly = shim(["--image", "registry.example/alloco:dev"]);
     assert.strictEqual(imageOnly.status, 0, imageOnly.stderr);
@@ -468,9 +478,8 @@ describe("install.sh", () => {
       const dry = shim([`--root=${root}`, "--image=registry.example/alloco:2", "--dry-run"]);
       assert.strictEqual(dry.status, 0, dry.stderr);
       assert.isFalse(NodeFS.existsSync(root));
-      assert.isTrue(bindsOf(dry.run).every((bind) => bind.endsWith(":ro")));
-      assert.strictEqual(imageOf(dry.run), "registry.example/alloco:2");
-      assert.deepStrictEqual(dry.run.slice(dry.run.indexOf("install") + 4), [
+      assert.strictEqual(imageOf(dry), "registry.example/alloco:2");
+      assert.deepStrictEqual(dry.run.slice(3), [
         "--dry-run",
         "--root",
         root,
@@ -508,7 +517,6 @@ describe("install.sh", () => {
       const ended = shim(["--image", "x", "--", "--dry-run"]);
       assert.strictEqual(ended.status, 0, ended.stderr);
       assert.deepStrictEqual(installArgs(ended.run), ["--image", "x", "--", "--dry-run"]);
-      assert.isFalse(bindsOf(ended.run).every((bind) => bind.endsWith(":ro")));
       const before = shim(
         ["--image", "x", "--dry-run", "--manifest", "m.json", "--", "extra"],
         {},
@@ -518,7 +526,7 @@ describe("install.sh", () => {
       assert.deepStrictEqual(installArgs(before.run), [
         "--dry-run",
         "--manifest",
-        "/manifest.json",
+        `${before.dir}/m.json`,
         "--image",
         "x",
         "--",
@@ -560,68 +568,52 @@ describe("install.sh", () => {
     assert.deepStrictEqual(spaced.run, []);
   });
 
-  it("binds host paths as they are, never /, read-only for a dry run, the root once made", () => {
+  it("runs the image's alloco from a directory it removes, in the root once made", () => {
     const root = `${scratch}/roots/node-one`;
     const dry = shim(["--image", "x", "--root", root, "--dry-run"]);
     assert.strictEqual(dry.status, 0, dry.stderr);
     assert.isFalse(NodeFS.existsSync(root));
-    const dryBinds = bindsOf(dry.run);
-    assert.isTrue(
-      dryBinds.every((bind) => bind.endsWith(":ro")),
-      dryBinds.join(" "),
-    );
-    assert.isFalse(dryBinds.some((bind) => bind.startsWith(`${root}:`)));
+    assert.isFalse(NodeFS.existsSync(dry.stage));
 
-    const real = shim(["--image", "x", "--root", root], {
-      ALLOCO_ORIGINS: "https://alloco.example.com",
-    });
+    const real = shim(["--image", "x", "--root", root]);
     assert.strictEqual(real.status, 0, real.stderr);
+    assert.isTrue(real.stage.startsWith(`${root}/.install.`), real.stage);
+    assert.deepStrictEqual(NodeFS.readdirSync(root), []);
     // Traversable, not listable: a log shipper reaches the gateway's logs and nothing else.
     assert.strictEqual(NodeFS.statSync(root).mode & 0o777, 0o711);
-    const binds = bindsOf(real.run);
-    assert.includeMembers(binds, [
-      `${root}:${root}:rw`,
-      "/run/containerd:/run/containerd:ro",
-      "/sys:/sys:ro",
-    ]);
-    // Everything alloco keeps is under the root.
-    for (const dir of ["/run", "/var/log", "/etc/tmpfiles.d"]) {
-      assert.isFalse(
-        binds.some((bind) => bind.startsWith(`${dir}:`)),
-        dir,
-      );
-    }
-    for (const bind of binds) {
-      const [source, target] = bind.split(":");
-      assert.notStrictEqual(source, "/", bind);
-      assert.isTrue(target === "/manifest.json" || target === source, bind);
-    }
-    assert.includeMembers(
-      [...real.run],
-      ["--rm", "--net-host", "--env", "ALLOCO_ORIGINS=https://alloco.example.com"],
-    );
-
     // An existing root keeps its mode: it may be shared.
     NodeFS.chmodSync(root, 0o755);
-    const kept = shim(["--image", "x", "--root", root, "--dry-run"]);
-    assert.include(bindsOf(kept.run), `${root}:${root}:ro`);
     assert.strictEqual(shim(["--image", "x", "--root", root]).status, 0);
     assert.strictEqual(NodeFS.statSync(root).mode & 0o777, 0o755);
+
+    const missing = shim(["--image", "x", "--root", root], { NO_BINARY: "1" });
+    assert.strictEqual(missing.status, 1);
+    assert.include(missing.stderr, "cannot copy alloco out of docker.io/library/x:latest");
+    assert.deepStrictEqual(NodeFS.readdirSync(root), []);
   });
 
-  it("makes and binds a --log-dir outside the root, refusing one it cannot bind", () => {
-    const logs = `${scratch}/logs/alloco`;
-    const dry = shim(["--image", "x", "--log-dir", logs, "--dry-run"]);
+  it("refuses a root that another user can change, before it runs anything from it", () => {
+    const root = `${scratch}/roots/open`;
+    NodeFS.mkdirSync(root, { recursive: true });
+    NodeFS.chmodSync(root, 0o775);
+    const refused = shim(["--image", "x", "--root", root]);
+    assert.strictEqual(refused.status, 1);
+    assert.include(refused.stderr, `another user can change ${root}`);
+    assert.deepStrictEqual(refused.run, []);
+    const dry = shim(["--image", "x", "--root", root, "--dry-run"]);
     assert.strictEqual(dry.status, 0, dry.stderr);
-    assert.isFalse(NodeFS.existsSync(logs));
-    assert.deepStrictEqual(installArgs(dry.run), ["--dry-run", "--image", "x", "--log-dir", logs]);
+    assert.include(dry.stderr, `warning: another user can change ${root}`);
+  });
 
-    const real = shim(["--image", "x", `--log-dir=${logs}`]);
-    assert.strictEqual(real.status, 0, real.stderr);
-    assert.strictEqual(NodeFS.statSync(logs).mode & 0o777, 0o755);
-    assert.include(bindsOf(real.run), `${logs}:${logs}:rw`);
-    assert.deepStrictEqual(installArgs(real.run), ["--image", "x", "--log-dir", logs]);
+  it("only removes its own temporary files, whatever the environment has", () => {
+    const kept = `${scratch}/kept`;
+    NodeFS.mkdirSync(kept);
+    const done = shim(["--image", "x"], { download: kept, stage: kept });
+    assert.strictEqual(done.status, 0, done.stderr);
+    assert.isTrue(NodeFS.existsSync(kept));
+  });
 
+  it("refuses a --log-dir that alloco install would", () => {
     const refused = shim(["--image", "x", "--log-dir", "/var/log/a:b"]);
     assert.strictEqual(refused.status, 1);
     assert.include(refused.stderr, "--log-dir must be an absolute path");
@@ -636,11 +628,12 @@ describe("install.sh", () => {
       assert.deepStrictEqual(inside.run, [], dir);
       assert.isFalse(NodeFS.existsSync(root), dir);
     }
-    const beside = shim(["--image", "x", "--root", root, "--log-dir", `${root}-logs`]);
+    const beside = shim(["--image", "x", "--root", root, `--log-dir=${root}-logs`]);
     assert.strictEqual(beside.status, 0, beside.stderr);
+    assert.deepStrictEqual(installArgs(beside.run), ["--image", "x", "--log-dir", `${root}-logs`]);
   });
 
-  it("ends as alloco install does, linking alloco-node only after an install", () => {
+  it("ends as alloco install does, linking alloco only after an install", () => {
     const linked = ({ calls }: Shim) => calls.filter((call) => call.startsWith("ln "));
     const failed = shim(["--image", "x"], { RUN_EXIT: "2" });
     assert.strictEqual(failed.status, 2);
@@ -649,7 +642,7 @@ describe("install.sh", () => {
     assert.deepStrictEqual(linked(dry), []);
     const done = shim(["--image", "x"]);
     assert.deepStrictEqual(linked(done), [
-      `ln -sfn -- ${done.dir}/root/bin/alloco-node /usr/local/bin/alloco-node`,
+      `ln -sfn -- ${done.dir}/root/bin/alloco /usr/local/bin/alloco`,
     ]);
   });
 });

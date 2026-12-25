@@ -12,18 +12,20 @@ export const gatewaySocketDirOf = (stateDir: string) => `${stateDir}/gateway`;
 
 interface Overrides {
   readonly socketPath?: string;
+  readonly onlyRemoves?: boolean;
   readonly gatewayPorts?: GatewayPorts.GatewayPorts;
 }
 
 export const layer = (
   installation: string,
-  { socketPath, gatewayPorts = GatewayPorts.DEFAULT }: Overrides = {},
+  { socketPath, onlyRemoves = false, gatewayPorts = GatewayPorts.DEFAULT }: Overrides = {},
 ) =>
   Layer.unwrap(
     Effect.map(Settings, (settings) =>
       Live.layer({
         installation,
         ...settings,
+        onlyRemoves,
         ...(socketPath === undefined ? {} : { socketPath }),
         hostPorts: GatewayPorts.listenersOf(gatewayPorts),
       }),

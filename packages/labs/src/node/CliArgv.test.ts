@@ -10,7 +10,7 @@ import * as NodeURL from "node:url";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-const CLI = NodeURL.fileURLToPath(new URL("../../../server/src/app/Cli.ts", import.meta.url));
+const CLI = NodeURL.fileURLToPath(new URL("../../../server/src/app/Main.ts", import.meta.url));
 const MCP_CHILD = NodeURL.fileURLToPath(new URL("./McpServedChild.ts", import.meta.url));
 
 interface Ran {

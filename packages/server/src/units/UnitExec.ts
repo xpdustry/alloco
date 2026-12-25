@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
+import killMarked from "#shell/kill-marked.sh" with { type: "text" };
 import { ReadDb } from "#store/ReadDb.ts";
 import { Conflict, Invalid } from "#store/StoreErrors.ts";
 
@@ -33,27 +34,16 @@ import { appendHistory } from "./reconciler/ReconcileRows.ts";
 export const MARKER = Exec.EXEC_MARKER;
 
 /**
- * Kills every process whose environment carries `MARKER=$1` until none is left, then exits 0;
- * exits non-zero when it lacks a tool or the processes outlive 20 rounds. The engine cannot signal an
- * exec, and alloco's own container does not share the host's PID namespace, so this runs as
- * another exec.
+ * The engine cannot signal an exec, and alloco's own container does not share the host's PID
+ * namespace, so this runs as another exec.
  */
-export const KILL_SCRIPT = `command -v tr >/dev/null && command -v grep >/dev/null || exit 127
-round=0
-while :; do
-  found=0
-  for p in /proc/[0-9]*; do
-    [ "\${p#/proc/}" = "$$" ] && continue
-    if tr '\\0' '\\n' < "$p/environ" 2>/dev/null | grep -qxF "${MARKER}=$1"; then
-      kill -KILL "\${p#/proc/}" 2>/dev/null
-      found=1
-    fi
-  done
-  [ "$found" = 0 ] && exit 0
-  round=$((round + 1))
-  [ "$round" -ge 20 ] && exit 1
-  sleep 0.1 2>/dev/null || sleep 1
-done`;
+export const killCommand = (marker: string) => [
+  "/bin/sh",
+  "-c",
+  killMarked,
+  "sh",
+  `${MARKER}=${marker}`,
+];
 
 const KILL_TIMEOUT = Duration.seconds(5);
 const EXIT_WAIT = Duration.seconds(1);
@@ -216,7 +206,7 @@ const make = Effect.gen(function* () {
     Effect.scoped(
       Effect.gen(function* () {
         const killer = yield* engine.exec(containerId, {
-          cmd: ["/bin/sh", "-c", KILL_SCRIPT, "sh", marker],
+          cmd: killCommand(marker),
         });
         yield* Bounded.drain(killer.output);
         const state = yield* ended(killer.inspect);

@@ -103,6 +103,8 @@ export interface Options {
   /** A static init, such as `catatonit`. */
   readonly initPath: string;
   readonly socketPath?: string;
+  /** Never creates a container, so it does not need the init or AppArmor's tools on this host. */
+  readonly onlyRemoves?: boolean;
 }
 
 const HOST_ETC = Arr.map(["/etc/hosts", "/etc/resolv.conf"], (path) => ({
@@ -183,7 +185,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   const libc = yield* Effect.mapError(Native.loadContainers, (detail) =>
     EngineError.make({ operation: "load libc", detail }),
   );
-  const lsm = yield* AppArmor.load;
+  const lsm = options.onlyRemoves === true ? "none" : yield* AppArmor.load;
   const bootId = yield* HostFacts.bootId(fs);
   const { resolveImage } = yield* Registry.make;
   const images = Images.make({ connection, architecture, resolveImage });
@@ -192,7 +194,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   const consoles = Consoles.make({ libc, fs, dir: `${stateDir}/io`, logs, owner });
   const etc = EtcFiles.make({ fs, dir: `${stateDir}/etc` });
   const networks = Networks.make({ fs, dir: `${engineDir}/networks`, installation, runtime });
-  const initPath = yield* installInit(fs, options);
+  const initPath =
+    options.onlyRemoves === true ? options.initPath : yield* installInit(fs, options);
   const execs = Execs.make({ connection, consoles, owner });
   const creating = yield* Lease.mutex(LockOrder.Locks.containerCreate);
   const tasks = Lease.keyed(LockOrder.Locks.containerTask);

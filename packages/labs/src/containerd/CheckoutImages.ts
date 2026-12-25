@@ -77,11 +77,15 @@ export const buildctlArgs = ({ image, context, dockerfiles, filename, args = [] 
   `--local=dockerfile=${dockerfiles}`,
   `--opt=filename=${filename}`,
   ...args.map((arg) => `--opt=build-arg:${arg}`),
-  `--output=type=image,name=docker.io/${image},unpack=true`,
+  `--output=type=image,name=docker.io/${image},unpack=true,compression=uncompressed`,
 ];
 
 export const buildCheckoutImage = Effect.fn("CheckoutImages.buildCheckoutImage")(function* (
   image: CheckoutImage,
+  { tag, version }: { readonly tag: string; readonly version: string } = {
+    tag: image.tag,
+    version: VERSION,
+  },
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const checkout = yield* checkoutRoot;
@@ -89,16 +93,16 @@ export const buildCheckoutImage = Effect.fn("CheckoutImages.buildCheckoutImage")
     ChildProcess.make(
       "buildctl",
       buildctlArgs({
-        image: image.tag,
+        image: tag,
         context: checkout,
         dockerfiles: `${checkout}/docker`,
         filename: image.dockerfile,
-        args: [`ALLOCO_VERSION=${VERSION}`],
+        args: [`ALLOCO_VERSION=${version}`],
       }),
       { extendEnv: true, stdout: "ignore", stderr: "inherit" },
     ),
   );
-  if (code !== 0) return yield* BuildFailed.make({ image: image.tag, code });
+  if (code !== 0) return yield* BuildFailed.make({ image: tag, code });
 });
 
 const built = Effect.fn("CheckoutImages.built")(function* () {
