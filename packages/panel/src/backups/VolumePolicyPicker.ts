@@ -9,13 +9,27 @@ import { failureNotice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { SetVolumeBackupPolicy } from "./backupsApi.ts";
 
+const NO_SCHEDULE = "";
+const NOT_NEEDED = "not-needed";
+
+const PolicyChoice = Schema.Union([
+  Ids.BackupPolicyId,
+  Schema.Literal(NO_SCHEDULE),
+  Schema.Literal(NOT_NEEDED),
+]);
+type PolicyChoice = typeof PolicyChoice.Type;
+
+const choiceOf = (volume: Runtime.Volume): PolicyChoice =>
+  volume.backupPolicyId ?? (volume.backupsNotNeeded ? NOT_NEEDED : NO_SCHEDULE);
+
+const policyIn = (choice: PolicyChoice) =>
+  choice === NO_SCHEDULE || choice === NOT_NEEDED ? null : choice;
+
 const VolumePolicyMessage = UiSchema.TaggedEnum({
-  Picked: { policyId: Schema.NullOr(Ids.BackupPolicyId) },
+  Picked: { choice: PolicyChoice },
   Settled: {},
   Failed: { problem: Problem },
 });
-
-const Saving = Schema.Struct({ policyId: Schema.NullOr(Ids.BackupPolicyId) });
 
 export const VolumePolicyPicker = Html.component({
   name: "VolumePolicyPicker",
@@ -25,19 +39,20 @@ export const VolumePolicyPicker = Html.component({
     failed: Schema.Boolean,
     allowed: Schema.Boolean,
   }),
-  model: Schema.Struct({ saving: Schema.NullOr(Saving) }),
+  model: Schema.Struct({ saving: Schema.NullOr(PolicyChoice) }),
   message: VolumePolicyMessage,
 }).make({
   init: () => ({ saving: null }),
   update: {
-    Picked: ($, { policyId }) =>
+    Picked: ($, { choice }) =>
       $.model.saving !== null
         ? $.model
-        : $.set({ saving: { policyId } }).run(
+        : $.set({ saving: choice }).run(
             SetVolumeBackupPolicy.make({
               params: { volumeId: $.props.volume.id },
               payload: {
-                backupPolicyId: policyId,
+                backupPolicyId: policyIn(choice),
+                backupsNotNeeded: choice === NOT_NEEDED,
                 includeManagedFiles: $.props.volume.includeManagedFiles,
                 revision: $.props.volume.revision,
               },
@@ -57,22 +72,24 @@ export const VolumePolicyPicker = Html.component({
   },
   view: (h, { saving }) => {
     const { volume, policies, failed, allowed } = h.props;
-    const current = saving === null ? volume.backupPolicyId : saving.policyId;
+    const choice = saving ?? choiceOf(volume);
+    const current = policyIn(choice);
     const known = policies?.some(({ id }) => id === current) === true;
-    return ChoiceField<typeof VolumePolicyMessage.Type, Ids.BackupPolicyId | "">(h, {
+    return ChoiceField<typeof VolumePolicyMessage.Type, PolicyChoice>(h, {
       key: "policy",
       label: `Backup policy for ${volume.name}`,
       look: "row",
       disabled: !allowed || policies === null || saving !== null,
-      value: current ?? "",
+      value: choice,
       choices: [
-        { value: "", label: "No schedule" },
+        { value: NO_SCHEDULE, label: "No schedule" },
+        { value: NOT_NEEDED, label: "Backups not needed" },
         ...(policies ?? []).map(({ id, name }) => ({ value: id, label: name })),
         ...(current === null || known
           ? []
           : [{ value: current, label: failed ? "Current policy" : "Loading…" }]),
       ],
-      onPick: (id) => VolumePolicyMessage.Picked({ policyId: id === "" ? null : id }),
+      onPick: (picked) => VolumePolicyMessage.Picked({ choice: picked }),
     });
   },
 });

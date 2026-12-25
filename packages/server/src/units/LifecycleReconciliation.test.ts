@@ -2439,31 +2439,25 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         const control = yield* FakeEngineControl;
         yield* watcher.start;
         yield* watcher.onEngineBack;
-        // The database's own check is read live without the engine: it stays as it is.
-        const statuses = Effect.map(health.read(scene.admin), (seen) =>
-          Arr.dedupe(
-            Arr.map(
-              Arr.filter(seen.value.checks, (check) => check.id !== "store-integrity"),
-              (check) => check.status,
-            ),
-          ),
+        // These are read live without the engine: they stay as they are.
+        const LIVE = ["store-integrity", "offsite-database-backup", "master-key-backup"];
+        const probed = Effect.map(health.read(scene.admin), (seen) =>
+          Arr.filter(seen.value.checks, (check) => !LIVE.includes(check.id)),
+        );
+        const statuses = Effect.map(probed, (checks) =>
+          Arr.dedupe(Arr.map(checks, (check) => check.status)),
         );
         yield* check(statuses, (actual) => assert.notInclude(actual, "unknown"));
         yield* control.disconnect;
         yield* TestClock.adjust("10 seconds");
         yield* expectValue(statuses, ["unknown"]);
-        const down = (yield* health.read(scene.admin)).value.checks[0];
+        const [down] = yield* probed;
         assert.include(down?.found, "The engine stopped answering at");
         yield* control.reconnect;
         yield* TestClock.adjust("10 seconds");
         yield* check(statuses, (actual) => assert.notInclude(actual, "unknown"));
-        const ranAt = DateTime.toEpochMillis(
-          Option.getOrThrow(Arr.head((yield* health.read(scene.admin)).value.checks)).ranAt,
-        );
-        const fresh = Arr.filter(
-          (yield* health.read(scene.admin)).value.checks,
-          (check) => check.id !== "store-integrity",
-        );
+        const fresh = yield* probed;
+        const ranAt = DateTime.toEpochMillis(Option.getOrThrow(Arr.head(fresh)).ranAt);
         assert.deepStrictEqual(asOf(fresh, ranAt + STALE_AFTER_MS), fresh);
         assert.deepStrictEqual(
           Arr.dedupe(Arr.map(asOf(fresh, ranAt + STALE_AFTER_MS + 1), (check) => check.status)),

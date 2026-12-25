@@ -108,6 +108,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
     assert.deepStrictEqual(imported.stored, {
       logLevel: "debug",
       keepSystemBackups: 30,
+      systemBackupS3: null,
       nodeName: "eu-1",
       otlpEndpoint: "https://otel.example:4318",
       gatewayCpuMillis: 4000,
@@ -261,6 +262,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
         assert.deepStrictEqual(view, {
           logLevel: "debug",
           keepSystemBackups: 30,
+          systemBackupS3: null,
           nodeName: "eu-1",
           hostName: "host-1",
           otlpEndpoint: "https://otel.example:4318",

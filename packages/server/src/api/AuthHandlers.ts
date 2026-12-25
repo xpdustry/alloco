@@ -10,10 +10,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
@@ -21,7 +19,6 @@ import { Memberships } from "#access/MembershipService.ts";
 import * as Users from "#access/PeopleService.ts";
 import { Pins } from "#access/PinService.ts";
 import { Tokens } from "#access/TokenService.ts";
-import * as GatewayConfig from "#domains/CaddyConfig.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import { Domains } from "#domains/DomainService.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -30,6 +27,7 @@ import { NotFound } from "#store/StoreErrors.ts";
 import { LoginThrottle } from "#system/LoginThrottle.ts";
 import { Pairings } from "#system/PairingService.ts";
 
+import { clientAddress, sayingWhen } from "./ClientAddress.ts";
 import { call, snapshot } from "./HandlerContext.ts";
 import { type Known, problems } from "./ProblemMap.ts";
 
@@ -38,52 +36,6 @@ const MeRow = Schema.Struct({
   follows_owner: Schema.Literals([0, 1]),
   viewer_username: Schema.NullOr(Schema.String),
 });
-
-const isTooManyRequests = Schema.is(Errors.TooManyRequests);
-
-const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
-const PROXY_TOKEN = Str.toLowerCase(GatewayConfig.PROXY_TOKEN_HEADER);
-const CLIENT_IP = Str.toLowerCase(GatewayConfig.CLIENT_IP_HEADER);
-
-/**
- * Resolves the client IP for login throttling.
- * Accepts the forwarded client IP header only from loopback peers presenting this boot's gateway
- * proxy token, where Caddy sets `{http.vars.client_ip}` from verified Cloudflare peers or the remote peer.
- */
-const clientAddress = (
-  request: HttpServerRequest.HttpServerRequest,
-  verifyProxy: (presented: string | undefined) => boolean,
-) => {
-  const peer = Option.getOrElse(request.remoteAddress, () => "unknown");
-  const forwarded = request.headers[CLIENT_IP];
-  if (
-    LOOPBACK_PEERS.has(peer) &&
-    verifyProxy(request.headers[PROXY_TOKEN]) &&
-    forwarded !== undefined
-  ) {
-    const trimmed = Str.trim(forwarded);
-    if (trimmed !== "") return trimmed;
-  }
-  return peer;
-};
-
-/** Sends a throttled answer's wait as `Retry-After` too. */
-const sayingWhen = <A, E extends { readonly _tag: string }, R>(
-  answer: Effect.Effect<A, E | Errors.TooManyRequests, R>,
-) =>
-  Effect.tapError(answer, (problem) =>
-    isTooManyRequests(problem)
-      ? HttpEffect.appendPreResponseHandler((_request, response) =>
-          Effect.succeed(
-            HttpServerResponse.setHeader(
-              response,
-              "retry-after",
-              String(problem.retryAfterSeconds),
-            ),
-          ),
-        )
-      : Effect.void,
-  );
 
 type Person = Extract<Principal, { readonly kind: "session" }>;
 const isPerson = (principal: Principal): principal is Person => principal.kind === "session";

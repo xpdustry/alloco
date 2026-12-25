@@ -11,6 +11,7 @@ import * as Args from "./CliArgs.ts";
 import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
 import * as Input from "./FileInput.ts";
+import { destinationLine } from "./OffsiteBackupCommands.ts";
 
 const { NODE_SETTINGS_BOUNDS: BOUNDS } = System;
 
@@ -29,6 +30,7 @@ const showSettings = Render.answer(System.NodeSettings, (settings) =>
   Render.fields([
     ["log level", settings.logLevel],
     ["system backups kept", String(settings.keepSystemBackups)],
+    ["off-site backups", destinationLine(settings.systemBackupS3)],
     ["node name", settings.nodeName ?? `${settings.hostName} (the host's name)`],
     ["otlp endpoint", `${Render.orDash(settings.otlpEndpoint)} ${RESTART}`],
     ["otlp headers", `${settings.hasOtlpHeaders ? "set" : "-"} ${RESTART}`],

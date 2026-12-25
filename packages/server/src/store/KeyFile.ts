@@ -54,7 +54,7 @@ export const macOf = (key: Key, domain: string, payload: Payload) =>
 
 export const fingerprintOf = (key: Key) => macOf(key, "key-fingerprint", "");
 
-const parse = (text: string): Key | string => {
+export const parse = (text: string): Key | string => {
   const hex = KEY_TEXT.exec(text)?.groups?.["hex"];
   return hex === undefined
     ? `it does not hold one key as ${KEY_BYTES * 2} lowercase hex digits`

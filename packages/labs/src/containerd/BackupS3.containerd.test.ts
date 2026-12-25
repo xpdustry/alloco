@@ -204,7 +204,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: backups to a real S3 bu
           });
           const policy = yield* policies.create(scene.admin, scene.org, {
             name: "offsite",
-            tiers: { last: 2 },
+            tiers: { last: 2, hourly: 1 },
             destination: {
               kind: "s3",
               integrationId: integration.id,

@@ -1,4 +1,4 @@
-import { Access, Errors, type Ids, System } from "@alloco/contract";
+import { Access, Catalog, Errors, type Ids, System } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -286,6 +286,109 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       yield* answersProblem(send.get("/v1/system/settings", bob), 403);
       yield* answersProblem(update({ revision: 4, logLevel: "trace" }, bob), 403);
       yield* answersProblem(send.post("/v1/system/restart", bob), 403);
+    }),
+  );
+  it.effect(
+    "hands the master key to a node admin who enters their password again, and to no one else",
+    withAdmin(function* ({ send, cookie }) {
+      const status = (who = cookie) =>
+        send.get("/v1/system/master-key", who).pipe(bodyAs(System.MasterKeyStatus));
+      const reveal = (password: string, who = cookie) =>
+        send.post("/v1/system/master-key/export", who, { password });
+      const confirm = (json: unknown, who = cookie) =>
+        send.post("/v1/system/master-key/confirm", who, json);
+      const reminder = Effect.gen(function* () {
+        const { report } = yield* send
+          .get("/v1/node/health", cookie)
+          .pipe(bodyAs(Catalog.NodeHealthSnapshot));
+        return Arr.findFirst(report.checks, ({ id }) => id === "master-key-backup").pipe(
+          Option.map((check) => check.status),
+          Option.getOrNull,
+        );
+      });
+
+      const before = yield* status();
+      assert.isNull(before.masterKeyBackedUpAt);
+      assert.strictEqual(yield* reminder, "report");
+
+      const wrong = yield* reveal("not the password");
+      const problem = yield* refused(Effect.succeed(wrong), 422);
+      assert.strictEqual(problem.code, "wrong_password");
+      assert.deepInclude(wrong.json, { pointer: "/password" });
+
+      const sent = yield* reveal(PASSWORD);
+      assert.strictEqual(sent.headers["cache-control"], "no-store");
+      const exported = yield* as(System.MasterKey)(sent.json);
+      assert.match(exported.key, /^[0-9a-f]{64}$/u);
+      assert.strictEqual(exported.fingerprint, before.fingerprint);
+      assert.strictEqual(exported.installationId, before.installationId);
+      const seenStill = yield* status();
+      assert.isNull(seenStill.masterKeyBackedUpAt, "showing it is not saving it");
+
+      // A token of the same admin, holding all they hold, gets the status alone.
+      const minted = yield* send
+        .post("/v1/me/tokens", cookie, {
+          expiresAt: null,
+          name: "agent",
+          grants: [{ scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID }],
+        })
+        .pipe(bodyAs(Created));
+      const asToken = { bearer: minted.secret, method: "POST" } as const;
+      const readable = yield* send("/v1/system/master-key", { bearer: minted.secret });
+      const readableText = yield* encodeJson(readable.json);
+      assert.strictEqual(readable.status, 200);
+      assert.notInclude(readableText, exported.key);
+      for (const [path, json] of [
+        ["export", { password: PASSWORD }],
+        ["confirm", { fingerprint: exported.fingerprint }],
+      ] as const) {
+        const denied = yield* send(`/v1/system/master-key/${path}`, { ...asToken, json });
+        yield* answersProblem(Effect.succeed(denied), 403);
+        assert.deepInclude(denied.json, { missing: [{ kind: "person" }] });
+      }
+
+      // Running the node's settings is not enough either.
+      const operators = yield* send
+        .post("/v1/node/roles", cookie, { name: "Settings", permissions: ["node.settings"] })
+        .pipe(bodyAs(Access.Role));
+      const { id: bobId } = yield* createBob(send, cookie);
+      const bob = yield* signIn(send, "bob");
+      yield* answersProblem(send.get("/v1/system/master-key", bob), 403);
+      yield* grantNode(send, cookie, bobId, operators.id);
+      yield* answersProblem(reveal(PASSWORD, bob), 403);
+      yield* answersProblem(confirm({ fingerprint: exported.fingerprint }, bob), 403);
+
+      const mismatched = yield* refused(confirm({ key: "0".repeat(64) }), 422);
+      assert.strictEqual(mismatched.code, "wrong_master_key");
+      yield* refused(confirm({ key: "my dog's name" }), 422);
+      yield* refused(confirm({ fingerprint: "0".repeat(64) }), 422);
+      assert.strictEqual(yield* reminder, "report");
+      const confirmed = yield* confirm({ key: ` ${exported.key}\n` }).pipe(
+        bodyAs(System.MasterKeyStatus),
+      );
+      assert.isNotNull(confirmed.masterKeyBackedUpAt);
+      assert.strictEqual(yield* reminder, "pass");
+
+      const history = yield* send.get("/v1/history?scope=node&limit=50", cookie);
+      const entries = yield* encodeJson(history.json);
+      assert.include(entries, "system.masterKey.exported");
+      assert.include(entries, "system.masterKey.confirmed");
+      assert.notInclude(entries, exported.key);
+    }),
+  );
+  it.effect(
+    "stops guesses at the password that shows the master key",
+    withAdmin(function* ({ send, cookie }) {
+      const reveal = (password: string) =>
+        send.post("/v1/system/master-key/export", cookie, { password });
+      for (let attempt = 0; attempt < DEFAULTS.pair.attempts; attempt++) {
+        yield* answersProblem(reveal("not the password"), 422);
+      }
+      const throttled = yield* reveal(PASSWORD);
+      yield* answersProblem(Effect.succeed(throttled), 429);
+      assert.strictEqual(throttled.headers["retry-after"], "900");
+      yield* TestClock.adjust("15 minutes");
+      yield* answers(reveal(PASSWORD), 200);
     }),
   );
   it.effect(

@@ -14,6 +14,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 import * as NodeHealth from "#system/NodeHealth.ts";
 
+import * as BackupHealth from "./BackupHealth.ts";
 import * as BackupScheduler from "./BackupScheduler.ts";
 import { Backups } from "./BackupService.ts";
 
@@ -146,9 +147,23 @@ const failed = Effect.fn("failed")(function* (volume: Ids.VolumeId, operation: I
   );
 });
 
-/** A prepared volume following an hourly policy, and a scheduler over the fake backups. */
+/** Gives `volume` the directory and engine volume its first server start would. */
+const prepared = Effect.fn("prepared")(function* (volume: Ids.VolumeId) {
+  const allocation = yield* Ids.make("val");
+  yield* write(
+    WriteSql.use(
+      (sql) => sql`
+        INSERT INTO volume_allocation (id, volume_id, directory, preparation_json, created_at)
+        VALUES (${allocation}, ${volume}, ${`/srv/${volume}`}, '{"engineVolume":"alloco.v"}', 0)
+      `,
+    ),
+  );
+});
+
+/** A prepared volume following a policy, hourly by default, and a scheduler over the fake backups. */
 const onNode = <A, E>(
   test: (scene: {
+    readonly project: Ids.ProjectId;
     readonly volume: Ids.VolumeId;
     readonly script: Script;
     readonly held: Ref.Ref<boolean>;
@@ -159,31 +174,26 @@ const onNode = <A, E>(
       ReadDb | CommitCoordinator
     >;
   }) => Effect.Effect<A, E, ReadDb | CommitCoordinator>,
+  tiers = '{"hourly":3}',
 ) =>
   TestAccess.world(({ org }) =>
     Effect.gen(function* () {
       const project = yield* TestAccess.project(org, "games");
       const volume = yield* TestAccess.volume(project, "world", []);
       const policy = yield* Ids.make("bpl");
-      const allocation = yield* Ids.make("val");
       yield* write(
         WriteSql.use((sql) =>
           Effect.andThen(
             sql`
               INSERT INTO backup_policy (id, organisation_id, name, tiers_json, destination_json,
                 created_at, updated_at)
-              VALUES (${policy}, ${org}, 'hourly', '{"hourly":3}', '{"kind":"local"}', 0, 0)
+              VALUES (${policy}, ${org}, 'hourly', ${tiers}, '{"kind":"local"}', 0, 0)
             `,
-            Effect.andThen(
-              sql`UPDATE volume SET backup_policy_id = ${policy} WHERE id = ${volume}`,
-              sql`
-                INSERT INTO volume_allocation (id, volume_id, directory, preparation_json, created_at)
-                VALUES (${allocation}, ${volume}, '/srv/v', '{"engineVolume":"alloco.v"}', 0)
-              `,
-            ),
+            sql`UPDATE volume SET backup_policy_id = ${policy} WHERE id = ${volume}`,
           ),
         ),
       );
+      yield* prepared(volume);
       const script: Script = {
         behaviour: yield* Ref.make<Behaviour>("succeed"),
         submitted: yield* Ref.make(0),
@@ -200,14 +210,17 @@ const onNode = <A, E>(
             Layer.provide(fakeBackups(script)),
           ),
         );
-      return yield* test({ volume, script, held, starting, scheduler });
+      return yield* test({ project, volume, script, held, starting, scheduler });
     }),
   );
 
-const finding = Effect.flatMap(
-  TestAccess.select`SELECT check_json FROM health_finding WHERE id = ${BackupScheduler.HEALTH_FINDING}`,
-  (rows) => Effect.orDie(decodeCheck(String(rows[0]?.[0]))),
-);
+const findingAt = (id: string) =>
+  Effect.flatMap(
+    TestAccess.select`SELECT check_json FROM health_finding WHERE id = ${id}`,
+    (rows) => Effect.orDie(decodeCheck(String(rows[0]?.[0]))),
+  );
+
+const finding = findingAt(BackupHealth.SCHEDULED_BACKUPS);
 
 const reports = (status: Catalog.HealthStatus) =>
   Effect.map(finding, (found) => assert.strictEqual(found.status, status));
@@ -315,6 +328,76 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
           const stale = NodeHealth.asOf([current], now)[0]?.status === "unknown";
           assert.isFalse(stale, `stale after ${(step + 1) * 20} minutes`);
         }
+      }),
+    ),
+  );
+
+  it.effect.each(['{"last":7}', "{}", '{"daily":0}', '{"last":3,"weekly":0}'])(
+    "never calls a volume restorable when its policy %s schedules nothing",
+    (tiers) =>
+      onNode(
+        ({ script, scheduler }) =>
+          Effect.gen(function* () {
+            const running = yield* scheduler();
+            for (let day = 0; day < 30; day++) {
+              yield* ticks(running, []);
+              yield* TestClock.adjust("1 day");
+            }
+            yield* counted(script.submitted, 0);
+            const found = yield* finding;
+            assert.strictEqual(found.status, "degraded");
+            assert.include(found.found, "world");
+            assert.notInclude(found.effect, "can be restored");
+            assert.isNotNull(found.fix);
+          }),
+        tiers,
+      ),
+  );
+
+  it.effect("does not claim a backup for a volume still waiting for its first", () =>
+    onNode(({ script, scheduler }) =>
+      Effect.gen(function* () {
+        yield* Ref.set(script.behaviour, "fail");
+        const running = yield* scheduler();
+        yield* running.tickOnce;
+        const waiting = yield* finding;
+        assert.strictEqual(waiting.status, "pass");
+        assert.include(waiting.found, "waiting for a first backup: world");
+        yield* Ref.set(script.behaviour, "succeed");
+        yield* TestClock.adjust("15 minutes");
+        yield* running.tickOnce;
+        yield* running.tickOnce;
+        const done = yield* finding;
+        assert.notInclude(done.found, "world");
+      }),
+    ),
+  );
+
+  it.effect("lists mounted volumes nobody chose a backup policy for, until someone does", () =>
+    onNode(({ project, scheduler }) =>
+      Effect.gen(function* () {
+        const terraria = yield* TestAccess.unit(project, "terraria");
+        const data = yield* TestAccess.volume(project, "terraria-data", [terraria]);
+        yield* prepared(data);
+        const unmounted = yield* TestAccess.volume(project, "unmounted", []);
+        yield* prepared(unmounted);
+        const idle = yield* TestAccess.unit(project, "idle");
+        yield* TestAccess.volume(project, "never-started", [idle]);
+        const running = yield* scheduler();
+        yield* running.tickOnce;
+        const unprotected = findingAt(BackupHealth.UNPROTECTED_VOLUMES);
+        const found = yield* unprotected;
+        assert.strictEqual(found.status, "report");
+        assert.include(found.found, "terraria-data (terraria)");
+        for (const absent of ["world", "unmounted", "never-started"]) {
+          assert.notInclude(found.found, absent);
+        }
+        yield* write(
+          WriteSql.use((sql) => sql`UPDATE volume SET backups_not_needed = 1 WHERE id = ${data}`),
+        );
+        yield* running.tickOnce;
+        const settled = yield* unprotected;
+        assert.strictEqual(settled.status, "pass");
       }),
     ),
   );

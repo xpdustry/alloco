@@ -29,6 +29,7 @@ const PROBE = not("An unauthenticated probe; alloco_node_health reports the node
 const BINARY = not("Binary transfers stay in the CLI.");
 const SETUP = not("First-run and sign-up flows belong to the panel.");
 const NODE = not("No tool yet: node administration stays in the CLI and panel.");
+const MASTER_KEY = not("Only a signed-in node admin handles the master key, never an agent.");
 const HOUSEKEEPING = not("No tool yet: renaming and deleting these stays in the CLI and panel.");
 const SETTINGS = not("No tool yet: set in the CLI or panel.");
 const PREVIEW = not("The panel shows images, video and audio inline; download them to keep them.");
@@ -284,9 +285,24 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "system.updateStartSettings": { cli: "system starts set", mcp: "alloco_system_starts_set" },
   "system.getDockerHubCredential": { cli: "system docker-hub get", mcp: NODE },
   "system.updateDockerHubCredential": { cli: "system docker-hub set", mcp: NODE },
-  "system.listSystemBackups": { cli: "system backups list", mcp: NODE },
+  "system.listSystemBackups": {
+    cli: "system backups list",
+    mcp: "alloco_system_backups_get",
+  },
   "system.createSystemBackup": { cli: "system backups create", mcp: NODE },
   "system.deleteSystemBackup": { cli: "system backups delete", mcp: NODE },
+  "system.getOffsiteBackups": {
+    cli: "system backups offsite status",
+    mcp: "alloco_system_backups_get",
+  },
+  "system.listOffsiteBackups": { cli: "system backups offsite list", mcp: NODE },
+  "system.testOffsiteBackups": {
+    cli: "system backups offsite test",
+    mcp: "alloco_system_backups_test",
+  },
+  "system.getMasterKey": { cli: "system master-key status", mcp: "alloco_system_backups_get" },
+  "system.exportMasterKey": { cli: "system master-key export", mcp: MASTER_KEY },
+  "system.confirmMasterKey": { cli: "system master-key verify", mcp: MASTER_KEY },
 };
 
 const endpoints = () => {

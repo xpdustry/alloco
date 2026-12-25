@@ -1,6 +1,7 @@
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
+import { TooManyRequests } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import * as System from "../System.ts";
 import { Authentication } from "./Authentication.ts";
@@ -134,6 +135,32 @@ export class SystemGroup extends HttpApiGroup.make("system")
       params: { backupId: Ids.SystemBackupId },
       success: HttpApiSchema.NoContent,
       error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.get("getOffsiteBackups", "/system/backups/offsite", {
+      success: System.OffsiteBackups,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.get("listOffsiteBackups", "/system/backups/offsite/copies", {
+      success: System.SystemBackupList,
+      error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.post("testOffsiteBackups", "/system/backups/offsite/test", {
+      success: System.OffsiteTest,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.get("getMasterKey", "/system/master-key", {
+      success: System.MasterKeyStatus,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.post("exportMasterKey", "/system/master-key/export", {
+      payload: System.MasterKeyExport,
+      success: System.MasterKey,
+      error: [...SharedRefusals, TooManyRequests],
+    }),
+    HttpApiEndpoint.post("confirmMasterKey", "/system/master-key/confirm", {
+      payload: System.MasterKeyConfirm,
+      success: System.MasterKeyStatus,
+      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

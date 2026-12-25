@@ -11,9 +11,11 @@ import {
   GetDockerHubCredential,
   GetDomainSettings,
   GetGateway,
+  GetMasterKey,
   GetNodeHealth,
   GetNodeSettings,
   GetNodeStatus,
+  GetOffsiteBackups,
   GetStartSettings,
   GetSystem,
   GetSystemUpdate,
@@ -88,7 +90,7 @@ export class UpdateNodeSettings extends UiHttpApi.CommandService<UpdateNodeSetti
     ...contract,
     group: "system",
     endpoint: "updateNodeSettings",
-    invalidates: () => [GetNodeSettings, GetNodeIdentity],
+    invalidates: () => [GetNodeSettings, GetNodeIdentity, GetOffsiteBackups],
   },
 ) {
   static readonly layerLasting = lasting(UpdateNodeSettings, () => ({
@@ -171,6 +173,41 @@ export class DeleteSystemBackup extends UiHttpApi.CommandService<DeleteSystemBac
     refused: "Could not delete the backup",
   })).pipe(Layer.provide(DeleteSystemBackup.layer));
 }
+
+export class TestOffsiteBackups extends UiHttpApi.CommandService<TestOffsiteBackups>()(
+  "panel/TestOffsiteBackups",
+  {
+    ...contract,
+    group: "system",
+    endpoint: "testOffsiteBackups",
+    invalidates: () => [GetOffsiteBackups],
+  },
+) {}
+
+export class ExportMasterKey extends UiHttpApi.CommandService<ExportMasterKey>()(
+  "panel/ExportMasterKey",
+  { ...contract, group: "system", endpoint: "exportMasterKey", invalidates: () => [] },
+) {}
+
+export class ConfirmMasterKey extends UiHttpApi.CommandService<ConfirmMasterKey>()(
+  "panel/ConfirmMasterKey",
+  {
+    ...contract,
+    group: "system",
+    endpoint: "confirmMasterKey",
+    invalidates: () => [GetMasterKey, GetNodeHealth],
+  },
+) {
+  static readonly layerLasting = lasting(ConfirmMasterKey, () => ({
+    done: "Master key marked as saved",
+    refused: "Could not confirm the saved key",
+  })).pipe(Layer.provide(ConfirmMasterKey.layer));
+}
+
+export const MasterKeyCommandsLive = Layer.mergeAll(
+  ExportMasterKey.layer,
+  ConfirmMasterKey.layerLasting,
+);
 
 export class CheckSystemUpdate extends UiHttpApi.CommandService<CheckSystemUpdate>()(
   "panel/CheckSystemUpdate",
@@ -308,6 +345,8 @@ export const NodeCommandsLive = Layer.mergeAll(
   UpdateDockerHubCredential.layerLasting,
   CreateSystemBackup.layerLasting,
   DeleteSystemBackup.layerLasting,
+  TestOffsiteBackups.layer,
+  MasterKeyCommandsLive,
   CheckSystemUpdate.layerLasting,
   StartSystemUpdate.layerLasting,
   RestartNode.layerLasting,

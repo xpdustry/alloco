@@ -224,6 +224,7 @@ describe("access/PermissionRules cases", () => {
       "backups.manage:volume.setBackupPolicy",
       "node.orgs.delete:org.delete",
       "node.settings:gateway.reconcile",
+      "node.settings:masterKey.manage",
       "node.settings:node.alerts.update",
       "node.settings:node.settings.update",
       "node.settings:org.setDomainVerification",
@@ -234,6 +235,7 @@ describe("access/PermissionRules cases", () => {
       "org.manage:backupPolicy.update",
       "org.manage:integration.write",
       "org.manage:org.update",
+      "people.impersonate:masterKey.manage",
       "people.impersonate:person.resetPassword",
       "people.impersonate:person.view",
       "projects.manage:project.create",
@@ -591,12 +593,14 @@ describe("access/PermissionRules cases", () => {
         "system.update",
         "systemBackup.create",
         "systemBackup.delete",
+        "masterKey.manage",
         "org.setDomainVerification",
       ]),
       "node.orgs.delete": ["org.delete"],
       "members.read": ["person.list"],
       "people.manage": byString(["person.create", "person.update", "person.revokeSessions"]),
-      "people.impersonate": ["person.resetPassword", "person.view"],
+      "people.impersonate": byString(["person.resetPassword", "person.view", "masterKey.manage"]),
+      "secrets.manage": ["masterKey.manage"],
     });
   });
 
@@ -1039,7 +1043,13 @@ describe("access/PermissionRules cases", () => {
       "alert.updateOwn",
     ] as const;
     // And a way in as somebody who exists: refused to every token, allowed to whoever covers them.
-    const noToken = [...personOnly, "person.resetPassword", "person.view"] as const;
+    // So is the master key, which opens every secret at once.
+    const noToken = [
+      ...personOnly,
+      "person.resetPassword",
+      "person.view",
+      "masterKey.manage",
+    ] as const;
     assert.deepStrictEqual(
       Arr.map(noToken, (action) => decide(agent, action, {})),
       Arr.map(noToken, () => PERSON_ONLY),

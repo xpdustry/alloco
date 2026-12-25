@@ -11,8 +11,9 @@
  * monotonic time prevents backward wall-clock jumps from stalling backups, while wall-clock time
  * survives VM suspension (where the monotonic clock freezes).
  *
- * Each pass also finishes pending deletions, reconciles archive inventory, and reports overdue
- * volumes (`OVERDUE_INTERVALS`) to Node Health. Hanging parts time out without stopping the loop.
+ * Each pass also finishes pending deletions, reconciles archive inventory, and reports to Node
+ * Health the volumes that are overdue (`OVERDUE_INTERVALS`), follow a policy that schedules
+ * nothing, or are mounted without a policy. Hanging parts time out without stopping the loop.
  */
 import { Backups as Wire, Catalog, Ids } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
@@ -37,11 +38,12 @@ import * as Rows from "#store/Rows.ts";
 import type { StoreFailure } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import * as BackupHealth from "./BackupHealth.ts";
 import { Backups } from "./BackupService.ts";
 
 const HOUR = 60 * 60 * 1000;
 
-type ScheduledTier = Exclude<keyof Wire.BackupTiers, "last">;
+type ScheduledTier = (typeof Wire.SCHEDULING_TIERS)[number];
 
 const INTERVALS: Readonly<Record<ScheduledTier, number>> = {
   hourly: HOUR,
@@ -64,11 +66,11 @@ const OVERDUE_INTERVALS = 2;
 const STARTS_WAIT = INTERVALS.hourly / 2;
 /** Re-write interval for unchanged Node Health findings so they do not go stale. */
 const REFRESH_EVERY = 15 * 60 * 1000;
-export const HEALTH_FINDING = "scheduled-backups";
 
 const Candidate = Schema.Struct({
   volume_id: Ids.VolumeId,
   volume_name: Schema.String,
+  policy_name: Schema.String,
   tiers_json: Schema.fromJsonString(Wire.BackupTiers),
   last_id: Schema.NullOr(Ids.BackupId),
   last_at: Schema.NullOr(Schema.Int),
@@ -77,6 +79,11 @@ const Candidate = Schema.Struct({
   failed_at: Schema.NullOr(Schema.Int),
 });
 type Candidate = typeof Candidate.Type;
+
+const Unprotected = Schema.Struct({
+  name: Schema.String,
+  servers: Schema.fromJsonString(Schema.Array(Schema.String)),
+});
 
 const encodeCheck = Schema.encodeEffect(Schema.fromJsonString(Catalog.NodeHealthCheck));
 
@@ -137,36 +144,6 @@ export class BackupScheduler extends Context.Service<BackupScheduler, Shape>()(
   "alloco/backups/BackupScheduler",
 ) {}
 
-/** The Node Health finding for these overdue volumes, observed at `wall`. */
-const findingOf = (
-  overdue: ReadonlyArray<{ readonly name: string; readonly intervals: number }>,
-  wall: number,
-): Catalog.NodeHealthCheck => {
-  const listed = Arr.join(
-    Arr.map(overdue, (volume) => `${volume.name} (${volume.intervals} intervals)`),
-    ", ",
-  );
-  return overdue.length === 0
-    ? {
-        id: HEALTH_FINDING,
-        status: "pass",
-        title: "Scheduled backups",
-        found: "Every volume following a backup policy has a recent successful backup.",
-        effect: "Its latest data can be restored.",
-        fix: null,
-        ranAt: DateTime.makeUnsafe(wall),
-      }
-    : {
-        id: HEALTH_FINDING,
-        status: "degraded",
-        title: "Scheduled backups",
-        found: `No successful backup for ${OVERDUE_INTERVALS} or more intervals: ${listed}.`,
-        effect: "A restore of these volumes brings back older data, or none.",
-        fix: "Open the volume's backups and the failed backup operations: check the destination, its credentials and the node's free space.",
-        ranAt: DateTime.makeUnsafe(wall),
-      };
-};
-
 const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   const readDb = yield* ReadDb;
   const commits = yield* CommitCoordinator;
@@ -175,7 +152,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   let checkedAt: number | undefined;
   /** When a pass first found the boot's starts pending. */
   let startsSeenAt: number | undefined;
-  let reported: { readonly said: string; readonly at: number } | undefined;
+  const reported = new Map<string, { readonly said: string; readonly at: number }>();
 
   const ofVolume = (sql: Query, column: string, where: string) =>
     sql`(
@@ -187,7 +164,8 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   const candidates = readDb.read(
     ReadSql.use((sql) =>
       sql`
-      SELECT v.id AS volume_id, v.name AS volume_name, p.tiers_json,
+      SELECT v.id AS volume_id, v.name AS volume_name, p.name AS policy_name,
+        p.tiers_json,
         ${ofVolume(sql, "b.id", "b.state IN ('running', 'done')")} AS last_id,
         ${ofVolume(sql, "b.created_at", "b.state IN ('running', 'done')")} AS last_at,
         ${ofVolume(sql, "b.id", "b.state = 'done'")} AS done_id,
@@ -206,6 +184,23 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
         AND json_extract(a.preparation_json, '$.engineVolume') IS NOT NULL
       ORDER BY v.id
     `.pipe(Rows.all(Candidate)),
+    ),
+  );
+
+  /** Prepared volumes a server mounts, which no one gave a policy or marked as not needing one. */
+  const unprotected = readDb.read(
+    ReadSql.use((sql) =>
+      sql`
+      SELECT v.name, json_group_array(DISTINCT u.name ORDER BY u.name) AS servers
+      FROM volume v
+      JOIN project j ON j.id = v.project_id AND j.deleted_at IS NULL
+      JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
+      JOIN mount m ON m.volume_id = v.id
+      JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
+      WHERE v.deleted_at IS NULL AND v.backup_policy_id IS NULL AND v.backups_not_needed = 0
+        AND json_extract(a.preparation_json, '$.engineVolume') IS NOT NULL
+      GROUP BY v.id ORDER BY v.name, v.id
+    `.pipe(Rows.all(Unprotected)),
     ),
   );
 
@@ -235,14 +230,15 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     current: Now,
   ) {
     const said = Arr.join([finding.status, finding.found, finding.effect, finding.fix ?? ""], "\n");
-    const changed = said !== reported?.said;
-    if (!changed && reported !== undefined && current.mono - reported.at < REFRESH_EVERY) return;
+    const before = reported.get(finding.id);
+    const changed = said !== before?.said;
+    if (!changed && current.mono - before.at < REFRESH_EVERY) return;
     const json = yield* Effect.orDie(encodeCheck(finding));
     yield* commits.commit(
       Effect.gen(function* () {
         const sql = yield* WriteSql;
         yield* sql`
-          INSERT INTO health_finding (id, check_json) VALUES (${HEALTH_FINDING}, ${json})
+          INSERT INTO health_finding (id, check_json) VALUES (${finding.id}, ${json})
           ON CONFLICT (id) DO UPDATE SET check_json = excluded.check_json
         `;
         return {
@@ -261,7 +257,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
         };
       }),
     );
-    reported = { said, at: current.mono };
+    reported.set(finding.id, { said, at: current.mono });
   });
 
   const submit = (volume: Ids.VolumeId) =>
@@ -295,6 +291,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
 
   const tickOnce: Shape["tickOnce"] = Effect.gen(function* () {
     const rows = yield* candidates;
+    const uncovered = yield* unprotected;
     const current = yield* now;
     const paced = Arr.flatMap(rows, (row) =>
       Option.match(intervalOf(row.tiers_json), {
@@ -306,7 +303,19 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       const intervals = intervalsWithout(row, every, current);
       return intervals >= OVERDUE_INTERVALS ? [{ name: row.volume_name, intervals }] : [];
     });
-    yield* report(findingOf(overdue, current.wall), current);
+    const scheduled = {
+      paced: paced.length,
+      waiting: Arr.flatMap(paced, ({ row }) => (row.done_id === null ? [row.volume_name] : [])),
+      overdue,
+      unscheduled: Arr.flatMap(rows, (row) =>
+        Wire.schedules(row.tiers_json) ? [] : [{ name: row.volume_name, policy: row.policy_name }],
+      ),
+    };
+    yield* report(
+      BackupHealth.scheduledBackups(scheduled, OVERDUE_INTERVALS, current.wall),
+      current,
+    );
+    yield* report(BackupHealth.unprotectedVolumes(uncovered, current.wall), current);
     if (options.held !== undefined && (yield* options.held)) {
       yield* Effect.logInfo("scheduled backups held: an update is still settling");
       return [];

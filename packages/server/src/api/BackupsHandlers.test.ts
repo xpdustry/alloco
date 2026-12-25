@@ -72,7 +72,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
         yield* refused(
           send.post(base, cookie, {
             name: "remote",
-            tiers: {},
+            tiers: { daily: 1 },
             destination: {
               kind: "s3",
               integrationId: `int_${"0".repeat(26)}`,
@@ -106,14 +106,18 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
         yield* inviteBob(send, cookie, Access.orgScope(org));
         const bob = yield* signIn(send, "bob");
         yield* answersProblem(
-          send.post(base, bob, { name: "mine", tiers: {}, destination: { kind: "local" } }),
+          send.post(base, bob, {
+            name: "mine",
+            tiers: { daily: 1 },
+            destination: { kind: "local" },
+          }),
           403,
         );
         const other = yield* elsewhere(send, cookie);
         const theirs = yield* send
           .post(`/v1/orgs/${other.org.id}/backup-policies`, cookie, {
             name: "theirs",
-            tiers: {},
+            tiers: { daily: 1 },
             destination: { kind: "local" },
           })
           .pipe(bodyAs(Backups.BackupPolicy));
@@ -132,7 +136,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
         const policy = yield* send
           .post(`/v1/orgs/${org}/backup-policies`, cookie, {
             name: "nightly",
-            tiers: {},
+            tiers: { daily: 1 },
             destination: { kind: "local" },
           })
           .pipe(bodyAs(Backups.BackupPolicy));

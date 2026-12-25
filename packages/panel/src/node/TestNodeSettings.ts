@@ -5,6 +5,7 @@ export const testNodeSettings = (
 ): System.NodeSettings => ({
   logLevel: "info",
   keepSystemBackups: 7,
+  systemBackupS3: null,
   nodeName: null,
   hostName: "host-1",
   otlpEndpoint: null,

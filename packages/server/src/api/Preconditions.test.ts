@@ -197,6 +197,9 @@ const TABLE: Readonly<Record<string, Precondition>> = {
     none: "installs the latest release the node checked, refused while another update runs",
   },
   "system.deleteSystemBackup": REMOVES,
+  "system.testOffsiteBackups": ACTS,
+  "system.exportMasterKey": READS,
+  "system.confirmMasterKey": ONE_FIELD,
 };
 
 const operations = allOperations.filter(({ method }) =>

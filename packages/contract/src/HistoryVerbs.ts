@@ -58,6 +58,8 @@ export type Verb =
   | "system.update.started"
   | "system.restart.started"
   | "system.settings.changed"
+  | "system.masterKey.exported"
+  | "system.masterKey.confirmed"
   | "system.restore.credentialsRevoked"
   | "secret.revealed"
   | "volume.export"
@@ -145,6 +147,8 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "system.update.started",
     "system.restart.started",
     "system.settings.changed",
+    "system.masterKey.exported",
+    "system.masterKey.confirmed",
     "system.restore.credentialsRevoked",
     "operation.recovered",
   ],

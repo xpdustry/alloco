@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import * as CaddyContainer from "#domains/CaddyContainer.ts";
 
 import * as LoginThrottle from "./LoginThrottle.ts";
+import * as MasterKey from "./MasterKey.ts";
 import * as Pairings from "./PairingService.ts";
 import * as SystemBackups from "./SystemBackups.ts";
 import * as SystemLogs from "./SystemLogs.ts";
@@ -19,7 +20,7 @@ export const layer = (options: Options = {}) =>
   Layer.mergeAll(
     SystemBackups.layer(options.backups),
     CaddyContainer.layer(options.gateway),
-    LoginThrottle.layer(),
+    MasterKey.layer.pipe(Layer.provideMerge(LoginThrottle.layer())),
     Pairings.layer,
     SystemLogs.layer(options.logs),
   );

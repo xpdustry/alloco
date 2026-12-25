@@ -151,6 +151,12 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "system.builds.update": ["node = node.recipes"],
   "systemBackup.create": ["node = node.settings"],
   "systemBackup.delete": ["node = node.settings"],
+  "masterKey.manage": [
+    "person",
+    "node = node.settings",
+    "node = people.impersonate",
+    "node = secrets.manage",
+  ],
 };
 
 /** Handing out a role on the node, or taking one back, takes more than it does in an organisation. */

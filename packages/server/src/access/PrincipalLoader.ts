@@ -600,6 +600,7 @@ const ACTION_LOAD_POLICIES = {
   "system.builds.update": DIRECT_LOAD,
   "systemBackup.create": DIRECT_LOAD,
   "systemBackup.delete": DIRECT_LOAD,
+  "masterKey.manage": DIRECT_LOAD,
 } as const satisfies Readonly<Record<Access.Action, ActionLoadPolicy>>;
 
 type ResourceResolvedAction = {

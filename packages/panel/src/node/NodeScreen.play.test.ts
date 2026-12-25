@@ -18,19 +18,28 @@ import { answerReads, refuseRefresh, stageOf } from "../account/shared/TestStage
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { Navigation } from "../navigation/Navigation.ts";
 import { type NodeTab } from "../navigation/routes.ts";
+import { AskedDialogs } from "../shell/AskedDialogs.ts";
+import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { UnsavedForms } from "../ui/UnsavedForms.ts";
 import { NodeScreen } from "./NodeScreen.ts";
 import { testNodeSettings } from "./TestNodeSettings.ts";
 
 const screen = (tab: NodeTab) =>
   stageOf((h) => [
-    NodeScreen(h, {
-      key: "node",
-      props: {
-        tab,
-        roleId: null,
-        me: testMe(["node.read", "node.settings", "members.read", "people.manage"]),
-      },
+    ShellDialogs(h, {
+      key: "dialogs",
+      view: () =>
+        h.div.children(
+          NodeScreen(h, {
+            key: "node",
+            props: {
+              tab,
+              roleId: null,
+              me: testMe(["node.read", "node.settings", "members.read", "people.manage"]),
+            },
+          }),
+          AskedDialogs(h, { key: "asked" }),
+        ),
     }),
   ]);
 
@@ -53,6 +62,36 @@ const check = (id: string, changes: Partial<Catalog.NodeHealthCheck>): Catalog.N
   ranAt: at("01"),
   ...changes,
 });
+
+const FINGERPRINT = "cd".repeat(32);
+const KEY = "ab".repeat(32);
+
+const masterKey = (masterKeyBackedUpAt: System.MasterKeyStatus["masterKeyBackedUpAt"]) =>
+  bodyOf(System.MasterKeyStatus, {
+    fingerprint: FINGERPRINT,
+    installationId: "ins_1",
+    masterKeyBackedUpAt,
+  });
+
+const BUCKET: System.SystemBackupS3 = {
+  endpoint: "https://s3.example.com",
+  region: "eu-1",
+  bucket: "node-backups",
+  prefix: "",
+  addressing: "path",
+  accessKeyId: "AKIA1",
+};
+
+const offsite = (changes: Partial<System.OffsiteBackups> = {}) =>
+  bodyOf(System.OffsiteBackups, {
+    destination: null,
+    folder: "ins_1/",
+    checkedAt: null,
+    newest: null,
+    copies: 0,
+    problem: null,
+    ...changes,
+  });
 
 const people = (list: ReadonlyArray<System.Person>) =>
   bodyOf(System.PersonList, { cursor, people: list });
@@ -89,6 +128,8 @@ const answerNode = Effect.gen(function* () {
     }),
   );
   yield* node.answer("GET /v1/system/starts", bodyOf(System.RevisedStartSettings, starts));
+  yield* node.answer("GET /v1/system/master-key", masterKey(null));
+  yield* node.answer("GET /v1/system/backups/offsite", offsite());
   return node;
 });
 
@@ -155,6 +196,81 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       yield* refuseRefresh("GET /v1/system/settings");
       yield* play.expect(Locator.text("Could not refresh the node settings")).toHaveCount(1);
       yield* play.expect(field("Node name")).toHaveValue("eu-2");
+    }),
+  );
+
+  it.effect("shows the master key only after the password, and marks it saved", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const reveal = "POST /v1/system/master-key/export";
+      const confirm = "POST /v1/system/master-key/confirm";
+      yield* node.answer(
+        reveal,
+        bodyOf(System.MasterKey, { key: KEY, fingerprint: FINGERPRINT, installationId: "ins_1" }),
+      );
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.expect(Locator.text("Not confirmed yet")).toHaveCount(1);
+      yield* play.click(button("Save key"));
+      yield* pass(20);
+      const dialog = HtmlLocator.role("dialog", { name: "Save the master key" });
+      const within = (name: string) => button(name).pipe(Locator.inside(dialog));
+      yield* play.expect(within("Show key")).toBeDisabled();
+      yield* play.expect(Locator.text(KEY)).toHaveCount(0);
+      yield* play.type(HtmlLocator.label("Your password"), "correct horse battery");
+      yield* play.click(within("Show key"));
+      yield* pass(100);
+      yield* play.expect(Locator.text(KEY)).toHaveCount(1);
+      yield* play.expect(HtmlLocator.label("Your password")).toBeAbsent();
+
+      const saved = masterKey(at("02"));
+      yield* node.answer(confirm, saved);
+      yield* node.answer("GET /v1/system/master-key", saved);
+      yield* play.click(within("I saved it"));
+      yield* pass(100);
+      const asked = yield* node.asked;
+      assert.includeMembers([...asked], [reveal, confirm]);
+      yield* play.expect(dialog).toBeAbsent();
+      yield* play.expect(Locator.text(KEY)).toHaveCount(0);
+      yield* play.expect(Locator.text("Not confirmed yet")).toHaveCount(0);
+    }),
+  );
+
+  it.effect("adds an off-site bucket, and says why its last upload failed", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const update = "PATCH /v1/system/settings";
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* play.expect(Locator.text("Backups are only on this node")).toHaveCount(1);
+      yield* play.click(button("Add bucket"));
+      yield* pass(20);
+      const save = button("Save").pipe(Locator.inside(HtmlLocator.role("dialog")));
+      yield* play.type(field("S3 address"), BUCKET.endpoint);
+      yield* play.type(field("Bucket"), BUCKET.bucket);
+      yield* play.type(field("Region"), BUCKET.region);
+      yield* play.type(field("Access key ID"), BUCKET.accessKeyId);
+      yield* play.expect(save).toHaveAttribute("aria-disabled", "true");
+      yield* play.type(HtmlLocator.label("Secret access key"), "s3cret");
+      const saved = settings({ systemBackupS3: BUCKET, revision: 4 });
+      yield* node.answer(update, saved);
+      yield* node.answer("GET /v1/system/settings", saved);
+      yield* node.answer(
+        "GET /v1/system/backups/offsite",
+        offsite({
+          destination: BUCKET,
+          checkedAt: at("02"),
+          problem: { since: at("02"), detail: "AccessDenied" },
+        }),
+      );
+      yield* play.click(save);
+      yield* pass(100);
+      const asked = yield* node.asked;
+      assert.include(asked, update);
+      yield* play.expect(Locator.text("The last upload failed")).toHaveCount(1);
+      yield* play.expect(Locator.text("AccessDenied")).toHaveCount(1);
+      yield* play.expect(Locator.text("node-backups/ins_1/")).toHaveCount(1);
+      yield* play.expect(button("Test")).toHaveCount(1);
     }),
   );
 

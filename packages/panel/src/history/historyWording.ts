@@ -98,6 +98,7 @@ const waitedOut = (detail: Detail) => {
 const NODE_SETTINGS: Readonly<Record<string, string>> = {
   logLevel: "log level",
   keepSystemBackups: "backups kept",
+  systemBackupS3: "off-site backups",
   nodeName: "node name",
   otlpEndpoint: "OTLP endpoint",
   otlpHeaders: "OTLP headers",
@@ -487,6 +488,9 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
       "plain",
     );
   },
+  "system.masterKey.exported": () => said("Exported the master key", "", "person", "plain"),
+  "system.masterKey.confirmed": () =>
+    said("Confirmed a saved copy of the master key", "", "person", "plain"),
   "system.restore.credentialsRevoked": () =>
     said(
       "Revoked every session, API token and invite as the database was restored",

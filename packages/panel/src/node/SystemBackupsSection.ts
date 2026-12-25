@@ -152,8 +152,7 @@ export const SystemBackupsSection = Html.component({
         id: h.id("backups"),
         icon: "database",
         title: "Database backups",
-        description:
-          "Backups include alloco.db. Keep master.key separately to decrypt secrets after a restore.",
+        description: "Backups include alloco.db, with its secrets encrypted by the master key.",
         actions: [
           GatedButton(h, {
             key: "create",
@@ -233,7 +232,7 @@ export const SystemBackupsSection = Html.component({
           description:
             deleting === null
               ? ""
-              : `The alloco.db backup from ${formatExact(deleting.createdAt)} (${Bytes.format(deleting.sizeBytes)}) will be permanently deleted from this node.`,
+              : `The alloco.db backup from ${formatExact(deleting.createdAt)} (${Bytes.format(deleting.sizeBytes)}) will be permanently deleted from this node. Off-site copies stay in the bucket.`,
           confirmLabel: "Delete backup",
           pending,
           problem,

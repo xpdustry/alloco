@@ -1,7 +1,9 @@
 import { Access, Catalog } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
@@ -30,11 +32,18 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
       const health = yield* Effect.provide(NodeHealth, nodeHealth);
       // The live database's own check is always there, read as it stands.
       const empty = yield* health.read(admin);
-      const live = empty.value.checks[0];
+      const live = Arr.findFirst(empty.value.checks, ({ id }) => id === "store-integrity").pipe(
+        Option.getOrUndefined,
+      );
+      const always = Arr.filter(empty.value.checks, ({ id }) => id !== "store-integrity");
       if (live === undefined) return assert.fail("no live database check");
       assert.deepStrictEqual(
         empty.value.checks.map((check) => [check.id, check.status]),
-        [["store-integrity", "pass"]],
+        [
+          ["offsite-database-backup", "report"],
+          ["master-key-backup", "report"],
+          ["store-integrity", "pass"],
+        ],
       );
       const report: Catalog.NodeHealthReport = {
         checks: [
@@ -56,7 +65,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
         ),
       );
       const stored = yield* health.read(admin);
-      assert.deepStrictEqual(stored.value, { checks: [...report.checks, live] });
+      assert.deepStrictEqual(stored.value, { checks: [...always, ...report.checks, live] });
       const bob = yield* join(admin, "bob", Access.orgScope(org), Access.OWNER_ROLE_ID);
       yield* refused(health.read(bob.principal), "Forbidden");
       const reader = yield* TestAccess.agent(admin, [

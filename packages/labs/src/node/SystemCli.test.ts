@@ -7,6 +7,7 @@ import * as NodeHttp from "node:http";
 import * as CliExit from "@alloco/cli/CliErrors.ts";
 import * as Settings from "@alloco/cli/CliSettings.ts";
 import * as Commands from "@alloco/cli/Commands.ts";
+import { FileMode } from "@alloco/contract";
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
@@ -14,6 +15,7 @@ import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import * as Cli from "@alloco/server/app/Cli.ts";
+import * as TestS3 from "@alloco/server/backups/store/TestS3.ts";
 import { updateCommand } from "@alloco/server/system/cli/UpdateCommand.ts";
 import * as SelfUpdate from "@alloco/server/system/SelfUpdate.ts";
 import * as TestRecovery from "@alloco/server/system/TestRecovery.ts";
@@ -26,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import { ran } from "#TestOffline.ts";
@@ -58,6 +61,58 @@ const expect = Effect.fn("expect")(function* (
 
 const holdingLock = (dataDir: string) =>
   Effect.flatMap(Host, (host) => host.acquireStoreLock(`${dataDir}/store.lock`));
+
+describe("alloco recover fetch-db", () => {
+  it.effect("brings back a node whose disk is gone from the bucket and the saved key alone", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId, backupSha256 } = yield* TestRecovery.seeded;
+      const stub = yield* TestS3.stubServer;
+      for (const name of [`${backupId}.db`, `${backupId}.json`]) {
+        const bytes = yield* fs.readFile(`${backupsDir}/${name}`);
+        stub.objects.set(`nodes/ins_1/${name}`, bytes);
+      }
+      const lost = yield* fs.makeTempDirectoryScoped();
+      const secret = Redacted.value(TestS3.CREDENTIALS.secretAccessKey);
+      const bucket = [
+        `--endpoint=${stub.endpoint}`,
+        "--region=us-east-1",
+        "--bucket=backups",
+        "--prefix=nodes",
+        `--access-key-id=${TestS3.CREDENTIALS.accessKeyId}`,
+      ];
+      const fetchDb = ["recover", "fetch-db", "--backups-dir", `${lost}/system`, ...bucket];
+
+      const listed = yield* expect(0, [...fetchDb, "--list"], secret);
+      assert.include(listed.out, backupId);
+      const written = yield* fs.exists(`${lost}/system`);
+      assert.isFalse(written);
+
+      const fetched = yield* expect(0, fetchDb, `${secret}\n`);
+      assert.include(fetched.out, `${backupSha256} (matches)`);
+      assert.include(fetched.out, `restore-db --backups-dir ${lost}/system --backup ${backupId}`);
+      assert.notInclude(fetched.out, secret);
+
+      yield* fs.makeDirectory(`${lost}/data`);
+      yield* fs.makeDirectory(`${lost}/volumes`);
+      yield* fs.copyFile(`${dataDir}/master.key`, `${lost}/data/master.key`);
+      yield* fs.chmod(`${lost}/data/master.key`, FileMode.of({ owner: { r: true, w: true } }));
+      const restored = yield* expect(0, [
+        "recover",
+        "restore-db",
+        `--data-dir=${lost}/data`,
+        `--backup=${backupId}`,
+        `--backups-dir=${lost}/system`,
+        `--volumes-dir=${lost}/volumes`,
+      ]);
+      assert.include(restored.out, backupSha256);
+
+      const denied = yield* expect(1, fetchDb, "wrong");
+      assert.include(denied.err, "403");
+      yield* expect(2, fetchDb.with(fetchDb.indexOf("--prefix=nodes"), "--prefix=../up"), secret);
+    }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), BunServices.layer])),
+  );
+});
 
 describe("alloco recover", () => {
   it.effect("doctor reports a sound directory as JSON, and exits 1 once something is wrong", () =>

@@ -10,6 +10,7 @@ export const Asked = UiSchema.TaggedEnum({
   NewOrganisation: {},
   InstallHelp: {},
   SwitchServer: {},
+  SaveMasterKey: {},
 });
 export type Asked = typeof Asked.Type;
 

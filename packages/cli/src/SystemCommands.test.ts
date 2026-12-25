@@ -1,6 +1,8 @@
 import { Access } from "@alloco/contract";
+import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 
 import { EXIT } from "./CliErrors.ts";
 import { alloco, CURSOR, node } from "./TestApi.ts";
@@ -126,6 +128,7 @@ describe("cli/api node settings", () => {
   const SETTINGS = {
     logLevel: "info",
     keepSystemBackups: 7,
+    systemBackupS3: null,
     nodeName: null,
     hostName: "host-1",
     otlpEndpoint: null,
@@ -239,6 +242,75 @@ describe("cli/api node settings", () => {
         [["POST", "/v1/system/restart"]],
       );
       assert.include(restarted.out.join("\n"), "alloco system update status");
+    }),
+  );
+});
+
+describe("cli/api master key", () => {
+  const KEY = "ab".repeat(32);
+  const FINGERPRINT = "cd".repeat(32);
+  const STATUS = { fingerprint: FINGERPRINT, installationId: "ins_1", masterKeyBackedUpAt: null };
+  const keyNode = () =>
+    node(({ path }) =>
+      path.endsWith("/export")
+        ? { status: 200, json: { key: KEY, fingerprint: FINGERPRINT, installationId: "ins_1" } }
+        : {
+            status: 200,
+            json: path.endsWith("/confirm") ? { ...STATUS, masterKeyBackedUpAt: AT } : STATUS,
+          },
+    );
+
+  it.effect("exports the key only where asked to, behind the password", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const out = `${yield* fs.makeTempDirectoryScoped()}/master.key`;
+      const fake = keyNode();
+      const run = (...argv: ReadonlyArray<string>) =>
+        alloco(["system", "master-key", "export", ...argv], fake, { stdin: "hunter2 hunter2\n" });
+      const vague = yield* run("--password-file", "-");
+      assert.strictEqual(vague.code, EXIT.invalid);
+      const unasked = yield* run("--show");
+      assert.strictEqual(unasked.code, EXIT.invalid, "no terminal to ask the password on");
+      assert.deepStrictEqual(fake.sent, []);
+
+      const saved = yield* run("--out", out, "--password-file", "-");
+      assert.strictEqual(saved.code, EXIT.ok, saved.err.join("\n"));
+      assert.deepStrictEqual(
+        fake.sent.map(({ path, body }) => [path, body]),
+        [["/v1/system/master-key/export", { password: "hunter2 hunter2" }]],
+      );
+      assert.notInclude([...saved.out, ...saved.err].join("\n"), KEY);
+      const text = yield* fs.readFileString(out);
+      assert.strictEqual(text, `${KEY}\n`);
+      assert.strictEqual((yield* fs.stat(out)).mode & 0o777, 0o600);
+      const again = yield* run("--out", out, "--password-file", "-");
+      assert.strictEqual(again.code, EXIT.failed, "never writes over a file");
+
+      const shown = yield* run("--show", "--password-file", "-");
+      assert.include(shown.out.join("\n"), KEY);
+    }).pipe(Effect.provide(BunServices.layer)),
+  );
+
+  it.effect("confirms a saved copy by the key or its fingerprint, and shows no key in status", () =>
+    Effect.gen(function* () {
+      const fake = keyNode();
+      const status = yield* alloco(["system", "master-key", "status"], fake);
+      assert.include(status.out.join("\n"), "never confirmed");
+      const verify = ["system", "master-key", "verify"];
+      const byKey = yield* alloco([...verify, "--key-file", "-"], fake, { stdin: `${KEY}\n` });
+      assert.strictEqual(byKey.code, EXIT.ok, byKey.err.join("\n"));
+      assert.include(byKey.out.join("\n"), `confirmed ${AT}`);
+      const byPrint = yield* alloco([...verify, "--fingerprint", FINGERPRINT.toUpperCase()], fake);
+      assert.strictEqual(byPrint.code, EXIT.ok, byPrint.err.join("\n"));
+      const neither = yield* alloco(verify, fake);
+      assert.strictEqual(neither.code, EXIT.invalid);
+      assert.deepStrictEqual(
+        fake.sent.slice(1).map(({ path, body }) => [path, body]),
+        [
+          ["/v1/system/master-key/confirm", { key: KEY }],
+          ["/v1/system/master-key/confirm", { fingerprint: FINGERPRINT }],
+        ],
+      );
     }),
   );
 });

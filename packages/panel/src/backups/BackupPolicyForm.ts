@@ -123,6 +123,7 @@ export const BackupPolicyForm = Html.component({
       if (
         saving ||
         tiers === null ||
+        !Backups.schedules(tiers) ||
         destination === null ||
         Object.keys(draftProblems(draft, otherNames)).length > 0
       )
@@ -334,6 +335,7 @@ export const BackupPolicyForm = Html.component({
             loading: saving,
             disabled:
               tiersIn(draft.tiers) === null ||
+              !Backups.schedules(tiers) ||
               stale ||
               Object.keys(problems).length > 0 ||
               (policy !== null && !changed),

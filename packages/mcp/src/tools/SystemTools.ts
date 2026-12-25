@@ -21,6 +21,12 @@ import {
   writes,
 } from "./ToolHelpers.ts";
 
+const SystemBackupsOverview = Schema.Struct({
+  local: System.SystemBackupList.fields.backups,
+  offsite: System.OffsiteBackups,
+  masterKey: System.MasterKeyStatus,
+});
+
 export const definitions = [
   bare("alloco_node_status", READS, {
     description:
@@ -78,13 +84,21 @@ export const definitions = [
     success: System.RevisedStartSettings,
   }),
   bare("alloco_system_settings_get", READS, {
-    description: `Get node configuration and current \`revision\`. \`logLevel\`, \`keepSystemBackups\`, and \`nodeName\` (\`null\` defaults to \`hostName\`) apply live. \`otlpEndpoint\`, \`otlpHeaders\` (write-only; indicated by \`hasOtlpHeaders\`), \`gatewayCpuMillis\`, and \`gatewayMemoryMib\` require a restart (\`pendingRestart\` lists unapplied changes and \`restart\` reports whether alloco_system_restart is supported). ${needsNode("node.settings")}`,
+    description: `Get node configuration and current \`revision\`. \`logLevel\`, \`keepSystemBackups\`, \`systemBackupS3\` (the bucket off-site \`alloco.db\` copies go to), and \`nodeName\` (\`null\` defaults to \`hostName\`) apply live. \`otlpEndpoint\`, \`otlpHeaders\` (write-only; indicated by \`hasOtlpHeaders\`), \`gatewayCpuMillis\`, and \`gatewayMemoryMib\` require a restart (\`pendingRestart\` lists unapplied changes and \`restart\` reports whether alloco_system_restart is supported). ${needsNode("node.settings")}`,
     success: System.NodeSettings,
   }),
   tool("alloco_system_settings_set", CHANGES, {
-    description: `Update node settings. Send \`revision\` from alloco_system_settings_get and only the fields to change. \`otlpHeaders\` takes comma-separated \`Key=Value\` pairs (encrypted, never returned; omit to keep, \`null\` to clear). Restart-only changes appear in \`pendingRestart\` until alloco_system_restart runs. ${needsNode("node.settings")}`,
+    description: `Update node settings. Send \`revision\` from alloco_system_settings_get and only the fields to change. \`otlpHeaders\` takes comma-separated \`Key=Value\` pairs (encrypted, never returned; omit to keep, \`null\` to clear). \`systemBackupS3\` replaces the whole off-site destination; omit its \`secretAccessKey\` to keep the stored one, then check it with alloco_system_backups_test. Restart-only changes appear in \`pendingRestart\` until alloco_system_restart runs. ${needsNode("node.settings")}`,
     parameters: Schema.Struct(System.NodeSettingsUpdate.fields),
     success: changed(System.NodeSettings),
+  }),
+  bare("alloco_system_backups_get", READS, {
+    description: `Get the \`alloco.db\` backups on the node (\`local\`), the state of the off-site copies (\`offsite\`: \`destination\` is null when not configured, \`problem\` says why the last upload failed), and whether an admin saved the master key (\`masterKey.masterKeyBackedUpAt\`). No tool returns the key itself: ask a node admin to save it in the panel or with \`alloco system master-key export\`. Configure the bucket with \`systemBackupS3\` in alloco_system_settings_set. ${needsNode("node.read")}`,
+    success: SystemBackupsOverview,
+  }),
+  bare("alloco_system_backups_test", CHANGES, {
+    description: `Check the off-site backup bucket by writing, reading, listing and deleting a small object. \`ok\` is false when any of it fails, with the reason in \`detail\`. Success also uploads missing copies soon after. ${needsNode("node.settings")}`,
+    success: System.OffsiteTest,
   }),
   bare("alloco_system_restart", writes({ destructive: true, idempotent: false }), {
     description: `Restart the node so \`pendingRestart\` settings apply: an updater container recreates it with the release it runs, waits for it to answer ready, and brings it back as it ran before if it does not. The node and its API go away for up to a minute; recreating the gateway drops traffic for a few seconds; servers keep running. Refused (\`update_unsupported\`) on a node install.sh did not make, and (\`update_in_progress\`) while an update or restart runs. Ask before restarting a node others use. ${needsNode("node.settings")}`,
@@ -146,6 +160,18 @@ export const handlers = (api: V1) =>
                 : `Saved. ${answer.result.pendingRestart.join(", ")} apply once the node container restarts on the host: ${answer.result.restart.unsupportedReason ?? ""}`.trim(),
             },
       ),
+    alloco_system_backups_get: () =>
+      call(
+        Effect.all(
+          {
+            local: Effect.map(api.system.listSystemBackups(), ({ backups }) => backups),
+            offsite: api.system.getOffsiteBackups(),
+            masterKey: api.system.getMasterKey(),
+          },
+          { concurrency: 3 },
+        ),
+      ),
+    alloco_system_backups_test: () => call(api.system.testOffsiteBackups()),
     alloco_system_restart: () =>
       Effect.map(change(api.system.restartSystem()), (answer) => ({
         ...answer,

@@ -8,7 +8,13 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Str from "effect/String";
 
-import { type Destination, type ObjectInfo, prefixed, segmentsOf } from "./BackupDestination.ts";
+import {
+  type Destination,
+  isBucket,
+  type ObjectInfo,
+  prefixed,
+  segmentsOf,
+} from "./BackupDestination.ts";
 import { BackupDestinationInvalid, BackupStoreError, BackupNotFound } from "./BackupStoreErrors.ts";
 import * as S3Reach from "./S3Reach.ts";
 import { s3ErrorOf } from "./S3Responses.ts";
@@ -105,14 +111,12 @@ const endpointOf = (destination: Pick<S3, "endpoint">) =>
     ),
   );
 
-const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/u;
-
 export const targetOf = Effect.fn("S3Store.targetOf")(function* (
   reach: S3Reach.Reach,
   destination: S3,
   key: string,
 ) {
-  if (!BUCKET.test(destination.bucket)) {
+  if (!isBucket(destination.bucket)) {
     return yield* BackupDestinationInvalid.make({
       detail: `invalid bucket name: ${destination.bucket}`,
     });

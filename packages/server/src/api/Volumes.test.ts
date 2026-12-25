@@ -82,6 +82,36 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
     );
 
     it.effect(
+      "marks a volume as not needing backups until a policy is attached",
+      withSeed(function* ({ send, cookie, project }, { org }) {
+        const volume = yield* makeVolume(send, cookie, project.id, "cache");
+        assert.isFalse(volume.backupsNotNeeded);
+        const nightly = yield* policyIn(send, cookie, org, "nightly");
+        const save = (json: Partial<Runtime.VolumeBackupPolicyUpdate>) =>
+          send.put(`/v1/volumes/${volume.id}/backup-policy`, cookie, json);
+        const saved = (json: Partial<Runtime.VolumeBackupPolicyUpdate>) =>
+          save(json).pipe(bodyAs(Runtime.Volume));
+
+        yield* answersProblem(
+          save({ backupPolicyId: nightly.id, backupsNotNeeded: true, revision: volume.revision }),
+          400,
+        );
+        const marked = yield* saved({
+          backupPolicyId: null,
+          backupsNotNeeded: true,
+          revision: volume.revision,
+        });
+        assert.isTrue(marked.backupsNotNeeded);
+        const untouched = yield* saved({ backupPolicyId: null, revision: marked.revision });
+        assert.deepStrictEqual(untouched, marked);
+        const attached = yield* saved({ backupPolicyId: nightly.id, revision: marked.revision });
+        assert.isFalse(attached.backupsNotNeeded);
+        const detached = yield* saved({ backupPolicyId: null, revision: attached.revision });
+        assert.isFalse(detached.backupsNotNeeded);
+      }),
+    );
+
+    it.effect(
       "takes volumes.delete on the project",
       withSeed(function* ({ send, cookie, project }, { org }) {
         const volume = yield* makeVolume(send, cookie, project.id, "world");

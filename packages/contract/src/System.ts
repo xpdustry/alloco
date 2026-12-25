@@ -86,6 +86,118 @@ export const SystemBackupList = Schema.Struct({
   description: "System backups ordered newest first.",
 });
 
+export const SystemBackupS3 = Schema.Struct({
+  endpoint: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)).annotate({
+    description: "S3 `http(s)://` origin without a path.",
+  }),
+  region: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  bucket: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  prefix: Schema.String.check(Schema.isMaxLength(400)).annotate({
+    description:
+      "Folder inside the bucket, or an empty string for its root. Alloco adds the installation ID below it, so several nodes can share one bucket and prefix.",
+  }),
+  addressing: Schema.Literals(["path", "virtual"]),
+  accessKeyId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+}).annotate({
+  identifier: "SystemBackupS3",
+  description:
+    "S3 bucket that receives a copy of every `alloco.db` backup. It belongs to the node and is separate from organisation S3 integrations.",
+});
+export type SystemBackupS3 = typeof SystemBackupS3.Type;
+
+export const SystemBackupS3Update = Schema.Struct({
+  ...SystemBackupS3.fields,
+  secretAccessKey: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)).annotate({
+      description:
+        "Encrypted at rest and never returned. Required on initial setup; omit to keep the stored key.",
+    }),
+  ),
+}).annotate({ identifier: "SystemBackupS3Update" });
+export type SystemBackupS3Update = typeof SystemBackupS3Update.Type;
+
+export const OffsiteBackups = Schema.Struct({
+  destination: Schema.NullOr(SystemBackupS3).annotate({
+    description: "`null` when off-site backups are not configured.",
+  }),
+  folder: Schema.String.annotate({
+    description:
+      "Folder in the bucket that holds this node's copies, ending in the installation ID.",
+  }),
+  checkedAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
+    description: "When alloco last compared the bucket with the local backups.",
+  }),
+  newest: Schema.NullOr(SystemBackup).annotate({
+    description: "Newest complete copy found in the bucket.",
+  }),
+  copies: Count,
+  problem: Schema.NullOr(
+    Schema.Struct({ since: Schema.DateTimeUtcFromString, detail: Schema.String }),
+  ).annotate({
+    description:
+      "Why the last pass failed, or `null` if it succeeded. Local backups continue either way, and alloco retries every hour.",
+  }),
+}).annotate({
+  identifier: "OffsiteBackups",
+  description:
+    "Status of the off-site `alloco.db` copies, as of the last pass. Reading it does not contact the bucket.",
+});
+export type OffsiteBackups = typeof OffsiteBackups.Type;
+
+export const OffsiteTest = Schema.Struct({
+  ok: Schema.Boolean,
+  detail: Schema.NullOr(Schema.String),
+}).annotate({
+  identifier: "OffsiteTest",
+  description:
+    "Result of writing, reading, listing and deleting a small test object. `detail` says what failed.",
+});
+export type OffsiteTest = typeof OffsiteTest.Type;
+
+const KeyFingerprint = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)).annotate({
+  description: "Identifies the master key without revealing it.",
+});
+
+export const MasterKeyStatus = Schema.Struct({
+  fingerprint: KeyFingerprint,
+  installationId: Schema.String,
+  masterKeyBackedUpAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
+    description: "When an admin last confirmed a saved copy, or `null` if never.",
+  }),
+}).annotate({
+  identifier: "MasterKeyStatus",
+  description:
+    "Whether an admin saved a copy of `master.key`. The key never changes and is never included in database backups. Without it, the secrets in a restored database cannot be decrypted.",
+});
+export type MasterKeyStatus = typeof MasterKeyStatus.Type;
+
+export const MasterKeyExport = Schema.Struct({
+  password: Schema.String.check(Schema.isMaxLength(1024)).annotate({
+    description: "The caller's own account password.",
+  }),
+}).annotate({ identifier: "MasterKeyExport" });
+export type MasterKeyExport = typeof MasterKeyExport.Type;
+
+export const MasterKey = Schema.Struct({
+  key: Schema.String.annotate({ description: "Contents of `master.key`: 64 hex digits." }),
+  fingerprint: KeyFingerprint,
+  installationId: Schema.String,
+}).annotate({ identifier: "MasterKey" });
+export type MasterKey = typeof MasterKey.Type;
+
+export const MasterKeyConfirm = Schema.Union([
+  Schema.Struct({
+    key: Schema.String.check(Schema.isMaxLength(256)).annotate({
+      description: "The saved copy itself. Surrounding whitespace is ignored.",
+    }),
+  }),
+  Schema.Struct({ fingerprint: KeyFingerprint }),
+]).annotate({
+  identifier: "MasterKeyConfirm",
+  description: "The saved key, or the fingerprint saved with it.",
+});
+export type MasterKeyConfirm = typeof MasterKeyConfirm.Type;
+
 export const GatewayContainerState = Schema.Literals([
   "unmanaged",
   "missing",
@@ -406,7 +518,7 @@ const KeepSystemBackups = bounded(
   NODE_SETTINGS_BOUNDS.keepSystemBackups.maximum,
 ).annotate({
   description:
-    "Number of scheduled `alloco.db` backups to retain; older scheduled backups are pruned on the next scheduled run. Manual backups are kept until deleted. Applies immediately.",
+    "Number of scheduled `alloco.db` backups to retain; older scheduled backups are pruned on the next scheduled run. Manual backups are kept on the node until deleted. An off-site bucket keeps this many scheduled and this many manual copies. Applies immediately.",
 });
 const GatewayCpuMillis = bounded(
   NODE_SETTINGS_BOUNDS.gatewayCpuMillis.minimum,
@@ -438,6 +550,10 @@ export const NodeSettings = Schema.Struct({
     description: "Minimum log severity written and exported. Applies immediately.",
   }),
   keepSystemBackups: KeepSystemBackups,
+  systemBackupS3: Schema.NullOr(SystemBackupS3).annotate({
+    description:
+      "Where copies of the `alloco.db` backups are uploaded, or `null` if they stay on this node. The secret access key is never returned. Applies immediately.",
+  }),
   nodeName: Schema.NullOr(Schema.String).annotate({
     description:
       "Custom node display name, or `null` to use `hostName`. Applies immediately (telemetry `host.name` updates on restart).",
@@ -473,7 +589,7 @@ export const NodeSettings = Schema.Struct({
 }).annotate({
   identifier: "NodeSettings",
   description:
-    "Node configuration. `logLevel`, `keepSystemBackups`, and `nodeName` apply immediately; OTLP and gateway limits apply on restart (`pendingRestart`). Send the last read `revision` when updating.",
+    "Node configuration. `logLevel`, `keepSystemBackups`, `systemBackupS3` and `nodeName` apply immediately; OTLP and gateway limits apply on restart (`pendingRestart`). Send the last read `revision` when updating.",
 });
 export type NodeSettings = typeof NodeSettings.Type;
 
@@ -481,6 +597,12 @@ export const NodeSettingsUpdate = Schema.Struct({
   revision: Revision,
   logLevel: Schema.optionalKey(NodeLogLevel),
   keepSystemBackups: Schema.optionalKey(KeepSystemBackups),
+  systemBackupS3: Schema.optionalKey(
+    Schema.NullOr(SystemBackupS3Update).annotate({
+      description:
+        "Replaces the off-site destination. Pass `null` to stop uploading; copies already in the bucket stay there.",
+    }),
+  ),
   nodeName: Schema.optionalKey(
     Schema.NullOr(Schema.String).annotate({
       description: `Up to ${NODE_SETTINGS_BOUNDS.nodeName.maxLength} characters, or \`null\` to revert to the host name.`,

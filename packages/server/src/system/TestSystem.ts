@@ -26,6 +26,8 @@ export interface Options extends SystemLayer.Options {
   readonly update?: SelfUpdate.Options;
   /** The release feed; by default it answers `RELEASE`. */
   readonly releases?: Layer.Layer<HttpClient.HttpClient>;
+  /** Where backups are stored; by default one that cannot reach a bucket. */
+  readonly store?: Layer.Layer<BackupStore.BackupStore>;
   /** What launch.json held when the node settings were first opened. */
   readonly settings?: NodeSettings.Options;
 }
@@ -88,10 +90,14 @@ export const RELEASE = {
 /** Also exposes `FakeSelfContainersControl`, where the updater would start. */
 export const layer = (options: Options = {}) =>
   Layer.mergeAll(
-    SystemLayer.layer(options).pipe(Layer.provide(BackupStore.layer.pipe(Layer.provide(noHttp)))),
+    SystemLayer.layer(options).pipe(
+      Layer.provide(options.store ?? BackupStore.layer.pipe(Layer.provide(noHttp))),
+    ),
     SelfUpdate.layer(options.update).pipe(Layer.provide(options.releases ?? releaseFeed(RELEASE))),
-    options.settings === undefined ? NodeSettings.defaults : NodeSettings.layer(options.settings),
   ).pipe(
+    Layer.provideMerge(
+      options.settings === undefined ? NodeSettings.defaults : NodeSettings.layer(options.settings),
+    ),
     Layer.provideMerge(FakeSelfContainers.layer),
     Layer.provideMerge(NodeBuild.layer(options.build)),
   );

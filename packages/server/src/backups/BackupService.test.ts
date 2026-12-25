@@ -876,7 +876,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         const policies = yield* BackupPolicies;
         const policy = yield* policies.create(scene.admin, scene.org, {
           name: "latest",
-          tiers: { last: 1 },
+          tiers: { last: 1, hourly: 1 },
           destination: { kind: "local" },
         });
         const volume = scene.volume.id;
@@ -1134,7 +1134,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       });
       const at = (name: string, prefix: string, other = "backups") => ({
         name,
-        tiers: { last: 3 },
+        tiers: { last: 3, hourly: 1 },
         destination: {
           kind: "s3" as const,
           integrationId: bucket.id,
@@ -1229,7 +1229,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         });
         const at = (name: string, prefix: string) => ({
           name,
-          tiers: { last: 3 },
+          tiers: { last: 3, hourly: 1 },
           destination: {
             kind: "s3" as const,
             integrationId: bucket.id,
@@ -1559,7 +1559,11 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         destination: { kind: "local" },
       });
       const taken = yield* TestAccess.refusal(
-        policies.create(admin, org, { name: "daily", tiers: {}, destination: { kind: "local" } }),
+        policies.create(admin, org, {
+          name: "daily",
+          tiers: { daily: 1 },
+          destination: { kind: "local" },
+        }),
       );
       const badTiers = yield* TestAccess.refusal(
         policies.create(admin, org, {
@@ -1608,7 +1612,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         });
         const policy = yield* policies.create(scene.admin, scene.org, {
           name: "offsite",
-          tiers: { last: 3 },
+          tiers: { last: 3, hourly: 1 },
           destination: {
             kind: "s3",
             integrationId: bucket.id,

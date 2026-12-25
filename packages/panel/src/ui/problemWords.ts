@@ -101,6 +101,8 @@ const VALIDATION: Readonly<Record<Errors.ValidationCode, string>> = {
   path_refused: "That path is outside the server's mounted volumes.",
   template_error: "Failed to render the template.",
   version_required: "Reload the file before saving.",
+  wrong_master_key: "This key does not match.",
+  wrong_password: "Wrong password.",
 };
 
 const RESOURCES: Readonly<Record<Errors.Capacity["resource"], string>> = {

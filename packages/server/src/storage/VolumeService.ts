@@ -127,7 +127,8 @@ interface Shape {
    */
   readonly reconcileQuota: (volume: Ids.VolumeId) => Effect.Effect<void, VolumeQuota.QuotaFailure>;
   /**
-   * Attaches or detaches (`null`) a backup policy and toggles `includeManagedFiles`. Enabling
+   * Attaches or detaches (`null`) a backup policy and toggles `includeManagedFiles`. Without a
+   * policy, `backupsNotNeeded` says that is on purpose; attaching a policy clears it. Enabling
    * managed files also requires project secret-reveal access because rendered secrets may land in
    * the volume. Idempotent when the requested settings already match.
    */
@@ -136,6 +137,7 @@ interface Shape {
     volume: Ids.VolumeId,
     input: {
       readonly backupPolicyId: Ids.BackupPolicyId | null;
+      readonly backupsNotNeeded?: boolean | undefined;
       readonly includeManagedFiles?: boolean | undefined;
       readonly revision: number;
     },
@@ -507,7 +509,12 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           const policy = input.backupPolicyId;
           const found = yield* fetchVolume(proof.targets.volume);
           const include = includes ?? found.includeManagedFiles;
-          if (policy === found.backupPolicyId && include === found.includeManagedFiles) {
+          const notNeeded = policy === null && (input.backupsNotNeeded ?? found.backupsNotNeeded);
+          if (
+            policy === found.backupPolicyId &&
+            notNeeded === found.backupsNotNeeded &&
+            include === found.includeManagedFiles
+          ) {
             return { result: found };
           }
           const current = yield* fetchCurrent(proof.targets.volume, input.revision);
@@ -522,7 +529,8 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           }
           return yield* bumpVolume(
             current,
-            sql`backup_policy_id = ${policy}, backup_managed_files = ${include ? 1 : 0}`,
+            sql`backup_policy_id = ${policy}, backups_not_needed = ${notNeeded ? 1 : 0},
+              backup_managed_files = ${include ? 1 : 0}`,
           );
         }),
         { additionalChecks: reveal },

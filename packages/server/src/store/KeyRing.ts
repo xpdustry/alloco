@@ -51,6 +51,9 @@ interface Shape {
   ) => Effect.Effect<Redacted.Redacted<string>, SecretDecryptError>;
   /** Computes a keyed SHA-256 HMAC hex digest so offline DB backups cannot be brute-forced. */
   readonly hmac: (domain: string, payload: Payload) => Effect.Effect<string>;
+  readonly fingerprint: string;
+  /** `master.key` as its file holds it, without the newline. */
+  readonly masterKey: Redacted.Redacted<string>;
   readonly hmacMatches: (
     domain: string,
     payload: Payload,
@@ -216,7 +219,14 @@ const make = Effect.fn("KeyRing.make")(function* (options: KeyRingOptions) {
         ),
     );
 
-  return KeyRing.of({ seal, open, hmac, hmacMatches });
+  return KeyRing.of({
+    seal,
+    open,
+    hmac,
+    hmacMatches,
+    fingerprint: fingerprintOf(key),
+    masterKey: Redacted.make(key.master.toString("hex")),
+  });
 });
 
 export const layer = (options: KeyRingOptions) => Layer.effect(KeyRing, make(options));

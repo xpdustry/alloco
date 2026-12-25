@@ -1,5 +1,6 @@
 import { Access, Gateway, Ids } from "@alloco/contract";
 import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
+import { bareOrigin } from "@alloco/core/http/BareOrigin.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -191,21 +192,12 @@ const checkGitAddress = (address: string) => {
 };
 
 const checkS3Address = (address: string) => {
-  const trimmed = Str.trim(address);
-  const url = URL.parse(trimmed);
-  const bad =
-    url === null ||
-    (url.protocol !== "http:" && url.protocol !== "https:") ||
-    url.hostname === "" ||
-    url.username !== "" ||
-    url.password !== "" ||
-    url.pathname !== "/" ||
-    /[?#]/u.test(trimmed);
-  return bad
+  const origin = bareOrigin(address);
+  return origin === undefined
     ? invalid(
         "Use an HTTP or HTTPS address such as https://s3.example.com:9000. Omit paths, credentials, queries and fragments.",
       )
-    : Effect.succeed(url.origin);
+    : Effect.succeed(origin);
 };
 
 /** A registry as image references name it: `host[:port]`, an optional `https://` and `/` dropped. */
