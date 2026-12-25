@@ -62,14 +62,13 @@ export interface RangeTail {
 
 export interface RingOptions {
   readonly dir: string;
-  readonly retentionMs?: number;
   readonly maxBytes?: number;
   readonly segmentBytes?: number;
 }
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const MiB = 1024 * 1024;
-export const DEFAULT_RETENTION_MS = 7 * DAY_MS;
+export const RETENTION_MS = 7 * DAY_MS;
 export const DEFAULT_MAX_BYTES = 100 * MiB;
 export const DEFAULT_SEGMENT_BYTES = 4 * MiB;
 const DEFAULT_PAGE_LIMIT = 500;
@@ -166,7 +165,6 @@ const parseLines = (bytes: Uint8Array): ReadonlyArray<ConsoleLine> =>
 
 export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOptions) {
   const fs = yield* FileSystem.FileSystem;
-  const retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const segmentBytes = Math.min(options.segmentBytes ?? DEFAULT_SEGMENT_BYTES, maxBytes);
   const units = new Map<string, UnitRing>();
@@ -302,7 +300,7 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
   };
 
   const pruneLocked = Effect.fnUntraced(function* (unitId: string, unit: UnitRing, now: number) {
-    const cutoff = now - retentionMs;
+    const cutoff = now - RETENTION_MS;
     if (newestExpired(unit, cutoff)) yield* roll(unitId, unit, now, unit.nextSeq);
     while (oldestDroppable(unit, cutoff)) yield* removeOldest(unitId, unit);
   });
@@ -453,7 +451,7 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
           const now = yield* Clock.currentTimeMillis;
           yield* pruneLocked(unitId, unit, now);
           const bounded = Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.floor(limit)));
-          return yield* read(unit, now - retentionMs, bounded);
+          return yield* read(unit, now - RETENTION_MS, bounded);
         }),
       ),
     );

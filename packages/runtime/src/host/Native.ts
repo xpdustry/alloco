@@ -72,19 +72,6 @@ const FIFO_MODE = 0o600;
 const F_SETPIPE_SZ = 1031;
 const PIPE_BYTES = 1024 * 1024;
 
-const SYS_OPENAT2 = 437n;
-const RESOLVE_NO_MAGICLINKS = 0x02n;
-const RESOLVE_IN_ROOT = 0x10n;
-// `struct open_how`: `flags`, `mode` and `resolve`, each a u64.
-const OPEN_HOW_BYTES = 24n;
-
-const MS_RDONLY = 1n;
-const MS_NOSUID = 2n;
-const MS_NODEV = 4n;
-const MS_NOEXEC = 8n;
-const MNT_DETACH = 2;
-const UMOUNT_NOFOLLOW = 8;
-
 const SYS_QUOTACTL_FD = 443n;
 const Q_GETQUOTA = 0x80_00_07;
 const Q_SETQUOTA = 0x80_00_08;
@@ -164,27 +151,14 @@ export interface Libc {
 export type FifoFd = number & Brand.Brand<"FifoFd">;
 const FifoFd = Brand.nominal<FifoFd>();
 
-export interface ReadOnlyMount {
-  readonly type: string;
-  readonly source: string;
-  readonly target: string;
-  /** Filesystem options, which the kernel limits to one page. */
-  readonly data: string;
-}
-
 export interface ContainerLibc {
   readonly makeFifo: (path: string) => Outcome<void>;
   /** Opens without blocking and grows the pipe to `PIPE_BYTES`. */
   readonly openFifo: (path: string, end: "read" | "write") => Outcome<FifoFd>;
   /** Returns how many bytes the pipe took; `0` when it is full. */
   readonly writeFifo: (fd: FifoFd, bytes: Uint8Array) => Outcome<number>;
-  readonly mountReadOnly: (mount: ReadOnlyMount) => Outcome<void>;
-  readonly unmount: (target: string) => Outcome<void>;
-  readonly removeEmptyDir: (path: string) => Outcome<void>;
   readonly setProjectQuota: Libc["setProjectQuota"];
   readonly openRoot: (path: string) => Outcome<DirFd>;
-  /** Opens for reading with every symlink, absolute ones included, resolved inside `root`. */
-  readonly openInRoot: (root: DirFd, path: string) => Outcome<number>;
   readonly close: (fd: number) => Outcome<void>;
 }
 
@@ -202,21 +176,14 @@ const SIGNATURES = {
   mkfifo: { args: ["cstring", "u32"], returns: "i32" },
   fcntl: { args: ["i32", "i32", "i32"], returns: "i32" },
   write: { args: ["i32", "buffer", "u64"], returns: "i64" },
-  mount: { args: ["cstring", "cstring", "cstring", "u64", "cstring"], returns: "i32" },
-  umount2: { args: ["cstring", "i32"], returns: "i32" },
   __errno_location: { args: [], returns: "ptr" },
-} as const;
-
-const OPENAT2_SIGNATURE = {
-  syscall: { args: ["i64", "i64", "cstring", "buffer", "u64"], returns: "i64" },
 } as const;
 
 const open = () => {
   const { symbols: libc } = BunFFI.dlopen("libc.so.6", SIGNATURES);
   const errno = libc.__errno_location();
   if (errno === null) throw new Error("__errno_location returned null");
-  const { symbols } = BunFFI.dlopen("libc.so.6", OPENAT2_SIGNATURE);
-  return { libc, openat2: symbols.syscall, errno };
+  return { libc, errno };
 };
 
 let loaded: ReturnType<typeof open> | undefined;
@@ -259,7 +226,7 @@ const setProjectQuota: Libc["setProjectQuota"] = (fd, projectId, limits) => {
 };
 
 const bindContainers = (): ContainerLibc => {
-  const { libc, openat2 } = bindings();
+  const { libc } = bindings();
   const close = (fd: number) => checked(libc.close(fd), () => undefined);
   return {
     makeFifo: (path) =>
@@ -279,36 +246,11 @@ const bindContainers = (): ContainerLibc => {
       const outcome = checked(written, () => Number(written));
       return !outcome.ok && outcome.errno === EAGAIN ? { ok: true, value: 0 } : outcome;
     },
-    mountReadOnly: ({ type, source, target, data }) =>
-      [type, source, target, data].some((text) => text.includes("\0"))
-        ? INVALID_PATH
-        : checked(
-            libc.mount(source, target, type, MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, data),
-            () => undefined,
-          ),
-    unmount: (target) =>
-      target.includes("\0")
-        ? INVALID_PATH
-        : checked(libc.umount2(target, MNT_DETACH | UMOUNT_NOFOLLOW), () => undefined),
-    removeEmptyDir: (path) =>
-      path.includes("\0")
-        ? INVALID_PATH
-        : checked(libc.unlinkat(AT_FDCWD, path, AT_REMOVEDIR), () => undefined),
     setProjectQuota,
     openRoot: (path) => {
       if (path.includes("\0")) return INVALID_PATH;
       const fd = libc.openat(AT_FDCWD, path, DIR_OPEN_FLAGS, 0);
       return checked(fd, () => DirFd(fd));
-    },
-    openInRoot: (root, path) => {
-      if (path.includes("\0")) return INVALID_PATH;
-      const how = new BigUint64Array([
-        BigInt(NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | O_CLOEXEC),
-        0n,
-        RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS,
-      ]);
-      const fd = openat2(SYS_OPENAT2, BigInt(root), path, how, OPEN_HOW_BYTES);
-      return checked(fd, () => Number(fd));
     },
     close,
   };

@@ -68,8 +68,8 @@ function selection(file, exists) {
     return { smoke: true };
   if (file.startsWith("packages/panel/src/") || file.startsWith("packages/panel/public/"))
     return { tests: ["packages/panel/src/"], smoke: true, image_alloco: true };
-  // InstallDrill invokes the unified CLI in the checkout image, including
-  // command registration. Updater calls the system CLI directly.
+  // InstallDrill and Updater invoke the unified CLI in the checkout image, including
+  // command registration.
   if (/^packages\/(cli\/src|server\/src\/recipes\/cli)\//u.test(file))
     return {
       tests: [
@@ -80,7 +80,7 @@ function selection(file, exists) {
         "packages/labs/src/node/Parity.test.ts",
       ],
       cli: true,
-      labs: [lab("InstallDrill")],
+      labs: [lab("InstallDrill"), lab("Updater")],
       image_alloco: true,
     };
   if (file === "docker/gateway.Dockerfile")

@@ -10,11 +10,12 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
 import { HELPER } from "../InstallSettings.ts";
+import * as NodeEngine from "../NodeEngine.ts";
 import * as Recovery from "../Recovery.ts";
 import { UPDATER_LABEL } from "../SelfUpdate.ts";
 import { OfflineFailed } from "./Failure.ts";
 import { container, dataDir, engineDir, socket, valued } from "./Flags.ts";
-import type { Engines, Platform } from "./UpdateCommand.ts";
+import type { Platform } from "./UpdateCommand.ts";
 
 const STOP_SECONDS = 30;
 
@@ -125,7 +126,7 @@ const clear = Effect.fn("NodeCommand.clear")(function* () {
   );
 });
 
-export const nodeCommand = (platform: Platform, engines: Engines) => {
+export const nodeCommand = (platform: Platform) => {
   const onHost = <A, E, R>(socketPath: string, effect: Effect.Effect<A, E, R>) =>
     // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the engine socket is a flag.
     Effect.provide(effect, platform(socketPath));
@@ -177,7 +178,7 @@ export const nodeCommand = (platform: Platform, engines: Engines) => {
         (args) =>
           Effect.scoped(Effect.andThen(Recovery.holdStore(args.dataDir), clear())).pipe(
             // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the installation is a flag.
-            Effect.provide(engines(args.installation, args.socket)),
+            Effect.provide(NodeEngine.layer(args.installation, { socketPath: args.socket })),
             (effect) => onHost(args.socket, effect),
           ),
       ).pipe(

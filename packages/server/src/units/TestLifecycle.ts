@@ -62,7 +62,6 @@ import * as FakeDiscord from "#system/discord/FakeDiscord.ts";
 import * as ConsoleAttach from "./ConsoleAttach.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
-import type * as Supervision from "./reconciler/Supervision.ts";
 import type { UnitView } from "./reconciler/UnitViews.ts";
 import * as RunLines from "./RunLines.ts";
 import * as StartSettings from "./StartSettings.ts";
@@ -91,7 +90,6 @@ export interface Options {
   readonly helpers?: Helpers;
   readonly records?: Map<string, ReadonlyArray<string>>;
   readonly probes?: boolean;
-  readonly policy?: Partial<Supervision.Policy>;
   /** What `tcp` and `http` readiness checks answer; every port accepts unless given. */
   readonly readiness?: UnitProbes.Probe;
   readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
@@ -111,7 +109,6 @@ const zone = (directory: string, options: Options) => {
     managedDir: MANAGED,
     volumesDir: VOLUMES,
     ...(options.probes === true ? { workerImage: WORKER } : {}),
-    ...(options.policy === undefined ? {} : { policy: options.policy }),
     probe: options.readiness ?? UnitProbes.accepting,
   };
   const backupsDir = backupsDirOf(directory);

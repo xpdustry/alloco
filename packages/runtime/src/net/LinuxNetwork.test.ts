@@ -13,7 +13,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -157,27 +156,6 @@ const makeLab = Effect.gen(function* () {
     return { ...machine(holder.pid, namespace), serverPid: server.pid, stop };
   });
 
-  /** One UDP client of `outside` that keeps its source port. Each run asks once more. */
-  const flow = Effect.fn("Lab.flow")(
-    function* (address: string, to: number) {
-      const [program, ...args] = inside("/run/netns/lab-outside");
-      const asks = yield* Queue.unbounded<string>();
-      const replies = yield* Queue.unbounded<string>();
-      const child = yield* spawner.spawn(
-        ChildProcess.make(program, [...args, "flow", address, String(to)], {
-          stdin: Stream.encodeText(Stream.fromQueue(asks)),
-          stderr: "inherit",
-        }),
-      );
-      yield* Loops.each(Stream.splitLines(Stream.decodeText(child.stdout)), (reply) =>
-        Queue.offer(replies, reply),
-      ).pipe(Effect.forkIn(scope));
-      return { ask: Effect.andThen(Queue.offer(asks, "ask\n"), Queue.take(replies)) };
-    },
-    Scope.provide(scope),
-    Effect.orDie,
-  );
-
   yield* Effect.acquireRelease(
     run(
       ["ip", "-batch", "-"],
@@ -215,7 +193,6 @@ route add default via ${HOST6}
   return {
     run,
     container,
-    flow,
     stateDir,
     outside: machine(outsideServer.pid, "/run/netns/lab-outside"),
     host: machine(NodeProcess.pid, "/proc/self/ns/net"),
@@ -422,9 +399,9 @@ onLinux("drops what a container sends under another container's address", (lab) 
   }),
 );
 
-onLinux("publishes a port, and moves it without losing a connection or a player", (lab) =>
+onLinux("publishes a port", (lab) =>
   Effect.gen(function* () {
-    const { a1, a2, b1, host, outside, network, run } = lab;
+    const { a1, a2, b1, host, outside } = lab;
     const ports = [published("tcp", 9000), published("udp", 9000), published("tcp", 9000, "::")];
     yield* attachAll(lab, { ports: [...ports, published("tcp", 9001, "127.0.0.1")] });
     const reached = yield* answers({
@@ -451,36 +428,6 @@ onLinux("publishes a port, and moves it without losing a connection or a player"
       "b1 of another project": `a1 saw ${B1}`,
       "outside to the loopback port": "unreachable",
     });
-
-    const player = yield* lab.flow(HOST, 9000);
-    const before = yield* player.ask;
-    assert.strictEqual(before, `a1 saw ${OUTSIDE}`);
-    yield* network.publish("a2", ports, { replaces: "a1" });
-    const after = yield* player.ask;
-    assert.strictEqual(after, `a2 saw ${OUTSIDE}`);
-    const moved = yield* answers({
-      tcp: outside.ask("tcp", HOST, "9000"),
-      "tcp over IPv6": outside.ask("tcp", HOST6, "9000"),
-      "the loopback port": host.ask("tcp", "127.0.0.1", "9001"),
-    });
-    assert.deepStrictEqual(moved, {
-      tcp: `a2 saw ${OUTSIDE}`,
-      "tcp over IPv6": `a2 saw ${OUTSIDE6}`,
-      "the loopback port": "unreachable",
-    });
-    const rules = yield* run(["nft", "list", "table", "inet", TABLE]);
-    assert.notInclude(rules, `${A1} . ${port}`);
-    assert.include(rules, `${A2} . ${port}`);
-
-    const flip = Effect.andThen(
-      network.publish("a1", ports, { replaces: "a2" }),
-      network.publish("a2", ports, { replaces: "a1" }),
-    );
-    const [greetings] = yield* Effect.all(
-      [outside.ask("hammer", HOST, "9000", "4000"), Effect.repeat(flip, { times: 9 })],
-      { concurrency: "unbounded" },
-    );
-    assert.strictEqual(greetings, `a1 saw ${OUTSIDE}; a2 saw ${OUTSIDE}`);
   }),
 );
 
@@ -616,7 +563,6 @@ it.live(
           run(["ip", "-6", "rule", "show"]),
           run(["ip", "-brief", "link", "show", "type", "bridge"]),
           run(["ip", "-brief", "link", "show", "type", "veth"]),
-          run(["ip", "netns", "list"]),
         ],
         { concurrency: 1 },
       );
@@ -630,7 +576,6 @@ it.live(
           yield* network.ensureNetwork(RED);
           yield* network.attachPid(a1.pid, spec("a1", "red", { ports: [published("tcp", 9000)] }));
           yield* network.attachPid(a2.pid, spec("a2", "red"));
-          yield* network.attachNamed("lab-job", spec("job", "red"));
           const own = yield* Effect.flip(network.attachPid(NodeProcess.pid, spec("x", "red")));
           assert.include(own, { _tag: "NamespaceRefused", reason: "host" });
           const none = yield* Effect.flip(network.attachPid(2 ** 22 + 1, spec("x", "red")));
@@ -644,22 +589,22 @@ it.live(
       yield* Effect.scoped(
         Effect.gen(function* () {
           const network = yield* openNetwork(lab.stateDir);
-          yield* network.prune(new Set(["a1", "job"]));
+          yield* network.prune(new Set(["a1"]));
           const { endpoints } = yield* network.topology;
           assert.deepStrictEqual(
             Arr.map(endpoints, ({ container }) => container),
-            ["a1", "job"],
+            ["a1"],
           );
           const served = yield* answers({
             published: outside.ask("tcp", HOST, "9000"),
             internet: a1.ask("tcp", OUTSIDE, port),
-            dns: a1.ask("dns", "10.42.1.1", "job", A_TYPE, "udp"),
+            dns: a1.ask("dns", "10.42.1.1", "a1", A_TYPE, "udp"),
             "dns of the stopped container": a1.ask("dns", "10.42.1.1", "a2", A_TYPE, "udp"),
           });
           assert.deepStrictEqual(served, {
             published: `a1 saw ${OUTSIDE}`,
             internet: `outside saw ${HOST}`,
-            dns: "success; job A 10.42.1.4",
+            dns: "success; a1 A 10.42.1.2",
             "dns of the stopped container": "noSuchName",
           });
           yield* network.prune(new Set());

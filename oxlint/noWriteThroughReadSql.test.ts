@@ -56,6 +56,6 @@ describe("alloco/no-write-through-read-sql", () => {
     "ReadSql.use(sql => WriteSql.use(sql => sql`DELETE FROM unit`))",
   );
   ruleHarness(noWriteThroughReadSql, {
-    filename: "packages/server/src/store/migrations/0001_schema.ts",
+    filename: "packages/server/src/store/migrations/0030_baseline.ts",
   }).valid("permits migration infrastructure", 'import { SqlClient } from "effect/sql"');
 });

@@ -114,9 +114,6 @@ describe("DirectoryMode", () => {
     expect(FileMode.dirOf({ owner: all, group: all, other: rx, setgid: true })).toBe(0o2775);
     expect(FileMode.dirOf({ owner: all, group: rx, other: rx })).toBe(0o755);
     expect(FileMode.dirOf({ owner: all, setgid: false })).toBe(0o700);
-    expect(FileMode.dirToOctal(FileMode.dirOf({ owner: all, group: all, setgid: true }))).toBe(
-      "2770",
-    );
   });
 });
 

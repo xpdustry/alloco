@@ -125,14 +125,22 @@ describe("runtime/engine/Hardening", () => {
   it("mounts a sized tmpfs at the defaults and recipe paths", () => {
     const bodyOf = (spec: ContainerCreateSpec) => {
       const { tmpfs, shmBytes } = Policy.resolve(spec, node);
-      return { shmBytes, tmpfs: Hardening.tmpfsBodyOf(tmpfs) };
+      return {
+        shmBytes,
+        tmpfs: Object.fromEntries(
+          Arr.map(tmpfs, ({ path, exec, bytes, mode }) => [
+            path,
+            { exec, bytes, mode: FileMode.tmpfsToOctal(mode) },
+          ]),
+        ),
+      };
     };
     const scaled = 768 * MiB;
     assert.deepStrictEqual(bodyOf(server).tmpfs, {
-      "/tmp": `rw,exec,nosuid,nodev,size=${scaled},mode=1777`,
-      "/run": "rw,noexec,nosuid,nodev,size=67108864,mode=1777",
-      "/var/tmp": `rw,exec,nosuid,nodev,size=${scaled},mode=1777`,
-      "/run/mysqld": "rw,noexec,nosuid,nodev,size=16777216,mode=755",
+      "/tmp": { exec: true, bytes: scaled, mode: "1777" },
+      "/run": { exec: false, bytes: 64 * MiB, mode: "1777" },
+      "/var/tmp": { exec: true, bytes: scaled, mode: "1777" },
+      "/run/mysqld": { exec: false, bytes: 16 * MiB, mode: "0755" },
     });
 
     const small = bodyOf({
@@ -141,16 +149,16 @@ describe("runtime/engine/Hardening", () => {
       resources: { cpuMillis: 500, memoryBytes: 128 * MiB },
     });
     assert.strictEqual(small.shmBytes, 64 * MiB);
-    assert.include(small.tmpfs["/tmp"], "rw,exec,nosuid,nodev,size=67108864");
+    assert.include(small.tmpfs["/tmp"], { exec: true, bytes: 64 * MiB });
 
     const installer = bodyOf({ ...server, kind: "installer", tmpfs: [] });
     assert.strictEqual(installer.shmBytes, scaled);
-    assert.include(installer.tmpfs["/tmp"], `rw,exec,nosuid,nodev,size=${scaled}`);
+    assert.include(installer.tmpfs["/tmp"], { exec: true, bytes: scaled });
 
     for (const kind of ["helper", "gateway", "builder"] as const) {
       const worker = bodyOf({ ...server, kind, tmpfs: [] });
       assert.strictEqual(worker.shmBytes, 64 * MiB);
-      assert.include(worker.tmpfs["/tmp"], "rw,noexec,nosuid,nodev,size=67108864");
+      assert.include(worker.tmpfs["/tmp"], { exec: false, bytes: 64 * MiB });
     }
   });
 

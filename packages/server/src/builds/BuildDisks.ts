@@ -39,7 +39,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import type * as BuildRows from "./BuildRows.ts";
 
-/** Build directories' quota project ids start here; volumes' stay below (`0001_schema` checks both). */
+/** Build directories' quota project ids start here; volumes' stay below (`0030_baseline` checks both). */
 export const FIRST_QUOTA_PROJECT = FIRST_PROJECT.build;
 
 const ROOT = ".builds";

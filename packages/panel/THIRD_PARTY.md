@@ -20,8 +20,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## shadcn/ui
 
 The controls in `src/ui/` keep the looks of the shadcn/ui registry, style `base-nova`, on parts of
-`effect/ui/kit`. `src/styles/shadcn.css` is `dist/tailwind.css` of the `shadcn` package 4.23.0,
-vendored as-is.
+`effect/ui/kit`. The state variants and `no-scrollbar` in `src/styles/panel.css` come from
+`dist/tailwind.css` of the `shadcn` package 4.23.0.
 
 ```
 MIT License

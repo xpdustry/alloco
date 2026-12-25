@@ -6,16 +6,13 @@ import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import * as BunSocket from "@effect/platform-bun/BunSocket";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
-import * as Arr from "effect/Array";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
-import * as Order from "effect/Order";
 import * as Socket from "effect/socket/Socket";
 import * as Stdio from "effect/Stdio";
-import * as Stream from "effect/Stream";
 
 import * as DnsForwarder from "./DnsForwarder.ts";
 import * as TestDns from "./TestDns.ts";
@@ -92,16 +89,6 @@ const push = Effect.fn("TestProbe.push")(function* (host: string, port: number, 
   return greeting;
 });
 
-const hammer = Effect.fn("TestProbe.hammer")(function* (host: string, port: number, times: number) {
-  const attempt = tcp(host, port).pipe(
-    Effect.scoped,
-    Effect.timeout(PATIENCE),
-    Effect.orElseSucceed(() => "unreachable"),
-  );
-  const greetings = yield* Effect.replicateEffect(attempt, times, { concurrency: 1 });
-  return Arr.join(Arr.sort(Arr.dedupe(greetings), Order.String), "; ");
-});
-
 const openUdp = Effect.fn("TestProbe.openUdp")(function* (address: string, port: number) {
   // @effect-diagnostics-next-line experimentalApiUsage:off -- Effect has no other UDP socket.
   const socket = yield* BunDatagramSocket.make({ connect: { address, port } });
@@ -121,12 +108,6 @@ const outcome = <E, R>(ask: Effect.Effect<string, E, R>) =>
     Effect.orElseSucceed(() => "unreachable"),
     Effect.flatMap(Console.log),
   );
-
-const flow = Effect.fn("TestProbe.flow")(function* (address: string, port: number) {
-  const { ask } = yield* openUdp(address, port);
-  const { stdin } = yield* Stdio.Stdio;
-  yield* Loops.each(Stream.splitLines(Stream.decodeText(stdin)), () => outcome(ask));
-});
 
 const dns = Effect.fn("TestProbe.dns")(function* (
   server: string,
@@ -152,12 +133,8 @@ const main = Effect.gen(function* () {
       return yield* outcome(tcp(first, Number(second)));
     case "push":
       return yield* Effect.flatMap(push(first, Number(second), Number(third)), Console.log);
-    case "hammer":
-      return yield* Effect.flatMap(hammer(first, Number(second), Number(third)), Console.log);
     case "udp":
       return yield* outcome(Effect.flatMap(openUdp(first, Number(second)), ({ ask }) => ask));
-    case "flow":
-      return yield* flow(first, Number(second));
     case "dns":
       return yield* Effect.flatMap(
         dns(first, second, Number(third), fourth === "tcp" ? "tcp" : "udp"),

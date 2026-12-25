@@ -525,9 +525,7 @@ export const times = (wording: (detail: Detail) => Wording): Plural => ({
   },
 });
 
-const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
-  "unit.created": null,
-  "unit.updated": null,
+const PLURALS: Readonly<Partial<Record<HistoryVerbs.Verb, Plural>>> = {
   "unit.start": times(() => ({
     before: "Requested start of",
     beforeLocal: "Requested start",
@@ -538,21 +536,11 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
     beforeLocal: "Requested start",
     after: "without waiting for dependencies",
   })),
-  "unit.start.waitTimedOut": null,
-  "unit.start.failed": null,
-  "unit.ready.timedOut": null,
   "unit.stop": times(() => ({
     before: "Requested stop of",
     beforeLocal: "Requested stop",
     after: "",
   })),
-  "unit.stopped.outside": null,
-  "unit.restarted.outside": null,
-  "unit.restarted.applied": null,
-  "unit.stopped.drift": null,
-  "unit.halted": null,
-  "unit.exited.unknown": null,
-  "unit.stopped.diskLimit": null,
   "unit.console.sent": {
     wording: () => CONSOLE_SENT,
     varies: ["command"],
@@ -570,58 +558,18 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
     const port = typeof detail["port"] === "number" ? `port ${detail["port"]}` : "a port";
     return { before: `Forwarded ${port} of`, beforeLocal: `Forwarded ${port}`, after: "" };
   }),
-  "unit.redeploy": null,
-  "project.created": null,
-  "project.renamed": null,
-  "project.deleted": null,
-  "domain.zone.proven": null,
-  "domain.zone.revoked": null,
-  "domain.verified.manually": null,
-  "domain.verified.approved": null,
-  "domain.approved.changed": null,
-  "domain.settings.changed": null,
-  "domain.routing.changed": null,
-  "access.invite.created": null,
-  "access.invite.accepted": null,
-  "access.invite.withdrawn": null,
-  "access.member.granted": null,
-  "access.member.updated": null,
-  "access.member.removed": null,
-  "access.role.created": null,
-  "access.role.updated": null,
-  "access.role.deleted": null,
-  "access.share.created": null,
-  "access.share.revoked": null,
-  "access.token.created": null,
-  "access.token.updated": null,
-  "access.token.revoked": null,
-  "access.exec.lost": null,
-  "person.created": null,
-  "person.updated": null,
-  "person.passwordReset": null,
-  "person.signedOut": null,
-  "person.view.started": null,
-  "person.view.ended": null,
-  "system.backup.created": null,
-  "system.backup.deleted": null,
-  "system.update.started": null,
-  "system.restart.started": null,
-  "system.settings.changed": null,
-  "system.restore.credentialsRevoked": null,
   "secret.revealed": times((detail) => ({
     before: `Revealed secret ${text(detail["key"]) ?? ""}`.trim(),
     after: "",
   })),
-  "volume.export": null,
-  "volume.import": null,
-  "operation.recovered": null,
 };
 
 const isKnown = (verb: string): verb is HistoryVerbs.Verb => Object.hasOwn(READINGS, verb);
 
 export const KNOWN_VERBS: ReadonlyArray<string> = Object.keys(READINGS);
 
-export const pluralOf = (verb: string): Plural | null => (isKnown(verb) ? PLURALS[verb] : null);
+export const pluralOf = (verb: string): Plural | null =>
+  isKnown(verb) ? (PLURALS[verb] ?? null) : null;
 
 export const readVerb = (verb: string, detail: Detail): Reading =>
   isKnown(verb)

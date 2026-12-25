@@ -27,7 +27,7 @@ import { installCommand } from "#system/cli/InstallCommand.ts";
 import { nodeCommand } from "#system/cli/NodeCommand.ts";
 import { recoverCommand } from "#system/cli/RecoverCommand.ts";
 import { selfUpdateCommand } from "#system/cli/SelfUpdateCommand.ts";
-import { live, liveEngine, updateCommand } from "#system/cli/UpdateCommand.ts";
+import { live, type Platform, updateCommand } from "#system/cli/UpdateCommand.ts";
 import * as UpdateNotice from "#system/cli/UpdateNotice.ts";
 
 const SESSION_FLAG = "unsafe-person-session";
@@ -153,19 +153,23 @@ const recipeTest = RecipeCommand.testCommand((args) =>
   ),
 );
 
-export const command = Commands.root(
-  [
-    mcp,
-    installCommand(),
-    updateCommand(Settings.Json),
-    recoverCommand(Settings.Json),
-    nodeCommand(live, liveEngine),
-    selfUpdateCommand(Settings.Json),
-  ],
-  [recipeTest],
-);
+const commandOn = (platform: Platform) =>
+  Commands.root(
+    [
+      mcp,
+      installCommand(),
+      updateCommand(Settings.Json, platform),
+      recoverCommand(Settings.Json),
+      nodeCommand(platform),
+      selfUpdateCommand(Settings.Json),
+    ],
+    [recipeTest],
+  );
 
-export const run = (argv: ReadonlyArray<string>) => Exit.run(command, argv);
+export const command = commandOn(live);
+
+export const run = (argv: ReadonlyArray<string>, platform: Platform = live) =>
+  Exit.run(commandOn(platform), argv);
 
 if (import.meta.main) {
   const argv = process.argv.slice(2);

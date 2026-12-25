@@ -5,11 +5,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Authenticator } from "#access/Authenticator.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import * as GatewayConfig from "#domains/CaddyConfig.ts";
@@ -504,23 +502,6 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         yield* signIn(send, "bob");
         // Re-enabling brings back the account, never the credentials it lost.
         yield* answersProblem(meAs(send, { bearer: minted.secret }), 401);
-      }),
-    );
-
-    it.effect(
-      "lets the node-local reset bring a disabled node admin back in",
-      withAdmin(function* ({ send, cookie }) {
-        const bob = yield* createBob(send, cookie);
-        yield* grantNode(send, cookie, bob.id, Access.NODE_ADMIN_ROLE_ID);
-        yield* answers(patch(send, cookie, bob.id, { disabled: true }), 200);
-        yield* answersProblem(login(send, "bob", PASSWORD), 401);
-        const authenticator = yield* Authenticator;
-        const fresh = "reset on the node itself";
-        yield* authenticator.resetAdminPassword({
-          username: "bob",
-          newPassword: Redacted.make(fresh),
-        });
-        yield* answers(login(send, "bob", fresh), 200);
       }),
     );
 

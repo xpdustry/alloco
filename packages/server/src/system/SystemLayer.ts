@@ -11,7 +11,6 @@ export interface Options {
   readonly backups?: SystemBackups.Options | undefined;
   /** Omits the managed gateway container when unset. */
   readonly gateway?: CaddyContainer.Options | undefined;
-  readonly loginThrottle?: LoginThrottle.Options | undefined;
   readonly logs?: SystemLogs.Options | undefined;
 }
 
@@ -20,7 +19,7 @@ export const layer = (options: Options = {}) =>
   Layer.mergeAll(
     SystemBackups.layer(options.backups),
     CaddyContainer.layer(options.gateway),
-    LoginThrottle.layer(options.loginThrottle),
+    LoginThrottle.layer(),
     Pairings.layer,
     SystemLogs.layer(options.logs),
   );

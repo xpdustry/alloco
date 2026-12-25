@@ -27,7 +27,7 @@ const network = (topology: Topology.Topology, key: string, ipv4: string, ipv6: s
   Topology.addNetwork(topology, INSTALLATION, { key, ipv4, ipv6 });
 
 const attach = (topology: Topology.Topology, endpoint: Topology.EndpointSpec) =>
-  Topology.attach(topology, INSTALLATION, endpoint, null);
+  Topology.attach(topology, INSTALLATION, endpoint);
 
 const red = Result.getOrThrow(network(Topology.empty, "red", "10.42.1.0/24", null)).topology;
 const occupied = Result.getOrThrow(attach(red, spec("a1", { ports: [web(80)] }))).topology;
@@ -126,16 +126,14 @@ describe("endpoints", () => {
   });
 
   it("refuses text that would reach the ruleset as anything but an address and a port", () => {
-    const publish = (port: Topology.Publication) => failure(Topology.publish(pair, "a2", [port]));
+    const publish = (port: Topology.Publication) =>
+      failure(attach(red, spec("a2", { ports: [port] })));
     assert.strictEqual(publish(web(81, "0.0.0.0 } accept")), "InvalidNetwork");
     assert.strictEqual(publish(web(0)), "InvalidNetwork");
     assert.strictEqual(publish(web(65_536)), "InvalidNetwork");
   });
 
-  it("moves a port from one container to the other in one topology", () => {
-    assert.strictEqual(failure(Topology.publish(pair, "a2", [web(80)])), "PortTaken");
-    const { topology } = Result.getOrThrow(Topology.publish(pair, "a2", [web(80)], "a1"));
-    assert.deepStrictEqual(Topology.endpointOf(topology, "a1")?.ports, []);
-    assert.deepStrictEqual(Topology.endpointOf(topology, "a2")?.ports, [web(80)]);
+  it("refuses a host port that another container has", () => {
+    assert.strictEqual(failure(attach(occupied, spec("a2", { ports: [web(80)] }))), "PortTaken");
   });
 });

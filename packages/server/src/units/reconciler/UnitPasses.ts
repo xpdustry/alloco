@@ -91,7 +91,6 @@ interface UnitPassesDependencies {
   readonly forget: ReconcilerState["forget"];
   readonly inspect: UnitContainers["inspect"];
   readonly engineNow: ReconcilerState["engineNow"];
-  readonly policy: ReconcilerState["policy"];
   readonly recordFor: ReconcilerState["recordFor"];
   readonly spanOf: UnitStarts["spanOf"];
   readonly startFailed: UnitStarts["startFailed"];
@@ -115,7 +114,6 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
   forget,
   inspect,
   engineNow,
-  policy,
   recordFor,
   spanOf,
   startFailed,
@@ -239,7 +237,7 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
     const clock = yield* now;
     const memory = memoryOf(unitId);
     const engineSeen = yield* Ref.get(engineNow);
-    const plan = Decisions.decide(read.rows, seen, engineSeen, memory, clock, policy);
+    const plan = Decisions.decide(read.rows, seen, engineSeen, memory, clock);
     // No container has the name, or a different one than recorded: the record follows the name.
     const moved = (seen?.containerId ?? null) !== read.appliedContainerId;
     const quiet = Decisions.isQuiet(plan);

@@ -18,7 +18,7 @@ const topology = Result.getOrThrow(
     const network = (from: Topology.Topology, key: string, ipv4: string, ipv6: string | null) =>
       Topology.addNetwork(from, INSTALLATION, { key, ipv4, ipv6 });
     const attach = (from: Topology.Topology, spec: Topology.EndpointSpec) =>
-      Topology.attach(from, INSTALLATION, spec, null);
+      Topology.attach(from, INSTALLATION, spec);
     const red = yield* network(Topology.empty, "red", "10.42.1.0/24", "fd0a:42:0:1::/64");
     const blue = yield* network(red.topology, "blue", "10.42.2.0/24", null);
     const a1 = yield* attach(blue.topology, {
@@ -88,7 +88,12 @@ describe("the script", () => {
 
   it("updates in place, without a chain leaving the kernel", () => {
     const options = { installation: INSTALLATION, hostPorts: [], veths };
-    const { topology: next } = Result.getOrThrow(Topology.publish(topology, "a1", []));
+    const next = {
+      ...topology,
+      endpoints: topology.endpoints.map((each) =>
+        each.container === "a1" ? { ...each, ports: [] } : each,
+      ),
+    };
     const updated = Firewall.update({ topology, options }, { topology: next, options });
     assert.notInclude(updated, "delete");
     assert.notInclude(updated, "netdev");
@@ -162,14 +167,11 @@ describe("the script", () => {
     assert.deepStrictEqual(patterns, new Set([own]));
   });
 
-  it("closes forwarding on a host that did not route before", () => {
-    assert.notInclude(body("chain forward"), "drop");
-    assert.strictEqual(
-      Arr.last(body("chain forward", render({ ...topology, forwarding: "alloco" }))).pipe((last) =>
-        last._tag === "Some" ? last.value : undefined,
-      ),
-      'iifname != "ab-*" oifname != "ab-*" drop',
-    );
+  it("leaves what the host forwards between its other interfaces to the host", () => {
+    const own = `"${Names.bridgePrefixOf(INSTALLATION)}*"`;
+    for (const rule of body("chain forward")) {
+      if (!rule.startsWith("type filter")) assert.include(rule, `ifname ${own}`);
+    }
   });
 });
 

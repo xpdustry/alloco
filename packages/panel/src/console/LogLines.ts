@@ -384,7 +384,7 @@ export const LogLines = <M, const E extends View.Children<M>>(
             .viewport(
               h.div
                 .class(
-                  "fade-scroll min-h-0 flex-1 py-3 font-mono text-xs leading-relaxed outline-none focus-ring-inset sm:px-4",
+                  "min-h-0 flex-1 py-3 font-mono text-xs leading-relaxed outline-none focus-ring-inset sm:px-4",
                   compact ? "px-3" : "px-2.5",
                   wrap ? "overflow-x-hidden overflow-y-auto" : "overflow-auto",
                   options.inset,

@@ -6,6 +6,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -16,10 +17,9 @@ import * as Bridge from "./Bridge.ts";
 import * as Firewall from "./Firewall.ts";
 import * as Ipam from "./Ipam.ts";
 import * as Command from "./NetCommand.ts";
-import * as Netns from "./Netns.ts";
 import {
   type LocalRuleAmbiguous,
-  type NamespaceRefused,
+  NamespaceRefused,
   type NetworkCommandFailed,
   NetworkStateFailed,
 } from "./NetworkErrors.ts";
@@ -47,15 +47,13 @@ interface Shape {
   readonly connect: (
     endpoint: Topology.Endpoint,
     network: Topology.Network,
-    namespace: Netns.Namespace,
+    pid: number,
   ) => Effect.Effect<void, NetworkCommandFailed | NetworkStateFailed | NamespaceRefused>;
   readonly raise: (links: ReadonlyArray<string>) => Change;
-  readonly removeNamespace: (name: string) => Change;
   readonly enforce: (topology: Topology.Topology) => Enforcement;
   readonly intact: (topology: Topology.Topology) => Enforcement<boolean>;
   /** Ends the connections of `address`: a tracked one outlives the rules that allowed it. */
   readonly forgetAddress: (address: string) => Change;
-  readonly forgetPublication: (address: string, port: Topology.Publication) => Change;
 }
 
 export class Kernel extends Context.Service<Kernel, Shape>()("alloco/net/Kernel") {}
@@ -65,12 +63,8 @@ export interface Options {
   /** A directory on tmpfs: the state it holds describes interfaces that end with the boot. */
   readonly stateDir: string;
   readonly hostPorts: ReadonlyArray<Firewall.HostPort>;
-  readonly mtu?: number;
-  /** The host's `/proc`, when alloco runs in a PID namespace of its own. */
-  readonly procDir?: string;
 }
 
-const DEFAULT_MTU = 1500;
 const SYSCTLS = "/proc/sys/net";
 const PUBLIC_FILE = FileMode.of({
   owner: { r: true, w: true },
@@ -93,12 +87,27 @@ const decodeRules = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(PolicyRouting.Rule)),
 );
 
+/** The path of a process's network namespace, unless it is the host's own. */
+const namespaceOf = Effect.fn("Kernel.namespaceOf")(function* (
+  fs: FileSystem.FileSystem,
+  pid: number,
+) {
+  const path = `/proc/${pid}/ns/net`;
+  const theirs = yield* Effect.option(fs.readLink(path));
+  if (Option.isNone(theirs)) return yield* NamespaceRefused.make({ path, reason: "missing" });
+  // Moving an interface here and routing through it would cut the host off.
+  const ours = yield* Effect.option(fs.readLink("/proc/self/ns/net"));
+  if (Option.isNone(ours) || ours.value === theirs.value) {
+    return yield* NamespaceRefused.make({ path, reason: "host" });
+  }
+  return path;
+});
+
 const make = Effect.fn("Kernel.make")(function* (options: Options) {
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
   const path = yield* Path.Path;
   const runner = yield* Command.make;
-  const netns = Netns.make(fs, runner, options.procDir ?? "/proc");
   const stateFile = path.join(options.stateDir, "topology.json");
   const hostIpv6 = yield* fs
     .exists(`${SYSCTLS}/ipv6/conf/all`)
@@ -106,7 +115,6 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
   const families = Arr.filter(FAMILIES, ({ flag }) => flag === "-4" || hostIpv6);
   const linkOptions: Bridge.LinkOptions = {
     installation: options.installation,
-    mtu: options.mtu ?? DEFAULT_MTU,
     hostIpv6,
   };
 
@@ -195,13 +203,14 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
   });
 
   const startForwarding = Effect.gen(function* () {
-    const before = yield* readSysctl("ipv4/ip_forward");
-    if (before !== "1") yield* writeSysctl("ipv4/ip_forward", "1");
-    if (hostIpv6 && (yield* readSysctl("ipv6/conf/all/forwarding")) !== "1") {
+    const ipv4 = (yield* readSysctl("ipv4/ip_forward")) === "1";
+    if (!ipv4) yield* writeSysctl("ipv4/ip_forward", "1");
+    const ipv6 = !hostIpv6 || (yield* readSysctl("ipv6/conf/all/forwarding")) === "1";
+    if (!ipv6) {
       yield* keepRouterAdvertisements;
       yield* writeSysctl("ipv6/conf/all/forwarding", "1");
     }
-    return before === "1";
+    return ipv4 && ipv6;
   });
 
   const rulesOf = (flag: string) =>
@@ -347,9 +356,9 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
   const connect = Effect.fn("Kernel.connect")(function* (
     endpoint: Topology.Endpoint,
     network: Topology.Network,
-    namespace: Netns.Namespace,
+    pid: number,
   ) {
-    const namespacePath = yield* netns.open(namespace);
+    const namespacePath = yield* namespaceOf(fs, pid);
     yield* removeLinks([endpoint.veth]);
     yield* batch(Bridge.vethAdd(endpoint, network.bridge, namespacePath, linkOptions));
     yield* runner.run(
@@ -394,7 +403,6 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
     closeBridge,
     connect,
     raise: (names) => batch(Arr.map(names, (name) => `link set dev ${name} up`)),
-    removeNamespace: netns.remove,
     enforce,
     intact,
     forgetAddress: (address) =>
@@ -402,15 +410,6 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
         forget(address, ["--orig-src", address]),
         forget(address, ["--reply-src", address]),
       ),
-    forgetPublication: (address, port) =>
-      forget(address, [
-        "--proto",
-        port.protocol,
-        "--orig-port-dst",
-        String(port.hostPort),
-        "--reply-src",
-        address,
-      ]),
   });
 });
 

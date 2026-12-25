@@ -3,7 +3,7 @@ import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.t
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
-import * as Standalone from "@alloco/server/system/cli/Standalone.ts";
+import * as Cli from "@alloco/server/app/Cli.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -32,7 +32,7 @@ const twoNodes = Effect.gen(function* () {
   const platform = Layer.merge(Layer.succeedContext(services), Logger.layer);
   const alloco = (argv: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
     ran(
-      Standalone.run(["node", ...argv], () => platform),
+      Cli.run(["node", ...argv], () => platform),
       undefined,
       env,
     );

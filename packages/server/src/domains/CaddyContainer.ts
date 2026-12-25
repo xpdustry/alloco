@@ -60,11 +60,6 @@ interface Shape {
   readonly instance: Effect.Effect<Instance | null>;
   readonly status: Effect.Effect<System.GatewayContainer>;
   /**
-   * Whether the gateway running is the one this node's spec describes, its limits included: false
-   * while an older one still serves, before or after a replacement that has not finished.
-   */
-  readonly current: Effect.Effect<boolean>;
-  /**
    * One consistent observation of the gateway container, whether it runs to this node's spec, and
    * its sync state after accounting for any container replacement or restart.
    */
@@ -77,8 +72,6 @@ interface Shape {
   readonly serving: Effect.Effect<boolean>;
   /** Creates, replaces, or starts the gateway container to match this node's spec; rearms held restarts, restarting a gateway they were held on. The config push that follows is the caller's. */
   readonly ensureRunning: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
-  /** Stops the gateway container and disables automatic healing until `ensureRunning` is called. */
-  readonly stop: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
   /** Watches gateway container events and heals deaths/unresponsive admin sockets until the scope closes. */
   readonly keepRunning: Effect.Effect<void, never, Scope.Scope>;
 }
@@ -404,15 +397,10 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     return kept;
   });
 
-  const wanted = yield* Ref.make(false);
-
-  /** Checks `wanted` under the mutex so a heal queued behind `stop` observes `wanted === false`. */
   const convergeLocked = Effect.fn("CaddyContainer.convergeLocked")(function* <S>(
     lease: Changing<S>,
-    onlyIfWanted: boolean,
   ) {
     yield* lease.value;
-    if (onlyIfWanted && !(yield* Ref.get(wanted))) return yield* status;
     const existing = yield* single;
     if (existing === undefined) return yield* create;
     if (existing.labels[Label.spec] !== specLabel) return yield* replace(existing);
@@ -441,9 +429,6 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
           error._tag === "GatewayRuntimeFailed" ? error : refused(error),
         ),
       );
-
-  const converge = (onlyIfWanted: boolean) =>
-    locked((lease) => convergeLocked(lease, onlyIfWanted));
 
   /**
    * Stops and starts a gateway whose admin socket went silent at `unreachableSince`, counting the
@@ -477,50 +462,31 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
    * Rearms held restarts. A gateway they were held on is restarted before this answers, so the
    * sync the caller follows with reaches the Caddy that came back, not the silent one going down.
    */
-  const ensureRunning: Shape["ensureRunning"] = Ref.set(wanted, true).pipe(
-    Effect.andThen(
-      locked((lease) =>
-        Effect.gen(function* () {
-          const before = yield* Ref.getAndSet(adminRestarts, ARMED);
-          if (before.heldSince !== null) {
-            const { unreachableSince } = yield* caddySync.status;
-            const found = yield* single;
-            if (
-              unreachableSince !== null &&
-              found !== undefined &&
-              found.labels[Label.spec] === specLabel &&
-              stateOf(found) === "running"
-            ) {
-              yield* restartSilent(lease, found.id, unreachableSince);
-              return yield* describe(found.id);
-            }
-          }
-          return yield* convergeLocked(lease, false);
-        }),
-      ),
-    ),
+  const ensureRunning: Shape["ensureRunning"] = locked((lease) =>
+    Effect.gen(function* () {
+      const before = yield* Ref.getAndSet(adminRestarts, ARMED);
+      if (before.heldSince !== null) {
+        const { unreachableSince } = yield* caddySync.status;
+        const found = yield* single;
+        if (
+          unreachableSince !== null &&
+          found !== undefined &&
+          found.labels[Label.spec] === specLabel &&
+          stateOf(found) === "running"
+        ) {
+          yield* restartSilent(lease, found.id, unreachableSince);
+          return yield* describe(found.id);
+        }
+      }
+      return yield* convergeLocked(lease);
+    }),
   );
-
-  const stop: Shape["stop"] = changing
-    .use(() =>
-      Ref.set(wanted, false).pipe(
-        Effect.andThen(current),
-        Effect.flatMap((found) =>
-          found._tag === "None"
-            ? status
-            : engine
-                .stopContainer(found.value.id, { timeoutSeconds: STOP_SECONDS })
-                .pipe(Effect.andThen(describe(found.value.id))),
-        ),
-      ),
-    )
-    .pipe(Effect.mapError(refused));
 
   /** Coalesces concurrent death events into at most one queued heal. */
   const heals = yield* Queue.dropping<void>(1);
   const healSoon = Effect.asVoid(Queue.offer(heals, undefined));
 
-  const heal = converge(true).pipe(
+  const heal = locked(convergeLocked).pipe(
     Effect.tapError((error) => Effect.logWarning("gateway container not running; retrying", error)),
     Loops.retry({ schedule: HEAL_RETRY }),
   );
@@ -608,7 +574,6 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   );
 
   const recheck = Effect.gen(function* () {
-    if (!(yield* Ref.get(wanted))) return;
     const { state } = yield* status;
     if (state === "stopped" || state === "missing" || state === "paused") yield* healSoon;
     if (state === "running") {
@@ -621,7 +586,6 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   }).pipe(Effect.delay(RECHECK_EVERY), Loops.forever);
 
   const keepRunning: Shape["keepRunning"] = Effect.gen(function* () {
-    yield* Ref.set(wanted, true);
     yield* Queue.take(heals).pipe(
       Effect.andThen(heal),
       Effect.catchCause((cause) => Effect.logWarning("gateway container heal stopped", cause)),
@@ -631,13 +595,6 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     yield* Background.forkScoped(watch);
     yield* Background.forkScoped(recheck);
   });
-
-  const runsToSpec: Shape["current"] = own.pipe(
-    Effect.map((all) =>
-      all.some((found) => found.labels[Label.spec] === specLabel && found.state === "running"),
-    ),
-    Effect.orElseSucceed(() => false),
-  );
 
   const observe: Shape["observe"] = Effect.gen(function* () {
     const looked = yield* current.pipe(
@@ -681,11 +638,9 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   return CaddyContainer.of({
     instance: Ref.get(instance),
     status,
-    current: runsToSpec,
     observe,
     serving,
     ensureRunning,
-    stop,
     keepRunning,
   });
 });
@@ -699,7 +654,6 @@ export const layer = (options: Options | undefined) =>
           CaddyContainer.of({
             instance: Effect.succeed(null),
             status: Effect.succeed(unmanaged),
-            current: Effect.succeed(true),
             observe: Effect.map(caddySync.status, (sync) => ({
               container: unmanaged,
               current: true,
@@ -707,7 +661,6 @@ export const layer = (options: Options | undefined) =>
             })),
             serving: Effect.succeed(true),
             ensureRunning: Effect.succeed(unmanaged),
-            stop: Effect.succeed(unmanaged),
             keepRunning: Effect.void,
           }),
         ),

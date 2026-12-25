@@ -303,7 +303,6 @@ test("pending settings keep one review row and stable server controls @mobile", 
     "files",
     "process",
     "limits_live_failed",
-    "startup_memory_flags",
   ];
   let count = 0;
   await patchJson<{ unit: { config: Record<string, unknown> } }>(page, "**/v1/units/*", (data) => {

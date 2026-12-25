@@ -187,17 +187,6 @@ export function probeRhythm(): ReadonlyArray<string> {
       problems.add(`${words(list)}: rows without a card`);
   };
 
-  /** The page's scrollbar runs beside what scrolls, not beside the header that stays. */
-  const checkScrollbar = () => {
-    const header = document.querySelector("main [data-screen-header]");
-    const bar = document.querySelector(
-      'main > [data-slot="scroll-area"] > [data-slot="scroll-area-scrollbar"][data-orientation="vertical"]',
-    );
-    if (header === null || bar === null || !shown(header)) return;
-    const over = header.getBoundingClientRect().bottom - bar.getBoundingClientRect().top;
-    if (over > 1) problems.add(`the scrollbar reaches ${round(over)}px into the header`);
-  };
-
   const checkBar = (bar: Element) => {
     const controls = controlsOf(bar);
     if (!shown(bar) || controls.length === 0) return;
@@ -262,7 +251,6 @@ export function probeRhythm(): ReadonlyArray<string> {
       "main :is([data-table-frame], [data-server-table]) thead > tr, main div.column-head",
     )
     .forEach(checkTableHead);
-  checkScrollbar();
   if (document.documentElement.dataset["shell"] === "phone" && innerWidth < 760)
     document.querySelectorAll('main [data-slot="card"]').forEach(checkMargin);
   document.querySelectorAll("main *").forEach(checkText);

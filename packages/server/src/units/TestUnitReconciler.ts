@@ -2,8 +2,8 @@
  * Generated schedules of what happens to a server (a person's start, stop and restart; crashes and
  * OOM kills; stops and restarts by hand; the engine restarting; a change saved to
  * its configuration; a person's start anyway; its readiness check starting or ceasing to answer;
- * time passing), then the properties that must hold once things settle. Run under both
- * crash-restart policies. A failing schedule is shrunk and printed with its seed:
+ * time passing), then the properties that must hold once things settle. A failing schedule
+ * is shrunk and printed with its seed:
  * `ALLOCO_MODEL_SEED=<seed>` replays it.
  *
  * The node grants one automatic start at a time here. Each schedule ends with a rival server the
@@ -40,7 +40,6 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import * as EngineTime from "./EngineTime.ts";
 import { QUEUED_CAUSE } from "./reconciler/Causes.ts";
-import type * as Supervision from "./reconciler/Supervision.ts";
 import type { UnitView } from "./reconciler/UnitViews.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import type * as UnitProbes from "./UnitProbes.ts";
@@ -56,7 +55,7 @@ export const wholeOf = (text: string | undefined) => {
 const env = (name: string) => wholeOf(NodeProcess.env[name]);
 
 const runs = env("ALLOCO_MODEL_RUNS");
-/** Schedules per policy: a long run sets `ALLOCO_MODEL_RUNS=1000`, both policies 2000 in all. */
+/** A long run sets `ALLOCO_MODEL_RUNS=1000`. */
 const RUNS = runs !== null && runs > 0 ? runs : 50;
 /** Any seed a failure printed, which is as often negative as not. */
 const SEED = env("ALLOCO_MODEL_SEED");
@@ -601,52 +600,38 @@ const runSchedule = Effect.fn("runSchedule")(function* (
   );
 });
 
-/** Every schedule generated holds every property, under `policy`. */
-const holds = (policy: Supervision.Policy["crashRestartWithPendingConfig"]) =>
-  TestLifecycle.world(
-    (world) =>
-      Effect.gen(function* () {
-        projects.clear();
-        answering.clear();
-        yield* TestLifecycle.limitStarts(1);
-        const result = yield* Arbitrary.checkEffect(
-          SCHEDULE,
-          (schedule) =>
-            Effect.flatMap(runSchedule(world, schedule), (broken) =>
-              broken.length === 0
-                ? Effect.succeed(true)
-                : Effect.fail(Arr.map(broken, ([property, why]) => `${property}: ${why}`)),
-            ),
-          { runs: RUNS, ...(SEED === null ? {} : { seed: SEED }) },
-        );
-        assert.isUndefined(Arbitrary.formatCheckFailure(result));
-      }),
-    { policy: { crashRestartWithPendingConfig: policy }, readiness: probe },
-  );
-
-const CRASHES: Readonly<Record<Supervision.Policy["crashRestartWithPendingConfig"], string>> = {
-  fresh: "a crash applying saved changes",
-  reuse: "a crash restarting the container as made",
-};
-
-/**
- * The model under `policy`, a property test file each: with `rival`, it also checks the one start
- * slot a run gives back once ready.
- */
-export const suite = (
-  policy: Supervision.Policy["crashRestartWithPendingConfig"],
-  rival: boolean,
-) =>
-  layer(TestStore.platform, { buildPerTest: true })("units/UnitReconciler model", (it) => {
-    if (rival) {
-      it.effect(
-        "gives a rival the start slot once the first run is ready, that run staying up",
-        () => readyFreesTheSlot,
+/** Every schedule generated holds every property. */
+const holds = TestLifecycle.world(
+  (world) =>
+    Effect.gen(function* () {
+      projects.clear();
+      answering.clear();
+      yield* TestLifecycle.limitStarts(1);
+      const result = yield* Arbitrary.checkEffect(
+        SCHEDULE,
+        (schedule) =>
+          Effect.flatMap(runSchedule(world, schedule), (broken) =>
+            broken.length === 0
+              ? Effect.succeed(true)
+              : Effect.fail(Arr.map(broken, ([property, why]) => `${property}: ${why}`)),
+          ),
+        { runs: RUNS, ...(SEED === null ? {} : { seed: SEED }) },
       );
-    }
+      assert.isUndefined(Arbitrary.formatCheckFailure(result));
+    }),
+  { readiness: probe },
+);
+
+/** Its own file, so the long run can be asked for alone. */
+export const suite = () =>
+  layer(TestStore.platform, { buildPerTest: true })("units/UnitReconciler model", (it) => {
     it.effect(
-      `holds its properties over ${RUNS} schedules, ${CRASHES[policy]}`,
-      () => holds(policy),
+      "gives a rival the start slot once the first run is ready, that run staying up",
+      () => readyFreesTheSlot,
+    );
+    it.effect(
+      `holds its properties over ${RUNS} schedules`,
+      () => holds,
       RUNS > 50 ? LONG : 30_000,
     );
   });

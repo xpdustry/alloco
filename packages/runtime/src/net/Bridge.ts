@@ -13,21 +13,22 @@ export type Link = typeof Link.Type;
 
 export interface LinkOptions {
   readonly installation: string;
-  readonly mtu: number;
   /** False on a host booted with IPv6 off, where the kernel refuses IPv6 link settings. */
   readonly hostIpv6: boolean;
 }
 
+const MTU = 1500;
+
 export const bridgeUp = (
   { bridge, subnet }: Network,
   exists: boolean,
-  { installation, mtu, hostIpv6 }: LinkOptions,
+  { installation, hostIpv6 }: LinkOptions,
 ): ReadonlyArray<string> => {
   const gateway = Ipam.gatewayOf(subnet);
   // A bridge without a fixed address takes the lowest of its ports', which changes as they come.
   const mac = Ipam.macOf(gateway.ipv4);
   return [
-    ...(exists ? [] : [`link add name ${bridge} address ${mac} mtu ${mtu} type bridge`]),
+    ...(exists ? [] : [`link add name ${bridge} address ${mac} mtu ${MTU} type bridge`]),
     `link set dev ${bridge} alias ${Names.ownerAlias(installation)}`,
     ...(hostIpv6
       ? [`link set dev ${bridge} addrgenmode ${gateway.ipv6 === null ? "none" : "eui64"}`]
@@ -41,9 +42,9 @@ export const vethAdd = (
   endpoint: Endpoint,
   bridge: string,
   namespacePath: string,
-  { installation, mtu, hostIpv6 }: LinkOptions,
+  { installation, hostIpv6 }: LinkOptions,
 ): ReadonlyArray<string> => [
-  `link add name ${endpoint.veth} mtu ${mtu} master ${bridge} type veth peer name ${Names.CONTAINER_INTERFACE} netns ${namespacePath} address ${endpoint.mac} mtu ${mtu}`,
+  `link add name ${endpoint.veth} mtu ${MTU} master ${bridge} type veth peer name ${Names.CONTAINER_INTERFACE} netns ${namespacePath} address ${endpoint.mac} mtu ${MTU}`,
   `link set dev ${endpoint.veth} alias ${Names.ownerAlias(installation)}`,
   ...(hostIpv6 ? [`link set dev ${endpoint.veth} addrgenmode none`] : []),
 ];

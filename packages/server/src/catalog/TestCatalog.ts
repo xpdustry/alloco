@@ -22,7 +22,6 @@ import * as FakeCaddy from "#domains/FakeCaddy.ts";
 import * as FakeCloudflareDns from "#domains/FakeCloudflareDns.ts";
 import * as NodeIdentity from "#domains/NodeIdentity.ts";
 import * as TestCloudflare from "#domains/TestCloudflare.ts";
-import * as CommitHooks from "#store/CommitHooks.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -136,11 +135,6 @@ export const gateway = (options: {
     Layer.provideMerge(TestCloudflare.layer()),
   );
 
-const toRing = Layer.effect(
-  CommitHooks.CommitHooks,
-  Effect.map(EventBus.EventBus, (bus) => CommitHooks.CommitHooks.of({ onEvents: bus.publish })),
-);
-
 export const hostPorts = Layer.unwrap(
   Effect.map(TestHostPorts.TestHostPorts, (held) => HostPorts.layer(held.inUse)),
 ).pipe(Layer.provideMerge(TestHostPorts.layer), Layer.provideMerge(TestProjectNetworks.layer));
@@ -159,7 +153,7 @@ export const zone = (
     ),
     Layer.provideMerge(Secrets.layer),
     Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
-    Layer.provideMerge(TestStore.database(directory, toRing.pipe(Layer.provide(ring)))),
+    Layer.provideMerge(TestStore.database(directory, ring)),
     Layer.provideMerge(ring),
   );
 };

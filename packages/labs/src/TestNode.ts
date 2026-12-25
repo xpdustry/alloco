@@ -32,7 +32,6 @@ import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import * as TestOps from "@alloco/server/ops/TestOps.ts";
 import * as VolumeProvisioner from "@alloco/server/storage/VolumeProvisioner.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";
-import * as CommitHooks from "@alloco/server/store/CommitHooks.ts";
 import * as KeyRing from "@alloco/server/store/KeyRing.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import * as Secrets from "@alloco/server/store/Secrets.ts";
@@ -112,18 +111,19 @@ export const storeOf = (
   onEvents?: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
 ) => {
   const ring = EventBus.layer();
-  const hooks = Layer.effect(
-    CommitHooks.CommitHooks,
+  const watched = Layer.effect(
+    EventBus.EventBus,
     Effect.map(EventBus.EventBus, (bus) =>
-      CommitHooks.CommitHooks.of({
-        onEvents: (events) =>
+      EventBus.EventBus.of({
+        ...bus,
+        publish: (events) =>
           bus.publish(events).pipe(Effect.andThen(onEvents?.(events) ?? Effect.void)),
       }),
     ),
   ).pipe(Layer.provide(ring));
   return Secrets.layer.pipe(
     Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
-    Layer.provideMerge(TestStore.database(directory, hooks)),
+    Layer.provideMerge(TestStore.database(directory, watched)),
     Layer.provideMerge(ring),
   );
 };

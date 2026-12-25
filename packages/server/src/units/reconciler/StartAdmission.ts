@@ -71,7 +71,6 @@ const ADMITTED_STATES: ReadonlySet<Events.UnitState> = new Set(["running", "stop
 interface UnitStartsDependencies {
   readonly memories: ReconcilerState["memories"];
   readonly memoryOf: ReconcilerState["memoryOf"];
-  readonly policy: ReconcilerState["policy"];
   readonly admittedRuns: ReconcilerState["admittedRuns"];
   readonly startedBy: ReconcilerState["startedBy"];
   readonly recordFor: ReconcilerState["recordFor"];
@@ -84,7 +83,6 @@ interface UnitStartsDependencies {
 export const makeUnitStarts = Effect.fnUntraced(function* ({
   memories,
   memoryOf,
-  policy,
   admittedRuns,
   startedBy,
   recordFor,
@@ -134,7 +132,7 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
   ) {
     const reason = causeOf(error);
     const clock = yield* now;
-    memories.set(unitId, Supervision.startFailed(memoryOf(unitId), clock.mono, policy));
+    memories.set(unitId, Supervision.startFailed(memoryOf(unitId), clock.mono));
     admittedRuns.delete(unitId);
     const actor = startedBy.get(unitId) ?? SYSTEM;
     yield* recordFor(

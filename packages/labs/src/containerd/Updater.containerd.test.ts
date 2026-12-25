@@ -400,7 +400,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
             v2Name,
             name,
             "bun",
-            "/app/packages/server/src/system/cli/main.ts",
+            "/app/packages/server/src/app/Cli.ts",
             ...args,
           ]);
         yield* tool(

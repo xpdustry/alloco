@@ -1,4 +1,5 @@
 import { type Events, FileMode, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunPath from "@effect/platform-bun/BunPath";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
@@ -14,7 +15,6 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import * as Commit from "./Commit.ts";
-import * as CommitHooks from "./CommitHooks.ts";
 import * as FailpointsControl from "./FailpointsControl.ts";
 import * as KeyRing from "./KeyRing.ts";
 import * as ReadDb from "./ReadDb.ts";
@@ -127,13 +127,13 @@ const writeLayer = (directory: string) =>
 
 export const database = (
   directory: string,
-  hooks: Layer.Layer<CommitHooks.CommitHooks> = CommitHooks.layer,
+  events: Layer.Layer<EventBus.EventBus> = EventBus.layer(),
 ) =>
   Commit.layer.pipe(
     Layer.provideMerge(ReadDb.layer),
     Layer.provideMerge(writeLayer(directory)),
     Layer.provideMerge(FailpointsControl.layer),
-    Layer.provide(hooks),
+    Layer.provide(events),
   );
 
 export const layer = (directory: string) =>
@@ -200,7 +200,7 @@ export const write = <A, E>(statement: Effect.Effect<A, E, Tx>) =>
 
 export const recording = (
   onEvents: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
-) => Layer.succeed(CommitHooks.CommitHooks, CommitHooks.CommitHooks.of({ onEvents }));
+) => Layer.mock(EventBus.EventBus)({ bootEpoch: "recording", publish: onEvents });
 
 export const draft = (
   type: "rights.changed" | "resource.deleted" | "capabilities.invalidated",

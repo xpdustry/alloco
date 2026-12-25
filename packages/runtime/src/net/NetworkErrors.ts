@@ -81,14 +81,6 @@ export class NetworkInUse extends Schema.TaggedError<NetworkInUse>()("NetworkInU
   }
 }
 
-export class NotAttached extends Schema.TaggedError<NotAttached>()("NotAttached", {
-  container: Schema.String,
-}) {
-  override get message() {
-    return `The container ${this.container} is not attached to a network.`;
-  }
-}
-
 export class NamespaceRefused extends Schema.TaggedError<NamespaceRefused>()("NamespaceRefused", {
   path: Schema.String,
   reason: Schema.Literals(["missing", "host"]),

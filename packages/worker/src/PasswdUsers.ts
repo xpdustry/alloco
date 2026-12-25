@@ -53,7 +53,7 @@ const entriesOf = (text: string, primary: boolean): ReadonlyArray<Account> =>
     return isId(gid) ? [{ name, id: Number(id), gid: Number(gid) }] : [];
   });
 
-export const readDatabaseFile = (fd: number, path: string): string => {
+const readDatabaseFile = (fd: number, path: string): string => {
   const stat = NodeFS.fstatSync(fd);
   if (!stat.isFile()) throw new Refused(`${path} is not a regular file in the image`);
   const tooLarge = () => new Refused(`${path} holds more than ${MAX_DATABASE_BYTES} bytes`);

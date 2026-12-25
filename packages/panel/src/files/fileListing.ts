@@ -47,22 +47,6 @@ const orderOf = (sort: FolderSort | null) => {
 export const sortEntries = (entries: ReadonlyArray<Entry>, sort: FolderSort | null) =>
   Arr.sort(entries, orderOf(sort));
 
-const isDotted = (entry: Entry) => entry.name.startsWith(".");
-
-export const filterEntries = (
-  entries: ReadonlyArray<Entry>,
-  { filter, dotted }: { readonly filter: string; readonly dotted: boolean },
-) => {
-  const needle = filter.trim().toLowerCase();
-  const matching =
-    needle === "" ? entries : entries.filter(({ name }) => name.toLowerCase().includes(needle));
-  const plain = matching.filter((entry) => !isDotted(entry));
-  const dotCount = matching.length - plain.length;
-  return dotted
-    ? { shown: matching, hidden: 0, dotCount }
-    : { shown: plain, hidden: dotCount, dotCount };
-};
-
 export const toggleSelected = (
   picked: Names,
   order: Names,

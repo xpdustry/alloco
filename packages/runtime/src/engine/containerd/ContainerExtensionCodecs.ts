@@ -44,8 +44,6 @@ const Created = Schema.Struct({
   ),
   /** The snapshots of the images it mounts. */
   views: Schema.Array(Schema.String),
-  tmpfs: Schema.Record(Schema.String, Schema.String),
-  shmBytes: Schema.Int,
   mounts: Schema.Array(
     Schema.Struct({
       type: Schema.String,

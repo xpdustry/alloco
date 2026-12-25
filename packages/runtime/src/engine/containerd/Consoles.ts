@@ -315,15 +315,6 @@ export const make = (dependencies: {
     );
   });
 
-  /** Closes the write end alloco holds. The shim holds another, which `Tasks/CloseIO` closes. */
-  const closeStdin = (id: string) =>
-    Effect.suspend(() => {
-      const stdin = consoles.get(id)?.run?.stdin;
-      return stdin === undefined || stdin === null
-        ? Effect.void
-        : Scope.close(stdin.scope, Exit.void);
-    });
-
   const command = Effect.fnUntraced(function* (operation: string, id: string, execId: string) {
     const paths = {
       stdout: `${dir}/${id}/${execId}.stdout`,
@@ -344,5 +335,5 @@ export const make = (dependencies: {
     return { paths, output: chunksOf(operation, stdout, stderr) };
   });
 
-  return { attach, adopt, starting, settled, remove, closeStdin, command };
+  return { attach, adopt, starting, settled, remove, command };
 };

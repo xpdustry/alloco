@@ -6,7 +6,7 @@ import type { EngineFailure } from "./EngineErrors.ts";
 import type { ContainerId } from "./EngineTypes.ts";
 import type { Labels } from "./Labels.ts";
 
-export const RestartPolicy = Schema.Literals(["always", "no"]);
+const RestartPolicy = Schema.Literals(["always", "no"]);
 export type RestartPolicy = typeof RestartPolicy.Type;
 
 /** A host path. The container does not start while `source` is missing. */

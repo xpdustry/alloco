@@ -52,8 +52,7 @@ type NetFailure =
   | NetErrors.AddressRefused
   | NetErrors.PortTaken
   | NetErrors.NetworkNotFound
-  | NetErrors.NetworkInUse
-  | NetErrors.NotAttached;
+  | NetErrors.NetworkInUse;
 
 const failureOf =
   (operation: string) =>
@@ -67,7 +66,6 @@ const failureOf =
       case "AddressRefused":
       case "PortTaken":
       case "NetworkInUse":
-      case "NotAttached":
         return EngineConflict.make({ operation, detail });
       case "NetworkNotFound":
         return EngineNotFound.make({ operation, kind: "network", id: error.network });
@@ -234,25 +232,6 @@ export const make = (dependencies: {
       endpoints.find(({ container }) => container === id),
     );
 
-  const publish = Effect.fnUntraced(function* (
-    operation: string,
-    id: string,
-    ports: ReadonlyArray<PortBinding>,
-    replaces?: string,
-  ) {
-    const { networks, endpoints } = yield* runtime.topology;
-    const key = endpoints.find(({ container }) => container === id)?.network;
-    const hasIpv6 = networks.find((network) => network.key === key)?.subnet.ipv6 !== null;
-    yield* Effect.mapError(
-      runtime.publish(
-        id,
-        publicationsOf(ports, hasIpv6),
-        replaces === undefined ? {} : { replaces },
-      ),
-      failureOf(operation),
-    );
-  });
-
   /** The containers with an address, running or not. */
   const attached = Effect.map(runtime.topology, ({ endpoints }) =>
     Arr.map(endpoints, ({ container }) => container),
@@ -267,7 +246,6 @@ export const make = (dependencies: {
     connect,
     disconnect,
     endpointOf,
-    publish,
     attached,
   };
 };

@@ -222,7 +222,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/Ring", (it) 
 
   it.effect("keeps 7 days and 100 MiB per unit by default", () =>
     Effect.sync(() => {
-      assert.strictEqual(Ring.DEFAULT_RETENTION_MS, 7 * Ring.DAY_MS);
+      assert.strictEqual(Ring.RETENTION_MS, 7 * Ring.DAY_MS);
       assert.strictEqual(Ring.DEFAULT_MAX_BYTES, 100 * 1024 * 1024);
       assert.isBelow(Ring.DEFAULT_SEGMENT_BYTES, Ring.DEFAULT_MAX_BYTES);
     }),

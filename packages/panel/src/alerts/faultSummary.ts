@@ -3,7 +3,6 @@ import * as DateTime from "effect/DateTime";
 
 import { humanize } from "../operations/operationWording.ts";
 import { placeById, placeName, type Places } from "../operations/placeChoices.ts";
-import { plural } from "../ui/format.ts";
 import type { IconName } from "../ui/Icons.ts";
 
 type Alert = Alerts.Alert;
@@ -158,34 +157,12 @@ const isUnseen = ({ alert }: Fault) => alert === null || alert.acknowledgedAt ==
 
 const isUrgent = (fault: Fault) => fault.group === "halted" && isUnseen(fault);
 
-export interface FaultSummary {
-  readonly unseen: number;
-  readonly tone: "destructive" | "warning" | null;
-  /** Changes for every new halted server, so an animation keyed by it plays again. */
-  readonly urgentKey: string;
-  readonly sentence: string;
-}
-
-export const faultSummaryOf = (faults: ReadonlyArray<Fault>): FaultSummary => {
-  const unseen = faults.filter(isUnseen);
-  const urgent = faults.filter(isUrgent);
-  return {
-    unseen: unseen.length,
-    tone:
-      unseen.length === 0
-        ? null
-        : unseen.some(({ severity }) => severity === "critical")
-          ? "destructive"
-          : "warning",
-    urgentKey: urgent
-      .map(({ key }) => key)
-      .toSorted()
-      .join(","),
-    sentence:
-      unseen.length === 0
-        ? "Nothing needs attention"
-        : urgent.length > 0
-          ? `${plural(urgent.length, "server")} halted, ${plural(unseen.length, "alert")} to review`
-          : `${plural(unseen.length, "alert")} to review`,
-  };
-};
+/** `urgentKey` changes for every new halted server, so an animation keyed by it plays again. */
+export const faultSummaryOf = (faults: ReadonlyArray<Fault>) => ({
+  unseen: faults.filter(isUnseen).length,
+  urgentKey: faults
+    .filter(isUrgent)
+    .map(({ key }) => key)
+    .toSorted()
+    .join(","),
+});

@@ -1,4 +1,4 @@
-import { ContainerdEngine } from "@alloco/runtime/engine/containerd/ContainerdEngine.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import {
   type ContainerId,
   NetworkId,
@@ -6,7 +6,6 @@ import {
 } from "@alloco/runtime/engine/EngineTypes.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 
 import { create, CTR, eventually, exec, Live, serverSpec, sh, yields } from "./EngineLab.ts";
 
@@ -31,7 +30,7 @@ const greeter = Effect.fnUntraced(function* (
   network: Network,
   ports: ReadonlyArray<{ readonly hostPort: number }> = [],
 ) {
-  const engine = yield* ContainerdEngine;
+  const engine = yield* Engine;
   const id = yield* create(
     serverSpec(`echo up; while :; do echo ${name} | nc -l -p 8080 >/dev/null; echo served; done`, {
       name: `lab-${name}`,
@@ -69,7 +68,7 @@ const fromOutside = (address: string, port: number) =>
   );
 
 const networks = Effect.gen(function* () {
-  const engine = yield* ContainerdEngine;
+  const engine = yield* Engine;
   yield* Effect.forEach(
     [RED, BLUE, DUAL],
     (spec) =>
@@ -83,7 +82,7 @@ const networks = Effect.gen(function* () {
 layer(Live, { excludeTestServices: true, timeout: "3 minutes" })("containerd networks", (it) => {
   it.effect("connects a project by name and keeps projects apart", () =>
     Effect.gen(function* () {
-      const engine = yield* ContainerdEngine;
+      const engine = yield* Engine;
       yield* networks;
       const web = yield* greeter("web", {
         mode: "bridge",
@@ -126,9 +125,9 @@ layer(Live, { excludeTestServices: true, timeout: "3 minutes" })("containerd net
     }),
   );
 
-  it.effect("publishes ports to other machines, and moves one between containers at once", () =>
+  it.effect("publishes ports to other machines", () =>
     Effect.gen(function* () {
-      const engine = yield* ContainerdEngine;
+      const engine = yield* Engine;
       yield* networks;
       yield* outside;
       const first = yield* greeter("first", { mode: "bridge", network: RED.name }, [
@@ -143,79 +142,14 @@ layer(Live, { excludeTestServices: true, timeout: "3 minutes" })("containerd net
       assert.match(address, /^10\.88\.1\./u);
       yield* yields(fromOutside(address, 8080), "refused");
 
-      const second = yield* greeter("second", { mode: "bridge", network: RED.name });
-      yield* eventually(ask(first, "lab-second"), (said) => said === "second");
-      const port = {
-        containerPort: 8080,
-        protocol: "tcp",
-        hostIp: "0.0.0.0",
-        hostPort: PORT,
-      } as const;
-      yield* engine.publishPorts(second, [port], { replaces: first });
-      yield* yields(fromOutside(HOST, PORT), "second");
       yield* engine.stopContainer(first, { timeoutSeconds: 0 });
-      yield* yields(
-        eventually(fromOutside(HOST, PORT), (said) => said !== "refused"),
-        "second",
-      );
-      yield* engine.stopContainer(second, { timeoutSeconds: 0 });
       yield* yields(fromOutside(HOST, PORT), "refused");
     }),
   );
 
-  it.effect(
-    "keeps a `localhost` connection whole while its port moves, over IPv4 to its containers",
-    () =>
-      Effect.gen(function* () {
-        const engine = yield* ContainerdEngine;
-        yield* networks;
-        const port = {
-          containerPort: 8080,
-          protocol: "tcp",
-          hostIp: "::",
-          hostPort: PORT,
-        } as const;
-        const answering = Effect.fnUntraced(function* (name: string, ports: Array<typeof port>) {
-          const session = `read -r a; echo ${name} $a; read -r b; echo ${name} $b; cat; seq 100000`;
-          const id = yield* create(
-            serverSpec(`exec nc -lk -s 0.0.0.0 -p 8080 -e sh -c '${session}'`, {
-              name: `lab-${name}`,
-              network: { mode: "bridge", network: DUAL.name },
-              ports,
-            }),
-          );
-          yield* engine.startContainer(id);
-          return id;
-        });
-        const first = yield* answering("first", [port]);
-        const second = yield* answering("second", []);
-        const path = yield* Effect.acquireRelease(sh("mktemp -d"), (dir) => sh(`rm -r ${dir}`));
-        const client = (name: string) =>
-          sh(`python3 -c '
-import os, socket, sys, time
-for _ in range(100):
-    try:
-        s = socket.create_connection(("::1", ${PORT}), 10); s.sendall(b"one\\n"); f = s.makefile("rb"); said = f.readline()
-        if said: break
-    except OSError: pass
-    time.sleep(0.1)
-open("${path}/${name}.open", "w").close()
-while not os.path.exists("${path}/moved"): time.sleep(0.05)
-s.sendall(b"two\\n"); s.shutdown(socket.SHUT_WR)
-rest = f.read().split()
-print(said.decode().strip(), b" ".join(rest[:2]).decode(), len(rest) - 2)'`);
-        const held = yield* Effect.forkScoped(client("held"));
-        yield* eventually(sh(`ls ${path}/held.open`), Boolean);
-        yield* engine.publishPorts(second, [port], { replaces: first });
-        yield* sh(`touch ${path}/moved`);
-        yield* yields(Fiber.join(held), "first one first two 100000");
-        yield* yields(client("fresh"), "second one second two 100000");
-      }),
-  );
-
   it.effect("leaves nothing of a container that ended by itself", () =>
     Effect.gen(function* () {
-      const engine = yield* ContainerdEngine;
+      const engine = yield* Engine;
       yield* networks;
       const bridge = yield* sh("ip -o -4 addr show to 10.88.1.1/32 | awk '{ print $2 }'");
       assert.notStrictEqual(bridge, "");

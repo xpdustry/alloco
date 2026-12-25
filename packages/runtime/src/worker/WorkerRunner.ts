@@ -124,14 +124,6 @@ interface Shape {
     request: WorkerRequest,
   ) => Effect.Effect<ContainerId, WorkerInvalidSpec | EngineFailure>;
   readonly start: (containerId: ContainerId) => Effect.Effect<void, WorkerVanished | EngineFailure>;
-  /** Waits for exit until `deadlineAt` (epoch ms); on timeout stops, kills, harvests, removes, and fails with `WorkerTimedOut` (or `WorkerUnstoppable` if still running). */
-  readonly awaitUntil: (
-    containerId: ContainerId,
-    deadlineAt: number,
-  ) => Effect.Effect<
-    { readonly exitCode: number },
-    WorkerVanished | WorkerTimedOut | WorkerUnstoppable | EngineFailure
-  >;
   readonly stopAndKill: (containerId: ContainerId) => Effect.Effect<void, EngineFailure>;
   /** Reads exit code and the last `maxLogBytes` of UTF-8 logs, `redact` masked from them. */
   readonly harvest: (
@@ -371,9 +363,6 @@ const make = Effect.gen(function* () {
     return yield* finishTimeout(containerId, deadlineAt, found.startedAt, hooks);
   });
 
-  const awaitUntil: Shape["awaitUntil"] = (containerId, deadlineAt) =>
-    waitOrTimeout(containerId, deadlineAt, noHooks);
-
   const finish = Effect.fn("WorkerRunner.finish")(function* (result: WorkerResult) {
     yield* remove(result.containerId);
     const failure = classifyFailure(result.exitCode, result.logs);
@@ -518,7 +507,6 @@ const make = Effect.gen(function* () {
     inspectPhase,
     create,
     start,
-    awaitUntil,
     stopAndKill,
     harvest,
     remove,

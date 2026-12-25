@@ -153,7 +153,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
             yield* caddySync.resync;
             const synced = yield* caddySync.status;
             assert.isNotNull(synced.appliedRevision);
-            const stale = yield* caddyContainer.current;
+            const stale = (yield* caddyContainer.observe).current;
             assert.isFalse(stale);
             const [, , waiting] = yield* Readiness.check;
             assert.deepStrictEqual(waiting, {
@@ -163,7 +163,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
             });
 
             yield* caddyContainer.ensureRunning;
-            const replaced = yield* caddyContainer.current;
+            const replaced = (yield* caddyContainer.observe).current;
             assert.isTrue(replaced);
             const [, , ready] = yield* Readiness.check;
             assert.isTrue(ready?.ready, ready?.detail);
@@ -210,7 +210,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
             yield* caddy.restart;
             yield* caddy.setOffline(true);
             yield* caddyContainer.ensureRunning;
-            const runsToSpec = yield* caddyContainer.current;
+            const runsToSpec = (yield* caddyContainer.observe).current;
             assert.isTrue(runsToSpec);
             const unread = yield* caddyContainer.serving;
             assert.isFalse(unread);
@@ -359,7 +359,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
           const control = yield* FakeEngineControl;
           const id = yield* gatewayId;
           yield* control.setRestarting(id, true);
-          const runsToSpec = yield* caddyContainer.current;
+          const runsToSpec = (yield* caddyContainer.observe).current;
           assert.isFalse(runsToSpec);
           const serving = yield* caddyContainer.serving;
           assert.isFalse(serving);

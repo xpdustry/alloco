@@ -65,14 +65,6 @@ export const releaseForOperation = (operationId: Ids.OperationId) =>
     Effect.asVoid,
   );
 
-export const listForOperation = (operationId: Ids.OperationId) =>
-  ReadSql.use(
-    (sql) => sql`
-      SELECT resource_key FROM operation_lock WHERE operation_id = ${operationId}
-      ORDER BY resource_key
-    `,
-  ).pipe(Rows.all(KeyRow), Effect.map(keysOf));
-
 export const heldKeys = ReadSql.use(
   (sql) => sql`SELECT resource_key FROM operation_lock ORDER BY resource_key`,
 ).pipe(Rows.all(KeyRow), Effect.map(keysOf));

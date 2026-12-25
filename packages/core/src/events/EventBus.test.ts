@@ -183,7 +183,7 @@ describe("core/events/EventBus", () => {
     Effect.gen(function* () {
       const events = yield* EventBus.EventBus;
       const at = (eventSeq: number) => Events.formatCursor(events.bootEpoch, eventSeq);
-      const halfDay = EventBus.DEFAULT_RETENTION_MS / 2;
+      const halfDay = EventBus.RETENTION_MS / 2;
       yield* events.publish(range(1, 2));
       yield* TestClock.adjust(halfDay);
       yield* events.publish(range(3, 4));

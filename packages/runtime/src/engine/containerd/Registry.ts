@@ -32,10 +32,6 @@ const TOKEN_HOSTS: Readonly<Record<string, string>> = {
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/u;
 const ACCEPT = Arr.join([...Oci.INDEX_TYPES, ...Oci.MANIFEST_TYPES], ", ");
 
-export interface Platform {
-  readonly architecture: string;
-}
-
 /** The host containerd and alloco both ask for a reference's registry. */
 export const hostOf = ({ domain }: ImageReference.ImageReference) =>
   domain === ImageReference.DOCKER_HUB ? DOCKER_HUB_REGISTRY : domain;
@@ -202,13 +198,9 @@ export const make = Effect.gen(function* () {
 
   /**
    * Asks the registry which manifest `ref` names. It is the index of a multi-platform image, as a
-   * pull stores it, unless `platform` asks for the manifest that platform runs.
+   * pull stores it.
    */
-  const digestOf = Effect.fn("Registry.resolveImage")(function* (
-    ref: string,
-    auth?: RegistryAuth,
-    platform?: Platform,
-  ) {
+  const digestOf = Effect.fn("Registry.resolveImage")(function* (ref: string, auth?: RegistryAuth) {
     const reference = yield* parseReference(OPERATION, ref);
     const host = hostOf(reference);
     const scheme = LOOPBACK.test(host) ? "http" : "https";
@@ -228,12 +220,10 @@ export const make = Effect.gen(function* () {
       return (yield* follow(request, authorize)).response;
     });
 
-    if (platform === undefined) {
-      const head = yield* ask("HEAD");
-      if (head.status !== 200) return yield* refusalOf(ref, head.status);
-      const digest = headerOf(head, "docker-content-digest");
-      if (digest !== undefined && Oci.isDigest(digest)) return digest;
-    }
+    const head = yield* ask("HEAD");
+    if (head.status !== 200) return yield* refusalOf(ref, head.status);
+    const digest = headerOf(head, "docker-content-digest");
+    if (digest !== undefined && Oci.isDigest(digest)) return digest;
     const response = yield* ask("GET");
     if (response.status !== 200) return yield* refusalOf(ref, response.status);
     const text = yield* BoundedBody.readText(response, Oci.MAX_DOCUMENT_BYTES).pipe(
@@ -241,26 +231,11 @@ export const make = Effect.gen(function* () {
         refused(`the registry's manifest is unreadable: ${error.message}`),
       ),
     );
-    const own = `sha256:${Crypto.sha256Hex(text)}`;
-    if (platform === undefined) return own;
-    const document = yield* Oci.decodeDocument(text).pipe(
-      Effect.mapError((error) =>
-        refused(`the registry's manifest is unreadable: ${error.message}`),
-      ),
-    );
-    if (document.manifests === undefined) return own;
-    return yield* Option.match(Oci.manifestFor(document.manifests, platform.architecture), {
-      onNone: () => Effect.fail(refused(`${ref} has no image for linux/${platform.architecture}`)),
-      onSome: ({ digest }) => Effect.succeed(digest),
-    });
+    return `sha256:${Crypto.sha256Hex(text)}`;
   });
 
-  const resolveImage = (
-    ref: string,
-    auth?: RegistryAuth,
-    platform?: Platform,
-  ): Effect.Effect<string, EngineFailure> =>
-    Effect.timeoutOrElse(digestOf(ref, auth, platform), {
+  const resolveImage = (ref: string, auth?: RegistryAuth): Effect.Effect<string, EngineFailure> =>
+    Effect.timeoutOrElse(digestOf(ref, auth), {
       duration: "2 minutes",
       orElse: () => Effect.fail(registryTimeout(OPERATION, "2 minutes")),
     });

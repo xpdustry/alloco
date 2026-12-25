@@ -47,7 +47,6 @@ import * as Files from "#storage/UnitFilesService.ts";
 import * as DiscordDelivery from "#system/discord/DiscordDelivery.ts";
 import type { Discord } from "#system/discord/DiscordWebhook.ts";
 import * as Retention from "#system/HistoryRetention.ts";
-import type * as LoginThrottle from "#system/LoginThrottle.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
 import * as NodeBuild from "#system/NodeBuild.ts";
 import * as NodeSettings from "#system/NodeSettings.ts";
@@ -57,7 +56,6 @@ import * as SystemLayer from "#system/SystemLayer.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 import * as ConsoleAttach from "#units/ConsoleAttach.ts";
 import { EngineWatcher } from "#units/EngineWatcher.ts";
-import { convertLegacyFingerprints } from "#units/LegacyConversion.ts";
 import * as ProjectBridges from "#units/ProjectBridges.ts";
 import * as RunLines from "#units/RunLines.ts";
 import * as UnitChanges from "#units/UnitChanges.ts";
@@ -89,7 +87,6 @@ export interface NodeOptions {
   readonly systemBackupsDir?: string | undefined;
   readonly keepSystemBackups?: number | Effect.Effect<number> | undefined;
   readonly gateway?: Omit<CaddyContainerOptions.Options, "gatewayPorts"> | undefined;
-  readonly loginThrottle?: LoginThrottle.Options | undefined;
   /** Directory holding `update.json`; scheduled backups pause while an update is unsettled. */
   readonly dataDir?: string | undefined;
   readonly logDir?: string | undefined;
@@ -196,7 +193,6 @@ export const buildDomain = <
             node.gateway === undefined
               ? undefined
               : { ...node.gateway, gatewayPorts: node.gatewayPorts },
-          loginThrottle: node.loginThrottle,
           logs: { dir: node.logDir },
         }),
       ),
@@ -333,7 +329,6 @@ export const background = Layer.effectDiscard(
     const metrics = yield* MetricsLoop;
     const scheduler = yield* BackupScheduler.BackupScheduler;
     const systemBackups = yield* SystemBackups;
-    yield* convertLegacyFingerprints;
     yield* reconciler.boot;
     yield* watcher.start;
     yield* metrics.start;

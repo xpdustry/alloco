@@ -46,8 +46,6 @@ const makeSubject = Effect.gen(function* () {
   const registry = yield* TestRegistry.make;
   const { id: alpine } = yield* engine.inspectImage(ALPINE);
   return {
-    target: "containerd",
-    capabilities: new Set(["evidence", "restartingState"] as const),
     image: ALPINE,
     otherImage: GIT,
     prefix: PREFIX,
@@ -132,9 +130,7 @@ const cleanUp = Effect.gen(function* () {
   );
 }).pipe(Effect.orDie);
 
-const required = Arr.filter(TestConformance.cases, (each) =>
-  TestConformance.requiredOn(each, { target: "containerd" }),
-);
+const required = TestConformance.casesOn("containerd");
 
 const Live = EngineLive.layer(OPTIONS).pipe(
   Layer.provideMerge(Logger.silent),
@@ -155,7 +151,7 @@ layer(Live, { excludeTestServices: true, timeout: "3 minutes" })(
     it.effect.each(required)("$name", (each) =>
       Effect.gen(function* () {
         const subject = yield* makeSubject;
-        yield* TestConformance.qualify(each, subject).pipe(Effect.ensuring(cleanUp));
+        yield* each.run(subject).pipe(Effect.ensuring(cleanUp));
       }),
     );
   },

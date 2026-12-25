@@ -187,8 +187,6 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
             Arr.map(listed, (backup) => backup.id),
             [kept.id],
           );
-          const missing = yield* Effect.flip(backups.get(gone.id));
-          assert.strictEqual(missing._tag, "NotFound");
         }),
       3,
     ),

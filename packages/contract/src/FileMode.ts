@@ -125,9 +125,6 @@ export const toSymbolic = (mode: FileMode): string =>
 export const dirOf = (classes: DirectoryClasses): DirectoryMode =>
   directoryMode(bitsOf(classes) + (classes.setgid === true ? SETGID : 0));
 
-/** `"2775"`. */
-export const dirToOctal = (mode: DirectoryMode): string => octal(mode);
-
 /** `tmpfsOf({ owner: all, group: all, other: all, sticky: true })` is `01777`, as `/tmp` is. */
 export const tmpfsOf = (classes: TmpfsClasses): TmpfsMode =>
   tmpfsMode(bitsOf(classes) + (classes.sticky === true ? STICKY : 0));

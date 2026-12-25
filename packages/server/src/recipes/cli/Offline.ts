@@ -7,10 +7,8 @@ import * as Host from "@alloco/runtime/host/Host.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 
 import * as Runner from "./Runner.ts";
@@ -80,8 +78,3 @@ export const test = (args: Runner.RecipeTestArgs) =>
     // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: which layers depends on the flags.
     Effect.provide(services(args)),
   );
-
-export const teardown: Runtime.Teardown = (exit, onExit) =>
-  Exit.isSuccess(exit) && typeof exit.value === "number"
-    ? onExit(exit.value)
-    : Runtime.defaultTeardown(exit, onExit);

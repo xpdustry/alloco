@@ -16,7 +16,6 @@ import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { installCommand } from "@alloco/server/system/cli/InstallCommand.ts";
-import * as Standalone from "@alloco/server/system/cli/Standalone.ts";
 import { layoutOf } from "@alloco/server/system/InstallSettings.ts";
 import { holdUpdaterLock } from "@alloco/server/system/UpdateParts.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
@@ -1202,18 +1201,5 @@ describe("alloco install", () => {
           assert.include(done.err, `http://127.0.0.1:${w.port}/bootstrap#code=boot.fresh-code-123`);
         }),
       ),
-  );
-
-  it.effect("runs from the standalone offline runner too", () =>
-    Effect.gen(function* () {
-      const missing = yield* ran(
-        Effect.flatMap(Standalone.run(["install", "--dry-run"]), (code) =>
-          code === 0 ? Effect.void : CliExit.CliExit.make({ code }),
-        ),
-        undefined,
-      );
-      assert.strictEqual(missing.code, 2);
-      assert.include(missing.err, "--image or --manifest");
-    }),
   );
 });

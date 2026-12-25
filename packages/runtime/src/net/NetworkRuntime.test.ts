@@ -63,13 +63,12 @@ const state = Effect.gen(function* () {
   const kernel = yield* FakeKernel.FakeKernelControl;
   const topology = yield* network.topology;
   const links = yield* kernel.links;
-  const namespaces = yield* kernel.namespaces;
   const served = yield* kernel.listeners;
   const listeners = Arr.map(served, ({ network: key, address }) => ({ key, address }));
   const enforced = yield* kernel.enforced;
   const a1 = yield* lookup("a1");
   const a2 = yield* lookup("a2");
-  return { topology, links, namespaces, listeners, enforced, a1, a2 };
+  return { topology, links, listeners, enforced, a1, a2 };
 });
 
 describe("attaching", () => {
@@ -105,10 +104,9 @@ describe("attaching", () => {
       const network = yield* NetworkRuntime.NetworkRuntime;
       yield* network.ensureNetwork(red);
       const changes = yield* changesOf(
-        Effect.all(
-          [network.attachNamed("one", spec("a1")), network.attachNamed("two", spec("a1"))],
-          { concurrency: "unbounded" },
-        ),
+        Effect.all([network.attachPid(PID, spec("a1")), network.attachPid(PID + 1, spec("a1"))], {
+          concurrency: "unbounded",
+        }),
       );
       assert.deepStrictEqual(changes, [
         `connect ${A1}`,
@@ -116,14 +114,11 @@ describe("attaching", () => {
         `raise ${A1}`,
         "enforce",
         `removeLink ${A1}`,
-        "removeNamespace one",
         "forgetAddress 10.42.1.2",
         `connect ${A1}`,
         "enforce",
         `raise ${A1}`,
       ]);
-      const { namespaces } = yield* state;
-      assert.deepStrictEqual(namespaces, new Set(["two"]));
     }).pipe(Effect.provide(fakes)),
   );
 
@@ -141,37 +136,20 @@ describe("attaching", () => {
     }).pipe(Effect.provide(fakes)),
   );
 
-  it.effect("detaches a container whose namespace is already gone, and its named one", () =>
+  it.effect("detaches a container whose namespace is already gone", () =>
     Effect.gen(function* () {
       const network = yield* NetworkRuntime.NetworkRuntime;
       const kernel = yield* FakeKernel.FakeKernelControl;
       yield* network.ensureNetwork(red);
-      yield* network.attachNamed("job", spec("a1"));
+      yield* network.attachPid(PID, spec("a1"));
       yield* kernel.endContainer("a1");
       const changes = yield* changesOf(network.detach("a1"));
-      assert.deepStrictEqual(changes, [
-        "enforce",
-        "removeNamespace job",
-        "forgetAddress 10.42.1.2",
-      ]);
+      assert.deepStrictEqual(changes, ["enforce", "forgetAddress 10.42.1.2"]);
       const again = yield* changesOf(network.detach("a1"));
       assert.deepStrictEqual(again, []);
     }).pipe(Effect.provide(fakes)),
   );
 });
-
-it.effect("moves a port with one ruleset, then ends the old container's flows", () =>
-  Effect.gen(function* () {
-    const network = yield* NetworkRuntime.NetworkRuntime;
-    yield* network.ensureNetwork(red);
-    yield* network.attachPid(PID, spec("a1", { ports: [game] }));
-    yield* network.attachPid(PID + 1, spec("a2"));
-    const changes = yield* changesOf(network.publish("a2", [game], { replaces: "a1" }));
-    assert.deepStrictEqual(changes, ["enforce", "forgetPublication 10.42.1.2 udp/6567"]);
-    const again = yield* changesOf(network.publish("a2", [game]));
-    assert.deepStrictEqual(again, ["enforce"]);
-  }).pipe(Effect.provide(fakes)),
-);
 
 it.effect("prunes containers the caller no longer has", () =>
   Effect.gen(function* () {
@@ -310,22 +288,21 @@ describe("a removal that does not finish", () => {
   it.effect("ends after a restart, wherever alloco was killed", () =>
     Effect.gen(function* () {
       const kernel = yield* FakeKernel.FakeKernelControl;
-      for (const step of ["enforce", "removeLinks", "removeNamespace", "forgetAddress"] as const) {
+      for (const step of ["enforce", "removeLinks", "forgetAddress"] as const) {
         yield* Effect.gen(function* () {
           const network = yield* NetworkRuntime.NetworkRuntime;
           yield* network.ensureNetwork(red);
-          yield* network.attachNamed("job", spec("a1"));
+          yield* network.attachPid(PID, spec("a1"));
           yield* kernel.crashOn(step);
           const exit = yield* Effect.exit(network.detach("a1"));
           assert.isTrue(Exit.hasDies(exit), step);
         }).pipe(Effect.provide(runtime));
         const changes = yield* changesOf(
           Effect.gen(function* () {
-            const { topology, links, namespaces } = yield* state;
+            const { topology, links } = yield* state;
             assert.deepStrictEqual(topology.endpoints, [], step);
             assert.deepStrictEqual(topology.removals, [], step);
             assert.deepStrictEqual(links, new Set([RED]), step);
-            assert.deepStrictEqual(namespaces, new Set(), step);
           }).pipe(Effect.provide(runtime)),
         );
         assert.isAbove(
@@ -342,33 +319,17 @@ describe("a removal that does not finish", () => {
       const network = yield* NetworkRuntime.NetworkRuntime;
       const kernel = yield* FakeKernel.FakeKernelControl;
       yield* network.ensureNetwork(red);
-      yield* network.attachNamed("job", spec("a1"));
-      yield* kernel.failNext("removeNamespace");
+      yield* network.attachPid(PID, spec("a1"));
+      yield* kernel.failNext("forgetAddress");
       const error = yield* Effect.flip(network.detach("a1"));
       assert.strictEqual(error._tag, "NetworkCommandFailed");
-      const a2 = yield* network.attachPid(PID, spec("a2"));
+      const a2 = yield* network.attachPid(PID + 1, spec("a2"));
       assert.strictEqual(a2.ipv4, "10.42.1.3");
       yield* TestClock.adjust(Duration.seconds(6));
-      const { topology, namespaces } = yield* state;
+      const { topology } = yield* state;
       assert.deepStrictEqual(topology.removals, []);
-      assert.deepStrictEqual(namespaces, new Set());
-      const a3 = yield* network.attachPid(PID + 1, spec("a3"));
+      const a3 = yield* network.attachPid(PID + 2, spec("a3"));
       assert.strictEqual(a3.ipv4, "10.42.1.2");
-    }).pipe(Effect.provide(fakes)),
-  );
-
-  it.effect("ends before another container takes over the namespace's name", () =>
-    Effect.gen(function* () {
-      const network = yield* NetworkRuntime.NetworkRuntime;
-      const kernel = yield* FakeKernel.FakeKernelControl;
-      yield* network.ensureNetwork(red);
-      yield* network.attachNamed("job", spec("a1"));
-      yield* kernel.failNext("removeNamespace");
-      yield* Effect.flip(network.detach("a1"));
-      yield* network.attachNamed("job", spec("a2"));
-      yield* TestClock.adjust(Duration.seconds(6));
-      const { namespaces } = yield* state;
-      assert.deepStrictEqual(namespaces, new Set(["job"]));
     }).pipe(Effect.provide(fakes)),
   );
 
@@ -378,13 +339,12 @@ describe("a removal that does not finish", () => {
       const kernel = yield* FakeKernel.FakeKernelControl;
       yield* network.ensureNetwork(red);
       yield* kernel.failNext("raise");
-      yield* kernel.failNext("removeNamespace");
-      const error = yield* Effect.flip(network.attachNamed("job", spec("a1")));
+      yield* kernel.failNext("forgetAddress");
+      const error = yield* Effect.flip(network.attachPid(PID, spec("a1")));
       assert.strictEqual(error._tag, "RollbackFailed");
       yield* TestClock.adjust(Duration.seconds(6));
-      const { topology, namespaces } = yield* state;
+      const { topology } = yield* state;
       assert.deepStrictEqual(topology.removals, []);
-      assert.deepStrictEqual(namespaces, new Set());
     }).pipe(Effect.provide(fakes)),
   );
 
@@ -395,14 +355,13 @@ describe("a removal that does not finish", () => {
       yield* network.ensureNetwork(red);
       yield* kernel.failNext("raise");
       yield* kernel.failNext("enforce", 2);
-      const error = yield* Effect.flip(network.attachNamed("job", spec("a1")));
+      const error = yield* Effect.flip(network.attachPid(PID, spec("a1")));
       assert.strictEqual(error._tag, "RollbackFailed");
       const beforeRepair = yield* state;
       assert.strictEqual(beforeRepair.topology.removals.length, 1);
       yield* TestClock.adjust(Duration.seconds(6));
       const afterRepair = yield* state;
       assert.deepStrictEqual(afterRepair.topology.removals, []);
-      assert.deepStrictEqual(afterRepair.namespaces, new Set());
     }).pipe(Effect.provide(fakes)),
   );
 });

@@ -211,11 +211,7 @@ const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
   }
 };
 
-const checkStart = (
-  { rows, seen, at, memory }: State,
-  plan: Decisions.Plan,
-  policy: Supervision.Policy,
-) => {
+const checkStart = ({ rows, seen, at, memory }: State, plan: Decisions.Plan) => {
   const { action, close, adopt } = plan;
   const open = rows.openRun;
   const running = seen?.running === true;
@@ -227,8 +223,7 @@ const checkStart = (
   assert.ok(memory.due === null || memory.due <= at);
   assert.ok(Supervision.holdsSlot(memory, at));
   const restart = rows.lastRun?.cause === "crash" || rows.lastRun?.cause === "after OOM";
-  const reuse =
-    restart && (!rows.configPending || policy.crashRestartWithPendingConfig === "reuse");
+  const reuse = restart && !rows.configPending;
   assert.strictEqual(action.reuse, reuse);
   assert.strictEqual(action.applies, rows.configPending && restart && !reuse);
   for (const blocker of rows.blockers) {
@@ -259,25 +254,26 @@ const checkCause = ({ rows, seen, memory }: State, plan: Decisions.Plan) => {
   }
 };
 
-const checkBackoff = (
-  { rows, memory, at }: State,
-  plan: Decisions.Plan,
-  policy: Supervision.Policy,
-) => {
+const checkBackoff = ({ rows, memory, at }: State, plan: Decisions.Plan) => {
   const { close, action } = plan;
   const crash = close?.cause === "crash" || close?.cause === "after OOM";
   const count = close?.cause === "unknown" ? 0 : memory.crashes.length + Number(crash);
   assert.strictEqual(plan.memory.crashes.length, count, "crashes in the window");
   assert.strictEqual(plan.memory.streak, count, "short run streak");
-  assert.ok(count <= policy.haltAfter);
-  if (plan.state?.state === "halted") assert.strictEqual(count, policy.haltAfter);
+  assert.ok(count <= Supervision.POLICY.haltAfter);
+  if (plan.state?.state === "halted") assert.strictEqual(count, Supervision.POLICY.haltAfter);
   if (crash) assert.strictEqual(plan.memory.crashes.at(-1), at);
   if (crash && rows.wanted === "running") {
-    if (count === policy.haltAfter) {
+    if (count === Supervision.POLICY.haltAfter) {
       assert.deepStrictEqual(plan.state, { state: "halted", cause: HALTED_CAUSE });
       assert.isNull(plan.memory.due);
     } else {
-      const due = at + Math.min(policy.backoffMaxMs, policy.backoffBaseMs * 2 ** (count - 1));
+      const due =
+        at +
+        Math.min(
+          Supervision.POLICY.backoffMaxMs,
+          Supervision.POLICY.backoffBaseMs * 2 ** (count - 1),
+        );
       assert.strictEqual(plan.memory.due, due);
       if (!rows.held) assert.strictEqual(plan.wakeAt, due);
     }
@@ -398,7 +394,7 @@ const keyOf = Schema.encodeResult(
   }),
 );
 
-const explore = (kind: Decisions.Readiness["kind"], policy: Supervision.Policy) => {
+const explore = (kind: Decisions.Readiness["kind"]) => {
   const queue = new Map<string, { state: State; trace: string[]; edges: string[] }>();
   const add = (state: State, trace: string[]) => {
     const key = Result.getOrThrow(keyOf(state));
@@ -409,20 +405,20 @@ const explore = (kind: Decisions.Readiness["kind"], policy: Supervision.Policy) 
   for (const node of queue.values()) {
     const { state, trace } = node;
     const { rows, seen, memory, at } = state;
-    const plan = Decisions.decide(rows, seen, engine, memory, { mono: at, wall: at }, policy);
+    const plan = Decisions.decide(rows, seen, engine, memory, { mono: at, wall: at });
     const step = `${at} ${rows.wanted}/${rows.state} held=${rows.held} intent=${rows.intent?.containerId ?? "-"} seen=${seen?.containerId ?? "-"}:${seen === null ? "missing" : seen.paused ? "paused" : seen.running ? "running" : seen.exitCode} open=${rows.openRun?.containerId ?? "-"} crashes=${memory.streak} -> ${plan.row}/${plan.action._tag}`;
     const path = [...trace, step];
     try {
       assert.ok(path.length <= 48, "did not converge within 48 passes");
       checkRun(state, plan);
       checkPower(state, plan);
-      checkStart(state, plan, policy);
+      checkStart(state, plan);
       checkCause(state, plan);
-      checkBackoff(state, plan, policy);
+      checkBackoff(state, plan);
       for (const successor of advance(state, plan)) node.edges.push(add(successor, path));
     } catch (cause) {
       throw new Error(
-        `${kind} ${policy.crashRestartWithPendingConfig} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag}\n${path.join("\n")}`,
+        `${kind} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag}\n${path.join("\n")}`,
         { cause },
       );
     }
@@ -446,9 +442,7 @@ const explore = (kind: Decisions.Readiness["kind"], policy: Supervision.Policy) 
 it("exhausts reconciler passes through release, readiness, crash backoff and halt", () => {
   let states = 0;
   for (const kind of ["running", "docker", "probe"] as const) {
-    for (const crashRestartWithPendingConfig of ["fresh", "reuse"] as const) {
-      states += explore(kind, { ...Supervision.POLICY, crashRestartWithPendingConfig });
-    }
+    states += explore(kind);
   }
-  assert.isAtLeast(states, 80_000);
+  assert.isAtLeast(states, 40_000);
 });

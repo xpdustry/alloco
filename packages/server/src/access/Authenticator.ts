@@ -98,14 +98,6 @@ interface Shape {
     { readonly person: Access.PersonSummary; readonly organisationId: Ids.OrgId },
     BootstrapAlreadyCompleted | InvalidBootstrapToken | Conflict | CommitFailure
   >;
-  /**
-   * Node-local recovery: sets a new password for a person, re-enables the account if disabled,
-   * makes them a Node Admin on the node, and revokes all active sessions.
-   */
-  readonly resetAdminPassword: (input: {
-    readonly username: string;
-    readonly newPassword: Redacted.Redacted<string>;
-  }) => Effect.Effect<void, NotFound | CommitFailure>;
 }
 
 export class Authenticator extends Context.Service<Authenticator, Shape>()(
@@ -482,49 +474,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const resetAdminPassword: Shape["resetAdminPassword"] = Effect.fn(
-    "Authenticator.resetAdminPassword",
-  )(function* (input) {
-    const passwordHash = yield* credentials.hashPassword(input.newPassword);
-    yield* authorizer.runSystem(
-      "node-local reset",
-      "person.resetPassword",
-      {},
-      Effect.fn("Authenticator.resetPassword")(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const sql = yield* WriteSql;
-        const admin = yield* sql`
-          UPDATE person
-          SET password_hash = ${passwordHash}, disabled_at = NULL, revision = revision + 1,
-            updated_at = ${now}
-          WHERE username = ${input.username} AND deactivated_at IS NULL
-          RETURNING id
-        `.pipe(
-          Rows.oneOr(Schema.Struct({ id: Ids.PersonId }), () =>
-            NotFound.make({ resource: input.username }),
-          ),
-        );
-        yield* Memberships.put({
-          person: admin.id,
-          role: Access.NODE_ADMIN_ROLE_ID,
-          scope: Access.NODE_SCOPE,
-          now,
-        });
-        yield* sql`
-          UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
-          WHERE person_id = ${admin.id} AND revoked_at IS NULL
-        `;
-        const rights = [
-          yield* rightsChanged({
-            scope: `person:${admin.id}`,
-            resourceId: admin.id,
-          }),
-        ];
-        return { result: undefined, events: rights };
-      }),
-    );
-  });
-
   return Authenticator.of({
     authenticateCookie,
     authenticateBearer,
@@ -534,7 +483,6 @@ const make = Effect.gen(function* () {
     revokeSession,
     createBootstrapToken,
     bootstrap,
-    resetAdminPassword,
   });
 });
 

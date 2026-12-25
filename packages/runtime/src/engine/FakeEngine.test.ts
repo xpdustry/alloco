@@ -42,28 +42,6 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
       }),
     );
 
-    it.effect(
-      "reports the tmpfs sizes a container was created with, whatever it is resized to",
-      () =>
-        Effect.gen(function* () {
-          const engine = yield* Engine.Engine;
-          const control = yield* FakeEngine.FakeEngineControl;
-          yield* control.addImage("nginx:1.27");
-          const id = yield* engine.createContainer({
-            ...spec,
-            resources: { cpuMillis: 1000, memoryBytes: 1500 * MiB },
-          });
-          yield* engine.updateContainer(id, {
-            cpuMillis: 1000,
-            memoryBytes: 2048 * MiB,
-            pidsLimit: 256,
-          });
-          const { hostConfig } = yield* engine.inspectContainer(id);
-          assert.strictEqual(hostConfig.shmSize, 375 * MiB);
-          assert.include(hostConfig.tmpfs["/tmp"], `size=${375 * MiB}`);
-        }),
-    );
-
     it.effect("goes offline and comes back", () =>
       Effect.gen(function* () {
         const engine = yield* Engine.Engine;

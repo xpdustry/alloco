@@ -122,7 +122,6 @@ interface Shape {
   readonly calls: Effect.Effect<ReadonlyArray<string>>;
   readonly disconnect: Effect.Effect<void>;
   readonly reconnect: Effect.Effect<void>;
-  readonly setLsm: (lsm: Policy.Lsm) => Effect.Effect<void>;
   readonly setCapacity: (capacity: {
     readonly ncpu: number;
     readonly memTotalBytes: number;
@@ -162,8 +161,6 @@ interface Shape {
     readonly reached: Deferred.Deferred<void>;
     readonly release: Deferred.Deferred<void>;
   }>;
-  /** Creates the container on the next `times` calls, then fails with `EngineOffline` to simulate a lost response. */
-  readonly loseCreateAnswers: (times?: number) => Effect.Effect<void>;
   readonly setImageFile: (image: string, path: string, text: string) => Effect.Effect<void>;
   readonly setImageDir: (image: string, path: string) => Effect.Effect<void>;
   readonly imageHolds: (image: string, path: string) => Effect.Effect<boolean>;
@@ -203,8 +200,6 @@ interface Shape {
     options?: { readonly image?: string; readonly mounts?: ReadonlyArray<Mount> },
   ) => Effect.Effect<ContainerId>;
   readonly plantForeignNetwork: (name: string, labels: Labels) => Effect.Effect<NetworkId>;
-  /** Lists `container` among `network`'s. */
-  readonly connectNetwork: (network: NetworkId, container: ContainerId) => Effect.Effect<void>;
   readonly plantForeignVolume: (name: string, labels: Labels) => Effect.Effect<void>;
   readonly emit: (event: Omit<EngineEvent, "timeNano">) => Effect.Effect<void>;
   /** Waits until at least `count` event streams have subscribed. */
@@ -346,10 +341,7 @@ const inspectOf = (container: FakeContainer): ContainerInspect => ({
     memorySwap: container.limits.memoryBytes + container.limits.swapBytes,
     cpuPeriod: container.limits.cpuPeriodMicros,
     cpuQuota: container.limits.cpuQuotaMicros,
-    pidsLimit: container.limits.pids,
     restartPolicy: container.resolved.restart === "always" ? "always" : "no",
-    tmpfs: Hardening.tmpfsBodyOf(container.resolved.tmpfs),
-    shmSize: container.resolved.shmBytes,
   },
 });
 
@@ -390,7 +382,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   let execScript: (spec: ExecSpec) => FakeExec = () => ({ output: [], exitCode: 0 });
   const counter = yield* Ref.make(0);
   const online = yield* Ref.make(true);
-  const lsm = yield* Ref.make<Policy.Lsm>("apparmor");
   const capacity = yield* Ref.make({ ncpu: 8, memTotalBytes: 16 * 1024 ** 3 });
   const events = yield* PubSub.unbounded<EngineEvent>();
   const opened = yield* SubscriptionRef.make(0);
@@ -416,7 +407,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     );
 
   const failing = new Map<string, Array<"offline" | "server" | "registry-timeout">>();
-  let lostCreates = 0;
 
   const reach = (operation: string) =>
     Effect.flatMap(
@@ -454,7 +444,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     const hostCapacity = yield* Ref.get(capacity);
     return {
       serverVersion: "2.4.4",
-      lsm: yield* Ref.get(lsm),
+      lsm: "apparmor",
       ncpu: hostCapacity.ncpu,
       memTotalBytes: hostCapacity.memTotalBytes,
       bootedAt: yield* Ref.get(bootedAt),
@@ -463,7 +453,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
 
   const gate = Effect.fn("FakeEngine.gate")(function* (operation: string) {
     yield* reach(operation);
-    return { installation, lsm: yield* Ref.get(lsm) };
+    return { installation, lsm: "apparmor" as const };
   });
 
   const notFound = (operation: string, kind: EngineNotFound["kind"], id: string) =>
@@ -860,12 +850,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       }
       if (missingImages.has(spec.image))
         return yield* notFound("create container", "image", spec.image);
-      const id = yield* insert(spec.name, Policy.resolve(spec, context));
-      if (lostCreates > 0) {
-        lostCreates -= 1;
-        return yield* EngineOffline.make({ operation: "create container", cause: "answer lost" });
-      }
-      return id;
+      return yield* insert(spec.name, Policy.resolve(spec, context));
     }),
     inspectContainer: (id) => Effect.map(owned("inspect container", id), inspectOf),
     listContainers: (labels) =>
@@ -1096,7 +1081,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     calls: Effect.sync(() => [...calls]),
     disconnect: Ref.set(online, false),
     reconnect: Ref.set(online, true),
-    setLsm: (value) => Ref.set(lsm, value),
     setCapacity: (next) => Ref.set(capacity, next),
     failNext: (operation, times = 1, as = "offline") =>
       Effect.sync(() => {
@@ -1104,10 +1088,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           ...(failing.get(operation) ?? []),
           ...Arr.replicate(as, Math.max(times, 0)),
         ]);
-      }),
-    loseCreateAnswers: (times = 1) =>
-      Effect.sync(() => {
-        lostCreates += times;
       }),
     missingImage: (ref, image = {}) =>
       Effect.sync(() => {
@@ -1270,13 +1250,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         const id = NetworkId.make(name);
         networks.set(id, { id, name, labels, subnets: [], ipv6: false, containers: [] });
         return id;
-      }),
-    connectNetwork: (network, container) =>
-      Effect.sync(() => {
-        const found = networks.get(network);
-        if (found !== undefined) {
-          networks.set(network, { ...found, containers: [...found.containers, container] });
-        }
       }),
     plantForeignVolume: (name, labels) =>
       Effect.sync(() => {

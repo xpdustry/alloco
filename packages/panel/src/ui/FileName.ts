@@ -1,7 +1,7 @@
 import type { Html } from "effect/ui/html";
 
 /** Splits a long name before its extension, which says what kind of file it is. */
-export const splitFileName = (name: string) => {
+const splitFileName = (name: string) => {
   const dot = name.length > 16 ? name.lastIndexOf(".") : -1;
   const end = dot > 4 && name.slice(dot - 4, dot) === ".tar" ? dot - 4 : dot;
   const split = end > 0 && name.length - end <= Math.min(12, end) ? end : name.length;

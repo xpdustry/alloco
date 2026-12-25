@@ -9,9 +9,6 @@
   "exports": {
     "./*": "./src/*"
   },
-  "scripts": {
-    "cli": "bun src/main.ts"
-  },
   "dependencies": {
     "@alloco/contract": "workspace:*",
     "@alloco/core": "workspace:*",

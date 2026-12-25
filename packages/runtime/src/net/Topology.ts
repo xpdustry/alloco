@@ -9,7 +9,6 @@ import {
   InvalidNetwork,
   NetworkInUse,
   NetworkNotFound,
-  NotAttached,
   PortTaken,
   type SubnetExhausted,
   SubnetTaken,
@@ -51,21 +50,18 @@ export const Endpoint = Schema.Struct({
   name: Schema.String,
   aliases: Schema.Array(Schema.String),
   ports: Schema.Array(Publication),
-  namespace: Schema.NullOr(Schema.String),
 });
 export type Endpoint = typeof Endpoint.Type;
 
 export const Topology = Schema.Struct({
   networks: Schema.Array(Network),
   endpoints: Schema.Array(Endpoint),
-  /** Detached containers that still have an interface, a namespace or connections on the host. */
+  /** Detached containers that still have an interface or connections on the host. */
   removals: Schema.Array(Endpoint),
-  /** `alloco` when alloco turned IPv4 forwarding on, so the host did not route before. */
-  forwarding: Schema.Literals(["host", "alloco"]),
 });
 export type Topology = typeof Topology.Type;
 
-export const empty: Topology = { networks: [], endpoints: [], removals: [], forwarding: "host" };
+export const empty: Topology = { networks: [], endpoints: [], removals: [] };
 
 export interface NetworkSpec {
   readonly key: string;
@@ -191,7 +187,6 @@ export const attach = (
   topology: Topology,
   installation: string,
   spec: EndpointSpec,
-  namespace: string | null,
 ): Next<
   NetworkNotFound | AddressRefused | SubnetExhausted | InvalidNetwork | PortTaken,
   Attached
@@ -222,7 +217,6 @@ export const attach = (
       name: spec.name,
       aliases: spec.aliases ?? [],
       ports,
-      namespace,
     };
     const endpoints = [...others, endpoint];
     return { topology: { ...topology, endpoints }, value: { endpoint, network } };
@@ -249,27 +243,3 @@ export const detach = (
     value: endpoint,
   };
 };
-
-export const publish = (
-  topology: Topology,
-  container: string,
-  requested: ReadonlyArray<Publication>,
-  replaces?: string,
-): Next<NotAttached | InvalidNetwork | PortTaken, Endpoint> =>
-  Result.gen(function* () {
-    const found = endpointOf(topology, container);
-    if (found === undefined) return yield* Result.fail(NotAttached.make({ container }));
-    const others = Arr.filter(
-      topology.endpoints,
-      (each) => each.container !== container && each.container !== replaces,
-    );
-    const endpoint = { ...found, ports: yield* publications(found, others, requested) };
-    const endpoints = Arr.map(topology.endpoints, (each) =>
-      each.container === container
-        ? endpoint
-        : each.container === replaces
-          ? { ...each, ports: [] }
-          : each,
-    );
-    return { topology: { ...topology, endpoints }, value: endpoint };
-  });

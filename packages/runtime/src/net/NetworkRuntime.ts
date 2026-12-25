@@ -17,14 +17,12 @@ import { DnsRegistry } from "./DnsRegistry.ts";
 import { DnsServer } from "./DnsServer.ts";
 import * as Ipam from "./Ipam.ts";
 import { Kernel } from "./Kernel.ts";
-import type { Namespace } from "./Netns.ts";
 import {
   type AddressRefused,
   type HostFailure,
   type InvalidNetwork,
   type NetworkInUse,
   type NetworkNotFound,
-  type NotAttached,
   PortTaken,
   RollbackFailed,
   type SubnetExhausted,
@@ -71,26 +69,11 @@ interface Shape {
     pid: number,
     spec: Topology.EndpointSpec,
   ) => Effect.Effect<Attachment, AttachFailure>;
-  /** Connects `/run/netns/<name>`, created when missing. `detach` removes it. */
-  readonly attachNamed: (
-    name: string,
-    spec: Topology.EndpointSpec,
-  ) => Effect.Effect<Attachment, AttachFailure>;
   /**
    * Does nothing for a container that is not attached. Its namespace may already be gone. When the
    * host refuses a step, the container stays detached and the rest is tried again later.
    */
   readonly detach: (container: string) => Effect.Effect<void, HostFailure>;
-  /**
-   * Sets the container's published ports. `replaces` names the container that gives up all of its
-   * own in the same transaction, so a port always leads to exactly one of the two. Its open TCP
-   * connections last until it detaches.
-   */
-  readonly publish: (
-    container: string,
-    ports: ReadonlyArray<Topology.Publication>,
-    options?: { readonly replaces?: string },
-  ) => Effect.Effect<void, NotAttached | InvalidNetwork | PortTaken | HostFailure>;
   readonly prune: (keep: ReadonlySet<string>) => Effect.Effect<void, HostFailure>;
   /** Puts back firewall and routing rules that something else removed. Returns whether it had to. */
   readonly repair: Effect.Effect<boolean, HostFailure>;
@@ -116,27 +99,6 @@ const attachmentOf = ({ container, ipv4, ipv6, mac, veth }: Topology.Endpoint): 
   mac,
   veth,
 });
-
-const samePort = (one: Topology.Publication) => (other: Topology.Publication) =>
-  one.protocol === other.protocol &&
-  one.hostIp === other.hostIp &&
-  one.hostPort === other.hostPort &&
-  one.containerPort === other.containerPort;
-
-/**
- * The UDP ports `before` led to a container that `next` no longer leads there. A client that keeps
- * sending never starts a new flow. A TCP connection may finish on the container that accepted it.
- */
-const lostUdpPorts = (before: Topology.Topology, next: Topology.Topology) =>
-  Arr.flatMap(before.endpoints, ({ container, ipv4, ipv6, ports }) => {
-    const kept = Topology.endpointOf(next, container)?.ports ?? [];
-    return Arr.flatMap(ports, (port) => {
-      const address = Topology.familyOf(port) === "ipv6" ? ipv6 : ipv4;
-      return port.protocol === "tcp" || address === null || kept.some(samePort(port))
-        ? []
-        : [{ address, port }];
-    });
-  });
 
 const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
   const kernel = yield* Kernel;
@@ -183,7 +145,6 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
 
   const disconnect = Effect.fnUntraced(function* (endpoint: Topology.Endpoint) {
     yield* kernel.removeLinks([endpoint.veth]);
-    if (endpoint.namespace !== null) yield* kernel.removeNamespace(endpoint.namespace);
     yield* kernel.forgetAddress(endpoint.ipv4);
     if (endpoint.ipv6 !== null) yield* kernel.forgetAddress(endpoint.ipv6);
   });
@@ -310,49 +271,26 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
     exclusively((held) => disconnectContainer(held, container)),
   );
 
-  const attach = Effect.fn("NetworkRuntime.attach")(function* (
-    namespace: Namespace,
-    spec: Topology.EndpointSpec,
-  ) {
-    yield* refuseHostPorts(spec.ports ?? []);
-    const name = namespace._tag === "Named" ? namespace.name : null;
-    return yield* exclusively((held) =>
-      Effect.gen(function* () {
-        yield* disconnectContainer(held, spec.container);
-        yield* finishRemovals(held, (removal) => name !== null && removal.namespace === name);
-        return yield* change(held, {
-          to: (topology) => Topology.attach(topology, options.installation, spec, name),
-          apply: Effect.fnUntraced(function* ({ endpoint, network }, next) {
-            yield* kernel.connect(endpoint, network, namespace);
-            yield* settle(next);
-            yield* kernel.raise([endpoint.veth]);
-            return attachmentOf(endpoint);
-          }),
-          previous: ({ endpoint }, before) => Topology.discard(before, endpoint),
-          undo: ({ endpoint }, _before, settled) =>
-            settled
-              ? finishRemovals(held, (removal) => removal.container === endpoint.container)
-              : Effect.void,
-        });
-      }),
-    );
-  });
-
-  const publish: Shape["publish"] = Effect.fn("NetworkRuntime.publish")(
-    function* (container, ports, given) {
-      yield* refuseHostPorts(ports);
-      yield* exclusively((held) =>
-        change(held, {
-          to: (topology) => Topology.publish(topology, container, ports, given?.replaces),
-          apply: (_endpoint, next, before) =>
-            Effect.andThen(
-              settle(next),
-              Effect.forEach(
-                lostUdpPorts(before, next),
-                ({ address, port }) => kernel.forgetPublication(address, port),
-                { concurrency: 1, discard: true },
-              ),
-            ),
+  const attachPid: Shape["attachPid"] = Effect.fn("NetworkRuntime.attachPid")(
+    function* (pid, spec) {
+      yield* refuseHostPorts(spec.ports ?? []);
+      return yield* exclusively((held) =>
+        Effect.gen(function* () {
+          yield* disconnectContainer(held, spec.container);
+          return yield* change(held, {
+            to: (topology) => Topology.attach(topology, options.installation, spec),
+            apply: Effect.fnUntraced(function* ({ endpoint, network }, next) {
+              yield* kernel.connect(endpoint, network, pid);
+              yield* settle(next);
+              yield* kernel.raise([endpoint.veth]);
+              return attachmentOf(endpoint);
+            }),
+            previous: ({ endpoint }, before) => Topology.discard(before, endpoint),
+            undo: ({ endpoint }, _before, settled) =>
+              settled
+                ? finishRemovals(held, (removal) => removal.container === endpoint.container)
+                : Effect.void,
+          });
         }),
       );
     },
@@ -397,6 +335,16 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
   const recover = exclusively((held) =>
     Effect.gen(function* () {
       const routed = yield* kernel.startForwarding;
+      if (!routed) {
+        yield* logger.emit(
+          "network.forwarding.enabled",
+          {
+            detail:
+              "alloco turned IP forwarding on, which its containers need. This host can now also route between its other networks: if it has any, restrict that in the host's firewall.",
+          },
+          "warn",
+        );
+      }
       const live = yield* kernel.links;
       const [endpoints, gone] = Arr.partition(current.endpoints, (endpoint) =>
         live.has(endpoint.veth) ? Result.succeed(endpoint) : Result.fail(endpoint),
@@ -410,12 +358,7 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
         ...veths,
         ...Arr.map(removals, ({ veth }) => veth),
       ]);
-      yield* adopt(held, {
-        networks,
-        endpoints,
-        removals,
-        forwarding: routed ? current.forwarding : "alloco",
-      });
+      yield* adopt(held, { networks, endpoints, removals });
       yield* kernel.removeLinks(Arr.filter([...live], (link) => !known.has(link)));
       yield* Effect.forEach(networks, (network) => kernel.openBridge(network), {
         concurrency: 1,
@@ -460,10 +403,8 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
   return NetworkRuntime.of({
     ensureNetwork,
     removeNetwork,
-    attachPid: (pid, spec) => attach({ _tag: "Process", pid }, spec),
-    attachNamed: (name, spec) => attach({ _tag: "Named", name }, spec),
+    attachPid,
     detach,
-    publish,
     prune: Effect.fn("NetworkRuntime.prune")(function* (keep) {
       const gone = Arr.filter(current.endpoints, ({ container }) => !keep.has(container));
       yield* Effect.forEach(gone, ({ container }) => detach(container), {

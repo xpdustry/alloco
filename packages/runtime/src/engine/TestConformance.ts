@@ -76,11 +76,7 @@ export interface Fixtures {
 /** Where a case runs: the fake, or a real backend. */
 export type Target = "fake" | "containerd";
 
-export type Need = "evidence" | "restartingState";
-
 export interface Subject {
-  readonly target: Target;
-  readonly capabilities: ReadonlySet<Need>;
   readonly image: string;
   /** An image the engine holds besides `image`: Alpine's files with `git` installed. */
   readonly otherImage: string;
@@ -368,10 +364,8 @@ const SECRET = "conformance-secret-6c1f";
 
 type CaseError = EngineFailure | Cause.TimeoutError;
 
-export interface Case {
+interface Case {
   readonly name: string;
-  readonly suite: "api" | "runtime";
-  readonly needs: ReadonlyArray<Need>;
   /** Where it must pass. */
   readonly mustPass: ReadonlyArray<Target>;
   readonly run: (subject: Subject) => Effect.Effect<void, CaseError, Engine>;
@@ -382,20 +376,9 @@ const EVERYWHERE: ReadonlyArray<Target> = ["fake", "containerd"];
 /** Only where a real runtime runs it: the fake has no kernel, mounts or processes. */
 const REAL: ReadonlyArray<Target> = ["containerd"];
 
-/** Whether `subject` must pass `each`; one it must pass, it runs, whatever it lacks. */
-export const requiredOn = (each: Case, subject: Pick<Subject, "target">) =>
-  each.mustPass.includes(subject.target);
-
-/** `each` on `subject`, failing first should the backend lack a need: a missing need is no pass. */
-export const qualify = (each: Case, subject: Subject) => {
-  if (!requiredOn(each, subject)) {
-    return Effect.die(`"${each.name}" is not one ${subject.target} must pass`);
-  }
-  const missing = Arr.filter(each.needs, (need) => !subject.capabilities.has(need));
-  return missing.length > 0
-    ? Effect.die(`${subject.target} must pass "${each.name}" but lacks ${Arr.join(missing, ", ")}`)
-    : each.run(subject);
-};
+/** The cases `target` must pass. */
+export const casesOn = (target: Target) =>
+  Arr.filter(cases, ({ mustPass }) => mustPass.includes(target));
 
 const scoped =
   (scope: string, body: (made: Made) => Effect.Effect<void, CaseError, Engine | Scope.Scope>) =>
@@ -405,8 +388,6 @@ const scoped =
 const apiCases: ReadonlyArray<Case> = [
   {
     name: "refuses a create whose image the engine lacks, and pulls nothing",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("absent", (made) =>
       Effect.gen(function* () {
@@ -428,8 +409,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses a name already taken, and frees it with the container's removal",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("taken", (made) =>
       Effect.gen(function* () {
@@ -452,8 +431,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "starts a started container and stops a stopped one as no-ops",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("idempotent", (made) =>
       Effect.gen(function* () {
@@ -481,8 +458,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses to remove a running or paused container without force",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("remove", (made) =>
       Effect.gen(function* () {
@@ -502,8 +477,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "answers every call on a removed container as not found",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("gone", (made) =>
       Effect.gen(function* () {
@@ -534,8 +507,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "waits on a container not running at once, and on a running one until it exits",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("wait", (made) =>
       Effect.gen(function* () {
@@ -557,8 +528,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "ends a wait with the kill's exit when the container is force-removed under it",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("wait-removed", (made) =>
       Effect.gen(function* () {
@@ -573,8 +542,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "says when the host booted, which is before any run",
-    suite: "api",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("boot", (made) =>
       Effect.gen(function* () {
@@ -593,8 +560,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "reports a stop as create, start, kill, die and stop, then destroy, in that order",
-    suite: "api",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("events", (made) =>
       Effect.gen(function* () {
@@ -619,8 +584,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "times a run's events from its start: its kill before its die, its die after its end",
-    suite: "api",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("times", (made) =>
       Effect.gen(function* () {
@@ -641,8 +604,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses to mount a volume that was removed, and never recreates it",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("lost-volume", (made) =>
       Effect.gen(function* () {
@@ -665,8 +626,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses to remove a volume any container mounts, even one never started",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("volume-in-use", (made) =>
       Effect.gen(function* () {
@@ -694,8 +653,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "lists by label every container whatever its state, and nothing else",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("list", (made) =>
       Effect.gen(function* () {
@@ -727,8 +684,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "answers a container of another installation or kind as not found, lists it nowhere and leaves it be",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("foreign", (made) =>
       Effect.gen(function* () {
@@ -790,8 +745,6 @@ const apiCases: ReadonlyArray<Case> = [
   },
   {
     name: "ignores the VOLUME an image declares",
-    suite: "api",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("declared", (made) =>
       Effect.gen(function* () {
@@ -811,8 +764,6 @@ const apiCases: ReadonlyArray<Case> = [
 const runtimeCases: ReadonlyArray<Case> = [
   {
     name: "reports a process's own exit: its code, its finish time and its die event",
-    suite: "runtime",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("exit", (made) =>
       Effect.gen(function* () {
@@ -841,8 +792,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "kills with SIGKILL by default, reported as signal 9 and exit 137, once",
-    suite: "runtime",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("kill", (made) =>
       Effect.gen(function* () {
@@ -861,8 +810,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "stops a process that ignores SIGTERM with SIGKILL once its grace is over",
-    suite: "runtime",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("grace", (made) =>
       Effect.gen(function* () {
@@ -881,8 +828,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "restarts as a stop and a start of the same container",
-    suite: "runtime",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("restart", (made) =>
       Effect.gen(function* () {
@@ -905,8 +850,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "pauses only a running container, and refuses to unpause one not paused",
-    suite: "runtime",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("pause", (made) =>
       Effect.gen(function* () {
@@ -938,8 +881,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "stops a paused container by thawing it for its SIGTERM, and kills one frozen",
-    suite: "runtime",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("paused-stop", (made) =>
       Effect.gen(function* () {
@@ -972,8 +913,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "reports exit 137 and the OOM evidence for a run out of memory",
-    suite: "runtime",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("oom", (made) =>
       Effect.gen(function* () {
@@ -992,8 +931,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "starts an exited container again as a new run: exit code and OOMKilled cleared",
-    suite: "runtime",
-    needs: ["evidence"],
     mustPass: EVERYWHERE,
     run: scoped("rerun", (made) =>
       Effect.gen(function* () {
@@ -1015,8 +952,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "keeps what a process printed on each stream, readable after it exited",
-    suite: "runtime",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("logs", (made) =>
       Effect.gen(function* () {
@@ -1035,8 +970,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "follows a running container's logs as it prints, and ends them with its exit",
-    suite: "runtime",
-    needs: [],
     mustPass: EVERYWHERE,
     run: scoped("follow", (made) =>
       Effect.gen(function* () {
@@ -1068,8 +1001,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "lets a process that ignores SIGTERM run out a grace of seconds, then kills it",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("grace-seconds", (made) =>
       Effect.gen(function* () {
@@ -1093,8 +1024,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "stops with the spec's signal over the image's STOPSIGNAL, and that over SIGTERM",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("stop-signal", (made) =>
       Effect.gen(function* () {
@@ -1117,8 +1046,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses writes on a read-only mount, and lands others on the host as the container's user",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("binds", (made) =>
       Effect.gen(function* () {
@@ -1142,8 +1069,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "mounts each tmpfs and /dev/shm with the size, mode and flags its policy resolves",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("tmpfs", (made) =>
       Effect.gen(function* () {
@@ -1185,8 +1110,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "mounts an image read-only, holding the image's files",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("image-mount", (made) =>
       Effect.gen(function* () {
@@ -1206,8 +1129,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "keeps a bound volume's directory and data when the volume is removed",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("bound-volume", (made) =>
       Effect.gen(function* () {
@@ -1233,8 +1154,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "confines every kind as resolved: no mount or user namespace, its capabilities, no_new_privs, seccomp and pids",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("confined", (made) =>
       Effect.gen(function* () {
@@ -1302,8 +1221,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "keeps a streamed container's output out of every log, while logging the others",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("streamed", (made) =>
       Effect.gen(function* () {
@@ -1323,8 +1240,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "refuses to remove an image a container uses",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("image-in-use", (made) =>
       Effect.gen(function* () {
@@ -1338,8 +1253,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "fails a create without echoing a secret value back",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("secret", (made) =>
       Effect.gen(function* () {
@@ -1361,8 +1274,6 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
   {
     name: "attaches to a container before it starts from its first byte, beside a log follower, and again after a restart",
-    suite: "runtime",
-    needs: [],
     mustPass: REAL,
     run: scoped("attach", (made) =>
       Effect.gen(function* () {
@@ -1408,4 +1319,4 @@ const runtimeCases: ReadonlyArray<Case> = [
   },
 ];
 
-export const cases: ReadonlyArray<Case> = [...apiCases, ...runtimeCases];
+const cases: ReadonlyArray<Case> = [...apiCases, ...runtimeCases];

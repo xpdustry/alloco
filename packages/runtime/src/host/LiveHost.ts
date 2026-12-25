@@ -827,55 +827,16 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     const start = range?.offset ?? 0;
     const end = range === undefined ? size : start + range.length;
     const bounded = cut || range !== undefined;
-    interface Opened {
-      readonly fd: number;
-      readonly target: string;
-      readonly close: () => void;
-    }
     const unreadable = (target: string, reason: string) =>
       FileUnreadable.make({ path: target, reason });
-    const openRegular = Effect.fn("Host.openRegular")(function* (
-      libc: Native.Libc,
-      dirFd: Native.DirFd,
-      name: string,
-      target: string,
-    ) {
-      const file = libc.openFileAt(dirFd, name);
-      if (!file.ok) {
-        if (file.errno === Native.ENOENT) return yield* unreadable(target, "missing");
-        if (file.errno === Native.ELOOP) {
-          return yield* SymlinkRefused.make({ root: rootDir, path: target });
-        }
-        return yield* failedCall("read", target, file.errno);
-      }
-      const fd = file.value;
-      const close = () => {
-        libc.close(fd);
-      };
-      const stat = yield* onFd<NodeFS.Stats>("read", target, (done) => {
-        NodeFS.fstat(fd, done);
-      }).pipe(Effect.onError(() => Effect.sync(close)));
-      if (!stat.isFile() || (cut ? stat.size < size : stat.size !== size)) {
-        close();
-        return yield* unreadable(
-          target,
-          stat.isFile() ? `holds ${stat.size} bytes, not ${size}` : "not a regular file",
-        );
-      }
-      const opened: Opened = { fd, target, close };
-      return opened;
-    });
     const opened = Effect.gen(function* () {
-      const libc = yield* native.pipe(Effect.mapError(fsError("read", rootDir)));
-      const found = yield* withParent(
-        "read",
-        rootDir,
-        relPath,
-        Option.none<Opened>(),
-        (dirFd, name, target) => Effect.asSome(openRegular(libc, dirFd, name, target)),
-      );
+      const found = yield* Effect.acquireRelease(openRegular(rootDir, relPath), closeOpened);
       if (Option.isNone(found)) {
         return yield* unreadable(path.join(rootDir, relPath), "missing");
+      }
+      const { stat, target } = found.value;
+      if (cut ? stat.size < size : stat.size !== size) {
+        return yield* unreadable(target, `holds ${stat.size} bytes, not ${size}`);
       }
       return found.value;
     });
@@ -907,12 +868,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
           return next;
         }),
       );
-    return Stream.unwrap(
-      Effect.map(
-        Effect.acquireRelease(opened, (file) => Effect.sync(file.close)),
-        chunks,
-      ),
-    );
+    return Stream.unwrap(Effect.map(opened, chunks));
   };
 
   const ensureVolumeDir: HostShape["ensureVolumeDir"] = Effect.fn("Host.ensureVolumeDir")(

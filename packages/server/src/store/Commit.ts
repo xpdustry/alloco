@@ -1,4 +1,5 @@
 import type { Events } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as TxScope from "@alloco/core/locks/TxScope.ts";
@@ -13,7 +14,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { CommitHooks } from "./CommitHooks.ts";
 import { Failpoints } from "./Failpoints.ts";
 import * as Rows from "./Rows.ts";
 import {
@@ -95,9 +95,9 @@ const rightsFirst = (events: ReadonlyArray<Events.EventDraft>) => [
 const make = Effect.gen(function* () {
   const writeDb = yield* WriteDb;
   const failpoints = yield* Failpoints;
-  const hooks = yield* CommitHooks;
+  const bus = yield* EventBus;
   const lock = yield* Lease.mutex(LockOrder.Locks.commit);
-  /** Closed just before `COMMIT` and reopened after commit hooks publish events. */
+  /** Closed just before `COMMIT` and reopened after its events are published. */
   const publication = Latch.makeUnsafe(true);
   const sql = writeDb.sql;
   const inTransaction = provideSql(sql);
@@ -151,7 +151,7 @@ const make = Effect.gen(function* () {
       );
     refused = Option.none();
     yield* failpoints.hit("afterCommit");
-    // Commit is already durable; log hot-update and hook defects without failing the caller or skipping subsequent hooks.
+    // Commit is already durable; log hot-update and publishing defects without failing the caller.
     yield* Effect.forEach(
       committed.outcome.hotUpdates ?? [],
       (update) =>
@@ -163,8 +163,8 @@ const make = Effect.gen(function* () {
       Effect.ensuring(
         committed.events.length === 0
           ? Effect.void
-          : hooks
-              .onEvents(committed.events)
+          : bus
+              .publish(committed.events)
               .pipe(
                 Effect.catchCause((cause) =>
                   Effect.logError("publishing a durable commit's events failed", cause),

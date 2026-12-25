@@ -26,9 +26,11 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   NodeAssert.equal(mixed.check_mode, "full");
   NodeAssert.ok(mixed.smoke && mixed.image_alloco && mixed.cli);
   NodeAssert.equal(mixed.root, false);
-  const install = ["packages/labs/src/containerd/InstallDrill.containerd.test.ts"];
-  NodeAssert.deepEqual(mixed.labs, install);
-  NodeAssert.deepEqual(plan(["packages/server/src/recipes/cli/Offline.ts"]).labs, install);
+  const cliLabs = ["InstallDrill", "Updater"].map(
+    (name) => `packages/labs/src/containerd/${name}.containerd.test.ts`,
+  );
+  NodeAssert.deepEqual(mixed.labs, cliLabs);
+  NodeAssert.deepEqual(plan(["packages/server/src/recipes/cli/Offline.ts"]).labs, cliLabs);
   NodeAssert.equal(plan(["docker/gateway.Dockerfile"]).labs[0], "*");
   const action = plan(["action.yml", "action/deploy.sh"]);
   NodeAssert.equal(action.check_mode, "full");
@@ -132,7 +134,7 @@ await NodeTest.test("changed test files run directly, including deep and root ro
     plan([ordinary], () => false),
     serverOnly,
   );
-  NodeAssert.deepEqual(plan(["packages/server/src/system/cli/main.ts"]), serverOnly);
+  NodeAssert.deepEqual(plan(["packages/server/src/system/cli/UpdateCommand.ts"]), serverOnly);
   NodeAssert.deepEqual(plan(["install/install.sh"]), plan([]));
   NodeAssert.deepEqual(plan(["packages/panel/e2e/fleet/flows.spec.ts"]).tests, []);
 });

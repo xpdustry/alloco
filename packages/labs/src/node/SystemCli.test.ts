@@ -14,7 +14,6 @@ import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import * as Cli from "@alloco/server/app/Cli.ts";
-import * as Standalone from "@alloco/server/system/cli/Standalone.ts";
 import { updateCommand } from "@alloco/server/system/cli/UpdateCommand.ts";
 import * as SelfUpdate from "@alloco/server/system/SelfUpdate.ts";
 import * as TestRecovery from "@alloco/server/system/TestRecovery.ts";
@@ -42,15 +41,6 @@ const decodeReport = Schema.decodeEffect(
 
 /** One `alloco` run, with no environment but what `argv` says. */
 const alloco = (argv: ReadonlyArray<string>, stdin?: string) => ran(Cli.run(argv), stdin);
-
-/** The updater container's own runner, its exit code turned into the process's. */
-const standalone = (argv: ReadonlyArray<string>) =>
-  ran(
-    Effect.flatMap(Standalone.run(argv), (code) =>
-      code === 0 ? Effect.void : CliExit.CliExit.make({ code }),
-    ),
-    undefined,
-  );
 
 const expect = Effect.fn("expect")(function* (
   code: number,
@@ -146,12 +136,12 @@ describe("alloco recover", () => {
   );
 });
 
-describe("the standalone offline runner", () => {
-  it.effect("exits as the unified CLI does: 2 for bad usage, 1 for a failure, 0 when done", () =>
+describe("alloco exit codes", () => {
+  it.effect("exits 2 for bad usage, 1 for a failure, 0 when done", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dataDir = yield* fs.makeTempDirectoryScoped();
-      const partial = yield* standalone([
+      const partial = yield* alloco([
         "update",
         "run",
         "--data-dir",
@@ -161,10 +151,10 @@ describe("the standalone offline runner", () => {
       ]);
       assert.strictEqual(partial.code, 2);
       assert.include(partial.err, "must be set together");
-      const unknown = yield* standalone(["update", "status", "--data-dir", dataDir, "--nope"]);
+      const unknown = yield* alloco(["update", "status", "--data-dir", dataDir, "--nope"]);
       assert.strictEqual(unknown.code, 2);
       // Removing its own container would SIGKILL the updater before it exits: no such flag.
-      const removing = yield* standalone([
+      const removing = yield* alloco([
         "update",
         "run",
         "--data-dir",
@@ -173,7 +163,7 @@ describe("the standalone offline runner", () => {
         "alloco-updater",
       ]);
       assert.strictEqual(removing.code, 2);
-      const doctor = yield* standalone([
+      const doctor = yield* alloco([
         "recover",
         "doctor",
         "--data-dir",
@@ -183,7 +173,7 @@ describe("the standalone offline runner", () => {
       ]);
       assert.strictEqual(doctor.code, 1);
       assert.include(doctor.err, "error: 1 problem(s)");
-      const status = yield* standalone(["update", "status", "--data-dir", dataDir, "--json"]);
+      const status = yield* alloco(["update", "status", "--data-dir", dataDir, "--json"]);
       assert.strictEqual(status.code, 0);
       assert.strictEqual(status.out, "null");
     }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), BunServices.layer])),
@@ -544,10 +534,7 @@ describe("alloco node", () => {
       );
       const node = (...argv: ReadonlyArray<string>) =>
         ran(
-          Effect.flatMap(
-            Standalone.run(["node", ...argv], () => Layer.succeedContext(platform)),
-            (code) => (code === 0 ? Effect.void : CliExit.CliExit.make({ code })),
-          ),
+          Cli.run(["node", ...argv], () => Layer.succeedContext(platform)),
           undefined,
         );
       const stopped = yield* node("stop");

@@ -212,11 +212,10 @@ export const PendingRestartReason = Schema.Literals([
   "ports",
   "files",
   "limits_live_failed",
-  "startup_memory_flags",
 ]).annotate({
   identifier: "PendingRestartReason",
   description:
-    "Reasons the running container differs from saved configuration. `image`: image reference, build, or digest changed. `process`: command, user, tmpfs, shared memory, capabilities, server name, or legacy container mismatch. `variables`, `mounts`, `ports`, `files`: corresponding configuration changed. `limits_live_failed`: the container runtime rejected a live resource limit update. `startup_memory_flags`: reserved for memory-derived startup flags.",
+    "Reasons the running container differs from saved configuration. `image`: image reference, build, or digest changed. `process`: command, user, tmpfs, shared memory, capabilities, or server name. `variables`, `mounts`, `ports`, `files`: corresponding configuration changed. `limits_live_failed`: the container runtime rejected a live resource limit update.",
 });
 export type PendingRestartReason = typeof PendingRestartReason.Type;
 

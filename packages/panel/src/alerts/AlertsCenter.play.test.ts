@@ -18,7 +18,6 @@ import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { alertsLayer } from "./alertsApi.ts";
 import { AlertsCenter } from "./AlertsCenterScreen.ts";
-import { FaultSummaryBadge } from "./FaultSummaryBadge.ts";
 import { alertWith } from "./TestAlerts.ts";
 
 const Stage = Html.component({
@@ -34,11 +33,7 @@ const Stage = Html.component({
     view: (h) =>
       Viewport(h, {
         props: { initial: "desktop" },
-        view: () =>
-          Toaster(h, [
-            h.header(FaultSummaryBadge(h, { key: "badge", props: {} })),
-            AlertsCenter(h, { key: "center", props: { scope: null } }),
-          ]),
+        view: () => Toaster(h, [AlertsCenter(h, { key: "center", props: { scope: null } })]),
       }),
   })
   .pipe(
@@ -93,13 +88,6 @@ layer(PanelTest, { buildPerTest: true })("AlertsCenter", (it) => {
       );
       const play = yield* HtmlPlay.make(Stage, {});
       yield* pass(100);
-      yield* play
-        .expect(
-          Locator.text("1 server halted, 1 alert to review").pipe(
-            Locator.inside(HtmlLocator.role("banner")),
-          ),
-        )
-        .toHaveCount(1);
       yield* play.click(button(/old-name crash loop/u));
       yield* pass(20);
       yield* play.expect(Locator.text("Crashed 3 times. Auto-restart is paused.")).toHaveCount(1);
@@ -108,7 +96,7 @@ layer(PanelTest, { buildPerTest: true })("AlertsCenter", (it) => {
       yield* pass(60);
       yield* play.click(button("Resolve"));
       yield* pass(60);
-      yield* play.expect(Locator.text("Nothing needs attention")).toHaveCount(2);
+      yield* play.expect(Locator.text("Nothing needs attention")).toHaveCount(1);
       yield* play.expect(button(/crash loop/u)).toBeAbsent();
     }),
   );

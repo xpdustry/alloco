@@ -69,12 +69,11 @@ export class MetricsLoop extends Context.Service<MetricsLoop, Shape>()(
 
 export interface Options {
   readonly sampleIntervalMs?: number;
-  readonly rollupIntervalMs?: number;
-  readonly ringHorizonMs?: number;
-  readonly rollupRetentionMs?: number;
 }
 
 const MINUTE_MS = 60_000;
+const RING_HORIZON_MS = 3_600_000;
+const ROLLUP_RETENTION_MS = 7 * 86_400_000;
 /** Initial per-unit ring slack over the horizon's expected sample count; it grows if outrun. */
 const RING_SLACK = 1.1;
 const SAMPLE_TIMEOUT = Duration.seconds(10);
@@ -259,9 +258,6 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const authorizer = yield* Authorizer;
   const logger = yield* Logger;
   const sampleIntervalMs = options.sampleIntervalMs ?? 2000;
-  const rollupIntervalMs = options.rollupIntervalMs ?? MINUTE_MS;
-  const ringHorizonMs = options.ringHorizonMs ?? 3_600_000;
-  const rollupRetentionMs = options.rollupRetentionMs ?? 7 * 86_400_000;
 
   const ring = new Map<Ids.UnitId, SampleRing>();
   const cpuSeen = new Map<
@@ -276,7 +272,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const append = (unitId: Ids.UnitId, sample: Sample) => {
     const found = ring.get(unitId);
     if (found !== undefined) return found.push(sample);
-    const created = new SampleRing((ringHorizonMs / sampleIntervalMs) * RING_SLACK);
+    const created = new SampleRing((RING_HORIZON_MS / sampleIntervalMs) * RING_SLACK);
     created.push(sample);
     ring.set(unitId, created);
   };
@@ -285,7 +281,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const now = yield* Clock.currentTimeMillis;
     const views = yield* reconciler.views;
     for (const [unitId, samples] of ring) {
-      samples.expireThrough(now - ringHorizonMs);
+      samples.expireThrough(now - RING_HORIZON_MS);
       const runs = (views.get(unitId)?.run ?? null) !== null;
       if (samples.size > 0 || runs) continue;
       ring.delete(unitId);
@@ -653,7 +649,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
           `,
             { concurrency: 1, discard: true },
           );
-          yield* sql`DELETE FROM metric_rollup WHERE bucket < ${now - rollupRetentionMs}`;
+          yield* sql`DELETE FROM metric_rollup WHERE bucket < ${now - ROLLUP_RETENTION_MS}`;
           return { result: undefined };
         }),
       ),
@@ -710,7 +706,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
           Effect.catch((error) =>
             logger.emit("unit.metrics.flushFailed", { reason: error._tag }, "warn"),
           ),
-          Loops.repeat({ schedule: Schedule.spaced(Duration.millis(rollupIntervalMs)) }),
+          Loops.repeat({ schedule: Schedule.spaced(Duration.millis(MINUTE_MS)) }),
           Background.forkScoped,
         ),
       ],

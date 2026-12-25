@@ -11,7 +11,6 @@
   },
   "scripts": {
     "serve": "bun src/app/Boot.ts",
-    "recipe": "bun src/recipes/cli/main.ts",
     "alloco": "bun src/app/Cli.ts"
   },
   "dependencies": {

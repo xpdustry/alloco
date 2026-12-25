@@ -10,7 +10,6 @@ import * as UnitReconciler from "./UnitReconciler.ts";
 
 export interface Options extends NodeProbe.Options, UnitReconciler.Options {
   readonly metrics?: MetricsLoop.Options;
-  readonly engineWatcher?: EngineWatcher.Options;
 }
 
 /** Operation steps need the reconciler before the operation runner can be built. */
@@ -23,7 +22,7 @@ export const core = (options: Options = {}) =>
 
 /** Metrics loop and engine watcher (sits above `OperationRunner`). */
 export const top = (options: Options = {}) =>
-  Layer.mergeAll(MetricsLoop.layer(options.metrics), EngineWatcher.layer(options.engineWatcher));
+  Layer.mergeAll(MetricsLoop.layer(options.metrics), EngineWatcher.layer);
 
 export const layer = (options: Options = {}) =>
   top(options).pipe(Layer.provideMerge(core(options)));

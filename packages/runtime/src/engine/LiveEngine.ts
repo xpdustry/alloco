@@ -14,7 +14,7 @@ import type * as Firewall from "../net/Firewall.ts";
 import * as Kernel from "../net/Kernel.ts";
 import * as NetworkRuntime from "../net/NetworkRuntime.ts";
 import * as PortRelay from "../net/PortRelay.ts";
-import * as ContainerdEngine from "./containerd/ContainerdEngine.ts";
+import type * as ContainerdEngine from "./containerd/ContainerdEngine.ts";
 import * as Grpc from "./containerd/Grpc.ts";
 import * as Engine from "./Engine.ts";
 
@@ -49,8 +49,7 @@ export const layerOver = <E>(
   options: Options,
   connect: Effect.Effect<Grpc.Connection, E, Scope.Scope | Layer.Success<typeof platform>>,
 ) =>
-  Engine.layer.pipe(
-    Layer.provideMerge(ContainerdEngine.layer(options, connect)),
+  Engine.layer(options, connect).pipe(
     Layer.provide(Layer.merge(networks(options), CgroupMetrics.layer)),
     Layer.provide(Host.layer()),
     Layer.provide(platform),

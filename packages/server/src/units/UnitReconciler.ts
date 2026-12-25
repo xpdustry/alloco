@@ -153,7 +153,6 @@ export class UnitReconciler extends Context.Service<UnitReconciler, Shape>()(
 ) {}
 
 export interface Options {
-  readonly policy?: Partial<Supervision.Policy>;
   /** How a `tcp` or `http` readiness check asks the unit; the node's own sockets by default. */
   readonly probe?: UnitProbes.Probe | undefined;
 }
@@ -164,7 +163,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     tell,
     memories,
     memoryOf,
-    policy,
     admittedRuns,
     startedBy,
     recordFor,
@@ -186,12 +184,11 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     refreshAll,
     addUnseen,
     activity,
-  } = yield* makeReconcilerState({ options, wake: (unitId): Effect.Effect<void> => wake(unitId) });
+  } = yield* makeReconcilerState({ wake: (unitId): Effect.Effect<void> => wake(unitId) });
   const { stopContainer, inspect, runningContainer, unitContainer } = yield* makeUnitContainers;
   const { startAction, spanOf, startFailed, starter } = yield* makeUnitStarts({
     memories,
     memoryOf,
-    policy,
     admittedRuns,
     startedBy,
     recordFor,
@@ -219,7 +216,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     forget,
     inspect,
     engineNow,
-    policy,
     recordFor,
     spanOf,
     startFailed,
@@ -270,7 +266,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       unitLocks,
       memories,
       memoryOf,
-      policy,
       recordFor,
       wake,
       runningContainer,

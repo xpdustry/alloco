@@ -11,12 +11,6 @@
     display: none;
   }
 }
-/* The foot that comes with the first change must not land on the line it was typed in: until then the
-   editor keeps that much clear below its caret. */
-[data-shell="phone"]:not([data-keyboard])
-  [data-slot="file-editor"]:not(:has(> [data-slot="editor-foot"])) {
-  --editor-foot: 4rem;
-}
 /* On its side, a phone's keyboard can leave three lines. They go to the text. */
 @container file-editor (height < 8rem) {
   [data-typing-bar] {

@@ -122,23 +122,18 @@ it("serves what the kernel's NAT cannot: IPv4-only containers, and the host's ow
       Topology.addNetwork(Topology.empty, "test", { key: "red", ipv4: "10.42.1.0/24", ipv6 }),
     );
     const attached = Result.getOrThrow(
-      Topology.attach(
-        topology,
-        "test",
-        {
-          container: "web",
-          network: "red",
-          name: "web",
-          egress: "internet",
-          ports: Arr.map(hostIps, (hostIp) => ({
-            protocol: "tcp" as const,
-            hostIp,
-            hostPort: 8080,
-            containerPort: 80,
-          })),
-        },
-        null,
-      ),
+      Topology.attach(topology, "test", {
+        container: "web",
+        network: "red",
+        name: "web",
+        egress: "internet",
+        ports: Arr.map(hostIps, (hostIp) => ({
+          protocol: "tcp" as const,
+          hostIp,
+          hostPort: 8080,
+          containerPort: 80,
+        })),
+      }),
     );
     return Arr.map(PortRelay.routesOf(attached.topology), ({ hostIp, targets }) => [
       hostIp,

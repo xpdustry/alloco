@@ -51,7 +51,6 @@ interface Shape {
     ReadFailure<Forbidden | NotFound> | Failure
   >;
   readonly latest: Effect.Effect<Option.Option<System.SystemBackup>, Failure>;
-  readonly get: (id: Ids.SystemBackupId) => Effect.Effect<System.SystemBackup, NotFound | Failure>;
   /** Creates a manual backup retained until explicitly deleted. */
   readonly create: (
     principal: Principal,
@@ -269,14 +268,6 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
 
   const latest: Shape["latest"] = Effect.map(manifests, (all) => Option.map(Arr.head(all), wireOf));
 
-  const get: Shape["get"] = (id) =>
-    Effect.flatMap(find(id, store.readManifest), (found) =>
-      Option.match(found, {
-        onNone: () => Effect.fail(NotFound.make({ resource: id })),
-        onSome: (manifest) => Effect.succeed(wireOf(manifest)),
-      }),
-    );
-
   const create: Shape["create"] = Effect.fn("SystemBackups.create")(function* (principal) {
     return yield* store.withLock((writer) =>
       Effect.gen(function* () {
@@ -377,7 +368,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     Effect.asVoid,
   );
 
-  return SystemBackups.of({ list, latest, get, create, remove, runScheduled, schedule });
+  return SystemBackups.of({ list, latest, create, remove, runScheduled, schedule });
 });
 
 export const layer = (options: Options = {}) => Layer.effect(SystemBackups, make(options));

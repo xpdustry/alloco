@@ -47,7 +47,6 @@ import * as GatewayClaims from "#domains/GatewayClaims.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
 import * as NodeIdentity from "#domains/NodeIdentity.ts";
 import * as Commit from "#store/Commit.ts";
-import * as CommitHooks from "#store/CommitHooks.ts";
 import * as Failpoints from "#store/Failpoints.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import * as ReadDb from "#store/ReadDb.ts";
@@ -162,15 +161,6 @@ const Guard = Layer.unwrap(
   }),
 ).pipe(Layer.provide(HostLive));
 
-/** Bridges `store/` commits to `EventBus` at the composition root because `store/` cannot import `events/`. */
-const EventHooks = Layer.effect(
-  CommitHooks.CommitHooks,
-  Effect.gen(function* () {
-    const events = yield* EventBus.EventBus;
-    return CommitHooks.CommitHooks.of({ onEvents: events.publish });
-  }),
-);
-
 /** Opens and migrates SQLite, then verifies `master.key` against the database before anything listens. */
 const Store = Layer.unwrap(
   Effect.gen(function* () {
@@ -182,7 +172,6 @@ const Store = Layer.unwrap(
       Layer.provideMerge(ReadDb.layer),
       Layer.provideMerge(WriteDb.layer({ filename: path.join(dataDir, "alloco.db") })),
       Layer.provide(Failpoints.layer),
-      Layer.provide(EventHooks),
     );
   }),
 ).pipe(

@@ -437,7 +437,6 @@ const afterEnd = (
   verdict: Judged,
   memory: Supervision.Memory,
   now: Now,
-  policy: Supervision.Policy,
 ): After => {
   const close: Closing = {
     runId: run.runId,
@@ -465,7 +464,6 @@ const afterEnd = (
     memory,
     { ...lasted, lastedMs: verdict.exitedAt - run.startedAt },
     now.mono,
-    policy,
   );
   const restarts = rows.wanted === "running" && !rows.held;
   return {
@@ -482,7 +480,6 @@ interface Pass {
   readonly seen: ObservedContainer | null;
   readonly engine: Engine;
   readonly now: Now;
-  readonly policy: Supervision.Policy;
   readonly after: After;
   /** The running (or paused) container with the unit's name; `null` if none. */
   readonly running: ObservedContainer | null;
@@ -530,7 +527,7 @@ const sameAnswer = (a: ProbeAnswer | null, b: ProbeAnswer) =>
 /** A healthy run ends its unit's crash-loop alert: once, `healthyRunMs` after it was first seen. */
 const thriving = (pass: Pass, memory: Supervision.Memory) => {
   if (memory.healthy || memory.runSeen === null) return { healthy: false, memory, at: null };
-  const at = memory.runSeen.at + pass.policy.healthyRunMs;
+  const at = memory.runSeen.at + Supervision.POLICY.healthyRunMs;
   return at <= pass.now.mono
     ? { healthy: true, memory: { ...memory, healthy: true }, at: null }
     : { healthy: false, memory, at };
@@ -601,7 +598,7 @@ const changed = (rows: Rows, state: Events.UnitState, cause: string | null) =>
  * alloco spin.
  */
 const driftStop = (pass: Pass, row: Row, running: ObservedContainer): Plan => {
-  const pacing = Supervision.drifting(pass.after.memory, pass.now.mono, pass.policy);
+  const pacing = Supervision.drifting(pass.after.memory, pass.now.mono);
   if (pacing.stopAt > pass.now.mono) return plan(pass, row, { wakeAt: pacing.stopAt });
   return plan(pass, row, {
     action: { _tag: "stop", containerId: running.containerId },
@@ -796,16 +793,15 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
 
 /**
  * How the next start gets its container. A crash restart reuses the existing one, unless its
- * configuration changed and the policy says `fresh`. Every other start creates the container
+ * configuration changed. Every other start creates the container
  * from the desired spec.
  */
 const restartOf = (pass: Pass) => {
   const { after } = pass;
   const crashed = after.lastRun?.cause === "crash" || after.lastRun?.cause === "after OOM";
-  const fresh = pass.rows.configPending && pass.policy.crashRestartWithPendingConfig === "fresh";
   const again = crashed && after.memory.streak > 0;
   // A container bound to the old managed directory must be recreated even on a crash.
-  const reuse = again && !fresh && pass.seen?.staleManagedBind !== true;
+  const reuse = again && !pass.rows.configPending && pass.seen?.staleManagedBind !== true;
   return { reuse, applies: again && !reuse && pass.rows.configPending };
 };
 
@@ -937,7 +933,6 @@ export const decide = (
   engine: Engine,
   memory: Supervision.Memory,
   now: Now,
-  policy: Supervision.Policy = Supervision.POLICY,
 ): Plan => {
   const running = seen?.running === true ? seen : null;
   const open = rows.openRun;
@@ -950,9 +945,9 @@ export const decide = (
   if (open !== null && !recorded) {
     const verdict = judge(endOf(open, seen, memory), rows.intent, engine, memory, now);
     if (verdict._tag === "wait") return awaitingDie(verdict.memory, now);
-    after = afterEnd(rows, open, verdict, memory, now, policy);
+    after = afterEnd(rows, open, verdict, memory, now);
   }
-  const pass: Pass = { rows, seen, engine, now, policy, after, running, recorded };
+  const pass: Pass = { rows, seen, engine, now, after, running, recorded };
   for (const row of ROWS) {
     const decided = row === "start" ? start(pass) : TABLE[row](pass);
     if (decided !== null) return settled(asked(decided, pass), rows);

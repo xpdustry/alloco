@@ -895,11 +895,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
 
           yield* commits.commit(Effect.as(Locks.releaseForOperation(first), { result: undefined }));
           yield* take(second, [Locks.unitLock(lobby), Locks.volumeLock(volume)]);
-          const readDb = yield* ReadDb;
-          yield* expect(readDb.read(Locks.listForOperation(second)), [
-            Locks.unitLock(lobby),
-            Locks.volumeLock(volume),
-          ]);
+          yield* expect(held, [Locks.unitLock(lobby), Locks.volumeLock(volume)]);
           yield* take(first, [Locks.nodeBuildsLock]);
           const building = yield* Effect.flip(take(second, [Locks.nodeBuildsLock]));
           assert.deepStrictEqual(building._tag === "OperationBusy" ? building.locks : [], [

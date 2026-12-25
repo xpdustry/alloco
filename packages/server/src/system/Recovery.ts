@@ -4,6 +4,7 @@
  * or a live node.
  */
 import { Access, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -21,7 +22,6 @@ import { appendNodeHistory } from "#access/PeopleService.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Commit from "#store/Commit.ts";
-import * as CommitHooks from "#store/CommitHooks.ts";
 import * as Failpoints from "#store/Failpoints.ts";
 import * as IdCounter from "#store/IdCounter.ts";
 import * as KeyRing from "#store/KeyRing.ts";
@@ -49,12 +49,12 @@ class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRef
   }
 }
 
-export const refuse = (detail: string) => RecoveryRefused.make({ detail });
+const refuse = (detail: string) => RecoveryRefused.make({ detail });
 
 const { ASIDE, DATABASE, KEY_FILE, SIDECARS, STAGED } = Preflight;
 
 /** Holds `updater.lock`: no update, install or recovery runs alongside. */
-export const holdUpdater = (dataDir: string) =>
+const holdUpdater = (dataDir: string) =>
   holdUpdaterLock(dataDir).pipe(
     Effect.catchTags({
       LockHeld: () =>
@@ -81,7 +81,7 @@ const exclusively = (dataDir: string) => Effect.andThen(holdUpdater(dataDir), ho
  * Refuses while `update.json` records an update not yet settled: its rollback would put the
  * pre-update database back over the change. Called with `updater.lock` held, so no updater runs.
  */
-export const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
+const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
   dataDir: string,
 ) {
   const file = `${dataDir}/update.json`;
@@ -99,14 +99,14 @@ export const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")
 });
 
 /** Builds an offline store layer with no event publishers attached. */
-export const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
+const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
   Credentials.layer({ passwordHash }).pipe(
     Layer.provideMerge(KeyRing.layer({ path: `${dataDir}/${KEY_FILE}`, readOnly: true })),
     Layer.provideMerge(Commit.layer),
     Layer.provideMerge(ReadDb.layer),
     Layer.provideMerge(WriteDbLayer.layer({ filename: `${dataDir}/${DATABASE}` })),
     Layer.provide(Failpoints.layer),
-    Layer.provide(CommitHooks.layer),
+    Layer.provide(EventBus.layer()),
   );
 
 const InstallationRow = Schema.Struct({ id: Schema.String });
@@ -123,10 +123,7 @@ const installationOf = ReadSql.use(
  * nothing else looked at, so the gap unless `ids.next` already holds it unchecked. The next boot
  * looks at the engine and the folders.
  */
-export const countOffline = Effect.fn("Recovery.countOffline")(function* (
-  dataDir: string,
-  sql: Query,
-) {
+const countOffline = Effect.fn("Recovery.countOffline")(function* (dataDir: string, sql: Query) {
   const inDb = <A, E>(statement: Effect.Effect<A, E, ReadSql>) =>
     Effect.provideService(statement, ReadSql, reader(sql));
   const installation = yield* inDb(installationOf);

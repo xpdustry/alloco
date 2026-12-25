@@ -115,11 +115,10 @@ export class ConsoleBroker extends Context.Service<ConsoleBroker, Shape>()(
 export interface Options extends Omit<Ring.RingOptions, "dir"> {
   readonly consoleDir: string;
   readonly fanOutCapacity?: number;
-  readonly writeTimeoutMs?: number;
 }
 
 const DEFAULT_FAN_OUT = 1024;
-const DEFAULT_WRITE_TIMEOUT_MS = 10_000;
+const WRITE_TIMEOUT = Duration.seconds(10);
 const OUTPUT_STREAMS = new Set<Ring.LineStream>(["stdout", "stderr"]);
 
 interface RunSpan {
@@ -162,7 +161,6 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
   const spans = new Map<string, Array<RunSpan>>();
   const spanChanges = yield* PubSub.unbounded<RunLines>();
   const capacity = options.fanOutCapacity ?? DEFAULT_FAN_OUT;
-  const writeTimeout = Duration.millis(options.writeTimeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS);
 
   const stateOf = Effect.fnUntraced(function* (unitId: string) {
     const known = units.get(unitId);
@@ -439,12 +437,12 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
           yield* run.session.write(encoder.encode(`${text}\n`)).pipe(
             Effect.mapError((error) => ConsoleWriteFailed.make({ unitId, detail: error.message })),
             Effect.timeoutOrElse({
-              duration: writeTimeout,
+              duration: WRITE_TIMEOUT,
               orElse: () =>
                 Effect.fail(
                   ConsoleWriteFailed.make({
                     unitId,
-                    detail: `the server did not read its stdin within ${Duration.format(writeTimeout)}`,
+                    detail: `the server did not read its stdin within ${Duration.format(WRITE_TIMEOUT)}`,
                   }),
                 ),
             }),

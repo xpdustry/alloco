@@ -4,7 +4,6 @@ import * as DateTime from "effect/DateTime";
 
 import { checkArchiveName, submitLabel } from "./archiveNaming.ts";
 import {
-  filterEntries,
   isSameEntry,
   nextSort,
   relist,
@@ -77,14 +76,6 @@ describe("fileListing", () => {
       [{ by: "size", descending: false }, { by: "size", descending: true }, null],
     );
     assert.deepStrictEqual(nextSort(down, "name"), { by: "name", descending: false });
-  });
-
-  it("filters by name and counts what stays hidden", () => {
-    const all = filterEntries(FOLDER, { filter: "", dotted: false });
-    assert.strictEqual(all.hidden, 1);
-    assert.lengthOf(all.shown, 3);
-    const found = filterEntries(FOLDER, { filter: " JAR", dotted: true });
-    assert.deepStrictEqual(namesOf(found.shown), ["a.jar"]);
   });
 
   it("selects and clears a range from the last row pressed", () => {

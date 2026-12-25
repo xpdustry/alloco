@@ -1,6 +1,5 @@
 /** Optional OTLP/HTTP JSON exporter for spans, metrics, and logs. Preserves existing stdout and file loggers. */
 import * as Arr from "effect/Array";
-import type * as Duration from "effect/Duration";
 import type { HttpClient } from "effect/http";
 import * as UrlParams from "effect/http/UrlParams";
 import * as Layer from "effect/Layer";
@@ -31,7 +30,6 @@ export interface Options {
   readonly instanceId: string;
   /** Exported as `host.name`, for people to tell nodes apart. */
   readonly nodeName: string;
-  readonly exportInterval?: Duration.Input | undefined;
   /** The node's minimum log level as it changes: exported log lines are gated by it too. */
   readonly level?: (() => LogLevel.LogLevel) | undefined;
 }
@@ -126,13 +124,6 @@ export const layer = (
         },
       },
       loggerMergeWithExisting: true,
-      ...(options.exportInterval === undefined
-        ? {}
-        : {
-            loggerExportInterval: options.exportInterval,
-            metricsExportInterval: options.exportInterval,
-            tracerExportInterval: options.exportInterval,
-          }),
     }).pipe(Layer.provide(OtlpSerialization.layerJson)),
     Layer.succeed(UrlParams.CurrentRedactedNames, SECRET_QUERY_PARAMS),
   ).pipe(

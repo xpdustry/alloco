@@ -1,12 +1,10 @@
-import { VERSION } from "@alloco/contract";
 import { Argument, CliError, Command, Flag } from "effect/cli";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Str from "effect/String";
 
-import { EXIT, type RecipeTestArgs } from "./Runner.ts";
+import type { RecipeTestArgs } from "./Runner.ts";
 
 // Names as recipes and servers take them (`Catalog.VariableKey`).
 const SET = /^(?<key>[A-Za-z_][A-Za-z0-9_]{0,127})=(?<value>.*)$/su;
@@ -74,35 +72,5 @@ export const testCommand = <E, R>(test: (args: RecipeTestArgs) => Effect.Effect<
   Command.make("test", flags, (parsed) => test(argsOf(parsed))).pipe(
     Command.withDescription(
       "Run a recipe's install steps on throwaway volumes, as root on a host with containerd",
-    ),
-  );
-
-const runWithVerdict = Effect.fn("RecipeCommand.runWithVerdict")(function* <
-  Name extends string,
-  Input,
-  ContextInput,
-  E,
-  R,
->(
-  argv: ReadonlyArray<string>,
-  build: (
-    record: (code: number) => Effect.Effect<void>,
-  ) => Command.Command<Name, Input, ContextInput, E, R>,
-) {
-  const verdict = yield* Ref.make<number>(EXIT.passed);
-  const command = build((code) => Ref.set(verdict, code));
-  return yield* Command.runWith(command, { version: VERSION })(argv).pipe(
-    Effect.flatMap(() => Ref.get(verdict)),
-    Effect.catchIf(CliError.isCliError, () => Effect.succeed(EXIT.invalid)),
-  );
-});
-
-export const run = <E, R>(
-  argv: ReadonlyArray<string>,
-  test: (args: RecipeTestArgs) => Effect.Effect<number, E, R>,
-) =>
-  runWithVerdict(argv, (record) =>
-    Command.make("alloco recipe").pipe(
-      Command.withSubcommands([testCommand((args) => Effect.flatMap(test(args), record))]),
     ),
   );

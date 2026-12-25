@@ -6,16 +6,13 @@ import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { fenced } from "@alloco/core/locks/TxScope.ts";
-import type { UserIds } from "@alloco/worker/PasswdUsers.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as PubSub from "effect/PubSub";
@@ -27,7 +24,6 @@ import { NodeArchitecture } from "../../host/Architecture.ts";
 import { Host } from "../../host/Host.ts";
 import * as HostLock from "../../host/HostLock.ts";
 import * as Native from "../../host/Native.ts";
-import type { QuotaUsage } from "../../host/Native.ts";
 import * as ProjectQuota from "../../host/ProjectQuota.ts";
 import { CgroupMetrics } from "../../net/CgroupMetrics.ts";
 import * as Names from "../../net/NetworkInterfaceNames.ts";
@@ -49,9 +45,8 @@ import {
   type EngineShape,
   type LiveMounter,
   type LiveResourceUpdate,
-  type PortBinding,
 } from "../EngineTypes.ts";
-import { createRefusal, tmpfsBodyOf } from "../Hardening.ts";
+import { createRefusal } from "../Hardening.ts";
 import { carries, isOwned, Label, type Labels } from "../Labels.ts";
 import { backendSpec } from "../VolumePresence.ts";
 import * as AppArmor from "./AppArmor.ts";
@@ -98,32 +93,6 @@ const EXECUTABLE = FileMode.of({
   group: { r: true, x: true },
   other: { r: true, x: true },
 });
-
-interface Shape extends EngineShape {
-  readonly version: Effect.Effect<string, EngineFailure>;
-  readonly resolveImage: (
-    ref: string,
-    auth?: Parameters<EngineShape["resolveImage"]>[1],
-    platform?: Registry.Platform,
-  ) => Effect.Effect<string, EngineFailure>;
-  readonly resolveUser: (ref: string, user: string) => Effect.Effect<UserIds, EngineFailure>;
-  /** What a container wrote to its root filesystem; `null` without a quota to count it. */
-  readonly rootfsUsage: (id: ContainerId) => Effect.Effect<QuotaUsage | null, EngineFailure>;
-  readonly closeStdin: (id: ContainerId) => Effect.Effect<void, EngineFailure>;
-  /**
-   * Sets the host ports that lead to a running container. `replaces` gives up its own in the same
-   * change, so every connection reaches one of the two.
-   */
-  readonly publishPorts: (
-    id: ContainerId,
-    ports: ReadonlyArray<PortBinding>,
-    options?: { readonly replaces?: ContainerId },
-  ) => Effect.Effect<void, EngineFailure>;
-}
-
-export class ContainerdEngine extends Context.Service<ContainerdEngine, Shape>()(
-  "alloco/engine/ContainerdEngine",
-) {}
 
 export interface Options {
   readonly installation: string;
@@ -199,10 +168,11 @@ const attributesOf = ({ container, created }: Pick<Found, "container" | "created
   image: created.image,
 });
 
-const make = Effect.fn("ContainerdEngine.make")(function* (
+export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   options: Options,
-  connection: Grpc.Connection,
+  connecting: Effect.Effect<Grpc.Connection, E, R>,
 ) {
+  const connection = yield* connecting;
   const { installation, engineDir, stateDir } = options;
   const owner = yield* Effect.scope;
   const fs = yield* FileSystem.FileSystem;
@@ -342,7 +312,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     }),
   );
 
-  const info: Shape["info"] = Effect.gen(function* () {
+  const info: EngineShape["info"] = Effect.gen(function* () {
     const facts = yield* HostFacts.read(fs);
     return { ...facts, serverVersion: yield* version, lsm };
   }).pipe(
@@ -409,7 +379,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
         });
   });
 
-  const createContainer: Shape["createContainer"] = Effect.fn("Engine.createContainer")(
+  const createContainer: EngineShape["createContainer"] = Effect.fn("Engine.createContainer")(
     function* (given) {
       const operation = "create container";
       const spec = yield* backendSpec(installation, given);
@@ -511,8 +481,6 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
                   : null,
               ports: resolved.ports,
               views: Arr.map(views, ({ key }) => key),
-              tmpfs: tmpfsBodyOf(resolved.tmpfs),
-              shmBytes: resolved.shmBytes,
               mounts: [
                 ...Arr.map(mounts, ({ name, source, target, readOnly }) => ({
                   type: name === null ? "bind" : "volume",
@@ -620,7 +588,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     return { ...seen, started };
   });
 
-  const inspectContainer: Shape["inspectContainer"] = Effect.fn("Engine.inspectContainer")(
+  const inspectContainer: EngineShape["inspectContainer"] = Effect.fn("Engine.inspectContainer")(
     function* (id) {
       const operation = "inspect container";
       const seen = yield* look(operation, id);
@@ -634,7 +602,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
       );
       const status = statusOf(process, started !== null);
       const running = isLive(process);
-      const { memory, cpu, pids } = oci.linux.resources;
+      const { memory, cpu } = oci.linux.resources;
       return {
         id,
         name: created.name,
@@ -666,10 +634,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
           memorySwap: memory.swap,
           cpuPeriod: cpu.period,
           cpuQuota: cpu.quota,
-          pidsLimit: pids.limit,
           restartPolicy: created.restart === "always" ? "always" : "no",
-          tmpfs: created.tmpfs,
-          shmSize: created.shmBytes,
         },
       } satisfies ContainerInspect;
     },
@@ -681,27 +646,27 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
       (answer) => new Map(Arr.map(answer.tasks, (process) => [process.id, process] as const)),
     );
 
-  const listContainers: Shape["listContainers"] = Effect.fn("Engine.listContainers")(function* (
-    labels = {},
-  ) {
-    const operation = "list containers";
-    const [all, running] = yield* Effect.all([owned(operation), processes(operation)], {
-      concurrency: "unbounded",
-    });
-    return Arr.map(
-      Arr.filter(all, ({ container }) => carries(container.labels, labels)),
-      ({ id, container, created }) => ({
-        id,
-        name: created.name,
-        image: created.image,
-        state: statusOf(
-          running.get(id) ?? null,
-          container.extensions[Records.STARTED] !== undefined,
-        ),
-        labels: container.labels,
-      }),
-    );
-  });
+  const listContainers: EngineShape["listContainers"] = Effect.fn("Engine.listContainers")(
+    function* (labels = {}) {
+      const operation = "list containers";
+      const [all, running] = yield* Effect.all([owned(operation), processes(operation)], {
+        concurrency: "unbounded",
+      });
+      return Arr.map(
+        Arr.filter(all, ({ container }) => carries(container.labels, labels)),
+        ({ id, container, created }) => ({
+          id,
+          name: created.name,
+          image: created.image,
+          state: statusOf(
+            running.get(id) ?? null,
+            container.extensions[Records.STARTED] !== undefined,
+          ),
+          labels: container.labels,
+        }),
+      );
+    },
+  );
 
   /** What someone else's container, such as one that `ctr run` made, has mounted. */
   const foreignMounts = (operation: string, container: Container) =>
@@ -714,7 +679,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
       })),
     );
 
-  const listLiveMounters: Shape["listLiveMounters"] = Effect.gen(function* () {
+  const listLiveMounters: EngineShape["listLiveMounters"] = Effect.gen(function* () {
     const operation = "list containers";
     const [all, running] = yield* Effect.all([stored(operation), processes(operation)], {
       concurrency: "unbounded",
@@ -877,7 +842,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
         )
       : Effect.void;
 
-  const startContainer: Shape["startContainer"] = Effect.fn("Engine.startContainer")(
+  const startContainer: EngineShape["startContainer"] = Effect.fn("Engine.startContainer")(
     function* (id) {
       const operation = "start container";
       const ask = askOf(operation, id);
@@ -927,7 +892,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
   const ended = (operation: string, id: string) =>
     exitOf(connection, { container_id: id }, askOf(operation, id));
 
-  const killContainer: Shape["killContainer"] = Effect.fn("Engine.killContainer")(function* (
+  const killContainer: EngineShape["killContainer"] = Effect.fn("Engine.killContainer")(function* (
     id,
     name = "KILL",
   ) {
@@ -956,7 +921,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     );
   });
 
-  const stopContainer: Shape["stopContainer"] = Effect.fn("Engine.stopContainer")(function* (
+  const stopContainer: EngineShape["stopContainer"] = Effect.fn("Engine.stopContainer")(function* (
     id,
     { timeoutSeconds = STOP_TIMEOUT_SECONDS } = {},
   ) {
@@ -986,87 +951,87 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     yield* publish(id, "stop");
   });
 
-  const removeContainer: Shape["removeContainer"] = Effect.fn("Engine.removeContainer")(function* (
-    id,
-    { force = false } = {},
-  ) {
-    const operation = "remove container";
-    yield* tasks.withKey(
-      id,
-      Effect.gen(function* () {
-        const found = yield* find(operation, id);
-        const { created } = found;
-        const process = yield* taskOf(operation, id);
-        if (force || !isLive(process)) yield* letEnd(operation, found);
-        if (isLive(process)) {
-          if (!force) {
-            return yield* EngineConflict.make({
-              operation,
-              detail: `Container ${id} is running. Stop it first.`,
-            });
+  const removeContainer: EngineShape["removeContainer"] = Effect.fn("Engine.removeContainer")(
+    function* (id, { force = false } = {}) {
+      const operation = "remove container";
+      yield* tasks.withKey(
+        id,
+        Effect.gen(function* () {
+          const found = yield* find(operation, id);
+          const { created } = found;
+          const process = yield* taskOf(operation, id);
+          if (force || !isLive(process)) yield* letEnd(operation, found);
+          if (isLive(process)) {
+            if (!force) {
+              return yield* EngineConflict.make({
+                operation,
+                detail: `Container ${id} is running. Stop it first.`,
+              });
+            }
+            yield* killNow(operation, id);
           }
-          yield* killNow(operation, id);
-        }
-        yield* probes.forget(id);
-        yield* deleteTask(operation, id);
-        yield* networks.disconnect(operation, id);
-        yield* consoles.remove(id);
-        yield* snapshots.remove(operation, id, created.projectId);
-        yield* Effect.forEach(created.views, (key) => snapshots.removeView(operation, key), {
-          concurrency: 1,
-          discard: true,
-        });
-        yield* logs.remove(id);
-        yield* etc.remove(operation, id);
-        yield* connection.call(Containers.Delete, { id }, askOf(operation, id));
-      }),
-    );
-  });
+          yield* probes.forget(id);
+          yield* deleteTask(operation, id);
+          yield* networks.disconnect(operation, id);
+          yield* consoles.remove(id);
+          yield* snapshots.remove(operation, id, created.projectId);
+          yield* Effect.forEach(created.views, (key) => snapshots.removeView(operation, key), {
+            concurrency: 1,
+            discard: true,
+          });
+          yield* logs.remove(id);
+          yield* etc.remove(operation, id);
+          yield* connection.call(Containers.Delete, { id }, askOf(operation, id));
+        }),
+      );
+    },
+  );
 
-  const updateContainer: Shape["updateContainer"] = Effect.fn("Engine.updateContainer")(function* (
-    id,
-    limits: LiveResourceUpdate,
-  ) {
-    const operation = "update container";
-    const ask = askOf(operation, id);
-    yield* tasks.withKey(
-      id,
-      Effect.gen(function* () {
-        const { container } = yield* find(operation, id);
-        const oci = yield* Records.spec.unpack(operation, container.spec);
-        const wanted = OciSpec.resourcesOf(Policy.limitsOf(limits));
-        const process = yield* taskOf(operation, id);
-        if (isLive(process)) {
-          const resources = yield* Records.resources.pack(operation, wanted);
-          yield* connection.call(Tasks.Update, { container_id: id, resources }, ask);
-        }
-        const spec = yield* Records.spec.pack(operation, {
-          ...oci,
-          linux: { ...oci.linux, resources: { ...oci.linux.resources, ...wanted } },
-        });
-        yield* connection.call(
-          Containers.Update,
-          { container: { id, spec }, update_mask: { paths: ["spec"] } },
-          ask,
-        );
-      }),
-    );
-  });
+  const updateContainer: EngineShape["updateContainer"] = Effect.fn("Engine.updateContainer")(
+    function* (id, limits: LiveResourceUpdate) {
+      const operation = "update container";
+      const ask = askOf(operation, id);
+      yield* tasks.withKey(
+        id,
+        Effect.gen(function* () {
+          const { container } = yield* find(operation, id);
+          const oci = yield* Records.spec.unpack(operation, container.spec);
+          const wanted = OciSpec.resourcesOf(Policy.limitsOf(limits));
+          const process = yield* taskOf(operation, id);
+          if (isLive(process)) {
+            const resources = yield* Records.resources.pack(operation, wanted);
+            yield* connection.call(Tasks.Update, { container_id: id, resources }, ask);
+          }
+          const spec = yield* Records.spec.pack(operation, {
+            ...oci,
+            linux: { ...oci.linux, resources: { ...oci.linux.resources, ...wanted } },
+          });
+          yield* connection.call(
+            Containers.Update,
+            { container: { id, spec }, update_mask: { paths: ["spec"] } },
+            ask,
+          );
+        }),
+      );
+    },
+  );
 
-  const waitContainer: Shape["waitContainer"] = Effect.fn("Engine.waitContainer")(function* (id) {
-    const operation = "wait container";
-    yield* find(operation, id);
-    const process = yield* taskOf(operation, id);
-    if (!isLive(process)) {
-      const { state } = yield* inspectContainer(id);
-      return { exitCode: state.exitCode };
-    }
-    const exitCode = yield* ended(operation, id);
-    yield* disconnectEnded(operation, id);
-    return { exitCode };
-  });
+  const waitContainer: EngineShape["waitContainer"] = Effect.fn("Engine.waitContainer")(
+    function* (id) {
+      const operation = "wait container";
+      yield* find(operation, id);
+      const process = yield* taskOf(operation, id);
+      if (!isLive(process)) {
+        const { state } = yield* inspectContainer(id);
+        return { exitCode: state.exitCode };
+      }
+      const exitCode = yield* ended(operation, id);
+      yield* disconnectEnded(operation, id);
+      return { exitCode };
+    },
+  );
 
-  const pauseContainer: Shape["pauseContainer"] = Effect.fn("Engine.pauseContainer")(
+  const pauseContainer: EngineShape["pauseContainer"] = Effect.fn("Engine.pauseContainer")(
     function* (id) {
       const operation = "pause container";
       yield* find(operation, id);
@@ -1081,7 +1046,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     },
   );
 
-  const unpauseContainer: Shape["unpauseContainer"] = Effect.fn("Engine.unpauseContainer")(
+  const unpauseContainer: EngineShape["unpauseContainer"] = Effect.fn("Engine.unpauseContainer")(
     function* (id) {
       const operation = "unpause container";
       yield* find(operation, id);
@@ -1093,7 +1058,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     },
   );
 
-  const stats: Shape["stats"] = Effect.fn("Engine.stats")(function* (id) {
+  const stats: EngineShape["stats"] = Effect.fn("Engine.stats")(function* (id) {
     const operation = "stats";
     yield* find(operation, id);
     const target = { cgroupPath: Cgroups.containerPath(id), veth: Names.vethOf(installation, id) };
@@ -1111,9 +1076,9 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     };
   });
 
-  const traffic: Shape["traffic"] = (id) => metrics.traffic(Names.vethOf(installation, id));
+  const traffic: EngineShape["traffic"] = (id) => metrics.traffic(Names.vethOf(installation, id));
 
-  const attach: Shape["attach"] = Effect.fn("Engine.attach")(function* (id) {
+  const attach: EngineShape["attach"] = Effect.fn("Engine.attach")(function* (id) {
     const operation = "attach";
     return yield* tasks.withKey(
       id,
@@ -1152,7 +1117,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     if (isLive(process) && settings !== null) yield* consoles.adopt(id, settings);
   });
 
-  const readLogs: Shape["logs"] = (id, given = {}) =>
+  const readLogs: EngineShape["logs"] = (id, given = {}) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const operation = "logs";
@@ -1166,48 +1131,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
       }),
     );
 
-  const publishPorts: Shape["publishPorts"] = Effect.fn("Engine.publishPorts")(function* (
-    id,
-    ports,
-    { replaces } = {},
-  ) {
-    const operation = "publish ports";
-    const assign = Effect.fnUntraced(function* (
-      { id: container, created }: Found,
-      given: ReadonlyArray<PortBinding>,
-    ) {
-      const packed = yield* Records.created.pack(operation, { ...created, ports: given });
-      yield* connection.call(
-        Containers.Update,
-        {
-          container: { id: container, extensions: { [Records.CREATED]: packed } },
-          update_mask: { paths: [`extensions.${Records.CREATED}`] },
-        },
-        askOf(operation, container),
-      );
-    });
-    yield* tasks.withKeys(
-      replaces === undefined ? [id] : [id, replaces],
-      Effect.gen(function* () {
-        const found = yield* find(operation, id);
-        const replaced = replaces === undefined ? null : yield* find(operation, replaces);
-        yield* requireLive(operation, id);
-        yield* networks.publish(operation, id, ports, replaces);
-        yield* assign(found, ports);
-        if (replaced !== null) yield* assign(replaced, []);
-      }),
-    );
-  });
-
-  const closeStdin: Shape["closeStdin"] = Effect.fn("Engine.closeStdin")(function* (id) {
-    const operation = "close stdin";
-    yield* find(operation, id);
-    yield* requireLive(operation, id);
-    yield* consoles.closeStdin(id);
-    yield* connection.call(Tasks.CloseIO, { container_id: id, stdin: true }, askOf(operation, id));
-  });
-
-  const exec: Shape["exec"] = Effect.fn("Engine.exec")(function* (id, command) {
+  const exec: EngineShape["exec"] = Effect.fn("Engine.exec")(function* (id, command) {
     const operation = "exec";
     const found = yield* find(operation, id);
     const task = yield* requireLive(operation, id);
@@ -1285,9 +1209,8 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     Background.forkScoped,
   );
 
-  return ContainerdEngine.of({
+  return {
     installation,
-    version,
     ping,
     info,
     events,
@@ -1306,11 +1229,6 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     removeImage: images.removeImage,
     listImages: images.listImages,
     listImageTags: images.listImageTags,
-    resolveUser: Effect.fn("Engine.resolveUser")(function* (ref, user) {
-      const operation = "resolve user";
-      const { chainId } = yield* images.resolve(operation, ref);
-      return yield* snapshots.imageUser(operation, { chainId, user });
-    }),
     createContainer: fenced("Engine.createContainer", createContainer),
     inspectContainer,
     listContainers,
@@ -1326,22 +1244,7 @@ const make = Effect.fn("ContainerdEngine.make")(function* (
     stats,
     traffic,
     logs: readLogs,
-    publishPorts,
     attach,
-    closeStdin,
     exec,
-    rootfsUsage: Effect.fn("Engine.rootfsUsage")(function* (id) {
-      const operation = "root filesystem usage";
-      const { created } = yield* find(operation, id);
-      return created.projectId === null
-        ? null
-        : yield* snapshots.usage(operation, id, created.projectId);
-    }),
-  });
+  } satisfies EngineShape;
 });
-
-export const layer = <E, R>(options: Options, connect: Effect.Effect<Grpc.Connection, E, R>) =>
-  Layer.effect(
-    ContainerdEngine,
-    Effect.flatMap(connect, (connection) => make(options, connection)),
-  );

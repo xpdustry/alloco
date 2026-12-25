@@ -282,15 +282,6 @@ export const Tasks = {
     }),
     Empty,
   ),
-  CloseIO: tasks(
-    "CloseIO",
-    Pb.message(`${TASKS}.CloseIORequest`, {
-      container_id: Pb.string(1),
-      exec_id: Pb.string(2),
-      stdin: Pb.bool(3),
-    }),
-    Empty,
-  ),
   Pause: tasks("Pause", TaskKey, Empty),
   Resume: tasks("Resume", TaskKey, Empty),
   Update: tasks(

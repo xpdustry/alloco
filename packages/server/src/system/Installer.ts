@@ -59,7 +59,6 @@ export interface InstallOptions {
   readonly contained: boolean;
   readonly containerdSocket: string;
   readonly owner: { readonly uid: HostUid; readonly gid: HostGid };
-  readonly healthDeadline?: Duration.Duration | undefined;
   readonly pollEvery?: Duration.Duration | undefined;
 }
 
@@ -88,7 +87,7 @@ const TITLE_LABEL = "org.opencontainers.image.title";
 const VERSION_LABEL = "org.opencontainers.image.version";
 const MAX_LAUNCH_BYTES = 1024 * 1024;
 const MAX_BOOTSTRAP_BYTES = 1024;
-const DEFAULT_HEALTH_DEADLINE = Duration.seconds(90);
+const HEALTH_DEADLINE = Duration.seconds(90);
 const DEFAULT_POLL = Duration.seconds(2);
 
 interface Run extends InstallOptions {
@@ -640,8 +639,7 @@ const bootstrapCodeOf = Effect.fn("Installer.bootstrapCodeOf")(function* (run: R
 });
 
 const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed: Placed) {
-  const within = run.healthDeadline ?? DEFAULT_HEALTH_DEADLINE;
-  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(within);
+  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(HEALTH_DEADLINE);
   let seen = "it never answered";
   yield* say("waiting for the node to answer ready");
   // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
@@ -655,7 +653,7 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
     yield* Effect.sleep(run.pollEvery ?? DEFAULT_POLL);
   }
   return yield* refuse(
-    `The node is not ready after ${Duration.format(within)} (${seen}). Check \`${run.layout.helper} logs ${run.name}\`.`,
+    `The node is not ready after ${Duration.format(HEALTH_DEADLINE)} (${seen}). Check \`${run.layout.helper} logs ${run.name}\`.`,
   );
 });
 

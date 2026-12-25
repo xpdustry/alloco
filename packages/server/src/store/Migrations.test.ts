@@ -53,7 +53,7 @@ const ddlOf = (file: string) =>
   );
 
 /**
- * Rows only migration 1's tables are sure to have: kept valid for the oldest migration set
+ * Rows only the baseline's tables are sure to have: kept valid for the oldest migration set
  * still tested. A row each migration must carry forward untouched.
  */
 const SEED = [
@@ -98,7 +98,7 @@ const rowCounts = (file: string) =>
 
 layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
   it.effect.each(STARTS)(
-    "migrates the database migrations 1 to %i built, with its data, to the current schema",
+    "migrates the database that the migrations up to %i built, with its data, to the current schema",
     (id) =>
       Effect.gen(function* () {
         const directory = yield* TestStore.dataDir;

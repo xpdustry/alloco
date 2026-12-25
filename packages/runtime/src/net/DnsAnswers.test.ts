@@ -21,12 +21,13 @@ const endpoints = Result.getOrThrow(
       on: string,
       extra: Partial<Topology.EndpointSpec> = {},
     ) =>
-      Topology.attach(
-        from,
-        "test",
-        { container, network: on, name: container, egress: "internet", ...extra },
-        null,
-      );
+      Topology.attach(from, "test", {
+        container,
+        network: on,
+        name: container,
+        egress: "internet",
+        ...extra,
+      });
     const red = yield* network(Topology.empty, "red", "10.42.1.0/24", "fd0a:42:0:1::/64");
     const blue = yield* network(red.topology, "blue", "10.42.2.0/24", null);
     const web = yield* attach(blue.topology, "web", "red", { aliases: ["www"] });

@@ -58,7 +58,6 @@ import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as Volumes from "#storage/VolumeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import * as CommitHooks from "#store/CommitHooks.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
@@ -312,11 +311,6 @@ const machineFor = Effect.fn("machineFor")(function* (
   return { machine: found, loggers: new Set([recorder]) };
 });
 
-const toRing = Layer.effect(
-  CommitHooks.CommitHooks,
-  Effect.map(EventBus.EventBus, (bus) => CommitHooks.CommitHooks.of({ onEvents: bus.publish })),
-);
-
 // Local-only sweeps never touch S3, so stub HTTP to avoid an agent per boot.
 const noHttp = Layer.succeed(
   HttpClient.HttpClient,
@@ -398,7 +392,7 @@ const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Defer
         Effect.map(CommitCoordinator, (commits) => crash.wrap("commit", commits)),
       ),
     ),
-    Layer.provideMerge(TestStore.database(directory, toRing.pipe(Layer.provide(ring)))),
+    Layer.provideMerge(TestStore.database(directory, ring)),
     Layer.provideMerge(ring),
     Layer.provideMerge(Layer.succeedContext(counted)),
     Layer.provideMerge(silent),

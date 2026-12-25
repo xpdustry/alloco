@@ -11,7 +11,7 @@ import * as BunPath from "@effect/platform-bun/BunPath";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import { CliOutput } from "effect/cli";
+import { CliError, CliOutput, Command } from "effect/cli";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -81,12 +81,18 @@ const invoke = Effect.fn("invoke")(function* (
         }
       }),
   };
-  const code = yield* RecipeCommand.run(argv, (parsed) =>
-    Effect.sync(() => {
-      args = parsed;
-      return VERDICT;
-    }),
-  ).pipe(
+  const recipe = Command.make("alloco recipe").pipe(
+    Command.withSubcommands([
+      RecipeCommand.testCommand((parsed) =>
+        Effect.sync(() => {
+          args = parsed;
+        }),
+      ),
+    ]),
+  );
+  const code = yield* Command.runWith(recipe, { version: "test" })(argv).pipe(
+    Effect.as(Runner.EXIT.passed),
+    Effect.catchIf(CliError.isCliError, () => Effect.succeed(Runner.EXIT.invalid)),
     Effect.provide([
       BunServices.layer,
       CliOutput.layerPresenter(presenter),
@@ -97,8 +103,6 @@ const invoke = Effect.fn("invoke")(function* (
   return invocation;
 });
 
-/** What a handed-over run returns, apart from every exit code alloco gives. */
-const VERDICT = 7;
 const IMAGE = { ALLOCO_IMAGE: "alloco:1" };
 
 const refusal = Effect.fn("refusal")(function* (
@@ -112,7 +116,7 @@ const refusal = Effect.fn("refusal")(function* (
 });
 
 describe("recipes/cli/RecipeCommand", () => {
-  it.effect("parses every flag, in both spellings, and returns the run's verdict", () =>
+  it.effect("parses every flag, in both spellings", () =>
     Effect.gen(function* () {
       const invocation = yield* invoke([
         "test",
@@ -130,7 +134,7 @@ describe("recipes/cli/RecipeCommand", () => {
         "--socket",
         "/run/containerd/containerd.sock",
       ]);
-      assert.strictEqual(invocation.code, VERDICT);
+      assert.strictEqual(invocation.code, Runner.EXIT.passed);
       assert.deepStrictEqual(invocation.args, {
         recipePath: "/work/paper.yaml",
         sets: { MC_VERSION: "1.21.4", MOTD: "a=b c", database__client: "mysql" },

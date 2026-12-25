@@ -400,7 +400,7 @@ describe("units/reconciler/Decisions table", () => {
     assert.isNull(crashed.state, "a crash restart keeps saying why");
   });
 
-  it("start: a crash restart with its configuration changed since, as the policy says", () => {
+  it("start: a crash restart applies a configuration changed since", () => {
     const pending = rows({
       openRun: null,
       state: "starting",
@@ -410,16 +410,7 @@ describe("units/reconciler/Decisions table", () => {
     });
     const memory = { ...GRANTED, streak: 1, due: NOW.mono };
     const applied = decide(pending, exited(1), memory);
-    assert.deepStrictEqual(
-      applied.action,
-      { _tag: "start", reuse: false, applies: true },
-      "fresh, applying the saved changes, by default",
-    );
-    const reused = Decisions.decide(pending, exited(1), WATCHING, memory, NOW, {
-      ...Supervision.POLICY,
-      crashRestartWithPendingConfig: "reuse",
-    });
-    assert.deepStrictEqual(reused.action, { _tag: "start", reuse: true, applies: false });
+    assert.deepStrictEqual(applied.action, { _tag: "start", reuse: false, applies: true });
     const migrated = decide(
       { ...pending, configPending: false },
       { ...exited(1), staleManagedBind: true },
@@ -466,10 +457,7 @@ describe("units/reconciler/Decisions table", () => {
     const fresh = decide(crashed, exited(1), memory);
     assert.deepStrictEqual(fresh.action, { _tag: "start", reuse: false, applies: true });
     assert.strictEqual(fresh.memory.readyBy, NOW.mono + LONGER);
-    const reused = Decisions.decide(crashed, exited(1), WATCHING, memory, NOW, {
-      ...Supervision.POLICY,
-      crashRestartWithPendingConfig: "reuse",
-    });
+    const reused = decide({ ...crashed, configPending: false }, exited(1), memory);
     assert.deepStrictEqual(reused.action, { _tag: "start", reuse: true, applies: false });
     assert.strictEqual(
       reused.memory.readyBy,

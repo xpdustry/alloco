@@ -15,19 +15,16 @@ type Operation =
   | "closeBridge"
   | "connect"
   | "raise"
-  | "removeNamespace"
   | "enforce"
   | "forgetAddress"
-  | "forgetPublication"
   | "serve";
 
 type Enforced = Pick<Topology.Topology, "networks" | "endpoints">;
 
 interface Shape {
-  /** Every change, oldest first: `connect av-…`, `enforce`, `forgetPublication 10.42.1.2 udp/27015`. */
+  /** Every change, oldest first: `connect av-…`, `enforce`, `forgetAddress 10.42.1.2`. */
   readonly journal: Effect.Effect<ReadonlyArray<string>>;
   readonly links: Effect.Effect<ReadonlySet<string>>;
-  readonly namespaces: Effect.Effect<ReadonlySet<string>>;
   readonly enforced: Effect.Effect<Enforced | undefined>;
   readonly listeners: Effect.Effect<ReadonlyArray<Listener>>;
   readonly relayed: Effect.Effect<ReadonlyArray<Route>>;
@@ -47,7 +44,6 @@ export class FakeKernelControl extends Context.Service<FakeKernelControl, Shape>
 const make = Effect.sync(() => {
   const journal: Array<string> = [];
   const links = new Set<string>();
-  const namespaces = new Set<string>();
   const failing = new Map<Operation, number>();
   const crashing = new Set<Operation>();
   let crashed = false;
@@ -106,11 +102,7 @@ const make = Effect.sync(() => {
         `/run/alloco-fake/${bridge}/resolv.conf`,
       ),
     closeBridge: ({ bridge }) => recorded("closeBridge", bridge, () => links.delete(bridge)),
-    connect: ({ veth }, _network, namespace) =>
-      recorded("connect", veth, () => {
-        links.add(veth);
-        if (namespace._tag === "Named") namespaces.add(namespace.name);
-      }),
+    connect: ({ veth }) => recorded("connect", veth, () => links.add(veth)),
     raise: (names) =>
       Effect.suspend(() => {
         for (const name of names) if (ending.delete(name)) links.delete(name);
@@ -119,7 +111,6 @@ const make = Effect.sync(() => {
           ? recorded("raise", names.join(" "), () => undefined)
           : NetworkCommandFailed.make({ command: `raise ${gone}`, exitCode: 1, detail: "missing" });
       }),
-    removeNamespace: (name) => recorded("removeNamespace", name, () => namespaces.delete(name)),
     enforce: ({ networks, endpoints }) =>
       recorded("enforce", "", () => {
         enforced = { networks, endpoints };
@@ -127,8 +118,6 @@ const make = Effect.sync(() => {
     intact: ({ networks, endpoints }) =>
       Effect.sync(() => enforced?.networks === networks && enforced.endpoints === endpoints),
     forgetAddress: (address) => recorded("forgetAddress", address, () => undefined),
-    forgetPublication: (address, { protocol, hostPort }) =>
-      recorded("forgetPublication", `${address} ${protocol}/${hostPort}`, () => undefined),
   });
 
   const dns = DnsServer.of({
@@ -156,7 +145,6 @@ const make = Effect.sync(() => {
   const control = FakeKernelControl.of({
     journal: Effect.sync(() => [...journal]),
     links: Effect.sync(() => new Set(links)),
-    namespaces: Effect.sync(() => new Set(namespaces)),
     enforced: Effect.sync(() => enforced),
     listeners: Effect.sync(() => [...listeners.values()]),
     relayed: Effect.sync(() => relayed),

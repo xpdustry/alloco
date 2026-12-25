@@ -13,7 +13,6 @@ import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import type { Tx } from "#store/WriteSql.ts";
 
-import type { Options } from "../UnitReconciler.ts";
 import * as Decisions from "./Decisions.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
 import * as StartQueue from "./StartQueue.ts";
@@ -34,18 +33,14 @@ export const now = Clock.clockWith((clock) =>
 );
 
 interface ReconcilerStateDependencies {
-  readonly options: Options;
   readonly wake: (unitId: Ids.UnitId) => Effect.Effect<void>;
 }
 
 export const makeReconcilerState = Effect.fnUntraced(function* ({
-  options,
   wake,
 }: ReconcilerStateDependencies) {
   const readDb = yield* ReadDb;
   const commits = yield* CommitCoordinator;
-
-  const policy: Supervision.Policy = { ...Supervision.POLICY, ...options.policy };
 
   const activity = yield* PubSub.unbounded<Activity>();
 
@@ -208,7 +203,6 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
     tell,
     memories,
     memoryOf,
-    policy,
     admittedRuns,
     startedBy,
     recordFor,

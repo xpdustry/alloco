@@ -296,8 +296,8 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         assert.lengthOf(left, 0);
         const gone = yield* Effect.exit(backups.remove(world.admin, backup.id));
         assert.isTrue(Exit.isFailure(gone));
-        const missing = yield* Effect.flip(backups.get(backup.id));
-        assert.strictEqual(missing._tag, "NotFound");
+        const listed = yield* backups.list(world.admin);
+        assert.isEmpty(listed);
       }),
     ),
   );
@@ -658,10 +658,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
         );
-        const stopped = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.stop),
-        );
-        assert.strictEqual(stopped.state, "stopped");
+        yield* engine.stopContainer((yield* gatewayContainer).id);
         const restarted = yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
         );
@@ -687,6 +684,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
   it.effect("starts a stopped gateway again after a reboot emptied its socket directory", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
+        const engine = yield* Engine;
         const fs = yield* FileSystem.FileSystem;
         const dir = yield* TestStore.dataDir;
         const managed = managedIn(dir);
@@ -694,7 +692,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
         );
-        yield* managed(Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.stop));
+        yield* engine.stopContainer((yield* gatewayContainer).id);
         // `/run` is a tmpfs: the directory the engine binds is gone after a reboot.
         yield* fs.remove(socketDir, { recursive: true });
         const restarted = yield* managed(
@@ -705,7 +703,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         assert.strictEqual(remade.mode & 0o777, 0o700);
 
         // One made by someone else, readable by all, is made private again.
-        yield* managed(Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.stop));
+        yield* engine.stopContainer((yield* gatewayContainer).id);
         yield* fs.chmod(socketDir, 0o755);
         yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
@@ -830,21 +828,6 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
     ),
   );
 
-  it.effect("leaves a gateway alloco stopped alone until asked to run it", () =>
-    TestLifecycle.world(() =>
-      Effect.gen(function* () {
-        const caddyContainer = yield* CaddyContainer;
-        yield* comesBackAfter(caddyContainer.keepRunning);
-        const stopped = yield* caddyContainer.stop;
-        assert.strictEqual(stopped.state, "stopped");
-        yield* TestClock.adjust("1 minute");
-        const still = yield* caddyContainer.status;
-        assert.strictEqual(still.state, "stopped");
-        yield* comesBackAfter(caddyContainer.ensureRunning.pipe(Effect.asVoid));
-      }).pipe(Effect.scoped, managed),
-    ),
-  );
-
   it.effect("watches the gateway before its first heal", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
@@ -862,7 +845,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
     ),
   );
 
-  it.effect("heals a gateway that ends without a death the watch hears, unless stopped", () =>
+  it.effect("heals a gateway that ends without a death the watch hears", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
         const caddyContainer = yield* CaddyContainer;
@@ -874,13 +857,6 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         );
         const same = yield* gatewayContainer;
         assert.strictEqual(same.id, id);
-
-        yield* caddyContainer.stop;
-        yield* caddyContainer.ensureRunning.pipe(Effect.andThen(caddyContainer.stop));
-        yield* control.exitUnseen(id).pipe(Effect.ignore);
-        yield* TestClock.adjust("2 minutes");
-        const still = yield* caddyContainer.status;
-        assert.strictEqual(still.state, "stopped");
       }).pipe(Effect.scoped, managed),
     ),
   );

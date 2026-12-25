@@ -50,7 +50,6 @@ interface Shape {
   /** Runs a lightweight reconciler sweep and resolves once a pass finishes after this call. */
   readonly reconcile: Effect.Effect<void>;
   readonly passes: Effect.Effect<number>;
-  readonly reconciles: Effect.Effect<number>;
   /**
    * Starts periodic engine pings, event-stream drop recovery (with exponential backoff) and
    * periodic reconciliations for the lifetime of the scope.
@@ -62,16 +61,12 @@ export class EngineWatcher extends Context.Service<EngineWatcher, Shape>()(
   "alloco/units/EngineWatcher",
 ) {}
 
-export interface Options {
-  readonly pollIntervalMs?: number;
-  /** Initial backoff when the events stream repeatedly drops right after recovery, preventing spin loops. */
-  readonly eventsBackoffBaseMs?: number;
-  readonly eventsBackoffMaxMs?: number;
-  /** Duration or event delivery after which the events stream is considered healthy and resets backoff. */
-  readonly eventsHealthyMs?: number;
-  readonly reconcileEveryMs?: number;
-}
-
+const POLL_EVERY = Duration.seconds(5);
+const RECONCILE_EVERY = Duration.seconds(30);
+/** Backoff when the events stream keeps dropping right after it recovers. */
+const EVENTS_BACKOFF_MS = { base: 1000, max: 60_000 } as const;
+/** How long the events stream stays open before its backoff resets. */
+const EVENTS_HEALTHY_MS = 60_000;
 /** Node probe cadence while the engine is online (must stay below `STALE_AFTER_MS`). */
 const HEALTH_EVERY_MS = 15 * 60_000;
 /**
@@ -80,7 +75,7 @@ const HEALTH_EVERY_MS = 15 * 60_000;
  */
 const HEALTH_DEGRADED_EVERY_MS = 60_000;
 
-const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
+const make = Effect.fn("EngineWatcher.make")(function* () {
   const engine = yield* Engine;
   const host = yield* Host;
   const probe = yield* NodeProbe;
@@ -93,15 +88,9 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
   const logger = yield* Logger;
   const status = yield* Ref.make<EngineStatus>("offline");
   const passes = yield* Ref.make(0);
-  const reconciles = yield* Ref.make(0);
   const healthAt = yield* Ref.make<number | null>(null);
   const healthEvery = yield* Ref.make(HEALTH_EVERY_MS);
   const healthMarkedDown = yield* Ref.make(false);
-  const pollIntervalMs = options.pollIntervalMs ?? 5000;
-  const backoffBaseMs = options.eventsBackoffBaseMs ?? 1000;
-  const backoffMaxMs = options.eventsBackoffMaxMs ?? 60_000;
-  const healthyMs = options.eventsHealthyMs ?? 60_000;
-  const reconcileEveryMs = options.reconcileEveryMs ?? 30_000;
 
   const step = <A, E extends { readonly _tag: string }>(
     name: string,
@@ -176,7 +165,6 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
       yield* step("nodeHealth", nodeHealth);
       yield* Ref.set(healthMarkedDown, false);
     }
-    yield* Ref.update(reconciles, (n) => n + 1);
     if (full) {
       yield* reconciler.reconcileAll;
       yield* step("operations", operationRunner.resumeAll);
@@ -237,10 +225,13 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
     const subscribedAt = yield* Effect.flatMap(Clock.currentTimeMillis, Ref.make);
     const onEnded = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
-      if (now - (yield* Ref.get(subscribedAt)) >= healthyMs) yield* Ref.set(ends, 0);
+      if (now - (yield* Ref.get(subscribedAt)) >= EVENTS_HEALTHY_MS) yield* Ref.set(ends, 0);
       const before = yield* Ref.getAndUpdate(ends, (n) => n + 1);
       if (before > 0) {
-        const delayMs = Math.min(backoffBaseMs * 2 ** Math.min(before - 1, 30), backoffMaxMs);
+        const delayMs = Math.min(
+          EVENTS_BACKOFF_MS.base * 2 ** Math.min(before - 1, 30),
+          EVENTS_BACKOFF_MS.max,
+        );
         yield* logger.emit("engine.events.backoff", { ends: before + 1, delayMs }, "warn");
         yield* Effect.sleep(Duration.millis(delayMs));
       }
@@ -257,10 +248,10 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
       Background.forkScoped,
     );
     yield* tick.pipe(
-      Loops.repeat({ schedule: Schedule.spaced(Duration.millis(pollIntervalMs)) }),
+      Loops.repeat({ schedule: Schedule.spaced(POLL_EVERY) }),
       Background.forkScoped,
     );
-    yield* Effect.sleep(Duration.millis(reconcileEveryMs)).pipe(
+    yield* Effect.sleep(RECONCILE_EVERY).pipe(
       Effect.andThen(
         Effect.flatMap(Ref.get(status), (now) => (now === "ready" ? reconcile : Effect.void)),
       ),
@@ -279,9 +270,8 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
     onEngineBack,
     reconcile,
     passes: Ref.get(passes),
-    reconciles: Ref.get(reconciles),
     start,
   });
 });
 
-export const layer = (options?: Options) => Layer.effect(EngineWatcher, make(options));
+export const layer = Layer.effect(EngineWatcher, make());

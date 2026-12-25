@@ -34,12 +34,11 @@ export type Signal =
 
 export interface Options {
   readonly maxEvents?: number | undefined;
-  readonly retentionMs?: number | undefined;
   readonly subscriberBuffer?: number | undefined;
 }
 
 const DEFAULT_MAX_EVENTS = 10_000;
-export const DEFAULT_RETENTION_MS = 24 * 60 * 60 * 1000;
+export const RETENTION_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_SUBSCRIBER_BUFFER = 1024;
 
 interface Shape {
@@ -106,7 +105,6 @@ const startOf = (
 
 const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
   const maxEvents = options.maxEvents ?? DEFAULT_MAX_EVENTS;
-  const retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
   const buffer = options.subscriberBuffer ?? DEFAULT_SUBSCRIBER_BUFFER;
   const bootEpoch = yield* Ids.unprefixed();
 
@@ -118,7 +116,7 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
   let updating: UpdatingEvent | undefined;
 
   const evict = (now: number) => {
-    const expired = Arr.takeWhile(ring, (entry) => entry.publishedAt + retentionMs <= now).length;
+    const expired = Arr.takeWhile(ring, (entry) => entry.publishedAt + RETENTION_MS <= now).length;
     const dropped = Math.max(expired, ring.length - maxEvents);
     if (dropped <= 0) return;
     evictedThrough = ring[dropped - 1]?.eventSeq ?? evictedThrough;

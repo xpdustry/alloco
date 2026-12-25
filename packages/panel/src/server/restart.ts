@@ -16,7 +16,6 @@ const AREAS: Readonly<Record<RestartReason, string>> = {
   mounts: "volume mounts",
   ports: "ports",
   files: "managed files",
-  startup_memory_flags: "startup memory settings",
 };
 
 const CHANGES = "Changes on restart";

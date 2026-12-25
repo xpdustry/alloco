@@ -1,18 +1,10 @@
 import * as Arr from "effect/Array";
-import * as Record from "effect/Record";
 
 import * as Policy from "./ContainerPolicy.ts";
 import type { ContainerCreateSpec, NetworkAttachment } from "./EngineTypes.ts";
 import { type Kind } from "./Labels.ts";
 
 export { type Lsm, type NodeContext, specHash } from "./ContainerPolicy.ts";
-
-const tmpfsOptions = (tmpfs: Policy.Tmpfs) =>
-  `rw,${tmpfs.exec ? "exec" : "noexec"},nosuid,nodev,size=${tmpfs.bytes},mode=${tmpfs.mode.toString(8)}`;
-
-/** Mount options by path, as `inspectContainer` reports them. */
-export const tmpfsBodyOf = (tmpfs: ReadonlyArray<Policy.Tmpfs>): Readonly<Record<string, string>> =>
-  Record.fromEntries(Arr.map(tmpfs, (entry) => [entry.path, tmpfsOptions(entry)] as const));
 
 export const declaresVolume = (declared: ReadonlyArray<string>, path: string): boolean =>
   Arr.some(

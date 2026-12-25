@@ -383,7 +383,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
 
         yield* domains.setPanelHostname(scene.admin, { hostname: null });
         yield* converged;
-        yield* caddyContainer.stop;
         yield* Lab.noLockOrderViolations;
       }),
     ),
@@ -468,7 +467,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
           assert.strictEqual(removed.overlay.state, "none", overlaid(removed));
           yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: null });
           yield* converged;
-          yield* (yield* CaddyContainer).stop;
         }),
       ),
   );
@@ -556,7 +554,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
             "web /apix",
             "web /",
           ]);
-          yield* (yield* CaddyContainer).stop;
           yield* Lab.noLockOrderViolations;
         }),
       ),
@@ -617,7 +614,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
         yield* converged;
         yield* answers(PAUSED);
         yield* answers(TENANT);
-        yield* caddyContainer.stop;
         yield* Lab.noLockOrderViolations;
       }),
     ),
@@ -673,7 +669,6 @@ layer(Lab.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) 
 
           yield* domains.setPanelHostname(scene.admin, { hostname: null });
           yield* converged;
-          yield* caddyContainer.stop;
           yield* Lab.noLockOrderViolations;
         }),
       ),

@@ -1,7 +1,6 @@
 /** `alloco recover logs`: the node's own log, read whole past a torn line, from its data directory. */
 import * as LogFile from "@alloco/runtime/host/LogFile.ts";
 import * as Cli from "@alloco/server/app/Cli.ts";
-import * as Standalone from "@alloco/server/system/cli/Standalone.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -30,7 +29,7 @@ describe("alloco recover logs", () => {
       assert.strictEqual(all.code, 0, all.err);
       assert.deepStrictEqual(all.out.split("\n"), [lineOf(1), lineOf(3)]);
       const tail = yield* ran(
-        Standalone.run(["recover", "logs", "--data-dir", dataDir, "--tail", "1"]),
+        Cli.run(["recover", "logs", "--data-dir", dataDir, "--tail", "1"]),
         undefined,
       );
       assert.strictEqual(tail.out, lineOf(3));

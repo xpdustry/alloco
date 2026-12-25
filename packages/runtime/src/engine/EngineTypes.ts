@@ -75,12 +75,7 @@ export interface ContainerInspect {
     readonly memorySwap: number;
     readonly cpuPeriod: number;
     readonly cpuQuota: number;
-    readonly pidsLimit: number | null;
     readonly restartPolicy: string;
-    /** The tmpfs mounts as created (path to mount options, e.g. `rw,noexec,size=268435456`): resizing a container live leaves them alone. */
-    readonly tmpfs: Readonly<Record<string, string>>;
-    /** The `/dev/shm` size in bytes, as created. */
-    readonly shmSize: number;
   };
 }
 

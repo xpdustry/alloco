@@ -272,10 +272,9 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
         const control = yield* FakeEngineControl;
         yield* control.addImage("alloco/gateway@sha256:8888");
         const caddyContainer = yield* CaddyContainer;
-        const running = yield* caddyContainer.ensureRunning;
-        assert.strictEqual(running.state, "running");
-        // Stopped through alloco, nothing brings it back by itself.
-        yield* caddyContainer.stop;
+        // The image arrived after boot, and no retry has run since.
+        const before = yield* caddyContainer.status;
+        assert.strictEqual(before.state, "missing");
         const reconciled = yield* node.send("/v1/node/gateway/reconcile", {
           method: "POST",
           cookie: node.cookie,

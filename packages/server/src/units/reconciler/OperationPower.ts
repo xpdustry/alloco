@@ -52,7 +52,6 @@ interface OperationPowerDependencies {
   readonly unitLocks: ReconcilerState["unitLocks"];
   readonly memories: ReconcilerState["memories"];
   readonly memoryOf: ReconcilerState["memoryOf"];
-  readonly policy: ReconcilerState["policy"];
   readonly recordFor: ReconcilerState["recordFor"];
   readonly wake: UnitLoops["wake"];
   readonly runningContainer: UnitContainers["runningContainer"];
@@ -67,7 +66,6 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
   unitLocks,
   memories,
   memoryOf,
-  policy,
   recordFor,
   wake,
   runningContainer,
@@ -110,7 +108,7 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
     unitId: Ids.UnitId,
   ) {
     const clock = yield* now;
-    memories.set(unitId, Supervision.startFailed(memoryOf(unitId), clock.mono, policy));
+    memories.set(unitId, Supervision.startFailed(memoryOf(unitId), clock.mono));
     yield* recordFor(
       unitId,
       Effect.gen(function* () {

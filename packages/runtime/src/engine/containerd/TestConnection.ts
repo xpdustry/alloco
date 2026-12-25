@@ -64,12 +64,8 @@ export const libc = (changes: Partial<Native.ContainerLibc>): Native.ContainerLi
   makeFifo: () => done,
   openFifo: () => ({ ok: false, errno: 2 }),
   writeFifo: () => ({ ok: true, value: 0 }),
-  mountReadOnly: () => done,
-  unmount: () => done,
-  removeEmptyDir: () => done,
   setProjectQuota: () => done,
   openRoot: () => ({ ok: true, value: Native.AT_FDCWD }),
-  openInRoot: () => ({ ok: false, errno: 2 }),
   close: () => done,
   ...changes,
 });

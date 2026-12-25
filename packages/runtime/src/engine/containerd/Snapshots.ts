@@ -1,7 +1,4 @@
 import { FileMode } from "@alloco/contract";
-import * as Crypto from "@alloco/core/crypto/Crypto.ts";
-import { resolveUserWith } from "@alloco/worker/PasswdUsers.ts";
-import { Refused } from "@alloco/worker/WorkerRefusals.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -9,13 +6,11 @@ import * as Str from "effect/String";
 
 import type { QuotaUnavailable } from "../../host/HostErrors.ts";
 import type { HostShape } from "../../host/HostResults.ts";
-import * as ImageRoot from "../../host/ImageRoot.ts";
 import * as Native from "../../host/Native.ts";
 import { inodeCapOf } from "../../host/ProjectQuota.ts";
-import { EngineBadRequest, EngineError } from "../EngineErrors.ts";
+import { EngineError } from "../EngineErrors.ts";
 import { type Mount, Snapshots } from "./ContainerdMessages.ts";
 import type * as Grpc from "./Grpc.ts";
-import { withLease } from "./Leases.ts";
 import * as UserNamespace from "./UserNamespace.ts";
 
 export const SNAPSHOTTER = "overlayfs";
@@ -65,7 +60,7 @@ export const unlimited = (connection: Grpc.Connection) => ({
 export const make = (dependencies: {
   readonly connection: Grpc.Connection;
   readonly libc: Native.ContainerLibc;
-  readonly host: Pick<HostShape, "setVolumeQuota" | "getVolumeQuotaUsage">;
+  readonly host: Pick<HostShape, "setVolumeQuota">;
   readonly fs: FileSystem.FileSystem;
   /** Short on purpose: a layer's path here takes part in `MAX_MOUNT_DATA`. */
   readonly viewsDir: string;
@@ -147,17 +142,6 @@ export const make = (dependencies: {
     );
   });
 
-  const usage = Effect.fnUntraced(function* (operation: string, id: string, projectId: number) {
-    const found = yield* mounts(operation, id);
-    const upper = optionOf(found, "upperdir");
-    if (upper === undefined) {
-      return yield* EngineError.make({ operation, detail: `${id} has no writable layer` });
-    }
-    return yield* Effect.mapError(host.getVolumeQuotaUsage(upper, projectId), (error) =>
-      EngineError.make({ operation, detail: `the root filesystem's usage failed: ${error._tag}` }),
-    );
-  });
-
   const remove = Effect.fn("Snapshots.remove")(function* (
     operation: string,
     id: string,
@@ -192,35 +176,6 @@ export const make = (dependencies: {
     );
   });
 
-  const newDir = Effect.fnUntraced(
-    function* (_operation: string) {
-      yield* fs.makeDirectory(viewsDir, { recursive: true, mode: PRIVATE_DIR });
-      const dir = `${viewsDir}/${Crypto.randomHex(3)}`;
-      yield* fs.makeDirectory(dir, { mode: PRIVATE_DIR });
-      return dir;
-    },
-    (making, operation) =>
-      Effect.mapError(making, (error) => EngineError.make({ operation, detail: error.message })),
-  );
-
-  const linksDir = (operation: string) =>
-    Effect.acquireRelease(newDir(operation), (dir) =>
-      Effect.ignore(fs.remove(dir, { recursive: true })),
-    );
-
-  const mountpoint = (operation: string) =>
-    Effect.acquireRelease(newDir(operation), (dir) =>
-      Effect.suspend(() => {
-        const removed = libc.removeEmptyDir(dir);
-        return removed.ok
-          ? Effect.void
-          : Effect.logWarning("an image's mountpoint remains", {
-              dir,
-              errno: Native.errnoName(removed.errno),
-            });
-      }),
-    );
-
   /** The mount's options, with a symlink in `links` for each layer. */
   const shortened = (operation: string, links: string, options: ReadonlyArray<string>) => {
     const shorten = Effect.fnUntraced(function* (option: string) {
@@ -239,14 +194,6 @@ export const make = (dependencies: {
   };
 
   const fits = (options: ReadonlyArray<string>) => Arr.join(options, ",").length <= MAX_MOUNT_DATA;
-
-  const mountData = Effect.fnUntraced(function* (operation: string, mount: Mount) {
-    const options = Arr.filter(mount.options, (option) => option !== "ro");
-    if (fits(options)) return Arr.join(options, ",");
-    const links = yield* linksDir(operation);
-    const short = yield* shortened(operation, links, options);
-    return Arr.join(short, ",");
-  });
 
   const linksOf = (key: string) =>
     `${viewsDir}/${key.slice(0, 12)}${key.slice(key.lastIndexOf("-"))}`;
@@ -285,77 +232,5 @@ export const make = (dependencies: {
     );
   });
 
-  /** A single-layer view is that layer's own directory; more layers need an overlay to read as one. */
-  const rootDir = Effect.fnUntraced(function* (operation: string, mount: Mount) {
-    if (mount.type === "bind") return mount.source;
-    const data = yield* mountData(operation, mount);
-    const target = yield* mountpoint(operation);
-    yield* Effect.acquireRelease(
-      Effect.suspend(() => {
-        const { type, source } = mount;
-        const mounted = libc.mountReadOnly({ type, source, target, data });
-        return mounted.ok
-          ? Effect.void
-          : EngineError.make({
-              operation,
-              detail: `the image did not mount: ${Native.errnoName(mounted.errno)}`,
-            });
-      }),
-      () =>
-        Effect.suspend(() => {
-          const unmounted = libc.unmount(target);
-          return unmounted.ok
-            ? Effect.void
-            : Effect.logWarning("an image did not unmount", {
-                target,
-                errno: Native.errnoName(unmounted.errno),
-              });
-        }),
-    );
-    return target;
-  });
-
-  const view = Effect.fn("Snapshots.view")(function* (
-    operation: string,
-    lease: Grpc.LeaseId,
-    chainId: string,
-  ) {
-    const key = `view-${Crypto.randomHex(16)}`;
-    const { mounts: found } = yield* Effect.acquireRelease(
-      connection.call(
-        Snapshots.View,
-        { ...keyOf(key), parent: chainId },
-        { operation, lease, target: { kind: "image", id: chainId } },
-      ),
-      () => Effect.ignore(connection.call(Snapshots.Remove, keyOf(key), { operation })),
-    );
-    const mount = found[0];
-    if (mount === undefined) {
-      return yield* EngineError.make({ operation, detail: "containerd returned no mount" });
-    }
-    const dir = yield* rootDir(operation, mount);
-    return yield* opened(operation, dir);
-  });
-
-  const imageUser = Effect.fn("Snapshots.imageUser")(function* (
-    operation: string,
-    image: { readonly chainId: string; readonly user: string },
-  ) {
-    return yield* withLease(connection, operation, (lease) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const root = yield* view(operation, lease, image.chainId);
-          return yield* Effect.try({
-            try: () => resolveUserWith(image.user, ImageRoot.databases(libc, root)),
-            catch: (cause) =>
-              cause instanceof Refused
-                ? EngineBadRequest.make({ operation, detail: cause.detail })
-                : EngineError.make({ operation, detail: String(cause) }),
-          });
-        }),
-      ),
-    );
-  });
-
-  return { prepare, mounts, usage, remove, viewFor, removeView, imageUser };
+  return { prepare, mounts, remove, viewFor, removeView };
 };

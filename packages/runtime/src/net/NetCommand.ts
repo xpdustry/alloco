@@ -10,13 +10,13 @@ import { NetworkCommandFailed } from "./NetworkErrors.ts";
 const TIMEOUT = Duration.seconds(10);
 const DETAIL_CHARACTERS = 1000;
 
-export interface Finished {
+interface Finished {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-export interface Runner {
+interface Runner {
   readonly finish: (
     command: string,
     args: ReadonlyArray<string>,

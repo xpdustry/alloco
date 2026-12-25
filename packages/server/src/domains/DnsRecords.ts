@@ -62,10 +62,10 @@ export class DnsRecords extends Context.Service<DnsRecords, Shape>()("alloco/dom
 export interface Options {
   /** Interval for full drift checks against Cloudflare; `null` disables periodic sweeps (reconciles only on commit). */
   readonly dnsEvery?: Duration.Duration | null;
-  /** Coalescing delay after a commit wake before starting a reconciliation pass. */
-  readonly dnsQuiet?: Duration.Duration;
 }
 
+/** Coalesces the commits that wake one pass. */
+const WAKE_DELAY = Duration.seconds(1);
 /** Backoff before a commit-woken pass retries an unchanged record Cloudflare refused. */
 const RETRY_AFTER_MS = 60_000;
 
@@ -688,10 +688,9 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
   const verifyNext = yield* Ref.make(false);
   const wake = Effect.asVoid(Queue.offer(wakes, undefined));
   const retry = Effect.andThen(Ref.set(verifyNext, true), wake);
-  const quiet = options.dnsQuiet ?? Duration.seconds(1);
 
   yield* Queue.take(wakes).pipe(
-    Effect.andThen(Effect.sleep(quiet)),
+    Effect.andThen(Effect.sleep(WAKE_DELAY)),
     Effect.andThen(Queue.clear(wakes)),
     Effect.andThen(Ref.getAndSet(verifyNext, false)),
     Effect.flatMap(guarded),

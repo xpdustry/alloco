@@ -294,10 +294,6 @@ const chains = (topology: Topology.Topology, bridges: string) =>
       ),
       `iifname ${bridges} goto from_container`,
       `oifname ${bridges} goto to_container`,
-      // Other installations on this host decide for their own bridges.
-      ...(topology.forwarding === "alloco"
-        ? [`iifname != ${ANY_BRIDGE} oifname != ${ANY_BRIDGE} drop`]
-        : []),
     ]),
   ]);
 

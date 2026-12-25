@@ -9,37 +9,19 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 
-export interface Policy {
-  readonly crashWindowMs: number;
-  readonly haltAfter: number;
-  readonly backoffBaseMs: number;
-  readonly backoffMaxMs: number;
-  /** Run duration after which the crash streak resets. */
-  readonly healthyRunMs: number;
-  readonly retryBaseMs: number;
-  readonly retryMaxMs: number;
-  /** Window within which repeated drift stops escalate backoff as one episode. */
-  readonly driftEpisodeMs: number;
-  readonly driftMaxMs: number;
-  /**
-   * Crash-restart strategy when saved config differs from the container: `"reuse"` restarts the
-   * existing container as-is; `"fresh"` recreates it from the desired spec.
-   */
-  readonly crashRestartWithPendingConfig: "reuse" | "fresh";
-}
-
-export const POLICY: Policy = {
+export const POLICY = {
   crashWindowMs: 10 * 60_000,
   haltAfter: 3,
   backoffBaseMs: 1000,
   backoffMaxMs: 60_000,
+  /** Run duration after which the crash streak resets. */
   healthyRunMs: 10 * 60_000,
   retryBaseMs: 30_000,
   retryMaxMs: 30 * 60_000,
+  /** Window within which repeated drift stops escalate backoff as one episode. */
   driftEpisodeMs: 10 * 60_000,
   driftMaxMs: 60_000,
-  crashRestartWithPendingConfig: "fresh",
-};
+} as const;
 
 export interface Evidence {
   readonly containerId: string;
@@ -337,29 +319,28 @@ export const crashed = (
   memory: Memory,
   run: { readonly containerId: string; readonly startedAt: bigint; readonly lastedMs: number },
   now: number,
-  policy: Policy = POLICY,
 ): Crash => {
   const lasted =
     memory.runSeen !== null && isRun(memory.runSeen, run.containerId, run.startedAt)
       ? now - memory.runSeen.at
       : run.lastedMs;
-  const healthy = lasted >= policy.healthyRunMs;
+  const healthy = lasted >= POLICY.healthyRunMs;
   const earlier = healthy
     ? []
-    : Arr.filter(memory.crashes, (at) => at > now - policy.crashWindowMs);
+    : Arr.filter(memory.crashes, (at) => at > now - POLICY.crashWindowMs);
   const crashes = [...earlier, now];
   const streak = healthy ? 1 : memory.streak + 1;
-  const halts = crashes.length >= policy.haltAfter;
-  const delay = Math.min(policy.backoffBaseMs * 2 ** (streak - 1), policy.backoffMaxMs);
+  const halts = crashes.length >= POLICY.haltAfter;
+  const delay = Math.min(POLICY.backoffBaseMs * 2 ** (streak - 1), POLICY.backoffMaxMs);
   return { memory: { ...memory, crashes, streak, due: halts ? null : now + delay }, halts };
 };
 
 export const quietlyEnded = (memory: Memory, unknown: boolean): Memory =>
   unknown ? { ...memory, crashes: [], streak: 0, due: null } : { ...memory, due: null };
 
-export const startFailed = (memory: Memory, now: number, policy: Policy = POLICY): Memory => {
+export const startFailed = (memory: Memory, now: number): Memory => {
   const retries = memory.retries + 1;
-  const delay = Math.min(policy.retryBaseMs * 2 ** (retries - 1), policy.retryMaxMs);
+  const delay = Math.min(POLICY.retryBaseMs * 2 ** (retries - 1), POLICY.retryMaxMs);
   return {
     ...idle(memory),
     retries,
@@ -374,11 +355,11 @@ export const startFailed = (memory: Memory, now: number, policy: Policy = POLICY
  * Rate-limits stops of externally started containers so an external restart loop cannot spin the
  * reconciler. Returns a future `stopAt` without mutating memory while throttled.
  */
-export const drifting = (memory: Memory, now: number, policy: Policy = POLICY) => {
+export const drifting = (memory: Memory, now: number) => {
   const previous = memory.drift;
-  const episode = previous !== null && now - previous.lastAt < policy.driftEpisodeMs;
+  const episode = previous !== null && now - previous.lastAt < POLICY.driftEpisodeMs;
   const count = episode ? previous.count + 1 : 1;
-  const delayMs = count <= 1 ? 0 : Math.min(1000 * 2 ** (count - 2), policy.driftMaxMs);
+  const delayMs = count <= 1 ? 0 : Math.min(1000 * 2 ** (count - 2), POLICY.driftMaxMs);
   const stopAt = episode ? previous.lastAt + delayMs : now;
   return {
     /** True on the first stop of an episode so History logs one entry per episode. */

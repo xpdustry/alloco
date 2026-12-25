@@ -39,7 +39,6 @@ import * as VolumeProvisioner from "@alloco/server/storage/VolumeProvisioner.ts"
 import { fetchVolume } from "@alloco/server/storage/VolumeRows.ts";
 import { Volumes } from "@alloco/server/storage/VolumeService.ts";
 import * as Commit from "@alloco/server/store/Commit.ts";
-import * as CommitHooks from "@alloco/server/store/CommitHooks.ts";
 import * as Failpoints from "@alloco/server/store/Failpoints.ts";
 import * as KeyRing from "@alloco/server/store/KeyRing.ts";
 import * as ReadDb from "@alloco/server/store/ReadDb.ts";
@@ -257,22 +256,15 @@ const helpersOf = (slowly: ReturnType<typeof workingFor>, showcase: boolean) =>
     return { exitCode: exit === undefined ? 0 : Number(exit), logs: `ran: ${command}\n` };
   }, Effect.orDie);
 
-/** Bridges `store/` commits to `EventBus` here because `store/` cannot import `events/`. */
-const storeOf = (dataDir: string) => {
-  const hooks = Layer.effect(
-    CommitHooks.CommitHooks,
-    Effect.map(EventBus.EventBus, (bus) => CommitHooks.CommitHooks.of({ onEvents: bus.publish })),
-  );
-  return Secrets.layer.pipe(
+const storeOf = (dataDir: string) =>
+  Secrets.layer.pipe(
     Layer.provideMerge(KeyRing.layer({ path: `${dataDir}/master.key` })),
     Layer.provideMerge(Commit.layer),
     Layer.provideMerge(ReadDb.layer),
     Layer.provideMerge(WriteDb.layer({ filename: `${dataDir}/alloco.db` })),
     Layer.provide(Failpoints.layer),
-    Layer.provide(hooks),
     Layer.provideMerge(EventBus.layer()),
   );
-};
 
 const slowOf = (options: Options) => options.slow ?? Duration.seconds(4);
 

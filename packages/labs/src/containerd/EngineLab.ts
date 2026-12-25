@@ -3,8 +3,8 @@ import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Logger from "@alloco/core/observability/Logger.ts";
-import { ContainerdEngine } from "@alloco/runtime/engine/containerd/ContainerdEngine.ts";
 import * as Grpc from "@alloco/runtime/engine/containerd/Grpc.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { EngineError } from "@alloco/runtime/engine/EngineErrors.ts";
 import type {
   AttachSession,
@@ -97,7 +97,7 @@ export const serverSpec = (script: string, changes: Partial<ServerSpec> = {}): S
 export const ROOT = { uid: Ownership.containerUid(0), gid: Ownership.containerGid(0) };
 
 export const create = Effect.fnUntraced(function* (spec: RuntimeContainer) {
-  const engine = yield* ContainerdEngine;
+  const engine = yield* Engine;
   const pulled = engine.createContainer(spec).pipe(
     Effect.catchIf(
       (error) => error._tag === "EngineNotFound" && error.kind === "image",
@@ -124,7 +124,7 @@ export const textOn = (chunks: ReadonlyArray<OutputChunk>, stream: OutputChunk["
   );
 
 export const started = Effect.fnUntraced(function* (id: ContainerId) {
-  const engine = yield* ContainerdEngine;
+  const engine = yield* Engine;
   const session: AttachSession = yield* engine.attach(id);
   const output = yield* Background.forkScoped(Stream.runCollect(session.output));
   yield* engine.startContainer(id);
@@ -132,7 +132,7 @@ export const started = Effect.fnUntraced(function* (id: ContainerId) {
 });
 
 export const run = Effect.fnUntraced(function* (spec: RuntimeContainer) {
-  const engine = yield* ContainerdEngine;
+  const engine = yield* Engine;
   const id = yield* create(spec);
   const { output } = yield* started(id);
   const { exitCode } = yield* engine.waitContainer(id);
@@ -156,12 +156,12 @@ export const refuses = <A, E extends { readonly _tag: string }, R>(
 ) => Effect.map(Effect.flip(effect), (error) => assert.strictEqual(error._tag, tag));
 
 export const stateOf = Effect.fnUntraced(function* (id: ContainerId) {
-  const engine = yield* ContainerdEngine;
+  const engine = yield* Engine;
   return yield* Effect.map(engine.inspectContainer(id), ({ state }) => state);
 });
 
 export const exec = Effect.fnUntraced(function* (id: ContainerId, script: string) {
-  const engine = yield* ContainerdEngine;
+  const engine = yield* Engine;
   const session = yield* engine.exec(id, { cmd: ["sh", "-c", script] });
   const chunks = yield* Stream.runCollect(session.output);
   const state = yield* eventually(session.inspect, ({ exitCode }) => exitCode !== null);

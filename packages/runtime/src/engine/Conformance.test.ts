@@ -1,5 +1,4 @@
 import { layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import * as FakeEngine from "./FakeEngine.ts";
@@ -18,8 +17,6 @@ const subject = Effect.gen(function* () {
   yield* control.addImage(IMAGE);
   yield* control.addImage(OTHER_IMAGE);
   return {
-    target: "fake",
-    capabilities: new Set(["evidence", "restartingState"]),
     image: IMAGE,
     otherImage: OTHER_IMAGE,
     prefix: "conformance",
@@ -51,13 +48,8 @@ const subject = Effect.gen(function* () {
   } satisfies TestConformance.Subject;
 });
 
-// A case the fake need not pass is not registered: nothing here may pass by skipping.
-const required = Arr.filter(TestConformance.cases, (each) =>
-  TestConformance.requiredOn(each, { target: "fake" }),
-);
-
 layer(FakeEngine.layer(), { buildPerTest: true })("engine conformance: FakeEngine", (it) => {
-  it.effect.each(required)("$name", (each) =>
-    Effect.flatMap(subject, (made) => TestConformance.qualify(each, made)),
+  it.effect.each(TestConformance.casesOn("fake"))("$name", (each) =>
+    Effect.flatMap(subject, each.run),
   );
 });
