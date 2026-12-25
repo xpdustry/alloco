@@ -2,7 +2,7 @@ import { DevToolsVite } from "@effect/ui-devtools/node";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type ProxyOptions } from "vite";
 
-import { pureCalls } from "./pureCalls.ts";
+import { pureCalls } from "./scripts/pureCalls.ts";
 
 const NODE = "http://127.0.0.1:4180";
 const DEV_PORT = 5173;

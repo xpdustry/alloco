@@ -36,7 +36,7 @@ await NodeTest.test("publishing waits for each suite and uses the exact verified
   const publish = jobs.release.steps.find((step) => step.run?.includes("gh release create"));
   const args = NodeChildProcess.execFileSync("bash", ["-e"], {
     encoding: "utf8",
-    env: { TAG: "v2026.12.0", RELEASE_SHA: "verified" },
+    env: { PATH: NodeProcess.env.PATH, TAG: "v2026.12.0", RELEASE_SHA: "verified" },
     input: `
       PATH=/nonexistent
       gh() { printf '%s\\n' "$@"; }
