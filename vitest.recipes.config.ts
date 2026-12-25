@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-import { shellText } from "./vitest.shell.ts";
+import { shellText } from "./scripts/VitestShell.ts";
 
 export default defineConfig({
   plugins: [shellText],

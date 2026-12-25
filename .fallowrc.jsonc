@@ -48,7 +48,7 @@
   "boundaries": {
     "coverage": {
       "requireAllFiles": true,
-      "allowUnmatched": ["*.config.ts", "vitest.shell.ts", "packages/*/*.config.ts"],
+      "allowUnmatched": ["*.config.ts", "packages/*/*.config.ts"],
     },
     "zones": [
       { "name": "ci", "patterns": [".github/scripts/**"] },

@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import { configDefaults, defineConfig } from "vitest/config";
 import type { Reporter } from "vitest/reporters";
 
-import { shellText } from "./vitest.shell.ts";
+import { shellText } from "./scripts/VitestShell.ts";
 
 const isLinux = process.platform === "linux";
 const asRoot = isLinux && process.getuid?.() === 0;
