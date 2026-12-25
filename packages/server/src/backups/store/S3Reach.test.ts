@@ -6,46 +6,18 @@ import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientError, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import { NetAddress } from "effect/net";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { BackupStore, layerWith } from "./BackupStore.ts";
 import * as S3Reach from "./S3Reach.ts";
+import * as Certificates from "./TestCertificates.ts";
 import { s3, stubServer } from "./TestS3.ts";
-
-const certificate = Effect.fnUntraced(function* (name: string) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const pem = yield* spawner.string(
-    ChildProcess.make("openssl", [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      `/CN=${name}`,
-      "-addext",
-      `subjectAltName=DNS:${name}`,
-      "-keyout",
-      "-",
-    ]),
-  );
-  const split = pem.indexOf("-----BEGIN CERTIFICATE-----");
-  assert.isAbove(split, 0);
-  return { key: pem.slice(0, split), cert: pem.slice(split) };
-});
 
 it.live("pins HTTPS to the resolved IP and verifies the SNI name on a shared endpoint", () =>
   Effect.gen(function* () {
-    const fallback = yield* certificate("default.test");
-    const bucket = yield* certificate("bucket.test");
     const server = yield* BunHttpServer.make({
       hostname: "127.0.0.1",
       port: 0,
-      tls: [fallback, { ...bucket, serverName: "bucket.test" }],
+      tls: [Certificates.DEFAULT, { ...Certificates.BUCKET, serverName: "bucket.test" }],
     });
     yield* server.serve(
       Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
@@ -57,7 +29,7 @@ it.live("pins HTTPS to the resolved IP and verifies the SNI name on a shared end
     const good = `https://bucket.test:${address.port}`;
     const bad = `https://mismatch.test:${address.port}`;
     const layer = S3Reach.httpClient([good, bad], {
-      ca: fallback.cert + bucket.cert,
+      ca: Certificates.DEFAULT.cert + Certificates.BUCKET.cert,
       lookup: () => Effect.succeed(["127.0.0.1"]),
     });
     yield* Effect.gen(function* () {
