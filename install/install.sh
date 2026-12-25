@@ -7,7 +7,8 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # Absolute, without ., .., empty segments or a trailing slash, and only what `ctr --mount` takes.
 clean_path() { [[ $1 == /* && $1/ != *//* && $1/ != */./* && $1/ != */../* && $1 =~ ^[A-Za-z0-9_@+./-]+$ ]]; }
 
-latest=https://github.com/xpdustry/alloco/releases/latest/download
+# The release workflow replaces this line with the URL of its own tag.
+release=https://github.com/xpdustry/alloco/releases/latest/download
 mode='' image='' manifest='' root=/srv/alloco log_dir=
 socket=${ALLOCO_CONTAINERD_SOCKET:-/run/containerd/containerd.sock}
 dry_run=0 args=() own=() download='' stage=''
@@ -16,7 +17,7 @@ while [[ $# -gt 0 ]]; do
     -h | --help)
       printf '%s\n' "Usage: install.sh --cli [--dry-run]" \
         "       install.sh [--server] [--manifest FILE|URL] [--image IMAGE] [--dry-run] [FLAG...]" \
-        "--cli installs the latest Linux CLI into ~/.local/bin without sudo." \
+        "--cli installs the Linux CLI into ~/.local/bin without sudo." \
         "--server (default) requires containerd 2 and its ctr command. Pass --image to skip manifest lookup with jq." \
         "Server flags: after an install, $root/bin/alloco install --help"
       exit 0 ;;
@@ -48,15 +49,15 @@ if [[ $mode == --cli ]]; then
     *) die "the CLI supports Linux x64 and arm64" ;;
   esac
   bin=${HOME:?}/.local/bin
-  if [[ $dry_run -eq 1 ]]; then echo "Would install $latest/$asset to $bin/alloco"; exit 0; fi
+  if [[ $dry_run -eq 1 ]]; then echo "Would install $release/$asset to $bin/alloco"; exit 0; fi
 
   # Stage beside the destination so a failed download or incompatible binary leaves it intact.
   mkdir -p -- "$bin"
   stage=$(mktemp -d "$bin/.alloco.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   cd "$stage"
-  curl -fsSL --proto '=https' "$latest/$asset.sha256" -o checksum
-  curl -fsSL --proto '=https' "$latest/$asset" -o "$asset"
+  curl -fsSL --proto '=https' "$release/$asset.sha256" -o checksum
+  curl -fsSL --proto '=https' "$release/$asset" -o "$asset"
   actual=$(sha256sum "$asset")
   [[ $actual == "$(<checksum)" ]] || die "SHA-256 mismatch for $asset"
   chmod 0755 "$asset"
@@ -197,10 +198,10 @@ Then run install.sh again with --reconfigure."
   fi
 fi
 
-# Resolve latest once. The installer reads the same manifest that selected its image.
+# Resolve the release once. The installer reads the same manifest that selected its image.
 if [[ -z $image ]]; then
   command -v jq >/dev/null || die "install jq to read the release manifest"
-  manifest=${manifest:-$latest/manifest.json}
+  manifest=${manifest:-$release/manifest.json}
 fi
 if [[ $manifest == https://* ]]; then
   download=$(mktemp)
