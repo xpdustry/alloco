@@ -548,7 +548,6 @@ export const keepIn = Effect.fn("keepIn")(function* (
       bucket: "backups",
       region: "us-east-1",
       prefix: "node-a",
-      addressing: "path",
     },
   });
   yield* write(

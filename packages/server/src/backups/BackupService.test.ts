@@ -1141,7 +1141,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           bucket: other,
           region: "us-east-1",
           prefix,
-          addressing: "path" as const,
         },
       });
       const nodeA = yield* policies.create(scene.admin, scene.org, at("a", "node-a"));
@@ -1236,7 +1235,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
             bucket: "backups",
             region: "us-east-1",
             prefix,
-            addressing: "path" as const,
           },
         });
         yield* policies.create(scene.admin, scene.org, at("outer", "node-a"));
@@ -1619,7 +1617,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
             bucket: "backups",
             region: "us-east-1",
             prefix: "node-a",
-            addressing: "path",
           },
         });
         yield* write(

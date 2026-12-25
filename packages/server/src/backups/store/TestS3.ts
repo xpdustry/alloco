@@ -1,10 +1,10 @@
-/** In-memory path-style S3 stub server on 127.0.0.1 that validates SigV4 signatures and S3 multipart rules for tests. */
+/** In-memory S3 stub server on 127.0.0.1 that validates SigV4 signatures, `Content-MD5` and S3 multipart rules for tests. */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- S3's part ETags are MD5, which Effect's crypto does not offer.
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the bucket serves raw requests, below the client the store signs with.
 import * as NodeHttp from "node:http";
 
-import { sha256Hex } from "@alloco/core/crypto/Crypto.ts";
+import * as SigV4 from "@distilled.cloud/s3/SigV4";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -12,7 +12,6 @@ import * as FiberSet from "effect/FiberSet";
 import * as Redacted from "effect/Redacted";
 
 import type { Destination } from "./BackupDestination.ts";
-import * as S3Signature from "./S3Signature.ts";
 
 export const CREDENTIALS = {
   accessKeyId: "AKIAIOSFODNN7EXAMPLE",
@@ -67,28 +66,27 @@ const parseAmzDate = (value: string) =>
     Number(value.slice(13, 15)),
   );
 
-const signedCorrectly = (request: NodeHttp.IncomingMessage, url: URL, body: Uint8Array) => {
+const signedCorrectly = (request: NodeHttp.IncomingMessage) => {
   const authorization = String(request.headers["authorization"] ?? "");
-  const signedNames = /SignedHeaders=([^,]+)/u.exec(authorization)?.[1]?.split(";") ?? [];
+  const names = /SignedHeaders=([^,]+)/u.exec(authorization)?.[1]?.split(";") ?? [];
   const headers = Object.fromEntries(
-    Arr.filter(
-      Arr.map(signedNames, (name) => [name, String(request.headers[name] ?? "")] as const),
-      ([name]) => name !== "host" && (!name.startsWith("x-amz-") || name.startsWith("x-amz-meta-")),
+    Arr.map(
+      Arr.filter(names, (name) => name !== "host" && name !== "x-amz-date"),
+      (name) => [name, String(request.headers[name] ?? "")],
     ),
   );
-  const payload = String(request.headers["x-amz-content-sha256"] ?? "");
-  const expected = S3Signature.sign({
-    method: request.method ?? "",
-    host: String(request.headers["host"] ?? ""),
-    path: url.pathname,
-    query: [...url.searchParams.entries()],
-    headers,
-    payloadSha256: payload,
-    region: "us-east-1",
-    credentials: CREDENTIALS,
-    now: parseAmzDate(String(request.headers["x-amz-date"] ?? "")),
-  });
-  return expected["authorization"] === authorization && payload === sha256Hex(body);
+  return Effect.map(
+    SigV4.sign({
+      method: request.method,
+      url: `http://${request.headers["host"] ?? ""}${request.url ?? ""}`,
+      headers,
+      ...CREDENTIALS,
+      service: "s3",
+      region: "us-east-1",
+      datetime: String(request.headers["x-amz-date"] ?? ""),
+    }),
+    (signed) => signed.headers["authorization"] === authorization,
+  );
 };
 
 const xmlList = (objects: Map<string, Uint8Array>, prefix: string) =>
@@ -218,7 +216,10 @@ const bucketOf = () => {
     if (method === "POST" && params.has("uploads")) {
       const id = NodeCrypto.randomUUID();
       uploads.set(id, { key, parts: new Map(), initiated: at, metadata });
-      return { status: 200, body: `<Result><UploadId>${id}</UploadId></Result>` };
+      return {
+        status: 200,
+        body: `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
+      };
     }
     if (method === "GET" && params.has("uploads")) {
       return { status: 200, body: xmlUploads(uploads, params.get("prefix") ?? "") };
@@ -284,12 +285,16 @@ export const stubServerWith = Effect.fn("TestS3.stubServerWith")(function* (
     const [, name = "", ...rest] = url.pathname.split("/");
     const key = decodeURIComponent(rest.join("/"));
     const params = url.searchParams;
+    params.delete("x-id");
     requests.push(`${request.method} ${key}${params.size > 0 ? `?${params.toString()}` : ""}`);
     if (name !== "backups") {
-      return Effect.succeed<Reply>({ status: 404, body: "<Error>NoSuchBucket</Error>" });
+      return Effect.succeed<Reply>({
+        status: 404,
+        body: "<Error><Code>NoSuchBucket</Code></Error>",
+      });
     }
-    if (!signedCorrectly(request, url, body)) {
-      return Effect.succeed<Reply>({ status: 403, body: "<Error>SignatureDoesNotMatch</Error>" });
+    if (body.length > 0 && request.headers["content-md5"] !== md5(body).toString("base64")) {
+      return Effect.succeed(s3Error(400, "BadDigest"));
     }
     const at = parseAmzDate(String(request.headers["x-amz-date"] ?? ""));
     const method = request.method ?? "";
@@ -297,9 +302,13 @@ export const stubServerWith = Effect.fn("TestS3.stubServerWith")(function* (
     for (const [name, value] of Object.entries(request.headers)) {
       if (name.startsWith("x-amz-meta-")) metadata[name] = String(value);
     }
-    return tamper(
-      { method, key, params },
-      Effect.sync(() => bucket.handle({ method, key, params, metadata, body, at })),
+    return Effect.flatMap(Effect.orDie(signedCorrectly(request)), (signed) =>
+      signed
+        ? tamper(
+            { method, key, params },
+            Effect.sync(() => bucket.handle({ method, key, params, metadata, body, at })),
+          )
+        : Effect.succeed(s3Error(403, "SignatureDoesNotMatch")),
     );
   };
   const server = yield* Effect.acquireRelease(
@@ -351,7 +360,6 @@ export const s3 = (
   endpoint: stub.endpoint,
   region: "us-east-1",
   bucket: "backups",
-  addressing: "path",
   prefix: "node-a",
   credentials: CREDENTIALS,
   ...overrides,

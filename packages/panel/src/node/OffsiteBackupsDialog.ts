@@ -14,7 +14,6 @@ import { Callout } from "../ui/Callout.ts";
 import { FormField } from "../ui/FormField.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { SelectField } from "../ui/SelectField.ts";
 import { UpdateNodeSettings } from "./nodeCommands.ts";
 
 export const OFFSITE_CHECK = { action: "node.settings.update", targets: {} } as const;
@@ -24,7 +23,6 @@ const Draft = Schema.Struct({
   region: Schema.String,
   bucket: Schema.String,
   prefix: Schema.String,
-  addressing: System.SystemBackupS3.fields.addressing,
   accessKeyId: Schema.String,
   secretAccessKey: Schema.String,
 });
@@ -35,7 +33,6 @@ const EMPTY: Draft = {
   region: "",
   bucket: "",
   prefix: "",
-  addressing: "path",
   accessKeyId: "",
   secretAccessKey: "",
 };
@@ -53,7 +50,6 @@ const Message = UiSchema.TaggedEnum({
     ]),
     value: Schema.String,
   },
-  PickedAddressing: { value: Schema.String },
   Submitted: {},
   SucceededSave: {},
   FailedSave: { problem: Problem },
@@ -61,8 +57,6 @@ const Message = UiSchema.TaggedEnum({
 });
 
 const Closed = UiSchema.TaggedEnum({ Closed: {} });
-
-const isAddressing = Schema.is(System.SystemBackupS3.fields.addressing);
 
 const REQUIRED = [
   ["endpoint", "Enter the S3 address."],
@@ -103,10 +97,6 @@ export const OffsiteBackupsDialog = Html.component({
       }),
     Typed: ($, { field, value }) =>
       $.evolve({ draft: (draft) => ({ ...draft, [field]: value }), problem: null }),
-    PickedAddressing: ($, { value }) =>
-      isAddressing(value)
-        ? $.evolve({ draft: (draft) => ({ ...draft, addressing: value }), problem: null })
-        : $.model,
     Submitted: ($) => {
       const { base, draft, saving } = $.model;
       if (saving || base === null || blockedBy(draft, base.systemBackupS3 !== null) !== null)
@@ -120,7 +110,6 @@ export const OffsiteBackupsDialog = Html.component({
               region: draft.region.trim(),
               bucket: draft.bucket.trim(),
               prefix: draft.prefix.trim(),
-              addressing: draft.addressing,
               accessKeyId: draft.accessKeyId.trim(),
               ...(Str.isEmpty(draft.secretAccessKey)
                 ? {}
@@ -147,8 +136,7 @@ export const OffsiteBackupsDialog = Html.component({
     const stored = base !== null && base.systemBackupS3 !== null;
     const blocked = base === null ? null : blockedBy(draft, stored);
     const moved = open && base !== null && base.revision !== settings.revision;
-    const typed = (field: Exclude<keyof Draft, "addressing">) => (value: string) =>
-      Message.Typed({ field, value });
+    const typed = (field: keyof Draft) => (value: string) => Message.Typed({ field, value });
     return FormDialog(h, {
       key: "offsite",
       open,
@@ -213,19 +201,6 @@ export const OffsiteBackupsDialog = Html.component({
           mono: true,
           disabled: saving,
           onUpdate: typed("prefix"),
-        }),
-        SelectField(h, {
-          key: "addressing",
-          props: {
-            label: "URL style",
-            options: [
-              { value: "path", label: "Path (address/bucket)" },
-              { value: "virtual", label: "Virtual host (bucket.address)" },
-            ],
-            value: draft.addressing,
-            disabled: saving,
-          },
-          onEmit: { Picked: ({ value }) => Message.PickedAddressing({ value }) },
         }),
         FormField(h, {
           key: "access-key-id",

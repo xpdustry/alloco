@@ -308,18 +308,6 @@ export const BackupPolicyForm = Html.component({
                           maxLength: 64,
                           hint: "Cloudflare R2 uses auto; MinIO accepts us-east-1.",
                         }),
-                        ChoiceField(h, {
-                          key: "addressing",
-                          label: "Addressing",
-                          labelShown: true,
-                          disabled: saving,
-                          value: draft.addressing,
-                          choices: [
-                            { value: "path", label: "Path-style (MinIO, Garage, R2)" },
-                            { value: "virtual", label: "Virtual-hosted (AWS S3)" },
-                          ],
-                          onPick: (addressing) => edited({ addressing }),
-                        }),
                       )
                     : null,
                 ),

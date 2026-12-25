@@ -13,7 +13,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import type { HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -24,11 +23,8 @@ import { type Destination } from "./BackupDestination.ts";
 import * as Prune from "./BackupRetentionPruner.ts";
 import { BackupStore, layer, layerWith } from "./BackupStore.ts";
 import * as S3Reach from "./S3Reach.ts";
-import type { S3Requests } from "./S3Requests.ts";
-import * as S3Responses from "./S3Responses.ts";
-import * as S3Signature from "./S3Signature.ts";
-import * as S3Uploads from "./S3Uploads.ts";
-import { CREDENTIALS, s3, stubServer } from "./TestS3.ts";
+import * as S3Store from "./S3Store.ts";
+import { CREDENTIALS, s3, type Stub, stubServer, stubServerWith } from "./TestS3.ts";
 
 const encoder = new TextEncoder();
 
@@ -252,7 +248,7 @@ describe("LocalStore", () => {
       const looked = yield* Deferred.make<void>();
       const finished = yield* Deferred.make<void>();
       const whole = yield* Deferred.make<void>();
-      const part = new Uint8Array(S3Uploads.PART_BYTES).fill(1);
+      const part = new Uint8Array(S3Store.PART_BYTES).fill(1);
       const rest = encoder.encode("and less than another part");
       let read = 0;
       const reading = yield* backups
@@ -328,42 +324,15 @@ describe("LocalStore", () => {
   );
 });
 
-describe("S3 signing", () => {
-  it("matches the published SigV4 example for a ranged GET", () => {
-    const signed = S3Signature.sign({
-      method: "GET",
-      host: "examplebucket.s3.amazonaws.com",
-      path: "/test.txt",
-      query: [],
-      headers: { range: "bytes=0-9" },
-      payloadSha256: sha256Hex(new Uint8Array(0)),
-      region: "us-east-1",
-      credentials: CREDENTIALS,
-      now: Date.UTC(2013, 4, 24),
-    });
-    assert.strictEqual(
-      signed["authorization"],
-      "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41",
-    );
-  });
-
-  it("encodes query keys and values as SigV4 sorts them", () => {
-    assert.strictEqual(
-      S3Signature.canonicalQuery([
-        ["prefix", "a b/c"],
-        ["list-type", "2"],
-        ["uploads", ""],
-      ]),
-      "list-type=2&prefix=a%20b%2Fc&uploads=",
-    );
-  });
-});
-
-/** A two-part upload of `vol_a/bak_1.tar` to `destination`, held open past its first part until `finish`. */
-const heldUpload = Effect.fn("BackupStoreTest.heldUpload")(function* (destination: Destination) {
+/** A three-part upload of `vol_a/bak_1.tar` to `destination`, held open past its first part until `finish`. */
+const heldUpload = Effect.fn("BackupStoreTest.heldUpload")(function* (
+  stub: Stub,
+  destination: Destination = s3(stub),
+) {
   const backups = yield* BackupStore;
   const chunk = new Uint8Array(1024 * 1024).fill(3);
-  const first = Arr.makeBy(Math.ceil(S3Uploads.PART_BYTES / chunk.length), () => chunk);
+  // A part goes out once the next one is whole.
+  const first = Arr.makeBy((2 * S3Store.PART_BYTES) / chunk.length, () => chunk);
   const parted = yield* Deferred.make<void>();
   const finish = yield* Deferred.make<void>();
   const held = Stream.fromIterable(first).pipe(
@@ -376,6 +345,11 @@ const heldUpload = Effect.fn("BackupStoreTest.heldUpload")(function* (destinatio
   );
   const live = yield* Effect.forkChild(backups.put(destination, "vol_a/bak_1.tar", held));
   yield* Deferred.await(parted);
+  yield* backups.head(destination, "another.tar").pipe(
+    Effect.repeat({
+      until: () => Arr.some([...stub.uploads.values()], ({ parts }) => parts.size > 0),
+    }),
+  );
   return { live, finish: Deferred.succeed(finish, undefined) };
 });
 
@@ -430,7 +404,7 @@ describe("S3Store", () => {
       const stub = yield* stubServer;
       const backups = yield* BackupStore;
       const chunk = new Uint8Array(1024 * 1024).fill(7);
-      const parts = Math.ceil(S3Uploads.PART_BYTES / chunk.length) + 1;
+      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
       const body = Stream.fromIterable(Arr.makeBy(parts, () => chunk));
       const written = yield* backups.put(s3(stub), "big.tar", body);
       assert.strictEqual(written.bytes, parts * chunk.length);
@@ -454,7 +428,7 @@ describe("S3Store", () => {
       const stub = yield* stubServer;
       const backups = yield* BackupStore;
       const chunk = new Uint8Array(1024 * 1024).fill(5);
-      const parts = Math.ceil(S3Uploads.PART_BYTES / chunk.length) + 1;
+      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
       const written = yield* backups.put(
         s3(stub),
         "vol_a/bak_1.tar.zst",
@@ -472,7 +446,7 @@ describe("S3Store", () => {
       const stub = yield* stubServer;
       const backups = yield* BackupStore;
       const chunk = new Uint8Array(1024 * 1024).fill(3);
-      const parts = Math.ceil(S3Uploads.PART_BYTES / chunk.length) + 1;
+      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
       for (const tag of ["decimal", "hex", "bare"] as const) {
         stub.completed.tag = tag;
         const key = `vol_a/bak_${tag}.tar.zst`;
@@ -517,7 +491,7 @@ describe("S3Store", () => {
       yield* TestClock.setTime(10 * day);
       const stub = yield* stubServer;
       const backups = yield* BackupStore;
-      const { live, finish } = yield* heldUpload(s3(stub));
+      const { live, finish } = yield* heldUpload(stub);
       const old = 7 * day;
       const upload = (key: string, initiated: number) => ({ key, initiated, parts: new Map() });
       // A crashed process of this node began one three days ago; one began just now may be
@@ -552,7 +526,7 @@ describe("S3Store", () => {
         yield* TestClock.setTime(10 * day);
         const stub = yield* stubServer;
         const backups = yield* BackupStore;
-        const { live, finish } = yield* heldUpload(s3(stub));
+        const { live, finish } = yield* heldUpload(stub);
         // The bucket's clock runs days behind this node's (or the node's was set forward): the
         // upload under way reads as begun long before any upload may still run.
         for (const [id, upload] of stub.uploads) {
@@ -587,7 +561,7 @@ describe("S3Store", () => {
       // of the same volume: the root's sweep reads the nested upload as "offsite/vol_a/…".
       const inner = s3(stub, { prefix: "offsite" });
       const outer = s3(stub, { prefix: "" });
-      const { live, finish } = yield* heldUpload(inner);
+      const { live, finish } = yield* heldUpload(stub, inner);
       const swept = yield* backups.sweepStaging(outer, (key) => key === "vol_a/bak_1.tar");
       assert.deepStrictEqual(swept, [], "the outer sweep aborted the inner destination's upload");
       yield* finish;
@@ -600,15 +574,21 @@ describe("S3Store", () => {
     "says an upload aborted under a live put was aborted, not that the bucket is gone",
     () =>
       Effect.gen(function* () {
-        const stub = yield* stubServer;
-        const { live, finish } = yield* heldUpload(s3(stub));
+        const received = yield* Deferred.make<void>();
+        const stub = yield* stubServerWith((call, answer) =>
+          Effect.tap(answer, () =>
+            call.method === "PUT" ? Deferred.succeed(received, undefined) : Effect.void,
+          ),
+        );
+        const { live, finish } = yield* heldUpload(stub);
+        yield* Deferred.await(received);
         // Something outside alloco (a lifecycle rule, a person) aborts it.
         stub.uploads.clear();
         yield* finish;
         const failed = yield* Fiber.join(live).pipe(Effect.flip);
         assert.strictEqual(
           failed.message,
-          "backup store upload part vol_a/bak_1.tar: the multipart upload was aborted before it finished",
+          "backup store put vol_a/bak_1.tar: the multipart upload was aborted before it finished",
         );
       }).pipe(Effect.scoped, Effect.provide(store)),
   );
@@ -701,9 +681,6 @@ describe("S3Store bounds", () => {
 
   it.live("refuses an oversized listing and keeps only the head of an error body", () =>
     Effect.gen(function* () {
-      const raw = (response: HttpClientResponse.HttpClientResponse) => Effect.orDie(response.text);
-      // @ts-expect-error -- buffered requests cannot expose the raw response to a reader.
-      assert.isFunction(raw satisfies Parameters<S3Requests["send"]>[5]);
       const listing = yield* hostileServer((_, response) => {
         response.writeHead(200);
         response.end(`<ListBucketResult>${"x".repeat(5000)}</ListBucketResult>`);
@@ -718,6 +695,94 @@ describe("S3Store bounds", () => {
       const failure = yield* Effect.flip(backups.remove(erroring, "a.tar"));
       assert.strictEqual(failure._tag, "BackupStoreError");
       assert.isTrue(failure._tag === "BackupStoreError" && failure.detail === "HTTP 500");
+    }).pipe(Effect.scoped, Effect.provide(bounded)),
+  );
+});
+
+describe("S3Store answers cut short", () => {
+  const page = (inside: string, end = "</ListBucketResult>") =>
+    `<ListBucketResult>${inside}<Contents><Key>node-a/a.tar</Key><Size>1</Size></Contents>${end}`;
+
+  it.live.each([
+    ["without its end", page("", "")],
+    ["inside an entry", "<ListBucketResult><Contents><Key>node-a/a.tar</Key>"],
+    ["with nothing", ""],
+    [
+      "that leads back to itself",
+      page("<IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken>"),
+    ],
+    ["that says it goes on, but not where", page("<IsTruncated>true</IsTruncated>")],
+    ["that is another page altogether", "<html><body>Welcome</body></html>"],
+  ])("never takes a listing %s for all there is", ([, body]) =>
+    Effect.gen(function* () {
+      const destination = yield* hostileServer((_, response) => response.end(body));
+      const backups = yield* BackupStore;
+      const failure = yield* Effect.flip(backups.list(destination));
+      assert.strictEqual(failure._tag, "BackupStoreError");
+    }).pipe(Effect.scoped, Effect.provide(bounded)),
+  );
+
+  it.live("asks again when the connection drops inside an answer", () =>
+    Effect.gen(function* () {
+      let asked = 0;
+      const destination = yield* hostileServer((_, response) => {
+        asked += 1;
+        if (asked > 1) {
+          response.end(page(""));
+          return;
+        }
+        response.writeHead(200, { "content-length": "1000" });
+        response.write("<ListBucketResult>", () => response.destroy());
+      });
+      const backups = yield* BackupStore;
+      const listed = yield* backups.list(destination);
+      assert.deepStrictEqual(listed, [{ key: "a.tar", bytes: 1 }]);
+      assert.strictEqual(asked, 2);
+    }).pipe(Effect.scoped, Effect.provide(bounded)),
+  );
+
+  it.live("gives up on an upload listing that never advances", () =>
+    Effect.gen(function* () {
+      const destination = yield* hostileServer((_, response) =>
+        response.end(
+          "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>k</NextKeyMarker><NextUploadIdMarker>u</NextUploadIdMarker></ListMultipartUploadsResult>",
+        ),
+      );
+      const backups = yield* BackupStore;
+      const failure = yield* Effect.flip(backups.sweepStaging(destination, () => true));
+      assert.include(failure.message, "never finished its listing");
+    }).pipe(Effect.scoped, Effect.provide(bounded)),
+  );
+
+  it.live("never aborts an upload outside its prefix, or without a date it can read", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = [];
+      const upload = (key: string, initiated: string) =>
+        `<Upload><Key>${key}</Key><UploadId>id</UploadId><Initiated>${initiated}</Initiated></Upload>`;
+      const destination = yield* hostileServer((request, response) => {
+        asked.push(request.method ?? "");
+        response.end(
+          `<ListMultipartUploadsResult>${upload("node-b/x", "2020-01-01T00:00:00.000Z")}${upload("node-a/x", "someday")}</ListMultipartUploadsResult>`,
+        );
+      });
+      const backups = yield* BackupStore;
+      yield* Effect.exit(backups.sweepStaging(destination, () => true));
+      assert.notInclude(asked, "DELETE");
+    }).pipe(Effect.scoped, Effect.provide(bounded)),
+  );
+
+  it.live("does not ask again for what the bucket says it cannot do", () =>
+    Effect.gen(function* () {
+      let asked = 0;
+      const destination = yield* hostileServer((_, response) => {
+        asked += 1;
+        response.writeHead(501);
+        response.end();
+      });
+      const backups = yield* BackupStore;
+      const failure = yield* Effect.flip(backups.head(destination, "a.tar"));
+      assert.include(failure.message, "HTTP 501");
+      assert.strictEqual(asked, 1);
     }).pipe(Effect.scoped, Effect.provide(bounded)),
   );
 });
@@ -744,7 +809,7 @@ describe("S3Store error bodies", () => {
               Arr.map(
                 [...pending.keys()],
                 (upload) =>
-                  `<Upload><Key>node-a/a.tar</Key><UploadId>${upload}</UploadId></Upload>`,
+                  `<Upload><Key>node-a/a.tar</Key><UploadId>${upload}</UploadId><Initiated>2020-01-01T00:00:00.000Z</Initiated></Upload>`,
               ),
               "",
             )}</ListMultipartUploadsResult>`,
@@ -756,7 +821,9 @@ describe("S3Store error bodies", () => {
         } else if (request.method === "POST" && url.searchParams.has("uploads")) {
           const next = `upload-${++uploadCount}`;
           pending.set(next, 0);
-          response.end(`<Result><UploadId>${next}</UploadId></Result>`);
+          response.end(
+            `<InitiateMultipartUploadResult><UploadId>${next}</UploadId></InitiateMultipartUploadResult>`,
+          );
         } else if (request.method === "PUT") {
           pending.set(id, (pending.get(id) ?? 0) + 1);
           if (id === "upload-1") revoked = true;
@@ -768,15 +835,14 @@ describe("S3Store error bodies", () => {
         }
       });
       const backups = yield* BackupStore;
-      const bytes = new Uint8Array(S3Uploads.PART_BYTES + 1);
+      const bytes = new Uint8Array(S3Store.PART_BYTES + 1);
       const failed = yield* Effect.flip(backups.put(destination, "a.tar", bytes));
       assert.strictEqual(failed._tag, "BackupStoreError");
       assert.include(failed.message, "AccessDenied");
       assert.strictEqual(aborts, 1);
       assert.deepStrictEqual([...pending], [["upload-1", 1]]);
       revoked = false;
-      // Nothing claims its key: this process began it and its put is over.
-      const swept = yield* backups.sweepStaging(destination, () => false);
+      const swept = yield* backups.sweepStaging(destination, (key) => key === "a.tar");
       assert.deepStrictEqual(swept, ["a.tar"]);
       assert.strictEqual(pending.size, 0, "the failed upload still occupies bucket storage");
       assert.strictEqual((yield* backups.put(destination, "a.tar", bytes)).bytes, bytes.length);
@@ -800,9 +866,9 @@ describe("S3Store error bodies", () => {
         );
       });
       const fromS3 = yield* Effect.flip(backups.remove(s3Error, "a.tar"));
-      assert.isTrue(
-        fromS3._tag === "BackupStoreError" &&
-          fromS3.detail === "HTTP 403: AccessDenied: Access & denied",
+      assert.strictEqual(
+        fromS3.message,
+        "backup store delete a.tar: AccessDeniedException: Access & denied",
       );
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
@@ -832,7 +898,7 @@ describe("S3Store error bodies", () => {
       });
       const chunk = new Uint8Array(1024 * 1024).fill(1);
       const body = Stream.fromIterable(
-        Arr.makeBy(Math.ceil(S3Uploads.PART_BYTES / chunk.length) + 1, () => chunk),
+        Arr.makeBy(Math.ceil(S3Store.PART_BYTES / chunk.length) + 1, () => chunk),
       );
       const failure = yield* Effect.flip(backups.put(destination, "big.tar", body));
       assert.isTrue(
@@ -840,16 +906,6 @@ describe("S3Store error bodies", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(bounded)),
   );
-
-  it("reads S3's code and message, and nothing from other bodies", () => {
-    assert.strictEqual(S3Responses.s3ErrorOf("<html>no</html>"), undefined);
-    assert.strictEqual(S3Responses.s3ErrorOf("<Error><Code>X</Code></Error>"), "X");
-    assert.strictEqual(S3Responses.s3ErrorOf("<Error>bare</Error>"), "an S3 error with no code");
-    assert.strictEqual(
-      S3Responses.s3ErrorOf(`<Error><Message>${"m".repeat(1000)}</Message></Error>`)?.length,
-      256,
-    );
-  });
 });
 
 const putOne = Effect.fn("BackupStoreTest.putOne")(function* (destination: Destination) {
@@ -958,26 +1014,6 @@ describe("S3Reach", () => {
       yield* put([named]);
       assert.strictEqual(stub.objects.size, 1);
     }).pipe(Effect.scoped),
-  );
-
-  it.effect(
-    "fails with BackupDestinationInvalid when virtual addressing is combined with an IPv6 literal endpoint",
-    () =>
-      Effect.gen(function* () {
-        const failed = yield* Effect.flip(
-          putOne({
-            kind: "s3",
-            endpoint: "http://[fd00::1]:9000",
-            bucket: "backups",
-            region: "us-east-1",
-            prefix: "",
-            addressing: "virtual",
-            credentials: { accessKeyId: "k", secretAccessKey: Redacted.make("s") },
-          }).pipe(Effect.provide(layer.pipe(Layer.provide(Client.layer)))),
-        );
-        assert.strictEqual(failed._tag, "BackupDestinationInvalid");
-        assert.include(failed.message, "hostname");
-      }),
   );
 });
 

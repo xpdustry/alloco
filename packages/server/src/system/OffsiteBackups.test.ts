@@ -53,7 +53,6 @@ const bucketOf = (stub: TestS3.Stub, prefix = "nodes/eu"): System.SystemBackupS3
   region: "us-east-1",
   bucket: "backups",
   prefix,
-  addressing: "path",
   accessKeyId: TestS3.CREDENTIALS.accessKeyId,
   secretAccessKey: SECRET,
 });

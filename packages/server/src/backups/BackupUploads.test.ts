@@ -17,7 +17,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as BackupScratch from "./BackupScratch.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
 import { BackupStore } from "./store/BackupStore.ts";
-import { PART_BYTES } from "./store/S3Uploads.ts";
+import { PART_BYTES } from "./store/S3Store.ts";
 import * as TestS3 from "./store/TestS3.ts";
 import * as StoreStep from "./StoreStep.ts";
 import { keepIn, keyOf, firstRecord, onNode, ran, type Scene } from "./TestBackups.ts";
@@ -29,7 +29,7 @@ const ARCHIVE = Arr.reduce(Arr.range(0, 3), new Uint8Array(3 * PART_BYTES + 100)
 
 /**
  * A scheduled backup to `stub` whose pack has written its archive but not ended until `pack` is
- * released. `parted` is done once the bucket holds every whole part.
+ * released. `parted` is done once the bucket holds every whole part but the last, which waits for the next.
  */
 const packing = Effect.fn("packing")(function* (scene: Scene, tamper?: TestS3.Tamper) {
   const parted = yield* Deferred.make<void>();
@@ -40,7 +40,7 @@ const packing = Effect.fn("packing")(function* (scene: Scene, tamper?: TestS3.Ta
     if (call.method !== "PUT") return reply;
     return Effect.tap(reply, () => {
       parts += 1;
-      return parts === 3 ? Deferred.succeed(parted, undefined) : Effect.void;
+      return parts === 2 ? Deferred.succeed(parted, undefined) : Effect.void;
     });
   });
   yield* keepIn(scene, stub);
@@ -51,7 +51,7 @@ const packing = Effect.fn("packing")(function* (scene: Scene, tamper?: TestS3.Ta
 });
 
 /**
- * Waits for every whole part to land, then checks the upload goes no further while the pack still
+ * Waits for those parts to land, then checks the upload goes no further while the pack still
  * runs: whole requests come and go, time enough for the rest of the archive to follow if it could.
  */
 const heldAtParts = Effect.fn("heldAtParts")(function* (
@@ -66,7 +66,7 @@ const heldAtParts = Effect.fn("heldAtParts")(function* (
   assert.strictEqual(stub.uploads.size, 1);
   assert.lengthOf(
     Arr.filter(stub.requests, (line) => line.startsWith("PUT ")),
-    3,
+    2,
   );
   assert.isFalse(Arr.some(stub.requests, isCompletion));
 });

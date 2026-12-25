@@ -206,10 +206,6 @@ const destinationFlags = {
     S3.fields.prefix,
     "Key prefix inside the bucket (default: none)",
   ).pipe(Flag.optional),
-  addressing: Flag.Literals("addressing", S3.fields.addressing.literals).pipe(
-    Flag.withDescription("S3 URL style (default: path)"),
-    Flag.optional,
-  ),
 };
 
 type DestinationFlags = Command.Command.Config.Infer<typeof destinationFlags>;
@@ -217,10 +213,7 @@ type DestinationFlags = Command.Command.Config.Infer<typeof destinationFlags>;
 /** The destination the flags name, if any. */
 const destinationOf = Effect.fn("Backups.destinationOf")(function* (given: DestinationFlags) {
   const detailed =
-    Option.isSome(given.bucket) ||
-    Option.isSome(given.region) ||
-    Option.isSome(given.prefix) ||
-    Option.isSome(given.addressing);
+    Option.isSome(given.bucket) || Option.isSome(given.region) || Option.isSome(given.prefix);
   if (given.local && (Option.isSome(given.s3) || detailed)) {
     return yield* usage("--local takes no S3 flags");
   }
@@ -239,7 +232,6 @@ const destinationOf = Effect.fn("Backups.destinationOf")(function* (given: Desti
     bucket: given.bucket.value,
     region: given.region.value,
     prefix: Option.getOrElse(given.prefix, () => ""),
-    addressing: Option.getOrElse(given.addressing, () => "path" as const),
   });
 });
 

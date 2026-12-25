@@ -20,6 +20,7 @@
     "@alloco/mcp": "workspace:*",
     "@alloco/runtime": "workspace:*",
     "@alloco/worker": "workspace:*",
+    "@distilled.cloud/s3": "1.0.0-rc.25",
     "@effect/platform-bun": "4.2.2",
     "@effect/sql-sqlite-bun": "4.2.2",
     "effect": "4.2.2",

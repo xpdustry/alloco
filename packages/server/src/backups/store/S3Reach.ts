@@ -98,7 +98,7 @@ export const make = (
 
 export const anywhere: Reach = { refusal: () => undefined };
 
-const failure = (
+export const failure = (
   request: HttpClientRequest.HttpClientRequest,
   description: string,
   cause?: unknown,

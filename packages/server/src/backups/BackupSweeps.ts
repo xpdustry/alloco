@@ -36,14 +36,7 @@ const destinationKey = (row: SweptRow) => {
   return stored.kind === "local"
     ? "local"
     : Arr.join(
-        [
-          row.organisation_id,
-          stored.integrationId,
-          stored.bucket,
-          stored.region,
-          stored.prefix,
-          stored.addressing,
-        ],
+        [row.organisation_id, stored.integrationId, stored.bucket, stored.region, stored.prefix],
         " ",
       );
 };

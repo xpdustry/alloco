@@ -16,7 +16,7 @@ const S3 = System.SystemBackupS3.fields;
 export const destinationLine = (destination: System.SystemBackupS3 | null) =>
   destination === null
     ? "- (backups stay on this node)"
-    : `s3://${destination.bucket}/${destination.prefix} at ${destination.endpoint} (${destination.region}, ${destination.addressing} style, key ${destination.accessKeyId})`;
+    : `s3://${destination.bucket}/${destination.prefix} at ${destination.endpoint} (${destination.region}, key ${destination.accessKeyId})`;
 
 const showStatus = Render.answer(System.OffsiteBackups, (offsite) =>
   Render.fields([
@@ -64,10 +64,6 @@ const set = Command.make(
       S3.prefix,
       "Folder inside the bucket; the installation ID is added below it",
     ).pipe(Flag.optional),
-    addressing: Flag.Literals("addressing", S3.addressing.literals).pipe(
-      Flag.withDescription("S3 URL style (default: path)"),
-      Flag.optional,
-    ),
     accessKeyId: Args.flag("access-key-id", S3.accessKeyId, "S3 access key ID").pipe(Flag.optional),
     ...Input.secretFlags("secret-access-key", "the S3 secret access key"),
     revision: Args.revision,
@@ -106,12 +102,6 @@ const set = Command.make(
               accessKeyId: accessKeyId.value,
               prefix: Option.getOrElse(args.prefix, () =>
                 Option.match(before, { onNone: () => "", onSome: (s3) => s3.prefix }),
-              ),
-              addressing: Option.getOrElse(args.addressing, () =>
-                Option.match(before, {
-                  onNone: () => "path" as const,
-                  onSome: (s3) => s3.addressing,
-                }),
               ),
               ...Args.some("secretAccessKey", Option.map(secret, Redacted.value)),
             },

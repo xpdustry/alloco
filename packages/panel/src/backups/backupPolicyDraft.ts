@@ -152,7 +152,6 @@ export const PolicyDraft = Schema.Struct({
   bucket: Schema.String,
   region: Schema.String,
   prefix: Schema.String,
-  addressing: Schema.Literals(["path", "virtual"]),
 });
 export type PolicyDraft = typeof PolicyDraft.Type;
 
@@ -164,7 +163,6 @@ export const NEW_POLICY: PolicyDraft = {
   bucket: "",
   region: "us-east-1",
   prefix: "",
-  addressing: "path",
 };
 
 const typedTiers = (tiers: Backups.BackupTiers): PolicyDraft["tiers"] => {
@@ -246,7 +244,6 @@ export const destinationIn = (draft: PolicyDraft): Backups.BackupDestination | n
         bucket: draft.bucket.trim(),
         region: draft.region.trim(),
         prefix: draft.prefix.trim(),
-        addressing: draft.addressing,
       };
 };
 

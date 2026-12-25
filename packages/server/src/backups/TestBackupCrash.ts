@@ -76,7 +76,7 @@ import * as BackupsLayer from "./BackupService.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import * as BackupStore from "./store/BackupStore.ts";
 import * as S3Reach from "./store/S3Reach.ts";
-import { PART_BYTES } from "./store/S3Uploads.ts";
+import { PART_BYTES } from "./store/S3Store.ts";
 import * as TestS3 from "./store/TestS3.ts";
 import * as TestBackups from "./TestBackups.ts";
 

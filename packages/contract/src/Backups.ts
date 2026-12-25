@@ -47,7 +47,6 @@ export const BackupDestination = Schema.Union([
     bucket: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
     region: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
     prefix: Schema.String.check(Schema.isMaxLength(512)),
-    addressing: Schema.Literals(["path", "virtual"]),
   }),
 ])
   .annotate({

@@ -13,7 +13,7 @@ import * as Stream from "effect/Stream";
 
 import { BackupStore, layerWith } from "./BackupStore.ts";
 import * as S3Reach from "./S3Reach.ts";
-import { PART_BYTES, PARTS_IN_FLIGHT } from "./S3Uploads.ts";
+import { PART_BYTES, PARTS_IN_FLIGHT, PARTS_PER_UPLOAD } from "./S3Store.ts";
 import { s3, s3Error, type Stub, stubServerWith, type Tamper } from "./TestS3.ts";
 
 const KEY = "vol_a/bak_1.tar.zst";
@@ -85,14 +85,14 @@ describe("S3Store uploads", () => {
         if (part === 0) return answer;
         const accept = Effect.tap(answer, () => {
           accepted.push(part);
-          return part === 5 ? Deferred.succeed(others, undefined) : Effect.void;
+          return part === 2 ? Deferred.succeed(others, undefined) : Effect.void;
         });
         return part === 1 ? Effect.andThen(Deferred.await(others), accept) : accept;
       });
       const backups = yield* BackupStore;
       const body = bodyOf(5);
       const written = yield* backups.put(s3(stub), KEY, body.stream, sha256Hex(body.bytes));
-      assert.isAbove(accepted.indexOf(1), accepted.indexOf(5));
+      assert.isAbove(accepted.indexOf(1), accepted.indexOf(2));
       assert.strictEqual(written.bytes, body.bytes.length);
       assertStored(stub, OBJECT, body.bytes);
       assert.match(written.etag ?? "", /-6"$/u);
@@ -193,7 +193,7 @@ describe("S3Store uploads", () => {
       const { seen, tamper } = counting((call, answer) => {
         if (!call.key.endsWith("held.tar")) return answer;
         return Effect.andThen(
-          seen.now === PARTS_IN_FLIGHT ? Deferred.succeed(full, undefined) : Effect.void,
+          seen.now === PARTS_PER_UPLOAD ? Deferred.succeed(full, undefined) : Effect.void,
           Effect.never,
         );
       });
@@ -375,6 +375,7 @@ describe("S3Store uploads", () => {
   it.live.each([
     ["is refused", Effect.succeed(s3Error(400, "InvalidPart"))],
     ["is never answered", Effect.undefined],
+    ["is answered with nothing", Effect.succeed({ status: 200, body: "" })],
   ] as const)("leaves a stored object alone when the completion %s", ([, reply]) =>
     Effect.gen(function* () {
       const stub = yield* stubServerWith((call, answer) => (isCompletion(call) ? reply : answer));
@@ -461,7 +462,7 @@ describe("S3Store uploads", () => {
       const full = yield* Deferred.make<void>();
       const { seen, tamper } = counting((_call, answer) =>
         Effect.suspend(() =>
-          seen.now === PARTS_IN_FLIGHT ? Deferred.succeed(full, undefined) : Effect.void,
+          seen.now === PARTS_PER_UPLOAD ? Deferred.succeed(full, undefined) : Effect.void,
         ).pipe(Effect.andThen(Deferred.await(full)), Effect.andThen(answer)),
       );
       const stub = yield* stubServerWith(tamper);
@@ -489,10 +490,10 @@ describe("S3Store uploads", () => {
       }
       assert.isTrue(buffered, "the interruption sweep reached a held slot");
       const after = yield* backups
-        .put(s3(stub), KEY, bodyOf(PARTS_IN_FLIGHT).stream)
+        .put(s3(stub), KEY, bodyOf(PARTS_PER_UPLOAD).stream)
         .pipe(Effect.timeoutOption("10 seconds"));
       assert.isTrue(Option.isSome(after), "a slot was never given back");
-      assert.strictEqual(seen.peak, PARTS_IN_FLIGHT);
+      assert.strictEqual(seen.peak, PARTS_PER_UPLOAD);
     }).pipe(Effect.scoped, Effect.provide(patient)),
   );
 
@@ -520,7 +521,7 @@ describe("S3Store uploads", () => {
       assertStored(stub, OBJECT, body.bytes);
       assert.isAbove(stub.requests.length, 14);
       // One for each slot, and one for the connection that was dropped.
-      assert.isAtMost(stub.connections.opened, PARTS_IN_FLIGHT + 1);
+      assert.isAtMost(stub.connections.opened, PARTS_PER_UPLOAD + 1);
     }).pipe(Effect.scoped),
   );
 

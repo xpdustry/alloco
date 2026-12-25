@@ -1,4 +1,3 @@
-import { System as Wire } from "@alloco/contract";
 import * as SelfContainers from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as LogFile from "@alloco/runtime/host/LogFile.ts";
@@ -137,10 +136,6 @@ const fetchDb = (json: JsonSetting) =>
         Flag.withDescription("Folder set on the node, without the installation ID"),
         Flag.withDefault(""),
       ),
-      addressing: Flag.Literals("addressing", Wire.SystemBackupS3.fields.addressing.literals).pipe(
-        Flag.withDescription("S3 URL style"),
-        Flag.withDefault("path"),
-      ),
       accessKeyId: valued("access-key-id", "ID", "S3 access key ID"),
       secretFile: valued(
         "secret-access-key-file",
@@ -170,7 +165,7 @@ const fetchDb = (json: JsonSetting) =>
         const source = { bucket, secretAccessKey, installation: args.installation };
         // The operator names the bucket on their own host, so any address may be reached.
         const store = BackupStore.layerWith(undefined, S3Reach.anywhere).pipe(
-          Layer.provide(S3Reach.httpClient([originOf(bucket)])),
+          Layer.provide(S3Reach.httpClient([bucket.endpoint])),
         );
         const run = args.list
           ? Effect.flatMap(FetchBackup.available(source), ({ installationId, copies }) =>
@@ -203,13 +198,6 @@ const fetchDb = (json: JsonSetting) =>
       "Download an off-site alloco.db copy from S3, check it, and store it for restore-db",
     ),
   );
-
-/** The origin requests go to, or the address itself where the bucket cannot be a host below it. */
-const originOf = ({ endpoint, bucket, addressing }: Wire.SystemBackupS3) => {
-  const { protocol, host } = new URL(endpoint);
-  const virtual = `${protocol}//${bucket}.${host}`;
-  return addressing === "virtual" && URL.canParse(virtual) ? virtual : endpoint;
-};
 
 const credentialsProblem = {
   what: "The restored database signs in every session, API token and invite it knew when the backup was taken, including any revoked since.",
