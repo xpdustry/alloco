@@ -61,7 +61,7 @@ if [[ $mode == --cli ]]; then
   actual=$(sha256sum "$asset")
   [[ $actual == "$(<checksum)" ]] || die "SHA-256 mismatch for $asset"
   chmod 0755 "$asset"
-  "./$asset" --version
+  "./$asset" --version || die "the alloco binary does not run on this host. It needs glibc. On NixOS, set programs.nix-ld.enable = true."
   mv -fT -- "$asset" "$bin/alloco"
   echo "Installed $bin/alloco"
   exit 0
@@ -233,18 +233,20 @@ if [[ $dry_run -eq 1 ]]; then stage=$(mktemp -d); else stage=$(mktemp -d "$root/
 ctr run --rm --label alloco.tool=true --mount "type=bind,src=$stage,dst=/out,options=rbind:rw" \
   "$ref" "alloco-install-$$-$(date +%s)" cp /usr/local/bin/alloco /out/alloco </dev/null ||
   die "cannot copy alloco out of $ref"
-"$stage/alloco" --version >&2 || die "the alloco binary does not run on this host. It needs glibc."
+"$stage/alloco" --version >&2 || die "the alloco binary does not run on this host. It needs glibc. On NixOS, set programs.nix-ld.enable = true."
 [[ -z $manifest ]] || own+=(--manifest "$manifest")
 "$stage/alloco" install --socket "$socket" "${own[@]}" "${args[@]}" </dev/null
 [[ $dry_run -eq 0 ]] || exit 0
 
 link=/usr/local/bin/alloco
 if [[ ! -e $link || $(readlink -f -- "$link") == "$root/bin/alloco" ]]; then
+  [[ -d ${link%/*} ]] || (umask 022 && mkdir -p -- "${link%/*}") # NixOS does not have it
   ln -sfn -- "$root/bin/alloco" "$link"
 else
   echo "warning: $link is another alloco. Use $root/bin/alloco for this node." >&2
 fi
 first=$(type -P alloco || true)
+[[ -n $first ]] || echo "warning: ${link%/*} is not on this shell's PATH. Use $root/bin/alloco for this node." >&2
 [[ -z $first || $(readlink -f -- "$first") == "$root/bin/alloco" || $first == "$link" ]] ||
   echo "warning: \`alloco\` runs $first in this shell. Use $root/bin/alloco for this node." >&2
 if [[ -d /run/systemd/system ]]; then
