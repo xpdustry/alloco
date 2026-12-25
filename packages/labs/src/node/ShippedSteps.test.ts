@@ -217,7 +217,11 @@ describe("shipped install steps", () => {
       "outside the volume: kept in memory, never on a disk or in a backup",
     );
     const optional = optionalVariables(recipe);
-    assert.deepStrictEqual([...optional], ["JOIN_PASSWORD"], "only the password may be left unset");
+    assert.deepStrictEqual(
+      [...optional].sort(),
+      ["JOIN_PASSWORD", "SEED"],
+      "only the seed and the password may be left unset",
+    );
 
     /** The config as the node renders it for a server with `values`. */
     const rendered = (values: Readonly<Record<string, string>>) =>
@@ -247,7 +251,11 @@ describe("shipped install steps", () => {
       rendered({ ...defaults, MAX_PLAYERS: "16", JOIN_PASSWORD: password }),
     );
     const text = Redacted.value(locked.content);
-    assert.include(text, "autocreate=2\ndifficulty=0\nworldname=world\n");
+    assert.include(
+      text,
+      "autocreate=2\ndifficulty=0\nworldname=world\nseed=\n",
+      "no seed: a random one",
+    );
     assert.include(text, "maxplayers=16\n");
     assert.include(text, `\npassword=${password}\n`, "verbatim, whatever it starts with");
     assert.isTrue(locked.containsSecret, "written readable by the server alone");
@@ -255,6 +263,11 @@ describe("shipped install steps", () => {
     const open = Result.getOrThrow(rendered(defaults));
     assert.include(Redacted.value(open.content), "\npassword=\n", "no password: anyone may join");
     assert.isFalse(open.containsSecret);
+    assert.include(
+      Redacted.value(Result.getOrThrow(rendered({ ...defaults, SEED: "get fixed boi" })).content),
+      "\nseed=get fixed boi\n",
+      "a secret seed by its name",
+    );
 
     for (const broken of ["two\nlines", "carriage\rreturn"]) {
       const refused = rendered({ ...defaults, JOIN_PASSWORD: broken });

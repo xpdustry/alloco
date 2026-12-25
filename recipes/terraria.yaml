@@ -48,6 +48,8 @@ variables:
     type: choice
     options: [ "0", "1", "2", "3" ]
     default: "0"
+  SEED:
+    description: World seed at creation. Leave blank for a random one, or use a secret seed such as "get fixed boi" for a Zenith world.
   MAX_PLAYERS:
     description: How many players can be on the server at once, from 1 to 255.
     type: integer
@@ -65,6 +67,7 @@ managedFiles:
       autocreate={{WORLD_SIZE}}
       difficulty={{DIFFICULTY}}
       worldname={{ALLOCO_SERVER}}
+      seed={{SEED}}
       port=7777
       maxplayers={{MAX_PLAYERS}}
       password={{JOIN_PASSWORD}}
