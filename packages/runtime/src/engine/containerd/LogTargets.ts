@@ -51,7 +51,7 @@ export const ofContainer = (id: string, labels: Labels): Option.Option<Target> =
 };
 
 /** Files named after a container's ID. Builds have their own files here. */
-const OF_CONTAINER = /^[0-9a-f]{64}\.json/u;
+const OF_CONTAINER = /^(?<id>[0-9a-f]{64})\.json(?:\.next)?$/u;
 
 export const make = (dependencies: {
   readonly fs: FileSystem.FileSystem;
@@ -88,24 +88,18 @@ export const make = (dependencies: {
     prepare: fs.makeDirectory(dir, { recursive: true, mode: PRIVATE_DIR }),
     write,
     remove: (id: string) => fs.remove(pathOf(id), { force: true }),
-    /** Repairs what a crash left. A container made meanwhile is in neither list, and keeps its file. */
-    reconcile: Effect.fnUntraced(function* <E, R>(
-      logged: Effect.Effect<ReadonlyArray<Target>, E, R>,
-    ) {
+    has: (id: string) => fs.exists(pathOf(id)),
+    /** Removes what a crash left of containers that no longer exist. */
+    keepOnly: Effect.fnUntraced(function* (containers: ReadonlySet<string>) {
       const names = yield* JsonFile.names(fs, dir);
-      const files = Arr.filter(names, (name) => OF_CONTAINER.test(name));
-      const targets = yield* logged;
-      const wanted = new Set(Arr.map(targets, ({ id }) => `${id}.json`));
-      yield* Effect.forEach(
-        Arr.filter(files, (name) => !wanted.has(name)),
-        (name) => fs.remove(`${dir}/${name}`, { force: true }),
-        { concurrency: 1, discard: true },
-      );
-      yield* Effect.forEach(
-        Arr.filter(targets, ({ id }) => !files.includes(`${id}.json`)),
-        write,
-        { concurrency: 1, discard: true },
-      );
+      const stale = Arr.filter(names, (name) => {
+        const id = OF_CONTAINER.exec(name)?.groups?.["id"];
+        return id !== undefined && !containers.has(id);
+      });
+      yield* Effect.forEach(stale, (name) => fs.remove(`${dir}/${name}`, { force: true }), {
+        concurrency: 1,
+        discard: true,
+      });
     }),
   };
 };

@@ -242,11 +242,17 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       ),
     );
 
-  const openOutput = Effect.fn("BuildSteps.openOutput")(function* (row: BuildRows.Row) {
-    const names = yield* readDb.read(namesOf(row.project_id));
-    yield* output.open({ id: row.id, ...names });
-    yield* output.append(row.id, [`Build ${row.id} of ${row.repository} at ${row.ref}`]);
-  });
+  const openOutput = (row: BuildRows.Row) =>
+    readDb.read(namesOf(row.project_id)).pipe(
+      Effect.flatMap((names) =>
+        output.open({
+          id: row.id,
+          ...names,
+          firstLine: `Build ${row.id} of ${row.repository} at ${row.ref}`,
+        }),
+      ),
+      Effect.catch((error) => Effect.logWarning("log shippers may miss a build's output", error)),
+    );
 
   const say = (row: BuildRows.Row, lines: ReadonlyArray<string>) =>
     Effect.andThen(logs.append(row.id, lines), output.append(row.id, lines));
@@ -319,6 +325,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     }
     const ran = yield* Effect.result(whileCancellable(context, row, context.runWorker(request)));
     if (Result.isSuccess(ran)) return Option.some(ran.success);
+    yield* output.append(row.id, Str.split(Str.trimEnd(workerLogs(ran.failure)), "\n"));
     if (!isWorkerOutcome(ran.failure)) {
       if (ran.failure._tag === "EngineConflict" && (yield* wasCancelled(row.id))) {
         yield* settle(context, row, { outcome: "cancelled", error: "Cancelled while it ran." });
@@ -416,7 +423,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
                   Effect.andThen(BuildObjects.removeAll(engine, context.operationId)),
                   Effect.andThen(disks.removeScratch(row.id)),
                   Effect.andThen(discardImage(row.id)),
-                  Effect.andThen(output.close(row.id)),
                 ),
               { concurrency: 1, discard: true },
             ),
@@ -798,7 +804,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
       const reason = row.error === null ? "" : `: ${row.error.split("\n")[0] ?? ""}`;
       yield* output.append(row.id, [`Build ${row.id} ${row.outcome ?? "ended"}${reason}`]);
-      yield* output.close(row.id);
       yield* prune(context, row);
       yield* BuildObjects.sweepImages(engine, readDb);
       if (row.outcome === "failed") {

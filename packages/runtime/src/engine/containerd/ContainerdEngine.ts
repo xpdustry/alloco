@@ -1185,18 +1185,40 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* watchEnd(found);
   });
 
+  const targetOf = ({ id, container, created }: Found) =>
+    created.output === "streamed" ? Option.none() : LogTargets.ofContainer(id, container.labels);
+
+  const repairLogTarget = Effect.fnUntraced(function* (operation: string, id: string) {
+    const found = yield* find(operation, id);
+    const target = targetOf(found);
+    if (Option.isSome(target) && !(yield* logTargets.has(id))) {
+      yield* logTargets.write(target.value);
+    }
+  });
+
   yield* logTargets.prepare.pipe(
-    Effect.andThen(
-      logTargets.reconcile(
-        Effect.map(owned("log targets"), (all) =>
-          Arr.flatMap(all, ({ id, container, created }) =>
-            created.output === "streamed"
-              ? []
-              : Option.toArray(LogTargets.ofContainer(id, container.labels)),
-          ),
-        ),
+    Effect.catch((error) => Effect.logWarning("log shippers will miss every log", error)),
+  );
+  yield* Effect.gen(function* () {
+    const operation = "log targets";
+    const all = yield* creating.use(
+      Effect.tap(owned(operation), (found) =>
+        logTargets.keepOnly(new Set(Arr.map(found, ({ id }) => id))),
       ),
-    ),
+    );
+    yield* Effect.forEach(
+      all,
+      ({ id }) =>
+        tasks
+          .withKey(id, repairLogTarget(operation, id))
+          .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void })),
+      { concurrency: 1, discard: true },
+    );
+  }).pipe(
+    Loops.retry({
+      while: (error) => error._tag === "EngineOffline",
+      schedule: Schedule.spaced("1 second"),
+    }),
     Effect.catch((error) => Effect.logWarning("log shippers may miss some logs", error)),
     Background.forkScoped,
   );
