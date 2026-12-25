@@ -386,7 +386,7 @@ export const closingWords = (
     ...firstAdmin,
     `  Commands:    ${layout.binary}, the same version as the node`,
     `  Stopped:     a crash or a reboot restarts it; after \`alloco node stop\`: alloco node start`,
-    `  Logs:        alloco node logs`,
+    `  Logs:        alloco recover logs`,
     `  An update:   \`alloco update status\` says where it stands and what is next`,
     "  Updates:     Node › System in the panel, or with a release's manifest.json:",
     `               cp manifest.json ${layout.dataDir}/manifest.json`,

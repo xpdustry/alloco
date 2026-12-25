@@ -100,7 +100,9 @@ const logs = Effect.fn("NodeCommand.logs")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const logPath = yield* logPathOf(name, directory);
-  if (name !== GATEWAY) {
+  const containers = yield* SelfContainers;
+  const found = yield* containers.inspect(name);
+  if (Option.isSome(found) && found.value.labels[UPDATER_LABEL] === undefined) {
     yield* Console.error(`Warnings and errors only. For everything: ${logsCommand}`);
   }
   const text = (yield* fs.exists(logPath)) ? yield* fs.readFileString(logPath) : "";

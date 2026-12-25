@@ -375,8 +375,12 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
 
       const texts = yield* logs;
       const own = yield* fs.readFileString(path.join(data, "log", "alloco.log"));
-      const boots = Arr.filter(own.split("\n"), (line) => line.includes('"message":"node.boot"'));
-      assert.lengthOf(boots, 3, "the first node, v2 and the restored one: v3 only migrated");
+      const boots = Arr.flatMap(own.split("\n"), (line) =>
+        line.includes('"message":"node.boot"')
+          ? [/"version":"(?<version>[^"]+)"/u.exec(line)?.groups?.["version"]]
+          : [],
+      );
+      assert.deepStrictEqual(boots, Arr.map([1, 2, 2, 2], versionOf), "v3 only migrated");
       assert.notInclude(own, Lab.LOCK_ORDER_VIOLATION);
       for (const [file, text] of texts) assert.notInclude(text, '"level":"INFO"', file);
       for (const [file, text] of texts) assert.notInclude(text, Lab.LOCK_ORDER_VIOLATION, file);
