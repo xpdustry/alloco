@@ -18,6 +18,7 @@ const INTEGRATION = "int_01m83gn9e8ef7bz15dxksj99sv";
 const DOMAIN = "dom_01m83gn9e8ef7bz15dxksj99sv";
 const FILE = "mfl_01m83gn9e8ef7bz15dxksj99sv";
 const RANGE = "rng_01m83gn9e8ef7bz15dxksj99sv";
+const VOLUME = "vol_01m83gn9e8ef7bz15dxksj99sv";
 const RUN = "run_01m83gn9e8ef7bz15dxksj99sv";
 const ROLE = "rol_01m83gn9e8ef7bz15dxksj99sv";
 const RECIPE = "rcp_01m83gn9e8ef7bz15dxksj99sv";
@@ -293,6 +294,17 @@ describe("cli/api payloads", () => {
         `POST /v1/orgs/${ORG}/backup-policies`,
         { name: "nightly", tiers: { last: 3, daily: 7 }, destination: { kind: "local" } },
       );
+      for (const [policy, sent] of [
+        ["not-needed", { backupPolicyId: null, backupsNotNeeded: true }],
+        ["none", { backupPolicyId: null, backupsNotNeeded: false }],
+        [POLICY, { backupPolicyId: POLICY, backupsNotNeeded: false }],
+      ] as const) {
+        yield* expectWrite(
+          `volume backup-policy ${VOLUME} ${policy} --revision 2`,
+          `PUT /v1/volumes/${VOLUME}/backup-policy`,
+          { ...sent, revision: 2 },
+        );
+      }
     }),
   );
 

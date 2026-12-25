@@ -47,19 +47,22 @@ export const streamOf = <E>(body: Body<E>): Stream.Stream<Uint8Array, E> =>
 const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/u;
 const MAX_KEY_LENGTH = 512;
 
+export const isKey = (key: string) =>
+  key.length > 0 &&
+  key.length <= MAX_KEY_LENGTH &&
+  Arr.every(Str.split(key, "/"), (segment) => SEGMENT.test(segment) && segment !== "..");
+
+const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/u;
+
+export const isBucket = (name: string) => BUCKET.test(name);
+
 /** Validates `key` as `/`-separated safe path segments (no `.`, `..`, empty, or leading slash) so it stays below the destination root. */
 export const segmentsOf = (
   key: string,
-): Effect.Effect<ReadonlyArray<string>, BackupDestinationInvalid> => {
-  const segments = Str.split(key, "/");
-  const valid =
-    key.length > 0 &&
-    key.length <= MAX_KEY_LENGTH &&
-    Arr.every(segments, (segment) => SEGMENT.test(segment) && segment !== "..");
-  return valid
-    ? Effect.succeed(segments)
+): Effect.Effect<ReadonlyArray<string>, BackupDestinationInvalid> =>
+  isKey(key)
+    ? Effect.succeed(Str.split(key, "/"))
     : Effect.fail(BackupDestinationInvalid.make({ detail: `invalid backup key: ${key}` }));
-};
 
 export const prefixed = (prefix: string, key: string) =>
   prefix === "" ? key : `${Str.endsWith("/")(prefix) ? prefix : `${prefix}/`}${key}`;

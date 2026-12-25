@@ -605,6 +605,12 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     ...NODE_ADMIN,
     params: (ids) => ({ backupId: ids.systemBackupId }),
   },
+  "system.getOffsiteBackups": NODE,
+  "system.listOffsiteBackups": NODE,
+  "system.testOffsiteBackups": NODE,
+  "system.getMasterKey": NODE,
+  "system.exportMasterKey": { ...NODE, request: body({ password: PASSWORD }) },
+  "system.confirmMasterKey": { ...NODE, request: body({ key: "0".repeat(64) }) },
 };
 
 /** POSTs that read: what they take does not fit a query. */

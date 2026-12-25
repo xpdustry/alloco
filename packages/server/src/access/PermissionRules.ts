@@ -283,6 +283,15 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "system.builds.update": node("node.recipes"),
   "systemBackup.create": node("node.settings"),
   "systemBackup.delete": node("node.settings"),
+  // The key opens every secret the node stores: only for a person who could already read them all.
+  "masterKey.manage": {
+    who: "person",
+    needs: [
+      ["node.settings", "node"],
+      ["people.impersonate", "node"],
+      ["secrets.manage", "node"],
+    ],
+  },
 };
 
 /** What a call is about. */

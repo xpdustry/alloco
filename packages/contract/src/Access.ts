@@ -200,6 +200,7 @@ export const Action = Schema.Literals([
   "system.builds.update",
   "systemBackup.create",
   "systemBackup.delete",
+  "masterKey.manage",
 ]).annotate({ identifier: "Action", description: "Action checked by authorization rules." });
 export type Action = typeof Action.Type;
 

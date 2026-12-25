@@ -80,6 +80,21 @@ for (const [area, screens] of Object.entries(AREAS)) {
         tokenNamed("tok_n1ght1", "nightly-backup-of-every-server"),
       ];
     });
+    // Nor an off-site bucket, which brings its section more buttons.
+    const bucket = {
+      endpoint: "https://s3.example.com",
+      region: "eu-west-1",
+      bucket: "backups",
+      prefix: "",
+      addressing: "path" as const,
+      accessKeyId: "AKIAEXAMPLE",
+    };
+    await patchJson<Schemas["NodeSettings"]>(page, "**/v1/system/settings", (settings) => {
+      settings.systemBackupS3 = bucket;
+    });
+    await patchJson<Schemas["OffsiteBackups"]>(page, "**/v1/system/backups/offsite", (offsite) => {
+      offsite.destination = bucket;
+    });
     for (const path of screens(node)) {
       await page.setViewportSize({ width, height });
       await page.goto(path);

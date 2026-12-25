@@ -48,7 +48,7 @@ class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRef
   }
 }
 
-const refuse = (detail: string) => RecoveryRefused.make({ detail });
+export const refuse = (detail: string) => RecoveryRefused.make({ detail });
 
 const { ASIDE, DATABASE, KEY_FILE, SIDECARS, STAGED } = Preflight;
 

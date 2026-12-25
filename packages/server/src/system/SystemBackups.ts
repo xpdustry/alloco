@@ -3,7 +3,7 @@
  * Manifests live alongside backup copies in the backup store rather than inside `alloco.db`.
  * Secrets remain encrypted by the key ring, which backups never include.
  */
-import { FileMode, Ids, type System } from "@alloco/contract";
+import { type Access, FileMode, Ids, type System } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
@@ -25,6 +25,7 @@ import { appendNodeHistory } from "#access/PeopleService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import type { Destination } from "#backups/store/BackupDestination.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
+import type { CommitFailure } from "#store/Commit.ts";
 import * as Preflight from "#store/Preflight.ts";
 import { Conflict, type StoreFailure, NotFound } from "#store/StoreErrors.ts";
 import { WriteDb } from "#store/WriteDb.ts";
@@ -37,6 +38,7 @@ import {
   SUFFIX as MANIFEST,
   wireOf,
 } from "./BackupManifests.ts";
+import * as OffsiteBackups from "./OffsiteBackups.ts";
 import { failed, openStore, type Reader, type Writer } from "./SystemBackupStore.ts";
 import { SystemBackupFailed } from "./SystemErrors.ts";
 
@@ -66,6 +68,26 @@ interface Shape {
    * older than `every` (or immediately if none exists) and retrying failures after `retryAfter`.
    */
   readonly schedule: Effect.Effect<void, never, Scope.Scope>;
+  readonly offsite: {
+    /** What the last pass found in the bucket. */
+    readonly status: (
+      principal: Principal,
+    ) => Effect.Effect<System.OffsiteBackups, ReadFailure<Forbidden | NotFound>>;
+    /** Lists the copies in the bucket now, newest first. */
+    readonly list: (
+      principal: Principal,
+    ) => Effect.Effect<
+      ReadonlyArray<System.SystemBackup>,
+      ReadFailure<Forbidden | NotFound> | SystemBackupFailed | Conflict
+    >;
+    readonly test: (
+      principal: Principal,
+    ) => Effect.Effect<System.OffsiteTest, RunFailure | Conflict>;
+    /** Uploads what the bucket lacks and prunes it. Failures are recorded for Node Health. */
+    readonly syncOnce: Effect.Effect<void, StoreFailure | CommitFailure>;
+    /** Has the scheduler run a pass now, as after a settings change. */
+    readonly wake: Effect.Effect<void>;
+  };
 }
 
 export class SystemBackups extends Context.Service<SystemBackups, Shape>()(
@@ -105,6 +127,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     typeof keepScheduled === "number" ? Effect.succeed(keepScheduled) : keepScheduled,
     (count) => Math.max(1, count),
   );
+  const held = options.held ?? Effect.succeed(false);
   const every = options.every ?? DEFAULT_EVERY;
   const retryAfter = options.retryAfter ?? DEFAULT_RETRY;
   const scratchDir = path.dirname(writeDb.filename);
@@ -147,6 +170,13 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   const manifests = scan(store.readManifest);
   const find = <R>(id: Ids.SystemBackupId, read: Reader<R>) =>
     Effect.map(scan(read), (all) => Arr.findFirst(all, (manifest) => manifest.id === id));
+
+  const offsite = yield* OffsiteBackups.make({
+    local: destination,
+    manifests,
+    keeping,
+    held,
+  });
 
   const verify = Effect.fn("SystemBackups.verify")(function* (
     id: Ids.SystemBackupId,
@@ -244,6 +274,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
       .put(`${id}${MANIFEST}`, new TextEncoder().encode(text))
       .pipe(Effect.onError(() => Effect.ignore(writer.remove(object))));
     yield* logger.emit("system.backup", { backupId: id, kind, sizeBytes: written.bytes });
+    yield* offsite.wake;
     return manifest;
   }, Effect.scoped);
 
@@ -351,7 +382,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   });
 
   const scheduled = Effect.gen(function* () {
-    if (options.held !== undefined && (yield* options.held)) {
+    if (yield* held) {
       yield* Effect.logInfo("scheduled system backup held: an update is still settling");
       return yield* Effect.sleep(HELD_RECHECK);
     }
@@ -365,10 +396,36 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     ),
     Loops.forever,
     Background.forkScoped,
-    Effect.asVoid,
+    Effect.andThen(offsite.schedule),
   );
 
-  return SystemBackups.of({ list, latest, create, remove, runScheduled, schedule });
+  const READ: Access.Action = "system.read";
+  const offsiteShape: Shape["offsite"] = {
+    status: (principal) =>
+      authorizer
+        .read(principal, (viewer) => Effect.andThen(viewer.require(READ, {}), offsite.status))
+        .pipe(Effect.map(({ value }) => value)),
+    list: (principal) =>
+      authorizer
+        .read(principal, (viewer) => viewer.require(READ, {}))
+        .pipe(Effect.andThen(offsite.list)),
+    test: (principal) =>
+      authorizer
+        .authorize(principal, "node.settings.update", {})
+        .pipe(Effect.andThen(offsite.test)),
+    syncOnce: offsite.syncOnce,
+    wake: offsite.wake,
+  };
+
+  return SystemBackups.of({
+    list,
+    latest,
+    create,
+    remove,
+    runScheduled,
+    schedule,
+    offsite: offsiteShape,
+  });
 });
 
 export const layer = (options: Options = {}) => Layer.effect(SystemBackups, make(options));

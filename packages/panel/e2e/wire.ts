@@ -27,6 +27,8 @@ export interface Schemas {
   InviteList: Wire<typeof Access.InviteList>;
   ManagedFileList: Wire<typeof Runtime.ManagedFileList>;
   NodeHealthSnapshot: Wire<typeof Catalog.NodeHealthSnapshot>;
+  NodeSettings: Wire<typeof System.NodeSettings>;
+  OffsiteBackups: Wire<typeof System.OffsiteBackups>;
   Person: Wire<typeof System.Person>;
   PortList: Wire<typeof Catalog.PortList>;
   Project: Wire<typeof Catalog.Project>;

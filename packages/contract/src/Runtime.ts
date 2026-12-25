@@ -48,6 +48,9 @@ export type VolumeAllocation = typeof VolumeAllocation.Type;
 const INCLUDE_MANAGED_FILES =
   "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups.";
 
+const BACKUPS_NOT_NEEDED =
+  "Marks the volume as not needing backups, so Node Health does not report that it has no backup policy.";
+
 export const Volume = Schema.Struct({
   id: Ids.VolumeId,
   projectId: Ids.ProjectId,
@@ -57,6 +60,7 @@ export const Volume = Schema.Struct({
   ownerGid: Schema.NullOr(ContainerGid),
   shareGroupGid: Schema.NullOr(ContainerIdNumber),
   backupPolicyId: Schema.NullOr(Ids.BackupPolicyId),
+  backupsNotNeeded: Schema.Boolean.annotate({ description: BACKUPS_NOT_NEEDED }),
   includeManagedFiles: Schema.Boolean.annotate({ description: INCLUDE_MANAGED_FILES }),
   allocation: Schema.NullOr(VolumeAllocation),
   mounters: Schema.Array(VolumeMounter),
@@ -111,16 +115,33 @@ export type VolumeCapUpdate = typeof VolumeCapUpdate.Type;
 
 export const VolumeBackupPolicyUpdate = Schema.Struct({
   backupPolicyId: Schema.NullOr(Ids.BackupPolicyId),
+  backupsNotNeeded: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: `${BACKUPS_NOT_NEEDED} \`true\` requires a \`null\` \`backupPolicyId\`. Omit to leave unchanged. Attaching a policy clears it.`,
+    }),
+  ),
   includeManagedFiles: Schema.optionalKey(
     Schema.Boolean.annotate({
       description: `${INCLUDE_MANAGED_FILES} \`true\` requires \`secrets.manage\` on the project. Omit to leave unchanged.`,
     }),
   ),
   revision: Revision,
-}).annotate({
-  identifier: "VolumeBackupPolicyUpdate",
-  description: "Attaches an organisation backup policy to the volume, or pass `null` to detach.",
-});
+})
+  .check(
+    Schema.makeFilter((update) =>
+      update.backupsNotNeeded === true && update.backupPolicyId !== null
+        ? {
+            path: ["backupsNotNeeded"],
+            issue: "a volume with a backup policy cannot be marked as not needing backups",
+          }
+        : undefined,
+    ),
+  )
+  .annotate({
+    identifier: "VolumeBackupPolicyUpdate",
+    description:
+      "Attaches an organisation backup policy to the volume, or pass `null` to detach. With `null`, `backupsNotNeeded` records that the volume needs no backups.",
+  });
 export type VolumeBackupPolicyUpdate = typeof VolumeBackupPolicyUpdate.Type;
 
 export const VolumeUsage = Schema.Struct({

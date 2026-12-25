@@ -13,7 +13,9 @@ import * as Args from "./CliArgs.ts";
 import { EXIT, stop, usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
 import { dockerHub } from "./DockerHubCommands.ts";
+import { masterKey } from "./MasterKeyCommands.ts";
 import { restart, settings } from "./NodeSettingsCommands.ts";
+import { offsite } from "./OffsiteBackupCommands.ts";
 import { starts } from "./StartSettingsCommands.ts";
 
 const yesNo = (value: boolean) => (value ? "yes" : "no");
@@ -275,7 +277,7 @@ const backupsDelete = Command.make(
 
 const backups = Command.make("backups").pipe(
   Command.withDescription("Manage alloco.db database backups"),
-  Command.withSubcommands([backupsList, backupsCreate, backupsDelete]),
+  Command.withSubcommands([backupsList, backupsCreate, backupsDelete, offsite]),
 );
 
 const recordLine = (record: System.SystemUpdateRecord) =>
@@ -432,7 +434,7 @@ const systemNode = Command.make("node", {}, () =>
 
 export const system = Command.make("system").pipe(
   Command.withDescription(
-    "Inspect the node, its settings, logs, database backups, updates and restarts",
+    "Inspect the node, its settings, logs, database backups, master key, updates and restarts",
   ),
   Command.withSubcommands([
     systemStatus,
@@ -443,6 +445,7 @@ export const system = Command.make("system").pipe(
     starts,
     dockerHub,
     backups,
+    masterKey,
     update,
   ]),
 );

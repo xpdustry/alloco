@@ -28,6 +28,17 @@ export const BackupTiers = Schema.Struct({
 });
 export type BackupTiers = typeof BackupTiers.Type;
 
+export const SCHEDULING_TIERS = ["hourly", "daily", "weekly", "monthly"] as const;
+
+/** Whether these tiers ever start a backup. `last` only keeps backups that another tier started. */
+export const schedules = (tiers: BackupTiers) =>
+  SCHEDULING_TIERS.some((tier) => (tiers[tier] ?? 0) > 0);
+
+const TIERS_TO_SAVE = BackupTiers.annotate({
+  description:
+    "Retention counts per tier. At least one of `hourly`, `daily`, `weekly` or `monthly` must be above 0. `last` only keeps backups; it never schedules one.",
+});
+
 export const BackupDestination = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("local") }),
   Schema.Struct({
@@ -60,14 +71,14 @@ export type BackupPolicy = typeof BackupPolicy.Type;
 
 export const BackupPolicyCreate = Schema.Struct({
   name: Name,
-  tiers: BackupTiers,
+  tiers: TIERS_TO_SAVE,
   destination: BackupDestination,
 }).annotate({ identifier: "BackupPolicyCreate" });
 export type BackupPolicyCreate = typeof BackupPolicyCreate.Type;
 
 export const BackupPolicyUpdate = Schema.Struct({
   name: Schema.optionalKey(Name),
-  tiers: Schema.optionalKey(BackupTiers),
+  tiers: Schema.optionalKey(TIERS_TO_SAVE),
   destination: Schema.optionalKey(BackupDestination),
   revision: Revision,
 }).annotate({ identifier: "BackupPolicyUpdate" });

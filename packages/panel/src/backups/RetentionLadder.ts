@@ -71,7 +71,7 @@ const Timeline = (h: LadderH, tiers: Backups.BackupTiers) => {
               .style({ flex: `${keep}` })
               .children(
                 Hint(h, {
-                  key: "part",
+                  key: `part:${view.tier}`,
                   props: {
                     text: tierLine(view, keep),
                     look: cn("h-full w-full rounded-full hover:opacity-80", view.ink),
@@ -248,10 +248,15 @@ export const RetentionLadder = Html.component({
     const free = TIERS.filter(({ tier }) => typed[tier] === undefined);
     return h.div.class("flex flex-col gap-3").children(
       Timeline(h, tiers),
+      Backups.schedules(tiers)
+        ? null
+        : h.p
+            .class("py-1 text-sm text-destructive")
+            .children(
+              "This policy would never run a backup. Add an hourly, daily, weekly or monthly tier.",
+            ),
       lanes.length === 0
-        ? h.p
-            .class("py-1 text-sm text-muted-foreground")
-            .children("No tiers configured. This policy will not run scheduled backups.")
+        ? null
         : h.ol
             .class("flex flex-col gap-4 sm:gap-3 pointer-coarse:gap-1")
             .children(

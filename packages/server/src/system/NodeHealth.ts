@@ -17,6 +17,9 @@ import * as Rows from "#store/Rows.ts";
 import type { NotFound } from "#store/StoreErrors.ts";
 import { healthCheckOf, WriteDb } from "#store/WriteDb.ts";
 
+import * as BackupChecks from "./BackupChecks.ts";
+import * as OffsiteBackups from "./OffsiteBackups.ts";
+
 interface Shape {
   /**
    * Needs `node: read` on the node; reads stored health checks, live findings, and live database
@@ -71,7 +74,12 @@ export const asOf = (
   );
 
 const ChecksJson = Catalog.NodeHealthCheck.pipe(Schema.Array, Schema.fromJsonString);
-const StoredRow = Schema.Struct({ health_checks_json: ChecksJson });
+const StoredRow = Schema.Struct({
+  health_checks_json: ChecksJson,
+  offsite: Schema.NullOr(Schema.String),
+  offsite_backups_json: Schema.NullOr(Schema.fromJsonString(OffsiteBackups.State)),
+  master_key_backed_up_at: Schema.NullOr(Schema.Int),
+});
 const FindingRow = Schema.Struct({
   check_json: Schema.fromJsonString(Catalog.NodeHealthCheck),
 });
@@ -84,9 +92,11 @@ const make = Effect.gen(function* () {
   const stored = ReadSql.use((sql) =>
     Effect.all(
       [
-        sql`SELECT health_checks_json FROM installation WHERE singleton = 1`.pipe(
-          Rows.oneOption(StoredRow),
-        ),
+        sql`
+          SELECT health_checks_json, offsite_backups_json, master_key_backed_up_at,
+            json_extract(node_settings_json, '$.systemBackupS3.bucket') AS offsite
+          FROM installation WHERE singleton = 1
+        `.pipe(Rows.oneOption(StoredRow)),
         sql`SELECT check_json FROM health_finding ORDER BY id`.pipe(Rows.all(FindingRow)),
         Clock.currentTimeMillis,
       ],
@@ -95,7 +105,11 @@ const make = Effect.gen(function* () {
       Effect.map(([row, findings, now]): ReadonlyArray<Catalog.NodeHealthCheck> => [
         ...Option.match(row, {
           onNone: (): ReadonlyArray<Catalog.NodeHealthCheck> => [],
-          onSome: (found) => asOf(found.health_checks_json, now),
+          onSome: (found) => [
+            BackupChecks.offsiteBackup(found.offsite !== null, found.offsite_backups_json, now),
+            BackupChecks.masterKeyBackup(found.master_key_backed_up_at, now),
+            ...asOf(found.health_checks_json, now),
+          ],
         }),
         ...asOf(
           findings.map((finding) => finding.check_json),

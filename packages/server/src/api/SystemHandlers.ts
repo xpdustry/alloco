@@ -4,6 +4,7 @@ import { MiB } from "@alloco/core/http/BoundedBody.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -15,6 +16,7 @@ import * as Registries from "#catalog/Registries.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import * as GatewaySettings from "#domains/GatewaySettings.ts";
+import { MasterKey } from "#system/MasterKey.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
 import { NodeSettings } from "#system/NodeSettings.ts";
 import { SelfUpdate } from "#system/SelfUpdate.ts";
@@ -24,6 +26,7 @@ import * as StartSettings from "#units/StartSettings.ts";
 import * as Readiness from "#units/UnitReadinessTracker.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 
+import { clientAddress, sayingWhen } from "./ClientAddress.ts";
 import { statusOf } from "./GatewayHandlers.ts";
 import { asCaller, call, snapshot } from "./HandlerContext.ts";
 import { problems } from "./ProblemMap.ts";
@@ -35,6 +38,7 @@ export const layer = HttpApiBuilder.group(
     const authorizer = yield* Authorizer;
     const users = yield* Users;
     const backups = yield* SystemBackups;
+    const masterKey = yield* MasterKey;
     const caddyContainer = yield* CaddyContainer;
     const caddySync = yield* CaddySync;
     const build = yield* NodeBuild;
@@ -119,7 +123,14 @@ export const layer = HttpApiBuilder.group(
               },
               at: now,
             });
-            return { result: saved.result, events: [appended], hotUpdates: saved.hotUpdates };
+            const reachesOffsite =
+              saved.changed.includes("systemBackupS3") ||
+              saved.changed.includes("keepSystemBackups");
+            return {
+              result: saved.result,
+              events: [appended],
+              hotUpdates: [...saved.hotUpdates, ...(reachesOffsite ? [backups.offsite.wake] : [])],
+            };
           }),
         )
         .pipe(Effect.flatMap(withRestart));
@@ -205,6 +216,28 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("deleteSystemBackup", ({ params }) =>
         asCaller((principal) => problems(backups.remove(principal, params.backupId))),
-      );
+      )
+      .handle("getOffsiteBackups", () => call(backups.offsite.status))
+      .handle("listOffsiteBackups", () =>
+        asCaller((principal) =>
+          problems(backups.offsite.list(principal)).pipe(
+            Effect.map((found) => ({ backups: found })),
+          ),
+        ),
+      )
+      .handle("testOffsiteBackups", () => call(backups.offsite.test))
+      .handle("getMasterKey", () => call(masterKey.status))
+      .handle("exportMasterKey", ({ payload }) =>
+        asCaller((principal) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const address = clientAddress(request, caddySync.verifyProxy);
+            return yield* masterKey
+              .reveal(principal, Redacted.make(payload.password), address)
+              .pipe(problems, sayingWhen);
+          }),
+        ),
+      )
+      .handle("confirmMasterKey", ({ payload }) => call(masterKey.confirm, payload));
   }),
 );

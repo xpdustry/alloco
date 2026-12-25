@@ -46,6 +46,7 @@ import * as Secrets from "@alloco/server/store/Secrets.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import * as WriteDb from "@alloco/server/store/WriteDb.ts";
 import * as FakeDiscord from "@alloco/server/system/discord/FakeDiscord.ts";
+import { MasterKey } from "@alloco/server/system/MasterKey.ts";
 import * as NodeSettings from "@alloco/server/system/NodeSettings.ts";
 import { EngineWatcher } from "@alloco/server/units/EngineWatcher.ts";
 import * as FakeHelpers from "@alloco/server/units/FakeHelpers.ts";
@@ -117,6 +118,8 @@ export interface Options {
    * `none` keeps what `dataDir` holds, as a node does when it restarts.
    */
   readonly seed?: "default" | "showcase" | "none" | undefined;
+  /** S3 origins on loopback it may upload backups to. */
+  readonly s3LoopbackOrigins?: ReadonlyArray<string> | undefined;
 }
 
 const PASSWD = `root:x:0:0:root:/root:/bin/bash
@@ -288,6 +291,7 @@ const domainOf = (options: Options) =>
       workerImage: WORKER,
       passwordHash: CHEAP_PASSWORD_HASH,
       update: { dataDir: options.dataDir },
+      s3LoopbackOrigins: options.s3LoopbackOrigins,
     },
     {
       // The same host layer as below, so both see one set of files.
@@ -418,6 +422,8 @@ const seed = Effect.fn("FakeNode.seed")(function* (
     Redacted.make(FAKE_ADMIN.password),
   );
   const admin = session.principal;
+  const { fingerprint } = yield* KeyRing.KeyRing;
+  yield* (yield* MasterKey).confirm(admin, { fingerprint });
   if (showcase) {
     yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
     const signIn = Effect.map(

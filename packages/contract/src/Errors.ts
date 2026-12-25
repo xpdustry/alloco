@@ -124,6 +124,8 @@ export const ValidationCode = Schema.Literals([
   "path_refused",
   "template_error",
   "version_required",
+  "wrong_master_key",
+  "wrong_password",
 ]).annotate({
   identifier: "ValidationCode",
   description:

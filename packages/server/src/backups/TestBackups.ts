@@ -514,7 +514,7 @@ export const retainOne = Effect.fn("retainOne")(function* (scene: Scene) {
   const policies = yield* BackupPolicies;
   const policy = yield* policies.create(scene.admin, scene.org, {
     name: "latest",
-    tiers: { last: 1 },
+    tiers: { last: 1, hourly: 1 },
     destination: { kind: "local" },
   });
   yield* write(
@@ -541,7 +541,7 @@ export const keepIn = Effect.fn("keepIn")(function* (
   });
   const policy = yield* policies.create(scene.admin, scene.org, {
     name: "offsite",
-    tiers: { last },
+    tiers: { last, hourly: 1 },
     destination: {
       kind: "s3",
       integrationId: bucket.id,

@@ -13,7 +13,7 @@ import type { CommitFailure } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { type StoreFailure, NotFound, type Conflict } from "#store/StoreErrors.ts";
+import { type StoreFailure, Invalid, NotFound, type Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import {
@@ -69,6 +69,11 @@ interface Shape {
     password: Redacted.Redacted<string>,
     client?: ClientInfo,
   ) => Effect.Effect<Session, InvalidCredentials | CommitFailure>;
+  /** Checks the password of the person signed in on `principal`, before something that asks again. */
+  readonly confirmPassword: (
+    principal: Session["principal"],
+    password: Redacted.Redacted<string>,
+  ) => Effect.Effect<void, Invalid | StoreFailure>;
   readonly logout: (session: Ids.SessionId) => Effect.Effect<void, CommitFailure>;
   /** Lists the caller's active sessions, newest first; tokens cannot list sessions. */
   readonly listSessions: (
@@ -117,6 +122,7 @@ const isSessionId = Schema.is(Ids.SessionId);
 const isTokenId = Schema.is(Ids.TokenId);
 
 const AccountRow = Schema.Struct({ password_hash: Schema.String, ...Users.PersonRow.fields });
+const PasswordRow = Schema.Struct({ password_hash: Schema.String });
 const BootstrapRow = Schema.Struct({
   persons: Schema.Int,
   code_hash: Schema.NullOr(Schema.String),
@@ -296,6 +302,30 @@ const make = Effect.gen(function* () {
     };
     return session;
   });
+
+  const confirmPassword: Shape["confirmPassword"] = Effect.fn("Authenticator.confirmPassword")(
+    function* (principal, password) {
+      const now = yield* Clock.currentTimeMillis;
+      const account = yield* readDb.read(
+        ReadSql.use(
+          (sql) => sql`
+            SELECT p.password_hash FROM session s JOIN person p ON p.id = s.person_id
+            WHERE s.id = ${principal.id} AND s.revoked_at IS NULL AND s.expires_at > ${now}
+              AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
+              AND p.password_hash IS NOT NULL
+          `,
+        ).pipe(Rows.oneOption(PasswordRow), Effect.map(Option.getOrUndefined)),
+      );
+      const verified = yield* credentials.verifyPassword(password, account?.password_hash ?? decoy);
+      if (account === undefined || !verified) {
+        return yield* Invalid.make({
+          code: "wrong_password",
+          detail: "This is not the password of your account.",
+          pointer: "/password",
+        });
+      }
+    },
+  );
 
   const endSession = Effect.fn("Authenticator.endSession")(function* (
     proof: Authorized<"session.revoke", ActionTargets["session.revoke"]>,
@@ -478,6 +508,7 @@ const make = Effect.gen(function* () {
     authenticateCookie,
     authenticateBearer,
     login,
+    confirmPassword,
     logout,
     listSessions,
     revokeSession,

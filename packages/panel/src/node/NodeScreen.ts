@@ -12,9 +12,11 @@ import {
   GetDockerHubCredential,
   GetDomainSettings,
   GetGateway,
+  GetMasterKey,
   GetNodeHealth,
   GetNodeSettings,
   GetNodeStatus,
+  GetOffsiteBackups,
   GetStartSettings,
   GetSystem,
   GetSystemUpdate,
@@ -45,6 +47,7 @@ import { DockerHubSection } from "./DockerHubSection.ts";
 import { FollowSystemUpdateLive } from "./followSystemUpdate.ts";
 import { GatewaySection } from "./GatewaySection.ts";
 import { SaveLogWrapping } from "./logWrapping.ts";
+import { MasterKeySection } from "./MasterKeySection.ts";
 import { NodeCapacitySection } from "./NodeCapacitySection.ts";
 import { NodeCommandsLive } from "./nodeCommands.ts";
 import { NodeHealthSection } from "./NodeHealthSection.ts";
@@ -52,6 +55,7 @@ import { NodeLogsTab } from "./NodeLogsTab.ts";
 import { NodePeopleSection } from "./NodePeopleSection.ts";
 import { NodeRuntimeSection } from "./NodeRuntimeSection.ts";
 import { NodeSettingsSection } from "./NodeSettingsSection.ts";
+import { OffsiteBackupsSection } from "./OffsiteBackupsSection.ts";
 import { SystemBackupsSection } from "./SystemBackupsSection.ts";
 import { SystemUpdatesSection } from "./SystemUpdatesSection.ts";
 
@@ -127,6 +131,8 @@ const NodeScreenNoDeps = Html.component({
                 BuildAndStartSettings(h, { key: "limits" }),
                 DockerHubSection(h, { key: "docker-hub" }),
                 SystemBackupsSection(h, { key: "backups" }),
+                OffsiteBackupsSection(h, { key: "offsite" }),
+                MasterKeySection(h, { key: "master-key" }),
               ]
             : null,
           tab === "logs" ? NodeLogsTab(h, { key: "logs" }) : null,
@@ -196,6 +202,8 @@ export const NodeScreen = NodeScreenNoDeps.pipe(
       GetNodeSettings.layerLive,
       GetStartSettings.layerLive,
       ListSystemBackups.layerLive,
+      GetOffsiteBackups.layerLive,
+      GetMasterKey.layerLive,
       ReadSystemLogs.layer,
       AccessCommandsLive,
       NodeCommandsLive,

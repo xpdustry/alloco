@@ -283,6 +283,26 @@ export class ListSystemBackups extends UiHttpApi.QueryService<ListSystemBackups>
   }).pipe(Layer.provide(ListSystemBackups.layer));
 }
 
+export class GetOffsiteBackups extends UiHttpApi.QueryService<GetOffsiteBackups>()(
+  "panel/GetOffsiteBackups",
+  { ...contract, group: "system", endpoint: "getOffsiteBackups", ...live },
+) {
+  static readonly layerLive = tracked(GetOffsiteBackups, NODE_TOPICS).pipe(
+    Layer.provide(GetOffsiteBackups.layer),
+  );
+}
+
+export class GetMasterKey extends UiHttpApi.QueryService<GetMasterKey>()("panel/GetMasterKey", {
+  ...contract,
+  group: "system",
+  endpoint: "getMasterKey",
+  ...live,
+}) {
+  static readonly layerLive = tracked(GetMasterKey, NODE_TOPICS).pipe(
+    Layer.provide(GetMasterKey.layer),
+  );
+}
+
 const UPDATING = "2 seconds";
 const SETTLED = "30 seconds";
 

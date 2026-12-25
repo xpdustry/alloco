@@ -1,5 +1,6 @@
 import { Access } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -81,5 +82,27 @@ layer(TestStore.platform, { buildPerTest: true })("BackupPolicies", (it) => {
       assert.deepStrictEqual([pruning, deleting], ["Forbidden", "Forbidden"]);
       yield* expectValue(policies.delete(agent, nightly.id, null), { reassigned: [] });
     }),
+  );
+
+  it.effect.each([{ last: 7 }, {}, { daily: 0 }, { last: 3, weekly: 0 }])(
+    "refuses tiers %o, which never schedule a backup",
+    (tiers) =>
+      onNode(function* (scene) {
+        const policies = yield* BackupPolicies;
+        const input = { name: "nightly", destination: LOCAL } as const;
+        const created = yield* Effect.flip(
+          policies.create(scene.admin, scene.org, { ...input, tiers }),
+        );
+        assert.strictEqual(created._tag, "Invalid");
+        assert.include(created.message, "hourly, daily, weekly or monthly");
+        const nightly = yield* policies.create(scene.admin, scene.org, {
+          ...input,
+          tiers: { last: 3, daily: 7 },
+        });
+        const updated = yield* TestAccess.refusal(
+          policies.update(scene.admin, nightly.id, { tiers, revision: nightly.revision }),
+        );
+        assert.strictEqual(updated, "Invalid");
+      }),
   );
 });

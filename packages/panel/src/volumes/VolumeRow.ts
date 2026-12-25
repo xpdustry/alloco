@@ -56,7 +56,10 @@ export const VolumeRow = Html.component({
   },
   view: (h, { open }) => {
     const { orgId, volume, mount, showServer, compact, policies } = h.props;
-    const scheduled = volume.backupPolicyId !== null;
+    const followed = policies?.find(({ id }) => id === volume.backupPolicyId);
+    const scheduled =
+      volume.backupPolicyId !== null &&
+      (followed === undefined || Backups.schedules(followed.tiers));
     const mounts = VolumeMount(h, {
       orgId,
       volume,

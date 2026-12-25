@@ -2,7 +2,7 @@
  * Per-organization backup policies (retention tier ladder and destination).
  * Deleting a policy atomically reassigns its volumes to a replacement policy or `null`.
  */
-import { Access, type Backups, type Events, Ids } from "@alloco/contract";
+import { Access, Backups, type Events, Ids } from "@alloco/contract";
 import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -89,6 +89,11 @@ const checkInput = Effect.fn("BackupPolicies.checkInput")(function* (
     yield* decodeTiers(input.tiers).pipe(
       Effect.mapError(() => invalid("Tiers keep whole numbers of backups from 0.")),
     );
+    if (!Backups.schedules(input.tiers)) {
+      return yield* invalid(
+        "This policy would never back anything up. Keep at least one hourly, daily, weekly or monthly backup. `last` only keeps backups; it never schedules one.",
+      );
+    }
   }
   if (input.destination !== undefined) {
     yield* decodeDestination(input.destination).pipe(

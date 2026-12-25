@@ -1,13 +1,12 @@
 import { Access, Ids, MissingRights, Refusals, SESSION_COOKIE } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { Command, Flag, Prompt } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { Cookies } from "effect/http";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Terminal from "effect/Terminal";
 
 import * as Calls from "./ApiCalls.ts";
 import * as Client from "./ApiClient.ts";
@@ -15,6 +14,7 @@ import * as Args from "./CliArgs.ts";
 import { CliExit, EXIT, stop, usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
 import * as Credentials from "./CredentialStore.ts";
+import { promptPassword } from "./PasswordPrompt.ts";
 
 const showSignedIn = Render.answer(Access.SignedIn, (signedIn) => [
   `signed in as ${signedIn.person.username} (session ${signedIn.sessionId}, expires ${Render.when(signedIn.expiresAt)})`,
@@ -81,25 +81,6 @@ const storeToken = Effect.fn("Auth.storeToken")(function* (connection: Credentia
   yield* showMe(me);
 });
 
-const promptPassword = Effect.gen(function* () {
-  if (!(yield* Render.InteractiveIn) || !(yield* Render.InteractiveErr)) {
-    return yield* usage("set ALLOCO_PASSWORD to sign in without a terminal");
-  }
-  // Keep the prompt out of redirected output and JSON responses.
-  const terminal = yield* Terminal.Terminal;
-  return yield* Prompt.Hidden({ message: "Password" }).pipe(
-    Effect.provideService(Terminal.Terminal, {
-      ...terminal,
-      columns: Effect.sync(() => process.stderr.columns ?? 80),
-      display: (text) =>
-        Effect.sync(() => {
-          process.stderr.write(text);
-        }),
-    }),
-    Effect.catch(() => Effect.interrupt),
-  );
-});
-
 const login = Command.make(
   "login",
   {
@@ -118,7 +99,9 @@ const login = Command.make(
       const connection = yield* Credentials.resolve;
       yield* Credentials.forgetElsewhere;
       if (Option.isNone(username)) return yield* storeToken(connection);
-      const secret = Option.isSome(password) ? password.value : yield* promptPassword;
+      const secret = Option.isSome(password)
+        ? password.value
+        : yield* promptPassword("Password", "set ALLOCO_PASSWORD to sign in without a terminal");
       yield* signIn(connection, username.value, secret);
     }),
 ).pipe(

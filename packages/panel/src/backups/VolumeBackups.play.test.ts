@@ -271,7 +271,13 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
       yield* play.expect(Locator.text("Enter a whole number from 1 to 999.")).toHaveCount(1);
       yield* play.expect(submit).toBeDisabled();
       yield* play.click(button("Remove daily tier"));
+      const never = Locator.text(/This policy would never run a backup/u);
+      yield* play.expect(never).toHaveCount(1);
+      yield* play.click(button("Add latest tier"));
+      yield* play.expect(never).toHaveCount(1);
+      yield* play.expect(submit).toBeDisabled();
       yield* play.click(button("Add weekly tier"));
+      yield* play.expect(never).toBeAbsent();
       yield* play.expect(Locator.text("Every week, kept for 4 weeks")).toHaveCount(1);
       yield* play.click(submit);
       yield* pass(40);

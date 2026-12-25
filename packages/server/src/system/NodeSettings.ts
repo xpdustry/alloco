@@ -1,6 +1,6 @@
 /**
  * How the node runs, as admins set it in the app: `installation.node_settings_json`, with the OTLP
- * headers sealed in their own column. The log level, backups kept and node name apply live; the
+ * headers sealed in their own column. The log level, backups and node name apply live; the
  * OTLP exporter and the gateway's limits only at the next boot, which `pendingRestart` tracks.
  *
  * These were env in `launch.json` once. The first boot that finds no settings stored imports
@@ -16,6 +16,7 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
@@ -37,13 +38,16 @@ import { Secrets } from "#store/Secrets.ts";
 import { Conflict, Invalid } from "#store/StoreErrors.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
+import * as OffsiteTarget from "./OffsiteTarget.ts";
+
 const BOUNDS = Wire.NODE_SETTINGS_BOUNDS;
 const DEFAULTS = Wire.DEFAULT_NODE_SETTINGS;
 
 type Name = Exclude<keyof Wire.NodeSettingsUpdate, "revision">;
+type MovedName = Exclude<Name, "systemBackupS3">;
 
 /** The env each setting was read from before it moved into the app. */
-export const MOVED_ENV: Readonly<Record<Name, string>> = {
+export const MOVED_ENV: Readonly<Record<MovedName, string>> = {
   logLevel: "ALLOCO_LOG_LEVEL",
   keepSystemBackups: "ALLOCO_SYSTEM_BACKUPS_KEEP",
   nodeName: "ALLOCO_NODE_NAME",
@@ -53,7 +57,8 @@ export const MOVED_ENV: Readonly<Record<Name, string>> = {
   gatewayMemoryMib: GatewayLimits.MEMORY_MIB.variable,
 };
 
-const NAMES: ReadonlyArray<Name> = Record.keys(MOVED_ENV);
+const MOVED_NAMES: ReadonlyArray<MovedName> = Record.keys(MOVED_ENV);
+const NAMES: ReadonlyArray<Name> = [...MOVED_NAMES, "systemBackupS3"];
 
 const Level = Wire.NodeLogLevel;
 const isLevel = Schema.is(Level);
@@ -62,6 +67,7 @@ const isLevel = Schema.is(Level);
 const Stored = Schema.Struct({
   logLevel: Level,
   keepSystemBackups: Schema.Int,
+  systemBackupS3: Schema.NullOr(OffsiteTarget.Target),
   nodeName: Schema.NullOr(Schema.String),
   otlpEndpoint: Schema.NullOr(Schema.String),
   gatewayCpuMillis: Schema.Int,
@@ -85,6 +91,7 @@ export interface Settings extends Stored {
 export const DEFAULT_STORED: Stored = {
   logLevel: DEFAULTS.logLevel,
   keepSystemBackups: DEFAULTS.keepSystemBackups,
+  systemBackupS3: null,
   nodeName: null,
   otlpEndpoint: null,
   gatewayCpuMillis: DEFAULTS.gatewayCpuMillis,
@@ -131,7 +138,7 @@ const isControl = (text: string) => {
   return false;
 };
 
-type ValidatedSetting = Exclude<Name, "logLevel">;
+type ValidatedSetting = Exclude<MovedName, "logLevel">;
 type NumericSetting = {
   readonly [K in ValidatedSetting]: NonNullable<Wire.NodeSettingsUpdate[K]> extends number
     ? K
@@ -188,17 +195,17 @@ const NUMERIC_SETTINGS: ReadonlyArray<NumericSetting> = [
   "gatewayMemoryMib",
 ];
 
-const invalid = (name: Name, problem: string) =>
+const invalid = (name: Name | `systemBackupS3/${string}`, problem: string) =>
   Invalid.make({
     code: "invalid_node_settings",
-    detail: `${name} ${problem}.`,
+    detail: `${name.replace("/", ".")} ${problem}.`,
     pointer: `/${name}`,
   });
 
 /** What `launch.json` held: each moved setting it set and could be read, and why the others not. */
 export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
   const given = Arr.filter(
-    Arr.map(NAMES, (name) => [name, MOVED_ENV[name]] as const),
+    Arr.map(MOVED_NAMES, (name) => [name, MOVED_ENV[name]] as const),
     ([, variable]) => (env[variable] ?? "").trim() !== "",
   );
   const stored: { -readonly [K in keyof Stored]: Stored[K] } = { ...DEFAULT_STORED };
@@ -448,6 +455,8 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
   ): Omit<Wire.NodeSettings, "restart" | "host"> => ({
     logLevel: saved.logLevel,
     keepSystemBackups: saved.keepSystemBackups,
+    systemBackupS3:
+      saved.systemBackupS3 === null ? null : OffsiteTarget.wireOf(saved.systemBackupS3),
     nodeName: saved.nodeName,
     hostName: options.hostName,
     otlpEndpoint: saved.otlpEndpoint,
@@ -461,6 +470,34 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
   const read: Shape["read"] = Effect.map(readRow, (found) =>
     viewOf(settingsOf(found), found.revision),
   );
+
+  const offsiteOf = Effect.fn("NodeSettings.offsiteOf")(function* (
+    given: Wire.NodeSettingsUpdate["systemBackupS3"],
+    before: OffsiteTarget.Target | null,
+  ) {
+    if (given === undefined) return before;
+    if (given === null) return null;
+    const { secretAccessKey, ...shown } = given;
+    const target = yield* OffsiteTarget.checked(shown).pipe(
+      Effect.catchTags({
+        TargetInvalid: ({ field, problem }) => invalid(`systemBackupS3/${field}`, problem),
+      }),
+    );
+    if (secretAccessKey === undefined) {
+      return before === null
+        ? yield* invalid("systemBackupS3/secretAccessKey", "is required the first time")
+        : { ...target, secret: before.secret };
+    }
+    if (/\s/u.test(secretAccessKey)) {
+      return yield* invalid("systemBackupS3/secretAccessKey", "cannot contain spaces");
+    }
+    const secret = yield* secrets.createVersion({
+      scope: "node",
+      keyName: "system-backups:s3",
+      plaintext: Redacted.make(secretAccessKey),
+    });
+    return { ...target, secret };
+  });
 
   const write: Shape["write"] = Effect.fn("NodeSettings.write")(function* (edit, now) {
     const sql = yield* WriteSql;
@@ -483,7 +520,9 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
       if (problem !== undefined) return yield* invalid(name, problem);
     }
     const before = settingsOf(current);
+    const systemBackupS3 = yield* offsiteOf(given.systemBackupS3, before.systemBackupS3);
     const stored: Stored = {
+      systemBackupS3,
       logLevel: given.logLevel ?? before.logLevel,
       keepSystemBackups: given.keepSystemBackups ?? before.keepSystemBackups,
       nodeName: given.nodeName === undefined ? before.nodeName : (given.nodeName?.trim() ?? null),
@@ -503,7 +542,9 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
             });
     const saved: Settings = { ...stored, otlpHeaders: headers };
     const changed = Arr.filter(NAMES, (key) =>
-      key === "otlpHeaders" ? given.otlpHeaders !== undefined : before[key] !== saved[key],
+      key === "otlpHeaders"
+        ? given.otlpHeaders !== undefined
+        : !Equal.equals(before[key], saved[key]),
     );
     const json = yield* Effect.orDie(encodeStored(stored));
     yield* sql`
@@ -512,6 +553,9 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
         node_settings_revision = node_settings_revision + 1, updated_at = ${now}
       WHERE singleton = 1
     `;
+    if (changed.includes("systemBackupS3")) {
+      yield* sql`UPDATE installation SET offsite_backups_json = NULL WHERE singleton = 1`;
+    }
     return {
       result: viewOf(saved, current.revision + 1),
       changed,

@@ -5,8 +5,11 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
+import { CheckAccess } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
+import { MasterKeyDialog } from "../node/MasterKeyDialog.ts";
+import { MasterKeyCommandsLive } from "../node/nodeCommands.ts";
 import { NewOrganisationDialog } from "../org/NewOrganisationDialog.ts";
 import { CreateOrganisation } from "../org/orgCommands.ts";
 import { CreateProjectDialog } from "../projects/CreateProjectDialog.ts";
@@ -59,6 +62,11 @@ const AskedDialogsNoDeps = Html.component({
         props: { open: asked?._tag === "NewOrganisation" },
         onEmit: { ...closed, Created: ({ orgId }) => AskedDialogsMessage.Created({ orgId }) },
       }),
+      MasterKeyDialog(h, {
+        key: "master-key",
+        props: { open: asked?._tag === "SaveMasterKey" },
+        onEmit: closed,
+      }),
       InstallHelp(h, {
         open: asked?._tag === "InstallHelp",
         onClose: AskedDialogsMessage.Closed(),
@@ -69,7 +77,11 @@ const AskedDialogsNoDeps = Html.component({
 
 export const AskedDialogs = AskedDialogsNoDeps.pipe(
   Component.provide([
-    CreateOrganisation.layerLasting.pipe(Layer.provide(AccountOrgNodeClient.layer)),
+    Layer.mergeAll(
+      CreateOrganisation.layerLasting,
+      MasterKeyCommandsLive,
+      CheckAccess.layerLive,
+    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
     OpenPath.layer,
   ]),
 );

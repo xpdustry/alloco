@@ -121,6 +121,7 @@ export type ActionTargets = ExactActionTargets<{
   readonly "system.builds.update": NoTargets;
   readonly "systemBackup.create": NoTargets;
   readonly "systemBackup.delete": Row<Ids.SystemBackupId>;
+  readonly "masterKey.manage": NoTargets;
 }>;
 
 export type SystemAction =

@@ -40,7 +40,10 @@ const volumeLines = (volume: Runtime.Volume) =>
     ["cap", Bytes.format(volume.capBytes)],
     ["owner", ownerText(volume)],
     ["quota", Render.orDash(volume.allocation?.quota)],
-    ["backup policy", Render.orDash(volume.backupPolicyId)],
+    [
+      "backup policy",
+      volume.backupsNotNeeded ? "not needed" : Render.orDash(volume.backupPolicyId),
+    ],
     ["managed files", volume.includeManagedFiles ? "included in backups" : "excluded from backups"],
     [
       "mounted by",
@@ -151,9 +154,20 @@ const volumeDelete = Command.make(
     ).pipe(Effect.andThen(Render.done(`deleted ${volume}`, { volumeId: volume }))),
 ).pipe(Command.withDescription("Delete an unmounted volume, and its backups if asked to"));
 
-const policyOrNone = Argument.String("policy").pipe(
-  Argument.withDescription("Backup policy ID (bpl_...), or 'none' to detach"),
-  Argument.mapEffect(Args.orNone(Ids.BackupPolicyId, "<policy>")),
+const policyId = Args.orNone(Ids.BackupPolicyId, "<policy>");
+
+const policyChoice = Argument.String("policy").pipe(
+  Argument.withDescription(
+    "Backup policy ID (bpl_...), 'none' to detach, or 'not-needed' to detach and stop Node Health from warning about it",
+  ),
+  Argument.mapEffect((given) =>
+    given === "not-needed"
+      ? Effect.succeed({ backupPolicyId: null, backupsNotNeeded: true })
+      : Effect.map(policyId(given), (backupPolicyId) => ({
+          backupPolicyId,
+          backupsNotNeeded: false,
+        })),
+  ),
 );
 
 const managedFiles = Flag.ChoiceWithValue("managed-files", [
@@ -170,7 +184,7 @@ const volumeBackupPolicy = Command.make(
   "backup-policy",
   {
     volume: Args.volume,
-    policy: policyOrNone,
+    policy: policyChoice,
     managedFiles,
     revision: Args.revision,
   },
@@ -182,7 +196,7 @@ const volumeBackupPolicy = Command.make(
         api.storage.setVolumeBackupPolicy({
           params: { volumeId: volume },
           payload: {
-            backupPolicyId: policy,
+            ...policy,
             ...Option.match(managedFiles, {
               onNone: () => ({}),
               onSome: (includeManagedFiles) => ({ includeManagedFiles }),

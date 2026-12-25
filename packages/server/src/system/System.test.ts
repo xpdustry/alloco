@@ -36,6 +36,7 @@ import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import { DEFAULTS, LoginThrottle } from "./LoginThrottle.ts";
 import * as LoginThrottleLayer from "./LoginThrottle.ts";
+import * as NodeSettings from "./NodeSettings.ts";
 import { SystemBackups } from "./SystemBackups.ts";
 import * as SystemLayer from "./SystemLayer.ts";
 import * as TestSystem from "./TestSystem.ts";
@@ -483,6 +484,7 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
           const { logger } = yield* recordingLogger;
           const system = SystemLayer.layer({ backups: { dir: `${dir}/system` } }).pipe(
             Layer.provide(faultyStore),
+            Layer.provide(NodeSettings.defaults),
             Layer.provide(logger),
           );
           yield* Effect.gen(function* () {
@@ -535,6 +537,7 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         const { logger } = yield* recordingLogger;
         const system = SystemLayer.layer({ backups: { dir: `${dir}/system` } }).pipe(
           Layer.provide(racingStore),
+          Layer.provide(NodeSettings.defaults),
           Layer.provide(logger),
         );
         yield* Effect.gen(function* () {

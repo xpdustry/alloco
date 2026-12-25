@@ -1,3 +1,4 @@
+import { System as Wire } from "@alloco/contract";
 import * as SelfContainers from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as LogFile from "@alloco/runtime/host/LogFile.ts";
@@ -7,14 +8,20 @@ import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
+import * as BackupStore from "#backups/store/BackupStore.ts";
+import * as S3Reach from "#backups/store/S3Reach.ts";
+
 import * as Doctor from "../Doctor.ts";
 import * as DoctorNode from "../DoctorNode.ts";
+import * as FetchBackup from "../FetchBackup.ts";
+import * as OffsiteTarget from "../OffsiteTarget.ts";
 import * as Recovery from "../Recovery.ts";
 import { OfflineFailed, usage } from "./Failure.ts";
 import { backupsDir, dataDir, valued, volumesDir } from "./Flags.ts";
@@ -22,17 +29,18 @@ import { fields, type JsonSetting, orDash, print, when } from "./Output.ts";
 
 const lineOf = (text: string) => Str.replace(/\r?\n$/u, "")(text);
 
-const readPassword = Effect.fn("RecoverCommand.readPassword")(function* (
+const readSecret = Effect.fn("RecoverCommand.readSecret")(function* (
   file: Option.Option<string>,
+  what: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const stdio = yield* Stdio.Stdio;
   const text = Option.isSome(file)
     ? yield* fs.readFileString(file.value)
     : yield* stdio.stdin.pipe(Stream.decodeText, Stream.mkString);
-  const password = lineOf(text);
-  if (password === "") return yield* usage("new password cannot be empty");
-  return Redacted.make(password);
+  const secret = lineOf(text);
+  if (secret === "") return yield* usage(`${what} cannot be empty`);
+  return Redacted.make(secret);
 });
 
 const resetPassword = (json: JsonSetting) =>
@@ -49,7 +57,7 @@ const resetPassword = (json: JsonSetting) =>
     },
     (args) =>
       Effect.gen(function* () {
-        const password = yield* readPassword(args.passwordFile);
+        const password = yield* readSecret(args.passwordFile, "new password");
         const reset = yield* Recovery.resetPassword({
           dataDir: args.dataDir,
           username: args.username,
@@ -116,6 +124,92 @@ const restoreDb = (json: JsonSetting) =>
   ).pipe(
     Command.withDescription("Verify and restore alloco.db from a system backup while stopped"),
   );
+
+const fetchDb = (json: JsonSetting) =>
+  Command.make(
+    "fetch-db",
+    {
+      backupsDir,
+      endpoint: valued("endpoint", "URL", "S3 address, such as https://s3.example.com"),
+      region: valued("region", "REGION", "S3 region"),
+      bucket: valued("bucket", "NAME", "Bucket that has the off-site copies"),
+      prefix: Flag.String("prefix").pipe(
+        Flag.withDescription("Folder set on the node, without the installation ID"),
+        Flag.withDefault(""),
+      ),
+      addressing: Flag.Literals("addressing", Wire.SystemBackupS3.fields.addressing.literals).pipe(
+        Flag.withDescription("S3 URL style"),
+        Flag.withDefault("path"),
+      ),
+      accessKeyId: valued("access-key-id", "ID", "S3 access key ID"),
+      secretFile: valued(
+        "secret-access-key-file",
+        "PATH",
+        "File containing the S3 secret access key (default: read from stdin)",
+      ).pipe(Flag.optional),
+      installation: valued(
+        "installation",
+        "ID",
+        "Installation ID (ins_...), needed when the bucket has copies of several nodes",
+      ).pipe(Flag.optional),
+      backup: valued("backup", "ID", "Copy to download (default: the newest)").pipe(Flag.optional),
+      list: Flag.Boolean("list").pipe(
+        Flag.withDescription("List the copies in the bucket and download nothing"),
+        Flag.withDefault(false),
+      ),
+    },
+    (args) =>
+      Effect.gen(function* () {
+        const secretAccessKey = yield* readSecret(args.secretFile, "S3 secret access key");
+        const bucket = yield* OffsiteTarget.checked(args).pipe(
+          Effect.catchTags({
+            TargetInvalid: ({ field, problem }) =>
+              usage(`--${field === "accessKeyId" ? "access-key-id" : field} ${problem}`),
+          }),
+        );
+        const source = { bucket, secretAccessKey, installation: args.installation };
+        // The operator names the bucket on their own host, so any address may be reached.
+        const store = BackupStore.layerWith(undefined, S3Reach.anywhere).pipe(
+          Layer.provide(S3Reach.httpClient([originOf(bucket)])),
+        );
+        const run = args.list
+          ? Effect.flatMap(FetchBackup.available(source), ({ installationId, copies }) =>
+              print(json, { installationId, backups: copies }, (found) => [
+                `installation  ${found.installationId}`,
+                ...found.backups.map(
+                  (copy) => `  ${copy.id}  ${copy.kind}  ${when(copy.createdAt)}`,
+                ),
+              ]),
+            )
+          : Effect.flatMap(
+              FetchBackup.fetch({ source, backup: args.backup, backupsDir: args.backupsDir }),
+              (fetched) =>
+                print(json, fetched, (done) => [
+                  ...fields([
+                    ["downloaded", done.file],
+                    ["taken", when(done.createdAt)],
+                    ["sha256", `${done.sha256} (matches)`],
+                    ["installation", done.installationId],
+                  ]),
+                  "next: put your saved master.key in the data directory with mode 0600, then run",
+                  `  alloco recover restore-db --backups-dir ${args.backupsDir} --backup ${done.id}`,
+                ]),
+            );
+        // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the bucket is named by flags.
+        yield* run.pipe(Effect.provide(store));
+      }),
+  ).pipe(
+    Command.withDescription(
+      "Download an off-site alloco.db copy from S3, check it, and store it for restore-db",
+    ),
+  );
+
+/** The origin requests go to, or the address itself where the bucket cannot be a host below it. */
+const originOf = ({ endpoint, bucket, addressing }: Wire.SystemBackupS3) => {
+  const { protocol, host } = new URL(endpoint);
+  const virtual = `${protocol}//${bucket}.${host}`;
+  return addressing === "virtual" && URL.canParse(virtual) ? virtual : endpoint;
+};
 
 const credentialsProblem = {
   what: "The restored database signs in every session, API token and invite it knew when the backup was taken, including any revoked since.",
@@ -242,6 +336,7 @@ export const recoverCommand = (json: JsonSetting) =>
     Command.withDescription("Repair a stopped node's data directory offline"),
     Command.withSubcommands([
       Command.provide(resetPassword(json), Host.layer()),
+      fetchDb(json),
       Command.provide(restoreDb(json), Host.layer()),
       Command.provide(doctor(json), Host.layer()),
       logs,
