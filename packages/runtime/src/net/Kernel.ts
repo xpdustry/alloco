@@ -268,7 +268,7 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
       families,
       ({ table, family }) =>
         Effect.map(
-          runner.finish("nft", ["-a", "list", "table", table, "filter"]),
+          runner.finish("nft", ["-a", "-t", "list", "table", table, "filter"]),
           ({ exitCode, stdout }) => ({
             family,
             ...Firewall.hostFilterPlan(table, exitCode === 0 ? stdout : ""),

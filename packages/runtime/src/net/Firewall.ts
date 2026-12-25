@@ -416,24 +416,36 @@ const hostChainsOf = (listing: string) => {
   return chains;
 };
 
-const isOurs = ({ text }: HostRule) => text.includes('comment "alloco: ');
+const commentOf = (text: string) => /comment "(?<comment>[^"]*)"$/u.exec(text)?.groups?.["comment"];
+const HOST_COMMENTS = new Set(
+  Arr.map([...HOST_RULES.INPUT, ...HOST_RULES.FORWARD], (rule) => commentOf(rule)),
+);
+const isOurs = ({ text }: HostRule) => {
+  const comment = commentOf(text);
+  return comment !== undefined && HOST_COMMENTS.has(comment);
+};
 
 const UNCONDITIONAL =
-  /^(?:counter packets \d+ bytes \d+ )?(?:log(?: prefix "[^"]*")?(?: level \w+)? )?(?:(?<refuses>drop|reject(?: with .+)?|xt target "REJECT")|(?<ends>accept|return)|(?:jump|goto) (?<target>\S+))(?: comment ".*")?$/u;
+  /^(?:counter packets \d+ bytes \d+ )?(?:log(?: prefix "[^"]*")?(?: level \w+)? )?(?:(?<refuses>drop|reject(?: with .+)?|xt target "REJECT")|(?<ends>accept|return)|(?<branch>jump|goto) (?<target>\S+))(?: comment ".*")?$/u;
 
-/** What a chain does with a packet that none of its conditional rules match. */
+/**
+ * What a chain does with a packet that none of its conditional rules match. `left` skips the rest
+ * of the chain, as `return` does, and `goto` when its target does not decide.
+ */
 const fateIn = (
   chains: ReadonlyMap<string, ReadonlyArray<HostRule>>,
   chain: string,
-): "refused" | "accepted" | "returned" => {
+): "refused" | "accepted" | "left" | "passed" => {
   for (const rule of chains.get(chain) ?? []) {
     const found = isOurs(rule) ? undefined : UNCONDITIONAL.exec(rule.text)?.groups;
     if (found?.["refuses"] !== undefined) return "refused";
-    if (found?.["ends"] !== undefined) return found["ends"] === "accept" ? "accepted" : "returned";
-    const fate = found?.["target"] === undefined ? "returned" : fateIn(chains, found["target"]);
-    if (fate !== "returned") return fate;
+    if (found?.["ends"] !== undefined) return found["ends"] === "accept" ? "accepted" : "left";
+    if (found?.["target"] === undefined) continue;
+    const fate = fateIn(chains, found["target"]);
+    if (fate === "refused" || fate === "accepted") return fate;
+    if (found["branch"] === "goto") return "left";
   }
-  return "returned";
+  return "passed";
 };
 
 /**
@@ -451,7 +463,12 @@ export const hostFilterPlan = (table: "ip" | "ip6", listing: string) => {
   if (forward !== undefined) {
     const last = Arr.takeRight(forward, HOST_RULES.FORWARD.length);
     const ours = Arr.filter(forward, isOurs);
-    const inPlace = ours.length === HOST_RULES.FORWARD.length && Arr.every(last, isOurs);
+    const inPlace =
+      ours.length === last.length &&
+      Arr.every(HOST_RULES.FORWARD, (rule, index) => {
+        const placed = last[index];
+        return placed !== undefined && commentOf(placed.text) === commentOf(rule);
+      });
     if (!inPlace) {
       lines.push(
         ...Arr.map(ours, ({ handle }) => `delete rule ${table} filter FORWARD handle ${handle}`),
@@ -459,5 +476,7 @@ export const hostFilterPlan = (table: "ip" | "ip6", listing: string) => {
       );
     }
   }
-  return { lines, refusesForwarding: fateIn(chains, "FORWARD") === "refused" };
+  const fate = fateIn(chains, "FORWARD");
+  const isDropped = /hook forward .*policy drop;/u.test(listing);
+  return { lines, refusesForwarding: fate === "refused" || (fate === "left" && isDropped) };
 };

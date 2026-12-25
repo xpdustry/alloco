@@ -392,6 +392,15 @@ it("keeps its accepts first in the host's INPUT and last in its FORWARD", () => 
     "delete rule ip filter FORWARD handle 3",
     ...ADDED,
   ]);
+  const theirs = `ip saddr 203.0.113.5 ${COUNTED} drop comment "alloco: block a scanner"`;
+  assert.deepStrictEqual(linesOf({ INPUT: [theirs], FORWARD: [theirs, ...OURS] }), [
+    'insert rule ip filter INPUT iifname "ab-*" accept comment "alloco: decided by its own table"',
+  ]);
+  assert.deepStrictEqual(linesOf({ FORWARD: [FROM, FROM] }), [
+    "delete rule ip filter FORWARD handle 2",
+    "delete rule ip filter FORWARD handle 3",
+    ...ADDED,
+  ]);
   assert.deepStrictEqual(Firewall.hostFilterPlan("ip", ""), {
     lines: [],
     refusesForwarding: false,
@@ -408,5 +417,8 @@ it("tells a host that refuses all forwarding from one that refuses some", () => 
   assert.isTrue(refuses([ufw], { "ufw-reject-forward": [`${COUNTED} reject`] }));
   assert.isFalse(refuses([ufw], { "ufw-reject-forward": [] }));
   assert.isFalse(refuses([ufw], { "ufw-reject-forward": [`${COUNTED} return`, reject] }));
+  const other = { other: [`ip saddr 192.0.2.2 ${COUNTED} accept`] };
+  assert.isTrue(refuses([`${COUNTED} goto other`, ...OURS], other), "the policy drops the rest");
+  assert.isFalse(refuses([`${COUNTED} jump other`, ...OURS], other));
   assert.isFalse(refuses([`ip saddr 192.0.2.2 ${COUNTED} drop`, ...OURS]));
 });
