@@ -289,7 +289,13 @@ jobs:
             }
           done
 
-      # Until publication, GitHub's latest manifest still points at the previous release.
+      - name: Pin install.sh to this release
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          sed "s|^release=.*|release=$base|" install/install.sh > release/install.sh
+          bash release/install.sh --cli --dry-run | grep -F "Would install $base/alloco-linux-x64 "
+
+      # This release's manifest is not published yet, so pass the local file.
       - name: Validate manifest.json with the installer
         env:
           ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
@@ -299,7 +305,7 @@ jobs:
             docker buildx imagetools inspect "$image" >/dev/null
           done
           [[ $(jq -r .images.alloco manifest.json) == "$ALLOCO" ]]
-          launch=$(sudo bash install/install.sh --server --manifest manifest.json --root=/srv/custom-alloco --dry-run 2>install.log) ||
+          launch=$(sudo bash release/install.sh --server --manifest manifest.json --root=/srv/custom-alloco --dry-run 2>install.log) ||
             { cat install.log; exit 1; }
           cat install.log
           jq -e --slurpfile manifest manifest.json '
@@ -310,8 +316,7 @@ jobs:
           grep -qF "$ALLOCO" install.log
 
       # Pass all assets to `gh release create` so it creates a draft, uploads every file, and
-      # publishes in one flow, keeping compatibility with GitHub Immutable Releases. install.sh is
-      # not one: it is generic and served from master, reading the latest release's manifest.
+      # publishes in one flow, keeping compatibility with GitHub Immutable Releases.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -323,6 +328,6 @@ jobs:
             --title "$TAG" \
             --generate-notes \
             "${extra[@]}" \
-            manifest.json \
+            manifest.json release/install.sh \
             release/cli/alloco-linux-x64 release/cli/alloco-linux-x64.sha256 \
             release/cli/alloco-linux-arm64 release/cli/alloco-linux-arm64.sha256

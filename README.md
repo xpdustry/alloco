@@ -34,10 +34,10 @@
 
 ### Server
 
-Requires Linux 6.3+ with cgroup v2, containerd 2 with `runc` and `ctr`, curl and jq. The host also needs glibc 2.28+, `libstdc++` and `libatomic` for the `alloco` command. It works with systemd and with OpenRC. Disk limits need the install root and containerd's storage on ext4 or XFS with project quotas. Run as root to install the latest release.
+Requires Linux 6.3+ with cgroup v2, containerd 2 with `runc` and `ctr`, curl and jq. The host also needs glibc 2.28+, `libstdc++` and `libatomic` for the `alloco` command. It works with systemd and with OpenRC. Disk limits need the install root and containerd's storage on ext4 or XFS with project quotas. Run as root to install the latest release. Releases after `v2026.12.12` include an `install.sh` that always installs that same release. To install a specific one, replace `latest/download` with `download/<tag>`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xpdustry/alloco/master/install/install.sh | sudo bash -s -- --server
+curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | sudo bash -s -- --server
 ```
 
 Forward the control plane over SSH and open the setup link printed by the installer:
@@ -69,7 +69,7 @@ Releases up to `v2026.12.12` ran on Docker. This release requires containerd. Ru
 Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, containerd or Bun.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xpdustry/alloco/master/install/install.sh | bash -s -- --cli
+curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | bash -s -- --cli
 ```
 
 Requires Linux x64 or arm64 with glibc 2.28+, `libstdc++`, `libatomic`, curl and `sha256sum`. Make sure `~/.local/bin` is on your `PATH`.
