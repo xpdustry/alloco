@@ -13,7 +13,6 @@ export const holds = (inUse: InUse, protocol: Catalog.Protocol, port: number) =>
   inUse[protocol].has(port);
 
 interface Shape {
-  /** Must be called outside any write transaction. */
   readonly inUse: Effect.Effect<InUse>;
 }
 

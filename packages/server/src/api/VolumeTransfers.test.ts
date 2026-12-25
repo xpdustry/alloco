@@ -2,8 +2,8 @@ import { Access, Backups } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
   answersProblem,
@@ -66,6 +66,32 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
             }),
             404,
           );
+        },
+        { helpers: quiet },
+      ),
+    );
+
+    it.effect(
+      "requires the declared upload length to match the stream and Content-Length",
+      withSeed(
+        function* ({ send, cookie, project }, { admin }) {
+          const volume = yield* makeVolume(send, cookie, project.id, "world");
+          yield* TestLifecycle.prepare(admin, volume.id);
+          const upload = (length: string, contentLength?: string) =>
+            send(`/v1/volumes/${volume.id}/uploads`, {
+              method: "POST",
+              cookie,
+              stream: lazyBody(1024, 512).stream,
+              headers: {
+                "x-upload-length": length,
+                ...(contentLength === undefined ? {} : { "content-length": contentLength }),
+              },
+            });
+          yield* answersProblem(upload("1023"), 413);
+          yield* answersProblem(upload("1025"), 409);
+          yield* answersProblem(upload("1024", "1023"), 422);
+          yield* answersProblem(upload("-1"), 400);
+          assert.strictEqual((yield* upload("1024", "1024")).status, 201);
         },
         { helpers: quiet },
       ),

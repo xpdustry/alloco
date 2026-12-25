@@ -1,0 +1,17 @@
+[install]
+linker = "isolated"
+minimumReleaseAge = 86400
+minimumReleaseAgeExcludes = [
+  "effect",
+  "@effect/platform-bun",
+  "@effect/platform-node-shared",
+  "@effect/sql-sqlite-bun",
+  "@effect/ui-devtools",
+  "@effect/vitest",
+  "@effect/tsgo",
+  "@types/bun",
+  "bun-types",
+]
+
+[run]
+bun = true

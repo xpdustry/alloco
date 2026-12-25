@@ -1,20 +1,26 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes Node's own createServer.
-import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodeURL from "node:url";
 
 import { VERSION } from "@alloco/contract";
-import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import * as NodePath from "@effect/platform-node/NodePath";
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
+import * as Client from "@alloco/core/http/HttpClientConfig.ts";
+import * as LiveLevel from "@alloco/core/observability/LiveLevel.ts";
+import * as Logger from "@alloco/core/observability/Logger.ts";
+import * as Telemetry from "@alloco/core/observability/Telemetry.ts";
+import { Settings } from "@alloco/runtime/engine/EngineSettings.ts";
+import * as SelfContainers from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as HostLayer from "@alloco/runtime/host/Host.ts";
+import * as LogFile from "@alloco/runtime/host/LogFile.ts";
+import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import * as BunPath from "@effect/platform-bun/BunPath";
+import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -25,50 +31,39 @@ import * as Str from "effect/String";
 
 import * as Router from "#api/Router.ts";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
-import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as S3Reach from "#backups/store/S3Reach.ts";
 import * as BuildKit from "#builds/BuildKit.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
-import * as DnsCheck from "#catalog/DnsCheck.ts";
-import * as GatewayLayer from "#catalog/GatewayLayer.ts";
-import * as NodeIdentity from "#catalog/NodeIdentity.ts";
-import * as DiscordWebhook from "#discord/Webhook.ts";
-import * as Engine from "#engine/Engine.ts";
-import * as SelfContainers from "#engine/SelfContainers.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as Caddy from "#gateway/Caddy.ts";
-import * as CaddyContainer from "#gateway/CaddyContainer.ts";
-import * as CaddySync from "#gateway/CaddySync.ts";
-import * as Cloudflare from "#gateway/Cloudflare.ts";
-import * as CloudflareDns from "#gateway/CloudflareDns.ts";
-import * as GatewayConfigRender from "#gateway/Config.ts";
-import * as Identity from "#gateway/Identity.ts";
-import * as DockerBridges from "#host/DockerBridges.ts";
-import { Host } from "#host/Host.ts";
-import * as HostLayer from "#host/Host.ts";
-import * as LogFile from "#host/LogFile.ts";
-import * as LiveLevel from "#observability/LiveLevel.ts";
-import * as Logger from "#observability/Logger.ts";
-import * as Telemetry from "#observability/Telemetry.ts";
+import * as Caddy from "#domains/Caddy.ts";
+import * as GatewayConfigRender from "#domains/CaddyConfig.ts";
+import * as CaddyContainer from "#domains/CaddyContainer.ts";
+import * as CaddySync from "#domains/CaddySync.ts";
+import * as Cloudflare from "#domains/Cloudflare.ts";
+import * as CloudflareDns from "#domains/CloudflareDns.ts";
+import * as DnsCheck from "#domains/DnsCheck.ts";
+import * as Identity from "#domains/DomainIdentity.ts";
+import * as DomainsLayer from "#domains/DomainsLayer.ts";
+import * as GatewayClaims from "#domains/GatewayClaims.ts";
+import * as GatewayPorts from "#domains/GatewayPorts.ts";
+import * as NodeIdentity from "#domains/NodeIdentity.ts";
 import * as Commit from "#store/Commit.ts";
-import * as CommitHooks from "#store/CommitHooks.ts";
 import * as Failpoints from "#store/Failpoints.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as WriteDb from "#store/WriteDb.ts";
 import * as BootGuard from "#system/BootGuard.ts";
+import * as BootRefusals from "#system/BootRefusals.ts";
+import * as BootstrapCode from "#system/BootstrapCode.ts";
+import * as DiscordWebhook from "#system/discord/DiscordWebhook.ts";
 import * as IdGuard from "#system/IdGuard.ts";
+import * as NodeEngine from "#system/NodeEngine.ts";
 import * as NodeSettings from "#system/NodeSettings.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
-import * as WorkerRunner from "#worker/WorkerRunner.ts";
 
 import * as Assembly from "./Assembly.ts";
-import * as BootstrapCode from "./BootstrapCode.ts";
 import * as BuiltinRecipes from "./BuiltinRecipes.ts";
 import * as NodeSelfLive from "./NodeSelfLive.ts";
-import * as Refusals from "./Refusals.ts";
-
-const Port = Config.Port("ALLOCO_PORT").pipe(Config.withDefault(4180));
 
 const listed = (name: string) =>
   Config.String(name).pipe(
@@ -89,27 +84,20 @@ const RecipesDir = Config.String("ALLOCO_RECIPES_DIR").pipe(
 );
 
 const Routes = Layer.unwrap(
-  Effect.map(Config.all({ port: Port, origins: Origins, panelDir: PanelDir }), (options) =>
-    HttpRouter.serve(
-      Assembly.buildRouter(
-        { port: options.port, origins: options.origins },
-        { dir: options.panelDir },
+  Effect.map(
+    Config.all({ port: GatewayPorts.panelPort, origins: Origins, panelDir: PanelDir }),
+    (options) =>
+      HttpRouter.serve(
+        Assembly.buildRouter(
+          { port: options.port, origins: options.origins },
+          { dir: options.panelDir },
+        ),
+        Router.SERVE,
       ),
-      Router.SERVE,
-    ),
   ),
 );
 
-/**
- * Gives in-flight requests 3 seconds before interrupting long-lived streams; database commits run
- * uninterruptibly so shutdown never cuts mid-write.
- */
-const Server = NodeHttpServer.layerConfig(NodeHttp.createServer, {
-  host: Config.succeed("127.0.0.1"),
-  port: Port,
-  gracefulShutdownTimeout: Config.succeed(Duration.seconds(3)),
-  websocket: Config.succeed(WebSocketTransport.serverOptions),
-});
+const Server = Layer.unwrap(Effect.map(GatewayPorts.panelPort, WebSocketTransport.layer));
 
 const DataDir = Config.String("ALLOCO_DATA_DIR").pipe(Config.withDefault(".alloco-data"));
 
@@ -130,12 +118,7 @@ const ProjectPool = Config.String("ALLOCO_ADDRESS_POOL").pipe(
 
 const Node = Config.all({
   volumesDir: Config.String("ALLOCO_VOLUMES_DIR").pipe(Config.withDefault("/srv/alloco/volumes")),
-  managedDir: Config.String("ALLOCO_MANAGED_DIR").pipe(Config.withDefault("/run/alloco-managed")),
-  cgroupRoot: Config.String("ALLOCO_CGROUP_ROOT").pipe(Config.withDefault("/sys/fs/cgroup")),
-  socketPath: Config.String("ALLOCO_DOCKER_SOCKET").pipe(
-    Config.withDefault("/var/run/docker.sock"),
-  ),
-  usernsRemapOffset: Config.Int("ALLOCO_USERNS_OFFSET").pipe(Config.withDefault(0)),
+  engine: Settings,
   backupsDir: Config.String("ALLOCO_BACKUPS_DIR").pipe(Config.withDefault("/srv/alloco/backups")),
   builderImage: Config.option(Config.NonEmptyString("ALLOCO_BUILDER_IMAGE")),
   workerImage: Config.NonEmptyString("ALLOCO_IMAGE"),
@@ -152,23 +135,20 @@ const Node = Config.all({
 
 const GatewayConfig = Config.all({
   nodeAddresses: listed("ALLOCO_NODE_ADDRESSES"),
-  panelPort: Port,
+  panelPort: GatewayPorts.panelPort,
+  ports: GatewayPorts.config,
   image: Config.option(Config.NonEmptyString("ALLOCO_GATEWAY_IMAGE")),
-  /** The host paths of `Identity.SOCKET_DIR` and `LOG_DIR`, which the engine binds into the gateway. */
-  socketDir: Config.NonEmptyString("ALLOCO_GATEWAY_SOCKET_DIR").pipe(
-    Config.withDefault(Identity.SOCKET_DIR),
-  ),
   logDir: Config.NonEmptyString("ALLOCO_GATEWAY_LOG_DIR").pipe(
     Config.withDefault(GatewayConfigRender.LOG_DIR),
   ),
 });
 
-/** Built fresh so internet-facing HTTP requests never share a Docker or Caddy socket agent. */
-const PublicHttp = Layer.fresh(NodeHttpClient.layerNodeHttp);
+/** Built fresh so internet-facing HTTP requests never share a connection to a local socket. */
+const PublicHttp = Layer.fresh(Client.layer);
 
 const HostLive = HostLayer.layer();
 
-/** Acquires `store.lock` before opening SQLite and validates `/data/update.json` before serving. */
+/** Acquires `store.lock` before opening SQLite and validates `update.json` before serving. */
 const Guard = Layer.unwrap(
   Effect.gen(function* () {
     const dataDir = yield* DataDir;
@@ -181,15 +161,6 @@ const Guard = Layer.unwrap(
   }),
 ).pipe(Layer.provide(HostLive));
 
-/** Bridges `store/` commits to `EventBus` at the composition root because `store/` cannot import `events/`. */
-const EventHooks = Layer.effect(
-  CommitHooks.CommitHooks,
-  Effect.gen(function* () {
-    const events = yield* EventBus.EventBus;
-    return CommitHooks.CommitHooks.of({ onEvents: events.publish });
-  }),
-);
-
 /** Opens and migrates SQLite, then verifies `master.key` against the database before anything listens. */
 const Store = Layer.unwrap(
   Effect.gen(function* () {
@@ -201,40 +172,42 @@ const Store = Layer.unwrap(
       Layer.provideMerge(ReadDb.layer),
       Layer.provideMerge(WriteDb.layer({ filename: path.join(dataDir, "alloco.db") })),
       Layer.provide(Failpoints.layer),
-      Layer.provide(EventHooks),
     );
   }),
 ).pipe(
   Layer.provideMerge(EventBus.layer()),
   Layer.provide(Guard),
-  Layer.provide(NodeFileSystem.layer),
-  Layer.provide(NodePath.layer),
+  Layer.provide(BunFileSystem.layer),
+  Layer.provide(BunPath.layer),
 );
 
-const EngineLive = Layer.unwrap(
+const ServerEngine = Layer.unwrap(
   Effect.gen(function* () {
     const installation = yield* ReadDb.installationId;
-    const { socketPath } = yield* Node;
-    return Engine.layer({ installation, socketPath });
+    const gatewayPorts = yield* GatewayPorts.config;
+    const readDb = yield* ReadDb.ReadDb;
+    const claimed = yield* readDb.read(GatewayClaims.claimOn(gatewayPorts));
+    if (Option.isSome(claimed)) return yield* claimed.value;
+    return NodeEngine.layer(installation, { gatewayPorts });
   }),
 ).pipe(Layer.provide(Store));
 
-/** The ID counter, settled on SQLite, `ids.next`, Docker and the folders before anything mints. */
+/** The ID counter, settled on SQLite, `ids.next`, the engine and the folders before anything mints. */
 const IdsLive = Layer.unwrap(
   Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
     IdGuard.layer({
       dataDir,
       volumesDir: node.volumesDir,
-      managedDir: node.managedDir,
+      managedDir: NodeEngine.managedDirOf(node.engine.stateDir),
       backupsDir: node.backupsDir,
       consoleDir: `${dataDir}/console`,
     }),
   ),
 ).pipe(
-  Layer.provide(EngineLive),
+  Layer.provide(ServerEngine),
   Layer.provide(Store),
-  Layer.provide(NodeFileSystem.layer),
-  Layer.provide(NodePath.layer),
+  Layer.provide(BunFileSystem.layer),
+  Layer.provide(BunPath.layer),
 );
 
 /** The env the moved node settings were read from: the first boot imports what it holds. */
@@ -271,14 +244,24 @@ const GatewayLive = Layer.unwrap(
     const dataDir = yield* DataDir;
     const host = yield* Host;
     const installation = yield* ReadDb.installationId;
-    const adminSocket = Identity.adminSocketOf(installation);
-    return GatewayLayer.layer({
+    const { engine } = yield* Node;
+    const adminSocket = Identity.adminSocketOf(
+      installation,
+      NodeEngine.gatewaySocketDirOf(engine.stateDir),
+    );
+    const { accessLog, tlsLog } = GatewayConfigRender.logFilesIn(gateway.logDir);
+    return DomainsLayer.layer({
       adminSocket,
+      accessLog,
+      tlsLog,
       panelPort: gateway.panelPort,
+      gatewayPorts: gateway.ports,
       panelHostnames: Arr.map(origins, (origin) => origin.hostname),
       readOverlay: CaddySync.overlayIn(host.readFile, dataDir),
     }).pipe(
-      Layer.provideMerge(Caddy.layer({ socketPath: adminSocket })),
+      Layer.provideMerge(
+        Caddy.layer({ socketPath: adminSocket, tlsLog, httpsPort: gateway.ports.httpsPort }),
+      ),
       Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),
       Layer.provideMerge(DnsCheck.layer({ nodeAddresses: gateway.nodeAddresses })),
       Layer.provideMerge(
@@ -327,29 +310,27 @@ const Domain = Layer.unwrap(
     // Projects made under an earlier pool keep their subnets: wall those off from backups too.
     const subnets = yield* ReadDb.ReadDb.use((readDb) => readDb.read(AddressPool.projectSubnets));
     const projectNetworks = AddressPool.projectNetworks(node.addressPool, subnets);
-    const dockerBridges = DockerBridges.reader();
     return Assembly.buildDomain(
       {
         volumesDir: node.volumesDir,
-        managedDir: node.managedDir,
-        cgroupRoot: node.cgroupRoot,
-        usernsRemapOffset: node.usernsRemapOffset,
+        managedDir: NodeEngine.managedDirOf(node.engine.stateDir),
         backupsDir: node.backupsDir,
         consoleDir: `${dataDir}/console`,
         workerImage: node.workerImage,
         s3LoopbackOrigins: node.s3LoopbackOrigins,
         addressPool: node.addressPool,
         projectNetworks,
-        dockerBridges,
         systemBackupsDir: Option.getOrUndefined(node.systemBackupsDir),
         keepSystemBackups: settings.keepSystemBackups,
         gateway: Option.match(gateway.image, {
           onNone: () => undefined,
           onSome: (image) => ({
             image,
-            adminSocket: Identity.adminSocketOf(installation),
-            logDir: GatewayConfigRender.LOG_DIR,
-            sources: { socketDir: gateway.socketDir, logDir: gateway.logDir },
+            adminSocket: Identity.adminSocketOf(
+              installation,
+              NodeEngine.gatewaySocketDirOf(node.engine.stateDir),
+            ),
+            logDir: gateway.logDir,
             resources: CaddyContainer.resourcesOf(settings.boot),
           }),
         }),
@@ -357,6 +338,7 @@ const Domain = Layer.unwrap(
         logDir: `${dataDir}/${LogFile.DIRECTORY}`,
         imageDigest: Option.getOrUndefined(node.imageDigest),
         allocoPort: gateway.panelPort,
+        gatewayPorts: gateway.ports,
         update: {
           dataDir,
           manifestUrl: Option.getOrUndefined(node.manifestUrl),
@@ -364,15 +346,15 @@ const Domain = Layer.unwrap(
         },
       },
       {
-        engine: WorkerRunner.layer.pipe(Layer.provideMerge(EngineLive)),
+        engine: WorkerRunner.layer.pipe(Layer.provideMerge(ServerEngine)),
         host: HostLive,
         gateway: GatewayLive,
-        httpClient: S3Reach.httpClient(node.s3LoopbackOrigins, projectNetworks, dockerBridges),
+        httpClient: S3Reach.httpClient(node.s3LoopbackOrigins, { projectNetworks }),
         cloudflareDns: CloudflareDns.layer().pipe(Layer.provide(PublicHttp)),
         buildKit: BuildKit.layer({
           builderImage: Option.getOrUndefined(node.builderImage),
         }),
-        selfContainers: SelfContainers.layer({ socketPath: node.socketPath }),
+        selfContainers: SelfContainers.layer({ socketPath: node.engine.socketPath }),
         releases: PublicHttp,
         discord: DiscordWebhook.layer().pipe(Layer.provide(PublicHttp)),
       },
@@ -388,7 +370,7 @@ const NodeSelf = Layer.unwrap(
   Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
     NodeSelfLive.layer({
       dataDir,
-      socketPath: node.socketPath,
+      socketPath: node.engine.socketPath,
       nodeContainer: node.nodeContainer,
     }),
   ),
@@ -431,14 +413,14 @@ const Main = Layer.mergeAll(Routes.pipe(Layer.provide(Setup)), Announce, Builtin
   Layer.provide(NodeSelf),
   Layer.provide(IdsLive),
   Layer.provide(Store),
-  Layer.provide(NodeFileSystem.layer),
-  Layer.provide(NodePath.layer),
+  Layer.provide(BunFileSystem.layer),
+  Layer.provide(BunPath.layer),
   Layer.provide(Exporter),
 );
 
 /**
- * Formats expected boot refusals as a single structured JSON log line with a fix for
- * `docker logs --tail`; defects keep their stack trace.
+ * Formats expected boot refusals as a single structured JSON log line with a fix;
+ * defects keep their stack trace.
  */
 const reportFailure = <A, E, R>(boot: Effect.Effect<A, E, R>) =>
   Effect.tapCause(boot, (cause) => {
@@ -448,7 +430,7 @@ const reportFailure = <A, E, R>(boot: Effect.Effect<A, E, R>) =>
       ? Effect.logError("boot.refused").pipe(
           Effect.annotateLogs({
             reason: messageOf(refusal.success),
-            ...Option.match(Option.fromNullishOr(Refusals.fixOf(refusal.success)), {
+            ...Option.match(Option.fromNullishOr(BootRefusals.fixOf(refusal.success)), {
               onNone: () => ({}),
               onSome: (fix) => ({ fix }),
             }),
@@ -465,9 +447,9 @@ const messageOf = (error: unknown) =>
     ? error.message
     : String(error);
 
-// Provide NodeLog outside reportFailure so boot refusals also reach the node log file when Docker logs truncate.
+// Outside `reportFailure`, so boot refusals reach the node's log file as well.
 Layer.launch(Main).pipe(
   reportFailure,
   Effect.provide(NodeLog),
-  NodeRuntime.runMain({ disableErrorReporting: true }),
+  BunRuntime.runMain({ disableErrorReporting: true }),
 );

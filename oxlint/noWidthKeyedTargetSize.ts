@@ -1,14 +1,13 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-import { attribute, contains } from "./panelButton.ts";
+import { chainAttributes, classesSetBy, contains, rootOf, viewCall } from "./htmlBuilder.ts";
 
 /** Elements and wrappers people press. Layout containers may still size themselves by width. */
 const INTERACTIVE =
-  /^(?:a|button|input|select|textarea|summary|label)$|(?:Button|Trigger|Item|Link|Input|Select|Checkbox|Toggle|Tab|Action|Menu|Value|Chip)$/u;
+  /^(?:a|button|input|select|textarea|summary|label)$|(?:Button|Trigger|Item|Link|Input|Select|Checkbox|Toggle|Tab|Action|Menu|Value|Chip|ButtonShape)$/u;
 /** Roles that make any element a control. */
 const INTERACTIVE_ROLE =
   /^(?:button|link|tab|menuitem(?:checkbox|radio)?|option|checkbox|radio|switch|combobox|slider|treeitem)$/u;
-/** Class constants and `cva` recipes named for a control, such as `buttonVariants` or `PATH_CONTROL`. */
 const CONTROL_NAME =
   /button|trigger|item|link|input|select|checkbox|toggle|tab|action|menu|control/iu;
 /** A descendant selector reaching into the controls inside, such as `[&_button]` or `[&_a]`. */
@@ -63,15 +62,12 @@ const widthKeyed = (interactive: boolean) => (value: string) =>
     return reach.length === 0 ? interactive : reach.some((part) => REACHES_CONTROLS.test(part));
   });
 
-/** Every static string in a class recipe: `cva` bases and variant maps, `cn` calls and branches. */
 const recipe = (node: ESTree.Node, matches: (value: string) => boolean): boolean => {
   const visit = (part: ESTree.Node | null) => part !== null && recipe(part, matches);
   switch (node.type) {
     case "CallExpression":
       return (
-        node.callee.type === "Identifier" &&
-        (node.callee.name === "cva" || node.callee.name === "cn") &&
-        node.arguments.some(visit)
+        node.callee.type === "Identifier" && node.callee.name === "cn" && node.arguments.some(visit)
       );
     case "ObjectExpression":
       return node.properties.some((part) => part.type === "Property" && visit(part.value));
@@ -99,22 +95,30 @@ export const noWidthKeyedTargetSize = defineRule({
   },
   create(context) {
     return {
-      JSXOpeningElement(node) {
-        const name =
-          node.name.type === "JSXIdentifier"
-            ? node.name.name
-            : node.name.type === "JSXMemberExpression"
-              ? node.name.property.name
-              : "";
-        const role = attribute(node, "role")?.value;
+      CallExpression(node) {
+        const view = viewCall(node);
+        const className = view?.options.get("className");
+        if (
+          view !== null &&
+          className !== undefined &&
+          contains(className, widthKeyed(INTERACTIVE.test(view.name)))
+        )
+          context.report({ node: className, message: MESSAGE });
+        const classes = classesSetBy(node);
+        if (classes.length === 0) return;
+        let whole: ESTree.CallExpression = node;
+        while (
+          whole.parent.type === "MemberExpression" &&
+          whole.parent.parent.type === "CallExpression"
+        )
+          whole = whole.parent.parent;
+        const role = chainAttributes(whole).get("role");
         const interactive =
-          INTERACTIVE.test(name) ||
-          (role?.type === "Literal" &&
-            typeof role.value === "string" &&
-            INTERACTIVE_ROLE.test(role.value));
-        const classes = attribute(node, "className")?.value;
-        if (!classes || !contains(classes, widthKeyed(interactive))) return;
-        context.report({ node: classes, message: MESSAGE });
+          INTERACTIVE.test(rootOf(node) ?? "") ||
+          (role !== undefined && contains(role, (value) => INTERACTIVE_ROLE.test(value)));
+        for (const each of classes)
+          if (contains(each, widthKeyed(interactive)))
+            context.report({ node: each, message: MESSAGE });
       },
       VariableDeclarator(node) {
         if (node.id.type !== "Identifier" || node.init === null || node.init === undefined) return;

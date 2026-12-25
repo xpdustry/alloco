@@ -1,0 +1,198 @@
+import { Access, Catalog, type Ids } from "@alloco/contract";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Str from "effect/String";
+
+import { ADMIN } from "#access/TestAccess.ts";
+import { recipeYaml } from "#recipes/TestRecipes.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import {
+  answers,
+  answersProblem,
+  bodyAs,
+  inviteBob,
+  type Send,
+  signIn,
+  typeOf,
+  watch,
+  withAdmin,
+  withApi,
+} from "./TestHttp.ts";
+
+type Live = Effect.Success<ReturnType<typeof watch>>;
+
+const open = Effect.fn("EventsAll.open")(function* (send: Send, cookie: string) {
+  const live = yield* Effect.flatMap(send.get("/v1/events?scope=all", cookie), watch);
+  const first = yield* live.next;
+  assert.strictEqual(first, ": open");
+  return live;
+});
+
+const until = Effect.fn("EventsAll.until")(function* (live: Live, type: string, needle: string) {
+  const seen: Array<string> = [];
+  const found = (frame: string) => typeOf(frame) === type && Str.includes(needle)(frame);
+  while (!found(seen.at(-1) ?? "")) {
+    const next = yield* live.next.pipe(Effect.timeout(Duration.seconds(10)), Effect.orDie);
+    seen.push(next);
+  }
+  return seen;
+});
+
+const makeOrg = (send: Send, cookie: string, name: string) =>
+  send.post("/v1/orgs", cookie, { name, budget: ADMIN.budget }).pipe(bodyAs(Access.Organisation));
+
+const makeProject = (send: Send, cookie: string, org: Ids.OrgId, name: string) =>
+  send.post(`/v1/orgs/${org}/projects`, cookie, { name }).pipe(bodyAs(Catalog.Project));
+
+const makeRecipe = (send: Send, cookie: string, slug: string) =>
+  send
+    .post("/v1/recipes", cookie, { slug, name: slug, yaml: recipeYaml(slug) })
+    .pipe(bodyAs(Catalog.Recipe));
+
+const grant = Effect.fn("EventsAll.grant")(function* (
+  send: Send,
+  cookie: string,
+  person: Ids.PersonId,
+  org: Ids.OrgId,
+) {
+  return yield* send
+    .post("/v1/memberships", cookie, {
+      personId: person,
+      roleId: Access.VIEWER_ROLE_ID,
+      scope: Access.orgScope(org),
+    })
+    .pipe(bodyAs(Access.Membership));
+});
+
+layer(TestStore.platform, { buildPerTest: true })("events of every organisation", (it) => {
+  it.effect(
+    "refuses someone signed out",
+    withApi(function* ({ send }) {
+      yield* answersProblem(send("/v1/events?scope=all"), 401);
+    }),
+  );
+
+  it.effect(
+    "tells of several organisations on one stream, and never of one the caller is not in",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const second = yield* makeOrg(send, cookie, "second");
+      const hidden = yield* makeOrg(send, cookie, "hidden");
+      yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      const me = yield* send.get("/v1/me", bob).pipe(bodyAs(Access.Me));
+      yield* grant(send, cookie, me.person.id, second.id);
+      const live = yield* open(send, bob);
+
+      const secret = yield* makeProject(send, cookie, hidden.id, "secret");
+      const near = yield* makeProject(send, cookie, org, "near");
+      const far = yield* makeProject(send, cookie, second.id, "far");
+      const seen = [
+        ...(yield* until(live, "resource.changed", near.id)),
+        ...(yield* until(live, "resource.changed", far.id)),
+      ];
+      assert.isFalse(
+        Arr.some(seen, (frame) => frame.includes(secret.id) || frame.includes(hidden.id)),
+      );
+    }),
+  );
+
+  it.effect(
+    "stays open without an organisation, and follows one the caller joins and then loses",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const first = yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      const me = yield* send.get("/v1/me", bob).pipe(bodyAs(Access.Me));
+      yield* answers(send.delete(`/v1/memberships/${first.id}`, cookie), 204);
+      const live = yield* open(send, bob);
+
+      const membership = yield* grant(send, cookie, me.person.id, org);
+      yield* until(live, "capabilities.invalidated", me.person.id);
+      const joined = yield* makeProject(send, cookie, org, "joined");
+      yield* until(live, "resource.changed", joined.id);
+
+      yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+      yield* until(live, "capabilities.invalidated", me.person.id);
+      const after = yield* makeProject(send, cookie, org, "after");
+      const other = yield* makeOrg(send, cookie, "other");
+      yield* grant(send, cookie, me.person.id, other.id);
+      const elsewhere = yield* makeProject(send, cookie, other.id, "elsewhere");
+      const seen = yield* until(live, "resource.changed", elsewhere.id);
+      assert.isFalse(Arr.some(seen, Str.includes(after.id)));
+    }),
+  );
+
+  it.effect(
+    "tells whoever sees every organisation of a new one, and then of what happens in it",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      const admins = yield* open(send, cookie);
+      const bobs = yield* open(send, bob);
+
+      const created = yield* makeOrg(send, cookie, "created");
+      yield* until(admins, "resource.changed", created.id);
+      const inside = yield* makeProject(send, cookie, created.id, "inside");
+      yield* until(admins, "resource.changed", inside.id);
+
+      const near = yield* makeProject(send, cookie, org, "near");
+      const seen = yield* until(bobs, "resource.changed", near.id);
+      assert.isFalse(Arr.some(seen, Str.includes(created.id)));
+    }),
+  );
+
+  it.effect(
+    "tells of the node itself only to whoever may read it",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      const admins = yield* open(send, cookie);
+      const bobs = yield* open(send, bob);
+
+      const commits = yield* CommitCoordinator;
+      const now = yield* Clock.currentTimeMillis;
+      const checked = resourceChanged({
+        scope: "node",
+        resourceId: null,
+        revision: null,
+        kind: "node_health",
+        now,
+      });
+      yield* commits.commit(Effect.succeed({ result: undefined, events: [checked] }));
+      yield* until(admins, "resource.changed", "node_health");
+
+      const near = yield* makeProject(send, cookie, org, "near");
+      const seen = yield* until(bobs, "resource.changed", near.id);
+      assert.isFalse(Arr.some(seen, Str.includes("node_health")));
+    }),
+  );
+
+  it.effect(
+    "tells a member of a recipe their organisation allows, until it is deleted",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      const bobs = yield* open(send, bob);
+
+      const allowed = yield* makeRecipe(send, cookie, "allowed");
+      yield* until(bobs, "resource.changed", allowed.id);
+      yield* answers(send.delete(`/v1/recipes/${allowed.id}`, cookie), 204);
+      yield* until(bobs, "resource.deleted", allowed.id);
+
+      const { organisation } = yield* send
+        .get(`/v1/orgs/${org}`, cookie)
+        .pipe(bodyAs(Access.OrganisationSnapshot));
+      const policy = { recipesOnly: false, allowedRecipeIds: [], revision: organisation.revision };
+      yield* answers(send.put(`/v1/orgs/${org}/recipe-policy`, cookie, policy), 200);
+      const refused = yield* makeRecipe(send, cookie, "refused");
+      const near = yield* makeProject(send, cookie, org, "near");
+      const seen = yield* until(bobs, "resource.changed", near.id);
+      assert.isFalse(Arr.some(seen, Str.includes(refused.id)));
+    }),
+  );
+});

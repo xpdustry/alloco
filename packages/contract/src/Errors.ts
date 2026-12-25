@@ -1,6 +1,6 @@
 /**
- * RFC 9457 wire errors. Domain zones fail with `Schema.TaggedError`, and `api/` maps them onto
- * these problems. Clients discriminate on `type`, so generated types keep `type` and extension fields required.
+ * RFC 9457 wire errors returned by `/v1` endpoints.
+ * Clients discriminate on `type`, so `type` and extension fields stay required in generated types.
  */
 import { HttpApiError } from "effect/http-api";
 import * as Schema from "effect/Schema";
@@ -94,7 +94,7 @@ export const ConflictCode = Schema.Literals([
 ]).annotate({
   identifier: "ConflictCode",
   description:
-    "Reason for a conflict. For `stale_revision`, read the latest value before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`. `image_unresolved`: the image's registry did not give its digest, so nothing was changed.",
+    "Machine-readable conflict reason. For `stale_revision`, refetch the latest resource before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`. `image_unresolved` means the image registry did not return a digest, so no changes were saved.",
 });
 export type ConflictCode = typeof ConflictCode.Type;
 
@@ -124,7 +124,11 @@ export const ValidationCode = Schema.Literals([
   "path_refused",
   "template_error",
   "version_required",
-]).annotate({ identifier: "ValidationCode" });
+]).annotate({
+  identifier: "ValidationCode",
+  description:
+    "Machine-readable validation error code explaining why the request values were rejected.",
+});
 export type ValidationCode = typeof ValidationCode.Type;
 
 const Amount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -138,7 +142,7 @@ export const Capacity = Schema.Struct({
 }).annotate({
   identifier: "Capacity",
   description:
-    "One shortfall: CPU in millicores, memory and disk in bytes, inodes in entries. Without `volumeId` the limit is the organisation's budget; with it, that volume's cap, and `requested` what the volume would hold.",
+    "Resource capacity shortfall. CPU is in millicores, memory and disk are in bytes, and inodes are entry counts. Without `volumeId`, `limit` is the organisation budget. With `volumeId`, `limit` is that volume's cap and `requested` is the resulting volume usage.",
 });
 export type Capacity = typeof Capacity.Type;
 
@@ -154,11 +158,12 @@ export class Conflict extends HttpApiError.Problem<Conflict>()(
     detail: Schema.String,
     capacity: Capacity.pipe(Schema.Array, Schema.optionalKey),
     backups: Amount.pipe(Schema.optionalKey).annotate({
-      description: "With `volume_has_backups`: how many backups deleting the volume would delete.",
+      description:
+        "Number of backups that deleting the volume would also delete. Returned with `volume_has_backups`.",
     }),
     entries: Amount.pipe(Schema.optionalKey).annotate({
       description:
-        "Number of items an archive would replace. Returned with `already_exists`. Send `replace: true` to confirm replacement.",
+        "Number of existing items an archive operation would overwrite. Returned with `already_exists`. Retry with `replace: true` to confirm.",
     }),
   },
 ) {}
@@ -190,7 +195,7 @@ export class ValidationProblem extends HttpApiError.Problem<ValidationProblem>()
     detail: Schema.String,
     pointer: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "JSON Pointer (RFC 6901) to the refused field of the request body, such as `/routes/2/path`, when one field is at fault.",
+        "RFC 6901 JSON Pointer to the rejected request field, such as `/routes/2/path`, when a single field caused the error.",
     }),
   },
 ) {}
@@ -205,12 +210,11 @@ export class PayloadTooLarge extends HttpApiError.Problem<PayloadTooLarge>()(
   {
     detail: Schema.String,
     limitBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-      description: "The most this request may carry, in bytes.",
+      description: "Maximum allowed request body size in bytes.",
     }),
   },
 ) {}
 
-/** A `Range` that starts past the end of the file; `Content-Range` still gives its size. */
 export class RangeNotSatisfiable extends HttpApiError.Problem<RangeNotSatisfiable>()(
   "RangeNotSatisfiable",
   {
@@ -237,7 +241,7 @@ export class TooManyRequests extends HttpApiError.Problem<TooManyRequests>()(
 export class EngineOffline extends HttpApiError.Problem<EngineOffline>()("EngineOffline", {
   type: `${TYPE_BASE}/engine-offline`,
   status: 503,
-  title: "Docker is unavailable",
+  title: "Container runtime is unavailable",
 }) {}
 
 export class Unavailable extends HttpApiError.Problem<Unavailable>()(
@@ -251,7 +255,7 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     service: Schema.Literals(["gateway", "backup_store", "updater", "node"]),
     detail: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "Why the service refused, when alloco knows: a system backup's failure, or what stopped an update check or start. `node`: alloco is finishing a restart or update, which may still roll back, so it takes no changes until it settles; retry after `Retry-After` seconds.",
+        "Reason the service is unavailable, such as a system backup error or an update failure. When `service` is `node`, alloco is completing a restart or update and temporarily rejects mutations; retry after the `Retry-After` delay.",
     }),
   },
 ) {}

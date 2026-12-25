@@ -3,18 +3,18 @@
  * the very transaction that sees the path still lands there. A mount moved while the change
  * waited for the volume refuses it instead of landing it where nobody meant it to.
  */
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { SqlClient } from "effect/sql";
 
-import { FakeHostControl } from "#host/FakeHost.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import * as Files from "./Files.ts";
 import { onNode } from "./TestFiles.ts";
+import * as Files from "./UnitFilesService.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
 
 const encoder = new TextEncoder();
@@ -34,7 +34,7 @@ layer(TestStore.platform, { buildPerTest: true })("A Files change whose mount mo
         };
         const moveMount = (target: string) =>
           commits.commit(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               Effect.as(sql`UPDATE mount SET target = ${target} WHERE unit_id = ${unit}`, {
                 result: undefined,
               }),

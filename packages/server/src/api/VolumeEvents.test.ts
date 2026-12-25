@@ -2,12 +2,12 @@ import { Access, Backups, type Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
   answers,
@@ -138,7 +138,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume events", (it) => {
 
         // A session that ends closes the stream, whatever it was deciding.
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`UPDATE session SET revoked_at = 1 WHERE person_id = ${invited.person.id}`,
           ),
         );

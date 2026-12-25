@@ -1,0 +1,64 @@
+import type { Catalog } from "@alloco/contract";
+
+import type { Verb } from "../api/serverCommands.ts";
+import type { Tone } from "../ui/Badge.ts";
+import type { IconName } from "../ui/Icons.ts";
+
+type Unit = Catalog.Unit;
+
+export interface UnitView {
+  readonly label: string;
+  readonly tone: Tone;
+  readonly icon: IconName;
+}
+
+const STATES: Readonly<Record<NonNullable<Unit["observedState"]>, UnitView>> = {
+  new: { label: "New", tone: "idle", icon: "pending" },
+  waiting: { label: "Waiting", tone: "busy", icon: "clock" },
+  installing: { label: "Installing", tone: "busy", icon: "loader" },
+  building: { label: "Building", tone: "busy", icon: "loader" },
+  updating: { label: "Updating", tone: "busy", icon: "loader" },
+  starting: { label: "Starting", tone: "busy", icon: "loader" },
+  running: { label: "Running", tone: "ok", icon: "play" },
+  stopping: { label: "Stopping", tone: "busy", icon: "loader" },
+  stopped: { label: "Stopped", tone: "idle", icon: "stop" },
+  halted: { label: "Halted", tone: "danger", icon: "halted" },
+};
+
+const SETUPS: Readonly<Record<NonNullable<Unit["setup"]>["state"], UnitView>> = {
+  running: { label: "Setting up", tone: "busy", icon: "loader" },
+  needs_attention: { label: "Needs attention", tone: "warn", icon: "alert" },
+  failed: { label: "Setup failed", tone: "danger", icon: "error" },
+  cancelled: { label: "Setup cancelled", tone: "danger", icon: "error" },
+  done: { label: "Set up", tone: "ok", icon: "play" },
+};
+
+const UNKNOWN: UnitView = { label: "Unknown", tone: "idle", icon: "pending" };
+
+const stoppedUnexpectedly = (unit: Unit) =>
+  unit.observedState === "stopped" && unit.wantedState === "running" && unit.runtime.cause !== null;
+
+export const viewOf = (unit: Unit): UnitView => {
+  if (unit.setup !== null) return SETUPS[unit.setup.state];
+  if (stoppedUnexpectedly(unit)) return { label: "Unexpected stop", tone: "warn", icon: "alert" };
+  return unit.observedState === null ? UNKNOWN : STATES[unit.observedState];
+};
+
+export const isRunning = (unit: Unit) => unit.setup === null && unit.observedState === "running";
+
+export const isActive = ({ observedState }: Unit) =>
+  observedState !== null &&
+  observedState !== "stopped" &&
+  observedState !== "halted" &&
+  observedState !== "new";
+
+export const needsAttention = (unit: Unit) => {
+  const { tone } = viewOf(unit);
+  return tone === "warn" || tone === "danger";
+};
+
+export const verbsOf = (unit: Unit): ReadonlyArray<Verb> => {
+  if (unit.observedState === "waiting") return ["skip-wait", "stop"];
+  if (unit.observedState === "running") return ["restart", "stop"];
+  return isActive(unit) ? ["stop"] : ["start"];
+};

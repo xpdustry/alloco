@@ -1,17 +1,17 @@
-import { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Access, Ids, Permissions } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
+import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
-import { Unauthenticated } from "./Errors.ts";
+import { Unauthenticated } from "./AccessErrors.ts";
 import * as PermissionRules from "./PermissionRules.ts";
-import { NODE, type Place } from "./Places.ts";
+import { NODE, type Place } from "./ResolvedScopes.ts";
 
 /** Credential identifier presented by a request; standing and grants are always loaded fresh. */
 export type Principal =
@@ -117,7 +117,7 @@ export const resolvePlaces = Effect.fn("PrincipalLoader.resolvePlaces")(function
   if (Arr.contains(scopes, Access.NODE_SCOPE)) found.set(Access.NODE_SCOPE, NODE);
   const inside = Arr.filter(Arr.dedupe(scopes), (scope) => scope !== Access.NODE_SCOPE);
   if (inside.length === 0) return found;
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const wanted = yield* Effect.orDie(encodeScopes(inside));
   const rows = yield* sql`
     SELECT wanted.value AS scope,
@@ -146,7 +146,7 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
   holder: { readonly table: "membership" | "token_grant"; readonly column: string },
   id: string,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const roles = yield* sql`
     SELECT held.scope, r.permissions_json
     FROM ${sql(holder.table)} AS held
@@ -182,7 +182,7 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
 const MEMBERSHIPS = { table: "membership", column: "person_id" } as const;
 const TOKEN_GRANTS = { table: "token_grant", column: "token_id" } as const;
 
-const sessionHolder = (sql: SqlClient.SqlClient, id: Ids.SessionId, now: number) => sql`
+const sessionHolder = (sql: Query, id: Ids.SessionId, now: number) => sql`
   SELECT s.person_id, s.secret_hash, s.expires_at, 0 AS follows_owner, s.viewing_person_id,
     s.viewing_until
   FROM session s
@@ -190,7 +190,7 @@ const sessionHolder = (sql: SqlClient.SqlClient, id: Ids.SessionId, now: number)
   WHERE s.id = ${id} AND s.revoked_at IS NULL AND s.expires_at > ${now}
 `;
 
-const tokenHolder = (sql: SqlClient.SqlClient, id: Ids.TokenId, now: number) => sql`
+const tokenHolder = (sql: Query, id: Ids.TokenId, now: number) => sql`
   SELECT t.person_id, t.secret_hash, t.expires_at, t.follows_owner, NULL AS viewing_person_id,
     NULL AS viewing_until
   FROM token t
@@ -200,7 +200,7 @@ const tokenHolder = (sql: SqlClient.SqlClient, id: Ids.TokenId, now: number) => 
 
 /** Returns the active credential row if it is unrevoked, unexpired, and its person is active. */
 export const standing = (principal: Principal, now: number) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     principal.kind === "session"
       ? sessionHolder(sql, principal.id, now)
       : tokenHolder(sql, principal.id, now),
@@ -210,7 +210,7 @@ export const standing = (principal: Principal, now: number) =>
 export const loadPerson = Effect.fn("PrincipalLoader.loadPerson")(function* (
   personId: Ids.PersonId,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const active = yield* sql`
     SELECT count(*) AS count FROM person
     WHERE id = ${personId} AND deactivated_at IS NULL AND disabled_at IS NULL
@@ -288,7 +288,7 @@ export const isBuiltIn = (role: Ids.RoleId) =>
   Arr.some(Access.BUILT_IN_ROLES, ({ id }) => id === role);
 
 const roleOf = (id: Ids.RoleId) =>
-  SqlClient.SqlClient.use(
+  ReadSql.use(
     (sql) => sql`
       SELECT r.id, r.organisation_id, r.permissions_json
       FROM role r WHERE r.id = ${id} AND r.deleted_at IS NULL
@@ -309,7 +309,7 @@ const roleOf = (id: Ids.RoleId) =>
 
 /** Returns every scope where `role` is held by a member, an active token, or a pending invite. */
 const heldOn = (role: Ids.RoleId, now: number) =>
-  SqlClient.SqlClient.use(
+  ReadSql.use(
     (sql) => sql`
       SELECT scope FROM membership WHERE role_id = ${role}
       UNION
@@ -336,7 +336,7 @@ const targetScope = Effect.fn("PrincipalLoader.targetScope")(function* (targets:
   if (targets.scope !== undefined) scopes.push(targets.scope);
   if (targets.unit !== undefined) scopes.push(Access.unitScope(targets.unit));
   if (targets.volume !== undefined) {
-    const sql = yield* SqlClient.SqlClient;
+    const sql = yield* ReadSql;
     const volume = yield* sql`
       SELECT project_id FROM volume WHERE id = ${targets.volume} AND deleted_at IS NULL
     `.pipe(Rows.oneOption(Schema.Struct({ project_id: Ids.ProjectId })));
@@ -368,8 +368,8 @@ const resolveMembershipUpdate = Effect.fn("PrincipalLoader.resolveMembershipUpda
   targets: Access.Targets,
   explicitScope: Access.Scope | undefined,
   resource: string,
-): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> {
-  const sql = yield* SqlClient.SqlClient;
+): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, ReadSql> {
+  const sql = yield* ReadSql;
   const found = yield* sql`SELECT scope, role_id FROM membership WHERE id = ${resource}`.pipe(
     Rows.oneOption(Schema.Struct({ scope: Access.Scope, role_id: Ids.RoleId })),
   );
@@ -399,8 +399,8 @@ const matchScope = (
 const resolveShareRevoke = Effect.fn("PrincipalLoader.resolveShareRevoke")(function* (
   explicitScope: Access.Scope | undefined,
   resource: string,
-): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> {
-  const sql = yield* SqlClient.SqlClient;
+): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, ReadSql> {
+  const sql = yield* ReadSql;
   const found = yield* sql`
     SELECT scope, receiving_organisation_id FROM share
     WHERE id = ${resource} AND revoked_at IS NULL
@@ -420,8 +420,8 @@ const resolveShareRevoke = Effect.fn("PrincipalLoader.resolveShareRevoke")(funct
 const resolveInviteWithdraw = Effect.fn("PrincipalLoader.resolveInviteWithdraw")(function* (
   explicitScope: Access.Scope | undefined,
   resource: string,
-): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> {
-  const sql = yield* SqlClient.SqlClient;
+): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, ReadSql> {
+  const sql = yield* ReadSql;
   const found = yield* sql`
     SELECT scope, role_id, additional_scopes_json FROM invite
     WHERE id = ${resource} AND used_at IS NULL AND withdrawn_at IS NULL
@@ -437,7 +437,7 @@ const resolveInviteWithdraw = Effect.fn("PrincipalLoader.resolveInviteWithdraw")
 
 /** A backup is reached through its volume while that lives: a deleted volume mounts nothing. */
 const resolveBackup: ResourceResolver = (_targets, explicitScope, resource) =>
-  SqlClient.SqlClient.use(
+  ReadSql.use(
     (sql) => sql`
       SELECT 'project:' || b.project_id AS scope, v.id AS volume
       FROM backup b LEFT JOIN volume v ON v.id = b.volume_id AND v.deleted_at IS NULL
@@ -456,12 +456,10 @@ type ResourceResolver = (
   targets: Access.Targets,
   explicitScope: Access.Scope | undefined,
   resource: string,
-) => Effect.Effect<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient>;
+) => Effect.Effect<ResourceResolution | null, SqlError.SqlError, ReadSql>;
 
 const resolveMembershipRemove: ResourceResolver = (_targets, explicitScope, resource) =>
-  SqlClient.SqlClient.use(
-    (sql) => sql`SELECT scope, role_id FROM membership WHERE id = ${resource}`,
-  ).pipe(
+  ReadSql.use((sql) => sql`SELECT scope, role_id FROM membership WHERE id = ${resource}`).pipe(
     Rows.all(Schema.Struct({ scope: Access.Scope, role_id: Ids.RoleId })),
     Effect.map((rows) => {
       const matched = matchScope(rows, explicitScope);
@@ -472,7 +470,145 @@ const resolveMembershipRemove: ResourceResolver = (_targets, explicitScope, reso
     }),
   );
 
-const RESOURCE_RESOLVERS: Readonly<Partial<Record<Access.Action, ResourceResolver>>> = {
+interface ActionLoadPolicy {
+  readonly tokenOwnership: "none" | "live" | "any";
+  readonly resolveResource: boolean;
+  readonly loadsTargetPersonGrants: boolean;
+}
+
+const DIRECT_LOAD = {
+  tokenOwnership: "none",
+  resolveResource: false,
+  loadsTargetPersonGrants: false,
+} as const;
+const RESOLVED_LOAD = {
+  tokenOwnership: "none",
+  resolveResource: true,
+  loadsTargetPersonGrants: false,
+} as const;
+const OWN_LIVE_TOKEN = {
+  tokenOwnership: "live",
+  resolveResource: false,
+  loadsTargetPersonGrants: false,
+} as const;
+const OWN_ANY_TOKEN = {
+  tokenOwnership: "any",
+  resolveResource: false,
+  loadsTargetPersonGrants: false,
+} as const;
+const TARGET_PERSON_LOAD = {
+  tokenOwnership: "none",
+  resolveResource: false,
+  loadsTargetPersonGrants: true,
+} as const;
+
+const ACTION_LOAD_POLICIES = {
+  "node.settings.update": DIRECT_LOAD,
+  "node.health.read": DIRECT_LOAD,
+  "node.operations.read": DIRECT_LOAD,
+  "node.alerts.update": DIRECT_LOAD,
+  "recipe.write": DIRECT_LOAD,
+  "org.create": DIRECT_LOAD,
+  "org.read": DIRECT_LOAD,
+  "org.update": DIRECT_LOAD,
+  "org.delete": DIRECT_LOAD,
+  "org.setBudget": DIRECT_LOAD,
+  "org.addPortRange": DIRECT_LOAD,
+  "org.releasePortRange": DIRECT_LOAD,
+  "org.setPortRanges": DIRECT_LOAD,
+  "org.setRecipePolicy": DIRECT_LOAD,
+  "org.setDomainVerification": DIRECT_LOAD,
+  "role.list": DIRECT_LOAD,
+  "role.create": DIRECT_LOAD,
+  "role.update": DIRECT_LOAD,
+  "role.delete": DIRECT_LOAD,
+  "member.list": DIRECT_LOAD,
+  "member.grant": DIRECT_LOAD,
+  "member.update": RESOLVED_LOAD,
+  "member.remove": RESOLVED_LOAD,
+  "invite.list": DIRECT_LOAD,
+  "invite.create": DIRECT_LOAD,
+  "invite.withdraw": RESOLVED_LOAD,
+  "invite.accept": DIRECT_LOAD,
+  "session.revoke": DIRECT_LOAD,
+  "pin.update": DIRECT_LOAD,
+  "token.list": DIRECT_LOAD,
+  "token.mint": DIRECT_LOAD,
+  "token.update": OWN_LIVE_TOKEN,
+  "token.revoke": OWN_ANY_TOKEN,
+  "share.list": DIRECT_LOAD,
+  "share.create": DIRECT_LOAD,
+  "share.revoke": RESOLVED_LOAD,
+  "project.create": DIRECT_LOAD,
+  "project.update": DIRECT_LOAD,
+  "project.delete": DIRECT_LOAD,
+  "unit.create": DIRECT_LOAD,
+  "unit.custom": DIRECT_LOAD,
+  "unit.update": DIRECT_LOAD,
+  "unit.resize": DIRECT_LOAD,
+  "unit.delete": DIRECT_LOAD,
+  "unit.forward": DIRECT_LOAD,
+  "volume.create": DIRECT_LOAD,
+  "volume.read": DIRECT_LOAD,
+  "volume.update": DIRECT_LOAD,
+  "volume.setBackupPolicy": DIRECT_LOAD,
+  "volume.delete": DIRECT_LOAD,
+  "volume.restore": DIRECT_LOAD,
+  "backup.list": RESOLVED_LOAD,
+  "backup.create": DIRECT_LOAD,
+  "backup.delete": RESOLVED_LOAD,
+  "backup.download": RESOLVED_LOAD,
+  "backupPolicy.update": DIRECT_LOAD,
+  "backupPolicy.delete": DIRECT_LOAD,
+  "build.list": DIRECT_LOAD,
+  "build.create": DIRECT_LOAD,
+  "build.cancel": DIRECT_LOAD,
+  "console.read": DIRECT_LOAD,
+  "console.write": DIRECT_LOAD,
+  "console.exec": DIRECT_LOAD,
+  "power.read": DIRECT_LOAD,
+  "power.start": DIRECT_LOAD,
+  "power.stop": DIRECT_LOAD,
+  "power.restart": DIRECT_LOAD,
+  "power.redeploy": DIRECT_LOAD,
+  "power.update": DIRECT_LOAD,
+  "power.startNew": DIRECT_LOAD,
+  "alert.update": DIRECT_LOAD,
+  "alert.updateOwn": DIRECT_LOAD,
+  "files.read": DIRECT_LOAD,
+  "files.write": DIRECT_LOAD,
+  "files.remove": DIRECT_LOAD,
+  "files.saveAndRestart": DIRECT_LOAD,
+  "config.read": DIRECT_LOAD,
+  "config.write": DIRECT_LOAD,
+  "secret.reveal": DIRECT_LOAD,
+  "secret.write": DIRECT_LOAD,
+  "network.read": DIRECT_LOAD,
+  "network.write": DIRECT_LOAD,
+  "integration.write": DIRECT_LOAD,
+  "gateway.reconcile": DIRECT_LOAD,
+  "access.read": DIRECT_LOAD,
+  "person.list": DIRECT_LOAD,
+  "person.create": DIRECT_LOAD,
+  "person.update": DIRECT_LOAD,
+  "person.resetPassword": TARGET_PERSON_LOAD,
+  "person.view": TARGET_PERSON_LOAD,
+  "person.revokeSessions": DIRECT_LOAD,
+  "system.read": DIRECT_LOAD,
+  "system.update": DIRECT_LOAD,
+  "system.builds.read": DIRECT_LOAD,
+  "system.builds.update": DIRECT_LOAD,
+  "systemBackup.create": DIRECT_LOAD,
+  "systemBackup.delete": DIRECT_LOAD,
+} as const satisfies Readonly<Record<Access.Action, ActionLoadPolicy>>;
+
+type ResourceResolvedAction = {
+  readonly [A in Access.Action]: (typeof ACTION_LOAD_POLICIES)[A]["resolveResource"] extends true
+    ? A
+    : never;
+}[Access.Action];
+
+const RESOURCE_RESOLVERS: Readonly<Record<ResourceResolvedAction, ResourceResolver>> = {
   "member.update": resolveMembershipUpdate,
   "member.remove": resolveMembershipRemove,
   "invite.withdraw": (_targets, explicitScope, resource) =>
@@ -484,30 +620,30 @@ const RESOURCE_RESOLVERS: Readonly<Partial<Record<Access.Action, ResourceResolve
   "backup.download": resolveBackup,
 };
 
-/** Resolves resource-addressed mutations inside the caller's transaction so checks and writes stay consistent. */
+const isResourceResolvedAction = (action: Access.Action): action is ResourceResolvedAction =>
+  Object.hasOwn(RESOURCE_RESOLVERS, action);
+
 const resolveResource = (
   action: Access.Action,
   targets: Access.Targets,
   explicitScope: Access.Scope | undefined,
-): Effect.Effect<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> => {
+): Effect.Effect<ResourceResolution | null, SqlError.SqlError, ReadSql> => {
   const resource = targets.resource;
-  const resolver = resource === undefined ? undefined : RESOURCE_RESOLVERS[action];
-  return resolver === undefined || resource === undefined
-    ? Effect.succeed({
-        scope: explicitScope,
-        origin: targets.origin,
-        role: targets.role,
-        volume: targets.volume,
-      })
-    : resolver(targets, explicitScope, resource);
+  if (resource === undefined || !isResourceResolvedAction(action)) {
+    return Effect.succeed({
+      scope: explicitScope,
+      origin: targets.origin,
+      role: targets.role,
+      volume: targets.volume,
+    });
+  }
+  return RESOURCE_RESOLVERS[action](targets, explicitScope, resource);
 };
 
 const mountersOf = (volume: Ids.VolumeId | undefined) =>
   volume === undefined
     ? Effect.succeed([])
-    : SqlClient.SqlClient.use(
-        (sql) => sql`SELECT unit_id FROM mount WHERE volume_id = ${volume}`,
-      ).pipe(
+    : ReadSql.use((sql) => sql`SELECT unit_id FROM mount WHERE volume_id = ${volume}`).pipe(
         Rows.all(Schema.Struct({ unit_id: Ids.UnitId })),
         Effect.map(Arr.map((row) => Access.unitScope(row.unit_id))),
       );
@@ -578,7 +714,7 @@ const newTo = Effect.fn("PrincipalLoader.newTo")(function* (
   token: string,
   asked: ReadonlyArray<Access.TokenGrant>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const stored = yield* sql`
     SELECT scope, role_id, permission FROM token_grant WHERE token_id = ${token}
   `.pipe(Rows.all(TokenGrantRow));
@@ -684,7 +820,7 @@ const present = (places: ReadonlyMap<string, Place>, scopes: ReadonlyArray<strin
   });
 
 export const ownsToken = (person: Ids.PersonId, token: string, now: number, live: boolean) =>
-  SqlClient.SqlClient.use((sql) => {
+  ReadSql.use((sql) => {
     const unexpired = sql`(expires_at IS NULL OR expires_at > ${now})`;
     const where = sql.and([
       sql`id = ${token}`,
@@ -698,37 +834,34 @@ export const ownsToken = (person: Ids.PersonId, token: string, now: number, live
     Effect.map((count) => count > 0),
   );
 
-const OWN_TOKEN: Readonly<Partial<Record<Access.Action, { readonly live: boolean }>>> = {
-  "token.update": { live: true },
-  "token.revoke": { live: false },
-};
-
 export const ownsTarget = (
   actor: Caller,
   action: Access.Action,
   targets: Access.Targets,
   now: number,
-): Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> => {
-  const own = OWN_TOKEN[action];
-  if (own === undefined) return Effect.succeed(true);
-  return targets.resource === undefined
-    ? Effect.succeed(false)
-    : ownsToken(actor.personId, targets.resource, now, own.live);
+): Effect.Effect<boolean, SqlError.SqlError, ReadSql> => {
+  const ownership = ACTION_LOAD_POLICIES[action].tokenOwnership;
+  switch (ownership) {
+    case "none":
+      return Effect.succeed(true);
+    case "live":
+      return targets.resource === undefined
+        ? Effect.succeed(false)
+        : ownsToken(actor.personId, targets.resource, now, true);
+    case "any":
+      return targets.resource === undefined
+        ? Effect.succeed(false)
+        : ownsToken(actor.personId, targets.resource, now, false);
+  }
 };
 
 const isPersonId = Schema.is(Ids.PersonId);
 
-/** The actions that let the caller in as the person they target, whole or to look. */
-const LETS_IN: ReadonlySet<Access.Action> = new Set(["person.resetPassword", "person.view"]);
-
-/** Everything the person an action lets in as holds. */
 const heldBy = (person: string | undefined) =>
   person !== undefined && isPersonId(person) ? grantsOf(MEMBERSHIPS, person) : Effect.succeed([]);
 
 const recipesOnlyIn = (org: Ids.OrgId) =>
-  SqlClient.SqlClient.use(
-    (sql) => sql`SELECT recipes_only FROM organisation WHERE id = ${org}`,
-  ).pipe(
+  ReadSql.use((sql) => sql`SELECT recipes_only FROM organisation WHERE id = ${org}`).pipe(
     Rows.oneOption(Schema.Struct({ recipes_only: SqliteBoolean })),
     Effect.map((row) => Option.isSome(row) && row.value.recipes_only === 1),
   );
@@ -750,7 +883,9 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   if (wanted === undefined) return undefined;
   const mounters = yield* mountersOf(volume);
   const takenBack = yield* takenOf(action, targets, taken ?? [], roleId, role, now);
-  const letIn = LETS_IN.has(action) ? yield* heldBy(targets.resource) : [];
+  const letIn = ACTION_LOAD_POLICIES[action].loadsTargetPersonGrants
+    ? yield* heldBy(targets.resource)
+    : [];
   const named = Arr.filter([scope, origin, ...alsoScopes], (held) => held !== undefined);
   const places = yield* resolvePlaces([
     ...named,

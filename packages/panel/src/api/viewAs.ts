@@ -1,0 +1,97 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import * as Layer from "effect/Layer";
+
+const READ_ONLY = "Viewing is read-only. Exit the view to make changes.";
+
+/** Requests that change nothing although they are not GETs, and the ways out of a view. */
+const ALLOWED: ReadonlySet<string> = new Set([
+  "/v1/me/view",
+  "/v1/auth/logout",
+  "/v1/checks",
+  "/v1/recipe-checks",
+  "/v1/me/pairings/preview",
+  "/v1/system/update/check",
+]);
+
+const PREVIEW = /^\/v1\/units\/[^/]+\/managed-files\/preview$/u;
+
+const REFUSAL = {
+  type: "https://alloco.dev/problems/forbidden",
+  status: 403,
+  title: "Permission denied",
+  detail: READ_ONLY,
+  missing: [],
+} as const;
+
+let viewing = false;
+let changing: Deferred.Deferred<void> | null = null;
+
+const settle = () => {
+  if (changing !== null) Deferred.doneUnsafe(changing, Effect.void);
+  changing = null;
+};
+
+/**
+ * Follows what this tab shows. The server refuses every change during a view, but all tabs share
+ * the session: a tab left open past the end of the view still shows the other person's screen.
+ */
+export const showAs = (inView: boolean) => {
+  viewing = inView;
+  settle();
+};
+
+const SETTLES_WITHIN = "5 seconds";
+
+/**
+ * Holds reads back while a view starts or ends: the screens on show would ask for what only the
+ * person before may read.
+ */
+export const changeEyes = <A, E, R>(change: Effect.Effect<A, E, R>) =>
+  Effect.sync(() => {
+    changing ??= Deferred.makeUnsafe<void>();
+  }).pipe(
+    Effect.andThen(change),
+    Effect.tapError(() => Effect.sync(settle)),
+    Effect.tap(Effect.forkDetach(Effect.delay(Effect.sync(settle), SETTLES_WITHIN))),
+  );
+
+/** The refusal for a change that does not go through `layerFetch`, or null outside a view. */
+export const refusalOfView = () => (viewing ? REFUSAL : null);
+
+const isHeldBack = (method: string, path: string) => {
+  if (!viewing || method === "GET" || method === "HEAD" || ALLOWED.has(path)) return false;
+  return !(method === "POST" && PREVIEW.test(path));
+};
+
+const isAboutSession = (path: string) => path === "/v1/events" || path.startsWith("/v1/me");
+
+const pathOf = (url: string) => new URL(url, globalThis.location.href).pathname;
+
+/** Answers a change with the server's refusal, without sending it, while this tab shows a view. */
+export const layerFetch = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.map(
+    HttpClient.HttpClient,
+    HttpClient.transform((response, request) =>
+      Effect.suspend(() => {
+        const { method } = request;
+        const path = pathOf(request.url);
+        if (isHeldBack(method, path))
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json(REFUSAL, {
+                status: REFUSAL.status,
+                headers: { "content-type": "application/problem+json" },
+              }),
+            ),
+          );
+        return changing !== null && method === "GET" && !isAboutSession(path)
+          ? Effect.andThen(Deferred.await(changing), response)
+          : response;
+      }),
+    ),
+  ),
+).pipe(Layer.provide(FetchHttpClient.layer));

@@ -1,5 +1,4 @@
-import { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Access, Ids, Permissions } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -9,25 +8,25 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AuthenticatorModule from "./Authenticator.ts";
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
-import * as Credentials from "./Credentials.ts";
-import { Memberships } from "./Memberships.ts";
-import { Organisations } from "./Organisations.ts";
+import * as Credentials from "./CredentialSecrets.ts";
+import { Memberships } from "./MembershipService.ts";
+import { Organisations } from "./OrganisationService.ts";
+import { Users } from "./PeopleService.ts";
 import type { Principal } from "./PrincipalLoader.ts";
-import { Roles } from "./Roles.ts";
-import { Shares } from "./Shares.ts";
+import { Roles } from "./RoleService.ts";
+import { Shares } from "./ShareService.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./Tokens.ts";
-import { Users } from "./Users.ts";
+import { Tokens } from "./TokenService.ts";
 
 const { refusal } = TestAccess;
 
@@ -106,10 +105,11 @@ const scene = Effect.fn("scene")(function* ({ admin, org }: TestAccess.World) {
 
 layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
   it.effect("opens no session for a password a reset replaced after it was verified", () =>
-    TestAccess.world(() =>
+    TestAccess.world((world) =>
       Effect.gen(function* () {
         const authorizer = yield* Authorizer;
-        const authenticator = yield* Authenticator;
+        const users = yield* Users;
+        const { lenaId } = yield* scene(world);
         const afterReset = Authorizer.of({
           ...authorizer,
           runSystem: (reason, action, targets, body) => {
@@ -117,10 +117,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             return action === "session.login"
               ? Effect.andThen(
                   Effect.orDie(
-                    authenticator.resetAdminPassword({
-                      username: TestAccess.ADMIN.username,
-                      newPassword: Redacted.make("changed in the test"),
-                    }),
+                    users.resetPassword(world.admin, lenaId, Redacted.make("changed in the test")),
                   ),
                   run,
                 )
@@ -128,7 +125,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           },
         });
         const outcome = yield* Authenticator.use((auth) =>
-          Effect.result(auth.login(TestAccess.ADMIN.username, TestAccess.ADMIN.password)),
+          Effect.result(auth.login("lena", TestAccess.PASSWORD)),
         ).pipe(
           Effect.provide(
             Layer.fresh(AuthenticatorModule.layer).pipe(
@@ -402,50 +399,6 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(kept, [["New", null]]);
       }),
     ),
-  );
-
-  it.effect(
-    "resets anyone's password on the node, making them a Node Admin, signed out everywhere",
-    () =>
-      TestAccess.world((world) =>
-        Effect.gen(function* () {
-          const authenticator = yield* Authenticator;
-          const users = yield* Users;
-          const { lenaId } = yield* scene(world);
-          const old = yield* authenticator.login("lena", TestAccess.PASSWORD);
-          yield* users.update(world.admin, lenaId, { disabled: true });
-          const newPassword = Redacted.make("a new passphrase entirely");
-          const nobody = yield* refusal(
-            authenticator.resetAdminPassword({ username: "nobody", newPassword }),
-          );
-          const before = yield* world.published;
-          yield* authenticator.resetAdminPassword({ username: "lena", newPassword });
-          const after = yield* world.published;
-
-          const signedOut = yield* refusal(authenticator.authenticateCookie(old.secret));
-          const oldPassword = yield* refusal(authenticator.login("lena", TestAccess.PASSWORD));
-          const session = yield* authenticator.login("lena", newPassword);
-          const { value: lena } = yield* users.get(world.admin, lenaId);
-          const updated = yield* Effect.flatMap(Authorizer, (authorizer) =>
-            authorizer.run(session.principal, "system.update", {}, () =>
-              Effect.succeed({ result: "updated" }),
-            ),
-          );
-
-          assert.strictEqual(nobody, "NotFound");
-          assert.deepStrictEqual(
-            [signedOut, oldPassword],
-            ["Unauthenticated", "InvalidCredentials"],
-          );
-          assert.deepStrictEqual(TestAccess.since(before, after), [`rights.changed:${lenaId}`]);
-          assert.deepStrictEqual(
-            [lena.disabled, lena.nodeMembership?.roleId],
-            [false, Access.NODE_ADMIN_ROLE_ID],
-            "re-enabled, and a Node Admin",
-          );
-          assert.strictEqual(updated, "updated");
-        }),
-      ),
   );
 
   it.effect(
@@ -756,7 +709,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(
           ofNode,
           ["Invalid", "Invalid"],
-          "an organisation's role holds no permission of the node, created or edited",
+          "an organisation's role cannot include a node permission, created or edited",
         );
         assert.deepStrictEqual(takenNames, ["Conflict", "Conflict"]);
         assert.strictEqual(foreign, "NotFound", "a role is copied inside its organisation");
@@ -1468,7 +1421,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
 
         yield* memberships.update(admin, onWeb.id, { role: VIEWER });
         yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.as(sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`, {
               result: undefined,
             }),
@@ -1810,7 +1763,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         if (agent.kind !== "token") return assert.fail("no token");
         // Deleting a server takes its grants along: this is one that outlived it.
         yield* TestStore.write(
-          SqlClient.SqlClient.use((sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`),
+          WriteSql.use((sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`),
         );
         const added: Access.TokenGrant = { scope: Access.projectScope(games), roleId: VIEWER };
         const grants = [...kept, added];
@@ -1890,7 +1843,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           const old = created.secret.slice(Credentials.TOKEN_PREFIX.length);
           const digest = yield* keyRing.hmac("access/token", old);
           yield* TestStore.write(
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`UPDATE token SET secret_hash = ${digest} WHERE id = ${created.token.id}`,
             ),
           );

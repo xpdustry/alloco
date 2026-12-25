@@ -6,16 +6,16 @@ import { Access } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
-import { SqlClient } from "effect/sql";
 
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
 import type { Principal } from "./PrincipalLoader.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./Tokens.ts";
+import { Tokens } from "./TokenService.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("access/Disabled", (it) => {
   it.effect("refuses a disabled person's live session and token, with neither revoked", () =>
@@ -52,9 +52,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Disabled", (it) => {
         yield* commits.commit(
           Effect.as(
             Effect.orDie(
-              SqlClient.SqlClient.use(
-                (sql) => sql`UPDATE person SET disabled_at = 1 WHERE id = ${person.id}`,
-              ),
+              WriteSql.use((sql) => sql`UPDATE person SET disabled_at = 1 WHERE id = ${person.id}`),
             ),
             { result: undefined },
           ),

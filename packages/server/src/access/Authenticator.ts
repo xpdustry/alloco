@@ -1,4 +1,5 @@
 import { Access, Ids } from "@alloco/contract";
+import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -7,14 +8,23 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import * as Background from "#fibers/Background.ts";
 import type { CommitFailure } from "#store/Commit.ts";
-import { type StoreFailure, NotFound, type Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { type StoreFailure, NotFound, type Conflict } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
+import {
+  BootstrapAlreadyCompleted,
+  Forbidden,
+  InvalidBootstrapToken,
+  InvalidCredentials,
+  Unauthenticated,
+} from "./AccessErrors.ts";
+import * as Policy from "./AccessPolicy.ts";
+import type { ActionTargets } from "./ActionTargets.ts";
 import {
   type Authorized,
   Authorizer,
@@ -23,20 +33,11 @@ import {
   type Seen,
   rightsChanged,
 } from "./Authorizer.ts";
-import * as Credentials from "./Credentials.ts";
-import {
-  BootstrapAlreadyCompleted,
-  Forbidden,
-  InvalidBootstrapToken,
-  InvalidCredentials,
-  Unauthenticated,
-} from "./Errors.ts";
-import * as Memberships from "./Memberships.ts";
-import * as Organisations from "./Organisations.ts";
-import * as Policy from "./Policy.ts";
+import * as Credentials from "./CredentialSecrets.ts";
+import * as Memberships from "./MembershipService.ts";
+import * as Organisations from "./OrganisationService.ts";
+import * as Users from "./PeopleService.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
-import type { ActionTargets } from "./Targets.ts";
-import * as Users from "./Users.ts";
 
 /** Self-reported client metadata shown back to the user; never used for security decisions. */
 interface ClientInfo {
@@ -97,14 +98,6 @@ interface Shape {
     { readonly person: Access.PersonSummary; readonly organisationId: Ids.OrgId },
     BootstrapAlreadyCompleted | InvalidBootstrapToken | Conflict | CommitFailure
   >;
-  /**
-   * Node-local recovery: sets a new password for a person, re-enables the account if disabled,
-   * makes them a Node Admin on the node, and revokes all active sessions.
-   */
-  readonly resetAdminPassword: (input: {
-    readonly username: string;
-    readonly newPassword: Redacted.Redacted<string>;
-  }) => Effect.Effect<void, NotFound | CommitFailure>;
 }
 
 export class Authenticator extends Context.Service<Authenticator, Shape>()(
@@ -156,7 +149,7 @@ const bounded = (value: string | null | undefined, max: number) => {
   return clean === "" ? null : clean;
 };
 
-const bootstrapState = SqlClient.SqlClient.use(
+const bootstrapState = ReadSql.use(
   (sql) => sql`
     SELECT (SELECT count(*) FROM person) AS persons,
       (SELECT code_hash FROM bootstrap_token WHERE singleton = 1) AS code_hash,
@@ -185,7 +178,7 @@ const make = Effect.gen(function* () {
 
   const recordUse = (principal: PrincipalLoader.Principal, now: number) =>
     authorizer.runSystem("authenticated", "credential.used", { resource: principal.id }, () =>
-      SqlClient.SqlClient.use((sql) =>
+      WriteSql.use((sql) =>
         principal.kind === "session"
           ? sql`UPDATE session SET last_seen_at = ${now} WHERE id = ${principal.id}`
           : sql`UPDATE token SET last_used_at = ${now} WHERE id = ${principal.id}`,
@@ -242,7 +235,7 @@ const make = Effect.gen(function* () {
    * `listSessions` uses a read-only connection.
    */
   const scrubExpired = (now: number) =>
-    SqlClient.SqlClient.use(
+    WriteSql.use(
       (sql) => sql`
         UPDATE session SET user_agent = NULL, ip = NULL
         WHERE expires_at <= ${now} AND (user_agent IS NOT NULL OR ip IS NOT NULL)
@@ -255,7 +248,7 @@ const make = Effect.gen(function* () {
     client = {},
   ) {
     const account = yield* readDb.read(
-      SqlClient.SqlClient.use(
+      ReadSql.use(
         (sql) => sql`
           SELECT id AS person_id, username, password_hash FROM person
           WHERE username = ${username} AND deactivated_at IS NULL AND disabled_at IS NULL
@@ -279,7 +272,7 @@ const make = Effect.gen(function* () {
       { resource: id },
       Effect.fn("Authenticator.openSession")(function* (proof) {
         // Re-check password_hash inside the write transaction because password verification ran outside it.
-        const sql = yield* SqlClient.SqlClient;
+        const sql = yield* WriteSql;
         yield* scrubExpired(now);
         yield* sql`
           INSERT INTO session (
@@ -307,7 +300,7 @@ const make = Effect.gen(function* () {
   const endSession = Effect.fn("Authenticator.endSession")(function* (
     proof: Authorized<"session.revoke", ActionTargets["session.revoke"]>,
   ) {
-    const sql = yield* SqlClient.SqlClient;
+    const sql = yield* WriteSql;
     const session = proof.targets.resource;
     const owner =
       proof.actor.kind === "system" ? sql`1 = 1` : sql`person_id = ${proof.actor.personId}`;
@@ -356,7 +349,7 @@ const make = Effect.gen(function* () {
           "Where someone is signed in is theirs alone to see.",
         );
         const now = yield* Clock.currentTimeMillis;
-        const sql = yield* SqlClient.SqlClient;
+        const sql = yield* ReadSql;
         const rows = yield* sql`
           SELECT id, created_at, last_seen_at, expires_at, user_agent, ip FROM session
           WHERE person_id = ${viewer.actor.personId} AND revoked_at IS NULL
@@ -404,7 +397,7 @@ const make = Effect.gen(function* () {
           return yield* BootstrapAlreadyCompleted.make({});
         }
         const now = yield* Clock.currentTimeMillis;
-        const sql = yield* SqlClient.SqlClient;
+        const sql = yield* WriteSql;
         yield* sql`
           INSERT INTO bootstrap_token (singleton, code_hash, created_at)
           VALUES (1, ${minted.hash}, ${now})
@@ -450,7 +443,7 @@ const make = Effect.gen(function* () {
         const { org, resource } = proof.targets;
         yield* verifyBootstrap(input.token);
         const now = yield* Clock.currentTimeMillis;
-        const sql = yield* SqlClient.SqlClient;
+        const sql = yield* WriteSql;
         yield* sql`UPDATE bootstrap_token SET used_at = ${now} WHERE singleton = 1`;
         const summary = yield* Users.insert({
           id: resource,
@@ -481,49 +474,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const resetAdminPassword: Shape["resetAdminPassword"] = Effect.fn(
-    "Authenticator.resetAdminPassword",
-  )(function* (input) {
-    const passwordHash = yield* credentials.hashPassword(input.newPassword);
-    yield* authorizer.runSystem(
-      "node-local reset",
-      "person.resetPassword",
-      {},
-      Effect.fn("Authenticator.resetPassword")(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const sql = yield* SqlClient.SqlClient;
-        const admin = yield* sql`
-          UPDATE person
-          SET password_hash = ${passwordHash}, disabled_at = NULL, revision = revision + 1,
-            updated_at = ${now}
-          WHERE username = ${input.username} AND deactivated_at IS NULL
-          RETURNING id
-        `.pipe(
-          Rows.oneOr(Schema.Struct({ id: Ids.PersonId }), () =>
-            NotFound.make({ resource: input.username }),
-          ),
-        );
-        yield* Memberships.put({
-          person: admin.id,
-          role: Access.NODE_ADMIN_ROLE_ID,
-          scope: Access.NODE_SCOPE,
-          now,
-        });
-        yield* sql`
-          UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
-          WHERE person_id = ${admin.id} AND revoked_at IS NULL
-        `;
-        const rights = [
-          yield* rightsChanged({
-            scope: `person:${admin.id}`,
-            resourceId: admin.id,
-          }),
-        ];
-        return { result: undefined, events: rights };
-      }),
-    );
-  });
-
   return Authenticator.of({
     authenticateCookie,
     authenticateBearer,
@@ -533,7 +483,6 @@ const make = Effect.gen(function* () {
     revokeSession,
     createBootstrapToken,
     bootstrap,
-    resetAdminPassword,
   });
 });
 

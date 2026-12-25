@@ -5,7 +5,7 @@ import { HttpApiClient } from "effect/http-api";
 
 import { Api } from "../Api.ts";
 import * as Errors from "../Errors.ts";
-import * as Media from "../pure/Media.ts";
+import * as Media from "../Media.ts";
 
 const decodePreview = HttpApiClient.decodeResponse(Api, {
   group: "files",

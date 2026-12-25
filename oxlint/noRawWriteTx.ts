@@ -1,6 +1,6 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-import { posixFilename } from "./utils.ts";
+import { posixFilename, resolveVariable } from "./utils.ts";
 
 /** Only `store/Commit.ts` owns `CommitCoordinator` and may open write transactions directly. */
 const COMMIT = /(?:^|\/)store\/Commit(?:\.test)?\.ts$/u;
@@ -20,7 +20,7 @@ const receiverName = (node: ESTree.Expression): string | undefined => {
 const isWriteDbTag = (node: ESTree.Expression | null | undefined): boolean => {
   if (node === null || node === undefined) return false;
   const name = receiverName(node);
-  return name !== undefined && WRITE_RECEIVER.test(name);
+  return name !== undefined && name !== "WriteSql" && WRITE_RECEIVER.test(name);
 };
 
 const isYieldedWriteDb = (node: ESTree.Expression | null | undefined): boolean =>
@@ -38,13 +38,7 @@ export const noRawWriteTx = defineRule({
     if (COMMIT.test(posixFilename(context.physicalFilename))) {
       return {};
     }
-    const writeBindings = new Set<string>();
     return {
-      VariableDeclarator(node) {
-        if (node.id.type === "Identifier" && isYieldedWriteDb(node.init)) {
-          writeBindings.add(node.id.name);
-        }
-      },
       CallExpression(node) {
         if (node.callee.type !== "MemberExpression") return;
         const name = memberName(node.callee);
@@ -61,7 +55,10 @@ export const noRawWriteTx = defineRule({
         const receiver = receiverName(target);
         const isWriteReceiver =
           isYieldedWriteDb(target) ||
-          (target.type === "Identifier" && writeBindings.has(target.name)) ||
+          (target.type === "Identifier" &&
+            resolveVariable(context.sourceCode, target)?.defs.some(
+              ({ node }) => node.type === "VariableDeclarator" && isYieldedWriteDb(node.init),
+            ) === true) ||
           (receiver !== undefined && WRITE_RECEIVER.test(receiver));
         if (isWriteReceiver) {
           context.report({

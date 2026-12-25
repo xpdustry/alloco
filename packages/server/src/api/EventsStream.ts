@@ -8,7 +8,8 @@
  * A volume's or a backup's event the caller cannot read where it is filed is decided as it is
  * delivered, by the rule that lists them: whoever holds every server using a volume reaches it.
  */
-import { Access, Events, Ids } from "@alloco/contract";
+import { Access, Events, IdPrefixes, Ids } from "@alloco/contract";
+import { EventBus, type Signal } from "@alloco/core/events/EventBus.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -19,24 +20,24 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
 import { type Check, Authorizer, type Viewer } from "#access/Authorizer.ts";
-import { hasPins } from "#access/Pins.ts";
+import { hasPins } from "#access/PinService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { EventBus, type Signal } from "#events/EventBus.ts";
 import { readsPersonal } from "#ops/AlertQueries.ts";
+import * as Recipes from "#recipes/RecipeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
 
+import { problemResponse } from "./HttpSecurity.ts";
 import { problems } from "./ProblemMap.ts";
 import { EVENTS_PATH } from "./RouteNames.ts";
-import { problemResponse } from "./Security.ts";
 import { authenticate, queryOf, untilExpiry } from "./StreamAdmission.ts";
-import { strayKeys } from "./Undeclared.ts";
+import { strayKeys } from "./UndeclaredFields.ts";
 
 const HEARTBEAT = Duration.seconds(15);
 /**
@@ -46,7 +47,11 @@ const HEARTBEAT = Duration.seconds(15);
 const OWN_TRACE = { root: true };
 const SSE_HEADERS = { "cache-control": "no-store", "x-accel-buffering": "no" };
 
-type StreamScope = { readonly kind: "node" } | { readonly kind: "me" } | Access.ScopeRef;
+type StreamScope =
+  | { readonly kind: "node" }
+  | { readonly kind: "me" }
+  | { readonly kind: "all" }
+  | Access.ScopeRef;
 
 interface StreamTarget {
   readonly scope: Events.EventScope;
@@ -124,55 +129,95 @@ const familiesOn = (scope: Access.TenantScope): ReadonlyArray<Family> => {
   }
 };
 
-const DELETED_FAMILIES = new Map<string, Family>([
-  ["bak", "backups"],
-  ["vol", "volumes"],
-  ["dom", "network"],
-  ["int", "network"],
-]);
-
-const prefixOf = (id: string) => id.slice(0, id.indexOf("_"));
-
-const deletedFamilyOf = (id: string | null) =>
-  id === null ? undefined : DELETED_FAMILIES.get(prefixOf(id));
-
-/**
- * Unit operations and alerts are visible to anyone who sees the unit; project and org ones
- * require `config.read`.
- */
-const operationsOn = (scope: string): Family | undefined =>
-  isScope(scope) && Access.parseScope(scope).kind !== "unit" ? "operations" : undefined;
-
-const FIXED_FAMILIES: Partial<Record<Events.CommittedEvent["type"], Family>> = {
-  "backup.changed": "backups",
-  "domain.changed": "network",
+const DELETED_FAMILIES: Readonly<Record<Ids.Prefix, Family | null>> = {
+  alr: null,
+  aud: null,
+  bak: "backups",
+  bld: null,
+  bpl: null,
+  dnr: null,
+  dom: "network",
+  ins: null,
+  int: "network",
+  inv: null,
+  mem: null,
+  mfl: null,
+  op: null,
+  org: null,
+  per: null,
+  prj: null,
+  prt: null,
+  rcp: null,
+  rcv: null,
+  rng: null,
+  rol: null,
+  run: null,
+  sbk: null,
+  scv: null,
+  ses: null,
+  shr: null,
+  spc: null,
+  tok: null,
+  unt: null,
+  upl: null,
+  val: null,
+  var: null,
+  vol: "volumes",
 };
 
-/** The family of a `resource.changed` of `kind`: what its REST read takes, as `checkOf` says. */
-const CHANGED_FAMILIES: Partial<Record<Events.ResourceKind, Family>> = {
+const isIdPrefix = (prefix: string): prefix is Ids.Prefix =>
+  Object.hasOwn(DELETED_FAMILIES, prefix);
+
+const deletedFamilyOf = (id: string | null): Family | null => {
+  if (id === null) return null;
+  const prefix = IdPrefixes.prefixOf(id);
+  return isIdPrefix(prefix) ? DELETED_FAMILIES[prefix] : null;
+};
+
+const operationsOn = (scope: string): Family | null =>
+  isScope(scope) && Access.parseScope(scope).kind !== "unit" ? "operations" : null;
+
+const CHANGED_FAMILIES: Readonly<Record<Events.ResourceKind, Family | null>> = {
+  organisation: null,
+  project: null,
+  unit: null,
+  port: null,
+  variables: "variables",
+  recipe: null,
+  node_health: null,
   volume: "volumes",
   integration: "network",
+  backup_policy: null,
   build: "builds",
-  variables: "variables",
+  domain: null,
+  pins: null,
 };
 
-const familyOf = (event: Events.CommittedEvent): Family | undefined => {
-  // History is listed where its operations are: a server's to whoever sees it, others' by config.
-  if (
-    event.type === "operation.changed" ||
-    event.type === "alert.changed" ||
-    event.type === "history.appended"
-  ) {
-    return operationsOn(event.scope);
+const familyOf = (event: Events.CommittedEvent): Family | null => {
+  switch (event.type) {
+    case "operation.changed":
+    case "alert.changed":
+    case "history.appended":
+      return operationsOn(event.scope);
+    case "resource.changed":
+      return CHANGED_FAMILIES[event.data.kind];
+    case "resource.deleted":
+      return deletedFamilyOf(event.resourceId);
+    case "backup.changed":
+      return "backups";
+    case "domain.changed":
+      return "network";
+    case "unit.state":
+    case "unit.start.failed":
+    case "capabilities.invalidated":
+    case "rights.changed":
+      return null;
   }
-  if (event.type === "resource.changed") return CHANGED_FAMILIES[event.data.kind];
-  if (event.type === "resource.deleted") return deletedFamilyOf(event.resourceId);
-  return FIXED_FAMILIES[event.type];
 };
 
 const reads = (granted: ReadonlySet<string>, event: Events.CommittedEvent) => {
   const family = familyOf(event);
-  return family === undefined || granted.has(`${family}@${event.scope}`);
+  return family === null || granted.has(`${family}@${event.scope}`);
 };
 
 const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
@@ -200,13 +245,13 @@ const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(Events.Event));
 
 const scopeOf = (raw: string | undefined): StreamScope | undefined => {
-  if (raw === "node" || raw === "me") return { kind: raw };
+  if (raw === "node" || raw === "me" || raw === "all") return { kind: raw };
   return raw !== undefined && isScope(raw) ? Access.parseScope(raw) : undefined;
 };
 
 /** Resolves the organisation for an event scope, including deleted resources whose rights changes still matter. */
 const orgOfScope = (scope: string) =>
-  SqlClient.SqlClient.use((sql) => {
+  ReadSql.use((sql) => {
     if (!isScope(scope)) return Effect.succeed(null);
     const ref = Access.parseScope(scope);
     switch (ref.kind) {
@@ -253,14 +298,47 @@ const concerns = (
   holdsIn(after.organisations, eventOrg) ||
   (eventOrg !== null && eventOrg === after.streamOrg);
 
-const CHILD_KINDS = new Map([
-  ["prj", "project"],
-  ["unt", "unit"],
-]);
+const CHILD_KINDS: Readonly<Record<Ids.Prefix, "project" | "unit" | null>> = {
+  alr: null,
+  aud: null,
+  bak: null,
+  bld: null,
+  bpl: null,
+  dnr: null,
+  dom: null,
+  ins: null,
+  int: null,
+  inv: null,
+  mem: null,
+  mfl: null,
+  op: null,
+  org: null,
+  per: null,
+  prj: "project",
+  prt: null,
+  rcp: null,
+  rcv: null,
+  rng: null,
+  rol: null,
+  run: null,
+  sbk: null,
+  scv: null,
+  ses: null,
+  shr: null,
+  spc: null,
+  tok: null,
+  unt: "unit",
+  upl: null,
+  val: null,
+  var: null,
+  vol: null,
+};
 
 const childOf = (id: string | null) => {
-  const kind = id === null ? undefined : CHILD_KINDS.get(prefixOf(id));
-  return kind === undefined ? undefined : `${kind}:${id}`;
+  if (id === null) return undefined;
+  const prefix = IdPrefixes.prefixOf(id);
+  const kind = isIdPrefix(prefix) ? CHILD_KINDS[prefix] : null;
+  return kind === null ? undefined : `${kind}:${id}`;
 };
 
 /** Hides child deletion events under a parent stream unless the caller held that child until then or covers its parent. */
@@ -288,7 +366,7 @@ const endedWith = (
   return (
     (deletion.held && reads(ended.reads, event)) ||
     (standing.covered.has(deletion.parent) &&
-      (family === undefined || standing.reads.has(`${family}@${deletion.parent}`)))
+      (family === null || standing.reads.has(`${family}@${deletion.parent}`)))
   );
 };
 
@@ -318,7 +396,7 @@ const readsChild = (viewer: Viewer, child: Access.TenantScope) => {
 };
 
 const childScopes = (scope: Extract<StreamScope, { readonly kind: "org" | "project" }>) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     (scope.kind === "org"
       ? sql`
         SELECT 'project:' || id AS id FROM project
@@ -365,6 +443,23 @@ const view = (
   touched: ReadonlyArray<string> = [],
 ) => ({ scopes, target, covered, touched });
 
+const organisationsSeen = (viewer: Viewer) =>
+  ReadSql.use((sql) => {
+    const seen = viewer.organisationsSeen;
+    const wanted = seen === "all" ? sql`1 = 1` : sql.in("id", Arr.fromIterable(seen));
+    return sql`SELECT id FROM organisation WHERE deleted_at IS NULL AND ${wanted}`.pipe(
+      Rows.all(Schema.Struct({ id: Ids.OrgId })),
+      Effect.flatMap(
+        Effect.filter(({ id }) =>
+          Effect.map(
+            viewer.decide({ action: "org.read", targets: { org: id } }),
+            ({ status }) => status === "allow",
+          ),
+        ),
+      ),
+    );
+  });
+
 const visible = Effect.fn("EventsStream.visible")(function* (viewer: Viewer, scope: StreamScope) {
   switch (scope.kind) {
     case "node":
@@ -373,6 +468,26 @@ const visible = Effect.fn("EventsStream.visible")(function* (viewer: Viewer, sco
     case "me": {
       const own: Events.EventScope = `person:${viewer.actor.personId}`;
       return view([own], { scope: own, resourceId: viewer.actor.personId });
+    }
+    case "all": {
+      const own: Events.EventScope = `person:${viewer.actor.personId}`;
+      const node = yield* viewer.decide({ action: "node.health.read", targets: {} });
+      const organisations = yield* organisationsSeen(viewer);
+      const views = yield* Effect.forEach(
+        organisations,
+        ({ id }) => withChildren(viewer, { kind: "org", id }, Access.orgScope(id)),
+        { concurrency: 1 },
+      );
+      return view(
+        [
+          own,
+          ...(node.status === "allow" ? ["node"] : []),
+          ...Arr.flatMap(views, ({ scopes }) => scopes),
+        ],
+        { scope: own, resourceId: viewer.actor.personId },
+        Arr.flatMap(views, ({ covered }) => covered),
+        Arr.flatMap(views, ({ touched }) => touched),
+      );
     }
     case "unit": {
       const own = Access.unitScope(scope.id);
@@ -404,7 +519,7 @@ const readsPersonalEvent = Effect.fn("EventsStream.readsPersonalEvent")(function
   viewer: Viewer,
   event: Events.CommittedEvent,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   if (event.type === "alert.changed") {
     const alert = yield* sql`SELECT subject FROM alert WHERE id = ${event.resourceId}`.pipe(
       Rows.oneOption(SubjectRow),
@@ -437,7 +552,7 @@ const grantsUnread = (event: Events.CommittedEvent, standing: Standing) =>
 
 /** Whether the history entry `event` names is one of those that `grantsUnread` keeps back. */
 const isGrantEntry = (event: Events.CommittedEvent) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT verb FROM history_entry WHERE id = ${event.resourceId}`.pipe(
       Rows.oneOption(VerbRow),
       Effect.map(
@@ -484,6 +599,18 @@ const listingOf = (event: Events.CommittedEvent): Check | undefined => {
     ? { action: "backup.list", targets: { scope, resource: resourceId } }
     : undefined;
 };
+
+/** The organisation `event` creates, which is filed on the node because nobody belongs to it yet. */
+const createdOrganisation = (event: Events.CommittedEvent): string | undefined =>
+  event.type === "resource.changed" && event.scope === "node" && event.data.kind === "organisation"
+    ? `org:${event.resourceId}`
+    : undefined;
+
+const isRecipeId = Schema.is(Ids.RecipeId);
+
+/** The recipe a node `event` is about. Members of organisations list recipes without reading the node. */
+const recipeOf = ({ scope, resourceId }: Events.CommittedEvent) =>
+  scope === "node" && isRecipeId(resourceId) ? resourceId : undefined;
 
 const childScopeOf = (event: Events.CommittedEvent): string | undefined => {
   if (event.type !== "resource.changed" || event.resourceId === null) return undefined;
@@ -578,7 +705,7 @@ export const layer = HttpRouter.use(
                 Effect.map(readsOf(viewer, seen.scopes), (granted) => ({ ...seen, granted })),
               ),
               streamOrg:
-                scope.kind === "node" || scope.kind === "me"
+                scope.kind === "node" || scope.kind === "me" || scope.kind === "all"
                   ? Effect.succeed(null)
                   : orgOfScope(`${scope.kind}:${scope.id}`),
               eventOrgs: Effect.forEach(
@@ -611,10 +738,7 @@ export const layer = HttpRouter.use(
     const stand = (principal: Principal, scope: StreamScope) =>
       Effect.map(standWith(principal, scope), ({ standing }) => standing);
 
-    /**
-     * Pull-driven SSE body: drains and authorizes signals only when the transport pulls, so no
-     * authorized batch sits buffered. Pulls execute serially, so `standing` needs no lock.
-     */
+    // Pulls execute serially on the SSE stream, so `standing` does not require a lock.
     const body = (
       principal: Principal,
       scope: StreamScope,
@@ -694,6 +818,15 @@ export const layer = HttpRouter.use(
             Effect.withSpan("EventsStream.personalNow", OWN_TRACE),
           );
 
+      const recipeNow = (event: Events.CommittedEvent, recipe: Ids.RecipeId) =>
+        authorizer
+          .read(principal, (viewer) => Recipes.reads(viewer, recipe))
+          .pipe(
+            Effect.flatMap(({ value }) => (value ? send(event) : Effect.succeed(SILENT))),
+            Effect.orElseSucceed(() => CLOSED),
+            Effect.withSpan("EventsStream.recipeNow", OWN_TRACE),
+          );
+
       /** Sends history `event` unless it is a change of grants or accounts. */
       const unlessGrant = (event: Events.CommittedEvent) =>
         authorizer
@@ -708,6 +841,10 @@ export const layer = HttpRouter.use(
         if (isPersonal(event.scope)) {
           return standing.scopes.has(event.scope) ? personalNow(event) : Effect.succeed(SILENT);
         }
+        const created = scope.kind === "all" ? createdOrganisation(event) : undefined;
+        if (created !== undefined) return adoptChild(event, created);
+        const recipe = scope.kind === "all" ? recipeOf(event) : undefined;
+        if (recipe !== undefined) return recipeNow(event, recipe);
         if (endedWith(event, commit, standing, ended)) return send(event);
         if (decidedOnDelivery(event, standing)) return reachedNow(event);
         if (!standing.scopes.has(event.scope) || hiddenDeletion(event, standing, ended)) {
@@ -851,7 +988,7 @@ export const layer = HttpRouter.use(
           400,
           "bad-request",
           "Invalid scope.",
-          "scope must be node, me, org:…, project:… or unit:…",
+          "scope must be all, node, me, org:…, project:… or unit:…",
         );
       }
       if (request.method === "HEAD") {

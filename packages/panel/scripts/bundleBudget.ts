@@ -1,26 +1,17 @@
-/**
- * Fails when the built panel outgrows its budget: the entry every page loads, the largest chunk a
- * route loads after it, all the scripts together, and the stylesheets. Run after a build:
- * `pnpm check:bundle`.
- *
- * Each budget is its size when set plus about 5%. Raise one on purpose, in the change that needs
- * the room, and say why there.
- */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeZlib from "node:zlib";
 
 const KB = 1000;
 
 const BUDGETS = {
-  // 668 kB on 2026-12-22.
+  /** The entry and every script it imports statically: what a first visit loads before it runs. */
   entry: 700 * KB,
-  // ServerPage, 518 kB on 2026-12-22.
-  route: 545 * KB,
-  // Every script: a second chunk nearly as large, or the entry split in two, shows here.
-  // 4,660 kB on 2026-12-22.
-  js: 4890 * KB,
-  // 327 kB on 2026-12-22.
-  css: 343 * KB,
+  /** The largest script that loads later. */
+  route: 375 * KB,
+  /** Every script: a second chunk nearly as large shows here. */
+  js: 3920 * KB,
+  css: 301 * KB,
 };
 
 const DIST = NodePath.join(import.meta.dirname, "..", "dist");
@@ -30,41 +21,50 @@ const html = NodeFS.readFileSync(NodePath.join(DIST, "index.html"), "utf8");
 const entry = /<script type="module"[^>]* src="\/assets\/([^"]+\.js)"/u.exec(html)?.[1];
 if (entry === undefined) throw new Error("No entry script in dist/index.html");
 
-const files = NodeFS.readdirSync(ASSETS).map((name) => ({
-  name,
-  size: NodeFS.statSync(NodePath.join(ASSETS, name)).size,
-}));
-const chunks = files.filter((file) => file.name.endsWith(".js") && file.name !== entry);
-const largest = chunks.reduce((a, b) => (b.size > a.size ? b : a));
-const css = files.filter((file) => file.name.endsWith(".css"));
+const read = (name: string) => NodeFS.readFileSync(NodePath.join(ASSETS, name));
+const transpiler = new Bun.Transpiler({ loader: "js" });
+
+/** `name` and every script that must load before it runs. */
+const closureOf = (name: string, seen = new Set<string>()): ReadonlySet<string> => {
+  if (seen.has(name)) return seen;
+  seen.add(name);
+  for (const { kind, path } of transpiler.scanImports(read(name)))
+    if (kind === "import-statement") closureOf(NodePath.basename(path), seen);
+  return seen;
+};
+
+const names = NodeFS.readdirSync(ASSETS);
+const scripts = names.filter((name) => name.endsWith(".js"));
+const first = closureOf(entry);
+const later = scripts.filter((name) => !first.has(name));
+const sizeOf = (name: string) => NodeFS.statSync(NodePath.join(ASSETS, name)).size;
+const largest = later.reduce((a, b) => (sizeOf(b) > sizeOf(a) ? b : a));
 
 const measured = [
   {
-    what: `entry (${entry})`,
-    size: files.find((file) => file.name === entry)?.size ?? 0,
+    what: `entry (${entry} and ${first.size - 1} scripts it imports)`,
+    files: [...first],
     budget: BUDGETS.entry,
   },
-  { what: `largest chunk (${largest.name})`, size: largest.size, budget: BUDGETS.route },
-  {
-    what: "all scripts",
-    size: files
-      .filter((file) => file.name.endsWith(".js"))
-      .reduce((total, file) => total + file.size, 0),
-    budget: BUDGETS.js,
-  },
+  { what: `largest later script (${largest})`, files: [largest], budget: BUDGETS.route },
+  { what: "all scripts", files: scripts, budget: BUDGETS.js },
   {
     what: "stylesheets",
-    size: css.reduce((total, file) => total + file.size, 0),
+    files: names.filter((name) => name.endsWith(".css")),
     budget: BUDGETS.css,
   },
 ];
 
 const kb = (bytes: number) => `${(bytes / KB).toFixed(1)} kB`;
 let over = false;
-for (const { what, size, budget } of measured) {
+for (const { what, files, budget } of measured) {
+  const size = files.reduce((total, name) => total + sizeOf(name), 0);
+  const zipped = files.reduce((total, name) => total + NodeZlib.gzipSync(read(name)).length, 0);
   const fits = size <= budget;
   over ||= !fits;
-  console.log(`${fits ? "ok  " : "OVER"} ${what}: ${kb(size)} of ${kb(budget)}`);
+  console.log(
+    `${fits ? "ok  " : "OVER"} ${what}: ${kb(size)} of ${kb(budget)}, ${kb(zipped)} gzip`,
+  );
 }
 if (over) {
   console.error(

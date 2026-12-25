@@ -1,6 +1,12 @@
+import * as BunSqlite from "bun:sqlite";
 import * as NodeCrypto from "node:crypto";
-import * as NodeSqlite from "node:sqlite";
 
+import { Logger } from "@alloco/core/observability/Logger.ts";
+import { envLines } from "@alloco/runtime/engine/ContainerPolicy.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
+import { gatewayMounts } from "@alloco/runtime/engine/VolumePresence.ts";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
@@ -18,20 +24,15 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { BackupStore } from "#backup-store/BackupStore.ts";
-import { BackupStoreError } from "#backup-store/Errors.ts";
-import { Engine } from "#engine/Engine.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { Label } from "#engine/Labels.ts";
-import { envLines } from "#engine/Policy.ts";
-import { CaddyContainer, inspectedStateOf, specOf } from "#gateway/CaddyContainer.ts";
-import { FakeCaddyControl } from "#gateway/FakeCaddy.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import { Logger } from "#observability/Logger.ts";
+import { BackupStore } from "#backups/store/BackupStore.ts";
+import { BackupStoreError } from "#backups/store/BackupStoreErrors.ts";
+import { CaddyContainer, inspectedStateOf, specOf } from "#domains/CaddyContainer.ts";
+import { FakeCaddyControl } from "#domains/FakeCaddy.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteDb } from "#store/WriteDb.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import { DEFAULTS, LoginThrottle } from "./LoginThrottle.ts";
 import * as LoginThrottleLayer from "./LoginThrottle.ts";
@@ -245,10 +246,14 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         assert.strictEqual(info.mode & 0o777, 0o600);
 
         // The copy is a database of its own: the admin bootstrap made is in it, and no key.
-        const restored = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
-        const persons = restored.prepare("SELECT username FROM person").all();
+        const restored = new BunSqlite.Database(copy, { readonly: true });
+        const persons = restored
+          .prepare<Record<string, unknown>, []>("SELECT username FROM person")
+          .all();
         const sealed = restored
-          .prepare("SELECT id, length(envelope) AS bytes FROM secret_version WHERE id = ?")
+          .prepare<Record<string, unknown>, [string]>(
+            "SELECT id, length(envelope) AS bytes FROM secret_version WHERE id = ?",
+          )
           .get(version);
         restored.close();
         assert.strictEqual(sealed?.["id"], version);
@@ -291,8 +296,8 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         assert.lengthOf(left, 0);
         const gone = yield* Effect.exit(backups.remove(world.admin, backup.id));
         assert.isTrue(Exit.isFailure(gone));
-        const missing = yield* Effect.flip(backups.get(backup.id));
-        assert.strictEqual(missing._tag, "NotFound");
+        const listed = yield* backups.list(world.admin);
+        assert.isEmpty(listed);
       }),
     ),
   );
@@ -619,7 +624,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
             assert.isDefined(created);
             if (created === undefined) return;
             const { resolved } = created;
-            // Every capability dropped first, on a read-only root: engine/Hardening.test.ts.
+            // Every capability dropped first, on a read-only root: @alloco/runtime/engine/Hardening.test.ts.
             assert.deepStrictEqual(resolved.network, { mode: "host" });
             assert.strictEqual(resolved.restart, "always");
             assert.deepStrictEqual(resolved.sysctls, {});
@@ -653,10 +658,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
         );
-        const stopped = yield* managed(
-          Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.stop),
-        );
-        assert.strictEqual(stopped.state, "stopped");
+        yield* engine.stopContainer((yield* gatewayContainer).id);
         const restarted = yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
         );
@@ -682,6 +684,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
   it.effect("starts a stopped gateway again after a reboot emptied its socket directory", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
+        const engine = yield* Engine;
         const fs = yield* FileSystem.FileSystem;
         const dir = yield* TestStore.dataDir;
         const managed = managedIn(dir);
@@ -689,7 +692,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
         );
-        yield* managed(Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.stop));
+        yield* engine.stopContainer((yield* gatewayContainer).id);
         // `/run` is a tmpfs: the directory the engine binds is gone after a reboot.
         yield* fs.remove(socketDir, { recursive: true });
         const restarted = yield* managed(
@@ -700,7 +703,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         assert.strictEqual(remade.mode & 0o777, 0o700);
 
         // One made by someone else, readable by all, is made private again.
-        yield* managed(Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.stop));
+        yield* engine.stopContainer((yield* gatewayContainer).id);
         yield* fs.chmod(socketDir, 0o755);
         yield* managed(
           Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.ensureRunning),
@@ -729,7 +732,8 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
           adminSocket: `${dir}/gateway/admin.sock`,
           logDir: `${dir}/gateway-logs`,
         };
-        const spec = specOf(engine.installation, options);
+        const wanted = specOf(engine.installation, options);
+        const spec = { ...wanted, mounts: yield* gatewayMounts(engine, wanted.mounts ?? []) };
         // A copy on this spec left stopped, and one from another spec, beside the running one.
         yield* engine.createContainer({ ...spec, name: `${spec.name}.copy` });
         yield* engine.createContainer({ ...spec, name: `${spec.name}.old`, cmd: ["caddy"] });
@@ -792,7 +796,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         yield* comesBackAfter(caddyContainer.keepRunning);
         const { id } = yield* gatewayContainer;
 
-        // A `docker stop` and a `docker kill`: the engine's own policy leaves either down.
+        // A stop and a kill by hand.
         yield* comesBackAfter(engine.stopContainer(id));
         yield* comesBackAfter(engine.killContainer(id));
         const crashed = yield* FakeEngineControl;
@@ -812,7 +816,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         const engine = yield* Engine;
         yield* comesBackAfter(caddyContainer.keepRunning);
         const removed = yield* gatewayContainer;
-        // A `docker rm -f`.
+        // A removal by hand.
         yield* comesBackAfter(engine.removeContainer(removed.id, { force: true }));
         const recreated = yield* gatewayContainer;
         assert.notStrictEqual(recreated.id, removed.id);
@@ -820,21 +824,6 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         assert.lengthOf(bodies, 2);
         const volumes = yield* engine.listVolumes({ [Label.kind]: "gateway-volume" });
         assert.lengthOf(volumes, 2);
-      }).pipe(Effect.scoped, managed),
-    ),
-  );
-
-  it.effect("leaves a gateway alloco stopped alone until asked to run it", () =>
-    TestLifecycle.world(() =>
-      Effect.gen(function* () {
-        const caddyContainer = yield* CaddyContainer;
-        yield* comesBackAfter(caddyContainer.keepRunning);
-        const stopped = yield* caddyContainer.stop;
-        assert.strictEqual(stopped.state, "stopped");
-        yield* TestClock.adjust("1 minute");
-        const still = yield* caddyContainer.status;
-        assert.strictEqual(still.state, "stopped");
-        yield* comesBackAfter(caddyContainer.ensureRunning.pipe(Effect.asVoid));
       }).pipe(Effect.scoped, managed),
     ),
   );
@@ -856,7 +845,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
     ),
   );
 
-  it.effect("heals a gateway that ends without a death the watch hears, unless stopped", () =>
+  it.effect("heals a gateway that ends without a death the watch hears", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
         const caddyContainer = yield* CaddyContainer;
@@ -868,13 +857,6 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         );
         const same = yield* gatewayContainer;
         assert.strictEqual(same.id, id);
-
-        yield* caddyContainer.stop;
-        yield* caddyContainer.ensureRunning.pipe(Effect.andThen(caddyContainer.stop));
-        yield* control.exitUnseen(id).pipe(Effect.ignore);
-        yield* TestClock.adjust("2 minutes");
-        const still = yield* caddyContainer.status;
-        assert.strictEqual(still.state, "stopped");
       }).pipe(Effect.scoped, managed),
     ),
   );
@@ -903,12 +885,12 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         yield* comesBackAfter(caddyContainer.keepRunning);
         const { id } = yield* gatewayContainer;
 
-        // After a daemon reconnect, a start arriving during the reconnect resync is still caught.
+        // After an engine reconnect, a start arriving during the reconnect resync is still caught.
         const engineControl = yield* FakeEngineControl;
         // Caddy lost its config too, so the reconnect resync has a load to make, held here.
         yield* caddy.restart;
         yield* caddy.hold;
-        yield* engineControl.restartDaemon();
+        yield* engineControl.restartEngine();
         yield* TestClock.adjust("5 seconds");
         yield* caddy.nextStart;
         yield* engine.stopContainer(id);
@@ -975,18 +957,6 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
       [
         { type: "folder", source: "/run/alloco/gateway", target: "/run/alloco/gateway" },
         { type: "folder", source: "/var/log/alloco/gateway", target: "/var/log/alloco/gateway" },
-      ],
-    );
-    // The installed node sees them through its own binds: the engine needs where they are on the host.
-    const installed = specOf("ins1", {
-      ...options,
-      sources: { socketDir: "/srv/alloco/run/gateway", logDir: "/srv/alloco/logs/gateway" },
-    });
-    assert.deepStrictEqual(
-      Arr.filter(installed.mounts ?? [], (mount) => mount.type === "folder"),
-      [
-        { type: "folder", source: "/srv/alloco/run/gateway", target: "/run/alloco/gateway" },
-        { type: "folder", source: "/srv/alloco/logs/gateway", target: "/var/log/alloco/gateway" },
       ],
     );
   });

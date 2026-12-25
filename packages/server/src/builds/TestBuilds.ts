@@ -1,29 +1,29 @@
 import { Ids } from "@alloco/contract";
+import * as VolumeStartLocks from "@alloco/core/locks/VolumeStartLocks.ts";
+import type { Resolved } from "@alloco/runtime/engine/ContainerPolicy.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import { SqlClient } from "effect/sql";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { Engine } from "#engine/Engine.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import type { EngineShape } from "#engine/Objects.ts";
-import type { Resolved } from "#engine/Policy.ts";
-import * as FakeHost from "#host/FakeHost.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
-import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import type * as Steps from "#ops/Steps.ts";
+import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as Secrets from "#store/Secrets.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as BuildDisks from "./BuildDisks.ts";
 import * as BuildLogs from "./BuildLogs.ts";
-import * as Builds from "./Builds.ts";
+import * as Builds from "./BuildService.ts";
 import * as BuildSteps from "./BuildSteps.ts";
 import * as FakeBuildKit from "./FakeBuildKit.ts";
 import * as RegistryAuths from "./RegistryAuths.ts";
@@ -43,7 +43,7 @@ export const built = Effect.fn("TestBuilds.built")(function* (
   const commits = yield* CommitCoordinator;
   const done = outcome === "succeeded";
   yield* commits.commit(
-    SqlClient.SqlClient.use((sql) =>
+    WriteSql.use((sql) =>
       Effect.as(
         sql`
           INSERT INTO build
@@ -85,8 +85,8 @@ export type Decorate = (engine: EngineShape) => Effect.Effect<EngineShape>;
 
 /** Rewires the build's step handlers, as a test stands in for a restart re-running one. */
 export type Rewire = (
-  steps: Readonly<Record<string, Steps.StepHandler>>,
-) => Readonly<Record<string, Steps.StepHandler>>;
+  steps: Readonly<Record<string, StepDefinitions.StepHandler>>,
+) => Readonly<Record<string, StepDefinitions.StepHandler>>;
 
 const zone = (
   script: Script,
@@ -103,7 +103,7 @@ const zone = (
     Layer.provideMerge(
       BuildSteps.layer({ workerImage: WORKER, cancelPoll }).pipe(Layer.provide(registries)),
     ),
-    Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
+    Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),

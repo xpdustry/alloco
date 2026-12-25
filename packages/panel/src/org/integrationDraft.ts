@@ -1,34 +1,30 @@
-import { DiscordIds } from "@alloco/contract/pure";
+import { DiscordIds, Gateway } from "@alloco/contract";
+import * as Equal from "effect/Equal";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 
-import type { Schemas } from "../api/client.ts";
-import type { Based, SeenRevision } from "../api/seen.ts";
 import { filled, firstOf, rowProblems } from "../ui/valueRows.ts";
-
-type Integration = Schemas["Integration"];
-export type Kind = Schemas["IntegrationKind"];
 
 export const MAX_NAME = 64;
 export const MAX_ADDRESS = 253;
 export const MAX_ACCESS_KEY_ID = 128;
 export const MAX_USERNAME = 256;
-export const MAX_SECRET = 1024;
 
-export interface Draft {
-  readonly kind: Kind;
-  readonly name: string;
-  readonly address: string;
-  readonly accessKeyId: string;
-  readonly username: string;
-  readonly secret: string;
-  /** What a Discord webhook sends besides problems. */
-  readonly startsAndStops: boolean;
-  readonly deploys: boolean;
-  /** The Discord IDs its problems ping, a row each as typed. */
-  readonly pingUsers: ReadonlyArray<string>;
-  readonly pingRoles: ReadonlyArray<string>;
-}
+export const IntegrationDraft = Schema.Struct({
+  kind: Gateway.IntegrationKind,
+  name: Schema.String,
+  address: Schema.String,
+  accessKeyId: Schema.String,
+  username: Schema.String,
+  secret: Schema.String,
+  startsAndStops: Schema.Boolean,
+  deploys: Schema.Boolean,
+  pingUsers: Schema.Array(Schema.String),
+  pingRoles: Schema.Array(Schema.String),
+});
+export type IntegrationDraft = typeof IntegrationDraft.Type;
 
-export const blankDraft = (kind: Kind): Draft => ({
+export const blankIntegration = (kind: Gateway.IntegrationKind): IntegrationDraft => ({
   kind,
   name: "",
   address: "",
@@ -41,7 +37,7 @@ export const blankDraft = (kind: Kind): Draft => ({
   pingRoles: [],
 });
 
-export const draftOf = (integration: Integration): Draft => ({
+export const integrationDraftOf = (integration: Gateway.Integration): IntegrationDraft => ({
   kind: integration.kind,
   name: integration.name,
   address: integration.address,
@@ -54,116 +50,84 @@ export const draftOf = (integration: Integration): Draft => ({
   pingRoles: integration.discord?.pingRoles ?? [],
 });
 
-const idsIn = (rows: ReadonlyArray<string>) => [...new Set(filled(rows))];
-
 const pingProblems = (rows: ReadonlyArray<string>, who: "user" | "role") =>
   rowProblems(
     rows,
     (id) =>
       DiscordIds.isId(id)
         ? null
-        : `“${id.slice(0, 32)}” is not a ${who} ID. Use the number Discord's Copy ${who === "user" ? "User" : "Role"} ID gives.`,
+        : `“${id.slice(0, 32)}” is not a ${who} ID. Use the number Discord's Copy ${Str.capitalize(who)} ID gives.`,
     { noun: `${who} ID`, max: DiscordIds.MAX },
   );
 
-/** What a Discord webhook sends and whom it pings, as the API takes it. */
-const discordOf = (draft: Draft) => ({
+const choicesOf = (draft: IntegrationDraft) => ({
   startsAndStops: draft.startsAndStops,
   deploys: draft.deploys,
-  pingUsers: idsIn(draft.pingUsers),
-  pingRoles: idsIn(draft.pingRoles),
+  pingUsers: [...new Set(filled(draft.pingUsers))],
+  pingRoles: [...new Set(filled(draft.pingRoles))],
 });
-
-/** Whether two drafts send and ping alike, empty rows aside. */
-const sendsAlike = (one: Draft, other: Draft) =>
-  JSON.stringify(discordOf(one)) === JSON.stringify(discordOf(other));
-
-/** Discord takes its webhook URL as the secret, and no address. */
-const addressed = (kind: Kind) => kind !== "discord";
-
-const tooLong = (draft: Draft) =>
-  draft.name.trim().length > MAX_NAME ||
-  draft.address.trim().length > MAX_ADDRESS ||
-  draft.accessKeyId.trim().length > MAX_ACCESS_KEY_ID ||
-  draft.username.trim().length > MAX_USERNAME ||
-  draft.secret.length > MAX_SECRET;
-
-const isFilled = (draft: Draft) =>
-  draft.name.trim() !== "" &&
-  (!addressed(draft.kind) || draft.address.trim() !== "") &&
-  (draft.kind !== "s3" || draft.accessKeyId.trim() !== "") &&
-  (draft.kind !== "registry" || draft.username.trim() !== "");
 
 const SPACE = /\s/u;
 
-/** "Webhook URL" as a sentence says it: "webhook URL". */
-export const lowerFirst = (label: string) => label.charAt(0).toLowerCase() + label.slice(1);
+export const lowerFirst = (label: string) =>
+  /^[A-Z]{2}/u.test(label) ? label : `${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 
-const usernameSpaced = (draft: Draft) =>
-  draft.kind === "registry" && SPACE.test(draft.username.trim());
-
-/** Mirrors the server: usernames and credentials cannot hold spaces, even when trimmed. */
-export const draftProblems = (draft: Draft, secretLabel: string) => ({
-  username: usernameSpaced(draft) ? "The username cannot contain spaces." : null,
+export const integrationProblems = (draft: IntegrationDraft, secretLabel: string) => ({
+  username:
+    draft.kind === "registry" && SPACE.test(draft.username.trim())
+      ? "The username cannot contain spaces."
+      : null,
   secret: SPACE.test(draft.secret) ? `The ${lowerFirst(secretLabel)} cannot contain spaces.` : null,
   pingUsers: pingProblems(draft.pingUsers, "user"),
   pingRoles: pingProblems(draft.pingRoles, "role"),
 });
 
-export const isReady = (draft: Draft, mode: "create" | "edit") =>
-  isFilled(draft) &&
-  !tooLong(draft) &&
-  !usernameSpaced(draft) &&
-  !SPACE.test(draft.secret) &&
-  firstOf(pingProblems(draft.pingUsers, "user")) === null &&
-  firstOf(pingProblems(draft.pingRoles, "role")) === null &&
-  (mode === "edit" || draft.secret !== "");
-
-/** Whether saving `draft` would change `integration`: a save with nothing new only bumps its revision. */
-export const isChanged = (integration: Integration, draft: Draft) => {
-  const seeded = draftOf(integration);
+export const firstIntegrationProblem = (draft: IntegrationDraft, secretLabel: string) => {
+  const problems = integrationProblems(draft, secretLabel);
   return (
-    draft.name.trim() !== seeded.name ||
-    draft.address.trim() !== seeded.address ||
-    draft.accessKeyId.trim() !== seeded.accessKeyId ||
-    draft.username.trim() !== seeded.username ||
-    !sendsAlike(draft, seeded) ||
-    draft.secret !== ""
+    problems.username ??
+    problems.secret ??
+    firstOf(problems.pingUsers) ??
+    firstOf(problems.pingRoles)
   );
 };
 
-/** Plain http:// sends backups unencrypted; the node permits it for LAN stores. */
-export const isUnencrypted = (draft: Draft) =>
+export const isIntegrationReady = (draft: IntegrationDraft, mode: "create" | "edit") =>
+  Str.isNonEmpty(draft.name.trim()) &&
+  (draft.kind === "discord" || Str.isNonEmpty(draft.address.trim())) &&
+  (draft.kind !== "s3" || Str.isNonEmpty(draft.accessKeyId.trim())) &&
+  (draft.kind !== "registry" || Str.isNonEmpty(draft.username.trim())) &&
+  (mode === "edit" || Str.isNonEmpty(draft.secret)) &&
+  firstIntegrationProblem(draft, "secret") === null;
+
+export const isUnencrypted = (draft: IntegrationDraft) =>
   draft.kind === "s3" && /^http:\/\//iu.test(draft.address.trim());
 
-export const createOf = (draft: Draft): Schemas["IntegrationCreate"] => ({
+export const integrationCreateOf = (draft: IntegrationDraft): Gateway.IntegrationCreate => ({
   name: draft.name.trim(),
   kind: draft.kind,
-  ...(addressed(draft.kind) ? { address: draft.address.trim() } : {}),
+  ...(draft.kind === "discord" ? { discord: choicesOf(draft) } : { address: draft.address.trim() }),
   ...(draft.kind === "s3" ? { accessKeyId: draft.accessKeyId.trim() } : {}),
   ...(draft.kind === "registry" ? { username: draft.username.trim() } : {}),
-  ...(draft.kind === "discord" ? { discord: discordOf(draft) } : {}),
   credential: draft.secret,
 });
 
-export const updateOf = (
-  integration: Integration,
-  draft: Draft,
-  revision: SeenRevision,
-): Based<Schemas["IntegrationUpdate"]> => ({
-  revision,
-  ...(draft.name.trim() === integration.name ? {} : { name: draft.name.trim() }),
-  ...(!addressed(integration.kind) || draft.address.trim() === integration.address
-    ? {}
-    : { address: draft.address.trim() }),
-  ...(integration.discord === null || sendsAlike(draft, draftOf(integration))
-    ? {}
-    : { discord: discordOf(draft) }),
-  ...(integration.kind !== "s3" || draft.accessKeyId.trim() === (integration.accessKeyId ?? "")
-    ? {}
-    : { accessKeyId: draft.accessKeyId.trim() }),
-  ...(integration.kind !== "registry" || draft.username.trim() === (integration.username ?? "")
-    ? {}
-    : { username: draft.username.trim() }),
-  ...(draft.secret === "" ? {} : { credential: draft.secret }),
-});
+export const integrationUpdateOf = (
+  base: Gateway.Integration,
+  draft: IntegrationDraft,
+): Gateway.IntegrationUpdate => {
+  const seed = integrationDraftOf(base);
+  const changed = (key: "name" | "address" | "accessKeyId" | "username") =>
+    draft[key].trim() === seed[key] ? {} : { [key]: draft[key].trim() };
+  return {
+    revision: base.revision,
+    ...changed("name"),
+    ...(base.kind === "discord" ? {} : changed("address")),
+    ...(base.kind === "s3" ? changed("accessKeyId") : {}),
+    ...(base.kind === "registry" ? changed("username") : {}),
+    ...(base.kind === "discord" && !Equal.equals(choicesOf(draft), choicesOf(seed))
+      ? { discord: choicesOf(draft) }
+      : {}),
+    ...(Str.isEmpty(draft.secret) ? {} : { credential: draft.secret }),
+  };
+};

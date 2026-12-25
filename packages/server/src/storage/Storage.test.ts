@@ -1,4 +1,18 @@
 import { FileMode, type Events, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
+import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
+import type { Resolved } from "@alloco/runtime/engine/ContainerPolicy.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import { containerGid, containerUid, hostGid, hostUid } from "@alloco/runtime/host/Ownership.ts";
+import * as ProjectQuota from "@alloco/runtime/host/ProjectQuota.ts";
+import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
+import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
+import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -7,27 +21,14 @@ import * as EffectLogger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as Registries from "#catalog/Registries.ts";
-import { Variables } from "#catalog/Variables.ts";
-import * as CatalogVariables from "#catalog/Variables.ts";
-import { canonicalJson } from "#engine/CanonicalJson.ts";
-import { Engine } from "#engine/Engine.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { Label } from "#engine/Labels.ts";
-import type { Resolved } from "#engine/Policy.ts";
-import * as EventBus from "#events/EventBus.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import * as FakeHost from "#host/FakeHost.ts";
-import { Host } from "#host/Host.ts";
-import { containerGid, containerUid, hostGid, hostUid } from "#host/Ownership.ts";
-import * as ProjectQuota from "#host/ProjectQuota.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
+import { Variables } from "#catalog/VariableService.ts";
+import * as CatalogVariables from "#catalog/VariableService.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -35,17 +36,17 @@ import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
-import * as AllocoWorker from "#worker/AllocoWorker.ts";
-import * as TestWorker from "#worker/TestWorker.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { KeyPatches } from "./KeyPatches.ts";
-import { ManagedFiles, managedPathsIn } from "./ManagedFiles.ts";
+import { ManagedFiles } from "./ManagedFiles.ts";
+import { managedPathsIn } from "./ManagedPlaces.ts";
 import * as StorageLayer from "./StorageLayer.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as VolumeQuota from "./VolumeQuota.ts";
 import * as VolumeRows from "./VolumeRows.ts";
-import * as Volumes from "./Volumes.ts";
+import * as Volumes from "./VolumeService.ts";
 
 const MiB = 1024 * 1024;
 const VOLUMES = "/srv/alloco/volumes";
@@ -122,7 +123,7 @@ const onNode = Effect.fn("onNode")(function* <A, E, R>(
     const app = yield* TestAccess.unit(project, "app");
     const spec = yield* Ids.make("spc");
     yield* TestStore.write(
-      SqlClient.SqlClient.use((sql) =>
+      WriteSql.use((sql) =>
         Effect.all(
           [
             sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
@@ -278,6 +279,20 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
     ),
   );
 
+  it.effect("tells of a volume once its preparation decides its quota", () =>
+    onNode(({ admin, project, events }) =>
+      Effect.gen(function* () {
+        const volume = yield* createVolume(admin, project, "world");
+        const before = yield* events;
+        yield* prepare(admin, volume);
+        const after = yield* events;
+        const prepared = yield* fetch(volume.id);
+        assert.strictEqual(prepared.allocation?.preparation.quota, "hard");
+        assert.include(after.slice(before.length), `resource.changed:${volume.id}`);
+      }),
+    ),
+  );
+
   it.effect(
     "prepares once: directory, quota, bind volume, seed, hand over and shared permissions",
     () =>
@@ -349,7 +364,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           assert.deepStrictEqual<unknown>(
             Option.getOrUndefined(Option.map(seeder, (made) => made.resolved.mounts)),
             [
-              // Docker mounts every volume with NoCopy: engine/Hardening.test.ts.
+              // The engine mounts every volume with NoCopy: @alloco/runtime/engine/Hardening.test.ts.
               {
                 kind: "volume",
                 source: `alloco.test.${volume.id}`,
@@ -538,7 +553,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           const unit = yield* TestAccess.unit(project, "cold");
           const spec = yield* Ids.make("spc");
           yield* TestStore.write(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               Effect.andThen(
                 sql`
                 INSERT INTO effective_spec
@@ -712,7 +727,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           assert.isDefined(observed9);
 
           yield* TestStore.write(
-            SqlClient.SqlClient.use((sql) => sql`DELETE FROM mount WHERE volume_id = ${shared.id}`),
+            WriteSql.use((sql) => sql`DELETE FROM mount WHERE volume_id = ${shared.id}`),
           );
           yield* volumes.delete(admin, shared.id, { deleteBackups: false });
           const observed10 = yield* host.entry(directoryOf(shared));
@@ -898,7 +913,6 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           const mounts = yield* files.materialize(paper, inputs, {
             uid: containerUid(user.uid),
             gid: containerGid(user.gid),
-            usernsRemapOffset: 100_000,
           });
           assert.deepStrictEqual(
             Arr.map(mounts, (one) => [one.mount.target, one.containsSecret]),
@@ -911,8 +925,8 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           const observed14 = yield* host.entry(`${MANAGED}/${paper}/${secret.id}`);
           assert.deepInclude(observed14, {
             mode: FileMode.fromStat(0o400),
-            uid: hostUid(101_000),
-            gid: hostGid(101_000),
+            uid: hostUid(1000),
+            gid: hostGid(1000),
           });
           const observed15 = yield* host.entry(`${MANAGED}/${paper}/${plain.id}`);
           assert.deepInclude(observed15, {
@@ -928,7 +942,6 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           yield* files.materialize(paper, inputs, {
             uid: containerUid(user.uid),
             gid: containerGid(user.gid),
-            usernsRemapOffset: 100_000,
           });
           const executablePlain = yield* host.entry(`${MANAGED}/${paper}/${plain.id}`);
           assert.deepInclude(executablePlain, {
@@ -939,8 +952,8 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           const executableSecret = yield* host.entry(`${MANAGED}/${paper}/${secret.id}`);
           assert.deepInclude(executableSecret, {
             mode: FileMode.fromStat(0o500),
-            uid: hostUid(101_000),
-            gid: hostGid(101_000),
+            uid: hostUid(1000),
+            gid: hostGid(1000),
           });
           const written = yield* host.entry(`${MANAGED}/${paper}/${secret.id}`);
           assert.strictEqual(
@@ -1090,7 +1103,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             if (landsAt !== target) {
               // A save refuses this target: only a place appearing under the file reaches it.
               yield* commits.commit(
-                SqlClient.SqlClient.use((sql) =>
+                WriteSql.use((sql) =>
                   Effect.as(
                     sql`UPDATE managed_file SET target = ${landsAt} WHERE id = ${made.id}`,
                     { result: undefined },
@@ -1288,7 +1301,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
         const [, middleDir = ""] = dirs;
         // Caps committed while the kernel call never ran, as after a crash.
         yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.as(sql`UPDATE volume SET cap_bytes = ${96 * MiB}, revision = revision + 1`, {
               result: undefined,
             }),
@@ -1389,7 +1402,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             dir,
             Effect.orDie(
               commits.commit(
-                SqlClient.SqlClient.use((sql) =>
+                WriteSql.use((sql) =>
                   Effect.as(
                     sql`
                     UPDATE volume SET cap_bytes = ${128 * MiB}, revision = revision + 1
@@ -1407,7 +1420,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
 
           // Bouncing cap back to the last recorded value after an unrecorded kernel change still reconciles.
           yield* commits.commit(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               Effect.as(
                 sql`
                 UPDATE volume SET cap_bytes = ${64 * MiB}, revision = revision + 1
@@ -1427,7 +1440,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             inodesCap: ProjectQuota.inodeCapOf(96 * MiB),
           });
           yield* commits.commit(
-            SqlClient.SqlClient.use((sql) =>
+            WriteSql.use((sql) =>
               Effect.as(
                 sql`
                 UPDATE volume SET cap_bytes = ${64 * MiB}, revision = revision + 1
@@ -1559,69 +1572,66 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
       ),
   );
 
-  it.effect("owns host files through the userns-remap offset, while workers keep plain ids", () =>
-    onNode(
-      ({ admin, project, paper, app }) =>
-        Effect.gen(function* () {
-          const host = yield* FakeHostControl;
-          const patches = yield* KeyPatches;
-          const commits = yield* CommitCoordinator;
-          const volume = yield* createVolume(admin, project, "pgdata");
-          const dir = directoryOf(volume);
-          const done = yield* prepare(admin, volume, { unitId: app, path: "/data" });
-          assert.strictEqual(done.state, "done");
-          const observedDir = yield* host.entry(dir);
-          assert.deepInclude(observedDir, {
-            type: "directory",
-            uid: hostUid(101_000),
-            gid: hostGid(101_000),
-            mode: FileMode.fromStat(0o750),
-          });
-          const commands = yield* workerCommands;
-          assert.match(
-            commands[0] ?? "",
-            /^0:0 \[CHOWN,DAC_OVERRIDE\] \+ seed .*"owner":\{"gid":1000,"uid":1000\}/u,
-          );
-          assert.strictEqual(commands[1], "0:0 [CHOWN,DAC_READ_SEARCH] + chown -R -h 1000:1000 /v");
+  it.effect("owns host files as the server's user, and hands workers the same ids", () =>
+    onNode(({ admin, project, paper, app }) =>
+      Effect.gen(function* () {
+        const host = yield* FakeHostControl;
+        const patches = yield* KeyPatches;
+        const commits = yield* CommitCoordinator;
+        const volume = yield* createVolume(admin, project, "pgdata");
+        const dir = directoryOf(volume);
+        const done = yield* prepare(admin, volume, { unitId: app, path: "/data" });
+        assert.strictEqual(done.state, "done");
+        const observedDir = yield* host.entry(dir);
+        assert.deepInclude(observedDir, {
+          type: "directory",
+          uid: hostUid(1000),
+          gid: hostGid(1000),
+          mode: FileMode.fromStat(0o750),
+        });
+        const commands = yield* workerCommands;
+        assert.match(
+          commands[0] ?? "",
+          /^0:0 \[CHOWN,DAC_OVERRIDE\] \+ seed .*"owner":\{"gid":1000,"uid":1000\}/u,
+        );
+        assert.strictEqual(commands[1], "0:0 [CHOWN,DAC_READ_SEARCH] + chown -R -h 1000:1000 /v");
 
-          // Newly created key-patch files also receive host uid/gid shifted by usernsRemapOffset.
-          yield* commits.commit(
-            Effect.as(
-              VolumeMounts.attachMount({
-                unitId: paper,
-                volumeId: volume.id,
-                target: "/data",
-                readOnly: false,
-                user: { uid: 1000, gid: 1000 },
-                shareGroupGid: null,
-              }),
-              { result: undefined },
-            ),
-          );
-          yield* patches.set(admin, paper, {
-            target: "/data/new.properties",
-            format: "properties",
-            entries: [{ key: "motd", value: "remapped" }],
-          });
-          const applied = yield* patches.apply(paper, {
-            builtins: {
-              organisation: "acme",
-              project: "games",
-              server: "paper",
-              domain: null,
-              ports: [],
-            },
-          });
-          assert.deepStrictEqual(applied.warnings, []);
-          const createdPatch = yield* host.entry(`${dir}/new.properties`);
-          assert.deepInclude(createdPatch, {
-            type: "file",
-            uid: hostUid(101_000),
-            gid: hostGid(101_000),
-            mode: FileMode.fromStat(0o644),
-          });
-        }),
-      { usernsRemapOffset: 100_000 },
+        yield* commits.commit(
+          Effect.as(
+            VolumeMounts.attachMount({
+              unitId: paper,
+              volumeId: volume.id,
+              target: "/data",
+              readOnly: false,
+              user: { uid: 1000, gid: 1000 },
+              shareGroupGid: null,
+            }),
+            { result: undefined },
+          ),
+        );
+        yield* patches.set(admin, paper, {
+          target: "/data/new.properties",
+          format: "properties",
+          entries: [{ key: "motd", value: "hello" }],
+        });
+        const applied = yield* patches.apply(paper, {
+          builtins: {
+            organisation: "acme",
+            project: "games",
+            server: "paper",
+            domain: null,
+            ports: [],
+          },
+        });
+        assert.deepStrictEqual(applied.warnings, []);
+        const createdPatch = yield* host.entry(`${dir}/new.properties`);
+        assert.deepInclude(createdPatch, {
+          type: "file",
+          uid: hostUid(1000),
+          gid: hostGid(1000),
+          mode: FileMode.fromStat(0o644),
+        });
+      }),
     ),
   );
 

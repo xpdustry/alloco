@@ -2,9 +2,9 @@
  * The schema's way forward (see `Schema.ts`): a database any release from the floor on built,
  * with data in it, migrates to the current schema through the real boot path.
  */
-import * as NodeSqlite from "node:sqlite";
+import * as BunSqlite from "bun:sqlite";
 
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -26,8 +26,8 @@ const STARTS = Array.from({ length: LATEST_MIGRATION - FLOOR + 1 }, (_, index) =
 
 const { builtThrough } = TestStore;
 
-const withFile = <A>(file: string, use: (db: NodeSqlite.DatabaseSync) => A) => {
-  const db = new NodeSqlite.DatabaseSync(file);
+const withFile = <A>(file: string, use: (db: BunSqlite.Database) => A) => {
+  const db = new BunSqlite.Database(file);
   try {
     return use(db);
   } finally {
@@ -39,7 +39,7 @@ const withFile = <A>(file: string, use: (db: NodeSqlite.DatabaseSync) => A) => {
 const ddlOf = (file: string) =>
   withFile(file, (db) =>
     db
-      .prepare(
+      .prepare<Record<string, unknown>, []>(
         `SELECT type, name, sql FROM sqlite_schema
          WHERE name NOT LIKE 'sqlite_%' AND name <> 'effect_sql_migrations' AND sql IS NOT NULL
          ORDER BY type, name`,
@@ -53,7 +53,7 @@ const ddlOf = (file: string) =>
   );
 
 /**
- * Rows only migration 1's tables are sure to have: kept valid for the oldest migration set
+ * Rows only the baseline's tables are sure to have: kept valid for the oldest migration set
  * still tested. A row each migration must carry forward untouched.
  */
 const SEED = [
@@ -72,7 +72,7 @@ const MAINTAINER_ROLE = 1;
 const rowsOf = (file: string, query: string) =>
   withFile(file, (db) =>
     db
-      .prepare(query)
+      .prepare<Record<string, unknown>, []>(query)
       .all()
       .map((row) => ({ ...row })),
   );
@@ -81,19 +81,24 @@ const rowCounts = (file: string) =>
   withFile(file, (db) =>
     Object.fromEntries(
       db
-        .prepare(
+        .prepare<Record<string, unknown>, []>(
           "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
         )
         .all()
         .map((row) => String(row["name"]))
         .filter((name) => name !== "effect_sql_migrations")
-        .map((name) => [name, db.prepare(`SELECT count(*) AS n FROM "${name}"`).get()?.["n"]]),
+        .map((name) => [
+          name,
+          db.prepare<Record<string, unknown>, []>(`SELECT count(*) AS n FROM "${name}"`).get()?.[
+            "n"
+          ],
+        ]),
     ),
   );
 
 layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
   it.effect.each(STARTS)(
-    "migrates the database migrations 1 to %i built, with its data, to the current schema",
+    "migrates the database that the migrations up to %i built, with its data, to the current schema",
     (id) =>
       Effect.gen(function* () {
         const directory = yield* TestStore.dataDir;
@@ -115,7 +120,9 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         const report = yield* Preflight.check({ dataDir: directory, depth: "full" });
         assert.deepStrictEqual(report.problems, []);
         assert.strictEqual(report.inspection?.schemaVersion, LATEST_MIGRATION);
-        const violations = withFile(file, (db) => db.prepare("PRAGMA foreign_key_check").all());
+        const violations = withFile(file, (db) =>
+          db.prepare<Record<string, unknown>, []>("PRAGMA foreign_key_check").all(),
+        );
         assert.deepStrictEqual(violations, []);
         // What it migrated to is what a new installation gets.
         const fresh = yield* TestStore.dataDir;

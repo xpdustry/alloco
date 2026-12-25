@@ -1,4 +1,6 @@
-import { FileMode, Access, Ids, Runtime } from "@alloco/contract";
+import { FileMode, Ids, Runtime } from "@alloco/contract";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import { inReserved } from "@alloco/worker/Leftovers.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -9,38 +11,31 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type Need,
-  type ReadFailure,
-  type RunFailure,
-  type Seen,
-} from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
+import type { Forbidden } from "#access/AccessErrors.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Environment from "#catalog/Environment.ts";
-import { Host } from "#host/Host.ts";
-import { type StoreFailure, type NotFound, Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { inReserved } from "#worker/contained/Leftovers.ts";
+import { type StoreFailure, type NotFound, Conflict } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import { KeyPatchError, type TemplateError } from "./Errors.ts";
 import * as PathAccess from "./files/PathAccess.ts";
-import * as Patch from "./Patch.ts";
+import * as Patch from "./KeyPatchEngine.ts";
 import * as Codec from "./patch/Codec.ts";
-import { isNormalizedTarget } from "./Paths.ts";
+import { KeyPatchError, type TemplateError } from "./StorageErrors.ts";
 import * as Templates from "./Templates.ts";
 import { MAX_MANAGED_FILE_BYTES } from "./Templates.ts";
 import * as TemplateSources from "./TemplateSources.ts";
 import type { TemplateInputs } from "./TemplateSources.ts";
-import { projectNeeds, readUnitConfig, unitChanged, unitOfScope } from "./UnitConfigAccess.ts";
+import { projectNeeds, readUnitConfig, unitChanged, runUnitConfig } from "./UnitConfigAccess.ts";
 import { locate, type VolumePath } from "./VolumeMounts.ts";
 import { ownershipIn } from "./VolumeOwnership.ts";
-import { fetchVolume, remapOffsetOf } from "./VolumeRows.ts";
+import { isNormalizedTarget } from "./VolumePaths.ts";
+import { fetchVolume } from "./VolumeRows.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
 
 const RESERVED = "This name is reserved for alloco. Choose another path.";
@@ -141,7 +136,7 @@ const patchOf = (row: PatchRow): KeyPatch => ({
 });
 
 const selectRows = (unit: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT unit_id, target, format, entries_json, revision, created_at FROM key_patch
       WHERE unit_id = ${unit} ORDER BY target
@@ -149,7 +144,7 @@ const selectRows = (unit: Ids.UnitId) =>
   );
 
 const findRow = (unit: Ids.UnitId, target: string) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT unit_id, target, format, entries_json, revision, created_at FROM key_patch
       WHERE unit_id = ${unit} AND target = ${target}
@@ -208,19 +203,14 @@ const checkEntries = Effect.fn("KeyPatches.checkEntries")(function* (
 
 /** What setting `input` on `unit` takes: a value naming a project variable takes the project's too. */
 const needsOf = Effect.fn("KeyPatches.needsOf")(function* (unit: Ids.UnitId, input: KeyPatchSet) {
-  const edits: Need<"config.write" | "config.read" | "secret.reveal"> = {
-    action: "config.write",
-    targets: { scope: Access.unitScope(unit) },
-  };
-  // A value that does not parse is refused as one, once the call is allowed.
   const names = Arr.flatMap(input.entries, ({ value }) =>
     isTemplated(value)
       ? Result.getOrElse(Templates.namesOf(value), (): ReadonlyArray<string> => [])
       : [],
   );
-  if (names.length === 0) return Arr.of(edits);
+  if (names.length === 0) return [];
   const { project } = yield* Environment.read(unit);
-  return Arr.make(edits, ...(yield* projectNeeds(unit, project, names)));
+  return yield* projectNeeds(unit, project, names);
 });
 
 const decodeText = (bytes: Uint8Array) =>
@@ -229,30 +219,24 @@ const decodeText = (bytes: Uint8Array) =>
     catch: () => "the file is not UTF-8 text",
   });
 
-export interface Options {
-  /** Engine `userns-remap` offset applied to host IDs of newly created key-patch files. */
-  readonly usernsRemapOffset?: number;
-}
-
-const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
+const make = Effect.fn("KeyPatches.make")(function* () {
   const authorizer = yield* Authorizer;
   const readDb = yield* ReadDb;
   const host = yield* Host;
   const sources = yield* TemplateSources.make;
-  const remapOffset = yield* remapOffsetOf(options.usernsRemapOffset);
-  const access = yield* PathAccess.make(options.usernsRemapOffset);
+  const access = yield* PathAccess.make();
   const writes = yield* VolumeWrites;
 
   const list: Shape["list"] = (principal, unit) =>
     readUnitConfig(authorizer, principal, unit, Effect.map(selectRows(unit), Arr.map(patchOf)));
 
-  const set: Shape["set"] = (principal, unit, input) =>
-    authorizer.runNeeding(
+  const set: Shape["set"] = (principal, id, input) =>
+    runUnitConfig(
+      authorizer,
       principal,
-      () => needsOf(unit, input),
-      Effect.fn("KeyPatches.set")(function* (proof) {
-        const sql = yield* SqlClient.SqlClient;
-        const owner = yield* unitOfScope(proof.targets.scope);
+      id,
+      Effect.fn("KeyPatches.set")(function* (owner) {
+        const sql = yield* WriteSql;
         const secrets = yield* sources.secretsOf(owner);
         yield* checkEntries(input, secrets);
         const placed = yield* locate(readDb, owner, input.target);
@@ -317,16 +301,16 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
           events: [unitChanged(owner, now)],
         };
       }),
+      (_, owner) => needsOf(owner, input),
     );
 
   const remove: Shape["delete"] = (principal, unit, target, revision) =>
-    authorizer.run(
+    runUnitConfig(
+      authorizer,
       principal,
-      "config.write",
-      { scope: Access.unitScope(unit) },
-      Effect.fn("KeyPatches.delete")(function* (proof) {
-        const sql = yield* SqlClient.SqlClient;
-        const owner = yield* unitOfScope(proof.targets.scope);
+      unit,
+      Effect.fn("KeyPatches.delete")(function* (owner) {
+        const sql = yield* WriteSql;
         const current = yield* fetchRow(owner, target);
         if (revision !== undefined && revision !== current.revision) {
           return yield* Conflict.make({
@@ -399,7 +383,7 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
     const volume = yield* readDb.read(fetchVolume(located.volumeId));
     const replaced = Option.match(read, { onNone: () => 0, onSome: ({ info }) => info.size });
     yield* access.checkRoom(volume, content.length, replaced, Option.isSome(read) ? 0 : 1);
-    const ownership = ownershipIn(located, owner, remapOffset);
+    const ownership = ownershipIn(located, owner);
     yield* access.capped(
       volume,
       content.length,
@@ -468,4 +452,4 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
   return KeyPatches.of({ list, set, delete: remove, apply });
 });
 
-export const layer = (options: Options = {}) => Layer.effect(KeyPatches, make(options));
+export const layer = Layer.effect(KeyPatches, make());

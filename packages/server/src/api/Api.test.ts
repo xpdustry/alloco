@@ -1,4 +1,6 @@
 import { Access, Backups, Catalog, Events, History, Ids, Runtime } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
+import { resourceChanged, resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
@@ -14,7 +16,6 @@ import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import { TestClock } from "effect/testing";
@@ -24,13 +25,12 @@ import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer, rightsChanged } from "#access/Authorizer.ts";
 import { ADMIN, NOWHERE, select } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { recipeYaml } from "#catalog/TestRecipes.ts";
-import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
-import { EventBus } from "#events/EventBus.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import * as Alerts from "#ops/Alerts.ts";
+import * as Alerts from "#ops/AlertService.ts";
+import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
   answers,
@@ -199,7 +199,7 @@ const removeHeld = Effect.fn("Api.removeHeld")(function* (
   const published = yield* Deferred.make<void>();
   const committing = yield* commits
     .commit(
-      SqlClient.SqlClient.use((sql) =>
+      WriteSql.use((sql) =>
         Effect.gen(function* () {
           yield* sql`DELETE FROM membership WHERE id = ${membership.id}`;
           const rights = yield* rightsChanged({ scope, resourceId: membership.id });
@@ -245,7 +245,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect(
       "guards every answer, refuses unknown hosts with 421",
       withApi(function* ({ send }) {
-        const health = yield* send("/v1/healthz");
+        const health = yield* send("/v1/live");
         assert.strictEqual(health.status, 200);
         assert.deepStrictEqual(health.json, { status: "ok", version: "0.0.0", buildId: "0.0.0" });
         assert.strictEqual(health.headers["x-frame-options"], "DENY");
@@ -255,7 +255,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.include(health.headers["content-security-policy"], "frame-ancestors 'none'");
         assert.include(health.headers["content-security-policy"], `ws://${HOST}`);
 
-        const rebound = yield* send("/v1/healthz", { host: `evil.test:${PORT}` });
+        const rebound = yield* send("/v1/live", { host: `evil.test:${PORT}` });
         assert.strictEqual(rebound.status, 421);
         assert.strictEqual(rebound.headers["content-type"], "application/problem+json");
         assert.strictEqual(rebound.headers["x-frame-options"], "DENY");
@@ -1015,7 +1015,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
-      "answers 503 for power while the engine is down or rootless, then runs again",
+      "answers 503 for power while the engine is down, then runs again",
       withSeed(function* ({ send, cookie, first }) {
         yield* TestLifecycle.desire(first.id);
         const otherOrg = yield* send
@@ -1034,13 +1034,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         yield* answersProblem(recheck(), 503);
         yield* answersProblem(send.post(`/v1/units/${first.id}/actions/stop`, cookie), 503);
 
-        yield* TestLifecycle.engineUp(true);
-        yield* answersProblem(start(), 503);
+        yield* TestLifecycle.engineUp;
         yield* answersProblem(start(bob), 404);
         const report = yield* recheck().pipe(bodyAs(Catalog.NodeHealthReport));
         assert.isNotEmpty(report.checks);
-
-        yield* TestLifecycle.engineUp(false);
         yield* answers(start(), 200);
       }),
     );
@@ -1086,12 +1083,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           }
           // A caller who cannot see the target still gets 404, never 503 leaking node state.
           for (const call of calls(bob)) yield* answersProblem(call, 404);
-          yield* TestLifecycle.engineUp(true);
-          for (const call of calls(cookie)) yield* answersProblem(call, 503);
           const after = yield* journaled;
           assert.deepStrictEqual(after, before, "nothing was journaled or locked");
 
-          yield* TestLifecycle.engineUp(false);
+          yield* TestLifecycle.engineUp;
           const [backUp = Effect.die("no call")] = calls(cookie);
           yield* answers(backUp, 202);
         },

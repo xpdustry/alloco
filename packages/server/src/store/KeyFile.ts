@@ -13,7 +13,7 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Str from "effect/String";
 
-import { KeyRingCorrupt, StoreError } from "./Errors.ts";
+import { KeyRingCorrupt, StoreError } from "./StoreErrors.ts";
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 

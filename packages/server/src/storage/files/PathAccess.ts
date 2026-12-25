@@ -4,33 +4,34 @@
  * Resolves container paths to the deepest mounted volume above them, rejects `..` and symlinks,
  * and reports refusals using container paths rather than host paths.
  */
-import { FileMode, Ids } from "@alloco/contract";
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, FileMode, Ids } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import { HostFsError, type SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
+import type { PathInfo } from "@alloco/runtime/host/HostResults.ts";
+import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
+import { inReserved } from "@alloco/worker/Leftovers.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 import * as Str from "effect/String";
 
+import type { Forbidden } from "#access/AccessErrors.ts";
 import { Authorizer, type Viewer } from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import * as Crypto from "#crypto/Crypto.ts";
-import { HostFsError, type SymlinkRefused } from "#host/Errors.ts";
-import { Host } from "#host/Host.ts";
-import { inodeCapOf } from "#host/ProjectQuota.ts";
-import type { PathInfo } from "#host/Results.ts";
-import { Conflict } from "#store/Errors.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
-import { inReserved } from "#worker/contained/Leftovers.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 
-import { FilesNotFound, FilesOverDiskLimit, FilesPathRefused } from "../Errors.ts";
-import { isBelow, isNormalizedTarget, relativeTo } from "../Paths.ts";
+import { FilesNotFound, FilesOverDiskLimit, FilesPathRefused } from "../StorageErrors.ts";
 import { ownershipIn } from "../VolumeOwnership.ts";
-import { fetchVolume, remapOffsetOf, type VolumeOwner, type VolumeRecord } from "../VolumeRows.ts";
-import { Volumes } from "../Volumes.ts";
+import { isBelow, isNormalizedTarget, relativeTo } from "../VolumePaths.ts";
+import { fetchVolume, type VolumeOwner, type VolumeRecord } from "../VolumeRows.ts";
+import { Volumes } from "../VolumeService.ts";
+import type { SerialLease } from "../VolumeWrites.ts";
 
 const isHostFsError = Schema.is(HostFsError);
 
@@ -86,7 +87,7 @@ export const resolve = Effect.fn("Files.resolve")(function* (unit: Ids.UnitId, p
     return yield* refused(path.toWellFormed(), "not valid Unicode");
   }
   if (!isNormalizedTarget(path)) return yield* refused(path, "not a plain absolute path");
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const mounts = yield* sql`
     SELECT m.volume_id, m.target, m.read_only FROM mount m
     JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
@@ -186,51 +187,45 @@ export const replacedFileAt = (host: Host["Service"], directory: string, relPath
 
 export type Use = "read" | "change" | "move" | "contents";
 
+type At = (
+  path: string,
+  use?: Use,
+) => Effect.Effect<Located, Effect.Error<ReturnType<typeof resolve>> | Forbidden, ReadSql>;
+
 export type Guard = (
   viewer: Viewer,
   located: Located,
   use: Use,
-) => Effect.Effect<void, Forbidden | SqlError.SqlError, SqlClient.SqlClient>;
+) => Effect.Effect<void, Forbidden | SqlError.SqlError, ReadSql>;
 
 /** Builds shared path, quota, and authorization checks for Files; `guard` enforces managed-path policy. */
-export const make = Effect.fn("Files.makePathAccess")(function* (
-  usernsRemapOffset: number | undefined,
-  guard: Guard = () => Effect.void,
-) {
+export const make = Effect.fn("Files.makePathAccess")(function* (guard: Guard = () => Effect.void) {
   const authorizer = yield* Authorizer;
   const host = yield* Host;
   const volumes = yield* Volumes;
-  const offset = yield* remapOffsetOf(usernsRemapOffset);
 
-  const hostOwnerOf = ({ volume, owner }: Located) => ownershipIn(volume, owner, offset).host;
+  const hostOwnerOf = ({ volume, owner }: Located) => ownershipIn(volume, owner).host;
 
   const ownerOf = ({ volume, owner }: Located, mode: FileMode.FileMode, replaced?: ReplacedFile) =>
-    ownershipIn(volume, owner, offset).file(mode, replaced?.existing);
+    ownershipIn(volume, owner).file(mode, replaced?.existing);
 
-  const directoryOwnerOf = ({ volume, owner }: Located) =>
-    ownershipIn(volume, owner, offset).directory;
+  const directoryOwnerOf = ({ volume, owner }: Located) => ownershipIn(volume, owner).directory;
 
-  const locate = (
+  const locate = <A, E>(
     principal: Principal,
     unit: Ids.UnitId,
-    paths: ReadonlyArray<string>,
-    uses: ReadonlyArray<Use> = [],
+    select: (at: At) => Effect.Effect<A, E, ReadSql>,
   ) =>
     Effect.map(
       authorizer.read(principal, (viewer) =>
         Effect.andThen(
           mayWrite(viewer, unit),
-          Effect.forEach(
-            paths,
-            Effect.fnUntraced(function* (path, index) {
-              const located = yield* resolve(unit, path).pipe(
-                Effect.flatMap(writable),
-                Effect.flatMap(notReserved),
-              );
-              yield* guard(viewer, located, uses[index] ?? "change");
-              return located;
-            }),
-            { concurrency: 1 },
+          select((path, use = "change") =>
+            resolve(unit, path).pipe(
+              Effect.flatMap(writable),
+              Effect.flatMap(notReserved),
+              Effect.tap((found) => guard(viewer, found, use)),
+            ),
           ),
         ),
       ),
@@ -357,11 +352,13 @@ export const make = Effect.fn("Files.makePathAccess")(function* (
   const guarded = (principal: Principal, located: Located, use: Use) =>
     Effect.asVoid(authorizer.read(principal, (viewer) => guard(viewer, located, use)));
 
-  /**
-   * Verifies `located` matches `base` (`createOnly` or `ifMatch` ETag). Callers must hold the
-   * volume's serial lock right before writing.
-   */
-  const checkBase = Effect.fn("Files.checkBase")(function* (located: Located, base: WriteBase) {
+  const checkBase = Effect.fn("Files.checkBase")(function* <S>(
+    locked: SerialLease<S>,
+    located: Located,
+    base: WriteBase,
+  ) {
+    const volume = yield* locked.value;
+    if (volume !== located.volume.id) return yield* refused(located.path, "the volume changed");
     if ("createOnly" in base) {
       const found =
         located.relPath === ""
@@ -387,8 +384,6 @@ export const make = Effect.fn("Files.makePathAccess")(function* (
   });
 
   return {
-    /** The user-namespace remap offset owners are mapped through. */
-    offset,
     hostOwnerOf,
     ownerOf,
     directoryOwnerOf,

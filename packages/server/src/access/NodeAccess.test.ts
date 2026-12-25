@@ -2,27 +2,26 @@
  * The node as a place: its roles, the memberships held on it, the people it manages, its last
  * admin, and the tokens that act on it.
  */
-import { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Access, Ids, Permissions } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
-import { Memberships } from "./Memberships.ts";
-import { Organisations } from "./Organisations.ts";
+import { Memberships } from "./MembershipService.ts";
+import { Organisations } from "./OrganisationService.ts";
+import { Users } from "./PeopleService.ts";
 import type { Principal } from "./PrincipalLoader.ts";
-import { Roles } from "./Roles.ts";
+import { Roles } from "./RoleService.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./Tokens.ts";
-import { Users } from "./Users.ts";
+import { Tokens } from "./TokenService.ts";
 
 const { refusal } = TestAccess;
 const NODE = Access.NODE_SCOPE;
@@ -313,7 +312,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
       Effect.gen(function* () {
         // Short IDs from a scrambled counter: the earlier role's ID sorts last.
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO role (id, organisation_id, name, permissions_json, created_at, updated_at)
               VALUES ('rol_zt9k7m', ${org}, 'First', '["console.read"]', 1, 1),
@@ -488,7 +487,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           yield* TestAccess.staff(admin, "olga", forged.id);
           // By hand: without node.access, and with node.read twice to make up the count.
           yield* TestStore.write(
-            SqlClient.SqlClient.use(
+            WriteSql.use(
               (sql) => sql`
             UPDATE role SET permissions_json = json_insert(
               (SELECT json_group_array(value) FROM json_each(role.permissions_json)

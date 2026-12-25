@@ -15,8 +15,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import * as Policy from "#access/AccessPolicy.ts";
 import {
   Authorizer,
   type ReadFailure,
@@ -24,12 +24,12 @@ import {
   type Seen,
   type Viewer,
 } from "#access/Authorizer.ts";
-import * as Policy from "#access/Policy.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
-import { NotFound } from "#store/Errors.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { NotFound } from "#store/StoreErrors.ts";
 
-import * as Alerts from "./Alerts.ts";
+import * as Alerts from "./AlertService.ts";
 import {
   deletedUnitProject,
   type Filed,
@@ -88,7 +88,7 @@ export const readsPersonal = (viewer: Viewer, scope: string, subject: string) =>
   (viewer.actor.kind === "person" || subject === `token:${viewer.actor.tokenId}`);
 
 const loadPage = (filter: AlertFilter, viewer: Viewer) => (allowedJson: string, limit: number) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     Effect.gen(function* () {
       const state =
         filter.state === undefined
@@ -129,7 +129,7 @@ const seesOf =
     Effect.gen(function* () {
       const scope = Access.unitScope(unit);
       if ((yield* viewer.reach(scope)) !== "none") return true;
-      const sql = yield* SqlClient.SqlClient;
+      const sql = yield* ReadSql;
       const receivers = yield* sql`
         SELECT receiving_organisation_id AS org FROM share
         WHERE scope = ${scope} AND revoked_at IS NULL
@@ -146,7 +146,7 @@ const seesOf =
  * on. Fails as not found for an alert the viewer may not read, as for one that does not exist.
  */
 const weighedOn = Effect.fn("AlertQueries.weighedOn")(function* (viewer: Viewer, id: Ids.AlertId) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const found = yield* sql`SELECT scope, subject FROM alert WHERE id = ${id}`.pipe(
     Rows.oneOption(FiledRow),
   );

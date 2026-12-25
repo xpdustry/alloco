@@ -1,9 +1,28 @@
 /**
  * Rootless BuildKit execution. Runs `buildctl-daemonless.sh` in a user-namespaced `builder`
- * container with the build's scratch at `/work` (checkout at `/work/src`, docker-archive exported
- * to `/work/image.tar`) and its project's build cache at `/work/buildkit`, BuildKit's state.
+ * container with the build's scratch at `/work` (checkout at `/work/src`), its project's build cache
+ * at `/work/buildkit`, BuildKit's state, and a FIFO at `/out/image`, which streams the built image to
+ * the node as an OCI archive.
  */
 import { type Ids, Ownership, type System } from "@alloco/contract";
+import * as Attached from "@alloco/core/fibers/Attached.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+import * as Lines from "@alloco/runtime/console/ConsoleLines.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
+import type {
+  RuntimeContainer,
+  ContainerId,
+  EngineShape,
+  EnvValue,
+  TmpfsMount,
+} from "@alloco/runtime/engine/EngineTypes.ts";
+import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as Masker from "@alloco/runtime/worker/LogSecretMasker.ts";
+import { KIND_DEFAULTS, SMALL_LIMITS, stepLabels } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -17,25 +36,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
-import * as Lines from "#console/Lines.ts";
-import { Engine } from "#engine/Engine.ts";
-import type { EngineFailure } from "#engine/Errors.ts";
-import { Label, objectName } from "#engine/Labels.ts";
-import type {
-  ContainerCreateSpec,
-  ContainerId,
-  EngineShape,
-  EnvValue,
-  TmpfsMount,
-} from "#engine/Objects.ts";
-import * as Attached from "#fibers/Attached.ts";
-import * as Loops from "#fibers/Loops.ts";
-import { Host } from "#host/Host.ts";
-import * as Lease from "#locks/Lease.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
-import * as Steps from "#ops/Steps.ts";
-import * as Masker from "#worker/Masker.ts";
-import { KIND_DEFAULTS, SMALL_LIMITS, stepLabels } from "#worker/Specs.ts";
+import * as StepDefinitions from "#ops/StepDefinitions.ts";
 
 import * as BuildArgs from "./BuildArgs.ts";
 import { CACHE_MOUNTPOINT, keptBytesOf } from "./BuildDisks.ts";
@@ -52,10 +53,11 @@ export const BUILDER_USER = {
   gid: Ownership.containerGid(1000),
 };
 
-/** Where in the scratch the build script leaves its typed result. */
-const RESULT_FILE = "result.json";
+/** What `buildctl` writes about the image it exported. */
+const RESULT_FILE = "metadata.json";
 const RESULT_MAX_BYTES = 64 * 1024;
 const SCRATCH = "/work";
+const OUT = "/out";
 const ENTRYPOINT = ["/bin/sh", "-c"];
 const PROBE_TIMEOUT = Duration.seconds(60);
 const FOLLOW_EVERY = Duration.millis(500);
@@ -64,7 +66,7 @@ const MiB = 1024 * 1024;
 const BUILD_PIDS_LIMIT = 4096;
 const TAIL_LINES = 6;
 
-/** Covers the image's declared `VOLUME` so Docker does not create an anonymous volume (builds use `--root /work/buildkit`). */
+/** `rootlesskit` keeps its state here, on a read-only rootfs (BuildKit's own is `--root /work/buildkit`). */
 const STATE_TMPFS: TmpfsMount = { path: "/home/user/.local/share/buildkit", sizeBytes: 64 * MiB };
 
 /** Writable `HOME` for `buildctl` registry auth on a read-only rootfs. */
@@ -75,8 +77,11 @@ const BASE_ENV = { HOME: "/tmp", TMPDIR: "/tmp" } as const;
  * `ALLOCO_DOCKER_AUTH`; it is written into a 0700 directory on the container's `/run` tmpfs, which
  * the exit trap, set before that directory exists, removes. Build flags (`--opt build-arg:...`,
  * `--secret ...`) arrive as the script's arguments; secret values only in the environment
- * `--secret ...,env=` names. The typed result goes to `/work/result.json`, never the log, so
- * masking the log cannot garble it.
+ * `--secret ...,env=` names. BuildKit describes its image in `/work/metadata.json`, never the log,
+ * so masking the log cannot garble it.
+ *
+ * The script holds both ends of the image FIFO open, so a build outlives an alloco restart: without
+ * a reader, `buildctl` waits on a full pipe instead of dying of `SIGPIPE`.
  *
  * BuildKit runs each `RUN` step in nested user and PID namespaces, so user commands cannot reach
  * `buildkitd`, `/work` or their files' quota project. `buildctl-daemonless.sh` stops `buildkitd` as
@@ -90,7 +95,8 @@ const BASE_ENV = { HOME: "/tmp", TMPDIR: "/tmp" } as const;
  */
 const SCRIPT = String.raw`set -eu
 cd /work
-rm -f image.tar metadata.json result.json result.json.tmp
+rm -f ${RESULT_FILE}
+exec 3<> ${OUT}/image
 trim() {
   buildctl-daemonless.sh prune --all --keep-storage "$ALLOCO_KEEP_MB" > /dev/null
 }
@@ -120,12 +126,9 @@ trim
 buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
   --local "context=/work/src/$ALLOCO_CONTEXT" --local "dockerfile=/work/src/$ALLOCO_CONTEXT" \
   --opt "filename=$ALLOCO_DOCKERFILE" \
-  --metadata-file /work/metadata.json \
-  --output "type=docker,name=$ALLOCO_TAG,dest=/work/image.tar,compression=uncompressed,force-compression=true" \
-  "$@"
-printf '{"imageBytes":%s,"metadata":%s}\n' \
-  "$(stat -c %s /work/image.tar)" "$(tr -d '\n' < /work/metadata.json)" > result.json.tmp
-mv result.json.tmp ${RESULT_FILE}
+  --metadata-file /work/${RESULT_FILE} \
+  --output "type=oci,name=$ALLOCO_TAG,dest=-,compression=zstd" \
+  "$@" > ${OUT}/image
 `;
 
 /** A build's context directory relative to the checkout, `.` for its root. */
@@ -142,6 +145,8 @@ export interface BuildJob {
   /** Host directories: the build's scratch and its project's build cache. */
   readonly scratch: string;
   readonly cache: string;
+  /** Host directory of the FIFO the built image leaves through. */
+  readonly pipe: string;
   readonly network: string;
   readonly context: string;
   readonly dockerfile: string;
@@ -183,7 +188,7 @@ const redactionsOf = (job: BuildJob) => [
 ];
 
 export type BuildOutcome =
-  | { readonly status: "ok"; readonly imageBytes: number; readonly digest: string }
+  | { readonly status: "ok"; readonly digest: string }
   | {
       readonly status: "failed" | "timed_out" | "vanished";
       readonly logs: string;
@@ -197,18 +202,20 @@ export interface Probe {
 }
 
 type OutcomeTag = "WorkerFailed" | "WorkerTimedOut" | "WorkerDiskCapReached" | "WorkerVanished";
-export type BuildRunFailure = Exclude<Steps.RunWorkerFailure, { readonly _tag: OutcomeTag }>;
+export type BuildRunFailure = Exclude<
+  StepDefinitions.RunWorkerFailure,
+  { readonly _tag: OutcomeTag }
+>;
 
 interface Shape {
   /** Runs a rootless BuildKit probe container immediately and caches the result. */
   readonly probe: Effect.Effect<Probe, EngineFailure>;
   /** Returns the cached probe result, probing first if none has run yet. */
   readonly usable: Effect.Effect<Probe, EngineFailure>;
-  /** Returns the cached probe result without running a container (safe inside transactions). */
   readonly latest: Effect.Effect<Option.Option<Probe>>;
   /** Runs or resumes a BuildKit step worker, streaming live output to `onLine` plus any missed tail on exit. */
   readonly run: (
-    context: Steps.StepContext,
+    context: StepDefinitions.StepContext,
     job: BuildJob,
     onLine: (lines: ReadonlyArray<string>) => Effect.Effect<void>,
   ) => Effect.Effect<BuildOutcome, BuildRunFailure>;
@@ -217,11 +224,8 @@ interface Shape {
 export class BuildKit extends Context.Service<BuildKit, Shape>()("alloco/builds/BuildKit") {}
 
 const Digest = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/u));
-const ResultLine = Schema.Struct({
-  imageBytes: Schema.Int.check(Schema.isGreaterThan(0)),
-  metadata: Schema.Struct({ "containerimage.digest": Digest }),
-});
-const decodeResult = Schema.decodeUnknownOption(Schema.fromJsonString(ResultLine));
+const Exported = Schema.Struct({ "containerimage.digest": Digest });
+const decodeResult = Schema.decodeUnknownOption(Schema.fromJsonString(Exported));
 
 /** Kernel ENOSPC/EDQUOT messages. BuildKit unlinks a failed step's snapshot before exit, so statfs may see the cache nearly empty. */
 const OUT_OF_SPACE = /\b(?:no space left on device|disk quota exceeded)\b/iu;
@@ -261,7 +265,7 @@ const missed = (harvested: ReadonlyArray<string>, delivered: ReadonlyArray<strin
   return harvested;
 };
 
-export const buildRequest = (job: BuildJob, image: string): Steps.StepWorkerRequest => ({
+export const buildRequest = (job: BuildJob, image: string): StepDefinitions.StepWorkerRequest => ({
   kind: "buildkit",
   image,
   entrypoint: ENTRYPOINT,
@@ -281,6 +285,7 @@ export const buildRequest = (job: BuildJob, image: string): Steps.StepWorkerRequ
   mounts: [
     { type: "folder", source: job.scratch, target: SCRATCH },
     { type: "folder", source: job.cache, target: `${SCRATCH}/${CACHE_MOUNTPOINT}` },
+    { type: "folder", source: job.pipe, target: OUT, readOnly: true },
   ],
   tmpfs: [STATE_TMPFS],
   network: { mode: "bridge", network: job.network },
@@ -293,12 +298,12 @@ export const buildRequest = (job: BuildJob, image: string): Steps.StepWorkerRequ
   redact: redactionsOf(job),
 });
 
-type Ran = Result.Result<{ readonly logs: string }, Steps.RunWorkerFailure>;
+type Ran = Result.Result<{ readonly logs: string }, StepDefinitions.RunWorkerFailure>;
 
 /** The typed result a build that exited 0 left, as JSON text; `logs` is that build's masked log. */
 export type ResultReader = (job: BuildJob, logs: string) => Effect.Effect<Option.Option<string>>;
 
-/** Reads the result the build script left in the job's scratch. */
+/** Reads what BuildKit wrote about its image into the job's scratch. */
 const scratchResult =
   (host: Host["Service"]): ResultReader =>
   (job) =>
@@ -324,8 +329,7 @@ const outcomeOf = (
         }),
         onSome: (found): BuildOutcome => ({
           status: "ok",
-          imageBytes: found.imageBytes,
-          digest: found.metadata["containerimage.digest"],
+          digest: found["containerimage.digest"],
         }),
       }),
     );
@@ -344,15 +348,18 @@ const logsOf = (ran: Ran) => {
   return "logs" in ran.failure ? ran.failure.logs : "";
 };
 
-/** Looks for the step's builder until there is one: untraced, as the looks only add noise. */
-const stepWorker = (engine: EngineShape, context: Steps.StepContext) =>
+/**
+ * Looks for the step's builder until it started, as a log ends until its container has. Untraced,
+ * as the looks only add noise.
+ */
+const stepWorker = (engine: EngineShape, context: StepDefinitions.StepContext) =>
   engine
     .listContainers({
       ...stepLabels(context.operationId, context.stepIdx),
       [Label.kind]: "builder",
     })
     .pipe(
-      Effect.map((containers) => containers[0]?.id),
+      Effect.map((containers) => containers.find(({ state }) => state !== "created")?.id),
       Effect.tap((found) => (found === undefined ? Effect.sleep(FOLLOW_EVERY) : Effect.void)),
       Effect.withTracerEnabled(false),
       Loops.repeat({
@@ -363,7 +370,7 @@ const stepWorker = (engine: EngineShape, context: Steps.StepContext) =>
 /** Streams the builder's output to `onLines`, masked before it is cut into lines. */
 const follow = Effect.fn("BuildKit.follow")(function* (
   engine: EngineShape,
-  context: Steps.StepContext,
+  context: StepDefinitions.StepContext,
   redact: ReadonlyArray<Redacted.Redacted<string>>,
   onLines: (lines: ReadonlyArray<string>) => Effect.Effect<void>,
 ) {
@@ -386,7 +393,7 @@ const follow = Effect.fn("BuildKit.follow")(function* (
 export const runOn =
   (engine: EngineShape, image: string, readResult: ResultReader) =>
   (
-    context: Steps.StepContext,
+    context: StepDefinitions.StepContext,
     job: BuildJob,
     onLine: (lines: ReadonlyArray<string>) => Effect.Effect<void>,
   ): Effect.Effect<BuildOutcome, BuildRunFailure> =>
@@ -442,10 +449,11 @@ const make = Effect.fn("BuildKit.make")(function* (options: Options) {
       .inspectImage(ref)
       .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(ref) }), Effect.asVoid);
 
-  const probeSpec = (ref: string): ContainerCreateSpec => ({
+  const probeSpec = (ref: string): RuntimeContainer => ({
     name: objectName(engine.installation, "builder-probe"),
     kind: "builder",
     image: ref,
+    readOnlyRootfs: true,
     user: BUILDER_USER,
     userNamespaces: true,
     capAdd: KIND_DEFAULTS.buildkit.capabilities,

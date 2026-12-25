@@ -1,0 +1,479 @@
+import { Access, Ids } from "@alloco/contract";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { AsyncResult } from "effect/reactivity";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { Command, Component, Head, type Query, Subscription, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
+
+import { UpdatePin } from "../account/accountCommands.ts";
+import {
+  AccountOrgNodeClient,
+  GetLiveness,
+  GetSystemUpdate,
+  ListPins,
+  ListTokens,
+} from "../account/shared/accountOrgNodeApi.ts";
+import { ViewAsBanner } from "../account/ViewAsBanner.ts";
+import { CONNECTING, Liveness, LiveEvents } from "../api/LiveEvents.ts";
+import { GetUnit, ListOrganisations, QueriesLive } from "../api/queries.ts";
+import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import {
+  CheckAccess,
+  GetNodeIdentity,
+  GetOrganisation,
+  GetProject,
+  GetRecipe,
+  ResolveLink,
+} from "../api/sharedQueries.ts";
+import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
+import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
+import { ExpandAddress, GoTo, LeaveSettings, Place } from "../navigation/Navigation.ts";
+import {
+  inSettings,
+  orgOf,
+  parseRoute,
+  screenKey,
+  standing,
+  type Route,
+} from "../navigation/routes.ts";
+import { Announcer } from "../ui/Announcer.ts";
+import { Toaster } from "../ui/toasts.ts";
+import { Viewport } from "../ui/Viewport.ts";
+import { crumbsOf, labelOf, titleOf } from "./crumbs.ts";
+import { Dock } from "./Dock.ts";
+import { isCut, LivePill } from "./LivePill.ts";
+import { PanelPalette } from "./PanelPalette.ts";
+import { FollowPlaces } from "./screenMotion.ts";
+import { screenOf } from "./screens.ts";
+import { ServerJump } from "./ServerJump.ts";
+import { ShellDialogs } from "./ShellDialogs.ts";
+import type { ShellStatus } from "./shellStatus.ts";
+import { Sidebar } from "./Sidebar.ts";
+import { SidebarKeys } from "./SidebarKeys.ts";
+import { TopBar } from "./TopBar.ts";
+import { UnsavedPill } from "./UnsavedPill.ts";
+
+const AskedDialogs = Component.lazy("AskedDialogs", () =>
+  import("./AskedDialogs.ts").then((module) => module.AskedDialogs),
+);
+
+const LAST_ORG = "alloco_last_org";
+const RAIL = "alloco_sidebar";
+
+const ShellMessage = UiSchema.TaggedEnum({
+  ChangedLiveness: { live: Liveness },
+  WaitedLiveness: {},
+  Moved: { path: Schema.String },
+  ReadLastOrg: { value: Schema.NullOr(Schema.String) },
+  ReadRail: { value: Schema.NullOr(Schema.String) },
+  ToggledSidebar: {},
+  ChangedPalette: { open: Schema.Boolean },
+  ChangedJump: { open: Schema.Boolean },
+  JumpedToPalette: {},
+  PressedSkip: {},
+});
+
+const isOrgId = Schema.is(Ids.OrgId);
+
+/** A phone's notice takes a line of its own, so it waits out a quick reconnect. */
+const WaitLiveness = Command.make("WaitLiveness", {}, () =>
+  Effect.as(Effect.sleep(Duration.seconds(1)), ShellMessage.WaitedLiveness()),
+);
+
+const FocusMain = Command.make("FocusMain", {}, () =>
+  Effect.sync(() => document.getElementById("main")?.focus()),
+);
+
+const follow = Subscription.make(
+  "live",
+  Stream.unwrap(Effect.map(LiveEvents, (events) => events.follow)).pipe(
+    Stream.map((live) => ShellMessage.ChangedLiveness({ live })),
+  ),
+);
+
+const DesktopKeysEvents = UiSchema.TaggedEnum({ ToggledSidebar: {} });
+
+const hearToggles = Subscription.make(
+  "sidebar-toggles",
+  Stream.unwrap(Effect.map(SidebarKeys, ({ presses }) => presses)).pipe(
+    Stream.map(() => DesktopKeysEvents.ToggledSidebar()),
+  ),
+);
+
+/** What only a desktop listens for. */
+const DesktopKeys = Html.component({
+  name: "DesktopKeys",
+  model: Schema.Struct({}),
+  message: DesktopKeysEvents,
+  events: DesktopKeysEvents,
+}).make({
+  init: () => ({}),
+  update: { ToggledSidebar: ($) => $.emit(DesktopKeysEvents.ToggledSidebar()) },
+  subscriptions: () => [hearToggles],
+  view: (h) => h.div.attr("hidden", ""),
+});
+
+const releaseOf = (update: Query.Result<typeof GetSystemUpdate>) => {
+  if (!AsyncResult.isSuccess(update)) return null;
+  const { supported, inProgress, needsRecovery, available } = update.value;
+  return supported && !inProgress && !needsRecovery && available !== null && !available.upToDate
+    ? available.version
+    : null;
+};
+
+const projectIdOf = (route: Route) =>
+  route._tag === "Project" || route._tag === "NewServer" ? route.projectId : null;
+
+const SkipLink = (h: Html.H<typeof ShellMessage.Type>) =>
+  h.a
+    .key("skip")
+    .class(
+      "fixed -top-12 left-2 z-50 rounded-md border bg-background px-3 py-2 text-sm font-medium outline-none focus:top-2 focus:border-ring focus:ring-3 focus:ring-ring/35",
+    )
+    .attr("href", "#main")
+    .on("click", ShellMessage.PressedSkip(), { preventDefault: true })
+    .children("Skip to content");
+
+const ShellNoDeps = Html.component({
+  name: "Shell",
+  props: Schema.Struct({ place: Place, me: Access.Me, mac: Schema.Boolean }),
+  model: Schema.Struct({
+    live: Liveness,
+    noticed: Schema.Boolean,
+    /** The organisation this browser showed last, undefined until it is read. */
+    lastOrg: Schema.UndefinedOr(Schema.NullOr(Ids.OrgId)),
+    /** Null until it is read. */
+    rail: Schema.NullOr(Schema.Boolean),
+    /** Settings folds its sidebar away whole, and leaves the rail as it was. */
+    away: Schema.Boolean,
+    palette: Schema.Boolean,
+    jump: Schema.Boolean,
+  }),
+  message: ShellMessage,
+  reads: { viewport: Viewport },
+  queries: {
+    organisations: { query: ListOrganisations, args: () => ({}) },
+    unit: {
+      query: GetUnit,
+      args: ({ props }) => {
+        const route = parseRoute(props.place.path + props.place.search);
+        return route._tag === "Server" ? { params: { unitId: route.unitId } } : undefined;
+      },
+    },
+    project: {
+      query: GetProject,
+      args: ({ props, queries }) => {
+        const route = parseRoute(props.place.path + props.place.search);
+        const projectId =
+          route._tag === "Server"
+            ? retainedQueryValue(queries.unit)?.unit.projectId
+            : (projectIdOf(route) ?? undefined);
+        return projectId === undefined ? undefined : { params: { projectId } };
+      },
+    },
+    recipe: {
+      query: GetRecipe,
+      args: ({ props }) => {
+        const route = parseRoute(props.place.path + props.place.search);
+        return route._tag === "Recipe" ? { params: { recipeId: route.recipeId } } : undefined;
+      },
+    },
+    tokens: {
+      query: ListTokens,
+      args: ({ props }) => (parseRoute(props.place.path)._tag === "AgentToken" ? {} : undefined),
+    },
+    health: { query: GetLiveness, args: () => ({}) },
+    identity: { query: GetNodeIdentity, args: () => ({}) },
+    update: {
+      query: GetSystemUpdate,
+      args: ({ props }) => (props.me.node.includes("node.settings") ? {} : undefined),
+    },
+  },
+}).make({
+  init: ($) => {
+    const visited = orgOf(parseRoute($.props.place.path));
+    const next = $.set({
+      live: CONNECTING,
+      noticed: false,
+      lastOrg: visited ?? undefined,
+      rail: null,
+      away: false,
+      palette: false,
+      jump: false,
+    }).run(
+      ReadChoice.make({ key: RAIL }).pipe(Command.map((value) => ShellMessage.ReadRail({ value }))),
+    );
+    if ($.props.me.viewing !== null)
+      return visited === null ? next.evolve({ lastOrg: null }) : next;
+    return visited === null
+      ? next.run(
+          ReadChoice.make({ key: LAST_ORG }).pipe(
+            Command.map((value) => ShellMessage.ReadLastOrg({ value })),
+          ),
+        )
+      : next.run(KeepChoice.make({ key: LAST_ORG, value: visited }).pipe(Command.asNoop));
+  },
+  onPropsChange: ({ place }, previous) =>
+    place.path === previous.place.path ? undefined : ShellMessage.Moved({ path: place.path }),
+  update: {
+    ChangedLiveness: ($, { live }) => {
+      if (!isCut(live)) return $.evolve({ live, noticed: false });
+      return isCut($.model.live) ? $.evolve({ live }) : $.evolve({ live }).run(WaitLiveness.make());
+    },
+    WaitedLiveness: ($) => $.evolve({ noticed: isCut($.model.live) }),
+    Moved: ($, { path }) => {
+      const route = parseRoute(path);
+      const visited = orgOf(route);
+      const next = $.evolve({
+        jump: false,
+        away: (away) => away && inSettings(route),
+        lastOrg: (last) => visited ?? last,
+      });
+      // The remembered organisation belongs to the person signed in, not to the one they view as.
+      return visited === null || visited === $.model.lastOrg || $.props.me.viewing !== null
+        ? next
+        : next.run(KeepChoice.make({ key: LAST_ORG, value: visited }).pipe(Command.asNoop));
+    },
+    ReadLastOrg: ($, { value }) =>
+      $.evolve({ lastOrg: (last) => last ?? (isOrgId(value) ? value : null) }),
+    ReadRail: ($, { value }) => $.evolve({ rail: (rail) => rail ?? value !== "off" }),
+    ToggledSidebar: ($) => {
+      if (inSettings(parseRoute($.props.place.path))) return $.evolve({ away: (away) => !away });
+      const rail = $.model.rail === false;
+      return $.evolve({ rail }).run(
+        KeepChoice.make({ key: RAIL, value: rail ? "on" : "off" }).pipe(Command.asNoop),
+      );
+    },
+    ChangedPalette: ($, { open }) => $.evolve({ palette: open }),
+    ChangedJump: ($, { open }) => $.evolve({ jump: open }),
+    JumpedToPalette: ($) => $.evolve({ jump: false, palette: true }),
+    PressedSkip: ($) => $.run(FocusMain.make().pipe(Command.asNoop)),
+  },
+  subscriptions: () => [follow],
+  view: (h, model) => {
+    const { place, me, mac } = h.props;
+    const { live, noticed, away } = model;
+    const rail = model.rail ?? true;
+    const { queries } = h;
+    const { shell } = h.reads.viewport;
+    const phone = shell === "phone";
+    const path = place.path + place.search;
+    const route = parseRoute(path);
+    const query = new URLSearchParams(place.search);
+
+    const organisations = retainedQueryValue(queries.organisations)?.organisations;
+    const waiting =
+      model.lastOrg === undefined ||
+      (organisations === undefined && !AsyncResult.isFailure(queries.organisations));
+    const project = retainedQueryValue(queries.project)?.project ?? null;
+    const last = model.lastOrg ?? null;
+    const home =
+      organisations === undefined
+        ? last
+        : ((organisations.find(({ id }) => id === last) ?? organisations[0])?.id ?? null);
+    const orgId = orgOf(route) ?? project?.organisationId ?? home;
+
+    const names = {
+      project,
+      unit: retainedQueryValue(queries.unit)?.unit.name ?? null,
+      recipe: retainedQueryValue(queries.recipe)?.recipe.name ?? null,
+      token:
+        route._tag === "AgentToken"
+          ? (retainedQueryValue(queries.tokens)?.tokens.find(({ id }) => id === route.tokenId)
+              ?.name ?? null)
+          : null,
+    };
+    const crumbs = crumbsOf(route, me, names);
+    const within =
+      inSettings(route) || !("orgId" in route) || (route._tag === "Fleet" && route.orgId === null)
+        ? null
+        : (organisations?.find(({ id }) => id === orgId) ?? null);
+
+    const identity = retainedQueryValue(queries.identity);
+    const status: ShellStatus = {
+      live,
+      reachable: !AsyncResult.isFailure(queries.health),
+      node: identity?.node.name ?? null,
+      version: retainedQueryValue(queries.health)?.version ?? null,
+      update: releaseOf(queries.update),
+    };
+
+    return Toaster(h, [
+      ShellDialogs(h, {
+        key: "dialogs",
+        view: ({ asked }) =>
+          h.div
+            .class(
+              "group/sidebar-wrapper flex w-full has-data-[variant=inset]:bg-sidebar visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe",
+            )
+            .attr("data-slot", "sidebar-wrapper")
+            .style({ "--sidebar-width": "16rem", "--sidebar-width-icon": "3rem" })
+            .children(
+              SkipLink(h),
+              Announcer(h, { key: "announcer" }),
+              phone
+                ? null
+                : DesktopKeys(h, {
+                    key: "desktop-keys",
+                    onEmit: { ToggledSidebar: () => ShellMessage.ToggledSidebar() },
+                  }),
+              phone
+                ? null
+                : Sidebar(h, {
+                    key: "sidebar",
+                    props: { me, orgId, route, open: inSettings(route) ? !away : rail, status },
+                  }),
+              h.div
+                .key("inset")
+                .class(
+                  "relative flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-background desk:peer-data-[variant=inset]:m-2 desk:peer-data-[variant=inset]:ml-0 desk:peer-data-[variant=inset]:rounded-xl desk:peer-data-[variant=inset]:shadow-sm desk:peer-data-[variant=inset]:ring-1 desk:peer-data-[variant=inset]:ring-foreground/6 desk:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2",
+                )
+                .attr("data-slot", "sidebar-inset")
+                .children(
+                  me.viewing === null ? null : ViewAsBanner(h, { key: "view-as" }),
+                  phone
+                    ? noticed
+                      ? h.div
+                          .key("live-notice")
+                          .class("flex shrink-0 flex-col tight:hidden")
+                          .children(LivePill(h, live))
+                      : null
+                    : TopBar(h, {
+                        label: labelOf(route),
+                        crumbs,
+                        within,
+                        orgId,
+                        open: inSettings(route) ? !away : rail,
+                        mac,
+                        live,
+                        onToggleSidebar: ShellMessage.ToggledSidebar(),
+                        onSearch: ShellMessage.ChangedPalette({ open: true }),
+                      }),
+                  h.main
+                    .key("main")
+                    .id("main")
+                    .class("relative flex min-h-0 flex-1 flex-col outline-none")
+                    .attr("tabindex", "-1")
+                    .children(
+                      h.div
+                        .class("relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden")
+                        .attr("data-slot", "scroll-area")
+                        .children(
+                          h.div
+                            .class(
+                              "isolate flex min-h-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto focus-ring-inset",
+                            )
+                            .attr("data-slot", "scroll-area-viewport")
+                            .onMount(
+                              FollowPlaces({
+                                ...place,
+                                ...standing(route),
+                                screen: screenKey(route),
+                                folder: query.get("file") ?? query.get("path") ?? "",
+                                file: query.has("file"),
+                                phone,
+                              }),
+                            )
+                            .children(
+                              h.div.class("flex min-h-full min-w-0 shrink-0 flex-col").children(
+                                h.div
+                                  .class("flex min-w-0 flex-1 flex-col")
+                                  .attr("data-screen", "")
+                                  .children(
+                                    screenOf(h, {
+                                      route,
+                                      path,
+                                      me,
+                                      orgId,
+                                      waiting,
+                                      shell,
+                                      status,
+                                    }),
+                                  ),
+                              ),
+                            ),
+                        ),
+                      UnsavedPill(h, { key: "unsaved", props: { phone } }),
+                    ),
+                  phone
+                    ? Dock(h, {
+                        route,
+                        orgId,
+                        waiting,
+                        update: status.update !== null,
+                        onJump: ShellMessage.ChangedJump({ open: true }),
+                      })
+                    : null,
+                ),
+              orgId === null
+                ? null
+                : ServerJump(h, {
+                    key: `jump:${orgId}`,
+                    props: {
+                      open: model.jump || asked?._tag === "SwitchServer",
+                      orgId,
+                      route,
+                    },
+                    onEmit: {
+                      Closed: () => ShellMessage.ChangedJump({ open: false }),
+                      SearchedAll: () => ShellMessage.JumpedToPalette(),
+                    },
+                  }),
+              PanelPalette(h, {
+                key: "palette",
+                props: { open: model.palette, me, orgId },
+                onEmit: { RequestedOpen: ({ open }) => ShellMessage.ChangedPalette({ open }) },
+              }),
+              AskedDialogs(h, { key: "asked", fallback: () => h.div.attr("hidden", "") }),
+            ),
+      }),
+    ]);
+  },
+  head: ({ props, queries }) => {
+    const route = parseRoute(props.place.path + props.place.search);
+    return [
+      Head.title(
+        titleOf(
+          route,
+          props.me,
+          crumbsOf(route, props.me, {
+            project: retainedQueryValue(queries.project)?.project ?? null,
+            unit: retainedQueryValue(queries.unit)?.unit.name ?? null,
+            recipe: retainedQueryValue(queries.recipe)?.recipe.name ?? null,
+            token:
+              route._tag === "AgentToken"
+                ? (retainedQueryValue(queries.tokens)?.tokens.find(({ id }) => id === route.tokenId)
+                    ?.name ?? null)
+                : null,
+          }),
+        ),
+      ),
+    ];
+  },
+});
+
+export const Shell = ShellNoDeps.pipe(
+  Component.provide([
+    backupsOpsAlertsHistoryLayer,
+    Layer.mergeAll(
+      CheckAccess.layerLive,
+      GetOrganisation.layerLive,
+      GetNodeIdentity.layerLive,
+      GetProject.layerLive,
+      GetRecipe.layerLive,
+      ResolveLink.layerShared,
+      GetLiveness.layerPolled,
+      GetSystemUpdate.layerLive,
+      ListPins.layerLive,
+      ListTokens.layerLive,
+      UpdatePin.layer,
+      GoTo.layer,
+      ExpandAddress.layer,
+      LeaveSettings.layer,
+    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
+    QueriesLive,
+  ]),
+);

@@ -1,7 +1,3 @@
-/**
- * Wire schemas for `storage/`, `lifecycle/`, and `ops/`: volumes, managed files and keys,
- * power actions, operations, and unit metrics.
- */
 import * as Schema from "effect/Schema";
 
 import { Actor, Budget, Scope } from "./Access.ts";
@@ -9,7 +5,7 @@ import { ConsoleLine } from "./Console.ts";
 import { Conflict, NotFound, ValidationProblem } from "./Errors.ts";
 import { Cursor, EventScope, OperationState, StepState, UnitState } from "./Events.ts";
 import * as Ids from "./Ids.ts";
-import * as Ownership from "./pure/Ownership.ts";
+import * as Ownership from "./Ownership.ts";
 import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -19,8 +15,7 @@ const PositiveBytes = Schema.Int.check(
 );
 const ContainerIdNumber = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 2_147_483_647 }),
-).annotate({ description: "A uid or gid as the container sees it." });
-/** UID inside a container's user namespace, as named by a recipe or unit spec. */
+).annotate({ description: "UID or GID inside the container namespace." });
 export const ContainerUid = Schema.Int.pipe(Schema.refine(Ownership.isContainerUid)).annotate({
   identifier: "ContainerUid",
 });
@@ -28,7 +23,7 @@ export const ContainerGid = Schema.Int.pipe(Schema.refine(Ownership.isContainerG
   identifier: "ContainerGid",
 });
 const Target = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)).annotate({
-  description: "An absolute, normalized path inside the container.",
+  description: "Absolute, normalized path inside the container.",
 });
 
 export const VolumeMounter = Schema.Struct({
@@ -36,7 +31,7 @@ export const VolumeMounter = Schema.Struct({
   unitName: Schema.String,
   target: Schema.String,
   readOnly: Schema.Boolean,
-}).annotate({ identifier: "VolumeMounter", description: "A unit that mounts the volume." });
+}).annotate({ identifier: "VolumeMounter", description: "Unit mounting this volume." });
 export type VolumeMounter = typeof VolumeMounter.Type;
 
 export const VolumeAllocation = Schema.Struct({
@@ -46,7 +41,7 @@ export const VolumeAllocation = Schema.Struct({
 }).annotate({
   identifier: "VolumeAllocation",
   description:
-    "The directory currently backing the volume. `quota` is `null` until preparation decided it: `hard` is the kernel's project quota, `soft` is walked usage checked at every start.",
+    "Backing directory allocation for a volume. `quota` is `null` until prepared: `hard` uses kernel project quotas, and `soft` checks walked directory usage on startup.",
 });
 export type VolumeAllocation = typeof VolumeAllocation.Type;
 
@@ -70,7 +65,7 @@ export const Volume = Schema.Struct({
 }).annotate({
   identifier: "Volume",
   description:
-    "Persistent data of a project, capped in bytes and counted against its disk budget. `ownerUid` and `ownerGid` are `null` until the first server mounting the volume makes it its own.",
+    "Persistent project volume capped at `capBytes` against the organisation disk budget. `ownerUid` and `ownerGid` remain `null` until claimed by the first server that mounts the volume.",
 });
 export type Volume = typeof Volume.Type;
 
@@ -94,13 +89,13 @@ export const VolumeCreate = Schema.Struct({
     Schema.makeFilter((volume) =>
       (volume.ownerUid === undefined) === (volume.ownerGid === undefined)
         ? undefined
-        : { path: ["ownerUid"], issue: "name both ownerUid and ownerGid, or neither" },
+        : { path: ["ownerUid"], issue: "provide both ownerUid and ownerGid, or neither" },
     ),
   )
   .annotate({
     identifier: "VolumeCreate",
     description:
-      "Without `ownerUid` and `ownerGid`, the volume belongs to the first server that mounts it, as that server runs.",
+      "Creates a project volume. When `ownerUid` and `ownerGid` are omitted, ownership is set automatically by the first server that mounts it.",
   });
 export type VolumeCreate = typeof VolumeCreate.Type;
 
@@ -109,7 +104,8 @@ export const VolumeCapUpdate = Schema.Struct({
   revision: Revision,
 }).annotate({
   identifier: "VolumeCapUpdate",
-  description: "Refused below what the volume already holds, or beyond the disk budget.",
+  description:
+    "Updates the volume size cap. Rejected if below current usage or above the remaining organisation disk budget.",
 });
 export type VolumeCapUpdate = typeof VolumeCapUpdate.Type;
 
@@ -117,14 +113,13 @@ export const VolumeBackupPolicyUpdate = Schema.Struct({
   backupPolicyId: Schema.NullOr(Ids.BackupPolicyId),
   includeManagedFiles: Schema.optionalKey(
     Schema.Boolean.annotate({
-      description: `${INCLUDE_MANAGED_FILES} \`true\` requires \`secrets.manage\` on the project. Omit to leave the setting unchanged.`,
+      description: `${INCLUDE_MANAGED_FILES} \`true\` requires \`secrets.manage\` on the project. Omit to leave unchanged.`,
     }),
   ),
   revision: Revision,
 }).annotate({
   identifier: "VolumeBackupPolicyUpdate",
-  description:
-    "Attaches one of the organisation's backup policies, whose schedule then backs the volume up; `null` detaches it.",
+  description: "Attaches an organisation backup policy to the volume, or pass `null` to detach.",
 });
 export type VolumeBackupPolicyUpdate = typeof VolumeBackupPolicyUpdate.Type;
 
@@ -164,7 +159,7 @@ export const ManagedFile = Schema.Struct({
 }).annotate({
   identifier: "ManagedFile",
   description:
-    "Alloco rewrites the entire file before each start, replacing {{NAME}} with variables and built-ins. Write \\{{ for literal {{. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+    "Declarative file rewritten by alloco before each start, expanding `{{NAME}}` from variables and built-ins (`\\{{` escapes literal `{{`). Targets inside a volume persist there; other targets are mounted read-only and require memory-backed storage if they contain secrets. `content` stores the unrendered template. Modes are `0755`/`0644` normally and `0500`/`0400` when rendering a secret.",
 });
 export type ManagedFile = typeof ManagedFile.Type;
 
@@ -177,7 +172,7 @@ export const ManagedFileCreate = Schema.Struct({
   target: Target,
   content: Schema.String,
   executable: Schema.optionalKey(Schema.Boolean),
-}).annotate({ identifier: "ManagedFileCreate", description: "Not executable by default." });
+}).annotate({ identifier: "ManagedFileCreate", description: "`executable` defaults to `false`." });
 export type ManagedFileCreate = typeof ManagedFileCreate.Type;
 
 export const ManagedFileUpdate = Schema.Struct({
@@ -187,7 +182,7 @@ export const ManagedFileUpdate = Schema.Struct({
 }).annotate({
   identifier: "ManagedFileUpdate",
   description:
-    "`revision` is the one the change was based on: refused (`managed_file_conflict`) once the file is at another.",
+    "Updates a managed file. Send the last read `revision`; returns `stale_revision` if the file changed concurrently.",
 });
 export type ManagedFileUpdate = typeof ManagedFileUpdate.Type;
 
@@ -195,19 +190,19 @@ export const ManagedFilePreviewRequest = Schema.Struct({
   content: Schema.String,
 }).annotate({
   identifier: "ManagedFilePreviewRequest",
-  description: "A draft template, saved or not.",
+  description: "Draft template content to preview without saving.",
 });
 export type ManagedFilePreviewRequest = typeof ManagedFilePreviewRequest.Type;
 
 export const ManagedFilePreview = Schema.Struct({
   content: Schema.String,
   containsSecret: Schema.Boolean.annotate({
-    description: "Whether the draft uses a secret variable, whose value is masked in `content`.",
+    description: "True when the template references a secret variable (masked in `content`).",
   }),
 }).annotate({
   identifier: "ManagedFilePreview",
   description:
-    "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without `settings.read` on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines.",
+    "Preview of the rendered template with secret values masked. Does not save changes. Project variables require `settings.read` on the project. Secret values are not read during preview, so runtime errors from secret contents (such as multi-line secrets) are only caught on start.",
 });
 export type ManagedFilePreview = typeof ManagedFilePreview.Type;
 
@@ -241,7 +236,7 @@ export const KeyPatch = Schema.Struct({
 }).annotate({
   identifier: "KeyPatch",
   description:
-    "Keys alloco keeps set in one file, written format-preserving before every start whatever the file held.",
+    "Format-preserving configuration keys applied to a target file before every server start.",
 });
 export type KeyPatch = typeof KeyPatch.Type;
 
@@ -260,7 +255,7 @@ export const KeyPatchSet = Schema.Struct({
 }).annotate({
   identifier: "KeyPatchSet",
   description:
-    "Creates (`revision: null`) or replaces (the revision it was based on) the patch of one file; refused (`key_patch_conflict`) when one appeared, changed or went meanwhile. Secrets are refused.",
+    "Creates (`revision: null`) or updates (matching `revision`) a key patch for one file. Returns `key_patch_conflict` on concurrent changes. Secret variables are not allowed.",
 });
 export type KeyPatchSet = typeof KeyPatchSet.Type;
 
@@ -279,14 +274,15 @@ export const PowerActionResult = Schema.Struct({
 }).annotate({
   identifier: "PowerActionResult",
   description:
-    "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events. `runId`, on a start or restart, names the run it leads to: the run a restart opened, or the one a start found running; `null` when that run opens later. A later run of the unit replaced it.",
+    "Result of a power action. Starts proceed asynchronously; follow `unit.state` events for progress. On `start` or `restart`, `runId` identifies the newly opened or already-running run, or `null` if the run has not opened yet.",
 });
 export type PowerActionResult = typeof PowerActionResult.Type;
 
 export const RedeployRequest = Schema.Struct({
   force: Schema.optionalKey(
     Schema.Boolean.annotate({
-      description: "Restart on the image even when its registry still names the digest it runs.",
+      description:
+        "Restart on the image even if the registry digest matches the currently pinned digest.",
     }),
   ),
 }).annotate({ identifier: "RedeployRequest" });
@@ -296,17 +292,17 @@ export const RedeployResult = Schema.Struct({
   unitId: Ids.UnitId,
   image: Schema.String,
   imageDigest: Schema.String.annotate({
-    description: "The digest the registry names for `image` now.",
+    description: "Latest image digest resolved from the registry.",
   }),
   changed: Schema.Boolean,
   operationId: Schema.NullOr(Ids.OperationId).annotate({
     description:
-      "The operation that saves the new digest and restarts the server on it; `null` when nothing changed and `force` was not asked.",
+      "Background operation saving the digest and restarting the server, or `null` when the digest did not change and `force` was false.",
   }),
 }).annotate({
   identifier: "RedeployResult",
   description:
-    "The server's image tag was asked at its registry with the organisation's credentials. When the digest moved (or with `force`), an operation saves it and restarts a running server on it; a stopped server runs it at its next start.",
+    "Result of checking the unit's image tag at its registry. When the digest changed (or `force` is true), an operation saves the new digest and restarts a running server; stopped servers pick it up on the next start.",
 });
 export type RedeployResult = typeof RedeployResult.Type;
 
@@ -336,14 +332,13 @@ export type OperationOutputCursor = typeof OperationOutputCursor.Type;
 
 export const OperationProblem = Schema.Union([Conflict, ValidationProblem, NotFound]).annotate({
   identifier: "OperationProblem",
-  description:
-    "Why a failed operation was refused, as the problem the same request answered at once would have been.",
+  description: "RFC 9457 error detail recorded when an operation fails due to a refusal.",
 });
 export type OperationProblem = typeof OperationProblem.Type;
 
 export const OperationProgress = Schema.Struct({ done: Count, total: Count }).annotate({
   identifier: "OperationProgress",
-  description: "Bytes read so far, of those there are to read.",
+  description: "Processed byte count out of total expected bytes.",
 });
 
 export const Operation = Schema.Struct({
@@ -362,7 +357,7 @@ export const Operation = Schema.Struct({
 }).annotate({
   identifier: "Operation",
   description:
-    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any or for a viewer who may not read it. `progress` is only on a single operation read while it runs, and only for a compression.",
+    "Durable multi-step background operation. `needs_attention` waits for operator recovery. Failed operations may include structured details in `problem`. `outputCursor` points to the latest `<step>:<attempt>` with readable output, or `null` if none exists or is inaccessible. `progress` is included only on single-operation reads during running compressions.",
 });
 export type Operation = typeof Operation.Type;
 
@@ -370,15 +365,13 @@ export const OperationSnapshot = Schema.Struct({ cursor: Cursor, operation: Oper
   identifier: "OperationSnapshot",
 });
 
-/** Scope of an operations or history listing: a resource scope or the node itself. */
 export const Place = Schema.Union([Scope, Schema.Literal("node")]).annotate({
   identifier: "Place",
   description:
-    "`org:<id>` takes in its projects and units, `project:<id>` its units; `node` is what belongs to no organisation.",
+    "Filter scope: `org:<id>` includes its projects and units, `project:<id>` includes its units, `unit:<id>` targets one unit, and `node` targets node-level resources.",
 });
 export type Place = typeof Place.Type;
 
-/** Maximum entries returned per page of operations or history. */
 export const MAX_PAGE_LIMIT = 200;
 
 export const OperationList = Schema.Struct({
@@ -388,7 +381,7 @@ export const OperationList = Schema.Struct({
 }).annotate({
   identifier: "OperationList",
   description:
-    "Newest first, only what the caller may read. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
+    "Operations visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older operations; `null` means there are no more.",
 });
 export type OperationList = typeof OperationList.Type;
 
@@ -402,7 +395,7 @@ export const OperationOutput = Schema.Struct({
 }).annotate({
   identifier: "OperationOutput",
   description:
-    "What a step's worker printed on its latest attempt, secrets scrubbed. `exitCode` is `null` when it ran out of time.",
+    "Redacted worker output from the step's latest attempt. `exitCode` is `null` if the step timed out.",
 });
 export type OperationOutput = typeof OperationOutput.Type;
 
@@ -413,7 +406,7 @@ export const OperationLog = Schema.Struct({
 }).annotate({
   identifier: "OperationLog",
   description:
-    "Step output after `after` (`<step>:<attempt>`), in step order. Pass `outputCursor` as `after` to read only what came since, including retries.",
+    "Worker output entries after `after` (`<step>:<attempt>`) in step order. Pass `outputCursor` as `after` to poll for new output and retries.",
 });
 export type OperationLog = typeof OperationLog.Type;
 
@@ -421,7 +414,7 @@ export const OperationRecover = Schema.Struct({
   decision: Schema.Literals(["retry", "abandon"]),
 }).annotate({
   identifier: "OperationRecover",
-  description: "`retry` reruns the step that needs attention, `abandon` cancels the rest.",
+  description: "`retry` reruns the failed step; `abandon` cancels remaining steps.",
 });
 export type OperationRecover = typeof OperationRecover.Type;
 
@@ -435,7 +428,7 @@ export const RunCause = Schema.Literals([
 ]).annotate({
   identifier: "RunCause",
   description:
-    "Why a run ended. `crash` and `oom` are exits of its own, which alloco restarts after; `planned_stop` is alloco's, `manual_stop` someone's outside alloco, `engine_restart` the engine's going down; `unknown` when alloco was down to see it.",
+    "Reason a container run exited. `crash` and `oom` trigger automatic restarts. `planned_stop` was initiated by alloco, `manual_stop` was initiated externally, `engine_restart` followed a runtime restart, and `unknown` means alloco was offline when the exit occurred.",
 });
 export type RunCause = typeof RunCause.Type;
 
@@ -450,7 +443,7 @@ export const UnitRun = Schema.Struct({
 }).annotate({
   identifier: "UnitRun",
   description:
-    "One inspected container run of a unit. `exitedAt` and `cause` are `null` while it runs. `hasLogs`: the console recorded where this run's output starts, so `/runs/:runId/logs` can read it back while the console still keeps it. `firstSeq`: the console `seq` that output starts at, `null` when not recorded; a run's output ends where the next run's starts.",
+    "Container run record. `exitedAt` and `cause` are `null` while running. `hasLogs` is true when console output start markers were recorded for `/runs/:runId/logs`. `firstSeq` is the starting console sequence number (`null` if unrecorded).",
 });
 export type UnitRun = typeof UnitRun.Type;
 
@@ -461,7 +454,7 @@ export const RunLogs = Schema.Struct({
 }).annotate({
   identifier: "RunLogs",
   description:
-    "The newest console lines of one run, oldest first. `truncated`: earlier lines of the run were cut by the limit or have aged out. `available`: `false` when the run printed something the console no longer keeps, or never recorded where it started.",
+    "Most recent console lines for a run, oldest first. `truncated` means earlier lines were omitted due to the limit or retention window. `available` is `false` when the run's logs have aged out or had no start marker.",
 });
 export type RunLogs = typeof RunLogs.Type;
 
@@ -472,7 +465,7 @@ export const UnitRunList = Schema.Struct({
 }).annotate({
   identifier: "UnitRunList",
   description:
-    "Newest first: a run ended by `crash` or `oom` followed by a newer run is a restart alloco made. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
+    "Container runs ordered newest first. A `crash` or `oom` run followed by a newer run indicates an automatic restart. Pass `nextBefore` as `before` to fetch older runs; `null` means there are no more.",
 });
 export type UnitRunList = typeof UnitRunList.Type;
 
@@ -486,7 +479,7 @@ export const HoldUser = Schema.Union([
 ]).annotate({
   identifier: "HoldUser",
   description:
-    "What runs on a hold right now: the server's own container, or an operation step's worker (install, update, restore) borrowing it while the server is stopped.",
+    "Active consumer of a budget hold: the unit's runtime container, or an operation worker container (install, update, restore) borrowing it while the unit is stopped.",
 });
 export type HoldUser = typeof HoldUser.Type;
 
@@ -500,7 +493,7 @@ export const BudgetHold = Schema.Struct({
 }).annotate({
   identifier: "BudgetHold",
   description:
-    "CPU and memory held against an organisation's budget from server start until its stop is confirmed. `ownerOperationId` keeps the hold across operation steps; `users` may be empty between them. `unitId` is `null` when no server owns the hold.",
+    "CPU and memory reservation against an organisation's budget, held from server start until stop is confirmed. `ownerOperationId` retains the hold across operation steps (so `users` may be empty between steps). `unitId` is `null` for non-unit holds.",
 });
 export type BudgetHold = typeof BudgetHold.Type;
 
@@ -510,7 +503,7 @@ export const OrganisationUsage = Schema.Struct({
   held: Schema.Struct({ cpuMillis: Count, memoryMiB: Count, diskMiB: Count }).annotate({
     identifier: "Held",
     description:
-      "What the organisation holds right now, rounded up: its holds' CPU and memory, and its volumes' disk caps. Counted even when a budget axis is unlimited.",
+      "Total resources currently reserved by active holds (CPU and memory) and volume caps (disk), rounded up. Reported even when a budget axis is unlimited.",
   }),
   free: Schema.Struct({
     cpuMillis: Schema.NullOr(Schema.Int),
@@ -525,7 +518,7 @@ export const OrganisationUsage = Schema.Struct({
 }).annotate({
   identifier: "OrganisationUsage",
   description:
-    "Current budget holds for one organisation: what new starts and resource increases are admitted against.",
+    "Active resource reservations for an organisation used to admit new starts and limit increases.",
 });
 export type OrganisationUsage = typeof OrganisationUsage.Type;
 
@@ -544,7 +537,10 @@ export const MetricSample = Schema.Struct({
   txBytesTotal: Count,
   readBytesTotal: Count,
   writtenBytesTotal: Count,
-}).annotate({ identifier: "MetricSample", description: "One sample of the live hour." });
+}).annotate({
+  identifier: "MetricSample",
+  description: "High-resolution metric sample from the last hour.",
+});
 export type MetricSample = typeof MetricSample.Type;
 
 export const MetricRollup = Schema.Struct({
@@ -555,14 +551,20 @@ export const MetricRollup = Schema.Struct({
   txBytes: Count,
   readBytes: Count,
   writtenBytes: Count,
-}).annotate({ identifier: "MetricRollup", description: "One minute, kept for 7 days." });
+}).annotate({
+  identifier: "MetricRollup",
+  description: "Per-minute metric rollup retained for 7 days.",
+});
 export type MetricRollup = typeof MetricRollup.Type;
 
 export const UnitMetrics = Schema.Struct({
   unitId: Ids.UnitId,
   samples: Schema.Array(MetricSample),
   rollups: Schema.Array(MetricRollup),
-}).annotate({ identifier: "UnitMetrics", description: "Oldest first." });
+}).annotate({
+  identifier: "UnitMetrics",
+  description: "Unit resource metrics ordered oldest first.",
+});
 export type UnitMetrics = typeof UnitMetrics.Type;
 
 export const UnitMetricsSnapshot = Schema.Struct({

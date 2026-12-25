@@ -3,7 +3,7 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 
 const DOM_ENVIRONMENT_PACKAGE = /^(?:jsdom|happy-dom)(?:\/|$)/u;
 const MESSAGE =
-  "Select test environments in Vitest project configuration instead of a per-file pragma or a DOM emulator import. Panel hook tests are *.dom.test.{ts,tsx}, run by the `dom` project.";
+  "Do not use a DOM emulator or a per-file test environment. Test views with HtmlPlay, and what needs a real page with Playwright.";
 
 export const noDomTestEnvironment = defineRule({
   meta: {

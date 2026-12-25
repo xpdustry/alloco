@@ -38,7 +38,6 @@
   }
 }
 
-/* The phone's dock (navigation/Dock.tsx): a pill of destinations and Jump beside it. */
 [data-phone-dock] {
   position: fixed;
   pointer-events: none;

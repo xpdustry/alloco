@@ -1,4 +1,5 @@
 import type { Access, Events } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
 import type * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -6,20 +7,21 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type { SqlClient, SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
-import { EventBus } from "#events/EventBus.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
-import type { Invalid, StoreFailure, WithoutSqlError, NotFound } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
+import type { Invalid, StoreFailure, WithoutSqlError, NotFound } from "#store/StoreErrors.ts";
+import type { Tx } from "#store/WriteSql.ts";
 
-import type { Forbidden, GrantCeilingExceeded, Unauthenticated } from "./Errors.ts";
-import * as Policy from "./Policy.ts";
+import type { Forbidden, GrantCeilingExceeded, Unauthenticated } from "./AccessErrors.ts";
+import * as Policy from "./AccessPolicy.ts";
+import type { ActionTargets, SystemAction } from "./ActionTargets.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
-import * as References from "./References.ts";
-import type { ActionTargets, SystemAction } from "./Targets.ts";
+import * as References from "./ResourceVisibility.ts";
 
-export { type Check, type RecordedCheck, recorded, type Viewer } from "./Policy.ts";
+export { type Check, type RecordedCheck, recorded, type Viewer } from "./AccessPolicy.ts";
 
 const proof: unique symbol = Symbol("alloco/access/Authorized");
 
@@ -67,7 +69,7 @@ type Prove = <A extends Access.Action>(
 ) => Effect.Effect<
   Option.Option<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>>,
   SqlError.SqlError,
-  SqlClient.SqlClient
+  ReadSql
 >;
 
 interface Watched<A> extends Seen<A> {
@@ -86,10 +88,6 @@ export type ReadFailure<E = never> =
   | StoreFailure;
 
 interface Shape {
-  /**
-   * Authorizes and executes `body` in one write transaction so standing and grants cannot change
-   * between check and mutation. A token runs only what both it and its owner hold.
-   */
   readonly run: <A extends Access.Action, R, E>(
     principal: PrincipalLoader.Principal,
     action: A,
@@ -97,16 +95,18 @@ interface Shape {
     body: Body<A, R, E>,
     options?: RunOptions,
   ) => Effect.Effect<R, RunFailure<E>>;
-  /**
-   * As `run`, for a call that takes different rights by what is stored: `needs` reads it in the
-   * same transaction, all of them are refused at once, and the first is what the proof is for.
-   * `needs` runs before anything is allowed: it must not fail, nor name what the viewer may not read.
-   */
+  readonly runRecorded: <R, E>(
+    principal: PrincipalLoader.Principal,
+    checks: Arr.NonEmptyReadonlyArray<Policy.Check | Policy.RecordedCheck>,
+    body: (
+      proof: Authorized<Access.Action, Access.Targets, PrincipalLoader.Caller>,
+    ) => Effect.Effect<Mutation<R>, E, Tx>,
+  ) => Effect.Effect<R, RunFailure<E>>;
   readonly runNeeding: <A extends Access.Action, R, E>(
     principal: PrincipalLoader.Principal,
     needs: (
       viewer: Policy.Viewer,
-    ) => Effect.Effect<Arr.NonEmptyReadonlyArray<Need<A>>, SqlError.SqlError, SqlClient.SqlClient>,
+    ) => Effect.Effect<Arr.NonEmptyReadonlyArray<Need<A>>, SqlError.SqlError, ReadSql>,
     body: Body<A, R, E>,
   ) => Effect.Effect<R, RunFailure<E>>;
   /** Authorizes a call before external side effects run, returning a proof for `record`. */
@@ -135,9 +135,7 @@ interface Shape {
     reason: string,
     action: A,
     targets: T,
-    body: (
-      proof: Authorized<A, T, PrincipalLoader.System>,
-    ) => Effect.Effect<Mutation<R>, E, SqlClient.SqlClient>,
+    body: (proof: Authorized<A, T, PrincipalLoader.System>) => Effect.Effect<Mutation<R>, E, Tx>,
   ) => Effect.Effect<R, WithoutSqlError<E> | CommitFailure>;
   /** Evaluates wire-supplied checks in a single read snapshot without mutating state. */
   readonly evaluate: (
@@ -161,7 +159,7 @@ interface Shape {
   /** Reads in one snapshot. */
   readonly read: <A, E>(
     principal: PrincipalLoader.Principal,
-    body: (viewer: Policy.Viewer) => Effect.Effect<A, E, SqlClient.SqlClient>,
+    body: (viewer: Policy.Viewer) => Effect.Effect<A, E, ReadSql>,
   ) => Effect.Effect<Seen<A>, ReadFailure<E>>;
   /**
    * Reads a stream's standing in one snapshot, and says when its credential ends. A stream that
@@ -169,16 +167,15 @@ interface Shape {
    */
   readonly watch: <A, E>(
     principal: PrincipalLoader.Principal,
-    body: (viewer: Policy.Viewer, prove: Prove) => Effect.Effect<A, E, SqlClient.SqlClient>,
+    body: (viewer: Policy.Viewer, prove: Prove) => Effect.Effect<A, E, ReadSql>,
   ) => Effect.Effect<Watched<A>, ReadFailure<E>>;
 }
 
 export class Authorizer extends Context.Service<Authorizer, Shape>()("alloco/access/Authorizer") {}
 
-/** Write-transaction callback restricted to `SqlClient` so no external I/O runs while holding the SQLite write lock. */
 type Body<A extends Access.Action, R, E> = (
   proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
-) => Effect.Effect<Mutation<R>, E, SqlClient.SqlClient>;
+) => Effect.Effect<Mutation<R>, E, Tx>;
 
 const mint = <A extends string, T, Who extends PrincipalLoader.Actor>(
   actor: Who,
@@ -251,6 +248,17 @@ const make = Effect.gen(function* () {
   const run: Shape["run"] = (principal, action, targets, body, options = {}) =>
     commits.commit(attempt(principal, action, targets, body, options));
 
+  const runRecorded: Shape["runRecorded"] = (principal, checks, body) =>
+    commits.commit(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const loaded = yield* PrincipalLoader.loadSubject(principal, now);
+        yield* decided(loaded, now, checks);
+        const [{ action, targets }] = checks;
+        return yield* body(mint(loaded.actor, action, targets));
+      }),
+    );
+
   const runNeeding: Shape["runNeeding"] = (principal, needs, body) =>
     commits.commit(
       Effect.gen(function* () {
@@ -273,7 +281,7 @@ const make = Effect.gen(function* () {
 
   const readAs = <A, E>(
     principal: PrincipalLoader.Principal,
-    body: (loaded: PrincipalLoader.Loaded, now: number) => Effect.Effect<A, E, SqlClient.SqlClient>,
+    body: (loaded: PrincipalLoader.Loaded, now: number) => Effect.Effect<A, E, ReadSql>,
   ) =>
     // The clock is read in the snapshot: a credential expiring while it waits for one is expired.
     readDb.snapshotRead(
@@ -341,6 +349,7 @@ const make = Effect.gen(function* () {
 
   return Authorizer.of({
     run,
+    runRecorded,
     runNeeding,
     authorize,
     vouch,

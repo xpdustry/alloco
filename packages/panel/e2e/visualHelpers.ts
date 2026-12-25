@@ -87,7 +87,6 @@ export const assertSurfaceConsistency = async (page: Page, label: string) => {
   await checkCompactControls(page);
   const surface = await page.evaluate(() => {
     const mobile = window.matchMedia("(max-width: 767px)").matches;
-    const coarse = window.matchMedia("(pointer: coarse)").matches;
     const inset = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]');
     const insetBg = inset === null ? "" : getComputedStyle(inset).backgroundColor;
     const pageRoot = document.querySelector<HTMLElement>("[data-panel-page]");
@@ -111,19 +110,12 @@ export const assertSurfaceConsistency = async (page: Page, label: string) => {
             : [];
         })
       : [];
-    const visibleIdleTouchScrollbars = coarse
-      ? [...document.querySelectorAll<HTMLElement>('[data-slot="scroll-area-scrollbar"]')]
-          .filter((bar) => !bar.hasAttribute("data-scrolling"))
-          .map((bar) => Number.parseFloat(getComputedStyle(bar).opacity))
-          .filter((opacity) => opacity > 0.01)
-      : [];
-    return { mismatchedCards, mismatchedTableHeaders, visibleIdleTouchScrollbars };
+    return { mismatchedCards, mismatchedTableHeaders };
   });
   expect(surface.mismatchedCards, `${label}: card surface style`).toEqual([]);
   expect(surface.mismatchedTableHeaders, `${label}: mobile sticky table header surface`).toEqual(
     [],
   );
-  expect(surface.visibleIdleTouchScrollbars, `${label}: idle touch scrollbar opacity`).toEqual([]);
 };
 
 /** Portals sit outside main, so route checks alone cannot catch a broken form. */

@@ -15,11 +15,9 @@
 **/.alloco-data
 **/test-results
 **/playwright-report
-packages/panel/src/api/schema.d.ts*
 
-# Docker-only
+# Left out of the image
 **/*.test.ts
-**/*.test.tsx
 **/*.spec.ts
 packages/panel/e2e
 .git

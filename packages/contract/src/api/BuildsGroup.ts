@@ -1,15 +1,10 @@
-/**
- * Endpoint group for Git image builds, build logs, and cancellation. All request bodies and
- * queries are strict so unsupported fields (such as build arguments or secrets) are rejected
- * rather than silently dropped.
- */
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Builds from "../Builds.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
-import { acceptedWith, EngineRefusals, ProjectParams, Query, Refusals } from "./Endpoints.ts";
+import { acceptedWith, EngineRefusals, ProjectParams, Query, SharedRefusals } from "./Endpoints.ts";
 
 const BuildParams = { buildId: Ids.BuildId };
 
@@ -23,12 +18,12 @@ export class BuildsGroup extends HttpApiGroup.make("builds")
         deployable: Schema.optional(
           Query.flag.annotate({
             description:
-              "`true` lists only builds a server can run: succeeded, their image still on the node.",
+              "When `true`, returns only succeeded builds whose image is still available on the node.",
           }),
         ),
       },
       success: Builds.BuildList,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("createBuild", "/projects/:projectId/builds", {
       params: ProjectParams,
@@ -39,18 +34,18 @@ export class BuildsGroup extends HttpApiGroup.make("builds")
     HttpApiEndpoint.get("getBuild", "/builds/:buildId", {
       params: BuildParams,
       success: Builds.BuildSnapshot,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("readBuildLog", "/builds/:buildId/log", {
       params: BuildParams,
       query: { after: Schema.optional(Query.seq), epoch: Schema.optional(Builds.BuildLogEpoch) },
       success: Builds.BuildLog,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("cancelBuild", "/builds/:buildId/cancel", {
       params: BuildParams,
       success: Builds.Build,
-      error: Refusals,
+      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

@@ -15,6 +15,8 @@
  * alerts in a trigger (migration 0032), by whichever path.
  */
 import { Ids } from "@alloco/contract";
+import * as Background from "@alloco/core/fibers/Background.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -24,14 +26,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import { SqlClient, type Statement } from "effect/sql";
+import { type Statement } from "effect/sql";
 
-import * as Background from "#fibers/Background.ts";
-import * as Loops from "#fibers/Loops.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import * as Alerts from "./Alerts.ts";
+import * as Alerts from "./AlertService.ts";
 
 const EVERY = Duration.minutes(10);
 const WARN_WITHIN = Duration.toMillis(Duration.days(7));
@@ -72,7 +74,7 @@ const summaryOf = (token: Watched, now: number) =>
  * lived longer than it, among those `which` picks (over `token t`).
  */
 const watched = (now: number, which: Statement.Fragment) =>
-  SqlClient.SqlClient.use(
+  ReadSql.use(
     (sql) => sql`
       SELECT t.id, t.person_id, t.name, t.expires_at, t.expiry_warned_for, t.expiry_lapsed_for
       FROM token t
@@ -90,7 +92,7 @@ const watched = (now: number, which: Statement.Fragment) =>
  * or not, and warns afresh: its owner is told of the date that now stands.
  */
 const raiseFor = Effect.fn("TokenExpiry.raiseFor")(function* (token: Watched, now: number) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const scope = `person:${token.person_id}` as const;
   const subject = `token:${token.id}`;
   const detail = detailOf(token);
@@ -134,7 +136,7 @@ const settleWarnings = Effect.fn("TokenExpiry.settleWarnings")(function* (
   now: number,
   which: Statement.Fragment,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const stale = yield* sql`
       SELECT a.subject FROM alert a
       WHERE a.kind = ${EXPIRING} AND a.resolved_at IS NULL AND ${which} AND NOT EXISTS (
@@ -186,7 +188,7 @@ const make = Effect.gen(function* () {
   const pass: Shape["pass"] = commits
     .commit(
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
+        const sql = yield* ReadSql;
         const now = yield* Clock.currentTimeMillis;
         return { result: undefined, events: yield* settle(now, sql`1 = 1`, sql`1 = 1`) };
       }),
@@ -196,7 +198,7 @@ const make = Effect.gen(function* () {
   const settleToken: Shape["settleToken"] = (token) =>
     commits.commit(
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
+        const sql = yield* ReadSql;
         const now = yield* Clock.currentTimeMillis;
         const events = yield* settle(
           now,

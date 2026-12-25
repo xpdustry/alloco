@@ -5,12 +5,12 @@
  */
 import * as NodeFS from "node:fs";
 
+import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
-import * as HostLayer from "#host/Host.ts";
 import * as Preflight from "#store/Preflight.ts";
 import * as TestStore from "#store/TestStore.ts";
 

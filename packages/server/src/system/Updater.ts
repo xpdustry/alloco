@@ -4,10 +4,10 @@
  *
  * Every node container is constructed solely from `launch.json` and an image ID (`nodeSpec`), so
  * rollback recreates the previous node without relying on the old container still existing.
- * Stages are recorded only after their postcondition is observed (`done` after `/v1/readyz` stays
+ * Stages are recorded only after their postcondition is observed (`done` after `/v1/ready` stays
  * healthy for the settle window; `rolled_back` after the previous node answers ready).
  *
- * | stage               | invariant                                                | `alloco update resume` (`run` without a target does the same)           |
+ * | stage               | invariant                                                | `alloco-node update resume` (`run` without a target does the same)           |
  * | ------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------- |
  * | none                | no update recorded                                       | refuses: a target starts one                                           |
  * | `running`, no copy  | old node runs or is parked as `alloco-old`; only the     | stops old node, copies store and settings, then continues below        |
@@ -24,6 +24,10 @@
 import * as NodeUtil from "node:util";
 
 import { FileMode, Ids } from "@alloco/contract";
+import { Logger } from "@alloco/core/observability/Logger.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -32,10 +36,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { ImageId, SelfContainers } from "#engine/SelfContainers.ts";
-import { Host } from "#host/Host.ts";
-import { Logger } from "#observability/Logger.ts";
-import * as Offline from "#store/Offline.ts";
+import * as OfflineStore from "#store/OfflineStore.ts";
 
 import * as InstallSettings from "./InstallSettings.ts";
 import * as ResumeCommand from "./ResumeCommand.ts";
@@ -51,6 +52,7 @@ import {
   type NodeImage,
   nodeSpec,
   OLD_NAME,
+  otherNode,
   parkContainer,
   probeReady,
   type ReadyAnswer,
@@ -128,7 +130,7 @@ const advance = Effect.fn("Updater.advance")(function* (run: Run, next: Record) 
 
 const busyWith = Effect.fn("Updater.busyWith")(function* (dataDir: string) {
   const path = yield* Path.Path;
-  const unfinished = yield* Offline.unfinishedOperations(path.join(dataDir, DATABASE));
+  const unfinished = yield* OfflineStore.unfinishedOperations(path.join(dataDir, DATABASE));
   if (unfinished.length === 0) return undefined;
   const named = unfinished.map(
     (operation) => `${operation.id} (${operation.kind}, ${operation.state})`,
@@ -178,6 +180,8 @@ const releaseImage = Effect.fn("Updater.releaseImage")(function* (ref: string) {
 
 const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target: Target) {
   const containers = yield* SelfContainers;
+  const path = yield* Path.Path;
+  yield* releaseImage(target.image);
   const image = yield* containers.inspectImage(target.image);
   if (Option.isNone(image)) {
     return yield* UpdateRefused.make({
@@ -192,9 +196,11 @@ const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target:
   const old = yield* containers.inspect(options.container);
   if (Option.isNone(old) || !old.value.running) {
     return yield* UpdateRefused.make({
-      detail: `Container ${options.container} is not running. Run \`docker start ${options.container}\` before updating.`,
+      detail: `Container ${options.container} is not running. Run \`alloco-node start ${options.container}\` before updating.`,
     });
   }
+  const other = otherNode(old.value, path.resolve(options.dataDir));
+  if (other !== undefined) return yield* UpdateRefused.make({ detail: other });
   const oldImage = decodeImageId(old.value.imageId);
   if (Option.isNone(oldImage)) {
     return yield* UpdateRefused.make({
@@ -277,7 +283,7 @@ const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Reco
       const busy = yield* busyWith(run.dataDir);
       if (busy !== undefined) return yield* refuse("handover", busy);
       const database = path.join(run.dataDir, DATABASE);
-      yield* Offline.checkpoint(database);
+      yield* OfflineStore.checkpoint(database);
       const backup = {
         database: yield* copyDurably(database, run.dataDir, UpdateRecord.DATABASE_COPY),
         settings: yield* copyDurably(record.settingsFile, run.dataDir, UpdateRecord.SETTINGS_COPY),
@@ -306,7 +312,7 @@ const ensureNode = Effect.fn("Updater.ensureNode")(function* (
     if (found.value.labels[UPDATE_LABEL] === ticket) return yield* containers.start(found.value.id);
     return yield* refuse(
       "start",
-      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: remove it (docker rm --force ${found.value.id}), then run \`alloco update resume\``,
+      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: run \`alloco-node stop ${run.settings.name}\` and \`alloco-node remove ${run.settings.name}\`, then run \`alloco-node update resume\``,
     );
   }
   const id = yield* containers.create(
@@ -319,8 +325,8 @@ const ensureNode = Effect.fn("Updater.ensureNode")(function* (
 const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 
 /**
- * Checks whether the started container exited or crash-looped; Docker resets `restartCount` on
- * manual starts, so any nonzero count means startup failed.
+ * Checks whether the started container exited or crash-looped. A start resets `restartCount`, so
+ * any nonzero count means startup failed.
  */
 const exited = Effect.fn("Updater.exited")(function* (run: Run) {
   const containers = yield* SelfContainers;
@@ -381,7 +387,7 @@ const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
   const what = record.kind === "restart" ? "The restarted node" : record.to.version;
   return yield* refuse(
     "check",
-    `${what} failed to start: ${failed}. Read its log: docker logs ${FAILED_NAME}`,
+    `${what} failed to start: ${failed}. Read its log: alloco-node logs ${FAILED_NAME}`,
   );
 });
 
@@ -399,10 +405,7 @@ const dropDatabaseCopy = Effect.fn("Updater.dropDatabaseCopy")(function* (run: R
   yield* dropSidecars(run.dataDir, UpdateRecord.DATABASE_COPY);
 });
 
-/**
- * Restores `restartPolicy` to `always` in case external host tooling changed it mid-update.
- * Docker rejects policy changes between restarts; any failure is logged and retried on the next run.
- */
+/** Someone on the host may have changed the policy during the update. */
 const restartAlways = Effect.fn("Updater.restartAlways")(function* (run: Run) {
   const containers = yield* SelfContainers;
   const node = yield* atName(run);
@@ -414,7 +417,7 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
   yield* restartAlways(run).pipe(
     Effect.catch((error) =>
       Effect.logWarning(
-        `Container ${run.settings.name} may not restart automatically: ${error.message}. Run \`docker update --restart always ${run.settings.name}\``,
+        `Container ${run.settings.name} may not restart automatically: ${error.message}. Run \`alloco-node start ${run.settings.name}\``,
       ),
     ),
   );
@@ -436,10 +439,7 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
  * durable, so a rollback restores the previous images with the rest of the settings.
  */
 const releaseSettings = Effect.fn("Updater.releaseSettings")(function* (run: Run, record: Record) {
-  const settings = InstallSettings.withReleaseImages(
-    InstallSettings.migrateManagedBind(run.settings),
-    record.to,
-  );
+  const settings = InstallSettings.withReleaseImages(run.settings, record.to);
   if (NodeUtil.isDeepStrictEqual(settings, run.settings)) return run;
   const host = yield* Host;
   const path = yield* Path.Path;
@@ -479,7 +479,7 @@ const previousImage = Effect.fn("Updater.previousImage")(function* (record: Reco
   }
   return yield* refuse(
     "previous",
-    `the previous image ${imageId} is gone from this node: load or pull it again (docker pull ${image}), then run \`alloco update resume\``,
+    `the previous image ${imageId} is gone from this node: pull it again (ctr -n alloco images pull ${image}), then run \`alloco-node update resume\``,
   );
 });
 
@@ -497,7 +497,7 @@ const revive = Effect.fn("Updater.revive")(function* (run: Run, record: Record) 
   if (failed !== undefined) {
     return yield* refuse(
       "previous",
-      `The previous release is not ready: ${failed}. Run \`docker logs ${settings.name}\`, then \`alloco update resume\``,
+      `The previous release is not ready: ${failed}. Run \`alloco-node logs ${settings.name}\`, then \`alloco-node update resume\``,
     );
   }
   const rolledBack = yield* advance(run, { ...record, stage: "rolled_back" });
@@ -601,7 +601,13 @@ const runOf = Effect.fn("Updater.runOf")(function* (
       (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
       () => readSettings(path.join(options.dataDir, UpdateRecord.SETTINGS_COPY)),
     ),
-    failedAs("settings"),
+    Effect.catchTags({
+      NodeRunsOnDocker: ({ message }) => UpdateRefused.make({ detail: message }),
+    }),
+    Effect.catchIf(
+      (error) => error._tag !== "UpdateRefused",
+      (error) => failedAs("settings")(Effect.fail(error)),
+    ),
   );
   const run: Run = {
     dataDir: options.dataDir,
@@ -631,9 +637,8 @@ const refuseElsewhere = Effect.fn("Updater.refuseElsewhere")(function* (
   const { settingsFile } = record;
   if (path.resolve(path.dirname(settingsFile)) === path.resolve(dataDir)) return;
   if (yield* fs.exists(settingsFile)) return;
-  const resume = yield* ResumeCommand.of(dataDir, record);
   return yield* UpdateRefused.make({
-    detail: `Update ${record.updateId} cannot find the recorded settings at ${settingsFile}. Nothing changed. Resume with the original mounts: \`${resume}\``,
+    detail: `Update ${record.updateId} cannot find the recorded settings at ${settingsFile}. Nothing changed. Resume with the original directories: \`${ResumeCommand.of(record)}\``,
   });
 });
 
@@ -644,7 +649,6 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
     const record = found.value;
     const finished = UpdateRecord.isFinal(record.stage);
     if (!finished) yield* refuseElsewhere(options.dataDir, record);
-    // A prior update may have run inside a container with a different data mount.
     const current = yield* runOf(
       options,
       finished ? options.settingsFile : record.settingsFile,
@@ -653,7 +657,7 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
     if (!finished) {
       if (options.target !== undefined && !sameTarget(record, options.target)) {
         return yield* UpdateRefused.make({
-          detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco update resume\` to finish it first.`,
+          detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco-node update resume\` to finish it first.`,
         });
       }
       return yield* forward(current, record);

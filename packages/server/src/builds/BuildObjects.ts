@@ -1,36 +1,50 @@
 import { Ids } from "@alloco/contract";
+import { EngineConflict } from "@alloco/runtime/engine/EngineErrors.ts";
+import {
+  type ContainerSummary,
+  type EngineShape,
+  NetworkId,
+} from "@alloco/runtime/engine/EngineTypes.ts";
+import { Label, type Labels, objectName } from "@alloco/runtime/engine/Labels.ts";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import { EngineConflict } from "#engine/Errors.ts";
-import { Label, type Labels, objectName } from "#engine/Labels.ts";
-import type { ContainerSummary, EngineShape } from "#engine/Objects.ts";
+import { AddressPool, buildsSubnet } from "#catalog/AddressPool.ts";
+import type { CommitCoordinator } from "#store/Commit.ts";
 import type { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 import type { BuildDisks } from "./BuildDisks.ts";
-import { IMAGE_REPOSITORY } from "./BuildKit.ts";
+import { IMAGE_REPOSITORY, imageTag } from "./BuildKit.ts";
 import * as BuildRows from "./BuildRows.ts";
 
 export const networkName = (installation: string) => objectName(installation, "builds");
 
 /**
- * Ensures the dedicated builds bridge exists (isolated from project bridges). Docker names networks
- * engine-wide, so a create conflict counts only when the network by that name is this
- * installation's: builds never join a bridge someone else made.
+ * Ensures the dedicated builds bridge exists (isolated from project bridges). A create conflict
+ * counts only when the network by that name is this installation's: builds never join a bridge
+ * someone else made.
  */
 export const ensureNetwork = Effect.fn("BuildObjects.ensureNetwork")(function* (
   engine: EngineShape,
 ) {
   const name = networkName(engine.installation);
+  const pool = yield* AddressPool;
+  const subnet = buildsSubnet(pool);
   const ours = Effect.map(engine.listNetworks({ [Label.kind]: "build-network" }), (found) =>
     Arr.some(found, (network) => network.name === name),
   );
-  if (yield* ours) return name;
-  yield* engine.createNetwork({ name, kind: "build-network" }).pipe(
+  const existing = yield* Effect.option(engine.inspectNetwork(NetworkId.make(name)));
+  if (Option.exists(existing, ({ subnets }) => subnets.includes(subnet)) && (yield* ours)) {
+    return name;
+  }
+  // The address pool moved, and backups may reach whatever is outside the new one.
+  if (yield* ours) yield* engine.removeNetwork(NetworkId.make(name));
+  yield* engine.createNetwork({ name, kind: "build-network", subnet }).pipe(
     Effect.catchTags({
       EngineConflict: (conflict) =>
         Effect.flatMap(ours, (raced) =>
@@ -102,7 +116,7 @@ const StateRow = Schema.Struct({ state: Schema.String });
 const isOperationId = Schema.is(Ids.OperationId);
 
 const stillOpen = (operation: Ids.OperationId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT state FROM operation WHERE id = ${operation}`.pipe(
       Rows.oneOption(StateRow),
       Effect.map(
@@ -146,6 +160,30 @@ export const sweepImages = Effect.fn("BuildObjects.sweepImages")(function* (
       ),
     { concurrency: 1, discard: true },
   );
+});
+
+/**
+ * Marks builds whose image the engine no longer has, so they are not offered for deployment. The
+ * builds are read before the images are listed: a build that succeeds in between is left alone.
+ */
+export const markLostImages = Effect.fn("BuildObjects.markLostImages")(function* (
+  engine: EngineShape,
+  readDb: ReadDb["Service"],
+  commits: CommitCoordinator["Service"],
+) {
+  const offered = yield* readDb.read(BuildRows.offered);
+  if (offered.length === 0) return;
+  const tags = yield* engine.listImageTags(IMAGE_REPOSITORY);
+  const untagged = Arr.filter(offered, ({ id }) => !tags.includes(imageTag(id)));
+  if (untagged.length === 0) return;
+  const images = yield* engine.listImages;
+  // The node runs from an image in this store, so a list without any image is wrong.
+  if (images.length === 0) return;
+  const present = new Set(Arr.map(images, ({ id }) => id));
+  const lost = Arr.filter(untagged, (build) => !present.has(build.image_id));
+  if (lost.length === 0) return;
+  const now = yield* Clock.currentTimeMillis;
+  yield* commits.commit(BuildRows.markRemoved(lost, now));
 });
 
 /** Sweeps orphaned build containers, unwanted build images, then disks no build or project uses. */

@@ -1,5 +1,9 @@
-import { Access, FileMode } from "@alloco/contract";
-import { ShortIds } from "@alloco/contract/pure";
+import { Access, FileMode, ShortIds } from "@alloco/contract";
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as HostLayer from "@alloco/runtime/host/Host.ts";
+import { HostFsError, QuotaUnavailable } from "@alloco/runtime/host/HostErrors.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -7,25 +11,21 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import * as Credentials from "#access/Credentials.ts";
+import * as Credentials from "#access/CredentialSecrets.ts";
 import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
-import { ContainerId } from "#engine/Objects.ts";
-import { ImageId } from "#engine/SelfContainers.ts";
-import { HostFsError, QuotaUnavailable } from "#host/Errors.ts";
-import { Host } from "#host/Host.ts";
-import * as HostLayer from "#host/Host.ts";
-import { storageHeadroom } from "#lifecycle/NodeProbe.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as IdCounter from "#store/IdCounter.ts";
-import * as Offline from "#store/Offline.ts";
+import * as OfflineStore from "#store/OfflineStore.ts";
 import * as Preflight from "#store/Preflight.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import { UPGRADE_FLOOR } from "#store/Schema.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as BootGuard from "./BootGuard.ts";
 import * as Doctor from "./Doctor.ts";
+import { storageHeadroom } from "./HostChecks.ts";
 import * as Recovery from "./Recovery.ts";
 import { PERSON_ID, seeded, sessionsOpen, USERNAME, withDatabase, yields } from "./TestRecovery.ts";
 import { holdUpdaterLock, sha256Of } from "./UpdateParts.ts";
@@ -94,7 +94,7 @@ describe("recover reset-password", () => {
         yield* yields(sessionsOpen(dataDir), 0);
         const verified = yield* withDatabase(
           dataDir,
-          SqlClient.SqlClient.use((sql) =>
+          ReadSql.use((sql) =>
             Effect.gen(function* () {
               const [person] = yield* sql`
             SELECT password_hash, disabled_at FROM person WHERE id = ${PERSON_ID}
@@ -184,7 +184,7 @@ describe("recover restore-db", () => {
   const changeSinceBackup = (dataDir: string) =>
     withDatabase(
       dataDir,
-      SqlClient.SqlClient.use((sql) => sql`UPDATE person SET username = 'changed'`),
+      WriteSql.use((sql) => sql`UPDATE person SET username = 'changed'`),
     );
 
   it.effect("replaces alloco.db with a vetted backup, keeping the database it replaced", () =>
@@ -214,9 +214,7 @@ describe("recover restore-db", () => {
       yield* yields(fs.exists(restored.previous ?? ""), true);
       const names = yield* withDatabase(
         dataDir,
-        SqlClient.SqlClient.use(
-          (sql) => sql<{ readonly username: string }>`SELECT username FROM person`,
-        ),
+        ReadSql.use((sql) => sql<{ readonly username: string }>`SELECT username FROM person`),
       );
       assert.deepStrictEqual(names, [{ username: USERNAME }]);
     }).pipe(Effect.scoped, Effect.provide(platform)),
@@ -238,11 +236,9 @@ describe("recover restore-db", () => {
       // Seeded stores share one template's installation: this one is its own.
       yield* withDatabase(
         fresh.dataDir,
-        SqlClient.SqlClient.use(
-          (sql) => sql`UPDATE installation SET id = 'ins_00000000000000000000000002'`,
-        ),
+        WriteSql.use((sql) => sql`UPDATE installation SET id = 'ins_00000000000000000000000002'`),
       );
-      yield* Offline.checkpoint(`${fresh.dataDir}/alloco.db`);
+      yield* OfflineStore.checkpoint(`${fresh.dataDir}/alloco.db`);
       const freshInstallation = yield* Preflight.check({
         dataDir: fresh.dataDir,
         depth: "quick",
@@ -583,9 +579,9 @@ describe("recover restore-db", () => {
       const volumesDir = `${dataDir}/volumes`;
       const installation = yield* withDatabase(
         dataDir,
-        SqlClient.SqlClient.use(
-          (sql) => sql<{ readonly id: string }>`SELECT id FROM installation`,
-        ).pipe(Effect.map(([row]) => row?.id ?? "")),
+        ReadSql.use((sql) => sql<{ readonly id: string }>`SELECT id FROM installation`).pipe(
+          Effect.map(([row]) => row?.id ?? ""),
+        ),
       );
       const salt = IdCounter.saltOf(installation);
       const restore = Recovery.restoreDatabase({
@@ -610,7 +606,7 @@ describe("recover restore-db", () => {
       const again = yield* restore;
       assert.isAtLeast(again.idCounter, 7002 + IdCounter.GAP);
       assert.isBelow(again.idCounter, 7002 + 2 * IdCounter.GAP);
-      // Docker is the next boot's to look at: marked, so a boot that cannot look adds nothing more.
+      // The engine is the next boot's to look at: marked, so a boot that cannot look adds nothing more.
       const reserved = yield* IdCounter.readReserved(`${dataDir}/${IdCounter.FILE}`);
       assert.deepStrictEqual(reserved, { reserved: again.idCounter, unchecked: true });
       assert.isTrue(again.idCounterChecked);
@@ -675,7 +671,7 @@ describe("recover restore-db", () => {
       const next = withDatabase(dataDir, VolumeQuota.nextQuotaProject);
       const buildQuotas = withDatabase(
         dataDir,
-        SqlClient.SqlClient.use(
+        ReadSql.use(
           (sql) => sql`SELECT owner_id, quota_project_id FROM build_quota ORDER BY owner_id`,
         ),
       );
@@ -716,9 +712,9 @@ describe("recover restore-db", () => {
       // the first of them runs again.
       const older = `${backupsDir}/older.db`;
       yield* fs.copyFile(`${backupsDir}/${backupId}.db`, older);
-      yield* Offline.transact(
+      yield* OfflineStore.transact(
         older,
-        SqlClient.SqlClient.use(
+        WriteSql.use(
           (sql) =>
             sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${UPGRADE_FLOOR.schema}`,
         ),
@@ -740,7 +736,7 @@ describe("recover restore-db", () => {
       const { dataDir, backupsDir, backupId } = yield* seeded;
       const revokedSince = withDatabase(
         dataDir,
-        SqlClient.SqlClient.use((sql) => sql`UPDATE session SET revoked_at = 1`),
+        WriteSql.use((sql) => sql`UPDATE session SET revoked_at = 1`),
       );
       const restore = (revokeCredentials: boolean) =>
         Recovery.restoreDatabase({
@@ -761,9 +757,7 @@ describe("recover restore-db", () => {
       yield* yields(sessionsOpen(dataDir), 0);
       const history = yield* withDatabase(
         dataDir,
-        SqlClient.SqlClient.use(
-          (sql) => sql<{ readonly verb: string }>`SELECT verb FROM history_entry`,
-        ),
+        ReadSql.use((sql) => sql<{ readonly verb: string }>`SELECT verb FROM history_entry`),
       );
       assert.deepInclude(history, { verb: "system.restore.credentialsRevoked" });
     }).pipe(Effect.scoped, Effect.provide(platform)),
@@ -875,7 +869,7 @@ describe("recover doctor", () => {
         ["update-unfinished", "key-mode"],
       );
       assert.include(report.problems[0]?.what, "upd-stuck stopped while running");
-      assert.include(report.problems[0]?.fix, "alloco update resume");
+      assert.include(report.problems[0]?.fix, "alloco-node update resume");
       assert.include(report.problems[1]?.what, "has mode 0640");
       assert.strictEqual(report.problems[1]?.fix, `chmod 0600 ${dataDir}/master.key`);
     }).pipe(Effect.scoped, Effect.provide(platform)),
@@ -912,7 +906,7 @@ describe("recover doctor", () => {
       const { dataDir, backupsDir } = yield* seeded;
       const empty = yield* TestStore.dataDir;
       yield* TestStore.boot(TestStore.database(empty))(Effect.void);
-      yield* Offline.checkpoint(`${empty}/alloco.db`);
+      yield* OfflineStore.checkpoint(`${empty}/alloco.db`);
       yield* fs.copyFile(`${empty}/alloco.db`, `${dataDir}/alloco.db`);
       const report = yield* Doctor.examine({ dataDir, backupsDir });
       assert.isFalse(report.database.sealed);

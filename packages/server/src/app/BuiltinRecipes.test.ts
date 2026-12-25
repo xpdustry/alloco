@@ -1,3 +1,4 @@
+import * as Logger from "@alloco/core/observability/Logger.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -6,9 +7,8 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { Recipes } from "#catalog/Recipes.ts";
 import { world } from "#catalog/TestCatalog.ts";
-import * as Logger from "#observability/Logger.ts";
+import { Recipes } from "#recipes/RecipeService.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BuiltinRecipes from "./BuiltinRecipes.ts";

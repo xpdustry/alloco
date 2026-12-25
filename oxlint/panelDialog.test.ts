@@ -1,40 +1,38 @@
+import { describe } from "vitest";
+
 import { panelDialog } from "./panelDialog.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
-const rule = ruleHarness(panelDialog, { filename: "fixture.tsx" });
-rule.invalid(
-  "catches a second way out beside an action",
-  "<><Button onClick={onClose}>Keep editing</Button><Button onClick={save}>Save</Button></>",
-  [/DialogCancel/u],
-);
-rule.invalid(
-  "sees through a condition",
-  "<div>{no ? <DialogCancel onClick={onClose} /> : <Button onClick={onClose}>{no}</Button>}<Button onClick={save} /></div>",
-);
-rule.invalid(
-  "sees an action that comes and goes",
-  "<><Button onClick={close} />{ok && <GatedButton />}</>",
-);
-rule.invalid(
-  "catches a surface that follows a value",
-  '<Dialog side={phone ? "center" : "right"} />',
-  [/one side/u],
-);
-rule.valid(
-  "permits a lone button that closes",
-  "<Dialog footer={<Button onClick={onClose}>Done</Button>} />",
-);
-rule.valid(
-  "permits a lone button beside words",
-  "<div><p>Saved</p><Button onClick={onClose}>Close</Button></div>",
-);
-rule.valid("permits an answer", "<><GatedButton /><Button onClick={onClose}>Done</Button></>");
-rule.valid(
-  "permits the shared way out",
-  "<><DialogCancel onClick={onClose} /><Button onClick={save} /></>",
-);
-rule.valid(
-  "permits a pane's close glyph",
-  '<><Button onClick={undo} /><Button size="icon" aria-label="Close" onClick={onClose} /></>',
-);
-rule.valid("permits a side handed down", '<Dialog side={side} title="Edit" />');
+const rule = ruleHarness(panelDialog, { filename: "packages/panel/src/server/Example.ts" });
+
+describe("alloco/panel-dialog", () => {
+  const save = `Button(h, { onPress: Message.ClickedSave(), children: ["Save"] })`;
+  const cancel = `Button(h, { onPress: Message.ClickedCancel(), children: ["Cancel"] })`;
+  rule.invalid(
+    "catches a raw cancel beside an action",
+    `Dialog(h, { footer: () => [${cancel}, ${save}] });`,
+    [/DialogCancel/u],
+  );
+  rule.invalid(
+    "sees through conditions",
+    `Dialog(h, { footer: () => [busy ? null : ${cancel}, ready && ${save}] });`,
+  );
+  rule.invalid(
+    "sees into a wrapper",
+    `Dialog(h, { footer: () => [h.div.class("flex").children(${cancel}, ${save})] });`,
+  );
+  rule.valid(
+    "allows the shared way out",
+    `Dialog(h, { footer: (dialog) => [DialogCancel(h, dialog), ${save}] });`,
+  );
+  rule.valid("allows a lone button", `Dialog(h, { footer: () => [${cancel}] });`);
+  rule.valid(
+    "allows an answer",
+    `Dialog(h, { footer: () => [Button(h, { onPress: Message.ClickedClose(), children: ["Done"] }), ${save}] });`,
+  );
+  rule.valid("leaves a page's own cancel alone", `h.div.children(${cancel}, ${save});`);
+  rule.valid(
+    "allows a pane's close glyph",
+    `Dialog(h, { footer: () => [Button(h, { size: "icon", onPress: Message.ClickedClose() }), ${save}] });`,
+  );
+});

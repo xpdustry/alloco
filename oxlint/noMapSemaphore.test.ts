@@ -3,7 +3,9 @@ import { describe } from "vitest";
 import { noMapSemaphore } from "./noMapSemaphore.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
-const rule = ruleHarness(noMapSemaphore, { filename: "packages/server/src/storage/Volumes.ts" });
+const rule = ruleHarness(noMapSemaphore, {
+  filename: "packages/server/src/storage/VolumeService.ts",
+});
 
 describe("alloco/no-map-semaphore", () => {
   rule.valid("allows a KeyedLock", "const locks = KeyedLock.make<Ids.VolumeId>();");

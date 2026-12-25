@@ -1,4 +1,4 @@
-import { Ids } from "@alloco/contract";
+import { type Access, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -6,23 +6,24 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
 import { type CommitFailure, CommitCoordinator } from "./Commit.ts";
-import { type SecretDecryptError, SecretNotFound, type StoreFailure } from "./Errors.ts";
 import { KeyRing } from "./KeyRing.ts";
 import { ReadDb } from "./ReadDb.ts";
+import { ReadSql } from "./ReadSql.ts";
 import * as Rows from "./Rows.ts";
+import { type SecretDecryptError, SecretNotFound, type StoreFailure } from "./StoreErrors.ts";
+import { WriteSql } from "./WriteSql.ts";
 
-export type SecretScope = "node" | `org:${Ids.OrgId}`;
+export type SecretScope = "node" | Access.OrgScope;
 
 interface Shape {
-  /** Seals `plaintext` into a new immutable `scv_` row inside the caller's write transaction. */
   readonly createVersion: (input: {
     readonly scope: SecretScope;
     readonly keyName: string;
     readonly plaintext: Redacted.Redacted<string>;
-  }) => Effect.Effect<Ids.SecretVersionId, SqlError.SqlError, SqlClient.SqlClient>;
+  }) => Effect.Effect<Ids.SecretVersionId, SqlError.SqlError, WriteSql>;
   readonly decryptVersion: (
     id: Ids.SecretVersionId,
   ) => Effect.Effect<Redacted.Redacted<string>, SecretNotFound | SecretDecryptError | StoreFailure>;
@@ -53,7 +54,7 @@ const make = Effect.gen(function* () {
 
   const createVersion: Shape["createVersion"] = Effect.fn("Secrets.createVersion")(
     function* (input) {
-      const sql = yield* SqlClient.SqlClient;
+      const sql = yield* WriteSql;
       const id = yield* Ids.make("scv");
       const now = yield* Clock.currentTimeMillis;
       const envelope = yield* keyRing.seal(
@@ -72,7 +73,7 @@ const make = Effect.gen(function* () {
   const decryptVersion: Shape["decryptVersion"] = Effect.fn("Secrets.decryptVersion")(
     function* (id) {
       const row = yield* readDb.read(
-        SqlClient.SqlClient.use(
+        ReadSql.use(
           (sql) => sql`SELECT scope, key_name, envelope FROM secret_version WHERE id = ${id}`,
         ).pipe(Rows.oneOr(SealedRow, () => SecretNotFound.make({ secretVersionId: id }))),
       );
@@ -84,7 +85,7 @@ const make = Effect.gen(function* () {
   );
 
   const purgeUnreferenced: Shape["purgeUnreferenced"] = commits.commit(
-    SqlClient.SqlClient.use((sql) =>
+    WriteSql.use((sql) =>
       Effect.flatMap(
         Clock.currentTimeMillis,
         (now) => sql`

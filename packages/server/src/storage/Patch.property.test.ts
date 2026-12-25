@@ -11,7 +11,7 @@ import * as JsoncParser from "jsonc-parser";
 import * as PropertiesFile from "properties-file";
 import * as Yaml from "yaml";
 
-import * as Patch from "./Patch.ts";
+import * as Patch from "./KeyPatchEngine.ts";
 import * as Codec from "./patch/Codec.ts";
 
 const SERVER_PROPERTIES = `#Minecraft server properties

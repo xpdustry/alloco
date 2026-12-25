@@ -1,5 +1,5 @@
 import { FileMode } from "@alloco/contract";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -8,9 +8,9 @@ import * as Path from "effect/Path";
 import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
-import { type KeyRingCorrupt, type PreflightProblem, StoreUnusable } from "./Errors.ts";
 import * as KeyFile from "./KeyFile.ts";
 import * as StoreSchema from "./Schema.ts";
+import { type KeyRingCorrupt, type PreflightProblem, StoreUnusable } from "./StoreErrors.ts";
 
 export const DATABASE = "alloco.db";
 /** Names the database in traces. Without it Tempo files every SQLite span under one shared
@@ -45,7 +45,7 @@ export const isSound = (inspection: Pick<Inspection, "integrity">) =>
 const RESTORE = "alloco recover restore-db --backup <id>";
 
 const restoreFix = (why: string) =>
-  `${why}: stop alloco, then \`${RESTORE}\` with the newest backup \`alloco recover doctor\` lists`;
+  `${why}: stop alloco, then run \`${RESTORE}\` with the newest valid backup listed by \`alloco recover doctor\``;
 
 const firstColumn = Schema.decodeUnknownEffect(
   Schema.Array(Schema.Tuple([Schema.Union([Schema.String, Schema.Finite])])),
@@ -182,8 +182,8 @@ export const vet = Effect.fn("Preflight.vet")(function* (options: {
   if (inspection.installationId === null) {
     problems.push({
       code: "database-not-alloco",
-      what: "the database holds no installation: it is not an alloco database",
-      fix: restoreFix("put an alloco database back"),
+      what: "the database does not contain an installation record: it is not an alloco database",
+      fix: restoreFix("restore a valid alloco database"),
     });
   }
   if (options.keyFile !== undefined && inspection.installationId !== null) {
@@ -208,34 +208,34 @@ const keyProblemOf = (error: KeyRingCorrupt, inspection: Inspection): Problem =>
   if (inspection.keyFingerprint === null) {
     return {
       code: "key-orphaned",
-      what: `${KEY_FILE} exists but the database records no key: the database is empty, truncated or was copied without its -wal`,
-      fix: restoreFix("put the database that key sealed back"),
+      what: `${KEY_FILE} exists, but the database has no recorded key fingerprint: it is empty, truncated, or missing its -wal file`,
+      fix: restoreFix("restore the database sealed by this key"),
     };
   }
   if (error.detail.startsWith("the staged key")) {
     return {
       code: "key-staged-unsafe",
       what: `${KEY_FILE} is missing, and ${error.detail}`,
-      fix: `put back the original ${KEY_FILE} (mode 0600), or make the staged key a private regular file (\`chmod 0600\`) so boot puts it in place`,
+      fix: `restore the original ${KEY_FILE} (mode 0600), or set the staged key to a private regular file (\`chmod 0600\`) so boot can install it`,
     };
   }
   return error.detail.startsWith("it is missing")
     ? {
         code: "key-missing",
-        what: `there is no ${KEY_FILE}, and the database was sealed with one`,
-        fix: `put back the original ${KEY_FILE} from where you keep it apart from the node (mode 0600); without it no secret opens`,
+        what: `${KEY_FILE} is missing, but the database is sealed with a key`,
+        fix: `restore the original ${KEY_FILE} from your off-node backup (mode 0600); secrets cannot be decrypted without it`,
       }
     : {
         code: "key-mismatch",
-        what: `${KEY_FILE} is not the key the database was sealed with (${error.detail})`,
-        fix: `put back the ${KEY_FILE} this database was sealed with, or \`${RESTORE}\` with a backup this key sealed`,
+        what: `${KEY_FILE} does not match the key that sealed this database (${error.detail})`,
+        fix: `restore the matching ${KEY_FILE}, or run \`${RESTORE}\` with a backup sealed by this key`,
       };
 };
 
 const ownUid = () => process.getuid?.();
 
 /**
- * False on Windows, where only the fake node runs (`pnpm dev`): `stat` reports synthetic 0666/0777
+ * False on Windows, where only the fake node runs (`bun run dev`): `stat` reports synthetic 0666/0777
  * modes, ACLs guard the user's temp directory, and Node cannot open a directory to fsync it.
  */
 // oxlint-disable-next-line alloco/no-global-process-runtime -- store/ cannot reach host/, and the platform never changes within a process.

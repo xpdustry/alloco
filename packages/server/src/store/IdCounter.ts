@@ -6,23 +6,23 @@
  * roll back while its block remained in use. Keeping the counter beside SQLite also means
  * that restoring or rolling back `alloco.db` leaves the counter intact.
  *
- * If Docker or a folder is unavailable during the scan, skip a range once and mark the
+ * If the engine or a folder is unavailable during the scan, skip a range once and mark the
  * reservation unchecked (e.g. `4195328 unchecked`). A restart loop during the same outage
  * must not spend another range on each boot. A complete scan clears the marker.
  */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- SHA-256 of the installation, synchronously, for the salt.
 import * as NodeCrypto from "node:crypto";
 
-import { FileMode, Ids } from "@alloco/contract";
-import { ShortIds } from "@alloco/contract/pure";
+import { FileMode, Ids, ShortIds } from "@alloco/contract";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Semaphore from "effect/Semaphore";
-import { SqlClient } from "effect/sql";
 
 import * as Preflight from "./Preflight.ts";
+import { ReadSql } from "./ReadSql.ts";
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
@@ -118,15 +118,13 @@ const PREFIXES: ReadonlySet<string> = new Set(Ids.prefixes);
 
 /** Every table with an `id` column: those `highestInDatabase` reads. */
 export const tablesWithId = Effect.fn("IdCounter.tablesWithId")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql.unsafe(`
+  const sql = yield* ReadSql;
+  const rows = yield* sql`
     SELECT m.name FROM sqlite_schema m, pragma_table_info(m.name) c
     WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND c.name = 'id'
-  `).values;
+  `.values;
   return Arr.flatMap(rows, ([table]) => (typeof table === "string" ? [table] : []));
 });
-
-const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 /**
  * One past the highest counter value of any row's own `id`: what the database committed. Read at
@@ -136,12 +134,12 @@ const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
 export const highestInDatabase = Effect.fn("IdCounter.highestInDatabase")(function* (
   salt: ShortIds.Salt,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const tables = yield* tablesWithId();
   let next = 0;
   for (const table of tables) {
     // The primary key's own index: no sort, no regex, a prefix check and the inverse per row.
-    const rows = yield* sql.unsafe(`SELECT id FROM ${quoted(table)}`).values;
+    const rows = yield* sql`SELECT id FROM ${sql(table)}`.values;
     for (const [id] of rows) {
       if (typeof id !== "string") continue;
       const cut = id.indexOf("_");
@@ -153,20 +151,19 @@ export const highestInDatabase = Effect.fn("IdCounter.highestInDatabase")(functi
   return next;
 });
 
-/** What the node sees of its IDs outside SQLite, as counter values. */
 export interface Sightings {
   /**
-   * From Docker objects carrying this installation's label, folder names and build tags. A folder
-   * or a tag names no installation, so any of these may be another's: `WINDOW` bounds them all.
+   * Counter values observed in container labels, directories, and build tags. Directories and
+   * tags do not carry an installation ID, so `WINDOW` bounds candidates to prevent foreign IDs
+   * from jumping the counter.
    */
   readonly seen: ReadonlyArray<number>;
-  /** Docker or a folder could not be read, or was not looked at: a whole-root rollback could go unseen. */
   readonly unchecked: boolean;
 }
 
 export const NOTHING_SEEN: Sightings = { seen: [], unchecked: false };
 
-/** What a process that reads neither Docker nor the folders saw: the gap, once, and the mark. */
+/** What a process that reads neither the engine nor the folders saw: the gap, once, and the mark. */
 export const NOT_LOOKED: Sightings = { seen: [], unchecked: true };
 
 export interface Decision {
@@ -255,12 +252,6 @@ export const settle = Effect.fn("IdCounter.settle")(function* <E>(options: {
   return decision;
 });
 
-/**
- * Hands out values from `start` on, reserving `BLOCK` at a time in `ids.next` before any value of
- * the block is used. A reservation holds only its own semaphore, never the commit lock, so a
- * commit body may mint. A failed write dies: no value is handed out that `ids.next` does not cover.
- * Each reservation keeps the mark `settle` left, until `seenWhole` clears it.
- */
 export const reserving = Effect.fn("IdCounter.reserving")(function* (
   dataDir: string,
   decision: Pick<Decision, "start" | "unchecked">,
@@ -271,11 +262,11 @@ export const reserving = Effect.fn("IdCounter.reserving")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(dataDir, FILE);
-  const lock = yield* Semaphore.make(1);
+  const lock = yield* Lease.mutex(LockOrder.Locks.idCounter);
   let next = start;
   let end = start;
   const reserve = lock
-    .withPermits(1)(
+    .use(
       Effect.suspend(() =>
         next < end
           ? Effect.void
@@ -299,13 +290,13 @@ export const reserving = Effect.fn("IdCounter.reserving")(function* (
     next < end ? Effect.succeed(next++) : Effect.andThen(reserve, take),
   );
   /**
-   * After a later look that read Docker and every folder, what a boot that saw it all would do: past
+   * After a later look that read the engine and every folder, what a boot that saw it all would do: past
    * any ID of its own not yet handed out, which a rewind hid, plus the gap, and the mark cleared, so
    * a snapshot of the root taken from now on gets the gap if it comes back unseen.
    */
   const seenWhole = (seen: ReadonlyArray<number>) =>
     lock
-      .withPermits(1)(
+      .use(
         Effect.suspend(() => {
           const past = nextAfter(
             Arr.filter(seen, (value) => value >= next && value < next + WINDOW),

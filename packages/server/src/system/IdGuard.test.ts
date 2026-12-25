@@ -1,9 +1,12 @@
 /**
- * The rewind guard: what it reads of this installation's IDs in Docker and in folders, and the
+ * The rewind guard: what it reads of this installation's IDs in the engine and in folders, and the
  * rewinds it covers, on a real SQLite file and a fake engine.
  */
-import { Ids, Ownership } from "@alloco/contract";
-import { ShortIds } from "@alloco/contract/pure";
+import { Ids, Ownership, ShortIds } from "@alloco/contract";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
+import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -17,10 +20,6 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as TestClock from "effect/testing/TestClock";
 
-import { Engine } from "#engine/Engine.ts";
-import type { EngineFailure } from "#engine/Errors.ts";
-import * as FakeEngine from "#engine/FakeEngine.ts";
-import { Label } from "#engine/Labels.ts";
 import * as IdCounter from "#store/IdCounter.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -48,18 +47,18 @@ const root = Effect.gen(function* () {
 type Root = Effect.Success<typeof root>;
 
 /**
- * Boots the store and the guard, as the node does, with what `docker` leaves in the engine first,
+ * Boots the store and the guard, as the node does, with what `objects` leaves in the engine first,
  * and runs `use` with the guard's minter in place.
  */
 const boot = <A, E, R>(
   at: Root,
   folders: Partial<IdGuard.Folders>,
   use: (installation: string, engine: Engine["Service"]) => Effect.Effect<A, E, R>,
-  docker: (
+  objects: (
     engine: Engine["Service"],
     installation: string,
   ) => Effect.Effect<unknown, EngineFailure> = () => Effect.void,
-  /** Docker accepts and never answers while `silent`, as while it starts its containers after a restart. */
+  /** The engine accepts and never answers while `silent`, as while it starts its containers after a restart. */
   quiet: { silent: boolean } = { silent: false },
 ) =>
   TestStore.boot(TestStore.database(at.dataDir))(
@@ -69,7 +68,7 @@ const boot = <A, E, R>(
         Effect.gen(function* () {
           const engine = yield* Layer.build(FakeEngine.layer({ installation }));
           const engineService = Context.get(engine, Engine);
-          yield* Effect.orDie(docker(engineService, installation));
+          yield* Effect.orDie(objects(engineService, installation));
           const seen = Context.add(engine, Engine, {
             ...engineService,
             listContainers: (labels) =>
@@ -109,8 +108,8 @@ const all = (at: Root): Partial<IdGuard.Folders> => ({
 });
 
 /**
- * `ids.next` gone, with a database that holds none of the IDs handed out: one put back from before
- * short IDs. Only the folders and Docker still say how far the counter went.
+ * Removes `ids.next` while the database does not contain any issued ID, as after restoring a backup
+ * from before short IDs. Only the folders and the engine still show how far the counter went.
  */
 const rewind = Effect.fn("rewind")(function* (at: Root) {
   const fs = yield* FileSystem.FileSystem;
@@ -155,7 +154,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
     }),
   );
 
-  it.effect("reads this installation's Docker objects by what alloco wrote, and build tags", () =>
+  it.effect("reads this installation's engine objects by what alloco wrote, and build tags", () =>
     Effect.gen(function* () {
       const installation = "ins_01m9xmrxykek4smfwnvtyfd85d";
       const salt = IdCounter.saltOf(installation);
@@ -174,6 +173,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
           yield* engine.createNetwork({
             name: `alloco.${installation}.${id("prj", 42)}`,
             kind: "project-network",
+            subnet: "10.42.7.0/24",
             labels: { [Label.installation]: installation },
           });
           // A server's labels hold its image's, which its tenant wrote: only its name counts.
@@ -209,7 +209,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
     }),
   );
 
-  it.effect("counts without Docker when it cannot be read, and says so", () =>
+  it.effect("counts without the engine when it cannot be read, and says so", () =>
     Effect.gen(function* () {
       const installation = "ins_01m9xmrxykek4smfwnvtyfd85d";
       const seen = yield* Effect.scoped(
@@ -229,7 +229,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
     }),
   );
 
-  it.effect("counts without Docker when it accepts and never answers", () =>
+  it.effect("counts without the engine when it accepts and never answers", () =>
     Effect.gen(function* () {
       const installation = "ins_01m9xmrxykek4smfwnvtyfd85d";
       const seen = yield* Effect.scoped(
@@ -381,7 +381,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
       }),
   );
 
-  it.effect("moves past a server Docker still runs after the whole root was rolled back", () =>
+  it.effect("moves past a server the engine still runs after the whole root was rolled back", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const at = yield* root;
@@ -397,7 +397,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
           kind: "volume",
           labels: { [Label.installation]: installation, [Label.unit]: unit },
         });
-      // Rolled back: without Docker's word the counter would mint that server's ID again.
+      // Rolled back: without the engine's word the counter would mint that server's ID again.
       yield* fs.writeFile(`${at.dataDir}/${IdCounter.FILE}`, kept);
       const blind = yield* boot(at, all(at), () => Ids.make("unt"));
       assert.strictEqual(blind, unit);
@@ -408,7 +408,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
   );
 
   it.effect(
-    "a whole-root rollback Docker does not answer for: the gap once, cleared by the next boot that sees it all",
+    "a whole-root rollback the engine does not answer for: the gap once, cleared by the next boot that sees it all",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -430,16 +430,17 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
               engine.createNetwork({
                 name: `alloco.${installation}.${project}`,
                 kind: "project-network",
+                subnet: `10.42.${projects.indexOf(project)}.0/24`,
                 labels: { [Label.installation]: installation, [Label.project]: project },
               }),
             { concurrency: 1 },
           );
         const last = Math.max(...Arr.map(projects, (project) => counterOf(installation, project)));
-        // Docker answers: past all five.
+        // The engine answers: past all five.
         yield* fs.writeFile(file, kept);
         const seen = yield* boot(at, all(at), () => Ids.make("prj"), networks);
         assert.isAbove(counterOf(installation, seen), last + IdCounter.GAP);
-        // Docker silent at that one boot: the gap all the same, and the mark.
+        // The engine silent at that one boot: the gap all the same, and the mark.
         yield* fs.writeFile(file, kept);
         const blind = yield* clocked(
           boot(at, all(at), () => Ids.make("prj"), networks, { silent: true }),
@@ -456,7 +457,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
           counterOf(installation, again),
           counterOf(installation, blind) + IdCounter.BLOCK,
         );
-        // Docker back: nothing more to skip, and the mark goes.
+        // The engine back: nothing more to skip, and the mark goes.
         const back = yield* boot(at, all(at), () => Ids.make("prj"), networks);
         assert.strictEqual(
           counterOf(installation, back),
@@ -467,7 +468,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
       }),
   );
 
-  it.effect("a boot Docker did not answer for clears the mark once Docker answers", () =>
+  it.effect("a boot the engine did not answer for clears the mark once the engine answers", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const at = yield* root;
@@ -503,7 +504,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
     }),
   );
 
-  it.effect("asks a silent Docker again without a warning each time", () =>
+  it.effect("asks a silent engine again without a warning each time", () =>
     Effect.gen(function* () {
       const at = yield* root;
       let warned = 0;
@@ -523,7 +524,7 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
     }),
   );
 
-  it.effect("never looks twice into a folder that does not answer, whatever Docker does", () =>
+  it.effect("never looks twice into a folder that does not answer, whatever the engine does", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const at = yield* root;

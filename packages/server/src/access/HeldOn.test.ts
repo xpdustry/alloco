@@ -3,8 +3,7 @@
  * against what the loader reads for them and the evaluator decides with. Random memberships over a
  * small tree of places, decided both ways on every place.
  */
-import { Access, type Ids } from "@alloco/contract";
-import { Permissions, Places } from "@alloco/contract/pure";
+import { Access, type Ids, Permissions, PermissionScopes } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -13,14 +12,14 @@ import * as FastCheck from "fast-check";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { Memberships } from "./Memberships.ts";
-import { Organisations } from "./Organisations.ts";
+import { Memberships } from "./MembershipService.ts";
+import { Organisations } from "./OrganisationService.ts";
+import { Users } from "./PeopleService.ts";
 import * as PermissionRules from "./PermissionRules.ts";
-import { NODE, type Place, scopeOf } from "./Places.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
-import { Roles } from "./Roles.ts";
+import { NODE, type Place, scopeOf } from "./ResolvedScopes.ts";
+import { Roles } from "./RoleService.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Users } from "./Users.ts";
 
 type Permission = Permissions.PermissionId;
 
@@ -65,7 +64,8 @@ const decided = (holder: PermissionRules.Holder, place: Place) =>
   Arr.filter(
     Permissions.PERMISSION_IDS,
     (permission) =>
-      Places.reaches(permission, place.kind) && PermissionRules.holds(holder, permission, place),
+      PermissionScopes.reaches(permission, place.kind) &&
+      PermissionRules.holds(holder, permission, place),
   );
 
 /** `memberships` as grants, read through the roles their list names. */
@@ -73,7 +73,7 @@ const grantsFrom = (
   list: Omit<typeof Access.MembershipList.Type, "cursor">,
   person: Ids.PersonId,
   placeOf: (scope: Access.Scope) => Place,
-): ReadonlyArray<Places.Grant> =>
+): ReadonlyArray<PermissionScopes.Grant> =>
   Arr.flatMap(list.memberships, (membership) => {
     const role = list.roles.find((each) => each.id === membership.roleId);
     return membership.person.id !== person || role === undefined
@@ -160,14 +160,14 @@ const agree = (seed: number) =>
         const onNode = Arr.some(grants, (grant) => grant.place.kind === "node");
         for (const place of PLACES) {
           const scope = scopeOf(place);
-          const reckoned = Places.heldOn(grants, place);
+          const reckoned = PermissionScopes.heldOn(grants, place);
           assert.deepStrictEqual(reckoned, decided(loaded, place), `${person} on ${scope}`);
           // Off the node, a place's own list leaves out the node's people: it agrees for the rest.
           if (place.kind === "node" || onNode) continue;
           const { value: here } = yield* memberships.list(admin, scope);
           const listed = grantsFrom(here, person, placeOf);
           assert.deepStrictEqual(
-            Places.heldOn(listed, place),
+            PermissionScopes.heldOn(listed, place),
             reckoned,
             `${person} listed on ${scope}`,
           );
@@ -184,7 +184,7 @@ const agree = (seed: number) =>
     }),
   );
 
-layer(TestStore.platform, { buildPerTest: true })("Places.heldOn", (it) => {
+layer(TestStore.platform, { buildPerTest: true })("PermissionScopes.heldOn", (it) => {
   it.effect("agrees with the loader and the evaluator on every place, for random memberships", () =>
     Effect.forEach(SEEDS, agree, { concurrency: 1, discard: true }),
   );

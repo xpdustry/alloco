@@ -1,4 +1,3 @@
-/** Endpoint group for volumes, quotas, usage, backup policies, and managed files and keys. */
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
@@ -9,7 +8,7 @@ import {
   EngineRefusals,
   ProjectParams,
   Query,
-  Refusals,
+  SharedRefusals,
   UnitParams,
   VolumeParams,
   created,
@@ -17,7 +16,7 @@ import {
 } from "./Endpoints.ts";
 
 const SeenRevision = Query.seq.annotate({
-  description: "The revision the caller saw: refused (409) once it is at another.",
+  description: "Expected resource revision; returns 409 if it changed.",
 });
 
 export class StorageGroup extends HttpApiGroup.make("storage")
@@ -25,24 +24,24 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     HttpApiEndpoint.get("listVolumes", "/projects/:projectId/volumes", {
       params: ProjectParams,
       success: Runtime.VolumeList,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("createVolume", "/projects/:projectId/volumes", {
       params: ProjectParams,
       payload: Runtime.VolumeCreate,
       success: created(Runtime.Volume),
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getVolume", "/volumes/:volumeId", {
       params: VolumeParams,
       success: Runtime.VolumeSnapshot,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.patch("updateVolumeCap", "/volumes/:volumeId/cap", {
       params: VolumeParams,
       payload: Runtime.VolumeCapUpdate,
       success: Runtime.Volume,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.delete("deleteVolume", "/volumes/:volumeId", {
       params: VolumeParams,
@@ -50,7 +49,7 @@ export class StorageGroup extends HttpApiGroup.make("storage")
         deleteBackups: Schema.optional(
           Query.flag.annotate({
             description:
-              "`true` deletes every backup of the volume with it, their archives included. Without it, a volume that has backups is refused with `volume_has_backups` and their number.",
+              "When `true`, also deletes all backups and archives for this volume. Otherwise returns `volume_has_backups` with the backup count.",
           }),
         ),
       },
@@ -61,58 +60,58 @@ export class StorageGroup extends HttpApiGroup.make("storage")
       params: VolumeParams,
       payload: Runtime.VolumeBackupPolicyUpdate,
       success: Runtime.Volume,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getVolumeUsage", "/volumes/:volumeId/usage", {
       params: VolumeParams,
       success: Runtime.VolumeUsageSnapshot,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("listManagedFiles", "/units/:unitId/managed-files", {
       params: UnitParams,
       success: Runtime.ManagedFileList,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("createManagedFile", "/units/:unitId/managed-files", {
       params: UnitParams,
       payload: Runtime.ManagedFileCreate,
       success: created(Runtime.ManagedFile),
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("previewManagedFile", "/units/:unitId/managed-files/preview", {
       params: UnitParams,
       payload: Runtime.ManagedFilePreviewRequest,
       success: Runtime.ManagedFilePreview,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.patch("updateManagedFile", "/units/:unitId/managed-files/:fileId", {
       params: { ...UnitParams, fileId: Ids.ManagedFileId },
       payload: Runtime.ManagedFileUpdate,
       success: Runtime.ManagedFile,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.delete("deleteManagedFile", "/units/:unitId/managed-files/:fileId", {
       params: { ...UnitParams, fileId: Ids.ManagedFileId },
       query: { revision: SeenRevision },
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("listKeyPatches", "/units/:unitId/key-patches", {
       params: UnitParams,
       success: Runtime.KeyPatchList,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.put("setKeyPatch", "/units/:unitId/key-patches", {
       params: UnitParams,
       payload: Runtime.KeyPatchSet,
       success: Runtime.KeyPatch,
-      error: Refusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.delete("deleteKeyPatch", "/units/:unitId/key-patches", {
       params: UnitParams,
       query: { target: Schema.String.check(Schema.isMinLength(1)), revision: SeenRevision },
       success: removed,
-      error: Refusals,
+      error: SharedRefusals,
     }),
   )
   .middleware(Authentication) {}

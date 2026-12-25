@@ -9,7 +9,6 @@ import { assert, layer } from "@effect/vitest";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Esbuild from "esbuild";
 
 import * as TestStore from "./TestStore.ts";
 
@@ -65,29 +64,11 @@ layer(TestStore.platform, { buildPerTest: true })("ID counter (SIGKILL)", (it) =
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-ids-crash-" });
-        // Each SIGKILL discards the child’s module cache. Bundle once, as in the
-        // image, so twelve fresh processes need not load the entire TS graph.
-        const script = yield* fs.makeTempFileScoped({ prefix: "alloco-mint-", suffix: ".mjs" });
-        yield* Effect.promise(() =>
-          Esbuild.build({
-            entryPoints: [CHILD],
-            outfile: script,
-            bundle: true,
-            platform: "node",
-            format: "esm",
-            target: "node26",
-            // As `Bundle.ts` has it: the migrations' `yaml` is CommonJS and requires Node builtins.
-            mainFields: ["module", "main"],
-            banner: {
-              js: 'import { createRequire as __allocoRequire } from "node:module"; const require = __allocoRequire(import.meta.url);',
-            },
-          }),
-        );
         yield* TestStore.boot(TestStore.database(directory))(Effect.void);
         const handed: Array<string> = [];
         for (let run = 0; run < RUNS; run++) {
           // Kill points spread over several blocks: 1024 values each.
-          const ids = yield* mintThenKill(script, directory, 500 + ((run * 977) % 4000));
+          const ids = yield* mintThenKill(CHILD, directory, 500 + ((run * 977) % 4000));
           handed.push(...ids);
         }
         assert.isAbove(handed.length, RUNS * 500);

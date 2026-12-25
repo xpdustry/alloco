@@ -35,42 +35,20 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # Recipes own this disposable VM's daemon.
-      - name: Check the Docker host
-        run: |
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          systemctl is-active --quiet docker
-          DOCKER_API_VERSION=1.54 docker info > /dev/null
-          running=$(docker ps -q)
-          test -z "$running"
-
-      - name: Docker Hub access
-        uses: ./.github/actions/docker-hub
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
       - uses: ./.github/actions/install
 
-      - name: Prepare recipe images and bundles
-        id: prepare
-        run: node .github/scripts/recipes.mjs prepare ${{ matrix.shard }}
+      # The cache is restored as the runner's user, who cannot create a directory in /var/cache.
+      - name: Create the download cache
+        run: sudo install -d -o "$USER" /var/cache/alloco-provision
 
-      - name: Build alloco image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: Restore containerd downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          context: .
-          file: docker/alloco.Dockerfile
-          build-contexts: ${{ steps.prepare.outputs.contexts }}
-          build-args: ALLOCO_VERSION=${{ steps.prepare.outputs.version }}
-          tags: alloco-lab/alloco:checkout
-          load: true
-          cache-from: type=gha,scope=alloco
+          path: /var/cache/alloco-provision
+          key: provision-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/labs/src/containerd/provision.sh') }}
 
-      - name: Verify the lab image
-        env:
-          VERSION: ${{ steps.prepare.outputs.version }}
-        run: test "$(docker run --rm alloco-lab/alloco:checkout alloco --version)" = "alloco v$VERSION"
+      - name: Set up containerd
+        run: sudo packages/labs/src/containerd/provision.sh
 
       - name: Shipped recipes
-        run: node .github/scripts/recipes.mjs run ${{ matrix.shard }}
+        run: bun .github/scripts/run-selected.mjs recipes ${{ matrix.shard }}

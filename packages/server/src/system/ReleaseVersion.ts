@@ -1,11 +1,11 @@
 /** Git and UTC commit time determine the same CalVer in every release job. */
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- PrintVersion runs in CI before pnpm install, with no Effect/npm dependencies.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- PrintVersion runs in CI before bun install, with no Effect/npm dependencies.
 import * as NodeChildProcess from "node:child_process";
 
 const CALVER = /^([1-9]\d{3})\.([1-9]|1[0-2])\.(0|[1-9]\d*)(-dev)?$/u;
 const DESCRIBE_LINE = /^(v.+)-(\d+)-g[0-9a-f]+$/u;
 
-/** Local checkouts and Docker labs use 0.0.0 until a build stamps the version. */
+/** Local checkouts and the labs use 0.0.0 until a build stamps the version. */
 export const parseVersion = (value: string) => {
   if (value === "0.0.0" || value === "0.0.0-dev") {
     return { year: 0, month: 0, build: 0, dev: value.endsWith("-dev") };
@@ -54,7 +54,7 @@ export const computeReleaseVersion = (input: VersionInput): string => {
   if (input.explicitTag !== undefined && input.explicitTag !== "")
     return releaseTag(input.explicitTag).version;
 
-  // oxlint-disable-next-line effecttsgo/global-date -- PrintVersion runs before pnpm install.
+  // oxlint-disable-next-line effecttsgo/global-date -- PrintVersion runs before bun install.
   const date = new Date(input.committedAtSeconds * 1000);
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth() + 1;

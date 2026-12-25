@@ -1,8 +1,3 @@
-/**
- * The touch contract: on a touchscreen every visible control a finger can reach answers across 44 px
- * each way through one point (Apple's 44 pt, under Material's 48 dp and well over WCAG 2.2's
- * 24 px), whether it paints that size or extends a compact control's hit area.
- */
 import type { Page } from "@playwright/test";
 
 interface TouchMiss {

@@ -5,6 +5,8 @@
  * and never keeps them.
  */
 import { Ids, type System } from "@alloco/contract";
+import * as ImageReference from "@alloco/core/images/ImageReference.ts";
+import { DOCKER_HUB } from "@alloco/core/images/ImageReference.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,15 +14,14 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
-import { Conflict, Invalid, type StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
-
-import * as ImageReference from "./ImageReference.ts";
-import { DOCKER_HUB } from "./ImageReference.ts";
+import { Conflict, Invalid, type StoreFailure } from "#store/StoreErrors.ts";
+import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 const DOCKER_HUB_ALIASES = new Set([DOCKER_HUB, "index.docker.io", "registry-1.docker.io"]);
 
@@ -30,7 +31,7 @@ export const canonicalRegistry = (host: string): string => {
   return DOCKER_HUB_ALIASES.has(lower) ? DOCKER_HUB : lower;
 };
 
-/** The registry the daemon calls for `ref`, as alloco keys it; none for what Docker cannot parse. */
+/** The registry the engine calls for `ref`, as alloco keys it. None when `ref` does not parse. */
 export const registryOf = (ref: string): Option.Option<string> =>
   Result.match(ImageReference.parse(ref), {
     onSuccess: (parsed) => Option.some(canonicalRegistry(parsed.domain)),
@@ -74,7 +75,7 @@ const accountOf = (row: Option.Option<typeof AccountRow.Type>): Option.Option<Ac
   );
 
 const organisationAccount = (project: Ids.ProjectId, registry: string) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT i.username AS username, i.credential_secret_version_id AS secret
       FROM integration i JOIN project p ON p.organisation_id = i.organisation_id
@@ -89,7 +90,7 @@ const RegistryAccountRow = Schema.Struct({
 });
 
 const organisationAccounts = (project: Ids.ProjectId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT i.address AS registry, i.username AS username,
         i.credential_secret_version_id AS secret
@@ -104,7 +105,7 @@ const DockerHubRow = Schema.Struct({
   revision: Schema.Int,
 });
 
-const readDockerHubRow = SqlClient.SqlClient.use((sql) =>
+const readDockerHubRow = ReadSql.use((sql) =>
   sql`
     SELECT docker_hub_username AS username, docker_hub_secret_version_id AS secret,
       docker_hub_revision AS revision
@@ -140,7 +141,7 @@ interface Shape {
   ) => Effect.Effect<
     System.DockerHubCredential,
     StoreFailure | SqlError.SqlError | Conflict | Invalid,
-    SqlClient.SqlClient
+    Tx
   >;
 }
 
@@ -212,7 +213,7 @@ const make = Effect.gen(function* () {
 
   const writeDockerHub: Shape["writeDockerHub"] = Effect.fn("Registries.writeDockerHub")(
     function* (edit, now) {
-      const sql = yield* SqlClient.SqlClient;
+      const sql = yield* WriteSql;
       const current = yield* readDockerHubRow;
       if (current.revision !== edit.revision) {
         return yield* Conflict.make({

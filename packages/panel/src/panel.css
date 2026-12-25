@@ -1,4 +1,0 @@
-@import "./index.css";
-
-/* Keep Playwright selectors out of the bundle, just as .dockerignore does. */
-@source not "../e2e";

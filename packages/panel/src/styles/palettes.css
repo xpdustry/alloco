@@ -1,5 +1,3 @@
-/* Opt in at the document root so Base UI portals inherit the same palette.
-   Project colours, state, attention and chart tokens belong to the panel. */
 [data-imprime="obsidian"] {
   --card: #121110;
   --brand: #fb923c;

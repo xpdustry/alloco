@@ -1,21 +1,22 @@
 import { Ids } from "@alloco/contract";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import type { QuotaError } from "@alloco/runtime/host/HostErrors.ts";
+import { inodeCapOf, lowestFree } from "@alloco/runtime/host/ProjectQuota.ts";
+import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import type { QuotaError } from "#host/Errors.ts";
-import { Host } from "#host/Host.ts";
-import { inodeCapOf, lowestFree } from "#host/ProjectQuota.ts";
-import { QuotaGuard } from "#host/QuotaGuard.ts";
-import * as Lease from "#locks/Lease.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
-import type { StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import type { StoreFailure } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { PreparationSchema, recordPreparation } from "./VolumeRows.ts";
 
@@ -37,7 +38,7 @@ const QuotaStateRow = Schema.Struct({
 type QuotaState = typeof QuotaStateRow.Type;
 
 const quotaStates = (volume: Ids.VolumeId | null) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT v.id AS volume_id, v.cap_bytes, v.revision, a.id AS allocation_id, a.directory,
         a.quota_project_id, a.preparation_json
@@ -58,7 +59,7 @@ const FLOOR_PATH = "$.volumes.firstQuotaProject";
 const FloorRow = Schema.Struct({ first: Schema.NullOr(Schema.Int) });
 
 export const nextQuotaProject = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const floor = yield* sql`
     SELECT json_extract(settings_json, ${FLOOR_PATH}) AS first FROM installation
   `.pipe(Rows.all(FloorRow));
@@ -74,17 +75,13 @@ export const nextQuotaProject = Effect.gen(function* () {
 
 /** Keeps every project ID below `first` from new volumes; never lowers an earlier floor. */
 export const reserveQuotaProjectsBelow = (first: number) =>
-  SqlClient.SqlClient.use(
+  WriteSql.use(
     (sql) => sql`
       UPDATE installation SET settings_json = json_set(settings_json, ${FLOOR_PATH},
         max(coalesce(json_extract(settings_json, ${FLOOR_PATH}), 0), ${first}))
     `,
   );
 
-/**
- * Reads the project ID of every directory in `volumesDir`, whether the store knows it or not:
- * none when the filesystem keeps no project IDs.
- */
 export const quotaProjectsIn = Effect.fn("VolumeQuota.quotaProjectsIn")(function* (
   volumesDir: string,
 ) {
@@ -117,7 +114,7 @@ export const make = Effect.gen(function* () {
     state: QuotaState,
   ) {
     yield* locked.value;
-    if (state.quota_project_id === null || !(yield* quotaGuard.hardQuotasAllowed)) return;
+    if (state.quota_project_id === null || !(yield* quotaGuard.hardQuotasAllowed)) return false;
     const applied = yield* host
       .setVolumeQuota(state.directory, {
         projectId: state.quota_project_id,
@@ -126,7 +123,7 @@ export const make = Effect.gen(function* () {
       })
       .pipe(Effect.as(true), Effect.catchTags({ QuotaUnavailable: () => Effect.succeed(false) }));
     yield* host.invalidateDiskUsageCache(state.directory);
-    if (!applied) return;
+    if (!applied || !quotaPending(state)) return applied;
     yield* commits.commit(
       Effect.as(
         recordPreparation(state.allocation_id, {
@@ -136,6 +133,7 @@ export const make = Effect.gen(function* () {
         { result: undefined },
       ),
     );
+    return true;
   });
 
   const reconcileQuota = (volume: Ids.VolumeId): Effect.Effect<void, QuotaFailure> =>
@@ -151,6 +149,19 @@ export const make = Effect.gen(function* () {
           previousRevision = state.revision;
           yield* applyQuota(locked, state);
         }
+      }),
+    );
+
+  /**
+   * Gives a volume with a hard cap its limits again, which a new disk drops while the database
+   * still says they were applied. Returns whether the kernel enforces them.
+   */
+  const reapplyQuota = (volume: Ids.VolumeId): Effect.Effect<boolean, QuotaFailure> =>
+    quotaLocks.withKey(volume, (locked) =>
+      Effect.gen(function* () {
+        const [state] = yield* readDb.read(quotaStates(volume));
+        if (state?.preparation_json.quota !== "hard") return false;
+        return yield* applyQuota(locked, state);
       }),
     );
 
@@ -189,5 +200,5 @@ export const make = Effect.gen(function* () {
     return pending;
   });
 
-  return { reconcileQuota, reconcilePendingQuotas };
+  return { reconcileQuota, reconcilePendingQuotas, reapplyQuota };
 });

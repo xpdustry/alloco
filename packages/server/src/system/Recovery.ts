@@ -4,6 +4,8 @@
  * or a live node.
  */
 import { Access, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -13,29 +15,29 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import * as Credentials from "#access/Credentials.ts";
-import * as Memberships from "#access/Memberships.ts";
-import { appendNodeHistory } from "#access/Users.ts";
+import * as Credentials from "#access/CredentialSecrets.ts";
+import * as Memberships from "#access/MembershipService.ts";
+import { appendNodeHistory } from "#access/PeopleService.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
-import { Host } from "#host/Host.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Commit from "#store/Commit.ts";
-import * as CommitHooks from "#store/CommitHooks.ts";
 import * as Failpoints from "#store/Failpoints.ts";
 import * as IdCounter from "#store/IdCounter.ts";
 import * as KeyRing from "#store/KeyRing.ts";
-import * as Offline from "#store/Offline.ts";
+import * as OfflineStore from "#store/OfflineStore.ts";
 import * as Preflight from "#store/Preflight.ts";
 import * as ReadDb from "#store/ReadDb.ts";
+import { type Query, ReadSql, reader } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import * as StoreSchema from "#store/Schema.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 import * as WriteDbLayer from "#store/WriteDb.ts";
+import { WriteSql, provideSql } from "#store/WriteSql.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as IdGuard from "./IdGuard.ts";
+import { HELPER } from "./InstallSettings.ts";
 import { OLD_NAME, copyDurably, holdUpdaterLock } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -47,12 +49,12 @@ class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRef
   }
 }
 
-export const refuse = (detail: string) => RecoveryRefused.make({ detail });
+const refuse = (detail: string) => RecoveryRefused.make({ detail });
 
 const { ASIDE, DATABASE, KEY_FILE, SIDECARS, STAGED } = Preflight;
 
 /** Holds `updater.lock`: no update, install or recovery runs alongside. */
-export const holdUpdater = (dataDir: string) =>
+const holdUpdater = (dataDir: string) =>
   holdUpdaterLock(dataDir).pipe(
     Effect.catchTags({
       LockHeld: () =>
@@ -79,7 +81,7 @@ const exclusively = (dataDir: string) => Effect.andThen(holdUpdater(dataDir), ho
  * Refuses while `update.json` records an update not yet settled: its rollback would put the
  * pre-update database back over the change. Called with `updater.lock` held, so no updater runs.
  */
-export const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
+const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
   dataDir: string,
 ) {
   const file = `${dataDir}/update.json`;
@@ -91,25 +93,25 @@ export const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")
   if (Option.isSome(found) && !UpdateRecord.isFinal(found.value.stage)) {
     // Boot and the updater both read a missing update.json as no update: nothing rolls back then.
     return yield* refuse(
-      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then leave one node container, the one of the release this command runs from, under the name it was installed with, and remove the update's others (\`docker ps -a --filter name=alloco\`): a leftover ${OLD_NAME} fails the next update. If the one to keep is ${OLD_NAME}, remove the container holding the installed name and \`docker rename ${OLD_NAME} <name>\` before starting it.`,
+      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco-node update resume\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then leave one node container, the one of the release this command runs from, under the name it was installed with, and remove the update's others (\`${HELPER} list\` shows them, \`${HELPER} remove <name>\` removes one): a leftover ${OLD_NAME} fails the next update. If the one to keep is ${OLD_NAME}, remove the container with the installed name and run \`${HELPER} rename ${OLD_NAME} <name>\` before starting it.`,
     );
   }
 });
 
 /** Builds an offline store layer with no event publishers attached. */
-export const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
+const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
   Credentials.layer({ passwordHash }).pipe(
     Layer.provideMerge(KeyRing.layer({ path: `${dataDir}/${KEY_FILE}`, readOnly: true })),
     Layer.provideMerge(Commit.layer),
     Layer.provideMerge(ReadDb.layer),
     Layer.provideMerge(WriteDbLayer.layer({ filename: `${dataDir}/${DATABASE}` })),
     Layer.provide(Failpoints.layer),
-    Layer.provide(CommitHooks.layer),
+    Layer.provide(EventBus.layer()),
   );
 
 const InstallationRow = Schema.Struct({ id: Schema.String });
 
-const installationOf = SqlClient.SqlClient.use(
+const installationOf = ReadSql.use(
   (sql) => sql`SELECT id FROM installation WHERE singleton = 1`,
 ).pipe(
   Rows.one(InstallationRow),
@@ -119,14 +121,11 @@ const installationOf = SqlClient.SqlClient.use(
 /**
  * Mints with the node's counter while the node is stopped: `ids.next` and the live database's IDs,
  * nothing else looked at, so the gap unless `ids.next` already holds it unchecked. The next boot
- * looks at Docker and the folders.
+ * looks at the engine and the folders.
  */
-export const countOffline = Effect.fn("Recovery.countOffline")(function* (
-  dataDir: string,
-  sql: SqlClient.SqlClient,
-) {
-  const inDb = <A, E>(statement: Effect.Effect<A, E, SqlClient.SqlClient>) =>
-    Effect.provideService(statement, SqlClient.SqlClient, sql);
+const countOffline = Effect.fn("Recovery.countOffline")(function* (dataDir: string, sql: Query) {
+  const inDb = <A, E>(statement: Effect.Effect<A, E, ReadSql>) =>
+    Effect.provideService(statement, ReadSql, reader(sql));
   const installation = yield* inDb(installationOf);
   const salt = IdCounter.saltOf(installation);
   const decision = yield* IdCounter.settle({
@@ -222,7 +221,7 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
             sessionsRevoked: revoked.length,
           };
           return reset;
-        }).pipe(Effect.provideService(SqlClient.SqlClient, writeDb.sql)),
+        }).pipe(provideSql(writeDb.sql)),
       );
     }),
   );
@@ -348,7 +347,7 @@ interface Revoked {
 
 /** Revokes every session and API token, and withdraws every pending invite. */
 const revokeCredentials = Effect.fn("Recovery.revokeCredentials")(function* (now: number) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const sessions = yield* sql`
     UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
     WHERE revoked_at IS NULL RETURNING id
@@ -402,10 +401,10 @@ const prepareStaged = Effect.fn("Recovery.prepareStaged")(function* (
   const first = onDisk.length === 0 ? null : Math.max(...onDisk) + 1;
   const buildDisks = yield* BuildDisks.quotaProjectsIn(volumesDir);
   const now = yield* Clock.currentTimeMillis;
-  if (schemaVersion < StoreSchema.LATEST_MIGRATION) yield* Offline.migrate(staged);
+  if (schemaVersion < StoreSchema.LATEST_MIGRATION) yield* OfflineStore.migrate(staged);
   // The backup's counter is behind what was handed out since: past `ids.next`, every ID of this
-  // installation in the folders, and a gap for what left no trace here. Docker is the next boot's.
-  const installation = yield* Offline.transact(staged, installationOf);
+  // installation in the folders, and a gap for what left no trace here. The engine is the next boot's.
+  const installation = yield* OfflineStore.transact(staged, installationOf);
   const salt = IdCounter.saltOf(installation);
   const inFolders = yield* IdGuard.inFolders(
     { ...folders, consoleDir: `${dataDir}/console` },
@@ -413,14 +412,14 @@ const prepareStaged = Effect.fn("Recovery.prepareStaged")(function* (
   );
   const ids = yield* IdCounter.settle({
     dataDir,
-    inDatabase: Offline.transact(staged, IdCounter.highestInDatabase(salt)),
-    // Docker is not looked at here: unchecked, so the next boot that cannot look adds nothing more.
+    inDatabase: OfflineStore.transact(staged, IdCounter.highestInDatabase(salt)),
+    // The engine is not looked at here: unchecked, so the next boot that cannot look adds nothing more.
     sightings: { seen: inFolders.seen, unchecked: true },
     restore: true,
   });
   const counter = yield* IdCounter.reserving(dataDir, ids, salt);
   yield* IdCounter.mintWith(counter);
-  return yield* Offline.transact(
+  return yield* OfflineStore.transact(
     staged,
     Effect.gen(function* () {
       if (first !== null) yield* VolumeQuota.reserveQuotaProjectsBelow(first);

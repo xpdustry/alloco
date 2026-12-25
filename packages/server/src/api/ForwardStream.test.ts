@@ -1,9 +1,9 @@
 import * as NodeFS from "node:fs";
-import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
 import { Access, Catalog, Forward, type Ids } from "@alloco/contract";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { freePort } from "@alloco/core/http/TestPorts.ts";
+import { Logger } from "@alloco/core/observability/Logger.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -13,22 +13,18 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
-import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
-import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
-import * as Ws from "ws";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import { Logger } from "#observability/Logger.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 import * as TestSystem from "#system/TestSystem.ts";
-import { freePort } from "#test/Ports.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import * as ForwardStream from "./ForwardStream.ts";
 import * as Router from "./Router.ts";
@@ -276,10 +272,6 @@ const another = Effect.fn("ForwardTest.another")(function* (at: Scene, name: str
 });
 
 const HOST = "127.0.0.1";
-const PING_MS = 50;
-
-/** Where a client has to ping within each interval, long enough for a busy machine. */
-const SLOW_PING_MS = 500;
 const CHUNK = new Uint8Array(16 * 1024).fill(0x61);
 /** More than loopback's socket buffers hold, so backpressure reaches both ends. */
 const STALLED_BYTES = 32 * 1024 * 1024;
@@ -353,6 +345,32 @@ const openFds = () => NodeFS.readdirSync("/proc/self/fd").length;
 /** How many sockets each leak check opens; a leak of each shows far above the noise. */
 const LEAK_RUNS = 20;
 
+const maskedText = (text: string) =>
+  Buffer.concat([Buffer.from([0x81, 0x80 | text.length, 0, 0, 0, 0]), Buffer.from(text)]);
+
+const strayAfterEof = (port: number, path: string, token: string) =>
+  Effect.callback<void>((resume) => {
+    const socket = NodeNet.connect(port, HOST, () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\nHost: ${HOST}:${port}\r\nAuthorization: Bearer ${token}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+    let headers = "";
+    socket.on("data", (chunk: Buffer) => {
+      if (!headers.includes("\r\n\r\n")) {
+        headers += chunk.toString("latin1");
+        if (!headers.includes("\r\n\r\n")) return;
+        if (!headers.startsWith("HTTP/1.1 101")) return resume(Effect.die(headers));
+        socket.write(Buffer.concat([maskedText(Forward.EOF), maskedText("stray")]));
+      } else {
+        socket.end();
+      }
+    });
+    socket.once("error", (error) => resume(Effect.die(error)));
+    socket.once("close", () => resume(Effect.void));
+    return Effect.sync(() => socket.destroy());
+  });
+
 /** A TCP service that reads all it gets and says once `count` of its connections closed. */
 const closingUnit = Effect.fn("ForwardTest.closingUnit")(function* (count: number) {
   const allClosed = yield* Deferred.make<void>();
@@ -377,10 +395,8 @@ const closingUnit = Effect.fn("ForwardTest.closingUnit")(function* (count: numbe
   return { port, allClosed: Deferred.await(allClosed) };
 });
 
-/** The node's routes served on a real loopback socket, pinging every `pingIntervalMs`, dialling `unitPort`. */
 const realNode = Effect.fn("ForwardTest.realNode")(function* (
   unitPort: number,
-  pingIntervalMs = PING_MS,
   emit: Logger["Service"]["emit"] = () => Effect.void,
 ) {
   const port = yield* freePort;
@@ -390,13 +406,7 @@ const realNode = Effect.fn("ForwardTest.realNode")(function* (
       routesOn(port).pipe(Layer.provide(Layer.succeed(ForwardStream.Dial, dial))),
       Router.SERVE,
     ).pipe(
-      Layer.provide(
-        NodeHttpServer.layer(NodeHttp.createServer, {
-          host: HOST,
-          port,
-          websocket: WebSocketTransport.serverOptionsWith({ pingIntervalMs }),
-        }),
-      ),
+      Layer.provide(WebSocketTransport.layer(port)),
       Layer.provide(Layer.succeed(Logger, Logger.of({ emit }))),
       Layer.provide(TestSystem.layer()),
     ),
@@ -404,41 +414,35 @@ const realNode = Effect.fn("ForwardTest.realNode")(function* (
   return port;
 });
 
-/** An open `ws` client on `path` of the node at `port`, closed with the scope. */
-const wsTo = (port: number, path: string, bearer: string) =>
-  Effect.acquireRelease(
-    Effect.callback<Ws.WebSocket>((resume) => {
-      const ws = new Ws.WebSocket(`ws://${HOST}:${port}${path}`, {
-        headers: { authorization: `Bearer ${bearer}` },
-      });
-      ws.on("error", () => undefined);
-      ws.once("open", () => resume(Effect.succeed(ws)));
-    }),
-    (ws) => Effect.sync(() => ws.terminate()),
+const wsTo = Effect.fn("ForwardTest.wsTo")(function* (port: number, path: string, bearer: string) {
+  const ws = yield* Effect.acquireRelease(
+    Effect.sync(
+      () =>
+        new WebSocket(`ws://${HOST}:${port}${path}`, {
+          headers: { authorization: `Bearer ${bearer}` },
+        }),
+    ),
+    (socket) => Effect.sync(() => socket.terminate()),
   );
-
-/** Waits for `count` pings on `ws`, failing if it closes first. */
-const pings = (ws: Ws.WebSocket, count: number) =>
-  Effect.callback<void, string>((resume) => {
-    let seen = 0;
-    ws.on("ping", () => {
-      seen += 1;
-      if (seen === count) resume(Effect.void);
-    });
-    ws.once("close", (code: number) => resume(Effect.fail(`closed ${code} after ${seen} pings`)));
+  const socket = yield* Socket.fromWebSocket(Effect.succeed(ws), {
+    highWaterMark: 1024 * 1024,
+    disableReconnects: true,
   });
+  const reader = yield* socket.reader;
+  return { ws, pull: reader.pull };
+});
 
-/** Resumes a paused download, reads it to EOF, sends EOF back, and says what came and how it closed. */
-const downloaded = (ws: Ws.WebSocket) =>
-  Effect.callback<{ readonly bytes: number; readonly code: number }>((resume) => {
-    let bytes = 0;
-    ws.on("message", (data: Buffer, binary: boolean) => {
-      if (binary) bytes += data.byteLength;
-      else if (data.toString() === Forward.EOF) ws.send(Forward.EOF);
+const ping = (ws: WebSocket) =>
+  Effect.callback<void, string>((resume) => {
+    const pong = () => resume(Effect.void);
+    const close = () => resume(Effect.fail("closed before pong"));
+    ws.addEventListener("pong", pong, { once: true });
+    ws.addEventListener("close", close, { once: true });
+    ws.ping("alive");
+    return Effect.sync(() => {
+      ws.removeEventListener("pong", pong);
+      ws.removeEventListener("close", close);
     });
-    ws.once("close", (code: number) => resume(Effect.succeed({ bytes, code })));
-    if (ws.readyState === Ws.WebSocket.CLOSED) return resume(Effect.succeed({ bytes, code: 0 }));
-    ws.resume();
   });
 
 const filed = TestAccess.select`SELECT detail_json FROM history_entry WHERE verb = 'unit.forward'`;
@@ -720,7 +724,7 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
           const at = yield* scene(world);
           const client = yield* open(at);
           if (change === "the server stops") {
-            yield* TestLifecycle.stopNow(at.running.id);
+            yield* TestLifecycle.stopNow(world.admin, at.running.id);
           } else if (change === "the port is no longer declared") {
             yield* answers(
               at.send.delete(`/v1/units/${at.running.id}/ports/${at.portId}`, at.cookie),
@@ -728,7 +732,7 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
             );
           } else {
             yield* TestStore.write(
-              SqlClient.SqlClient.use(
+              WriteSql.use(
                 (sql) => sql`UPDATE unit SET bridge_ip = '10.99.0.9' WHERE id = ${at.running.id}`,
               ),
             );
@@ -923,10 +927,10 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
               204,
             );
           } else if (change === "it stopped") {
-            yield* TestLifecycle.stopNow(at.running.id);
+            yield* TestLifecycle.stopNow(world.admin, at.running.id);
           } else {
             yield* TestStore.write(
-              SqlClient.SqlClient.use(
+              WriteSql.use(
                 (sql) => sql`UPDATE unit SET bridge_ip = '10.99.0.9' WHERE id = ${at.running.id}`,
               ),
             );
@@ -1128,45 +1132,86 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
       }),
     );
 
-    it.effect("keeps an upload whose unit stops reading, through many unanswered pings", () =>
+    it.effect("keeps an upload alive while its unit stops reading", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {
           const at = yield* scene(world);
           const unit = yield* realUnit("upload");
           const node = yield* realNode(unit.port);
           const mint = yield* mintFor(at, world.org, at.cookie, "upload");
-          const client = yield* wsTo(node, pathOf(at.running.id), mint.secret);
-          for (let sent = 0; sent < STALLED_BYTES; sent += CHUNK.byteLength) client.send(CHUNK);
-          // The node's reader is paused under backpressure, so it sees none of these pongs.
-          yield* pings(client, 6);
+          const { ws, pull } = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          let sent = 0;
+          const upload = yield* Effect.forkChild(
+            Effect.gen(function* () {
+              let bytes: number = Forward.FORWARD_BOUNDS.windowBytes;
+              while (sent < STALLED_BYTES) {
+                while (bytes >= CHUNK.byteLength && sent < STALLED_BYTES) {
+                  ws.send(CHUNK);
+                  sent += CHUNK.byteLength;
+                  bytes -= CHUNK.byteLength;
+                }
+                if (sent === STALLED_BYTES) break;
+                for (const frame of yield* pull) {
+                  const returned = Forward.creditOf(textOf(frame));
+                  if (returned === undefined) return yield* Effect.die("expected credit");
+                  bytes += returned;
+                }
+              }
+              ws.send(Forward.EOF);
+            }),
+          );
+          let last = 0;
+          do {
+            last = sent;
+            for (let i = 0; i < 6; i++) yield* ping(ws);
+          } while (last !== sent);
+          assert.isAtLeast(sent, Forward.FORWARD_BOUNDS.windowBytes);
+          assert.isBelow(sent, STALLED_BYTES);
           unit.release();
-          client.send(Forward.EOF);
+          yield* Fiber.join(upload);
           yield* yields(unit.received, STALLED_BYTES);
         }),
       ),
     );
 
-    it.effect("keeps a download whose client stops reading but pings, through many pings", () =>
+    it.effect("answers pings while a download waits for credit and resumes without loss", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {
           const at = yield* scene(world);
           const unit = yield* realUnit("download");
-          const node = yield* realNode(unit.port, SLOW_PING_MS);
+          const node = yield* realNode(unit.port);
           const mint = yield* mintFor(at, world.org, at.cookie, "download");
-          const stalled = yield* wsTo(node, pathOf(at.running.id), mint.secret);
-          // It pings to the end, as the CLI does on its own timer: while it is paused its pings
-          // still go out, and while it reads its backlog the node's pings wait behind that.
-          yield* Effect.acquireRelease(
-            // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- plays a client outside the node, on its own clock.
-            Effect.sync(() => setInterval(() => stalled.ping(), SLOW_PING_MS / 10)),
-            (timer) => Effect.sync(() => clearInterval(timer)),
-          );
-          stalled.pause();
-          // An idle connection beside it counts the pings the stalled one cannot answer.
-          const idle = yield* wsTo(node, pathOf(at.running.id), mint.secret);
-          yield* pings(idle, 4);
-          idle.close();
-          yield* yields(downloaded(stalled), { bytes: STALLED_BYTES, code: 1000 });
+          const { ws, pull } = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          let received = 0;
+          let pending = 0;
+          let pinged = false;
+          const { minFrameCharge, windowBytes } = Forward.FORWARD_BOUNDS;
+          for (;;) {
+            for (const frame of yield* pull) {
+              if (typeof frame === "string") {
+                assert.strictEqual(frame, Forward.EOF);
+                assert.strictEqual(received, STALLED_BYTES);
+                assert.isTrue(pinged);
+                ws.send(Forward.EOF);
+                const ended = yield* Effect.flip(pull);
+                assert.strictEqual(
+                  ended.reason._tag === "SocketCloseError" && ended.reason.code,
+                  1000,
+                );
+                return;
+              }
+              received += frame.byteLength;
+              pending += Math.max(frame.byteLength, minFrameCharge);
+              if (pending > windowBytes - minFrameCharge) {
+                if (!pinged) {
+                  for (let i = 0; i < 6; i++) yield* ping(ws);
+                  pinged = true;
+                }
+                ws.send(Forward.credit(pending));
+                pending = 0;
+              }
+            }
+          }
         }),
       ),
     );
@@ -1179,13 +1224,13 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
           const mint = yield* mintFor(at, world.org, at.cookie, "logged");
           const logged = yield* Queue.unbounded<unknown>();
           const nodeScope = yield* Scope.make();
-          const node = yield* realNode(unit.port, SLOW_PING_MS, (event, fields) =>
+          const node = yield* realNode(unit.port, (event, fields) =>
             event === "http.request"
               ? Effect.asVoid(Queue.offer(logged, [fields["status"]]))
               : Effect.void,
           ).pipe(Scope.provide(nodeScope));
           const left = yield* wsTo(node, pathOf(at.running.id), mint.secret);
-          left.close();
+          left.ws.close();
           yield* yields(Queue.take(logged), [101]);
           yield* wsTo(node, pathOf(at.running.id), mint.secret);
           const stopping = yield* Effect.forkChild(Scope.close(nodeScope, Exit.void));
@@ -1205,24 +1250,7 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
           const mint = yield* mintFor(at, world.org, at.cookie, "stray");
           const before = openFds();
           for (let run = 0; run < LEAK_RUNS; run++) {
-            yield* Effect.scoped(
-              Effect.gen(function* () {
-                const client = yield* wsTo(node, pathOf(at.running.id), mint.secret);
-                const closed = Effect.callback<void>((resume) => {
-                  client.once("close", () => resume(Effect.void));
-                });
-                // EOF and a stray frame in one segment: the node ends the unit's side and resets
-                // it in one go.
-                // `ws` keeps its socket on `_socket` (ws 8, pinned).
-                const raw = Predicate.hasProperty(client, "_socket") ? client._socket : undefined;
-                if (!(raw instanceof NodeNet.Socket)) return yield* Effect.die("no socket");
-                raw.cork();
-                client.send(Forward.EOF);
-                client.send("stray");
-                raw.uncork();
-                yield* closed;
-              }),
-            );
+            yield* strayAfterEof(node, pathOf(at.running.id), mint.secret);
           }
           yield* unit.allClosed;
           assert.isBelow(openFds() - before, LEAK_RUNS / 4);
@@ -1262,9 +1290,9 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
           const mint = yield* mintFor(at, world.org, at.cookie, "vanish-up");
           const client = yield* wsTo(node, pathOf(at.running.id), mint.secret);
           unit.release();
-          client.send(CHUNK);
-          yield* pings(client, 1);
-          client.terminate();
+          client.ws.send(CHUNK);
+          yield* ping(client.ws);
+          client.ws.terminate();
           yield* yields(unit.ended, "ECONNRESET");
         }),
       ),

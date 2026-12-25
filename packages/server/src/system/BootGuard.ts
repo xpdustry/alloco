@@ -4,6 +4,7 @@
  * Refuses to boot if `dataDir` has no database while backups of a prior installation exist.
  */
 import { FileMode } from "@alloco/contract";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -11,7 +12,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { Host } from "#host/Host.ts";
 import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
@@ -28,7 +28,7 @@ const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 export const refusal = (
   record: UpdateRecord.UpdateRecord | undefined,
   ticket: string | undefined,
-  resume = "alloco update resume",
+  resume = "alloco-node update resume",
 ): string | undefined => {
   if (record === undefined || UpdateRecord.isFinal(record.stage)) return undefined;
   const finish = `Finish it on the host: \`${resume}\``;
@@ -87,7 +87,7 @@ const lostDataDir = Effect.fn("BootGuard.lostDataDir")(function* (
   );
   const [newest] = backups;
   if (newest === undefined) return undefined;
-  return `${dataDir} holds no ${Preflight.DATABASE}, but ${systemBackupsDir} holds ${backups.length} backup(s) of an installation that ran here: the data directory is not mounted, or was emptied, and starting a new installation over it would orphan the old one's containers and volumes. Mount the node's data directory at ${dataDir}. If it is lost, put back its ${Preflight.KEY_FILE} and run \`alloco recover restore-db --backup ${newest.id}\`. To start a brand-new installation instead, move ${systemBackupsDir} aside first.`;
+  return `${dataDir} does not contain ${Preflight.DATABASE}, but ${systemBackupsDir} has ${backups.length} backup(s) from a previous installation. The data directory is not mounted or is empty, and starting fresh would orphan existing containers and volumes. Mount the data directory at ${dataDir}. Only if it is lost, restore ${Preflight.KEY_FILE} and run \`alloco recover restore-db --backup ${newest.id}\`. To start a brand-new installation instead, move ${systemBackupsDir} aside first.`;
 });
 
 /** Holds `store.lock` for the layer scope; a boot refusal closes the scope and releases the lock. */
@@ -101,9 +101,7 @@ export const layer = ({ dataDir, updateId, systemBackupsDir }: Options) =>
       yield* fs.makeDirectory(dataDir, { recursive: true, mode: PRIVATE_DIRECTORY });
       yield* host.acquireStoreLock(`${dataDir}/store.lock`);
       const record = yield* UpdateRecord.read(dataDir);
-      const resume = Option.isSome(record)
-        ? yield* ResumeCommand.of(dataDir, record.value)
-        : undefined;
+      const resume = Option.isSome(record) ? ResumeCommand.of(record.value) : undefined;
       const reason = refusal(Option.getOrUndefined(record), updateId, resume);
       if (reason !== undefined) return yield* BootRefused.make({ reason });
     }),

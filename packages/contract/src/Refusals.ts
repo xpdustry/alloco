@@ -1,11 +1,9 @@
-/** Client-side error decoder for `/v1` calls, shared by the CLI and MCP server. */
 import * as Effect from "effect/Effect";
 import { HttpClientError } from "effect/http";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
-/** Decodes an RFC 9457 problem body or error while preserving all extension fields. */
 const decodeProblem = Schema.decodeUnknownOption(
   Schema.StructWithRest(Schema.Struct({ status: Schema.Int, title: Schema.String }), [
     Schema.Record(Schema.String, Schema.Unknown),
@@ -13,20 +11,16 @@ const decodeProblem = Schema.decodeUnknownOption(
 );
 
 export type Refusal =
-  /** RFC 9457 problem returned by the node (declared or undeclared status). */
   | {
       readonly _tag: "problem";
       readonly status: number;
       readonly title: string;
       readonly problem: Readonly<Record<string, unknown>>;
     }
-  /** Undeclared HTTP status without an RFC 9457 problem body. */
   | { readonly _tag: "status"; readonly status: number; readonly methodAndUrl: string }
   | { readonly _tag: "unreachable"; readonly message: string }
-  /** Response body that the client could not decode. */
   | { readonly _tag: "unreadable"; readonly message: string };
 
-/** Decodes a `/v1` call failure into a structured `Refusal`. */
 export const read = Effect.fn("Refusals.read")(function* (error: unknown) {
   const problem = decodeProblem(error);
   if (Option.isSome(problem)) {

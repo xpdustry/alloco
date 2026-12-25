@@ -1,11 +1,13 @@
+import * as Background from "@alloco/core/fibers/Background.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
+import * as SelfContainers from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 
-import { SelfContainers } from "#engine/SelfContainers.ts";
-import * as SelfContainersLayer from "#engine/SelfContainers.ts";
-import { Host } from "#host/Host.ts";
-import { NodeSelf } from "#lifecycle/NodeContainer.ts";
+import { NodeSelf } from "#system/NodeContainer.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 
 export const layer = (options: {
@@ -16,8 +18,15 @@ export const layer = (options: {
   Layer.effect(
     NodeSelf,
     Effect.gen(function* () {
-      const containers = yield* SelfContainers;
+      const containers = yield* SelfContainers.SelfContainers;
       const host = yield* Host;
+      if (Option.isSome(options.nodeContainer)) {
+        yield* containers.boundLogs.pipe(
+          Effect.catch((error) => Effect.logWarning("alloco's logs were not shortened", error)),
+          Loops.repeat({ schedule: Schedule.spaced("1 minute") }),
+          Background.forkScoped,
+        );
+      }
       return {
         container: Option.match(options.nodeContainer, {
           onNone: () => Effect.succeedNone,
@@ -28,6 +37,7 @@ export const layer = (options: {
                   id: found.id,
                   name: found.name,
                   restartPolicy: found.restartPolicy,
+                  watched: found.watched,
                 })),
                 onFailure: (error) => error.message,
               }),
@@ -48,4 +58,4 @@ export const layer = (options: {
         ),
       };
     }),
-  ).pipe(Layer.provide(SelfContainersLayer.layer({ socketPath: options.socketPath })));
+  ).pipe(Layer.provide(SelfContainers.layer({ socketPath: options.socketPath })));

@@ -4,14 +4,14 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
-import { SqlClient } from "effect/sql";
 
 import { layer as authorizer } from "#access/Authorizer.ts";
-import { Organisations } from "#access/Organisations.ts";
-import { Roles } from "#access/Roles.ts";
+import { Organisations } from "#access/OrganisationService.ts";
+import { Roles } from "#access/RoleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { AlertQueries, layer as alertQueries } from "./AlertQueries.ts";
 import * as TestOps from "./TestOps.ts";
@@ -48,7 +48,7 @@ const standing = AlertQueries.pipe(Effect.provide(alertQueries));
 const leave = (commits: CommitCoordinator["Service"], membership: Ids.MembershipId) =>
   commits
     .commit(
-      SqlClient.SqlClient.use((sql) =>
+      WriteSql.use((sql) =>
         Effect.as(sql`DELETE FROM membership WHERE id = ${membership}`, { result: undefined }),
       ),
     )
@@ -193,7 +193,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
         const viewer = yield* TestAccess.join(admin, "vera", inGames, Access.VIEWER_ROLE_ID);
         const alert = yield* TestOps.alerted(scope, scope, 0, "crash_loop_halted");
         yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.as(sql`UPDATE unit SET deleted_at = 5 WHERE id = ${paper}`, {
               result: undefined,
             }),

@@ -24,7 +24,7 @@ const globalName = (node: ESTree.Node): string | undefined => {
 };
 
 const MESSAGE = (what: string) =>
-  `Do not call ${what} from the panel UI: go through the typed client and query hooks in src/api/, so every request is typed from /v1 and shares one event stream.`;
+  `Do not call ${what} from the panel UI: go through the typed queries and commands in src/api/, so every request is typed from /v1 and shares one event stream.`;
 
 export const noDirectFetchInUi = defineRule({
   meta: {

@@ -3,21 +3,23 @@
  * carries, a request judged by its Authorization alone on routes and streams, the order refusals
  * come in (who may not see, then who may not act, then the engine), and what a problem says.
  */
-import { Access, Errors } from "@alloco/contract";
+import { Access, type Api, Errors } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { HttpRouter, HttpServerResponse } from "effect/http";
+import type { HttpApiEndpoint } from "effect/http-api";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { FilesOverDiskLimit } from "#storage/Errors.ts";
+import { FilesOverDiskLimit } from "#storage/StorageErrors.ts";
+import { StoreError } from "#store/StoreErrors.ts";
 import * as TestStore from "#store/TestStore.ts";
-import { LoginThrottled, SystemBackupFailed } from "#system/Errors.ts";
+import { LoginThrottled, SystemBackupFailed } from "#system/SystemErrors.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 
-import { problems, problemsUpstream } from "./ProblemMap.ts";
-import { MEDIA_POLICY, normalizeProblem } from "./Security.ts";
+import { MEDIA_POLICY, normalizeProblem } from "./HttpSecurity.ts";
+import { type ProblemOf, problems } from "./ProblemMap.ts";
 import {
   answersProblem,
   elsewhere,
@@ -67,7 +69,7 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
   it.effect(
     "lets a page run only its own script and style, framed by no one",
     withApi(function* ({ send }) {
-      const health = yield* send("/v1/healthz");
+      const health = yield* send("/v1/live");
       const { "connect-src": connect, ...fixed } = directivesOf(
         health.headers["content-security-policy"],
       );
@@ -142,7 +144,7 @@ describe("api problems", () => {
         "Not enough disk space for this system backup: it needs 40 MiB, and none is usable (3.9 GiB free, 4 GiB reserved for the host). Free up space on the node and try again.";
       const answered = yield* SystemBackupFailed.make({ detail }).pipe(
         Effect.fail,
-        problemsUpstream,
+        problems,
         Effect.flip,
       );
       assert.deepInclude(answered, { _tag: "Unavailable", service: "backup_store", detail });
@@ -171,10 +173,21 @@ describe("api problems", () => {
     }),
   );
 
-  it.effect("keeps an outage an endpoint does not declare a fault", () =>
+  it.effect("rejects an undeclared outage in the endpoint handler", () =>
     Effect.gen(function* () {
-      const throttled = LoginThrottled.make({ retryAfterSeconds: 30 });
-      const exit = yield* Effect.exit(throttled.pipe(Effect.fail, problems));
+      type Declared = HttpApiEndpoint.Errors<typeof Api.groups.backups.endpoints.getBackup>;
+      const throttled = problems(Effect.fail(LoginThrottled.make({ retryAfterSeconds: 30 })));
+      const outage: ProblemOf<LoginThrottled> = yield* Effect.flip(throttled);
+      // @ts-expect-error -- getBackup does not declare TooManyRequests.
+      const undeclared: Declared["_tag"] = outage._tag;
+      assert.deepStrictEqual([undeclared, outage.retryAfterSeconds], ["TooManyRequests", 30]);
+    }),
+  );
+
+  it.effect("keeps internal store failures out of problem responses", () =>
+    Effect.gen(function* () {
+      const fault = StoreError.make({ operation: "read", cause: "private" });
+      const exit = yield* Effect.exit(problems(Effect.fail(fault)));
       assert.isTrue(Exit.isFailure(exit) && exit.cause.reasons.every((r) => r._tag === "Die"));
     }),
   );

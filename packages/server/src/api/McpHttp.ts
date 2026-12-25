@@ -4,6 +4,7 @@
  * `/v1` so tool calls go through the usual permission checks.
  */
 import { Api } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as McpProtocol from "effect/ai/McpProtocol";
 import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
@@ -24,11 +25,10 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { Domains } from "#catalog/Domains.ts";
-import * as Crypto from "#crypto/Crypto.ts";
+import { Domains } from "#domains/DomainService.ts";
 
+import { bearerOf, problemResponse } from "./HttpSecurity.ts";
 import { MCP_PATH } from "./RouteNames.ts";
-import { bearerOf, problemResponse } from "./Security.ts";
 
 export const PATH = MCP_PATH;
 /**
@@ -37,7 +37,7 @@ export const PATH = MCP_PATH;
  * and pushes out idle sessions of others, whose clients initialise again. It can neither use nor
  * end a session it did not open, and a busy call always delivers its result.
  */
-export const MaxSessions = Context.Reference<number>("alloco/api/McpHttp/MaxSessions", {
+export const MaxSessions = Context.Reference<number>("alloco/api/MaxSessions", {
   defaultValue: () => 1024,
 });
 /** Above the largest tool argument (a 128 KiB text) and far below `/v1`'s 32 MiB. */
@@ -204,10 +204,6 @@ export const guard = HttpRouter.middleware(
   }),
 ).layer;
 
-/**
- * A client of the node on loopback that calls with the bearer of the MCP request it serves, and
- * with none outside one, which `/v1` refuses: it holds no credential of its own.
- */
 export const client = (port: number) =>
   HttpApiClient.make(Api, {
     baseUrl: `http://127.0.0.1:${port}`,

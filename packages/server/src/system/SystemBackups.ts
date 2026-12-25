@@ -4,6 +4,9 @@
  * Secrets remain encrypted by the key ring, which backups never include.
  */
 import { FileMode, Ids, type System } from "@alloco/contract";
+import * as Background from "@alloco/core/fibers/Background.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
+import { Logger } from "@alloco/core/observability/Logger.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -16,17 +19,14 @@ import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import type { Forbidden } from "#access/AccessErrors.ts";
 import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
+import { appendNodeHistory } from "#access/PeopleService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { appendNodeHistory } from "#access/Users.ts";
-import type { Destination } from "#backup-store/Destination.ts";
-import * as Background from "#fibers/Background.ts";
-import * as Loops from "#fibers/Loops.ts";
-import { Logger } from "#observability/Logger.ts";
+import type { Destination } from "#backups/store/BackupDestination.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
-import { Conflict, type StoreFailure, NotFound } from "#store/Errors.ts";
 import * as Preflight from "#store/Preflight.ts";
+import { Conflict, type StoreFailure, NotFound } from "#store/StoreErrors.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
 import {
@@ -37,8 +37,8 @@ import {
   SUFFIX as MANIFEST,
   wireOf,
 } from "./BackupManifests.ts";
-import { SystemBackupFailed } from "./Errors.ts";
 import { failed, openStore, type Reader, type Writer } from "./SystemBackupStore.ts";
+import { SystemBackupFailed } from "./SystemErrors.ts";
 
 type Failure = SystemBackupFailed | StoreFailure;
 
@@ -51,7 +51,6 @@ interface Shape {
     ReadFailure<Forbidden | NotFound> | Failure
   >;
   readonly latest: Effect.Effect<Option.Option<System.SystemBackup>, Failure>;
-  readonly get: (id: Ids.SystemBackupId) => Effect.Effect<System.SystemBackup, NotFound | Failure>;
   /** Creates a manual backup retained until explicitly deleted. */
   readonly create: (
     principal: Principal,
@@ -149,15 +148,11 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   const find = <R>(id: Ids.SystemBackupId, read: Reader<R>) =>
     Effect.map(scan(read), (all) => Arr.findFirst(all, (manifest) => manifest.id === id));
 
-  /**
-   * Runs SQLite's full integrity check on the scratch copy and records the result on `writeDb`.
-   * Rejecting a corrupt copy prevents writing a manifest so retention never prunes a sound backup.
-   */
   const verify = Effect.fn("SystemBackups.verify")(function* (
     id: Ids.SystemBackupId,
-    copy: string,
+    file: string,
   ) {
-    const { problems } = yield* Preflight.vet({ file: copy, depth: "full" }).pipe(
+    const { problems } = yield* Preflight.vet({ file, depth: "full" }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     );
@@ -165,7 +160,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     if (problems.length === 0) {
       yield* writeDb.recordIntegrity({
         sound: true,
-        detail: `SQLite's full integrity check passed on backup ${id}`,
+        detail: `SQLite's full integrity check passed during backup ${id}`,
         depth: "full",
         checkedAt,
       });
@@ -174,12 +169,12 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     const detail = Arr.map(problems, (problem) => problem.what).join("; ");
     yield* writeDb.recordIntegrity({
       sound: false,
-      detail: `backup ${id} copied it, and the copy failed: ${detail}`,
+      detail: `Backup ${id} failed the integrity check. ${detail}`,
       depth: "full",
       checkedAt,
     });
     return yield* SystemBackupFailed.make({
-      detail: `backup ${id} was not kept: ${detail}. The live database is damaged; older backups are kept`,
+      detail: `backup ${id} was not kept: ${detail}. The live database is damaged. Older backups are kept.`,
     });
   });
 
@@ -217,7 +212,9 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
         }),
       );
     const written = yield* Effect.acquireUseRelease(
-      writeDb.backup(scratch),
+      writeDb
+        .backup(scratch)
+        .pipe(Effect.tapErrorTag("StoreError", () => verify(id, writeDb.filename))),
       () =>
         verify(id, scratch).pipe(
           Effect.mapError((error) => (error._tag === "SystemBackupFailed" ? error : failed(error))),
@@ -270,14 +267,6 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
       .pipe(Effect.andThen(manifests), Effect.map(Arr.map(wireOf)));
 
   const latest: Shape["latest"] = Effect.map(manifests, (all) => Option.map(Arr.head(all), wireOf));
-
-  const get: Shape["get"] = (id) =>
-    Effect.flatMap(find(id, store.readManifest), (found) =>
-      Option.match(found, {
-        onNone: () => Effect.fail(NotFound.make({ resource: id })),
-        onSome: (manifest) => Effect.succeed(wireOf(manifest)),
-      }),
-    );
 
   const create: Shape["create"] = Effect.fn("SystemBackups.create")(function* (principal) {
     return yield* store.withLock((writer) =>
@@ -379,7 +368,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     Effect.asVoid,
   );
 
-  return SystemBackups.of({ list, latest, get, create, remove, runScheduled, schedule });
+  return SystemBackups.of({ list, latest, create, remove, runScheduled, schedule });
 });
 
 export const layer = (options: Options = {}) => Layer.effect(SystemBackups, make(options));

@@ -1,4 +1,10 @@
 import { FileMode, ReadinessCheck } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
+import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import type { ImageId, SelfContainer, SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -7,19 +13,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as Crypto from "#crypto/Crypto.ts";
-import type { ContainerId } from "#engine/Objects.ts";
-import {
-  type BindMount,
-  type ImageId,
-  type SelfContainer,
-  SelfContainers,
-  type SelfSpec,
-} from "#engine/SelfContainers.ts";
-import * as Bounded from "#fibers/Bounded.ts";
-import { Host } from "#host/Host.ts";
-
-import { layoutOf } from "./InstallSettings.ts";
+import * as DockerNode from "./DockerNode.ts";
 import { type LaunchSettings, LaunchSettingsJson, type Role, ticketOf } from "./UpdateRecord.ts";
 
 class UpdateStepFailed extends Schema.TaggedError<UpdateStepFailed>()("UpdateStepFailed", {
@@ -58,8 +52,6 @@ export const FAILED_NAME = "alloco-failed";
 export const UPDATE_LABEL = "alloco.update";
 export const DATABASE = "alloco.db";
 export const LAUNCH_FILE = "launch.json";
-/** Where the node and its updater mount the node's data directory. */
-export const DATA_MOUNT = "/data";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const PROBE_TIMEOUT = Duration.seconds(5);
 const STOPPED_POLLS = 60;
@@ -89,23 +81,14 @@ const awaitStopped = Effect.fn("UpdateParts.awaitStopped")(function* (
   return yield* refuse("stop", `container ${id} still runs after it was stopped`);
 });
 
-/**
- * Sets restart policy to `no`, stops the container, and waits until Docker reports it stopped.
- * Docker rejects `update` between crash-loop restarts ("container not running"), so a failed
- * policy update stops the container first and retries.
- */
+/** Stops the container for good: nothing restarts it, not even a reboot. */
 export const parkContainer = Effect.fn("UpdateParts.parkContainer")(function* (
   container: SelfContainer,
   timing: Timing,
 ) {
   const containers = yield* SelfContainers;
-  const stop = containers.stop(container.id, { timeoutSeconds: timing.stopTimeoutSeconds });
-  yield* containers
-    .setRestartPolicy(container.id, "no")
-    .pipe(
-      Effect.catch(() => Effect.andThen(stop, containers.setRestartPolicy(container.id, "no"))),
-    );
-  yield* stop;
+  yield* containers.setRestartPolicy(container.id, "no");
+  yield* containers.stop(container.id, { timeoutSeconds: timing.stopTimeoutSeconds });
   yield* awaitStopped(container.id, timing);
 });
 
@@ -186,7 +169,7 @@ export const probeReady = Effect.fn("UpdateParts.probeReady")(function* (
   within: Duration.Duration = PROBE_TIMEOUT,
 ) {
   const http = yield* HttpClient.HttpClient;
-  return yield* http.get(`${base}/v1/readyz`).pipe(
+  return yield* http.get(`${base}/v1/ready`).pipe(
     Effect.flatMap((response) =>
       response.status === 200 || response.status === 503
         ? response.pipe(
@@ -203,60 +186,6 @@ export const probeReady = Effect.fn("UpdateParts.probeReady")(function* (
     Effect.orElseSucceed(Option.none<ReadyAnswer>),
   );
 });
-
-/**
- * Env naming the directories the node keeps its state in, at the targets `launch.json` binds them
- * to. Only the installer’s memory-backed managed directory can be recreated after a reboot.
- */
-const DURABLE_ENV = ["ALLOCO_DATA_DIR", "ALLOCO_VOLUMES_DIR", "ALLOCO_BACKUPS_DIR"];
-
-/**
- * Splits `launch.json`'s binds: those of the durable directories become bind mounts that fail
- * closed, so an unmounted data disk stops the node instead of an empty directory on `/` starting
- * a fresh installation. Named volumes and binds with other options stay as they are.
- */
-export const mountsOf = (settings: LaunchSettings) => {
-  const durable = new Set(DURABLE_ENV.map((name) => settings.env[name]));
-  const managed = settings.env["ALLOCO_MANAGED_DIR"];
-  const volumes = settings.env["ALLOCO_VOLUMES_DIR"];
-  const ephemeral =
-    volumes !== undefined &&
-    volumes.endsWith("/volumes") &&
-    layoutOf(volumes.slice(0, -"/volumes".length)).managedDir === managed &&
-    settings.binds.includes(`${managed}:${managed}`);
-  if (managed !== undefined && !ephemeral) durable.add(managed);
-  const binds: Array<string> = [];
-  const mounts: Array<BindMount> = [];
-  for (const bind of settings.binds) {
-    const [source = "", target = "", options = "rw", ...rest] = bind.split(":");
-    if (
-      durable.has(target) &&
-      source.startsWith("/") &&
-      rest.length === 0 &&
-      (options === "rw" || options === "ro")
-    ) {
-      mounts.push({ source, target, readOnly: options === "ro" });
-    } else binds.push(bind);
-  }
-  return { binds, mounts };
-};
-
-const targetOf = (bind: string) => bind.split(":")[1];
-const dirname = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
-
-/**
- * What an updater container mounts from `launch.json`: its `/data` bind and the Docker socket
- * directory's, with the socket path the node itself uses. Returns why not when either is missing.
- */
-export const updaterMounts = (settings: LaunchSettings) => {
-  const socket = settings.env["ALLOCO_DOCKER_SOCKET"];
-  if (socket === undefined) return "launch.json names no ALLOCO_DOCKER_SOCKET";
-  const data = settings.binds.find((bind) => targetOf(bind) === DATA_MOUNT);
-  if (data === undefined) return `launch.json binds nothing at ${DATA_MOUNT}`;
-  const docker = settings.binds.find((bind) => targetOf(bind) === dirname(socket));
-  if (docker === undefined) return `launch.json binds nothing at ${dirname(socket)}`;
-  return { socket, data, docker };
-};
 
 export interface NodeImage<Id extends string = ImageId> {
   readonly id: Id;
@@ -285,19 +214,30 @@ export const nodeSpec = <Id extends string = ImageId>(
       ...(image.digest === undefined ? {} : { ALLOCO_IMAGE_DIGEST: image.digest }),
       ...(ticket === undefined ? {} : { ALLOCO_UPDATE_ID: ticket }),
     },
-    ...mountsOf(settings),
-    networkMode: settings.networkMode,
-    ...(settings.usernsMode === undefined ? {} : { usernsMode: settings.usernsMode }),
+    mounts: settings.mounts,
+    logDir: settings.logDir,
     labels: { ...settings.labels, ...(ticket === undefined ? {} : { [UPDATE_LABEL]: ticket }) },
     restartPolicy: "always",
-    ...(settings.capAdd === undefined ? {} : { capAdd: settings.capAdd }),
   };
 };
 
 const decodeSettings = Schema.decodeUnknownEffect(LaunchSettingsJson);
 
+class NodeRunsOnDocker extends Schema.TaggedError<NodeRunsOnDocker>()("NodeRunsOnDocker", {}) {
+  override get message() {
+    return DockerNode.REINSTALL;
+  }
+}
+
+/** Why `container` is not the node that uses `dataDir`, if it is not. */
+export const otherNode = ({ name, env }: SelfContainer, dataDir: string) =>
+  env["ALLOCO_DATA_DIR"] === dataDir
+    ? undefined
+    : `Container ${name} does not use the data directory ${dataDir}. Name the node that does with --container.`;
+
 export const readSettings = Effect.fn("UpdateParts.readSettings")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const text = yield* fs.readFileString(file);
+  if (DockerNode.isDockerLaunch(text)) return yield* NodeRunsOnDocker.make({});
   return yield* decodeSettings(text);
 });

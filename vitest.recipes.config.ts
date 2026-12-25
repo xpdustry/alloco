@@ -1,12 +1,10 @@
 import { defineConfig } from "vitest/config";
 
-// Shipped recipes against live upstreams (`pnpm test:recipes`; weekly in CI, never on PRs).
 export default defineConfig({
   test: {
     name: "recipes",
-    include: ["packages/server/src/**/*.recipes.test.ts"],
-    globalSetup: ["packages/server/src/app/docker-labs/CheckoutImages.ts"],
-    // What tests mint IDs with, as in vitest.config.ts.
+    include: ["packages/labs/src/containerd/*.recipes.test.ts"],
+    globalSetup: ["packages/labs/src/containerd/CheckoutImages.ts"],
     setupFiles: ["packages/contract/src/TestIdsSetup.ts"],
     fileParallelism: false,
     maxConcurrency: 4,

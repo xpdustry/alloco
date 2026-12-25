@@ -1,0 +1,145 @@
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
+
+import { Badge } from "./Badge.ts";
+import { Card } from "./Card.ts";
+import { cn } from "./cn.ts";
+import { Icon, type IconName } from "./Icons.ts";
+
+/** How many of a list show while a filter may hide some. */
+export interface Count {
+  readonly shown: number;
+  readonly total: number | string;
+}
+
+/** Keeps the room of the longest count, so that filtering a list moves nothing beside it. */
+const roomOf = ({ total }: Count) => ({
+  "--count-room": `calc(${2 * `${total}`.length + 4}ch + 0.5rem)`,
+});
+
+export const CountBadge = <M>(h: Html.H<M>, count: string | Count) => {
+  const badge = Badge(h, { variant: "secondary", size: "sm", className: "tabular-nums" }).attr(
+    "aria-live",
+    "polite",
+  );
+  if (typeof count === "string")
+    return h.span.class("flex text-xs").children(badge.children(count));
+  return h.span
+    .class("flex text-xs @sm/group:min-w-(--count-room)")
+    .style(roomOf(count))
+    .children(
+      count.shown === count.total
+        ? badge.children(`${count.total}`)
+        : badge.children(
+            `${count.shown}`,
+            h.span.class("@max-sm/group:sr-only").children(` of ${count.total}`),
+          ),
+    );
+};
+
+interface Head<Tools, Actions, About> {
+  readonly id: string;
+  readonly title?: string;
+  /** Lets a button that disappears hand its focus to the title. */
+  readonly focusable?: boolean;
+  readonly icon?: IconName;
+  readonly count?: string | Count | undefined;
+  readonly description?: string;
+  /** A description that needs more than text. */
+  readonly about?: About;
+  readonly toolbar?: Tools;
+  readonly actions?: Actions;
+}
+
+export const GroupHead = <
+  M,
+  const Tools extends View.Children<M> = [],
+  const Actions extends View.Children<M> = [],
+  const About extends View.Children<M> = [],
+>(
+  h: Html.H<M>,
+  head: Head<Tools, Actions, About>,
+) =>
+  h.div
+    .class("flex min-w-0 flex-wrap items-center gap-2")
+    .attr("data-slot", "group-head")
+    .children(
+      head.icon === undefined
+        ? null
+        : h.span
+            .class(
+              "mr-1 grid size-8 shrink-0 place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
+              (head.description ?? head.about) !== undefined && "mt-1 self-start",
+            )
+            .attrs({ "data-slot": "tile", "aria-hidden": "true" })
+            .children(Icon(h, head.icon)),
+      head.title === undefined
+        ? null
+        : h.div
+            .class(
+              "mr-auto flex min-w-0 flex-1 flex-col gap-0.5",
+              (head.description ?? head.about) === undefined ? "basis-auto" : "basis-28 pr-2",
+            )
+            .children(
+              h.h2
+                .class(
+                  "flex min-w-0 items-center gap-2 font-heading text-base leading-6 font-semibold wrap-anywhere outline-none",
+                )
+                .id(head.id)
+                .attr("tabindex", head.focusable === true ? "-1" : undefined)
+                .children(head.title, head.count === undefined ? null : CountBadge(h, head.count)),
+              head.description === undefined
+                ? null
+                : h.div
+                    .class("text-xs text-pretty text-muted-foreground")
+                    .children(head.description),
+              head.about === undefined
+                ? null
+                : h.div.class("text-xs text-pretty text-muted-foreground").children(head.about),
+            ),
+      head.toolbar === undefined
+        ? null
+        : h.div
+            .class(
+              "flex min-w-0 items-center gap-2 empty:hidden *:data-quick-filter:min-w-0 *:data-quick-filter:flex-1",
+              head.title === undefined
+                ? "mr-auto flex-1 has-data-quick-filter:basis-56 *:data-quick-filter:max-w-sm"
+                : "order-last basis-full @3xl/group:order-none @3xl/group:basis-auto @3xl/group:*:data-quick-filter:w-60 @3xl/group:*:data-quick-filter:flex-none",
+            )
+            .attr("data-slot", "group-toolbar")
+            .children(head.toolbar),
+      head.actions === undefined
+        ? null
+        : h.div.class("ml-auto flex min-w-0 flex-wrap items-center gap-2").children(head.actions),
+    );
+
+export const Group = <
+  M,
+  const C extends View.Children<M>,
+  const Tools extends View.Children<M> = [],
+  const Actions extends View.Children<M> = [],
+  const About extends View.Children<M> = [],
+>(
+  h: Html.H<M>,
+  options: Head<Tools, Actions, About> & {
+    readonly label?: string;
+    readonly tone?: "danger";
+    readonly className?: string;
+    readonly children: C;
+  },
+) =>
+  h.section
+    .class("@container/group flex min-w-0 flex-col gap-3")
+    .attrs({
+      "data-slot": "group",
+      "aria-labelledby": options.title === undefined ? undefined : options.id,
+      "aria-label": options.label,
+    })
+    .children(
+      options.title === undefined && options.toolbar === undefined && options.actions === undefined
+        ? null
+        : GroupHead(h, options),
+      Card(h, cn(options.tone === "danger" && "ring-destructive-border", options.className))
+        .attr("data-tone", options.tone)
+        .children(options.children),
+    );

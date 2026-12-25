@@ -1,4 +1,3 @@
-/** Wire schemas for what a person pinned in the panel: projects, and files of a server. */
 import * as Schema from "effect/Schema";
 
 import { Cursor } from "./Events.ts";
@@ -15,12 +14,12 @@ export const PinList = Schema.Struct({
   files: Schema.Array(PinnedFile),
 }).annotate({
   identifier: "PinList",
-  description: "A person's own pins, in the order they pinned them.",
+  description: "Caller's pinned projects and server files, in pinned order.",
 });
 export type PinList = typeof PinList.Type;
 
 export const PinUpdate = Schema.Struct({
   pin: Schema.Union([Schema.Struct({ projectId: Ids.ProjectId }), PinnedFile]),
-  pinned: Schema.Boolean.annotate({ description: "`false` unpins it." }),
+  pinned: Schema.Boolean.annotate({ description: "Set to `true` to pin or `false` to unpin." }),
 }).annotate({ identifier: "PinUpdate" });
 export type PinUpdate = typeof PinUpdate.Type;

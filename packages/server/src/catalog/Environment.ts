@@ -1,12 +1,12 @@
 /** Unit environment reader shared by container starts, recipe workers, and managed-file templates. */
 import { Access, Catalog, Ids } from "@alloco/contract";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import { resourceChanged } from "#events/Drafts.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 export type Value =
@@ -44,7 +44,7 @@ const entryOf = (row: typeof Row.Type): Entry => ({
 });
 
 export const read = (unit: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT 'unit' AS owner, v.key, v.kind, v.value, v.secret_version_id
       FROM unit u JOIN variable v ON v.unit_id = u.id
@@ -92,7 +92,7 @@ export const projectChanges = Effect.fn("Environment.projectChanges")(function* 
   project: Ids.ProjectId,
   now: number,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const units =
     yield* sql`SELECT id FROM unit WHERE project_id = ${project} AND deleted_at IS NULL`.pipe(
       Rows.all(UnitIdRow),

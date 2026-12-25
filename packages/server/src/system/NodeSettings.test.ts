@@ -1,4 +1,6 @@
 import { System } from "@alloco/contract";
+import * as LiveLevel from "@alloco/core/observability/LiveLevel.ts";
+import * as Logger from "@alloco/core/observability/Logger.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -6,12 +8,10 @@ import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import * as LiveLevel from "#observability/LiveLevel.ts";
-import * as Logger from "#observability/Logger.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -94,7 +94,7 @@ const textOf = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
 
 const columns = ReadDb.use((db) =>
   db.read(
-    SqlClient.SqlClient.use(
+    ReadSql.use(
       (sql) =>
         sql`SELECT node_settings_json, node_applied_json, otlp_headers_secret_version_id FROM installation`
           .values,

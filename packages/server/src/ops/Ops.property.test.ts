@@ -17,11 +17,11 @@ import type { CommitCoordinator } from "#store/Commit.ts";
 import type { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { StepFailed, StepRefused } from "./Errors.ts";
 import type * as Journal from "./Journal.ts";
-import { OperationRunner } from "./OperationRunner.ts";
-import type * as Steps from "./Steps.ts";
+import { StepFailed, StepRefused } from "./OperationErrors.ts";
+import type * as StepDefinitions from "./StepDefinitions.ts";
 import * as TestCrash from "./TestCrash.ts";
+import { TestOperationRunner as OperationRunner } from "./TestOperationRunner.ts";
 import {
   held,
   type Node,
@@ -83,7 +83,7 @@ const runOf = (seed: number): Run => {
 };
 
 /** A step that changes the world, declares it, and ends as the seed says. */
-const scriptedStep = (run: Run, idx: number): Steps.StepHandler => ({
+const scriptedStep = (run: Run, idx: number): StepDefinitions.StepHandler => ({
   destructive: run.destructive.has(idx),
   run: Effect.fn("scripted")(function* () {
     const outcome: Outcome = run.calm ? "ok" : run.pick(OUTCOMES);

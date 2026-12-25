@@ -2,14 +2,21 @@
  * One-click updates and restarts from Node › System. The node checks its release feed, then starts the offline
  * updater (`alloco update run`, `Updater.ts`) from the new release's image in a sibling container
  * (`alloco-updater`): the updater stops and replaces this very container, so it never runs in the
- * node process. The sibling gets only what `alloco update run` needs, as `install.sh` prints it:
- * host networking, `/data`, and the Docker socket's directory, all taken from `launch.json`.
+ * node process. The sibling mounts what the node mounts, taken from `launch.json`.
  *
  * A restart is the same swap to the image the node already runs (`alloco update run --restart`):
  * it never leans on the container's restart policy, which the operator may have changed, and it
  * rolls back like an update when the restarted node does not stay ready.
  */
 import { FileMode, Ids, type System as Wire, VERSION } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
+import * as Spans from "@alloco/core/fibers/Spans.ts";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+import { Logger } from "@alloco/core/observability/Logger.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
+import type { ImageFound, SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,28 +26,20 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import type { Forbidden } from "#access/AccessErrors.ts";
 import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
+import { appendNodeHistory } from "#access/PeopleService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { appendNodeHistory } from "#access/Users.ts";
-import type { ImageFound, SelfSpec } from "#engine/SelfContainers.ts";
-import { SelfContainers } from "#engine/SelfContainers.ts";
-import { EventBus } from "#events/EventBus.ts";
-import * as Spans from "#fibers/Spans.ts";
-import { Host } from "#host/Host.ts";
-import * as Lease from "#locks/Lease.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
-import { Logger } from "#observability/Logger.ts";
-import { OperationBusy } from "#ops/Errors.ts";
-import { Conflict, type NotFound, type StoreFailure } from "#store/Errors.ts";
+import { OperationBusy } from "#ops/OperationErrors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
+import { Conflict, type NotFound, type StoreFailure } from "#store/StoreErrors.ts";
 
-import { UpdaterUnavailable } from "./Errors.ts";
 import * as Manifest from "./Manifest.ts";
 import * as Releases from "./Releases.ts";
-import { DATA_MOUNT, LAUNCH_FILE, updaterMounts } from "./UpdateParts.ts";
+import { UpdaterUnavailable } from "./SystemErrors.ts";
+import { LAUNCH_FILE } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 export const UPDATER_NAME = "alloco-updater";
@@ -67,12 +66,12 @@ export type Settling = "update" | "restart" | "unreadable";
 
 /** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
-  "update.json is unreadable: run `alloco update status` on the host.";
+  "update.json is unreadable: run `alloco-node update status` on the host.";
 
 interface Shape {
   readonly status: (
     principal: Principal,
-  ) => Effect.Effect<Wire.SystemUpdateStatus, ReadFailure<Forbidden | NotFound> | Failure>;
+  ) => Effect.Effect<Wire.SystemUpdateStatus, ReadFailure<Forbidden | NotFound>>;
   /** Fetches the release feed and remembers the latest release until the node restarts. */
   readonly check: (
     principal: Principal,
@@ -123,15 +122,16 @@ export const updaterSpec = (
   updateId: string,
   task: UpdaterTask = { kind: "update" },
 ): SelfSpec | string => {
-  const mounts = updaterMounts(settings);
-  if (typeof mounts === "string") return mounts;
+  const dataDir = settings.env["ALLOCO_DATA_DIR"];
+  const socket = settings.env["ALLOCO_CONTAINERD_SOCKET"];
+  if (dataDir === undefined) return "launch.json has no ALLOCO_DATA_DIR";
+  if (socket === undefined) return "launch.json has no ALLOCO_CONTAINERD_SOCKET";
   return {
     name: UPDATER_NAME,
     image,
-    env: { ALLOCO_DOCKER_SOCKET: mounts.socket },
-    binds: [mounts.data, mounts.docker],
-    networkMode: "host",
-    ...(settings.usernsMode === undefined ? {} : { usernsMode: settings.usernsMode }),
+    env: { ALLOCO_CONTAINERD_SOCKET: socket },
+    mounts: settings.mounts,
+    logDir: settings.logDir,
     labels: { [UPDATER_LABEL]: updateId },
     restartPolicy: "no",
     cmd: [
@@ -139,7 +139,7 @@ export const updaterSpec = (
       "update",
       "run",
       ...(task.kind === "update"
-        ? ["--manifest", `${DATA_MOUNT}/${MANIFEST_FILE}`]
+        ? ["--manifest", `${dataDir}/${MANIFEST_FILE}`]
         : [
             "--restart",
             "--target-image",
@@ -150,7 +150,7 @@ export const updaterSpec = (
             task.target.digest,
           ]),
       "--data-dir",
-      DATA_MOUNT,
+      dataDir,
       "--container",
       settings.name,
       "--update-id",
@@ -177,7 +177,7 @@ const recordOf = (record: UpdateRecord.UpdateRecord): Wire.SystemUpdateRecord =>
 const UnfinishedOperation = Schema.Struct({ id: Ids.OperationId });
 const decodeUnfinished = Schema.decodeUnknownEffect(Schema.Array(UnfinishedOperation));
 
-const unfinishedOperations = SqlClient.SqlClient.use(
+const unfinishedOperations = ReadSql.use(
   (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY created_at, id`,
 ).pipe(Effect.flatMap(decodeUnfinished), Effect.orDie);
 
@@ -195,7 +195,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const manifestUrl = options.manifestUrl ?? Releases.DEFAULT_MANIFEST_URL;
   const running = { version: VERSION, digest: options.imageDigest };
   const engineDown = (error: { readonly message: string }) =>
-    UpdaterUnavailable.make({ detail: `Docker refused: ${error.message}`, cause: error });
+    UpdaterUnavailable.make({ detail: `containerd refused: ${error.message}`, cause: error });
 
   /** `launch.json`, or why this node cannot update or restart itself. */
   const launchFor = Effect.fn("SelfUpdate.launch")(function* (verb: Verb) {
@@ -209,8 +209,12 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     if (Option.isNone(settings)) {
       return `launch.json is unreadable, so this node cannot ${verb} itself.`;
     }
-    const mounts = updaterMounts(settings.value);
-    if (typeof mounts === "string") return `${mounts}, so this node cannot ${verb} itself.`;
+    const missing = ["ALLOCO_DATA_DIR", "ALLOCO_CONTAINERD_SOCKET"].find(
+      (name) => settings.value.env[name] === undefined,
+    );
+    if (missing !== undefined) {
+      return `launch.json has no ${missing}, so this node cannot ${verb} itself.`;
+    }
     return settings.value;
   });
   const launch = launchFor("update");
@@ -239,7 +243,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
         return `Container ${settings.name} is not running, so the updater cannot replace it.`;
       }
       return null;
-    }).pipe(Effect.catch((error) => Effect.succeed(`Docker is unreachable: ${error.message}`)));
+    }).pipe(Effect.catch((error) => Effect.succeed(`containerd is unreachable: ${error.message}`)));
     const sibling = yield* updater.pipe(Effect.orElseSucceed(Option.none));
     const siblingRunning = Option.exists(sibling, (found) => found.running);
     const unsettled = Option.exists(last, (found) => !UpdateRecord.isFinal(found.stage));
@@ -331,7 +335,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     const last = dataDir === undefined ? Option.none() : yield* record(dataDir);
     if (Option.exists(last, (update) => !UpdateRecord.isFinal(update.stage))) {
       return yield* conflict("update_in_progress")(
-        "An earlier update was interrupted before it finished. Run `alloco update status` for the command that resumes it on the host.",
+        "An earlier update was interrupted before it finished. Run `alloco-node update status` on the host for the command that resumes it.",
       );
     }
   });
@@ -343,7 +347,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     if (found.value.labels[UPDATER_LABEL] === undefined) {
       return yield* Conflict.make({
         code: "name_taken",
-        detail: `A container named ${UPDATER_NAME} exists that alloco did not start. Remove it (docker rm ${UPDATER_NAME}) and try again.`,
+        detail: `A container named ${UPDATER_NAME} exists that alloco did not start. Remove it (alloco-node remove ${UPDATER_NAME}) and try again.`,
       });
     }
     yield* containers.remove(found.value.id).pipe(Effect.mapError(engineDown));
@@ -477,7 +481,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           onNone: () =>
             Effect.fail(
               UpdaterUnavailable.make({
-                detail: `The image ${node.value.imageId} the node runs is gone from Docker.`,
+                detail: `The image ${node.value.imageId} the node runs is gone from containerd.`,
               }),
             ),
           onSome: Effect.succeed,
@@ -563,7 +567,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
 });
 
 /**
- * Needs `SelfContainers` for the node's own Docker and an `HttpClient` that reaches the release
+ * Needs `SelfContainers` for the node's own containerd and an `HttpClient` that reaches the release
  * feed (the public internet), each provided explicitly where the node is assembled.
  */
 export const layer = (options: Options = {}) => Layer.effect(SelfUpdate, make(options));

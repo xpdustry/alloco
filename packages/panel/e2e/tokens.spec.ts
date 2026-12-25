@@ -1,14 +1,10 @@
-/**
- * Agent tokens that follow roles: minting, editing a role's scope, the extend page and Connect, on
- * the fake node. Then a running build's step, with its log sheet open.
- */
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles } from "@alloco/contract";
 import { expect, type Page } from "@playwright/test";
 
-import type { components } from "../src/api/schema.d.ts";
 import { test, type WorkerNode } from "./harness.ts";
+import type { Schemas } from "./wire.ts";
 
-type Token = components["schemas"]["AgentToken"];
+type Token = Schemas["AgentToken"];
 
 const unique = (what: string) => `${what}-${Date.now().toString(36)}`;
 
@@ -169,7 +165,7 @@ test("shows a running build's step in its row and open log sheet @mobile", async
   node,
 }) => {
   const operationId = "op_01j0qp00000000000000000009";
-  const build: components["schemas"]["Build"] = {
+  const build: Schemas["Build"] = {
     id: "bld_01j0qp00000000000000000009",
     projectId: node.project,
     repository: "https://github.com/acme/steps",
@@ -189,7 +185,7 @@ test("shows a running build's step in its row and open log sheet @mobile", async
     createdAt: new Date().toISOString(),
     finishedAt: null,
   };
-  const tags = ["build.prepare", "build.fetch", "build.buildkit", "build.load", "build.cleanup"];
+  const tags = ["build.prepare", "build.fetch", "build.buildkit", "build.cleanup"];
   let done = 1;
   // The list is read a page at a time, and a running build on its own as well.
   await page.route(`**/v1/projects/${node.project}/builds?*`, (route) =>
@@ -248,8 +244,8 @@ test("shows a running build's step in its row and open log sheet @mobile", async
   await expect(sheet.locator("[data-slot=build-stage]")).toHaveText("Fetching");
   done = 3;
   await page.reload();
-  await expect(page.getByRole("list", { name: "Build history" })).toContainText("Loading");
+  await expect(page.getByRole("list", { name: "Build history" })).toContainText("Finishing");
   await row.click();
-  await expect(sheet.locator("[data-slot=build-stage]")).toHaveText("Loading");
+  await expect(sheet.locator("[data-slot=build-stage]")).toHaveText("Finishing");
   await expect(sheet).toHaveAccessibleName(/^acme\/steps\s*Building$/u);
 });

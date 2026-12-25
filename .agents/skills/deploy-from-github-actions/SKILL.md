@@ -76,7 +76,7 @@ deploy:
 
 ## 5. Mint the token and configure GitHub
 
-Minting agent tokens is person-only (MCP tokens cannot mint tokens). Give the user the exact command for the chosen mode, or point them to **Account → Agent tokens** in the panel:
+Minting agent tokens is person-only (MCP tokens cannot mint tokens). Give the user the exact command for the chosen mode, or point them to **Account & tokens → Agent tokens** in the panel:
 
 ```sh
 # Moving tag

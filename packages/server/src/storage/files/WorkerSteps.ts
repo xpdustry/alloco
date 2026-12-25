@@ -3,10 +3,15 @@
  *
  * Workers run offline as the volume's owner under the volume write gate, beside running servers
  * via pinned `O_PATH` descriptors so concurrent swaps cannot redirect them. Refusals, quota caps,
- * and deadlines fail the operation with the problem the caller acts on (`Verdicts.ts`) instead of
+ * and deadlines fail the operation with the problem the caller acts on (`FileWorkerVerdicts.ts`) instead of
  * pausing it for operator intervention.
  */
-import { Ids, Runtime } from "@alloco/contract";
+import { Ids, OperationSteps, Runtime } from "@alloco/contract";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
+import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
+import { archiveDeadlineMs } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -15,29 +20,29 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
-import { Engine } from "#engine/Engine.ts";
-import { Host } from "#host/Host.ts";
-import { inodeCapOf } from "#host/ProjectQuota.ts";
-import { StepRefused } from "#ops/Errors.ts";
-import * as Steps from "#ops/Steps.ts";
+import { StepRefused } from "#ops/OperationErrors.ts";
+import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { KeyRing } from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import * as AllocoWorker from "#worker/AllocoWorker.ts";
-import { archiveDeadlineMs } from "#worker/Specs.ts";
 
 import * as QuietVolume from "../QuietVolume.ts";
 import { DEFAULT_BLOCK_BYTES, writersOf } from "../VolumeRows.ts";
-import { Volumes } from "../Volumes.ts";
+import { Volumes } from "../VolumeService.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
-import { Compressions } from "./Compressions.ts";
-import * as Managed from "./Managed.ts";
+import { Compressions } from "./FileCompressions.ts";
+import { type FilesRefusal, problemOf } from "./FileProblems.ts";
+import * as Uploads from "./FileUploads.ts";
+import {
+  ArchiveOutcome,
+  archiveRefusal,
+  HelperResult,
+  helperRefusal,
+} from "./FileWorkerVerdicts.ts";
+import * as Managed from "./ManagedFileRules.ts";
 import { replacedFileAt } from "./PathAccess.ts";
-import { type FilesRefusal, problemOf } from "./Problems.ts";
-import * as Uploads from "./Uploads.ts";
-import { ArchiveOutcome, archiveRefusal, HelperResult, helperRefusal } from "./Verdicts.ts";
 
-export const HELPER_STEP = "storage.files.helper";
-export const ARCHIVE_STEP = "storage.files.archive";
+export const HELPER_STEP = OperationSteps.FILES.helper;
+export const ARCHIVE_STEP = OperationSteps.FILES.archive;
 
 const Owner = {
   volumeId: Ids.VolumeId,
@@ -91,6 +96,12 @@ const ArchiveShown = Schema.Struct({
 export const ArchiveInput = Schema.Struct({ ...Owner, archive: ArchiveJob, shown: ArchiveShown });
 export type ArchiveInput = typeof ArchiveInput.Type;
 
+export const specs = {
+  upload: Uploads.upload,
+  helper: StepDefinitions.spec(OperationSteps.FILES.helper, HelperInput, HelperResult),
+  archive: StepDefinitions.spec(OperationSteps.FILES.archive, ArchiveInput, ArchiveOutcome),
+};
+
 interface Usage {
   readonly bytesUsed: number;
   readonly inodesUsed: number;
@@ -107,8 +118,8 @@ export const roomOf = (usage: Usage, replaced: number, blockBytes: number) => ({
 type Room = ReturnType<typeof roomOf>;
 
 const hasFootprint = (
-  footprint: AllocoWorker.Result["footprint"],
-): footprint is NonNullable<AllocoWorker.Result["footprint"]> =>
+  footprint: AllocoWorker.Footprint | undefined,
+): footprint is AllocoWorker.Footprint =>
   footprint !== undefined && (footprint.inodes > 0 || footprint.bytes > 0);
 
 const sanitizeWorkerOutput = (output: string): string => {
@@ -120,14 +131,14 @@ const sanitizeWorkerOutput = (output: string): string => {
   return cleaned === "" ? "archive worker failed" : cleaned;
 };
 
-const isInodesOver = (footprint: AllocoWorker.Result["footprint"], room: Room): boolean => {
+const isInodesOver = (footprint: AllocoWorker.Footprint | undefined, room: Room): boolean => {
   if (!hasFootprint(footprint)) return room.inodes === 0 && room.bytes > 0;
   if (footprint.inodes > room.inodes) return footprint.bytes <= room.bytes;
   return footprint.inodes > 0 && footprint.inodes === room.inodes && footprint.bytes < room.bytes;
 };
 
 const diskFullOutcome = (
-  footprint: AllocoWorker.Result["footprint"],
+  footprint: AllocoWorker.Footprint | undefined,
   usage: Usage,
   room: Room,
 ): ArchiveOutcome => {
@@ -176,7 +187,9 @@ export const archiveOutcomeOf = (
     : {
         outcome: "failed",
         exitCode: exited.exitCode,
-        output: result.detail ?? sanitizeWorkerOutput(exited.output),
+        output:
+          (result.status === "failed" ? result.detail : undefined) ??
+          sanitizeWorkerOutput(exited.output),
       };
 };
 
@@ -221,7 +234,7 @@ type Contained = Omit<HelperInput, "helper" | "shown"> & {
 /** The longest argument the kernel hands a process: 128 KiB, its closing NUL among them. */
 const MAX_ARGUMENT_BYTES = 128 * 1024 - 1;
 
-const runContained = (context: Steps.StepContext, spec: Contained) =>
+const runContained = (context: StepDefinitions.StepContext, spec: Contained) =>
   context
     .runWorker({
       kind: "file-helper",
@@ -319,7 +332,7 @@ export const steps = Effect.gen(function* () {
    * volume, and rechecks afterward to detect any external mount that started mid-job.
    */
   const beside = Effect.fn("Files.beside")(function* <A, E, R>(
-    context: Steps.StepContext,
+    context: StepDefinitions.StepContext,
     target: QuietVolume.Target,
     work: Effect.Effect<A, E, R>,
   ) {
@@ -354,7 +367,7 @@ export const steps = Effect.gen(function* () {
   });
 
   const archive = Effect.fn("Files.archive")(function* (
-    context: Steps.StepContext,
+    context: StepDefinitions.StepContext,
     input: ArchiveInput,
   ) {
     return yield* beside(
@@ -438,10 +451,9 @@ export const steps = Effect.gen(function* () {
   });
 
   const uploads = yield* Uploads.steps;
-  const handlers: Readonly<Record<string, Steps.StepHandler>> = {
+  const handlers = {
     ...uploads,
-    [HELPER_STEP]: Steps.define(HelperInput, {
-      state: HelperResult,
+    [HELPER_STEP]: StepDefinitions.define(specs.helper, {
       run: Effect.fn("Files.helper")(function* (context, input, checkpoint) {
         const done = yield* checkpoint.read;
         const result = Option.isSome(done)
@@ -465,8 +477,7 @@ export const steps = Effect.gen(function* () {
         yield* refuse(helperRefusal(result, input.shown));
       }),
     }),
-    [ARCHIVE_STEP]: Steps.define(ArchiveInput, {
-      state: ArchiveOutcome,
+    [ARCHIVE_STEP]: StepDefinitions.define(specs.archive, {
       run: Effect.fn("Files.archiveStep")(function* (context, input, checkpoint) {
         const done = yield* checkpoint.read;
         const work = writes.exclusive(input.volumeId, archive(context, input));

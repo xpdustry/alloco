@@ -1,6 +1,15 @@
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Client from "@alloco/cli/ApiClient.ts";
+import * as Exit from "@alloco/cli/CliErrors.ts";
+import * as Render from "@alloco/cli/CliRender.ts";
+import * as Settings from "@alloco/cli/CliSettings.ts";
+import * as Commands from "@alloco/cli/Commands.ts";
+import * as Credentials from "@alloco/cli/CredentialStore.ts";
+import * as McpSetup from "@alloco/cli/McpSetup.ts";
+import * as Attached from "@alloco/core/fibers/Attached.ts";
+import * as PublicClient from "@alloco/core/http/HttpClientConfig.ts";
+import * as McpServer from "@alloco/mcp/McpServer.ts";
+import * as BunRuntime from "@effect/platform-bun/BunRuntime";
+import * as BunServices from "@effect/platform-bun/BunServices";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import { Command, Flag } from "effect/cli";
@@ -12,22 +21,14 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 
-import * as Client from "#cli/api/Client.ts";
-import * as Commands from "#cli/api/Commands.ts";
-import * as Credentials from "#cli/api/Credentials.ts";
-import * as Exit from "#cli/api/Exit.ts";
-import * as McpSetup from "#cli/api/McpSetup.ts";
-import * as Render from "#cli/api/Render.ts";
-import * as Settings from "#cli/api/Settings.ts";
-import * as Offline from "#cli/recipe/Offline.ts";
-import * as RecipeCommand from "#cli/recipe/RecipeCommand.ts";
-import { installCommand } from "#cli/system/InstallCommand.ts";
-import { recoverCommand } from "#cli/system/RecoverCommand.ts";
-import { selfUpdateCommand } from "#cli/system/SelfUpdateCommand.ts";
-import { updateCommand } from "#cli/system/UpdateCommand.ts";
-import * as UpdateNotice from "#cli/system/UpdateNotice.ts";
-import * as Attached from "#fibers/Attached.ts";
-import * as McpServer from "#mcp/Server.ts";
+import * as Offline from "#recipes/cli/Offline.ts";
+import * as RecipeCommand from "#recipes/cli/RecipeCommand.ts";
+import { installCommand } from "#system/cli/InstallCommand.ts";
+import { nodeCommand } from "#system/cli/NodeCommand.ts";
+import { recoverCommand } from "#system/cli/RecoverCommand.ts";
+import { selfUpdateCommand } from "#system/cli/SelfUpdateCommand.ts";
+import { live, type Platform, updateCommand } from "#system/cli/UpdateCommand.ts";
+import * as UpdateNotice from "#system/cli/UpdateNotice.ts";
 
 const SESSION_FLAG = "unsafe-person-session";
 
@@ -92,12 +93,8 @@ const refuse = Effect.fn("Cli.refuse")(function* (why: ReadonlyArray<string>) {
 });
 
 /**
- * Forks the stdio MCP server as a child fiber because closing stdin ends the transport by
- * interrupting its fiber; routes logs to stderr so stdout carries only protocol frames.
- */
-/**
- * Serves `server` until stdin closes, which interrupts it: exit 0. One that stops on its own exits
- * 1 with its cause on stderr, reported here so nothing but protocol ever reaches stdout.
+ * Serves `server` until stdin closes, which interrupts its fiber and exits 0. A server that stops
+ * on its own exits 1 with its cause on stderr, because stdout carries only protocol frames.
  */
 export const served = <E, R>(server: Layer.Layer<never, E, R>) =>
   Attached.during(Layer.launch(server), Fiber.await).pipe(
@@ -156,25 +153,30 @@ const recipeTest = RecipeCommand.testCommand((args) =>
   ),
 );
 
-export const command = Commands.root(
-  [
-    mcp,
-    installCommand(),
-    updateCommand(Settings.Json),
-    recoverCommand(Settings.Json),
-    selfUpdateCommand(Settings.Json),
-  ],
-  [recipeTest],
-);
+const commandOn = (platform: Platform) =>
+  Commands.root(
+    [
+      mcp,
+      installCommand(),
+      updateCommand(Settings.Json, platform),
+      recoverCommand(Settings.Json),
+      nodeCommand(platform),
+      selfUpdateCommand(Settings.Json),
+    ],
+    [recipeTest],
+  );
 
-export const run = (argv: ReadonlyArray<string>) => Exit.run(command, argv);
+export const command = commandOn(live);
+
+export const run = (argv: ReadonlyArray<string>, platform: Platform = live) =>
+  Exit.run(commandOn(platform), argv);
 
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   const main = run(argv).pipe(
     Effect.tap(() => UpdateNotice.after(argv)),
     Effect.provideService(Logger.LogToStderr, true),
-    Effect.provide([NodeServices.layer, NodeHttpClient.layerNodeHttp]),
+    Effect.provide([BunServices.layer, PublicClient.layer]),
   );
-  NodeRuntime.runMain(main, { teardown: Exit.teardown });
+  BunRuntime.runMain(main, { teardown: Exit.teardown });
 }

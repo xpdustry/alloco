@@ -18,8 +18,8 @@ const full = {
   labs: ["*"],
 };
 
-const labDir = "packages/server/src/app/docker-labs/";
-const lab = (name) => labDir + name + ".docker.test.ts";
+const labDir = "packages/labs/src/containerd/";
+const lab = (name) => labDir + name + ".containerd.test.ts";
 const unique = (files) => [...new Set(files)].sort((a, b) => a.localeCompare(b));
 
 // The selectors are Vitest file filters. Only known test entrypoints qualify.
@@ -28,13 +28,12 @@ export function plan(files, exists = NodeFS.existsSync) {
   return files.length ? withoutBrowser(affected(files, exists), files) : full;
 }
 
-// The browser suite drives the built panel against a node over fakes. It sees the server
-// through its API, the fakes and what the panel's types are generated from. Anything else
-// outside the server package but docs (the panel, the contract, dependencies, CI) keeps it.
+const NODE_CODE = /^(?:packages\/(?:cli|core|labs|mcp|runtime|server|worker)|scripts)\//u;
+
 const browserInput = (file) =>
   file.startsWith("packages/server/src/api/") ||
-  (!file.startsWith("packages/server/") && !file.endsWith(".md")) ||
-  /^packages\/server\/src\/(?:[\w-]+\/)*(?:ServeFake|Fake\w*)\.ts$/u.test(file);
+  (!NODE_CODE.test(file) && !file.endsWith(".md")) ||
+  /^packages\/\w+\/src\/(?:[\w-]+\/)*(?:ServeFake|Fake\w*)\.ts$/u.test(file);
 
 // A pull request that changes only server code past the API leaves the panel to master,
 // which runs everything.
@@ -46,7 +45,7 @@ function selection(file, exists) {
   // Bundled into both the server image (`Bundle.ts`) and standalone CLI (`BuildCli.ts`).
   if (file.startsWith(".agents/skills/")) {
     return {
-      tests: ["packages/server/src/mcp/Skills.test.ts", "packages/server/src/app/McpHttp.test.ts"],
+      tests: ["packages/mcp/src/SkillResources.test.ts", "packages/labs/src/node/McpHttp.test.ts"],
       cli: true,
       image_alloco: true,
     };
@@ -54,36 +53,34 @@ function selection(file, exists) {
   if (file.endsWith(".md")) return {};
   // The GitHub Action has a workflow of its own (action.yaml); here it only needs static checks.
   if (file === "action.yml" || file.startsWith("action/")) return {};
-  if (/^packages\/server\/src\/app\/docker-labs\/[\w-]+\.docker\.test\.ts$/u.test(file)) {
+  if (/^packages\/labs\/src\/containerd\/[\w-]+\.containerd\.test\.ts$/u.test(file)) {
     return exists(file) ? { labs: [file] } : full;
   }
   if (file === labDir + "BuildGit.ts") return { labs: ["BuildDisks", "Builds"].map(lab) };
   if (file === labDir + "VolumeTrees.ts")
     return { labs: ["RestoreTree", "Snapshots", "VolumeTransfer"].map(lab) };
-  if (/\.(docker|recipes)\.test\.ts$/u.test(file)) return full;
-  if (
-    /^(packages\/(contract|panel|server)\/src|oxlint)\/[\w./-]+\.test\.ts$/u.test(file) ||
-    /^packages\/panel\/src\/[\w./-]+\.dom\.test\.tsx$/u.test(file)
-  ) {
+  if (/\.(containerd|recipes)\.test\.ts$/u.test(file)) return full;
+  if (/^(packages\/\w+\/src|oxlint)\/[\w./-]+\.test\.ts$/u.test(file)) {
     // Root rows are mixed into ordinary server tests. Keep the exact inventory check.
-    return exists(file) ? { tests: [file], root: file.startsWith("packages/server/") } : full;
+    return exists(file) ? { tests: [file], root: NODE_CODE.test(file) } : full;
   }
   if (file.startsWith("packages/panel/e2e/") || file === "packages/panel/playwright.config.ts")
     return { smoke: true };
   if (file.startsWith("packages/panel/src/") || file.startsWith("packages/panel/public/"))
     return { tests: ["packages/panel/src/"], smoke: true, image_alloco: true };
-  // InstallDrill invokes the unified CLI in the checkout image, including
-  // command registration. Updater calls the system CLI directly.
-  if (/^packages\/server\/src\/cli\/(api|recipe)\//u.test(file))
+  // InstallDrill and Updater invoke the unified CLI in the checkout image, including
+  // command registration.
+  if (/^packages\/(cli\/src|server\/src\/recipes\/cli)\//u.test(file))
     return {
       tests: [
-        "packages/server/src/cli/",
+        "packages/cli/src/",
+        "packages/server/src/recipes/cli/",
         "Cli.test.ts",
         "CliArgv.test.ts",
-        "packages/server/src/app/Parity.test.ts",
+        "packages/labs/src/node/Parity.test.ts",
       ],
       cli: true,
-      labs: [lab("InstallDrill")],
+      labs: [lab("InstallDrill"), lab("Updater")],
       image_alloco: true,
     };
   if (file === "docker/gateway.Dockerfile")
@@ -163,14 +160,15 @@ export function checkpoint(cwd) {
 // Keep matrix sizes and the set of successes needed for reuse together.
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
-export const dockerShards = shards(5);
+export const labShards = shards(6);
+export const recipeShards = shards(3);
 // The touch project (a WebKit iPhone) runs apart so only it installs WebKit.
-const browserShards = [...shards(2), "touch"];
+const browserShards = [...shards(4), "touch"];
 
 export function matrices(jobs) {
   return {
     unit_shards: jobs.tests[0] === "*" ? unitShards : ["selected"],
-    lab_shards: jobs.labs[0] === "*" ? dockerShards : ["selected"],
+    lab_shards: jobs.labs[0] === "*" ? labShards : ["selected"],
     browser_shards: browserShards,
   };
 }
@@ -180,7 +178,7 @@ export function matrices(jobs) {
 // With partial results, reuse only complete suites. Keep root, static and builds.
 export function incremental(jobs, delta, passed, green = false) {
   const complete = (name, shards) => shards.every((shard) => passed.has(name + " (" + shard + ")"));
-  const labs = complete("Labs", dockerShards);
+  const labs = complete("Labs", labShards);
   const browser = complete("Browser", browserShards);
   const units = complete("Unit tests", unitShards) && passed.has("Deep tests");
   if (green && units && browser && labs) return delta;
@@ -244,7 +242,7 @@ export function outputs(selected, tested) {
     ...matrices(selected),
     checkpoint: tested,
     unit: selected.tests.length > 0,
-    docker: selected.labs.length > 0,
+    run_labs: selected.labs.length > 0,
   };
 }
 

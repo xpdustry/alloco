@@ -1,10 +1,10 @@
 /**
- * Runs read-only diagnostics on `/data` for `alloco recover doctor`, combining full boot preflight
+ * Runs read-only diagnostics on a data directory for `alloco recover doctor`, combining full boot preflight
  * with offline lock, update, backup, volume, and disk checks.
  */
-import { FileMode } from "@alloco/contract";
-import { Bytes } from "@alloco/contract/pure";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import { Bytes, FileMode } from "@alloco/contract";
+import { Host } from "@alloco/runtime/host/Host.ts";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -13,12 +13,12 @@ import * as Path from "effect/Path";
 import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
-import { Host } from "#host/Host.ts";
 import { belowReserve, reserveOf } from "#storage/DiskRoom.ts";
 import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as DoctorNode from "./DoctorNode.ts";
+import { HELPER } from "./InstallSettings.ts";
 import * as ResumeCommand from "./ResumeCommand.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -112,6 +112,7 @@ const volumeDirectories = (file: string) =>
         SELECT a.volume_id, a.directory FROM volume_allocation a
         JOIN volume v ON v.id = a.volume_id
         WHERE a.released_at IS NULL AND v.deleted_at IS NULL
+          AND json_extract(a.preparation_json, '$.directory') = 1
       `.pipe(Effect.flatMap(decodeDirectories));
     }),
   ).pipe(Effect.option);
@@ -146,22 +147,20 @@ const volumeState = Effect.fn("Doctor.volumeState")(function* (
 
 const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) {
   return yield* UpdateRecord.read(dataDir).pipe(
-    Effect.flatMap(
-      Effect.fnUntraced(function* (found) {
-        const record = Option.getOrNull(found);
-        const problems: ReadonlyArray<Problem> =
-          record !== null && !UpdateRecord.isFinal(record.stage)
-            ? [
-                {
-                  code: "update-unfinished",
-                  what: `update ${record.updateId} stopped while ${record.stage}`,
-                  fix: `resume it: \`${yield* ResumeCommand.of(dataDir, record)}\``,
-                },
-              ]
-            : [];
-        return { record, problems };
-      }),
-    ),
+    Effect.map((found) => {
+      const record = Option.getOrNull(found);
+      const problems: ReadonlyArray<Problem> =
+        record !== null && !UpdateRecord.isFinal(record.stage)
+          ? [
+              {
+                code: "update-unfinished",
+                what: `update ${record.updateId} stopped while ${record.stage}`,
+                fix: `resume it: \`${ResumeCommand.of(record)}\``,
+              },
+            ]
+          : [];
+      return { record, problems };
+    }),
     Effect.catch((error) =>
       Effect.succeed({
         record: null,
@@ -169,7 +168,7 @@ const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) 
           {
             code: "update-record-unreadable" as const,
             what: error.message,
-            fix: `compare it with \`docker ps -a --filter label=alloco.update\`: once no update container runs, move ${dataDir}/update.json aside and start alloco`,
+            fix: `run \`${HELPER} list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`${HELPER} start\``,
           },
         ],
       }),
@@ -207,7 +206,7 @@ const keyRingState = Effect.fn("Doctor.keyRingState")(function* (file: string) {
 const updaterLockHeld = (dataDir: string): Problem => ({
   code: "updater-lock-held",
   what: `an \`alloco update run\` or \`alloco install\` holds ${dataDir}/updater.lock and may move the node and its store`,
-  fix: "let it finish (`docker ps --filter label=alloco.update` shows an update in progress) before recovering anything",
+  fix: `let it finish before recovering anything (\`${HELPER} update status\` says where it stands)`,
 });
 
 const databaseMissing = (

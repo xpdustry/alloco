@@ -4,7 +4,7 @@ import { noRawResourceEvent } from "./noRawResourceEvent.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noRawResourceEvent, {
-  filename: "packages/server/src/catalog/Projects.ts",
+  filename: "packages/server/src/catalog/ProjectService.ts",
 });
 
 describe("alloco/no-raw-resource-event", () => {

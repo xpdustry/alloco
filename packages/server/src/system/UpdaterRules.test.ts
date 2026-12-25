@@ -3,6 +3,7 @@
  * settings only while each copy is still the bytes it recorded, no candidate starts beside an old
  * node that outlived its stop, and only the previous build answering ends a rollback.
  */
+import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,10 +11,6 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
-
-import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
-import { ContainerId } from "#engine/Objects.ts";
-import { SelfContainers } from "#engine/SelfContainers.ts";
 
 import { drive, liveUntil, layer as world, POLL, TARGET, UpdateWorld } from "./TestUpdater.ts";
 import { sha256Of } from "./UpdateParts.ts";
@@ -97,27 +94,6 @@ describe("Updater rules", () => {
           ["rolling_back", database, settings],
         );
       }).pipe(Effect.provide(world)),
-  );
-
-  it.effect("meets Docker's refusal to update a container its restart policy is restarting", () =>
-    Effect.gen(function* () {
-      const control = yield* FakeSelfContainersControl;
-      const engine = yield* SelfContainers;
-      control.seed({
-        id: "c-looping",
-        name: "alloco-looping",
-        image: "alloco:looping",
-        running: false,
-        restarting: true,
-        restartPolicy: "always",
-        labels: {},
-        env: {},
-      });
-      const refused = yield* Effect.flip(
-        engine.setRestartPolicy(ContainerId.make("c-looping"), "no"),
-      );
-      assert.strictEqual(refused._tag, "EngineConflict");
-    }).pipe(Effect.provide(world)),
   );
 
   it.effect("starts no candidate while the old node still runs after its stop", () =>

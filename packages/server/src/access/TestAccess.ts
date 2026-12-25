@@ -1,25 +1,26 @@
 import { Access, type Events, Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import * as EventBus from "#events/EventBus.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as AccessLayer from "./AccessLayer.ts";
 import { Authenticator } from "./Authenticator.ts";
-import type * as Credentials from "./Credentials.ts";
-import { Memberships } from "./Memberships.ts";
-import { Organisations } from "./Organisations.ts";
+import type * as Credentials from "./CredentialSecrets.ts";
+import { Memberships } from "./MembershipService.ts";
+import { Organisations } from "./OrganisationService.ts";
+import { Users } from "./PeopleService.ts";
 import type { Principal } from "./PrincipalLoader.ts";
-import { Tokens } from "./Tokens.ts";
-import { Users } from "./Users.ts";
+import { Tokens } from "./TokenService.ts";
 
 /** Minimum Argon2id cost (8 KiB, 1 pass) to keep test runs fast. */
 export const CHEAP_PASSWORD_HASH: Credentials.PasswordHash = {
@@ -113,14 +114,12 @@ export const accessChanges = (before: ReadonlyArray<string>, after: ReadonlyArra
   );
 
 export const select = (strings: TemplateStringsArray, ...args: ReadonlyArray<unknown>) =>
-  ReadDb.use((readDb) =>
-    readDb.read(SqlClient.SqlClient.use((sql) => sql(strings, ...args).values)),
-  );
+  ReadDb.use((readDb) => readDb.read(ReadSql.use((sql) => sql(strings, ...args).values)));
 
 export const project = Effect.fn("TestAccess.project")(function* (org: Ids.OrgId, name: string) {
   const id = yield* Ids.make("prj");
   yield* TestStore.write(
-    SqlClient.SqlClient.use(
+    WriteSql.use(
       (sql) => sql`
       INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
       VALUES (${id}, ${org}, ${name}, ${`subnet of ${id}`}, 0, 0)
@@ -133,7 +132,7 @@ export const project = Effect.fn("TestAccess.project")(function* (org: Ids.OrgId
 export const unit = Effect.fn("TestAccess.unit")(function* (owner: Ids.ProjectId, name: string) {
   const id = yield* Ids.make("unt");
   yield* TestStore.write(
-    SqlClient.SqlClient.use(
+    WriteSql.use(
       (sql) => sql`
       INSERT INTO unit
         (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
@@ -151,7 +150,7 @@ export const volume = Effect.fn("TestAccess.volume")(function* (
 ) {
   const id = yield* Ids.make("vol");
   yield* TestStore.write(
-    SqlClient.SqlClient.use((sql) =>
+    WriteSql.use((sql) =>
       Effect.andThen(
         sql`
         INSERT INTO volume

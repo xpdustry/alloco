@@ -5,11 +5,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
   answers,
@@ -195,9 +195,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume checks", (it) => {
         const shared = yield* volumeOf("shared", [first.id, second.id]);
         const managed = yield* TestLifecycle.backedUp(world);
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE backup SET managed_files = 1 WHERE id = ${managed}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE backup SET managed_files = 1 WHERE id = ${managed}`),
         );
         const backups: ReadonlyArray<readonly [Ids.VolumeId, Held]> = [
           [world, { id: managed, managed: true }],

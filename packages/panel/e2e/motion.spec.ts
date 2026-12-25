@@ -1,10 +1,5 @@
-/**
- * Folds and dialogs move calmly: what follows goes one way with the animation, from where it stood
- * and back to it, and a dialog keeps its width and its top edge while its content changes.
- */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { Schemas } from "../src/api/client.ts";
 import {
   isCompactViewport,
   manageKeys,
@@ -16,6 +11,7 @@ import {
 } from "./harness.ts";
 import { motionOf, shiftsOf } from "./motion.ts";
 import { waitUntilSettled } from "./visualHelpers.ts";
+import type { Schemas } from "./wire.ts";
 
 const TRIGGERS =
   "button[aria-expanded]:not([aria-haspopup], [role=combobox], [disabled]), [role=treeitem][aria-expanded]";
@@ -163,6 +159,8 @@ for (const motion of ["no-preference", "reduce"] as const) {
 
     for (const [area, screens] of Object.entries(AREAS)) {
       test(`folds calmly on ${area}`, { tag: "@mobile" }, async ({ page, node }) => {
+        // Opens every fold of an area.
+        test.slow();
         const seen = new Set<string>();
         // Late enough to land in a fold that is still opening.
         await page.route("**/v1/operations/*", async (route) => {
@@ -273,12 +271,21 @@ for (const motion of ["no-preference", "reduce"] as const) {
 
     test("slides a sheet in and out though it is mounted to open", async ({ page, node }) => {
       await page.goto(`${node.orgPath}/roles`);
-      // Whether each sheet that comes, or the copy that leaves for it, moves on its first frame.
+      // Whether each sheet that comes, or that leaves itself or as a copy, moves on its first frame.
       await page.evaluate(() => {
         const seen: Array<string> = [];
         const met = new WeakSet<Element>();
         Object.assign(globalThis, { seen });
         new MutationObserver((changes) => {
+          for (const { target, type } of changes)
+            if (
+              type === "attributes" &&
+              target instanceof Element &&
+              target.matches('[data-slot="sheet-content"][data-ending-style]:not([aria-hidden])')
+            )
+              requestAnimationFrame(() => {
+                if (target.getAnimations().length > 0) seen.push("leaves moving");
+              });
           const added = changes.flatMap((change) => [...change.addedNodes]);
           const sheets = added.flatMap((node) =>
             node instanceof Element
@@ -295,7 +302,11 @@ for (const motion of ["no-preference", "reduce"] as const) {
               seen.push(`${what} ${sheet.getAnimations().length > 0 ? "moving" : "still"}`);
             });
           }
-        }).observe(document.body, { childList: true, subtree: true });
+        }).observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributeFilter: ["data-ending-style"],
+        });
       });
       await page.getByRole("button", { name: "Details of Viewer" }).click();
       await shown(page.getByRole("dialog"));

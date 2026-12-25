@@ -1,16 +1,10 @@
-/**
- * Browser journeys against the real node over fakes. Exercise both layouts only when the
- * interaction changes. Motion-specific checks live in visual.spec.ts.
- */
 import * as NodeFSP from "node:fs/promises";
 
-import { IdSuffix } from "@alloco/contract/pure";
+import { IdSuffix } from "@alloco/contract";
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
-import type { components } from "../src/api/schema.d.ts";
 import { checkCompactControls, expectCompactTarget } from "./compact.ts";
 import {
-  ADMIN,
   boxOf,
   holdRoute,
   isCompactViewport,
@@ -20,6 +14,8 @@ import {
   test,
   type WorkerNode,
 } from "./harness.ts";
+import { ADMIN } from "./nodes.ts";
+import type { Schemas } from "./wire.ts";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -329,7 +325,9 @@ test("includes a volume's managed files in its backups only once confirmed @phon
   refusals,
 }) => {
   await page.goto(`${node.paperPath}/volumes`);
-  const badge = page.getByRole("list", { name: "Volumes" }).getByText("Managed files in backups");
+  const badge = page
+    .getByRole("list", { name: "Volumes" })
+    .getByText("Managed files in backups", { exact: true });
   const setting = async () => {
     await page.getByRole("button", { name: "Actions for world", exact: true }).click();
     await page.getByRole("menuitem", { name: /^Include managed files in backups/u }).click();
@@ -372,7 +370,13 @@ test("includes a volume's managed files in its backups only once confirmed @phon
       refusals.push({ method: "PUT", path: pathOf(route.request().url()), status: 409 });
       await route.fulfill({
         status: 409,
-        json: { title: "Backup settings changed", status: 409 },
+        json: {
+          type: "https://alloco.dev/problems/conflict",
+          status: 409,
+          title: "Request conflicts with the current state",
+          code: "stale_revision",
+          detail: "The backup settings changed.",
+        },
       });
     },
     { times: 1 },
@@ -381,7 +385,8 @@ test("includes a volume's managed files in its backups only once confirmed @phon
   await expect(
     page
       .getByRole("region", { name: "Notifications" })
-      .getByText("Backup settings changed", { exact: true }),
+      .getByText(/This resource changed since you loaded it\./u)
+      .first(),
   ).toBeVisible();
   await expect(badge).toBeVisible();
   await setting();
@@ -498,7 +503,7 @@ test(
 const withSavedRun = async (page: Page) => {
   const id = "run_01j0qp00000000000000000000";
   const at = "2026-10-12T10:15:10Z";
-  await patchJson<components["schemas"]["UnitRunList"]>(page, "**/v1/units/*/runs?*", (data) => {
+  await patchJson<Schemas["UnitRunList"]>(page, "**/v1/units/*/runs?*", (data) => {
     data.runs.push({
       id,
       startedAt: "2026-10-12T10:11:10Z",
@@ -509,7 +514,7 @@ const withSavedRun = async (page: Page) => {
     });
   });
   await page.route(`**/v1/units/*/runs/${id}/logs`, async (route) => {
-    const logs: components["schemas"]["RunLogs"] = {
+    const logs: Schemas["RunLogs"] = {
       lines: [{ seq: 1, stream: "stderr", at, text: "Out of \u001b[31mmemory\u001b[0m" }],
       available: true,
       truncated: false,
@@ -898,7 +903,7 @@ test("previews an unsaved managed file and saves only its template @mobile", asy
   const files = `/v1/units/${node.paper}/managed-files`;
   const target = "/data/welcome.properties";
   const read = async () =>
-    (await node.call<components["schemas"]["ManagedFileList"]>("GET", files)).files.find(
+    (await node.call<Schemas["ManagedFileList"]>("GET", files)).files.find(
       (file) => file.target === target,
     );
   await node.write(target, "previous");
@@ -1032,9 +1037,9 @@ test("shows shell variable hints for an extensionless startup script @mobile", a
     await expect(confirmation).toContainText("use $NAME instead of {{NAME}}");
   } finally {
     await page.goto("about:blank");
-    const file = (
-      await node.call<components["schemas"]["ManagedFileList"]>("GET", files)
-    ).files.find((item) => item.target === target);
+    const file = (await node.call<Schemas["ManagedFileList"]>("GET", files)).files.find(
+      (item) => item.target === target,
+    );
     if (file) await node.call("DELETE", `${files}/${file.id}?revision=${file.revision}`);
     await node.remove(target);
   }
@@ -1053,7 +1058,7 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
   ].join("\n");
   const variables = ["{{SERVER_NAME}}", "{{ HOST }}", "{{PATH}}", "{{FOLDER}}"];
   const read = async () =>
-    (await node.call<components["schemas"]["ManagedFileList"]>("GET", files)).files.find(
+    (await node.call<Schemas["ManagedFileList"]>("GET", files)).files.find(
       (file) => file.target === target,
     );
   // On a running server the managed version only reaches the volume at the next start.
@@ -1586,7 +1591,11 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
     await expect(page.getByText("Backup policies")).toHaveCount(0);
     await backUp.click();
     // The dropped reply surfaces cleanly without duplicate-submitting or wedging the button.
-    await expect(page.getByRole("alert").getByText("Unable to reach the node.")).toBeVisible();
+    await expect(
+      page
+        .locator('[role="alert"], [aria-live="assertive"]')
+        .getByText("Unable to reach the node."),
+    ).toBeVisible();
     await expect(backUp).toBeEnabled();
     expect(committedStatus).toBe(202);
     expect(posts).toBe(1);
@@ -1960,7 +1969,7 @@ test(
       (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",
     );
     await form.getByRole("button", { name: "Create invite link", exact: true }).click();
-    const { invite }: components["schemas"]["InviteCreated"] = await (await response).json();
+    const { invite }: Schemas["InviteCreated"] = await (await response).json();
     expect(invite.scope).toBe(`unit:${node.paper}`);
     await page
       .getByRole("dialog", { name: "Invite link created" })
@@ -1980,11 +1989,15 @@ test(
     await withdraw.click();
     await confirm.getByRole("button", { name: "Withdraw" }).click();
     await expect(link).toBeHidden();
-    const history = await node.call<components["schemas"]["InviteList"]>(
-      "GET",
-      `/v1/orgs/${node.org}/invites`,
-    );
-    expect(history.invites.find(({ id }) => id === invite.id)?.state).toBe("withdrawn");
+    await expect
+      .poll(async () => {
+        const { invites } = await node.call<Schemas["InviteList"]>(
+          "GET",
+          `/v1/orgs/${node.org}/invites`,
+        );
+        return invites.find(({ id }) => id === invite.id)?.state;
+      })
+      .toBe("withdrawn");
   },
 );
 
@@ -2134,7 +2147,7 @@ test("makes a direct game domain primary alongside an HTTP domain @mobile", asyn
   page,
   node,
 }) => {
-  const { units } = await node.call<components["schemas"]["UnitList"]>(
+  const { units } = await node.call<Schemas["UnitList"]>(
     "GET",
     `/v1/projects/${node.project}/units`,
   );
@@ -2142,7 +2155,7 @@ test("makes a direct game domain primary alongside an HTTP domain @mobile", asyn
   if (!game) throw new Error("Missing lobby");
   const unit = `/v1/units/${game.id}`;
   const base = `${node.orgPath}/servers/${game.id}`;
-  const { ports } = await node.call<components["schemas"]["PortList"]>("GET", `${unit}/ports`);
+  const { ports } = await node.call<Schemas["PortList"]>("GET", `${unit}/ports`);
   const udp = ports.find((port) => port.protocol === "udp");
   if (!udp) throw new Error("Missing UDP port");
   const zone = "game.example.org";
@@ -2175,10 +2188,7 @@ test("makes a direct game domain primary alongside an HTTP domain @mobile", asyn
       await expect(page.getByText(/The primary domain connects directly/u)).toBeVisible();
     } finally {
       await page.goto("about:blank");
-      const { domains } = await node.call<components["schemas"]["DomainList"]>(
-        "GET",
-        `${unit}/domains`,
-      );
+      const { domains } = await node.call<Schemas["DomainList"]>("GET", `${unit}/domains`);
       for (const domain of domains.filter((each) => each.hostname === hostname))
         await node.call("DELETE", `${unit}/domains/${domain.id}`);
       await node.call("DELETE", `${unit}/ports/${web.id}`);
@@ -2204,10 +2214,7 @@ test("reports a refused primary domain change and lets the user retry @mobile", 
     for (const name of ["original.example.org", hostname]) {
       await node.call("POST", `${unit}/domains`, { portId: port.id, hostname: name });
     }
-    const { domains } = await node.call<components["schemas"]["DomainList"]>(
-      "GET",
-      `${unit}/domains`,
-    );
+    const { domains } = await node.call<Schemas["DomainList"]>("GET", `${unit}/domains`);
     const chosen = domains.find((domain) => domain.hostname === hostname);
     if (!chosen) throw new Error("Missing test domain");
     const path = `${unit}/domains/${chosen.id}`;
@@ -2219,11 +2226,23 @@ test("reports a refused primary domain change and lets the user retry @mobile", 
     refusals.push({ method: "PATCH", path, status: 409 });
     await page.route(
       `**${path}`,
-      (route) => route.fulfill({ status: 409, json: { title: "Domain changed" } }),
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: {
+            type: "https://alloco.dev/problems/conflict",
+            status: 409,
+            title: "Request conflicts with the current state",
+            code: "stale_revision",
+            detail: "The domain changed.",
+          },
+        }),
       { times: 1 },
     );
     await choose();
-    await expect(page.getByText("Domain changed", { exact: true }).first()).toBeVisible();
+    await expect(
+      page.getByText(/This resource changed since you loaded it\./u).first(),
+    ).toBeVisible();
     await choose();
     await expect(page.getByText("Primary domain changed", { exact: true }).first()).toBeVisible();
     await expect(
@@ -2276,16 +2295,14 @@ test("confirms the domains released when removing a port", async ({ page, node, 
     await dialog.getByRole("button", { name: "Try again" }).click();
     await expect(dialog).toContainText(hostname);
     await confirm.click();
+    await expect(dialog).toBeHidden();
     await expect(actions).toHaveCount(0);
     expect(sent).toHaveLength(1);
-    const { domains } = await node.call<components["schemas"]["DomainList"]>(
-      "GET",
-      `${unit}/domains`,
-    );
+    const { domains } = await node.call<Schemas["DomainList"]>("GET", `${unit}/domains`);
     expect(domains.some((domain) => domain.hostname === hostname)).toBe(false);
   } finally {
     await page.goto("about:blank");
-    const { ports } = await node.call<components["schemas"]["PortList"]>("GET", `${unit}/ports`);
+    const { ports } = await node.call<Schemas["PortList"]>("GET", `${unit}/ports`);
     if (ports.some((each) => each.id === port.id)) await node.call("DELETE", path);
   }
 });
@@ -2383,7 +2400,7 @@ test("opens the new build log and searches its output", async ({ page, node }) =
   await expect(row).toBeFocused();
 });
 
-const runningBuild = (projectId: string): components["schemas"]["Build"] => ({
+const runningBuild = (projectId: string): Schemas["Build"] => ({
   id: "bld_01j0qp00000000000000000001",
   projectId,
   repository: "https://github.com/acme/demo",
@@ -2498,7 +2515,7 @@ test("selects a Git repository and uses only its finished build in the wizard @p
 });
 
 test("rechecks a saved Git build before opening the new server form", async ({ page, node }) => {
-  const build: components["schemas"]["Build"] = {
+  const build: Schemas["Build"] = {
     ...runningBuild(node.project),
     state: "succeeded",
     imageAvailable: true,
@@ -2542,7 +2559,7 @@ test("checks a saved draft's build by its own ID, and tells a refusal from a fai
   node,
   refusals,
 }) => {
-  const build: components["schemas"]["Build"] = {
+  const build: Schemas["Build"] = {
     ...runningBuild(node.project),
     state: "succeeded",
     imageAvailable: true,
@@ -2577,7 +2594,7 @@ test("checks a saved draft's build by its own ID, and tells a refusal from a fai
   answer = async (route) => {
     await ready.promise;
     await route.fulfill({
-      json: { cursor: "1:2", build: { ...build, projectId: "prj_elsewhere" } },
+      json: { cursor: "1:2", build: { ...build, projectId: "prj_e1sewhere" } },
     });
   };
   answered = new Set();
@@ -2629,7 +2646,7 @@ test("deploys an older build from its log, however many builds came since", asyn
   const id = (n: number) => `bld_01j0qp${String(n).padStart(20, "0")}`;
   // A server runs one image, so every build of it stays usable: 105 of them, the oldest on the
   // picker's third page, then 50 failures.
-  const usable = Array.from({ length: 105 }, (_, index): components["schemas"]["Build"] => ({
+  const usable = Array.from({ length: 105 }, (_, index): Schemas["Build"] => ({
     ...runningBuild(node.project),
     id: id(1000 - index),
     ref: index === 104 ? "first-release" : `release-${105 - index}`,
@@ -2743,7 +2760,9 @@ test("selects a range of files, downloads it and deletes it @mobile", async ({ p
     await pickOf("log-21.txt").scrollIntoViewIfNeeded();
     await bar.getByRole("button", { name: "Clear selection" }).click();
     await expect(bar).toBeHidden();
-    await expect(page.locator("tbody [role=checkbox]:focus")).toBeInViewport();
+    await expect(
+      page.locator("tbody").getByRole("checkbox").and(page.locator(":focus")),
+    ).toBeInViewport();
     await page.setViewportSize(size);
 
     await pickOf("plugins").click();

@@ -24,25 +24,28 @@ tester.run("loopback-servers", loopbackServers, {
   valid: [
     `NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 });`,
     `NodeHttpServer.layer(createServer, { host, port });`,
-    `NodeSocketServer.make({ path });`,
+    `BunSocketServer.make({ path });`,
+    `BunSocketServer.make({ host: HOST, port });`,
+    `BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 });`,
+    `Layer.provide(BunHttpServer.layerTest);`,
+    `Layer.provide(NodeHttpServer.layerTest);`,
     `Layer.succeed(Config, { port: 80 });`,
   ],
   invalid: [
     {
-      code: `Layer.provide(NodeHttpServer.layerTest);`,
-      errors: [
-        { message: "NodeHttpServer.layerTest listens on all interfaces; listen on 127.0.0.1." },
-      ],
+      code: `BunHttpServer.layer({ host: "127.0.0.1", port: 0 });`,
+      errors: [{ message: /set hostname/u }],
     },
     {
       code: `NodeHttpServer.layer(createServer, { port: 0 });`,
       errors: [{ message: /set host/u }],
     },
     {
-      code: `NodeSocketServer.make({ host: "0.0.0.0", port: 9000 });`,
+      code: `BunSocketServer.make({ host: "0.0.0.0", port: 9000 });`,
       errors: [{ message: /set host/u }],
     },
     { code: `NodeHttpServer.layer(createServer, { host: "::", port: 80 });`, errors: 1 },
+    { code: `BunHttpServer.layer({ hostname: "::", port: 80 });`, errors: 1 },
   ],
 });
 
@@ -51,7 +54,8 @@ tester.run("namespace-node-imports", namespaceNodeImports, {
     `import * as NodeFS from "node:fs";
      import * as NodeFSP from "node:fs/promises";
      import * as NodeChildProcess from "node:child_process";
-     import * as NodeFFI from "node:ffi";
+     import * as BunFFI from "bun:ffi";
+     import * as BunSqlite from "bun:sqlite";
      import type * as NodeHttp from "node:http";`,
     `import * as Effect from "effect/Effect";`,
   ],
@@ -65,8 +69,8 @@ tester.run("namespace-node-imports", namespaceNodeImports, {
       errors: [{ message: "Import node:os as `import * as NodeOS`." }],
     },
     {
-      code: `import { dlopen } from "node:ffi";`,
-      errors: [{ message: "Import node:ffi as `import * as NodeFFI`." }],
+      code: `import { dlopen } from "bun:ffi";`,
+      errors: [{ message: "Import bun:ffi as `import * as BunFFI`." }],
     },
   ],
 });
@@ -76,7 +80,7 @@ tester.run("namespace-effect-imports", namespaceEffectImports, {
     `import * as Effect from "effect/Effect";`,
     `import { pipe } from "effect/Function";`,
     `import { HttpApi, HttpApiEndpoint } from "effect/http-api";`,
-    `import * as NodeRuntime from "@effect/platform-node/NodeRuntime";`,
+    `import * as BunRuntime from "@effect/platform-bun/BunRuntime";`,
   ],
   invalid: [
     {
@@ -93,13 +97,14 @@ tester.run("namespace-effect-imports", namespaceEffectImports, {
 tester.run("namespace-library-imports", namespaceLibraryImports, {
   valid: [
     `import * as Yaml from "yaml";
-     import type * as Esbuild from "esbuild";`,
+     import type * as Yauzl from "yauzl";`,
     `import { describe, it } from "vitest";
      import { RuleTester } from "oxlint/plugins-dev";
      import { defineRule } from "@oxlint/plugins";
      import { Api } from "@alloco/contract";`,
     `import { succeed } from "effect/Effect";
      import { readFile } from "node:fs";
+     import { Database } from "bun:sqlite";
      import { layer } from "./Engine.ts";
      import { Service } from "#store/Service.ts";`,
   ],
@@ -109,8 +114,8 @@ tester.run("namespace-library-imports", namespaceLibraryImports, {
       errors: [{ message: "Import yaml as `import * as Yaml`." }],
     },
     {
-      code: `import * as esbuild from "esbuild";`,
-      errors: [{ message: "Import esbuild as `import * as Esbuild`." }],
+      code: `import * as yauzl from "yauzl";`,
+      errors: [{ message: "Import yauzl as `import * as Yauzl`." }],
     },
   ],
 });
@@ -134,14 +139,14 @@ export const layerFake = Layer.succeed(Logger, { ping: Effect.void });
 
 tester.run("service-module-shape", serviceModuleShape, {
   valid: [
-    { code: SERVICE, filename: "packages/server/src/observability/Logger.ts" },
+    { code: SERVICE, filename: "packages/core/src/observability/Logger.ts" },
     {
-      code: SERVICE.replace("alloco/observability/Logger", "alloco/cli/api/Logger"),
-      filename: "packages/server/src/cli/api/Logger.ts",
+      code: SERVICE.replace("alloco/observability/Logger", "alloco/cli/Logger"),
+      filename: "packages/cli/src/Logger.ts",
     },
     {
-      code: SERVICE.replace("alloco/observability/Logger", "alloco/lifecycle/Logger"),
-      filename: "packages/server/src/lifecycle/supervisor/Logger.ts",
+      code: SERVICE.replace("alloco/observability/Logger", "alloco/units/Logger"),
+      filename: "packages/server/src/units/reconciler/Logger.ts",
     },
     {
       code: SERVICE.replace(
@@ -153,7 +158,7 @@ tester.run("service-module-shape", serviceModuleShape, {
           'import * as Layer from "effect/Layer";',
           'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
         ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
     },
     {
       code: SERVICE.replace(
@@ -168,7 +173,7 @@ tester.run("service-module-shape", serviceModuleShape, {
           'import * as Layer from "effect/Layer";',
           'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
         ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
     },
     { code: SERVICE, filename: "oxlint/fixture.ts" },
     { code: `export class Plain extends Base {}`, filename: "packages/server/src/store/Plain.ts" },
@@ -181,7 +186,7 @@ tester.run("service-module-shape", serviceModuleShape, {
     },
     {
       code: SERVICE.replace(`"alloco/observability/Logger"`, "`alloco/observability/Logger`"),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /Name the service/u }],
     },
     {
@@ -189,17 +194,17 @@ tester.run("service-module-shape", serviceModuleShape, {
         "Context.Service<Logger, Shape>",
         "Context.Service<Logger, { readonly ping: Effect.Effect<void> }>",
       ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /Declare `interface Shape`/u }],
     },
     {
       code: SERVICE.replace("export class Logger", "class Logger"),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: "Export Logger." }],
     },
     {
       code: SERVICE.replace("const make = ", "const build = ").replace(", make)", ", build)"),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /const make/u }],
     },
     {
@@ -212,7 +217,7 @@ tester.run("service-module-shape", serviceModuleShape, {
           'import * as Layer from "effect/Layer";',
           'import * as Layer from "effect/Layer";\nimport type * as Live from "./Live.ts";',
         ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /const make/u }],
     },
     {
@@ -225,7 +230,7 @@ tester.run("service-module-shape", serviceModuleShape, {
           'import * as Layer from "effect/Layer";',
           'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
         ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /const make/u }],
     },
     {
@@ -236,7 +241,7 @@ tester.run("service-module-shape", serviceModuleShape, {
         "export class Logger",
         "const make = Effect.succeed({ ping: Effect.void });\nexport class Logger",
       ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /const make/u }],
     },
     {
@@ -252,7 +257,7 @@ tester.run("service-module-shape", serviceModuleShape, {
           'import * as Layer from "effect/Layer";',
           'import * as Layer from "effect/Layer";\nimport * as Ref from "effect/Ref";',
         ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /const make/u }],
     },
     {
@@ -268,7 +273,7 @@ tester.run("service-module-shape", serviceModuleShape, {
           'import * as Layer from "effect/Layer";',
           'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
         ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /const make/u }],
     },
     {
@@ -284,17 +289,17 @@ tester.run("service-module-shape", serviceModuleShape, {
           'import * as Layer from "effect/Layer";',
           'import * as Layer from "effect/Layer";\nimport * as Live from "./Live.ts";',
         ),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /const make/u }],
     },
     {
       code: SERVICE.replace("export const layer = ", "export const live = "),
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: /export const layer/u }],
     },
     {
       code: `${SERVICE}\nexport class Other extends Context.Service<Other, Shape>()("alloco/observability/Other") {}`,
-      filename: "packages/server/src/observability/Logger.ts",
+      filename: "packages/core/src/observability/Logger.ts",
       errors: [{ message: "One service per module: move Other into its own file." }],
     },
   ],
@@ -328,6 +333,8 @@ tester.run("no-raw-write-tx", noRawWriteTx, {
     { code: `writeDb.withTransaction(effect);`, filename: "packages/server/src/store/Commit.ts" },
     { code: `sql.afterCommit(hook);`, filename: "packages/server/src/store/Commit.test.ts" },
     `readDb.withTransaction(snapshot);`,
+    `function* f() { const sql = yield* WriteSql; sql.withTransaction(savepoint); }`,
+    `function* f() { const sql = yield* WriteDb; } function g(sql) { sql.withTransaction(snapshot); }`,
     `coordinator.commit(effect);`,
   ],
   invalid: [
@@ -380,19 +387,19 @@ tester.run("wire-schema-identifier", wireSchemaIdentifier, {
 
 tester.run("no-direct-caddy-load", noDirectCaddyLoad, {
   valid: [
-    { code: `caddy.load(config);`, filename: "packages/server/src/gateway/CaddySync.ts" },
-    { code: `caddy.load(config);`, filename: "packages/server/src/gateway/Caddy.test.ts" },
+    { code: `caddy.load(config);`, filename: "packages/server/src/domains/CaddyLoads.ts" },
+    { code: `caddy.load(config);`, filename: "packages/server/src/domains/Caddy.test.ts" },
     `caddy.get("/config/");`,
     `module.load(path);`,
   ],
   invalid: [
     {
       code: `caddy.load(config);`,
-      filename: "packages/server/src/catalog/Domains.ts",
+      filename: "packages/server/src/domains/DomainService.ts",
       errors: [{ message: /Caddy sync/u }],
     },
     { code: `this.caddyClient.load(config);`, errors: 1 },
-    { code: `Caddy.load(config);`, filename: "packages/server/src/gateway/Caddy.ts", errors: 1 },
+    { code: `Caddy.load(config);`, filename: "packages/server/src/domains/Caddy.ts", errors: 1 },
   ],
 });
 
@@ -431,25 +438,25 @@ tester.run("no-unredacted-secret-log", noUnredactedSecretLog, {
 
 tester.run("no-direct-fetch-in-ui", noDirectFetchInUi, {
   valid: [
-    { code: `fetch("/v1/healthz");`, filename: "packages/panel/src/api/client.ts" },
-    { code: `new EventSource("/v1/events");`, filename: "packages/panel/src/api/events.ts" },
-    { code: `api.GET("/v1/healthz");`, filename: "packages/panel/src/pages/Home.tsx" },
+    { code: `fetch("/v1/healthz");`, filename: "packages/panel/src/api/PanelApi.ts" },
+    { code: `new EventSource("/v1/events");`, filename: "packages/panel/src/api/LiveEvents.ts" },
+    { code: `client.health.healthz();`, filename: "packages/panel/src/fleet/Fleet.ts" },
   ],
   invalid: [
     {
       code: `fetch("/v1/healthz");`,
-      filename: "packages/panel/src/pages/Home.tsx",
+      filename: "packages/panel/src/fleet/Fleet.ts",
       errors: [{ message: /Do not call fetch\(\)/u }],
     },
-    { code: `window.fetch("/v1");`, filename: "packages/panel/src/App.tsx", errors: 1 },
+    { code: `window.fetch("/v1");`, filename: "packages/panel/src/App.ts", errors: 1 },
     {
       code: `new EventSource("/v1/events");`,
-      filename: "packages/panel/src/pages/Home.tsx",
+      filename: "packages/panel/src/fleet/Fleet.ts",
       errors: 1,
     },
     {
       code: `new globalThis.WebSocket(url);`,
-      filename: "packages/panel/src/app/Console.tsx",
+      filename: "packages/panel/src/console/ConsolePanel.ts",
       errors: 1,
     },
   ],
@@ -457,15 +464,14 @@ tester.run("no-direct-fetch-in-ui", noDirectFetchInUi, {
 
 tester.run("no-raw-bytes-units", noRawBytesUnits, {
   valid: [
-    { code: `const label = <span>512 MiB of 2 GiB</span>;`, filename: "Usage.tsx" },
+    `h.span("512 MiB of 2 GiB");`,
     `const unit = "TiB";`,
     `const locale = new Intl.NumberFormat("en-GB");`,
     `const id = "MBR"; const word = "GBP";`,
   ],
   invalid: [
     {
-      code: `const label = <span>512 MB</span>;`,
-      filename: "Usage.tsx",
+      code: `h.span("512 MB");`,
       errors: [{ message: /Write MiB, not MB/u }],
     },
     { code: `const label = "2GB";`, errors: [{ message: /Write GiB, not GB/u }] },

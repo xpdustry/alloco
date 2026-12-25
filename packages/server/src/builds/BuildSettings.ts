@@ -1,10 +1,11 @@
 import { System } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import { Conflict } from "#store/Errors.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { Conflict } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 const SettingsRow = Schema.Struct({
   builds: System.BuildSettings.pipe(Schema.fromJsonString, Schema.NullOr),
@@ -12,7 +13,7 @@ const SettingsRow = Schema.Struct({
 });
 const encodeSettings = Schema.encodeEffect(Schema.fromJsonString(System.BuildSettings));
 
-const readRow = SqlClient.SqlClient.use((sql) =>
+const readRow = ReadSql.use((sql) =>
   sql`
     SELECT json_extract(settings_json, '$.builds') AS builds, build_settings_revision
     FROM installation WHERE singleton = 1
@@ -37,7 +38,7 @@ export const write = Effect.fn("BuildSettings.write")(function* (
   edit: System.RevisedBuildSettings,
   now: number,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const { revision, ...settings } = edit;
   const json = yield* Effect.orDie(encodeSettings(settings));
   const updated = yield* sql`

@@ -1,0 +1,141 @@
+import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import type { LiveMounter } from "@alloco/runtime/engine/EngineTypes.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
+import type { NodeProbe as HostProbe } from "@alloco/runtime/host/HostResults.ts";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+
+import { OVERLAY_FILE } from "#domains/CaddyConfig.ts";
+import * as Identity from "#domains/DomainIdentity.ts";
+import * as GatewayPorts from "#domains/GatewayPorts.ts";
+import { type OverlayStatus, NOT_OURS } from "#domains/GatewayStatus.ts";
+
+import type { Check } from "./HostChecks.ts";
+
+export interface ForeignGateway {
+  readonly seen: string;
+  /** Its ID. */
+  readonly container: string | null;
+}
+
+export const gatewayPorts = (
+  probe: Pick<HostProbe, "portsFree">,
+  { httpPort, httpsPort }: GatewayPorts.GatewayPorts,
+  serving: boolean,
+  foreign: ReadonlyArray<ForeignGateway> = [],
+): Check => {
+  const both = `${httpPort} and ${httpsPort}`;
+  const title = `Ports ${both}`;
+  const free = probe.portsFree.http && probe.portsFree.https;
+  const taken = Arr.join(
+    [
+      ...(probe.portsFree.http ? [] : [String(httpPort)]),
+      ...(probe.portsFree.https ? [] : [String(httpsPort)]),
+    ],
+    " and ",
+  );
+  const [first] = foreign;
+  if (first !== undefined) {
+    const named = Arr.dedupe(
+      Arr.getSomes(Arr.map(foreign, (gateway) => Option.fromNullishOr(gateway.container))),
+    );
+    return {
+      id: "gateway-ports",
+      status: "degraded",
+      title,
+      found: `${free ? `${both} are free, but` : `${taken} in use, and`} ${first.seen}`,
+      effect: `Another gateway may be serving ports ${both}. alloco cannot configure or remove it.`,
+      fix:
+        named.length > 0
+          ? `This gateway belongs to another installation. If it is no longer needed, remove it: ${ByHand.removal(named)}`
+          : "Stop the other gateway before starting this node's gateway.",
+    };
+  }
+  if (free || serving) {
+    return {
+      id: "gateway-ports",
+      status: "pass",
+      title,
+      found: free ? `${both} are free` : `${taken} bound by alloco's gateway`,
+      effect: "The gateway can serve domains.",
+      fix: null,
+    };
+  }
+  return {
+    id: "gateway-ports",
+    status: "degraded",
+    title,
+    found: `${taken} in use, and alloco's gateway is not serving`,
+    effect: "The gateway is switched off.",
+    fix: `Stop the process listening on ports ${both}, or start alloco's gateway.`,
+  };
+};
+
+export const gatewayOverlay = (overlay: OverlayStatus): Check => {
+  const base = { id: "gateway-overlay", title: "Gateway overlay" };
+  switch (overlay.state) {
+    case "refused":
+      return {
+        ...base,
+        status: "degraded",
+        found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
+        effect: "Custom overlay handlers are not running on any domain.",
+        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default). Alloco re-reads the file within 30 seconds, retries rejected overlays every 5 minutes, and re-applies immediately on Sync gateway in Node › Health.`,
+      };
+    case "applied":
+      return {
+        ...base,
+        status: "pass",
+        found: `${OVERLAY_FILE} is applied: ${overlay.detail ?? ""}`,
+        effect: "Overlay handlers run on all unit domains and never on the panel.",
+        fix: null,
+      };
+    case "pending":
+      return {
+        ...base,
+        status: "pass",
+        found: `${OVERLAY_FILE} is waiting for the gateway to accept a config`,
+        effect: "See the gateway check for why configuration is not yet applied.",
+        fix: null,
+      };
+    case "none":
+      return {
+        ...base,
+        status: "pass",
+        found: `No ${OVERLAY_FILE}`,
+        effect: "The gateway is serving alloco's default configuration.",
+        fix: null,
+      };
+  }
+};
+
+export const makeGatewayChecks = Effect.gen(function* () {
+  const engine = yield* Engine;
+
+  const findForeignGateways = Effect.fn("NodeProbe.findForeignGateways")(function* (
+    ports: GatewayPorts.GatewayPorts,
+    lastError: { readonly tag: string; readonly detail: string } | null,
+  ) {
+    const live = yield* engine.listLiveMounters.pipe(
+      Effect.orElseSucceed((): ReadonlyArray<Pick<LiveMounter, "id" | "name" | "labels">> => []),
+    );
+    const containers = Arr.filterMap(live, (found): Result.Result<ForeignGateway, void> => {
+      if (found.labels[Label.kind] !== "gateway") return Result.failVoid;
+      const owner = Identity.whose(engine.installation, { labels: found.labels });
+      return owner.kind === "foreign" && GatewayPorts.mayShare(ports, found.labels)
+        ? Result.succeed({
+            seen: `${Identity.describe(owner)} gateway runs here as ${found.name}`,
+            container: found.id,
+          })
+        : Result.failVoid;
+    });
+    const answering: ReadonlyArray<ForeignGateway> =
+      lastError?.tag === NOT_OURS ? [{ seen: lastError.detail, container: null }] : [];
+    return [...containers, ...answering];
+  });
+
+  return { findForeignGateways };
+});

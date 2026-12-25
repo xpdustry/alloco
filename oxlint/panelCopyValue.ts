@@ -12,7 +12,7 @@ export const panelCopyValue = defineRule({
   meta: {
     type: "problem",
     docs: {
-      description: "Keep the clipboard and the look of a copyable value in ui/CopyValue.tsx.",
+      description: "Keep the clipboard and the look of a copyable value in ui/CopyValue.",
     },
   },
   create(context) {
@@ -20,14 +20,14 @@ export const panelCopyValue = defineRule({
       context.report({
         node,
         message:
-          "Show the value with CopyValue. A menu entry or a button that names what it copies calls copy() from ui/CopyValue.tsx.",
+          "Show the value with CopyValue. A menu entry or a button that names what it copies calls copy() from ui/CopyValue.",
       });
     const look = (node: ESTree.Node, value: string) => {
       if (LOOK.test(value))
         context.report({
           node,
           message:
-            "Only ui/CopyValue.tsx looks like it copies. Render CopyValue, or use copy-room on the row that needs space for touch.",
+            "Only ui/CopyValue looks like it copies. Render CopyValue, or use copy-room on the row that needs space for touch.",
         });
     };
     return {

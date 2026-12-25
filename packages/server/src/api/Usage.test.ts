@@ -3,8 +3,8 @@ import { assert, describe, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { ADMIN } from "#access/TestAccess.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
   answers,

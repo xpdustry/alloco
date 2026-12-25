@@ -1,4 +1,6 @@
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes } from "@alloco/contract";
+import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -6,8 +8,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
-import * as FakeHost from "#host/FakeHost.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { DiskRoom, layer as diskRoomLayer, reserveOf } from "./DiskRoom.ts";

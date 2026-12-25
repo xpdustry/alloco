@@ -2,9 +2,8 @@
 
 ## ReUI
 
-`src/ui/reui/badge.tsx` comes from the ReUI registry (https://reui.io,
-https://github.com/keenthemes/reui), Base UI variant, style `base-nova`, added with the shadcn CLI.
-Its unused `badgeVariants` export is dropped.
+`src/ui/Badge.ts` and `src/ui/Callout.ts` keep the looks of the badge and alert from the ReUI registry
+(https://reui.io, https://github.com/keenthemes/reui), style `base-nova`.
 
 ```
 MIT License
@@ -20,13 +19,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## shadcn/ui
 
-`src/ui/shadcn/` comes from the shadcn/ui registry (Base UI, `base-nova`) through the same CLI,
-with `tooltip.tsx` drawing its popup on the popover surface. Each file keeps only the parts the
-panel renders; beyond that, the edits
-follow this repository's lint rules: no `useMemo`/`useCallback` (the React Compiler memoizes), no
-type assertions, and `sidebar.tsx` reads the phone breakpoint with `useSyncExternalStore` instead
-of a separate `use-mobile` hook. `src/styles/shadcn.css` is `dist/tailwind.css` of the `shadcn`
-package 4.23.0, vendored as-is.
+The controls in `src/ui/` keep the looks of the shadcn/ui registry, style `base-nova`, on parts of
+`effect/ui/kit`. The state variants and `no-scrollbar` in `src/styles/panel.css` come from
+`dist/tailwind.css` of the `shadcn` package 4.23.0.
 
 ```
 MIT License
@@ -54,7 +49,7 @@ SOFTWARE.
 
 ## Simple Icons
 
-`src/ui/BrandIcons.tsx` carries the marks of Cloudflare, Discord, Git, GitHub, GitLab, Codeberg, Docker, the
+`src/org/BrandIcon.ts` and `src/ui/recipeBrands.ts` carry the marks of Cloudflare, Discord, Git, GitHub, GitLab, Codeberg, Docker, the
 Open Containers Initiative, MinIO, Backblaze, MariaDB and Uptime Kuma as drawn by Simple Icons 16.41.0
 (https://simpleicons.org, https://github.com/simple-icons/simple-icons), released under CC0 1.0
 Universal. The Git logo is by Jason Long, licensed under CC BY 3.0
@@ -95,7 +90,7 @@ endorsement, and are not under this repository's licence:
 
 ## Valkey logo
 
-Valkey's mark in `src/ui/BrandIcons.tsx` is `static/img/Valkey-logo.svg` of the valkey.io website
+Valkey's mark in `src/ui/recipeBrands.ts` is `static/img/Valkey-logo.svg` of the valkey.io website
 (https://github.com/valkey-io/valkey-io.github.io), scaled to a 24 px grid. Valkey is a trademark of
 LF Projects, LLC.
 
@@ -138,7 +133,7 @@ The panel bundles three typefaces under the SIL Open Font License 1.1:
 - **Paper Mono** (`src/fonts/PaperMono-Variable.woff2`, v1.000), for code, logs and identifiers:
   Copyright 2025 The Paper-Mono.Git Project Authors
   (https://github.com/paper-design/paper-mono.git).
-- **Baloo 2** by Ek Type, ExtraBold (800): the `lloco` of the wordmark in `src/ui/AllocoLogo.tsx`
+- **Baloo 2** by Ek Type, ExtraBold (800): the `lloco` of the wordmark in `src/ui/AllocoLogo.ts`
   is its outlines, scaled and baked to SVG paths; no font file ships. Copyright 2019 The Baloo 2
   Project Authors (https://github.com/EkType/Baloo2).
 

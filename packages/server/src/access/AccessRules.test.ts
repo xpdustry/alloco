@@ -6,14 +6,14 @@
 import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql";
 
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
-import { Memberships } from "./Memberships.ts";
+import { Memberships } from "./MembershipService.ts";
 import type { Principal } from "./PrincipalLoader.ts";
 import * as TestAccess from "./TestAccess.ts";
 
@@ -72,7 +72,7 @@ layer(TestStore.platform, { buildPerTest: true })("access rules", (it) => {
       Effect.gen(function* () {
         const commits = yield* CommitCoordinator;
         yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.as(sql`UPDATE bootstrap_token SET used_at = NULL`, { result: undefined }),
           ),
         );

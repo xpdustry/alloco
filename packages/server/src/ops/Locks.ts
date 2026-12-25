@@ -1,13 +1,15 @@
 import { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
+import type * as Brand from "effect/Brand";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import { OperationBusy } from "./Errors.ts";
+import { OperationBusy } from "./OperationErrors.ts";
 
 export const ResourceLockKey = Schema.Union([
   Schema.TemplateLiteral(["unit:", Ids.UnitId]),
@@ -15,6 +17,8 @@ export const ResourceLockKey = Schema.Union([
   Schema.Literal("node:builds"),
 ]);
 export type ResourceLockKey = typeof ResourceLockKey.Type;
+
+export type RestoreLocks = Arr.NonEmptyReadonlyArray<ResourceLockKey> & Brand.Brand<"RestoreLocks">;
 
 export const unitLock = (unit: Ids.UnitId): ResourceLockKey => `unit:${unit}`;
 export const volumeLock = (volume: Ids.VolumeId): ResourceLockKey => `vol:${volume}`;
@@ -32,13 +36,12 @@ const busy = (held: ReadonlyArray<typeof HeldRow.Type>) =>
     operations: Arr.sort(Arr.dedupe(Arr.map(held, (row) => row.operation_id)), Str.Order),
   });
 
-/** Atomically acquires all `keys` for `operationId` inside the caller's transaction (idempotent for keys it already holds). */
 export const acquire = Effect.fn("Locks.acquire")(function* (
   operationId: Ids.OperationId,
   keys: ReadonlyArray<ResourceLockKey>,
   now: number,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const wanted = Arr.dedupe(keys);
   if (wanted.length === 0) return;
   const held = yield* sql`
@@ -58,19 +61,11 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
 });
 
 export const releaseForOperation = (operationId: Ids.OperationId) =>
-  SqlClient.SqlClient.use(
-    (sql) => sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`,
-  ).pipe(Effect.asVoid);
+  WriteSql.use((sql) => sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`).pipe(
+    Effect.asVoid,
+  );
 
-export const listForOperation = (operationId: Ids.OperationId) =>
-  SqlClient.SqlClient.use(
-    (sql) => sql`
-      SELECT resource_key FROM operation_lock WHERE operation_id = ${operationId}
-      ORDER BY resource_key
-    `,
-  ).pipe(Rows.all(KeyRow), Effect.map(keysOf));
-
-export const heldKeys = SqlClient.SqlClient.use(
+export const heldKeys = ReadSql.use(
   (sql) => sql`SELECT resource_key FROM operation_lock ORDER BY resource_key`,
 ).pipe(Rows.all(KeyRow), Effect.map(keysOf));
 
@@ -78,7 +73,7 @@ export const heldKeys = SqlClient.SqlClient.use(
 export const assertUnlocked = Effect.fn("Locks.assertUnlocked")(function* (
   keys: ReadonlyArray<ResourceLockKey>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const wanted = Arr.dedupe(keys);
   if (wanted.length === 0) return;
   const held = yield* sql`

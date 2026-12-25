@@ -1,11 +1,11 @@
-import { Access, type Events, type History, Ids } from "@alloco/contract";
-import type { HistoryVerbs } from "@alloco/contract/pure";
+import { Access, type Events, type History, type HistoryVerbs, Ids } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import type { Home } from "./Roles.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+
+import type { Home } from "./RoleService.ts";
 
 const encodeDetail = Schema.encodeEffect(
   Schema.fromJsonString(
@@ -21,7 +21,7 @@ export const append = Effect.fn("AccessHistory.append")(function* (entry: {
   readonly detail: Readonly<Record<string, string | boolean>>;
   readonly at: number;
 }) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const id = yield* Ids.make("aud");
   const detail = yield* Effect.orDie(encodeDetail(entry.detail));
   const org = entry.home === Access.NODE_SCOPE ? null : entry.home;

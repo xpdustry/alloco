@@ -3,7 +3,7 @@ import { describe } from "vitest";
 import { noCopyMarks } from "./panelCopy.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
-const rule = ruleHarness(noCopyMarks, { filename: "packages/panel/src/Example.tsx" });
+const rule = ruleHarness(noCopyMarks, { filename: "packages/panel/src/Example.ts" });
 
 const EM_DASH = /No em dashes/u;
 const MIDDLE_DOT = /No middle-dot chains/u;
@@ -29,13 +29,11 @@ describe("alloco/no-copy-marks", () => {
     EM_DASH,
   ]);
 
-  rule.invalid(
-    "reports an em dash in JSX text",
-    `const node = <p>Run a prompt — on an interval</p>;`,
-    [EM_DASH],
-  );
+  rule.invalid("reports an em dash in shown text", `h.p("Run a prompt — on an interval");`, [
+    EM_DASH,
+  ]);
 
-  rule.invalid("reports a middle dot in JSX text", `const node = <span aria-hidden>·</span>;`, [
+  rule.invalid("reports a middle dot in shown text", `h.span.children("2 cores · 4 GiB");`, [
     MIDDLE_DOT,
   ]);
 

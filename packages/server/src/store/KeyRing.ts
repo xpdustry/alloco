@@ -9,10 +9,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import { CommitCoordinator } from "./Commit.ts";
-import { SecretDecryptError, StoreError } from "./Errors.ts";
 import {
   fingerprintOf,
   KEY_BYTES,
@@ -28,8 +26,11 @@ import {
 } from "./KeyFile.ts";
 import * as Preflight from "./Preflight.ts";
 import { ReadDb } from "./ReadDb.ts";
+import { ReadSql } from "./ReadSql.ts";
 import * as Rows from "./Rows.ts";
+import { SecretDecryptError, StoreError } from "./StoreErrors.ts";
 import { WriteDb } from "./WriteDb.ts";
+import { WriteSql } from "./WriteSql.ts";
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
@@ -137,9 +138,9 @@ const make = Effect.fn("KeyRing.make")(function* (options: KeyRingOptions) {
 
   const readOnly = options.readOnly === true;
   const { key_fingerprint: fingerprint } = yield* readDb.read(
-    SqlClient.SqlClient.use(
-      (sql) => sql`SELECT key_fingerprint FROM installation WHERE singleton = 1`,
-    ).pipe(Rows.one(FingerprintRow)),
+    ReadSql.use((sql) => sql`SELECT key_fingerprint FROM installation WHERE singleton = 1`).pipe(
+      Rows.one(FingerprintRow),
+    ),
   );
   const loaded = yield* readKey(file);
 
@@ -156,7 +157,7 @@ const make = Effect.fn("KeyRing.make")(function* (options: KeyRingOptions) {
     yield* cleanTemps;
     const staged = yield* stage();
     yield* commits.commit(
-      SqlClient.SqlClient.use(
+      WriteSql.use(
         (sql) =>
           sql`UPDATE installation SET key_fingerprint = ${fingerprintOf(staged.key)} WHERE singleton = 1`,
       ).pipe(Effect.as({ result: undefined })),

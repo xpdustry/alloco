@@ -1,0 +1,207 @@
+import type * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { Command, Subscription } from "effect/ui";
+
+export const FormOrder = Schema.Literals(["freeze", "save", "discard"]);
+export type FormOrder = typeof FormOrder.Type;
+
+export const UnsavedState = Schema.Struct({
+  /** In the order they became dirty. */
+  forms: Schema.Array(Schema.Struct({ name: Schema.String, blocked: Schema.Boolean })),
+  saving: Schema.Boolean,
+});
+export type UnsavedState = typeof UnsavedState.Type;
+
+interface State {
+  readonly dirty: ReadonlyArray<string>;
+  readonly blocked: ReadonlyArray<string>;
+  readonly turns: ReadonlyArray<string>;
+}
+
+const without = (names: ReadonlyArray<string>, name: string) =>
+  names.filter((each) => each !== name);
+
+const stateOf = ({ dirty, blocked, turns }: State): UnsavedState => ({
+  forms: dirty.map((name) => ({ name, blocked: blocked.includes(name) })),
+  saving: turns.length > 0,
+});
+
+/**
+ * Every form on the page with unsaved changes, for the one pill that saves and discards them. Two
+ * forms can share a revision, which the first save moves, so they save one at a time.
+ */
+export class UnsavedForms extends Context.Service<
+  UnsavedForms,
+  {
+    readonly changes: Stream.Stream<UnsavedState>;
+    /** While subscribed, the form has unsaved changes and follows what the pill asks. */
+    readonly hold: (name: string) => Stream.Stream<FormOrder>;
+    /** While subscribed, the form cannot be saved. */
+    readonly block: (name: string) => Stream.Stream<never>;
+    readonly save: (names: ReadonlyArray<string> | null) => Effect.Effect<void>;
+    readonly settle: (name: string) => Effect.Effect<void>;
+    readonly discard: Effect.Effect<void>;
+  }
+>()("panel/UnsavedForms") {
+  static readonly layer = Layer.effect(
+    UnsavedForms,
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope;
+      const state = yield* SubscriptionRef.make<State>({ dirty: [], blocked: [], turns: [] });
+      const orders = new Map<string, Queue.Queue<FormOrder, Cause.Done>>();
+      const settling = new Map<string, Deferred.Deferred<void>>();
+
+      const patch = (change: (current: State) => Partial<State>) =>
+        SubscriptionRef.update(state, (current) => ({ ...current, ...change(current) }));
+
+      const give = (name: string, order: FormOrder) =>
+        Effect.sync(() => {
+          const queue = orders.get(name);
+          if (queue !== undefined) Queue.offerUnsafe(queue, order);
+        });
+
+      const settle = (name: string) =>
+        Effect.suspend(() => {
+          const waiting = settling.get(name);
+          return waiting === undefined
+            ? Effect.void
+            : Effect.asVoid(Deferred.succeed(waiting, undefined));
+        });
+
+      const saveInTurn: Effect.Effect<void> = Effect.gen(function* () {
+        const [name] = (yield* SubscriptionRef.get(state)).turns;
+        if (name === undefined) return;
+        if (orders.has(name)) {
+          const settled = yield* Deferred.make<void>();
+          settling.set(name, settled);
+          yield* give(name, "save");
+          yield* Deferred.await(settled);
+          settling.delete(name);
+        }
+        yield* patch(({ turns }) => ({ turns: turns.slice(1) }));
+        yield* saveInTurn;
+      });
+
+      return UnsavedForms.of({
+        changes: Stream.map(SubscriptionRef.changes(state), stateOf),
+        settle,
+        hold: (name) =>
+          Stream.callback<FormOrder>((queue) =>
+            Effect.acquireRelease(
+              Effect.suspend(() => {
+                orders.set(name, queue);
+                return patch(({ dirty }) => ({ dirty: [...without(dirty, name), name] }));
+              }),
+              () =>
+                Effect.suspend(() => {
+                  orders.delete(name);
+                  return patch(({ dirty }) => ({ dirty: without(dirty, name) })).pipe(
+                    Effect.andThen(settle(name)),
+                  );
+                }),
+            ),
+          ),
+        block: (name) =>
+          Stream.callback<never>(() =>
+            Effect.acquireRelease(
+              patch(({ blocked }) => ({ blocked: [...without(blocked, name), name] })),
+              () => patch(({ blocked }) => ({ blocked: without(blocked, name) })),
+            ),
+          ),
+        save: Effect.fn("UnsavedForms.save")(function* (names) {
+          const { dirty, turns } = yield* SubscriptionRef.get(state);
+          const added = (names ?? dirty).filter((name) => !turns.includes(name));
+          if (added.length === 0) return;
+          yield* patch((current) => ({ turns: [...current.turns, ...added] }));
+          yield* Effect.forEach(added, (name) => give(name, "freeze"), {
+            concurrency: 1,
+            discard: true,
+          });
+          if (turns.length === 0) yield* Effect.forkIn(saveInTurn, scope);
+        }),
+        discard: Effect.suspend(() =>
+          Effect.forEach([...orders.keys()], (name) => give(name, "discard"), {
+            concurrency: 1,
+            discard: true,
+          }),
+        ),
+      });
+    }),
+  );
+}
+
+/** Hands a form's unsaved changes to the pill while it has some. */
+export const holdUnsaved = <M>(options: {
+  readonly name: string;
+  readonly dirty: boolean;
+  readonly blocked: boolean;
+  readonly onOrder: (order: FormOrder) => M;
+}) => {
+  const { name, dirty, blocked, onOrder } = options;
+  return [
+    dirty &&
+      Subscription.make(
+        "unsaved",
+        Stream.unwrap(Effect.map(UnsavedForms, ({ hold }) => hold(name))).pipe(Stream.map(onOrder)),
+      ),
+    dirty &&
+      blocked &&
+      Subscription.make(
+        "unsaved-blocked",
+        Stream.unwrap(Effect.map(UnsavedForms, ({ block }) => block(name))),
+      ),
+  ];
+};
+
+/** Saves the named forms after any already on their way, or every form without names. */
+export class SaveUnsaved extends Command.Service<SaveUnsaved>()("panel/SaveUnsaved", {
+  args: { names: Schema.NullOr(Schema.Array(Schema.String)) },
+  success: Schema.Void,
+  error: Schema.Never,
+}) {
+  static readonly layer = SaveUnsaved.toLayer(
+    Effect.map(
+      UnsavedForms,
+      ({ save }) =>
+        ({ names }) =>
+          save(names),
+    ),
+  );
+}
+
+/** Lets the next form save, as this one is done. */
+export class SettleUnsaved extends Command.Service<SettleUnsaved>()("panel/SettleUnsaved", {
+  args: { name: Schema.String },
+  success: Schema.Void,
+  error: Schema.Never,
+}) {
+  static readonly layer = SettleUnsaved.toLayer(
+    Effect.map(
+      UnsavedForms,
+      ({ settle }) =>
+        ({ name }) =>
+          settle(name),
+    ),
+  );
+}
+
+export class DiscardUnsaved extends Command.Service<DiscardUnsaved>()("panel/DiscardUnsaved", {
+  success: Schema.Void,
+  error: Schema.Never,
+}) {
+  static readonly layer = DiscardUnsaved.toLayer(
+    Effect.map(
+      UnsavedForms,
+      ({ discard }) =>
+        () =>
+          discard,
+    ),
+  );
+}

@@ -1,6 +1,3 @@
-// The README's screenshot, from scratch: `pnpm screenshots` at the repo root. It builds the
-// panel, serves it from the showcase fake node on loopback, takes Fleet on desktop and phone,
-// composes it, and writes .github/assets/screenshots/fleet.webp.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
@@ -31,7 +28,7 @@ const WARM_UP = 30_000;
 
 /** The showcase fake node, once its seed has finished: it serves the panel well before that. */
 const serve = async () => {
-  const node = NodeChildProcess.spawn(process.execPath, ["packages/server/src/app/ServeFake.ts"], {
+  const node = NodeChildProcess.spawn(process.execPath, ["packages/labs/src/ServeFake.ts"], {
     cwd: ROOT,
     stdio: ["ignore", "pipe", "inherit"],
     env: {

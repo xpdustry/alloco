@@ -14,10 +14,10 @@ import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
 
 import type { Authenticator } from "#access/Authenticator.ts";
-import { recipeYaml } from "#catalog/TestRecipes.ts";
-import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import { recipeYaml } from "#recipes/TestRecipes.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as FakeHelpers from "#units/FakeHelpers.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import { operations as allOperations } from "./TestContract.ts";
 import {

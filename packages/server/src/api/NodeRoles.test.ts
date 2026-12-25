@@ -2,8 +2,7 @@
  * The node's own roles, held on `node` through memberships or taken with an invite, and what
  * `/v1/me` says a credential holds there.
  */
-import { Access, type Ids, System } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Access, type Ids, Permissions, System } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";

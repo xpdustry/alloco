@@ -3,21 +3,27 @@
  * the owner holds it, links the owner to the page that adds it: absolute once the node has a
  * public panel address.
  */
-import { Access, History, type Ids, System } from "@alloco/contract";
-import { type Permissions, TokenExtension } from "@alloco/contract/pure";
+import {
+  Access,
+  History,
+  type Ids,
+  type Permissions,
+  System,
+  TokenExtension,
+} from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql";
 
 import * as PermissionRules from "#access/PermissionRules.ts";
-import { NODE, type Place } from "#access/Places.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import { NODE, type Place } from "#access/ResolvedScopes.ts";
 import { ADMIN } from "#access/TestAccess.ts";
-import { Domains } from "#catalog/Domains.ts";
+import { Domains } from "#domains/DomainService.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import {
   answers,
@@ -366,7 +372,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       const grandchild = yield* mint(send, cookie, viewerOn(org));
       // No token mints another today; one minted before carries its parent.
       yield* TestStore.write(
-        SqlClient.SqlClient.use(
+        WriteSql.use(
           (sql) => sql`
           UPDATE token SET parent_token_id = CASE id
             WHEN ${child.token.id} THEN ${laptop.token.id}

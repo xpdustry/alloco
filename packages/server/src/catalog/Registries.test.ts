@@ -1,13 +1,13 @@
+import { DOCKER_HUB } from "@alloco/core/images/ImageReference.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 
-import { DOCKER_HUB } from "./ImageReference.ts";
 import { canonicalRegistry, registryOf, select } from "./Registries.ts";
 
 const account = (username: string) => Option.some({ username, secret: `sealed for ${username}` });
 
 describe("catalog/Registries", () => {
-  it("names the registry Docker would call for a reference", () => {
+  it("names the registry the engine would call for a reference", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
       ["nginx", "docker.io"],
       [`library/nginx@sha256:${"a".repeat(64)}`, "docker.io"],

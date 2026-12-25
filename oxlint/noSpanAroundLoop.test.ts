@@ -4,7 +4,7 @@ import { noSpanAroundLoop } from "./noSpanAroundLoop.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noSpanAroundLoop, {
-  filename: "packages/server/src/lifecycle/UnitReconciler.ts",
+  filename: "packages/server/src/units/UnitReconciler.ts",
 });
 
 describe("alloco/no-span-around-loop", () => {

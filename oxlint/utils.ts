@@ -11,7 +11,7 @@ type ExpressionWrapper =
 
 type AstNode = ESTree.Node;
 
-const asAstNode = (node: unknown): Option.Option<AstNode> =>
+export const asAstNode = (node: unknown): Option.Option<AstNode> =>
   typeof node === "object" && node !== null && "type" in node && typeof node.type === "string"
     ? Option.some(node as AstNode)
     : Option.none();
@@ -62,7 +62,7 @@ export function isIdentifier(node: Option.Option<AstNode>, name?: string): boole
 /** Resolve an identifier to its binding by walking lexical scopes upward. */
 export function resolveVariable(
   sourceCode: SourceCode,
-  identifier: ESTree.IdentifierReference,
+  identifier: Extract<ESTree.Node, { type: "Identifier" }>,
 ): Variable | null {
   let scope: Scope | null = sourceCode.getScope(identifier);
   while (scope !== null) {
@@ -76,7 +76,6 @@ export function resolveVariable(
 /** Normalizes file paths to forward slashes for path-scoped rules across operating systems. */
 export const posixFilename = (filename: string) => filename.replaceAll("\\", "/");
 
-/** Every static string under a node: the branches of a `cn` call, a template's text, a `cva` map. */
 export const stringsIn = (node: ESTree.Node): ReadonlyArray<string> => {
   if (node.type === "Literal") return typeof node.value === "string" ? [node.value] : [];
   if (node.type === "TemplateElement") return [node.value.raw];

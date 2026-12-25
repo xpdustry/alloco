@@ -1,0 +1,328 @@
+import { Access, Backups, Catalog, Ids, Runtime } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { Component, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
+
+import { refusal, TestNode } from "../api/TestNode.ts";
+import { PanelTest, pass } from "../api/TestPanel.ts";
+import { PanelLive } from "../api/TestPanel.ts";
+import { accessLayer } from "../operations/accessChecks.ts";
+import { operationsLayer } from "../operations/operationsApi.ts";
+import {
+  answerOperation,
+  AT,
+  followsEvents,
+  json,
+  operationWith,
+} from "../operations/TestOperations.ts";
+import { Toaster } from "../ui/toasts.ts";
+import { Viewport } from "../ui/Viewport.ts";
+import { ArchiveTransport, archiveUploadLayer, UploadStep } from "./archiveUpload.ts";
+import { BackupPoliciesTab } from "./BackupPoliciesTab.ts";
+import { backupRecordsLayer } from "./backupsApi.ts";
+import { BackupsScreen } from "./BackupsScreen.ts";
+import { ImportArchiveDialog } from "./ImportArchiveDialog.ts";
+import { backupWith, ORG, policyWith, PROJECT, volumeWith } from "./TestBackups.ts";
+import { VolumeBackupsPanel } from "./VolumeBackupsPanel.ts";
+
+class Wire extends Context.Service<Wire, Queue.Queue<UploadStep>>()("test/Wire") {
+  static readonly layer = Layer.effect(Wire, Queue.unbounded<UploadStep>());
+}
+
+const transport = Layer.effect(
+  ArchiveTransport,
+  Effect.map(Wire, (wire) => ({
+    send: () => Stream.fromQueue(wire).pipe(Stream.takeUntil((step) => step._tag === "Stored")),
+  })),
+);
+
+const live = Layer.provideMerge(
+  Layer.mergeAll(
+    backupRecordsLayer,
+    archiveUploadLayer.pipe(Layer.provide(transport)),
+    operationsLayer,
+    accessLayer,
+  ),
+  PanelLive,
+);
+
+const used = volumeWith({
+  allocation: { id: Ids.AllocationId.make("val_7rjwbb"), quota: "hard", createdAt: AT },
+  mounters: [
+    {
+      unitId: Ids.UnitId.make("unt_3rjwbb"),
+      unitName: "survival",
+      target: "/data",
+      readOnly: false,
+    },
+  ],
+});
+
+const Stage = Html.component({
+  name: "Stage",
+  props: Schema.Struct({}),
+  model: Schema.Struct({}),
+  message: UiSchema.TaggedEnum({}),
+})
+  .make({
+    init: () => ({}),
+    update: {},
+    subscriptions: () => [followsEvents],
+    view: (h) =>
+      Viewport(h, {
+        props: { initial: "desktop" },
+        view: () =>
+          Toaster(h, [
+            VolumeBackupsPanel(h, {
+              key: "backups",
+              props: { organisationId: ORG, projectId: PROJECT, unitId: null },
+            }),
+            BackupPoliciesTab(h, { key: "policies", props: { organisationId: ORG } }),
+          ]),
+      }),
+  })
+  .pipe(Component.provide(live));
+
+const ImportStage = Html.component({
+  name: "ImportStage",
+  props: Schema.Struct({}),
+  model: Schema.Struct({}),
+  message: UiSchema.TaggedEnum({}),
+})
+  .make({
+    init: () => ({}),
+    update: {},
+    view: (h) =>
+      Viewport(h, {
+        props: { initial: "desktop" },
+        view: () =>
+          Toaster(h, [
+            ImportArchiveDialog(h, { key: "import", props: { open: true, volume: used } }),
+          ]),
+      }),
+  })
+  .pipe(Component.provide(live));
+
+const ScreenStage = Html.component({
+  name: "ScreenStage",
+  props: Schema.Struct({}),
+  model: Schema.Struct({}),
+  message: UiSchema.TaggedEnum({}),
+})
+  .make({
+    init: () => ({}),
+    update: {},
+    view: (h) =>
+      Viewport(h, {
+        props: { initial: "desktop" },
+        view: () => Toaster(h, [BackupsScreen(h, { key: "screen", props: {} })]),
+      }),
+  })
+  .pipe(Component.provide(live));
+
+const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
+const field = (name: string | RegExp) => HtmlLocator.role("textbox", { name });
+
+const RESTORE = "POST /v1/backups/bak_3rjwbb/restore";
+const BACKUPS = `GET /v1/projects/${PROJECT}/backups`;
+const POLICIES = `/v1/orgs/${ORG}/backup-policies`;
+const operation = operationWith({ kind: "volume.restore" });
+
+const signedIn = Effect.gen(function* () {
+  const node = yield* TestNode;
+  yield* node.answer("GET /v1/events", Effect.never);
+  yield* node.answer("GET /v1/me", Effect.succeed(refusal(403, "Hidden")));
+  const allow = { status: "allow", reason: null, missing: [], extendUrl: null } as const;
+  yield* node.answer(
+    "POST /v1/checks",
+    json(Access.CheckResult, {
+      cursor: "boot:1",
+      decisions: Array.from({ length: 12 }, () => allow),
+    }),
+  );
+  yield* node.answer(
+    BACKUPS,
+    json(Backups.BackupList, { cursor: "boot:1", backups: [backupWith()] }),
+  );
+  yield* node.answer(
+    `GET /v1/projects/${PROJECT}/volumes`,
+    json(Runtime.VolumeList, { cursor: "boot:1", volumes: [used] }),
+  );
+  yield* node.answer(
+    `GET ${POLICIES}`,
+    json(Backups.BackupPolicyList, { cursor: "boot:1", policies: [policyWith()] }),
+  );
+  yield* node.answer(
+    RESTORE,
+    Effect.map(json(Backups.OperationAccepted, { operationId: operation.id }), ({ body }) => ({
+      status: 202,
+      body,
+    })),
+  );
+  yield* answerOperation(operation);
+  return node;
+});
+
+layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backups", (it) => {
+  it.effect("backs up a volume", () =>
+    Effect.gen(function* () {
+      const node = yield* signedIn;
+      const start = `POST /v1/volumes/${used.id}/backups`;
+      yield* node.answer(
+        start,
+        Effect.map(
+          json(Backups.BackupAccepted, {
+            operationId: operation.id,
+            backupId: Ids.BackupId.make("bak_4rjwbb"),
+          }),
+          ({ body }) => ({ status: 202, body }),
+        ),
+      );
+      const play = yield* HtmlPlay.make(Stage, {});
+      yield* pass(60);
+      yield* play.click(button("Back up now"));
+      yield* pass(40);
+      const asked = yield* node.asked;
+      assert.include(asked, start);
+      yield* play.expect(Locator.text("Backup started")).toHaveCount(1);
+    }),
+  );
+
+  it.effect("restores a backup", () =>
+    Effect.gen(function* () {
+      const node = yield* signedIn;
+      const play = yield* HtmlPlay.make(Stage, {});
+      yield* pass(60);
+      yield* play.click(button(/Backup actions for world/u));
+      yield* pass(20);
+      yield* play.click(HtmlLocator.role("menuitem", { name: /Restore/u }));
+      yield* pass(20);
+      yield* play.expect(Locator.text(/takes a safety backup/u)).toHaveCount(1);
+      yield* play.click(button("Restore"));
+      yield* pass(40);
+      const asked = yield* node.asked;
+      assert.include(asked, RESTORE);
+      yield* play.expect(Locator.text(/Restoring backup from/u)).toHaveCount(1);
+      yield* play.expect(HtmlLocator.role("list", { name: "Operation steps" })).toHaveCount(1);
+    }),
+  );
+
+  it.effect("uploads an archive with progress, then restores it", () =>
+    Effect.gen(function* () {
+      const node = yield* signedIn;
+      const wire = yield* Wire;
+      const play = yield* HtmlPlay.make(ImportStage, {});
+      yield* pass(60);
+      yield* play.drop(button("Choose archive…"), {
+        files: [new File(["x"], "notes.txt")],
+      });
+      yield* play.expect(Locator.text("Alloco cannot import this file type.")).toHaveCount(1);
+      yield* play.drop(button("Choose archive…"), {
+        files: [new File(["x".repeat(1000)], "world.zip")],
+      });
+      yield* pass(10);
+      yield* play.expect(Locator.text(/world\.zip/u)).toHaveCount(1);
+      yield* play.expect(Locator.text("Alloco cannot import this file type.")).toBeAbsent();
+      yield* play.click(button("Replace and import"));
+      yield* Queue.offer(wire, UploadStep.Sending({ bytes: 250 }));
+      yield* pass(10);
+      const bar = HtmlLocator.role("progressbar");
+      yield* play.expect(bar).toHaveAttribute("aria-valuenow", "25");
+      yield* play.click(button("Cancel upload"));
+      yield* pass(10);
+      yield* play.expect(bar).toBeAbsent();
+      yield* play.click(button("Replace and import"));
+      yield* Queue.offer(wire, UploadStep.Sent());
+      yield* pass(10);
+      yield* play.expect(button("Cancel upload")).toBeDisabled();
+      yield* Queue.offer(wire, UploadStep.Stored({ backupId: backupWith().id }));
+      yield* pass(40);
+      const asked = yield* node.asked;
+      assert.include(asked, RESTORE);
+      yield* play.expect(Locator.text("Importing into world…")).toHaveCount(1);
+    }),
+  );
+
+  it.effect("creates a policy after its name and counts are valid", () =>
+    Effect.gen(function* () {
+      const node = yield* signedIn;
+      const created = policyWith({ id: Ids.BackupPolicyId.make("bpl_4rjwbb"), name: "weekly" });
+      yield* node.answer(
+        `POST ${POLICIES}`,
+        Effect.map(json(Backups.BackupPolicy, created), ({ body }) => ({ status: 201, body })),
+      );
+      const play = yield* HtmlPlay.make(Stage, {});
+      yield* pass(60);
+      yield* play.click(button("New policy"));
+      yield* pass(20);
+      const submit = button("Create policy");
+      yield* play.type(field("Name"), "nightly");
+      yield* play.expect(Locator.text("A policy with this name already exists.")).toHaveCount(1);
+      yield* play.type(field("Name"), "weekly");
+      yield* play.type(field(/Daily/u), "0");
+      yield* play.expect(Locator.text("Enter a whole number from 1 to 999.")).toHaveCount(1);
+      yield* play.expect(submit).toBeDisabled();
+      yield* play.click(button("Remove daily tier"));
+      yield* play.click(button("Add weekly tier"));
+      yield* play.expect(Locator.text("Every week, kept for 4 weeks")).toHaveCount(1);
+      yield* play.click(submit);
+      yield* pass(40);
+      const asked = yield* node.asked;
+      assert.include(asked, `POST ${POLICIES}`);
+      yield* play.expect(Locator.text("Backup policy created")).toHaveCount(1);
+    }),
+  );
+
+  it.effect("shows the backups of the first project it can read", () =>
+    Effect.gen(function* () {
+      const node = yield* signedIn;
+      yield* node.answer(
+        "GET /v1/orgs",
+        json(Access.OrganisationList, {
+          cursor: "boot:1",
+          organisations: [
+            {
+              id: ORG,
+              name: "xpdustry",
+              budget: Access.UNLIMITED_BUDGET,
+              recipePolicy: { recipesOnly: false, allowedRecipeIds: null },
+              portRanges: [],
+              revision: 1,
+              createdAt: AT,
+            },
+          ],
+        }),
+      );
+      yield* node.answer(
+        `GET /v1/orgs/${ORG}/projects`,
+        json(Catalog.ProjectList, {
+          cursor: "boot:1",
+          projects: [
+            {
+              id: PROJECT,
+              organisationId: ORG,
+              name: "mindustry",
+              look: null,
+              subnet: "10.0.0.0/24",
+              revision: 1,
+              createdAt: AT,
+            },
+          ],
+        }),
+      );
+      const play = yield* HtmlPlay.make(ScreenStage, {});
+      yield* play.expect(HtmlLocator.role("heading", { name: "Backups", level: 1 })).toHaveCount(1);
+      yield* pass(100);
+      yield* play.expect(button("Back up now")).toHaveCount(1);
+      yield* play.expect(HtmlLocator.role("list", { name: "Backup policies" })).toHaveCount(1);
+    }),
+  );
+});

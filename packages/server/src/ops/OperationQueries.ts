@@ -6,13 +6,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError, type Statement } from "effect/sql";
+import { type SqlError, type Statement } from "effect/sql";
 
+import type { Forbidden } from "#access/AccessErrors.ts";
 import { Authorizer, type ReadFailure, type Seen, type Viewer } from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
-import { NotFound } from "#store/Errors.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { NotFound } from "#store/StoreErrors.ts";
 
 import * as Journal from "./Journal.ts";
 
@@ -63,14 +64,14 @@ const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 
 /** The project of a deleted unit: what stands in for it wherever its own rights are weighed. */
 export const deletedUnitProject = (unit: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT project_id FROM unit WHERE id = ${unit} AND deleted_at IS NOT NULL`.pipe(
       Rows.oneOption(ProjectRow),
     ),
   );
 
 const deletedProjectOrg = (project: Ids.ProjectId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`SELECT organisation_id FROM project WHERE id = ${project} AND deleted_at IS NOT NULL`.pipe(
       Rows.oneOption(OrgRow),
     ),
@@ -82,7 +83,7 @@ const deletedProjectOrg = (project: Ids.ProjectId) =>
  */
 const liveScopeOf = (
   scope: Access.TenantScope,
-): Effect.Effect<Access.TenantScope, SqlError.SqlError, SqlClient.SqlClient> => {
+): Effect.Effect<Access.TenantScope, SqlError.SqlError, ReadSql> => {
   const place = Access.parseScope(scope);
   if (place.kind === "unit") {
     return Effect.flatMap(deletedUnitProject(place.id), (deleted) =>
@@ -105,7 +106,7 @@ const liveScopeOf = (
 export const readsOperationsOn = (
   viewer: Viewer,
   scope: string,
-): Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> => {
+): Effect.Effect<boolean, SqlError.SqlError, ReadSql> => {
   if (!isTenantScope(scope)) {
     return scope === "node"
       ? allows(viewer.decide({ action: "node.operations.read", targets: {} }))
@@ -152,8 +153,8 @@ const CursorRow = Schema.Struct({ at: Schema.Int, tie: Schema.Union([Schema.Int,
 /** Enumerates all scopes (including deleted projects and units) under `place` so queries stay bounded by catalog size. */
 const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
   place: Runtime.Place | undefined,
-): Effect.fn.Return<ReadonlyArray<string>, SqlError.SqlError, SqlClient.SqlClient> {
-  const sql = yield* SqlClient.SqlClient;
+): Effect.fn.Return<ReadonlyArray<string>, SqlError.SqlError, ReadSql> {
+  const sql = yield* ReadSql;
   if (place === undefined) {
     const rows = yield* sql`
       SELECT 'org:' || id AS scope FROM organisation
@@ -200,7 +201,7 @@ export const scopedPage = Effect.fn("OperationQueries.scopedPage")(function* <
   limit: number,
   /** Further scopes the caller already found `viewer` may read, paged with the rest. */
   also: ReadonlyArray<string> = [],
-): Effect.fn.Return<Page<Row, Row["id"]>, E | SqlError.SqlError, R | SqlClient.SqlClient> {
+): Effect.fn.Return<Page<Row, Row["id"]>, E | SqlError.SqlError, R | ReadSql> {
   const allowed: Array<string> = [];
   for (const scope of yield* scopesWithin(place)) {
     if (yield* readsOperationsOn(viewer, scope)) allowed.push(scope);
@@ -251,7 +252,7 @@ export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(funct
   where: Statement.Fragment,
   limit: number,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const table = sql.literal(of.table);
   const scope = sql.literal(of.scope);
   const at = sql.literal(of.at);
@@ -278,7 +279,7 @@ export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(funct
 });
 
 const listPage = (filter: ListFilter) => (allowedJson: string, limit: number) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     Effect.gen(function* () {
       const state = filter.state === undefined ? sql`1 = 1` : sql`i.state = ${filter.state}`;
       const ids = yield* newestPerScope(OPERATIONS, allowedJson, filter.before, state, limit);
@@ -335,7 +336,7 @@ const problemOf = (operation: Journal.OperationRecord): Runtime.OperationProblem
 const describe = Effect.fn("OperationQueries.describe")(function* (
   viewer: Viewer,
   operation: Journal.OperationRecord,
-): Effect.fn.Return<Runtime.Operation, SqlError.SqlError, SqlClient.SqlClient> {
+): Effect.fn.Return<Runtime.Operation, SqlError.SqlError, ReadSql> {
   const outputs = outputsOf(operation);
   const logged = new Set<number>();
   for (const entry of outputs) {

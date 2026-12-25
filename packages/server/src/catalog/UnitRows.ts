@@ -4,13 +4,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Struct from "effect/Struct";
 
-import { NotFound } from "#store/Errors.ts";
+import { checkedBy } from "#recipes/RecipeRevisions.ts";
+import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import { NotFound } from "#store/StoreErrors.ts";
 
-import { checkedBy } from "./RecipeRevisions.ts";
 import * as UnitConfig from "./UnitConfig.ts";
 
 const MiB = 1024 * 1024;
@@ -87,11 +87,11 @@ const PortRow = Schema.Struct({
 export interface Located {
   readonly unit: Catalog.Unit & { readonly config: Catalog.UnitConfig };
   readonly organisationId: Ids.OrgId;
-  /** True after a restart before Docker has been inspected (`observedState` is reported as `null`). */
+  /** True after a restart before the engine has been inspected (`observedState` is reported as `null`). */
   readonly unconfirmed: boolean;
 }
 
-const UNCONFIRMED_CAUSE = "Not read from Docker since alloco started.";
+const UNCONFIRMED_CAUSE = "Not read from the engine since alloco started.";
 
 const observedOf = (row: typeof UnitRow.Type): Events.UnitState | null =>
   row.observed_unconfirmed === 1 ? null : (row.observed_state ?? "stopped");
@@ -220,7 +220,7 @@ const checksOf = Effect.fn("UnitRows.checksOf")(function* (
 const mountsOf = (units: ReadonlyArray<Ids.UnitId>) =>
   units.length === 0
     ? Effect.succeed([])
-    : SqlClient.SqlClient.use((sql) =>
+    : ReadSql.use((sql) =>
         sql`
           SELECT m.unit_id, m.volume_id, v.name AS volume_name, m.target, m.read_only
           FROM mount m JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
@@ -228,7 +228,7 @@ const mountsOf = (units: ReadonlyArray<Ids.UnitId>) =>
         `.pipe(Rows.all(MountRow)),
       );
 
-export const edges = SqlClient.SqlClient.use((sql) =>
+export const edges = ReadSql.use((sql) =>
   sql`
     SELECT d.unit_id, d.starts_after_unit_id FROM unit_dependency d
     JOIN unit u ON u.id = d.unit_id AND u.deleted_at IS NULL
@@ -278,9 +278,9 @@ const restartOf = ({ reasons, notes }: UnitConfig.Difference) => ({
 });
 
 export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
-  where: ReturnType<SqlClient.SqlClient["and"]>,
+  where: ReturnType<Query["and"]>,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const rows = yield* sql`
     SELECT u.id, u.project_id, p.organisation_id, u.name, u.kind, u.recipe_id, u.bridge_ip,
       u.limits_json, u.wanted_state, u.observed_state, u.observed_cause, u.observed_run_id,
@@ -356,12 +356,12 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
 });
 
 export const fetchUnit = (id: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) => selectUnits(sql.and([sql`u.id = ${id}`]))).pipe(
+  ReadSql.use((sql) => selectUnits(sql.and([sql`u.id = ${id}`]))).pipe(
     Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))),
   );
 
 export const selectPorts = (unit: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
     SELECT p.id, p.unit_id, p.container_port, p.protocol, p.http, c.host_port, p.created_at
     FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id

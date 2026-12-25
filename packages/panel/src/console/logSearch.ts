@@ -1,7 +1,10 @@
-import type { Schemas } from "../api/client.ts";
 import { stripAnsi } from "./ansi.ts";
 
-export type LogEntry = Schemas["ConsoleLine"] | Schemas["BuildLogEntry"];
+export interface LogEntry {
+  readonly seq: number;
+  readonly text: string;
+  readonly stream?: string;
+}
 
 export interface Match {
   readonly seq: number;
@@ -24,15 +27,13 @@ const visibleText = (line: LogEntry) => {
 /** Copy the same plain text Find uses, including the console's input prompt. */
 export const logsText = (lines: ReadonlyArray<LogEntry>): string =>
   lines
-    .map((line) =>
-      "stream" in line && line.stream === "stdin" ? `> ${visibleText(line)}` : visibleText(line),
-    )
+    .map((line) => (line.stream === "stdin" ? `> ${visibleText(line)}` : visibleText(line)))
     .join("\n");
 
 export const findLogs = (lines: ReadonlyArray<LogEntry>, query: string) => {
   const hits: Match[] = [];
   const byLine = new Map<number, ReadonlyArray<Match>>();
-  if (!query) return { hits, byLine, more: false };
+  if (query === "") return { hits, byLine, more: false };
   // Match the displayed text once, even when a colour change splits a word.
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "giu");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -58,7 +59,7 @@ export const findLogs = (lines: ReadonlyArray<LogEntry>, query: string) => {
 };
 
 export const indexOfMatch = (hits: ReadonlyArray<Match>, selected: Match | undefined) => {
-  if (!selected) return hits.length - 1;
+  if (selected === undefined) return hits.length - 1;
   // A busy feed can evict the selected match. Stay at the nearest retained position.
   const index = hits.findIndex(
     (hit) => hit.seq > selected.seq || (hit.seq === selected.seq && hit.from >= selected.from),

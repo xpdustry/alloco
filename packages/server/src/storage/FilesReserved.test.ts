@@ -1,23 +1,23 @@
+import { envLines } from "@alloco/runtime/engine/ContainerPolicy.ts";
 /**
  * Every root name starting `.alloco-` is alloco's own (an extraction's staging and journal, the
  * temporaries writes fill, the folders a clear flattens into): no Files route may make, replace,
  * move or remove one, since every job on the volume sweeps what it finds there. Each job is
  * handed what it must leave alone and its volume's journal key, read when it runs.
  */
+import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { JOURNAL_KEY_ENV } from "@alloco/runtime/worker/AllocoWorker.ts";
+import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { envLines } from "#engine/Policy.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
 import * as TestStore from "#store/TestStore.ts";
-import { JOURNAL_KEY_ENV } from "#worker/AllocoWorker.ts";
-import * as TestWorker from "#worker/TestWorker.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as TestFiles from "./TestFiles.ts";
 import { onNode } from "./TestFiles.ts";
@@ -138,7 +138,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
         yield* host.addFile(`${directory}/a`, encoder.encode("a"));
         yield* host.addFile(`${directory}/cfg/server.properties`, encoder.encode("secret"));
         yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.as(
               sql`INSERT INTO file_redaction (unit_id, volume_id, rel_path, redacted_content, created_at)
                   VALUES (${unit}, ${volume.id}, 'cfg/server.properties', '', 0)`,

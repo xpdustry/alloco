@@ -1,11 +1,5 @@
-/**
- * Deterministic visual regression checks against the fake node at desktop and portrait widths.
- * Covers overflow, surface consistency, reduced motion, and key pointer/touch interaction
- * contracts without brittle full-page OS font snapshots.
- */
 import { expect, type CDPSession, type Locator, type Page } from "@playwright/test";
 
-import type { Schemas } from "../src/api/client.ts";
 import { expectCompactTarget } from "./compact.ts";
 import {
   boxOf,
@@ -21,6 +15,7 @@ import {
   test,
   waitUntilSettled,
 } from "./visualHelpers.ts";
+import type { Schemas } from "./wire.ts";
 
 const checkQuickFilter = async (page: Page, path: string) => {
   await page.goto(path);
@@ -244,8 +239,7 @@ test("lists roles, keeps a long name and its button in its row, and unfolds and 
   const roles = page.getByRole("list", { name: "Roles" }).getByRole("listitem");
   await expect(roles).toHaveCount(12);
   await waitUntilSettled(page);
-  // Patched in, the node holds no such role, so it is not the viewer's to edit: Details, its label
-  // shown at any width.
+  // The node does not have this patched-in role, so the viewer cannot edit it.
   const open = page.getByRole("button", { name: `Details of ${name}` });
   await expect(open).toHaveText("Details");
   const item = roles.filter({ has: open });
@@ -309,7 +303,6 @@ test("pending settings keep one review row and stable server controls @mobile", 
     "files",
     "process",
     "limits_live_failed",
-    "startup_memory_flags",
   ];
   let count = 0;
   await patchJson<{ unit: { config: Record<string, unknown> } }>(page, "**/v1/units/*", (data) => {
@@ -389,6 +382,7 @@ test("opens Advanced across the full width of the build sheet with reduced motio
     "0s",
   );
   const close = dialog.getByRole("button", { name: "Close", exact: true });
+  await waitUntilSettled(page);
   const box = await boxOf(close);
   await page.touchscreen.tap(box.x + box.width / 2 - 21, box.y + box.height / 2);
   await expect(dialog).toHaveCount(0);
@@ -486,7 +480,7 @@ test("lays out narrow volume details, aligns policy and copy targets, and expand
   const meter = row.getByRole("meter");
   const picker = row.getByRole("combobox", { name: `Backup policy for ${volumeName}` });
   const label = row.getByText("Backup policy", { exact: true });
-  const note = row.getByText("Managed files in backups");
+  const note = row.getByText("Managed files in backups", { exact: true });
   const copyServer = row.getByRole("button", { name: "Copy server name" });
   const copyPath = row.getByRole("button", { name: "Copy mount path" });
   const actions = row.getByRole("button", { name: `Actions for ${volumeName}` });
@@ -763,7 +757,7 @@ test("phone forms meet the keyboard, reveal the focused field and dismiss by swi
       data.units.push(
         ...Array.from({ length: 7 }, (_, i) => ({
           ...first,
-          id: `${first.id}-${i}`,
+          id: `unt_${String(i).padStart(6, "0")}`,
           name: `instance-${i}`,
         })),
       );
@@ -828,9 +822,12 @@ test("keeps Jump and Search usable through a resize across shells @phone", async
   await desktop.click();
   await expect(search).toHaveAttribute("data-slot", "dialog-content");
   await expect(input).toBeFocused();
-  await input.blur();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.locator("html")).toHaveAttribute("data-shell", "phone");
+  // The dialog may focus its field once more as it finishes opening.
+  await expect(async () => {
+    await input.blur();
+    await expect(page.locator("html")).toHaveAttribute("data-shell", "phone", { timeout: 250 });
+  }).toPass();
   await input.focus();
   await setSimulatedKeyboardHeight(page, 420);
   await expect
@@ -1085,7 +1082,19 @@ test("a cut value copies from its text, unfolds from its chevron and holds both 
   const value = "-Xms1g -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled";
   await page.route(`**${vars}`, (route) =>
     route.fulfill({
-      json: { variables: [{ id: "example", key, kind: "value", revision: 1, value }] },
+      json: {
+        cursor: "1:1",
+        variables: [
+          {
+            id: "var_examp1",
+            key,
+            kind: "value",
+            revision: 1,
+            value,
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
     }),
   );
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1150,19 +1159,43 @@ test("copying a clipped redirect leaves domain details closed", async ({ page, n
   await page.route(`**/v1/units/${node.paper}/domains`, (route) =>
     route.fulfill({
       json: {
+        cursor: "1:1",
         domains: [
           {
-            id: "dom_redirect",
+            id: "dom_red1r3",
             dnsWarning: null,
             lastCheck: null,
             unitId: node.paper,
+            portId: "prt_red1r3",
+            dnsIntegrationId: null,
+            originLock: false,
+            provisionDns: false,
+            proxied: false,
+            primary: true,
+            routeRevision: 1,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
             kind: "http",
             hostname,
             routes: [],
             acmeState: "active",
             dns: { state: "synced", detail: null },
-            verification: { verifiedAt: "2026-01-01T00:00:00Z" },
-            certificate: { state: "pending" },
+            verification: {
+              name: "_alloco-verify.redirect.example.org",
+              value: "alloco-verify=1",
+              verifiedAt: "2026-01-01T00:00:00Z",
+              method: "txt",
+              zone: null,
+              by: null,
+              zoneRecord: null,
+            },
+            certificate: {
+              state: "pending",
+              reason: null,
+              notAfter: null,
+              issuer: null,
+              checkedAt: null,
+            },
             redirect: { status: 301, to, preservePath: true },
           },
         ],

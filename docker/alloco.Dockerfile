@@ -1,103 +1,61 @@
 # syntax=docker/dockerfile:1.14@sha256:4c68376a702446fc3c79af22de146a148bc3367e73c25a5803d453b6b3f722fb
-#
-# The alloco node image. `docker run IMAGE` serves the node; `docker run IMAGE alloco …` runs the
-# CLI (`alloco update run`, `alloco recover doctor`, …). Build from the repository root:
-#
-#   docker build -f docker/alloco.Dockerfile --build-arg ALLOCO_VERSION=0.0.0 -t alloco .
-#
-# The node, its CLI and the contained worker run as bundled ESM (`app/Bundle.ts`) without
-# `node_modules`: a few large modules cost far less memory than thousands of `.ts` files through
-# Node's type stripper. Stack traces keep the sources' names; to map them to source lines too,
-# run with `NODE_OPTIONS="--disable-warning=ExperimentalWarning --enable-source-maps"`, which
-# costs ~85 MiB of heap. glibc, not musl: `host/Native.ts` and the contained worker `dlopen`
-# `libc.so.6` through `node:ffi`.
-#
-# Contained workers and recipe install steps run this same image (`worker/AllocoWorker.ts`'s
-# `WORKER_ENTRYPOINT`).
 
-# Base images are pinned by digest and apt reads the Debian snapshot the base image names in its
-# `debian.sources`, so rebuilds install the same packages. Snapshot Release files expire, hence
-# `Check-Valid-Until=false`; apt still verifies their signatures over the base image's plain HTTP.
-ARG NODE_IMAGE=node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+# Debian snapshot Release files expire. apt still verifies their signatures.
+ARG BUN_IMAGE=oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d
 ARG DEBIAN_SNAPSHOT=20261123T000000Z
-ARG PNPM_VERSION=12.5.1
 
-FROM ${NODE_IMAGE} AS workspace
-ARG PNPM_VERSION
-RUN npm install --global --no-fund --no-audit --no-update-notifier "pnpm@${PNPM_VERSION}"
+FROM ${BUN_IMAGE} AS workspace
 WORKDIR /app
-COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY bun.lock bunfig.toml package.json ./
+COPY packages/cli/package.json packages/cli/
 COPY packages/contract/package.json packages/contract/
-COPY packages/server/package.json packages/server/
+COPY packages/core/package.json packages/core/
+COPY packages/labs/package.json packages/labs/
+COPY packages/mcp/package.json packages/mcp/
 COPY packages/panel/package.json packages/panel/
-RUN pnpm install --frozen-lockfile --filter "@alloco/panel..." --filter "@alloco/server..."
+COPY packages/runtime/package.json packages/runtime/
+COPY packages/server/package.json packages/server/
+COPY packages/worker/package.json packages/worker/
+COPY scripts/package.json scripts/
+COPY marketing/package.json marketing/
+RUN bun install --frozen-lockfile --filter @alloco/panel --filter @alloco/scripts
 COPY tsconfig.base.json ./
 COPY packages/contract packages/contract
 
 FROM workspace AS panel
 COPY packages/panel packages/panel
-RUN pnpm build:panel
+RUN bun run build:panel
 
 FROM workspace AS server
+COPY packages/cli packages/cli
+COPY packages/core packages/core
+COPY packages/mcp packages/mcp
+COPY packages/runtime packages/runtime
 COPY packages/server packages/server
+COPY packages/worker packages/worker
+COPY scripts scripts
 COPY .agents/skills .agents/skills
-
-# Stamp the build's version into `@alloco/contract` before bundling, so runtime `/v1/healthz`, the
-# CLI, and image metadata always match. The image digest is unknown until push, so installer and
-# updater pass it as `ALLOCO_IMAGE_DIGEST`.
 ARG ALLOCO_VERSION
-RUN node --input-type=module -e ' \
-  import * as fs from "node:fs"; \
-  const v = process.env.ALLOCO_VERSION ?? ""; \
-  import { parseVersion } from "./packages/server/src/system/ReleaseVersion.ts"; \
-  if (!parseVersion(v)) { \
-    console.error(`--build-arg ALLOCO_VERSION=${v} is not a valid CalVer build`); \
-    process.exit(1); \
-  } \
-  const file = "/app/packages/contract/src/Version.ts"; \
-  const before = fs.readFileSync(file, "utf8"); \
-  const line = `export const VERSION = ${JSON.stringify(v)};`; \
-  const after = before.replace(/^export const VERSION = ".*";$/mu, line); \
-  if (!after.includes(line)) { \
-    console.error("could not stamp VERSION in /app/packages/contract/src/Version.ts"); \
-    process.exit(1); \
-  } \
-  fs.writeFileSync(file, after); \
-  const { VERSION, BUILDER_IMAGE } = await import(file); \
-  if (VERSION !== v || !BUILDER_IMAGE) { \
-    console.error(`Version.ts reports VERSION=${VERSION}, BUILDER_IMAGE=${BUILDER_IMAGE}; expected ${v}`); \
-    process.exit(1); \
-  }' \
-  && node packages/server/src/app/Bundle.ts \
-  && test "$(node packages/server/dist/app/Cli.mjs --version)" = "alloco v${ALLOCO_VERSION}"
+RUN bun run build:server
 
-FROM ${NODE_IMAGE}
+FROM ${BUN_IMAGE}
 
-# - `setfacl`: share-group permissions and shared restores in the contained worker.
-# - `xz`, `bzip2`, `gzip`, `zstd`, `tar`, `unzip`: contained-worker archives and GitHub releases.
-# - `curl`, `jq`, `file`: recipe install steps (`recipe-core/Steps.ts`).
-# - `lib32gcc-s1`, `lib32stdc++6` (amd64 only): SteamCMD's 32-bit glibc runtime.
-# - `git`: fetching build sources.
 ARG TARGETARCH
 ARG DEBIAN_SNAPSHOT
 RUN set -eux; \
     sed -i "s|^URIs: http://deb.debian.org/\(debian[a-z-]*\)\$|URIs: http://snapshot.debian.org/archive/\\1/${DEBIAN_SNAPSHOT}|" \
       /etc/apt/sources.list.d/debian.sources; \
     test "$(grep -c "^URIs: http://snapshot.debian.org/archive/debian[a-z-]*/${DEBIAN_SNAPSHOT}$" /etc/apt/sources.list.d/debian.sources)" -eq 2; \
-    packages="acl ca-certificates curl jq file unzip tar gzip xz-utils bzip2 zstd git"; \
+    packages="acl apparmor bzip2 ca-certificates catatonit conntrack curl file git gzip iproute2 jq nftables tar unzip util-linux xz-utils zstd"; \
     if [ "${TARGETARCH:-amd64}" = "amd64" ]; then packages="$packages lib32gcc-s1 lib32stdc++6"; fi; \
     apt-get -o Acquire::Check-Valid-Until=false update; \
     apt-get install -y --no-install-recommends $packages; \
     rm -rf /var/lib/apt/lists/*; \
-    command -v setfacl
+    for tool in apparmor_parser catatonit conntrack ip nft setfacl zstd; do command -v "$tool"; done
 
-ENV NODE_ENV=production \
-    NODE_OPTIONS=--disable-warning=ExperimentalWarning \
-    ALLOCO_DATA_DIR=/data
+ENV NODE_ENV=production
 WORKDIR /app
 
-# World-readable whatever the host umask: workers run these files as the volume owner. The panel
-# and built-in recipes (app/BuiltinRecipes.ts) sit where `Boot.mjs` looks for them by default.
 COPY --from=server --chmod=u=rwX,go=rX /app/packages/server/dist packages/server/dist
 COPY --chmod=u=rwX,go=rX recipes recipes
 COPY --from=panel /app/packages/panel/dist packages/panel/dist
@@ -113,15 +71,8 @@ LABEL org.opencontainers.image.title="alloco" \
 
 COPY --chmod=0755 <<'EOF' /usr/local/bin/alloco
 #!/bin/sh
-exec node /app/packages/server/dist/app/Cli.mjs "$@"
+exec bun --no-install --no-env-file --config=/dev/null /app/packages/server/dist/app/Cli.mjs "$@"
 EOF
+RUN test "$(alloco --version)" = "alloco v${ALLOCO_VERSION:?Pass --build-arg ALLOCO_VERSION}"
 
-# The node listens on 127.0.0.1 in the host network namespace. `/v1/readyz` checks the store,
-# Docker and the gateway's applied config; the installer and updater wait on this status, and
-# Docker never restarts an unhealthy container.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.ALLOCO_PORT ?? 4180}/v1/readyz`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-
-# V8 grows the young generation past 50 MiB under steady API traffic; 8 MiB semi-spaces keep it at
-# 16 MiB for ~27 MiB less RSS at the same CPU. Only the node: workers and the CLI keep defaults.
-CMD ["node", "--max-semi-space-size=8", "packages/server/dist/app/Boot.mjs"]
+CMD ["bun", "packages/server/dist/app/Boot.mjs"]

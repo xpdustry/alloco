@@ -1,33 +1,70 @@
-/**
- * Tracks which operation holds a unit: either via a `unit:` lock or via an unfinished step's
- * `writer_states_json`. Operations that stop or pause writers lock them as well; the journal still
- * holds a writer a step stopped without its lock, as older recipe runs did. While held, only that
- * operation may start, stop, or unpause the unit.
- */
 import { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
+import type { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 import { unitLock } from "./Locks.ts";
+import { OperationBusy } from "./OperationErrors.ts";
 
 const HolderRow = Schema.Struct({ id: Ids.OperationId });
 const UnitRow = Schema.Struct({ id: Ids.UnitId });
 
-/** The operation holding the unit's `unit:` lock, if any; the journal's half is not consulted. */
-export const lockerOf = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+const lockerOf = (unitId: Ids.UnitId) =>
+  ReadSql.use((sql) =>
     sql`SELECT operation_id AS id FROM operation_lock WHERE resource_key = ${unitLock(unitId)}`.pipe(
       Rows.all(HolderRow),
       Effect.map((rows) => rows[0]?.id ?? null),
     ),
   );
 
+class OperationUnitHold {
+  readonly #unitId: Ids.UnitId;
+  readonly #operationId: Ids.OperationId;
+
+  constructor(unitId: Ids.UnitId, operationId: Ids.OperationId) {
+    this.#unitId = unitId;
+    this.#operationId = operationId;
+  }
+
+  get unitId() {
+    return this.#unitId;
+  }
+  get operationId() {
+    return this.#operationId;
+  }
+}
+
+export type { OperationUnitHold };
+
+const verifyUnit = (operationId: Ids.OperationId, unitId: Ids.UnitId) =>
+  Effect.flatMap(lockerOf(unitId), (owner) =>
+    owner === operationId
+      ? Effect.void
+      : Effect.fail(
+          OperationBusy.make({
+            locks: [unitLock(unitId)],
+            ...(owner === null ? {} : { operations: [owner] }),
+          }),
+        ),
+  );
+
+export const recheck = (hold: OperationUnitHold) => verifyUnit(hold.operationId, hold.unitId);
+
+export const holdUnit =
+  (readDb: ReadDb["Service"], operationId: Ids.OperationId) => (unitId: Ids.UnitId) =>
+    Effect.map(
+      readDb.read(verifyUnit(operationId, unitId)),
+      () => new OperationUnitHold(unitId, operationId),
+    );
+
+export type HoldUnit = ReturnType<typeof holdUnit>;
+
 export const holderOf = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT operation_id AS id FROM operation_lock WHERE resource_key = ${unitLock(unitId)}
       UNION ALL
@@ -45,7 +82,7 @@ export const holderOf = (unitId: Ids.UnitId) =>
   );
 
 export const unitsOf = (operationId: Ids.OperationId) =>
-  SqlClient.SqlClient.use((sql) =>
+  ReadSql.use((sql) =>
     sql`
       SELECT substr(resource_key, 6) AS id FROM operation_lock
       WHERE operation_id = ${operationId} AND resource_key GLOB 'unit:*'

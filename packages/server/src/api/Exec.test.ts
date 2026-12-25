@@ -6,14 +6,14 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import * as UnitExec from "#lifecycle/UnitExec.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
+import * as UnitExec from "#units/UnitExec.ts";
 
 import {
   answersProblem,
@@ -223,7 +223,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
-      "kills a command Docker starts after its caller left, then frees its slot",
+      "kills a command the engine starts after its caller left, then frees its slot",
       withRunning(function* (scene) {
         const accepted = yield* Deferred.make<void>();
         let count = 0;
@@ -255,7 +255,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
-      "says a timed-out command Docker never started may still run, and frees its slot",
+      "says a timed-out command the engine never started may still run, and frees its slot",
       withRunning(function* (scene) {
         for (let round = 0; round < Exec.EXEC_BOUNDS.perUnit; round++) {
           const ran = Deferred.makeUnsafe<void>();
@@ -359,7 +359,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
       withRunning(function* (scene, world) {
         const commits = yield* CommitCoordinator;
         yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.as(sql`UPDATE organisation SET recipes_only = 1 WHERE id = ${world.org}`, {
               result: undefined,
             }),

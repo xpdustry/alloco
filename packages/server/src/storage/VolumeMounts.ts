@@ -1,22 +1,23 @@
 import { type Events, Ids } from "@alloco/contract";
-import * as Arr from "effect/Array";
-import * as Clock from "effect/Clock";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
-
 import {
   type ContainerGid,
   type ContainerUid,
   containerGid,
   containerUid,
-} from "#host/Ownership.ts";
-import type { ReadDb } from "#store/ReadDb.ts";
-import * as Rows from "#store/Rows.ts";
+} from "@alloco/runtime/host/Ownership.ts";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
-import { NestedMountInvalid, VolumeOwnershipConflict } from "./Errors.ts";
-import { isBelow, isNormalizedTarget, longestPrefix, relativeTo } from "./Paths.ts";
+import type { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
+import * as Rows from "#store/Rows.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+
+import { NestedMountInvalid, VolumeOwnershipConflict } from "./StorageErrors.ts";
+import { isBelow, isNormalizedTarget, longestPrefix, relativeTo } from "./VolumePaths.ts";
 import { fetchVolume, volumeChanged, type VolumeRecord } from "./VolumeRows.ts";
 
 interface User {
@@ -49,7 +50,7 @@ const ownerOf = (uid: number, gid: number) => `${uid}:${gid}`;
 const isOwner = (owner: User, user: User) => owner.uid === user.uid && owner.gid === user.gid;
 
 const adopt = Effect.fn("Volumes.adopt")(function* (volume: VolumeRecord, user: User) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     UPDATE volume SET owner_uid = ${containerUid(user.uid)}, owner_gid = ${containerGid(user.gid)},
@@ -88,7 +89,7 @@ const TargetRow = Schema.Struct({ target: Schema.String });
  * within the same unit.
  */
 export const attachMount = Effect.fn("Volumes.attachMount")(function* (request: MountRequest) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* WriteSql;
   if (!isNormalizedTarget(request.target)) {
     return yield* NestedMountInvalid.make({
       target: request.target,
@@ -134,7 +135,7 @@ export const refuseForeignMounts = Effect.fn("Volumes.refuseForeignMounts")(func
   unit: Ids.UnitId,
   user: User,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const rows = yield* sql`SELECT volume_id FROM mount WHERE unit_id = ${unit}`.pipe(
     Rows.all(MountedRow),
   );
@@ -161,7 +162,7 @@ export const settleOwnership = Effect.fn("Volumes.settleOwnership")(function* (
   user: User,
   now: number,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const rows = yield* sql`SELECT volume_id FROM mount WHERE unit_id = ${unit}`.pipe(
     Rows.all(MountedRow),
   );
@@ -201,7 +202,7 @@ export const claimVolume = Effect.fn("Volumes.claimVolume")(function* (
 });
 
 export const detachMount = (unit: Ids.UnitId, volume: Ids.VolumeId) =>
-  SqlClient.SqlClient.use((sql) =>
+  WriteSql.use((sql) =>
     sql`DELETE FROM mount WHERE unit_id = ${unit} AND volume_id = ${volume}`.pipe(Effect.asVoid),
   );
 
@@ -219,7 +220,7 @@ const locateInVolume = Effect.fn("Volumes.locateInVolume")(function* (
   unit: Ids.UnitId,
   path: string,
 ) {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const rows = yield* sql`
     SELECT m.volume_id, m.target, m.read_only, a.directory, v.owner_uid, v.owner_gid,
       v.share_group_gid

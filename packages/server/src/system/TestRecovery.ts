@@ -2,11 +2,12 @@ import { Ids } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { SqlClient } from "effect/sql";
 
-import * as Offline from "#store/Offline.ts";
+import * as OfflineStore from "#store/OfflineStore.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteDb } from "#store/WriteDb.ts";
+import { type Tx, WriteSql, provideSql } from "#store/WriteSql.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import { sha256Of } from "./UpdateParts.ts";
@@ -15,20 +16,15 @@ export const USERNAME = "ada";
 export const PERSON_ID = "per_00000000000000000000000001";
 const NOW = 1_700_000_000_000;
 
-export const withDatabase = <A, E>(
-  dataDir: string,
-  effect: Effect.Effect<A, E, SqlClient.SqlClient>,
-) =>
+export const withDatabase = <A, E>(dataDir: string, effect: Effect.Effect<A, E, Tx>) =>
   TestStore.boot(TestStore.layer(dataDir))(
-    Effect.flatMap(WriteDb, (writeDb) =>
-      Effect.provideService(effect, SqlClient.SqlClient, writeDb.sql),
-    ),
+    Effect.flatMap(WriteDb, (writeDb) => provideSql(writeDb.sql)(effect)),
   );
 
 export const sessionsOpen = (dataDir: string) =>
   withDatabase(
     dataDir,
-    SqlClient.SqlClient.use((sql) =>
+    ReadSql.use((sql) =>
       sql<{ readonly count: number }>`
       SELECT count(*) AS count FROM session WHERE revoked_at IS NULL
     `.pipe(Effect.map(([row]) => row?.count ?? 0)),
@@ -48,7 +44,7 @@ export const seeded = Effect.gen(function* () {
   const dataDir = yield* TestStore.dataDir;
   yield* withDatabase(
     dataDir,
-    SqlClient.SqlClient.use((sql) =>
+    WriteSql.use((sql) =>
       Effect.gen(function* () {
         yield* sql`
         INSERT INTO person (id, username, password_hash, created_at, updated_at, disabled_at)
@@ -66,7 +62,7 @@ export const seeded = Effect.gen(function* () {
   const backupsDir = `${dataDir}/system-backups`;
   yield* fs.makeDirectory(backupsDir);
   const backupId = yield* Ids.random("sbk");
-  yield* Offline.checkpoint(`${dataDir}/alloco.db`);
+  yield* OfflineStore.checkpoint(`${dataDir}/alloco.db`);
   yield* fs.copyFile(`${dataDir}/alloco.db`, `${backupsDir}/${backupId}.db`);
   const sha256 = yield* sha256Of(`${backupsDir}/${backupId}.db`);
   const manifest = yield* BackupManifests.encode({

@@ -2,8 +2,8 @@ import { defineRule } from "@oxlint/plugins";
 
 import { posixFilename } from "./utils.ts";
 
-/** Only `CaddySync` and `Caddy.test` may call Caddy's `/load` endpoint directly. */
-const ALLOWED = /(?:^|\/)gateway\/(?:CaddySync|Caddy\.test)\.ts$/u;
+/** Only `CaddyLoads` and `Caddy.test` may call Caddy's `/load` endpoint directly. */
+const ALLOWED = /(?:^|\/)domains\/(?:CaddyLoads|Caddy\.test)\.ts$/u;
 
 const CADDY_RECEIVER = /caddy/iu;
 
@@ -11,7 +11,7 @@ export const noDirectCaddyLoad = defineRule({
   meta: {
     type: "problem",
     docs: {
-      description: "Only gateway/CaddySync.ts pushes a Caddy config with load().",
+      description: "Only domains/CaddyLoads.ts pushes a Caddy config with load().",
     },
   },
   create: (context) => {
@@ -41,7 +41,7 @@ export const noDirectCaddyLoad = defineRule({
         context.report({
           node: callee,
           message:
-            "Bump the desired gateway_revision and wake the Caddy sync (gateway/CaddySync.ts) instead of calling Caddy load directly; it is the single, serialized caller.",
+            "Bump the desired gateway_revision and wake the Caddy sync (domains/CaddySync.ts) instead of calling Caddy load directly; it is the single, serialized caller.",
         });
       },
     };

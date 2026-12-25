@@ -3,37 +3,38 @@
  * every foreign key in the schema is swept, so a table added later is covered the day it lands.
  */
 import { Ids } from "@alloco/contract";
+import * as EventBus from "@alloco/core/events/EventBus.ts";
+import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
+import * as QuotaGuard from "@alloco/runtime/host/QuotaGuard.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
-import { Organisations } from "#access/Organisations.ts";
+import { Organisations } from "#access/OrganisationService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
-import { Projects } from "#catalog/Projects.ts";
+import { Projects } from "#catalog/ProjectService.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import { Units } from "#catalog/Units.ts";
-import { Variables } from "#catalog/Variables.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
-import * as FakeHost from "#host/FakeHost.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
+import { Units } from "#catalog/UnitService.ts";
+import { Variables } from "#catalog/VariableService.ts";
+import * as FakeCloudflareDns from "#domains/FakeCloudflareDns.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as StorageLayer from "./StorageLayer.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
-import * as Volumes from "./Volumes.ts";
+import * as Volumes from "./VolumeService.ts";
 
 const MiB = 1024 * 1024;
 
@@ -96,15 +97,18 @@ interface Edge {
 }
 
 const columnsOf = (table: string) =>
-  SqlClient.SqlClient.use((sql) =>
-    sql
-      .unsafe(`PRAGMA table_info(${table})`)
-      .pipe(Rows.all(NameRow), Effect.map(Arr.map(({ name }) => name))),
+  ReadSql.use((sql) =>
+    sql`SELECT name FROM pragma_table_info(${table})`.pipe(
+      Rows.all(NameRow),
+      Effect.map(Arr.map(({ name }) => name)),
+    ),
   );
 
 const edgesFrom = Effect.fn("edgesFrom")(function* (child: string) {
-  const sql = yield* SqlClient.SqlClient;
-  const keys = yield* sql.unsafe(`PRAGMA foreign_key_list(${child})`).pipe(Rows.all(ForeignKeyRow));
+  const sql = yield* ReadSql;
+  const keys = yield* sql`SELECT * FROM pragma_foreign_key_list(${child})`.pipe(
+    Rows.all(ForeignKeyRow),
+  );
   const own = yield* columnsOf(child);
   const edges: Array<Edge> = [];
   for (const { table: parent, from } of keys) {
@@ -116,7 +120,7 @@ const edgesFrom = Effect.fn("edgesFrom")(function* (child: string) {
 });
 
 const tombstoneEdges = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
+  const sql = yield* ReadSql;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
   `.pipe(Rows.all(NameRow));
@@ -131,25 +135,16 @@ const orphans = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   return yield* readDb.read(
     Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
+      const sql = yield* ReadSql;
       const edges = yield* tombstoneEdges;
       const live = Arr.filter(edges, ({ child }) => !HISTORY.has(child));
       const counted = yield* Effect.forEach(
         live,
         ({ child, from, parent, retired }) =>
-          sql
-            .unsafe(
-              `SELECT count(*) AS count FROM ${child}
-               WHERE ${from} IN (SELECT id FROM ${parent} WHERE deleted_at IS NOT NULL)
-               ${Arr.join(
-                 Arr.map(retired, (column) => ` AND ${column} IS NULL`),
-                 "",
-               )}`,
-            )
-            .pipe(
-              Rows.count,
-              Effect.map((count) => `${child}.${from} -> ${parent}: ${count}`),
-            ),
+          sql`SELECT count(*) AS count FROM ${sql(child)} WHERE ${sql(from)} IN (SELECT id FROM ${sql(parent)} WHERE deleted_at IS NOT NULL) AND ${sql.and(Arr.map(retired, (column) => sql`${sql(column)} IS NULL`))}`.pipe(
+            Rows.count,
+            Effect.map((count) => `${child}.${from} -> ${parent}: ${count}`),
+          ),
         { concurrency: 1 },
       );
       return { edges: Arr.map(edges, ({ child, from }) => `${child}.${from}`), counted };
@@ -199,14 +194,14 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         const managedFile = yield* Ids.make("mfl");
         const domain = yield* Ids.make("dom");
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
             INSERT INTO mount (unit_id, volume_id, target) VALUES (${paper.id}, ${world.id}, '/data')
           `,
           ),
         );
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
             INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
             VALUES (${managedFile}, ${paper.id}, '/motd', 'text', 'hi', 0, 0)
@@ -214,7 +209,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
           ),
         );
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
             INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
             VALUES (${paper.id}, '/server.properties', 'properties', '{}', 0, 0)
@@ -222,7 +217,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
           ),
         );
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
             INSERT INTO domain_claim
               (id, port_id, kind, hostname, verification_token, verified_at, acme_state,
@@ -277,9 +272,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
           hostPort: 30_001,
         });
         const release = TestStore.write(
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE port_range SET released_at = 1 WHERE id = ${range.id}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE port_range SET released_at = 1 WHERE id = ${range.id}`),
         );
 
         const refused = yield* Effect.flip(release);
@@ -303,21 +296,17 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         const site = yield* TestAccess.unit(web, "site");
         const world = yield* TestAccess.volume(games, "world", [paper]);
         const attached = yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO mount (unit_id, volume_id, target) VALUES (${site}, ${world}, '/data')
             `,
           ),
         ).pipe(Effect.flip);
         const moved = yield* TestStore.write(
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE mount SET unit_id = ${site} WHERE unit_id = ${paper}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE mount SET unit_id = ${site} WHERE unit_id = ${paper}`),
         ).pipe(Effect.flip);
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${paper}`,
-          ),
+          WriteSql.use((sql) => sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${paper}`),
         );
 
         for (const refused of [attached, moved]) {

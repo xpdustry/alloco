@@ -1,10 +1,9 @@
-/** Wire schemas for the audit history log, paginated newest first. */
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
+import * as HistoryVerbs from "./HistoryVerbs.ts";
 import * as Ids from "./Ids.ts";
-import * as HistoryVerbs from "./pure/HistoryVerbs.ts";
 import { listingChoices } from "./Scalars.ts";
 
 export const HistoryCategory = Schema.Literals(HistoryVerbs.categories)
@@ -26,7 +25,7 @@ export const HistorySearch = Schema.String.check(
 export const HistoryPerson = Ids.PersonId.annotate({
   identifier: "HistoryPerson",
   description:
-    "Only what this person did, themselves or through one of their API tokens. Matches nothing once their account is removed.",
+    "Filter to actions performed by this person directly or via their API tokens. Returns no entries after the account is removed.",
 });
 
 const Detail = Schema.Record(
@@ -40,7 +39,7 @@ export const ActorName = Schema.Struct({
 }).annotate({
   identifier: "ActorName",
   description:
-    "Who `actor` names, as people read it: a person's username, or a token's name with its owner's username in `ownerName`.",
+    "Display name for `actor`: a person's username, or a token's name with its owner's username in `ownerName`.",
 });
 export type ActorName = typeof ActorName.Type;
 
@@ -50,7 +49,7 @@ export const HistoryActor = Schema.Union([
 ]).annotate({
   identifier: "HistoryActor",
   description:
-    "Who acted: `person:<id>`, `token:<id>`, `system` for alloco itself, or `other-organisation` for someone in the organisation on the other side of a share, whom this one may not know.",
+    "Actor that performed the action: `person:<id>`, `token:<id>`, `system`, or `other-organisation` for cross-organisation share activity.",
 });
 export type HistoryActor = typeof HistoryActor.Type;
 
@@ -63,7 +62,7 @@ export const HistoryEntry = Schema.Struct({
   actor: HistoryActor,
   actorName: Schema.NullOr(ActorName).annotate({
     description:
-      "`null` for `system` and `other-organisation`, and for an account no longer on the node: its username may belong to someone else by now.",
+      "Display name for `actor`, or `null` for `system`, `other-organisation`, or deleted accounts.",
   }),
   verb: Schema.String,
   detail: Detail,
@@ -71,7 +70,7 @@ export const HistoryEntry = Schema.Struct({
 }).annotate({
   identifier: "HistoryEntry",
   description:
-    "One thing that happened, filed under the deepest place it concerns; all three ids `null` for the node itself.",
+    "Single audit log entry scoped to the most specific affected resource. All three resource IDs are `null` for node-level events.",
 });
 export type HistoryEntry = typeof HistoryEntry.Type;
 
@@ -82,6 +81,6 @@ export const HistoryPage = Schema.Struct({
 }).annotate({
   identifier: "HistoryPage",
   description:
-    "Newest first, only what the caller may read. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
+    "Audit log entries visible to the caller, newest first. Pass `nextBefore` as `before` to fetch older entries; `null` means there are no more.",
 });
 export type HistoryPage = typeof HistoryPage.Type;

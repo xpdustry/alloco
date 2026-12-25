@@ -1,24 +1,13 @@
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles } from "@alloco/contract";
 /**
  * Shared Playwright test fixture and helpers against the worker's fake node.
  * Signs in and resolves seeded resources once per worker; fails any flow on unexpected console,
  * page, network, or 4xx/5xx errors unless recorded in `refusals`.
  */
-import {
-  expect,
-  test as base,
-  type APIRequestContext,
-  type APIResponse,
-  type BrowserContextOptions,
-  type Locator,
-  type Page,
-} from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 
 import { nodeOf } from "./nodes.ts";
-
-export const ADMIN = { username: "admin", password: "alloco-fake-admin" };
-
-type SessionState = NonNullable<BrowserContextOptions["storageState"]>;
+import { expectOk, type Session, signIn } from "./session.ts";
 
 /**
  * A refusal or dropped reply a flow provokes on purpose: method, exact path, and HTTP status
@@ -35,13 +24,6 @@ export const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathnam
 /** Signed out, the identity probe answers `401`: the only refusal a flow expects. */
 const isExpectedProbe = (url: string, status: number) => status === 401 && url.endsWith("/v1/me");
 
-const expectOk = async <T>(response: Promise<APIResponse>): Promise<T> => {
-  const answer = await response;
-  expect(answer.ok(), `${answer.status()} ${answer.url()} ${await answer.text()}`).toBe(true);
-  const type = answer.headers()["content-type"] ?? "";
-  return (type.includes("json") ? await answer.json() : await answer.text()) as T;
-};
-
 type Named = { readonly id: string; readonly name: string };
 
 const pick = <T extends { readonly id: string }>(
@@ -54,9 +36,7 @@ const pick = <T extends { readonly id: string }>(
   return found;
 };
 
-const buildNode = async (api: APIRequestContext, url: string, session: SessionState) => {
-  const call = <T = void>(method: string, path: string, data?: unknown) =>
-    expectOk<T>(api.fetch(path, { method, ...(data === undefined ? {} : { data }) }));
+const buildNode = async ({ api, url, call, state }: Session) => {
   const status = async (method: string, path: string, data?: unknown) =>
     (await api.fetch(path, { method, ...(data === undefined ? {} : { data }) })).status();
 
@@ -98,7 +78,7 @@ const buildNode = async (api: APIRequestContext, url: string, session: SessionSt
 
   return {
     url,
-    session,
+    session: state,
     org: org.id,
     orgName: org.name,
     orgPath,
@@ -205,30 +185,7 @@ const watchProblems = (page: Page, refusals: ReadonlyArray<Refusal>, problems: A
   });
 };
 
-export const test = base.extend<
-  { refusals: Array<Refusal>; problems: Array<string> },
-  { node: WorkerNode }
->({
-  node: [
-    async ({ playwright }, use, workerInfo) => {
-      const url = nodeOf(workerInfo.parallelIndex).url;
-      const api = await playwright.request.newContext({
-        baseURL: url,
-        extraHTTPHeaders: { origin: url },
-      });
-      try {
-        const answer = await api.post("/v1/auth/login", { data: ADMIN });
-        expect(answer.ok(), `${answer.status()} ${await answer.text()}`).toBe(true);
-        const session = await api.storageState();
-        await use(await buildNode(api, url, session));
-      } finally {
-        await api.dispose();
-      }
-    },
-    { scope: "worker" },
-  ],
-  baseURL: async ({ node }, use) => use(node.url),
-  storageState: async ({ node }, use) => use(node.session),
+export const watched = base.extend<{ refusals: Array<Refusal>; problems: Array<string> }>({
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this destructuring; it has none.
   refusals: async ({}, use) => use([]),
   problems: [
@@ -240,6 +197,22 @@ export const test = base.extend<
     },
     { auto: true },
   ],
+});
+
+export const test = watched.extend<object, { node: WorkerNode }>({
+  node: [
+    async ({ playwright }, use, { parallelIndex }) => {
+      const session = await signIn(playwright.request, nodeOf(parallelIndex).url);
+      try {
+        await use(await buildNode(session));
+      } finally {
+        await session.api.dispose();
+      }
+    },
+    { scope: "worker" },
+  ],
+  baseURL: async ({ node }, use) => use(node.url),
+  storageState: async ({ node }, use) => use(node.session),
 });
 
 export const isCompactViewport = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768;

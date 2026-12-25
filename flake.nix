@@ -16,8 +16,22 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          node = pkgs.nodejs-slim_26;
-          pnpm = pkgs.pnpm_12.override { nodejs-slim = node; };
+          hashes = builtins.fromJSON (builtins.readFile ./nix/hashes.json);
+          package = builtins.fromJSON (builtins.readFile ./package.json);
+          arch = if pkgs.stdenv.hostPlatform.isAarch64 then "aarch64" else "x64-baseline";
+          bun = pkgs.bun.overrideAttrs (
+            final: _: {
+              version = pkgs.lib.removePrefix "bun@" package.packageManager;
+              src = pkgs.fetchurl {
+                url = "https://github.com/oven-sh/bun/releases/download/bun-v${final.version}/bun-linux-${arch}.zip";
+                hash = hashes.bun.${system};
+              };
+            }
+          );
+          nodeModules = pkgs.callPackage ./nix/node_modules.nix {
+            inherit bun;
+            hash = hashes.nodeModules.${system};
+          };
           alloco = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
             pname = "alloco";
             version = "0.0.0-dev-${self.shortRev or "dirty"}";
@@ -25,36 +39,28 @@
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./package.json
-                ./pnpm-lock.yaml
-                ./pnpm-workspace.yaml
+                ./bunfig.toml
+                ./packages/cli/package.json
+                ./packages/cli/src
                 ./packages/contract/package.json
                 ./packages/contract/src
+                ./packages/core/package.json
+                ./packages/core/src
+                ./packages/mcp/package.json
+                ./packages/mcp/src
+                ./packages/runtime/package.json
+                ./packages/runtime/src
                 ./packages/server/package.json
                 ./packages/server/src
+                ./packages/worker/package.json
+                ./packages/worker/src
+                ./scripts
                 ./.agents/skills
               ];
             };
 
-            # Use Nix's esbuild so the fixed-output fetch skips cross-platform dev tools.
-            pnpmWorkspaces = [ "@alloco/server..." ];
-            pnpmInstallFlags = [ "--prod" ];
-            pnpmDeps = pkgs.fetchPnpmDeps {
-              inherit (finalAttrs)
-                pname
-                src
-                pnpmWorkspaces
-                pnpmInstallFlags
-                ;
-              inherit pnpm;
-              fetcherVersion = 5;
-              hash = "sha256-47tWR788Ls2DCSKSk8BYWLENOOfhqb6WfBACZ/jRnjU=";
-            };
-
             nativeBuildInputs = [
-              node
-              pnpm
-              pkgs.pnpmConfigHook
-              pkgs.esbuild
+              bun
               pkgs.makeWrapper
             ];
 
@@ -62,22 +68,16 @@
               runHook preBuild
               substituteInPlace packages/contract/src/Version.ts \
                 --replace-fail 'VERSION = "0.0.0"' 'VERSION = "${finalAttrs.version}"'
-              node --input-type=module -e '
-                import * as fs from "node:fs";
-                import { SHIPPED_SKILLS } from "./packages/server/src/mcp/SkillFiles.ts";
-                fs.writeFileSync("packages/server/src/mcp/SkillFiles.ts", `export const SHIPPED_SKILLS = ''${JSON.stringify(SHIPPED_SKILLS)};\n`);
-              '
-              esbuild packages/server/src/app/Cli.ts --outfile=alloco.mjs \
-                --bundle --platform=node --format=esm --target=node26 --keep-names \
-                --main-fields=module,main --external:undici --legal-comments=none \
-                --banner:js='import { createRequire as __allocoRequire } from "node:module"; const require = __allocoRequire(import.meta.url);'
+              cp -R ${nodeModules}/. .
+              bun scripts/Bundle.ts --cli alloco.mjs
               runHook postBuild
             '';
 
             installPhase = ''
               runHook preInstall
               install -Dm644 alloco.mjs "$out/lib/alloco.mjs"
-              makeWrapper ${node}/bin/node "$out/bin/alloco" --add-flags "$out/lib/alloco.mjs"
+              makeWrapper ${bun}/bin/bun "$out/bin/alloco" \
+                --add-flags "--no-install --no-env-file --config=/dev/null $out/lib/alloco.mjs"
               runHook postInstall
             '';
 

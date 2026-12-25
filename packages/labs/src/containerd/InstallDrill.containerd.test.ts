@@ -1,0 +1,231 @@
+import { ADMIN } from "@alloco/server/access/TestAccess.ts";
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Str from "effect/String";
+
+import * as Installed from "./Installed.ts";
+import { Installation, NAME, PORT, PROJECT } from "./Installed.ts";
+import * as Lab from "./Lab.ts";
+
+const platform = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer);
+
+layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true })(
+  "Lab: the operator's install",
+  (it) => {
+    it.effect("installs from a digest-pinned manifest, and doctor finds nothing wrong", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        assert.include(node.words, `alloco runs as container ${NAME} on 127.0.0.1:${PORT}`);
+        assert.include(node.words, "alloco-node recover doctor");
+        const running = yield* Installed.nodeRuns;
+        assert.isTrue(running);
+        const container = yield* Installed.nodeContainer;
+        const { Labels, Spec } = yield* Lab.inspect(container);
+        assert.strictEqual(Labels["containerd.io/restart.policy"], "always");
+        const { layout } = node;
+        assert.sameDeepMembers(
+          Arr.map(
+            Arr.filter(Spec.mounts, ({ source }) => source?.startsWith(node.root) === true),
+            ({ source, destination }) => [source, destination],
+          ),
+          Arr.map(
+            [layout.dataDir, layout.volumesDir, layout.backupsDir, layout.engineDir, layout.logDir],
+            (directory) => [directory, directory],
+          ),
+        );
+        yield* Installed.gatewayOf(node);
+        const api = yield* Installed.v1(node.cookie);
+        const me = yield* api.auth.me();
+        assert.strictEqual(me.person.username, ADMIN.username);
+        yield* Installed.doctorFindsNothing(node);
+      }),
+    );
+
+    it.effect("keeps persistent data under its root, the gateway's logs readable by any user", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const fs = yield* FileSystem.FileSystem;
+        const outside = yield* Effect.filter(Installed.OUTSIDE_ROOT, (path) => fs.exists(path));
+        assert.deepStrictEqual(outside, []);
+        const dirs = ["", "data", "volumes", "backups", "engine", "logs"];
+        const modes = yield* Effect.forEach(
+          [...dirs, "logs/gateway"],
+          (dir) =>
+            Effect.map(fs.stat(`${node.root}/${dir}`), (info) => (info.mode & 0o777).toString(8)),
+          { concurrency: 1 },
+        );
+        assert.deepStrictEqual(modes, ["711", "700", "700", "700", "700", "755", "755"]);
+        const sockets = yield* fs.readDirectory(`${node.layout.stateDir}/gateway`);
+        assert.include(sockets, `${node.installation}.admin.sock`);
+        // A log shipper as nobody: it reads the logs, and lists nothing else.
+        const nobody = (...args: ReadonlyArray<string>) =>
+          Lab.hostRun("setpriv", ["--reuid=65534", "--regid=65534", "--clear-groups", ...args]);
+        for (const log of ["access.log", "tls.log"]) {
+          const read = yield* nobody("cat", `${node.root}/logs/gateway/${log}`);
+          assert.strictEqual(read.code, 0, read.output);
+        }
+        for (const dir of [node.root, node.data, `${node.layout.stateDir}/gateway`]) {
+          const listed = yield* nobody("ls", dir);
+          assert.notStrictEqual(listed.code, 0, `${dir}: ${listed.output}`);
+        }
+      }),
+    );
+
+    it.effect("restores a store gone bad with `alloco recover restore-db`, then boots on it", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const fs = yield* FileSystem.FileSystem;
+        yield* Installed.stop(node);
+        const database = `${node.data}/alloco.db`;
+        yield* fs.writeFileString(database, "not a database: the lab broke it");
+        yield* Effect.forEach(
+          ["-wal", "-shm"],
+          (suffix) => fs.remove(`${database}${suffix}`, { force: true }),
+          { concurrency: 1, discard: true },
+        );
+        const sick = yield* Installed.run(node, ["recover", "doctor"]);
+        assert.notStrictEqual(sick.code, 0, sick.output);
+
+        const restored = yield* Installed.run(node, [
+          "recover",
+          "restore-db",
+          "--backup",
+          node.backup,
+        ]);
+        assert.strictEqual(restored.code, 0, restored.output);
+        assert.include(restored.output, node.backup);
+        // Not revoked here: the next labs still sign in with the session from before.
+        assert.include(restored.output, "--revoke-credentials");
+        yield* Installed.start(node);
+        yield* Installed.ready;
+        const cookie = yield* Installed.signIn(node.password);
+        const api = yield* Installed.v1(cookie);
+        const projects = yield* api.catalog.listProjects({ params: { orgId: node.org } });
+        assert.deepStrictEqual(
+          Arr.map(projects.projects, (project) => project.name),
+          [PROJECT],
+        );
+        yield* Installed.doctorFindsNothing(node);
+      }),
+    );
+
+    it.effect("refuses to start on a data directory gone from under it, never making one", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const fs = yield* FileSystem.FileSystem;
+        const away = `${node.data}.unmounted`;
+        yield* Installed.stop(node);
+        yield* fs.rename(node.data, away);
+        const refused = yield* Installed.run(node, ["start", NAME]);
+        const exists = yield* fs.exists(node.data);
+        yield* fs.rename(away, node.data);
+        assert.notStrictEqual(refused.code, 0, refused.output);
+        assert.isFalse(exists, "an empty data directory was made");
+        const running = yield* Installed.nodeRuns;
+        assert.isFalse(running);
+        yield* Installed.start(node);
+        yield* Installed.ready;
+        yield* Installed.doctorFindsNothing(node);
+      }),
+    );
+
+    it.effect("survives containerd restarting under it, and comes back when its process dies", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const gateway = yield* Installed.gatewayOf(node);
+        yield* Lab.restartContainerd;
+        yield* Installed.ready;
+        yield* Effect.flatMap(Installed.nodeContainer, Lab.kill);
+        yield* Installed.ready;
+        // The admin socket outlived the node: Caddy keeps running, and takes the node's config again.
+        yield* Lab.eventually(
+          Effect.gen(function* () {
+            const readiness = yield* Effect.flatMap(Installed.v1(), (api) => api.health.ready());
+            const check = readiness.checks.find(({ name }) => name === "gateway");
+            assert.include(check?.detail ?? "", "Serving configuration");
+          }),
+          { within: "10 seconds" },
+        );
+        const after = yield* Installed.gatewayOf(node);
+        assert.strictEqual(after, gateway);
+        // The session from before still holds.
+        const api = yield* Installed.v1(node.cookie);
+        yield* api.auth.me();
+        yield* Installed.doctorFindsNothing(node);
+      }),
+    );
+
+    it.effect("finds a node that containerd does not watch, and has it watched again", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const id = yield* Installed.nodeContainer;
+        yield* Lab.ctr(["containers", "label", id, "containerd.io/restart.status="]);
+        const sick = yield* Installed.run(node, ["recover", "doctor"]);
+        assert.include(sick.output, `containerd does not watch container ${NAME}`);
+        const started = yield* Installed.run(node, ["start"]);
+        assert.include(started.output, `${NAME} runs, and restarts after a crash or a reboot`);
+        yield* Installed.doctorFindsNothing(node);
+        yield* Effect.flatMap(Installed.nodeContainer, Lab.kill);
+        yield* Installed.ready;
+      }),
+    );
+
+    it.effect("keeps every secret it was given out of its logs", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const fs = yield* FileSystem.FileSystem;
+        const gateway = yield* Installed.gatewayOf(node);
+        const own = yield* Installed.run(node, ["recover", "logs"]);
+        assert.include(own.output, "node.boot", "the node's own log was read");
+        const nodeLogs = yield* Installed.run(node, ["logs", NAME]);
+        const gatewayLogs = yield* Installed.run(node, ["logs", "gateway"]);
+        assert.strictEqual(gatewayLogs.code, 0, gatewayLogs.output);
+        assert.include(
+          gatewayLogs.output,
+          `last lines of ${node.layout.engineDir}/logs/${gateway}/`,
+        );
+        const logDir = `${node.root}/logs`;
+        const files = (yield* fs.exists(logDir))
+          ? yield* fs.readDirectory(logDir, { recursive: true })
+          : [];
+        const written = yield* Effect.forEach(
+          files,
+          (file) => fs.readFileString(`${logDir}/${file}`).pipe(Effect.orElseSucceed(() => "")),
+          { concurrency: 1 },
+        );
+        assert.include(node.words, `http://127.0.0.1:${PORT}/bootstrap#code=${node.bootstrapCode}`);
+        const sources: ReadonlyArray<readonly [string, string]> = [
+          ["install.sh", node.words],
+          ["alloco-node logs", nodeLogs.output],
+          ["the gateway's output", gatewayLogs.output],
+          ["alloco recover logs", own.output],
+          [logDir, Arr.join(written, "\n")],
+        ];
+        const key = yield* fs.readFileString(`${node.data}/master.key`);
+        const secrets: ReadonlyArray<readonly [string, string]> = [
+          ["the admin's password", node.password],
+          ["the bootstrap code", node.bootstrapCode],
+          ["master.key", Str.trim(key)],
+          ["the session cookie", node.cookie],
+        ];
+        // Named, never shown: a failure must not print the secret it found.
+        // install.sh prints the one-time setup link with the bootstrap code; logs never contain it.
+        const leaks = Arr.flatMap(secrets, ([secret, value]) =>
+          Arr.flatMap(sources, ([source, text]) =>
+            secret === "the bootstrap code" && source === "install.sh"
+              ? []
+              : Str.includes(value)(text)
+                ? [`${secret} in ${source}`]
+                : [],
+          ),
+        );
+        assert.deepStrictEqual(leaks, []);
+      }),
+    );
+  },
+);

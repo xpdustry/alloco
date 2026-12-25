@@ -2,14 +2,14 @@ import * as Layer from "effect/Layer";
 
 import * as Authenticator from "./Authenticator.ts";
 import * as Authorizer from "./Authorizer.ts";
-import * as Credentials from "./Credentials.ts";
-import * as Memberships from "./Memberships.ts";
-import * as Organisations from "./Organisations.ts";
-import * as Pins from "./Pins.ts";
-import * as Roles from "./Roles.ts";
-import * as Shares from "./Shares.ts";
-import * as Tokens from "./Tokens.ts";
-import * as Users from "./Users.ts";
+import * as Credentials from "./CredentialSecrets.ts";
+import * as Memberships from "./MembershipService.ts";
+import * as Organisations from "./OrganisationService.ts";
+import * as Users from "./PeopleService.ts";
+import * as Pins from "./PinService.ts";
+import * as Roles from "./RoleService.ts";
+import * as Shares from "./ShareService.ts";
+import * as Tokens from "./TokenService.ts";
 
 export const layer = (options: Credentials.Options & Organisations.Options = {}) =>
   Layer.mergeAll(

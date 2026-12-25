@@ -11,7 +11,7 @@ export const noRawResourceEvent = defineRule({
     type: "problem",
     docs: {
       description:
-        "resource.changed and resource.deleted drafts are built by events/Drafts.ts, never by hand.",
+        "resource.changed and resource.deleted drafts are built by core/events/EventDrafts.ts, never by hand.",
     },
   },
   create: (context) => ({
@@ -25,7 +25,7 @@ export const noRawResourceEvent = defineRule({
       ) {
         context.report({
           node,
-          message: `Build this ${node.value.value} event with resourceChanged or resourceDeleted from events/Drafts.ts, so every draft names its scope and resource the same way.`,
+          message: `Build this ${node.value.value} event with resourceChanged or resourceDeleted from core/events/EventDrafts.ts, so every draft names its scope and resource the same way.`,
         });
       }
     },

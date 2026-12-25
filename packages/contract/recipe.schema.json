@@ -6,7 +6,7 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9 -]{0,31}$",
       "title": "Icon",
-      "description": "The name of one of the panel's own icons, such as `paper` or `database`. Left out, or a name the panel does not have, it is suggested from the recipe's name."
+      "description": "Panel icon name such as `paper` or `database`. Omit to let the panel suggest one from the recipe name."
     },
     "Name": {
       "type": "string",
@@ -143,7 +143,7 @@
               "type": "integer",
               "minimum": 200,
               "maximum": 599,
-              "description": "A final status, 200 to 599. The check reads only the final response, never an interim 1xx, and follows no redirect."
+              "description": "Expected final HTTP status (200 to 599). Interim 1xx responses are ignored and redirects are not followed."
             },
             "intervalSeconds": {
               "type": "integer",
@@ -215,7 +215,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "A server waits for the dependencies in its `startsAfter` list to pass their readiness checks. Use `running` for a running container, `tcp` for a connection to `port` on the server's address, `http` for a GET of `path` on `port` returning `expectedStatus` (any 2xx or 3xx if omitted), `docker` for a healthy `HEALTHCHECK` or `console` for an output line containing `doneLine`. TCP and HTTP probes run every `intervalSeconds` (default 2) with a `probeTimeoutSeconds` deadline (default 2). The readiness timeout starts when the dependency gets its turn to start. After `timeoutSeconds` (default from node settings), dependent servers start anyway and alloco raises an alert. Probes continue less often until the check passes. A run stays ready until it ends, even if its health changes."
+      "description": "Readiness check evaluated on startup for dependency ordering (`startsAfter`). `running` passes as soon as the container runs. `tcp` connects to `port`. `http` sends GET `path` on `port` and checks `expectedStatus` (any 2xx or 3xx if omitted). `docker` waits for a healthy container `HEALTHCHECK`. `console` waits for an output line containing `doneLine`. TCP and HTTP probes run every `intervalSeconds` (default 2) with a `probeTimeoutSeconds` deadline (default 2). If `timeoutSeconds` (default from node start settings) elapses, dependent servers start anyway and alloco raises an alert. Once a run becomes ready, it stays ready until it exits."
     },
     "RelativePath": {
       "type": "string",
@@ -244,12 +244,12 @@
         "description": {
           "type": "string",
           "title": "Description",
-          "description": "What the software is, in a sentence or two."
+          "description": "Short summary of the software."
         },
         "notes": {
           "type": "string",
           "title": "Notes",
-          "description": "What whoever creates a server should know before and after it starts, one note per line."
+          "description": "Operator notes shown when creating a server, one note per line."
         },
         "kind": {
           "type": "string",
@@ -364,7 +364,7 @@
             "ipv4Only": {
               "type": "boolean",
               "title": "IPv4 only",
-              "description": "For servers that listen on IPv4 only. On dual-stack networks, the node proxies IPv6 connections to the server over IPv4. The server sees the node's address for these clients. Allow the published IPv6 ports through the host firewall. IPv4 connections are unchanged."
+              "description": "For servers that listen on IPv4 only. On dual-stack networks, the node proxies IPv6 connections to the server over IPv4. The server sees the node's address for these clients. Allow the published IPv6 ports through the host firewall. Proxied connections close when Alloco restarts. IPv4 connections are unchanged."
             },
             "env": {
               "type": "object",
@@ -488,7 +488,7 @@
                 "minimum": 1,
                 "maximum": 4096,
                 "title": "Size",
-                "description": "The size offered when a server is created, in GiB."
+                "description": "Suggested initial volume size in GiB when creating a server."
               }
             },
             "required": [
@@ -566,7 +566,7 @@
                 "secret": {
                   "type": "boolean",
                   "title": "Secret",
-                  "description": "Stored encrypted and hidden. A secret has no default.",
+                  "description": "Stored encrypted and hidden. Secret variables cannot have a default.",
                   "default": false
                 },
                 "min": {
@@ -719,7 +719,7 @@
                 }
               },
               "additionalProperties": false,
-              "title": "Console line (first format)",
+              "title": "Console line (legacy format)",
               "description": "Legacy syntax. Use `{ type: console, doneLine: ... }` instead.",
               "deprecated": true
             }
@@ -738,14 +738,14 @@
                   "minLength": 1,
                   "maxLength": 4096,
                   "title": "Command",
-                  "description": "Typed into the console."
+                  "description": "Command written to the server console."
                 },
                 "doneLine": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 512,
                   "title": "Done line",
-                  "description": "Text in the output line that says the save finished."
+                  "description": "Substring in console output confirming the save completed."
                 },
                 "timeoutMs": {
                   "type": "integer",
@@ -762,7 +762,7 @@
               ],
               "additionalProperties": false,
               "title": "Save",
-              "description": "How to ask the server to save, before a backup stops it."
+              "description": "Console command used to flush server state before stopping for a backup."
             },
             "stop": {
               "type": "array",
@@ -772,12 +772,12 @@
                 "maxLength": 4096
               },
               "title": "Stop commands",
-              "description": "Typed into the console in order before the server is stopped."
+              "description": "Commands written to the server console in order before stopping."
             }
           },
           "additionalProperties": false,
           "title": "Lifecycle",
-          "description": "Console commands for saving and stopping. Both need runtime.console: true."
+          "description": "Console commands for saving and stopping. Both require `runtime.console: true`."
         },
         "wipe": {
           "type": "array",
@@ -915,7 +915,7 @@
                             "type": "string",
                             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
                             "title": "Password variable",
-                            "description": "Names a secret variable."
+                            "description": "Name of a declared secret variable."
                           }
                         },
                         "required": [
@@ -1129,7 +1129,7 @@
                             "type": "string",
                             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
                             "title": "Password variable",
-                            "description": "Names a secret variable."
+                            "description": "Name of a declared secret variable."
                           }
                         },
                         "required": [
@@ -1343,7 +1343,7 @@
                             "type": "string",
                             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
                             "title": "Password variable",
-                            "description": "Names a secret variable."
+                            "description": "Name of a declared secret variable."
                           }
                         },
                         "required": [
@@ -1452,7 +1452,7 @@
       ],
       "additionalProperties": false,
       "title": "Recipe",
-      "description": "A recipe's YAML document, before the node's checks across fields."
+      "description": "Recipe YAML schema before cross-field semantic validation."
     }
   }
 }

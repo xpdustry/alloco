@@ -10,7 +10,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { Authenticator } from "#access/Authenticator.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/Tokens.ts";
+import { Tokens } from "#access/TokenService.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { AlertQueries, layer as alertQueries } from "./AlertQueries.ts";

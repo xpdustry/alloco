@@ -10,8 +10,8 @@ import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Ids from "./Ids.ts";
-import { linkCodeOf } from "./pure/IdSuffix.ts";
-import * as ShortIds from "./pure/ShortIds.ts";
+import { linkCodeOf } from "./IdSuffix.ts";
+import * as ShortIds from "./ShortIds.ts";
 
 const fromHex = (text: string) =>
   Uint8Array.from({ length: text.length / 2 }, (_, index) =>
@@ -72,7 +72,7 @@ describe("Ids", () => {
     }
   });
 
-  it("keeps the installation's ID long: Docker labels tell installations apart by it", () => {
+  it("keeps the installation's ID long: engine labels tell installations apart by it", () => {
     assert.isTrue(isInstallationId("ins_01h455vb4pex5vsknk084sn02q"));
     assert.isFalse(isInstallationId("ins_k7m4t9"));
   });

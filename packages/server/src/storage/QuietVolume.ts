@@ -9,6 +9,9 @@
  * node's own container never block. Re-checked on every step start so state is never stale.
  */
 import { Ids } from "@alloco/contract";
+import type { ContainerId, EngineShape, LiveMounter } from "@alloco/runtime/engine/EngineTypes.ts";
+import { isStepWorker, Label, objectName } from "@alloco/runtime/engine/Labels.ts";
+import type { Recorded } from "@alloco/runtime/engine/UnitContainer.ts";
 import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -16,10 +19,6 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-
-import { isStepWorker, Label, objectName } from "#engine/Labels.ts";
-import type { ContainerId, EngineShape, LiveMounter } from "#engine/Objects.ts";
-import type { Recorded } from "#engine/UnitContainer.ts";
 
 type MounterSource = Pick<EngineShape, "installation" | "listLiveMounters">;
 
@@ -52,7 +51,7 @@ class VolumeNotQuiet extends Schema.TaggedError<VolumeNotQuiet>()("VolumeNotQuie
   containers: Schema.Array(Schema.String),
 }) {
   override get message() {
-    return `volume ${this.volumeId} is in use by ${Arr.join(this.containers, ", ")}, which this operation may not stop: stop or remove ${this.containers.length === 1 ? "it" : "them"} with docker, then retry`;
+    return `volume ${this.volumeId} is in use by ${Arr.join(this.containers, ", ")}, which this operation may not stop. Stop ${this.containers.length === 1 ? "it" : "them"}, then retry.`;
   }
 }
 

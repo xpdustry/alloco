@@ -1,27 +1,21 @@
 import * as NodeNet from "node:net";
 
-import { Ownership } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
+import type { BindMount } from "@alloco/runtime/engine/SelfObjects.ts";
 import * as Result from "effect/Result";
 
 import * as AddressPool from "#catalog/AddressPool.ts";
-import * as Crypto from "#crypto/Crypto.ts";
-import { HOST_SUBORDINATE_IDS } from "#host/NodeInspection.ts";
+import * as GatewayPorts from "#domains/GatewayPorts.ts";
 
 import type * as UpdateRecord from "./UpdateRecord.ts";
 
 export const DEFAULT_ROOT = "/srv/alloco";
 export const DEFAULT_NAME = "alloco";
-export const DEFAULT_PORT = 4180;
+export const DEFAULT_PORT = GatewayPorts.DEFAULT_PANEL;
 
-const CGROUP_ROOT = "/host/sys/fs/cgroup";
-const DOCKER_SOCKET_MOUNT = "/host/docker-sock";
-/** Where the node sees the gateway's socket and log directories, whatever `--root` is: `sun_path` stays short. */
-const RUN_MOUNT = "/run/alloco";
-const LOG_MOUNT = "/var/log/alloco";
-/** Beside `RUN_MOUNT`, not in it: the node sees it at the host's own path, for Docker to bind. */
-const MANAGED_DIR = "/run/alloco-managed";
-/** Docker's default seccomp profile allows `quotactl_fd` (used for project quotas) only with `SYS_ADMIN`. */
-const CAPABILITIES = ["SYS_ADMIN"];
+/** Emptied at each boot, like everything the engine keeps in it. */
+const STATE_DIR = "/run/alloco";
+export const HELPER = "alloco-node";
 
 /** Raw `alloco install` flags with comma-separated list fields preserved. */
 export interface Values {
@@ -33,12 +27,11 @@ export interface Values {
   readonly nodeAddresses: string;
   /** `ALLOCO_ADDRESS_POOL`, or `""` for the node's default. */
   readonly addressPool: string;
-  readonly usernsOffset: string | undefined;
+  /** `ALLOCO_HTTP_PORT` and `ALLOCO_HTTPS_PORT`; `undefined` keeps the node's. */
+  readonly httpPort: number | undefined;
+  readonly httpsPort: number | undefined;
   readonly logDir: string | undefined;
 }
-
-const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-const dirname = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
 
 const entriesOf = (list: string) => (list === "" ? [] : list.split(","));
 
@@ -50,9 +43,10 @@ const pathProblem = (flag: string, path: string) => {
   if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
     return `${flag} must not hold ., .. or empty segments: ${path}`;
   }
-  // Docker's --volume syntax splits on colons.
-  if (path.includes(":")) return `${flag} must not hold a colon: ${path}`;
-  return undefined;
+  // `ctr --mount` splits on commas, and containerd reads a log's path as a URI.
+  return /^[\w@+./-]+$/u.test(path)
+    ? undefined
+    : `${flag} may only use letters, digits and _ @ + . / -: ${path}`;
 };
 
 const within = (dir: string, path: string) => path === dir || path.startsWith(`${dir}/`);
@@ -93,14 +87,30 @@ const listProblems = (
     .filter((entry) => !check(entry))
     .map((entry) => `${flag}: '${entry}' is not ${wanted}`);
 
+const isPort = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65535;
+
+const PORT_FLAGS = "--port, --http-port and --https-port";
+
+const portProblems = ({ port, httpPort, httpsPort }: Values) => {
+  const clash = GatewayPorts.clashOf({ panelPort: port, httpPort, httpsPort });
+  return [
+    ...[
+      { flag: "--port", given: port },
+      { flag: "--http-port", given: httpPort },
+      { flag: "--https-port", given: httpsPort },
+    ].flatMap(({ flag, given }) =>
+      given === undefined || isPort(given) ? [] : [`${flag} is not a port: ${given}`],
+    ),
+    ...(clash === undefined ? [] : [`${PORT_FLAGS}: ${clash}`]),
+  ];
+};
+
 export const problemsOf = (values: Values): ReadonlyArray<string> => [
   ...[pathProblem("--root", values.root), logDirProblem(values.root, values.logDir)].filter(
     (problem) => problem !== undefined,
   ),
   ...(isContainerName(values.name) ? [] : [`--name is not a container name: ${values.name}`]),
-  ...(Number.isInteger(values.port) && values.port >= 1 && values.port <= 65535
-    ? []
-    : [`--port is not a port: ${values.port}`]),
+  ...portProblems(values),
   ...listProblems("--origins", values.origins, isOrigin, "an http:// or https:// origin"),
   ...listProblems(
     "--s3-loopback-origins",
@@ -120,29 +130,22 @@ export const problemsOf = (values: Values): ReadonlyArray<string> => [
         onFailure: (reason) => [`--address-pool: ${reason}`],
         onSuccess: () => [],
       })),
-  ...(values.usernsOffset === undefined || isUsernsOffset(values.usernsOffset)
-    ? []
-    : [`--userns-offset is not a subordinate id whose range fits 32 bits: ${values.usernsOffset}`]),
 ];
-
-export const isUsernsOffset = (text: string) =>
-  /^\d+$/u.test(text) && Ownership.isUsernsOffset(Number(text));
 
 export interface Layout {
   readonly root: string;
   readonly dataDir: string;
   readonly launchFile: string;
   readonly volumesDir: string;
-  /**
-   * Read-only bind sources for files outside volumes. Docker recreates this directory under
-   * the host's /run after a reboot, and Alloco renders the files at the next start.
-   */
-  readonly managedDir: string;
   readonly backupsDir: string;
-  /** Holds the gateway's admin socket directory, `gateway`. */
-  readonly runDir: string;
-  /** Holds the gateway's logs, `gateway`; `${root}/logs` unless `--log-dir` names another. */
+  /** The engine's records of networks and volumes, and the servers' output. */
+  readonly engineDir: string;
+  /** In memory: sockets, managed files and network state. The node makes it at each start. */
+  readonly stateDir: string;
+  /** Holds the gateway's logs, `gateway`, and the node's output, `node`. */
   readonly logDir: string;
+  /** Runs an alloco command on the host, in a container. */
+  readonly helper: string;
 }
 
 export const layoutOf = (root: string, logDir?: string): Layout => ({
@@ -150,27 +153,30 @@ export const layoutOf = (root: string, logDir?: string): Layout => ({
   dataDir: `${root}/data`,
   launchFile: `${root}/data/launch.json`,
   volumesDir: `${root}/volumes`,
-  managedDir:
-    root === DEFAULT_ROOT ? MANAGED_DIR : `${MANAGED_DIR}-${Crypto.sha256Hex(root).slice(0, 20)}`,
   backupsDir: `${root}/backups`,
-  runDir: `${root}/run`,
+  engineDir: `${root}/engine`,
+  stateDir:
+    root === DEFAULT_ROOT ? STATE_DIR : `${STATE_DIR}-${Crypto.sha256Hex(root).slice(0, 20)}`,
   logDir: logDir ?? `${root}/logs`,
+  helper: `${root}/bin/${HELPER}`,
 });
+
+const nodeLogs = (layout: Layout) => `${layout.logDir}/node`;
 
 /**
  * Directories alloco owns, in creation order: private (0700) but for the gateway's logs (0755),
  * which a log shipper running as another user reads. A `--log-dir` of the operator's keeps its mode.
- * The managed directory is not among them: it is in memory, made at each start of the node.
  */
 export const ownDirectories = (layout: Layout) => [
   ...[
     layout.dataDir,
     layout.volumesDir,
     layout.backupsDir,
-    layout.runDir,
-    `${layout.runDir}/gateway`,
+    layout.engineDir,
+    `${layout.root}/bin`,
   ].map((path) => ({ path, readable: false })),
   ...(layout.logDir === `${layout.root}/logs` ? [{ path: layout.logDir, readable: true }] : []),
+  { path: nodeLogs(layout), readable: false },
   { path: `${layout.logDir}/gateway`, readable: true },
 ];
 
@@ -178,16 +184,17 @@ export interface Node {
   readonly layout: Layout;
   readonly name: string;
   readonly port: number;
-  readonly dockerSocket: string;
+  readonly containerdSocket: string;
+  /** containerd's own directory, with images and root filesystems. */
+  readonly storageDir: string;
   readonly builderImage: string | undefined;
   readonly gatewayImage: string | undefined;
   readonly nodeAddresses: string;
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
   readonly addressPool: string;
-  readonly usernsOffset: string | undefined;
-  /** Which of the host's `/etc/subuid` and `/etc/subgid` exist, for Node › Health to read. */
-  readonly subordinateIds: { readonly uid: boolean; readonly gid: boolean };
+  readonly httpPort?: number | undefined;
+  readonly httpsPort?: number | undefined;
 }
 
 const definedOf = (env: Readonly<Record<string, string | undefined>>) =>
@@ -197,11 +204,38 @@ const definedOf = (env: Readonly<Record<string, string | undefined>>) =>
     ),
   );
 
+const RUN = "/run";
+
+/**
+ * Every path is the same inside as on the host: runc reads the ones the node gives it there. The
+ * durable directories are mounted one by one, so the node does not start without its data disk.
+ */
+const mountsOf = ({ layout, containerdSocket, storageDir }: Node): ReadonlyArray<BindMount> => {
+  const socketDir = containerdSocket.slice(0, containerdSocket.lastIndexOf("/"));
+  const same = (path: string, readOnly = false) => ({ source: path, target: path, readOnly });
+  return [
+    ...[
+      layout.dataDir,
+      layout.volumesDir,
+      layout.backupsDir,
+      layout.engineDir,
+      layout.logDir,
+      storageDir,
+      RUN,
+      "/sys",
+      ...(within(RUN, socketDir) ? [] : [socketDir]),
+    ].map((path) => same(path)),
+    same("/etc/hosts", true),
+    same("/etc/resolv.conf", true),
+  ];
+};
+
 /**
  * Builds `launch.json` from the installer's flags. Every env name set here, given or not, is the
  * installer's; any other name in `kept` (the current `launch.json`'s env) is the operator's and
- * stays as it is. The address pool also stays as `kept` has it when no flag names one: a reinstall
- * that dropped it would move new projects to another subnet. Settings that moved into the app,
+ * stays as it is. The address pool and the gateway's ports also stay as `kept` has them when no
+ * flag names one: a reinstall that dropped them would move new projects to another subnet, or the
+ * gateway to other ports. Settings that moved into the app,
  * such as the gateway's limits, are no longer the installer's: the node imported them once.
  */
 export const launchSettingsOf = (
@@ -210,64 +244,62 @@ export const launchSettingsOf = (
 ): UpdateRecord.LaunchSettings => {
   const { layout } = node;
   const owned: Record<string, string | undefined> = {
-    ALLOCO_DATA_DIR: "/data",
+    ALLOCO_DATA_DIR: layout.dataDir,
     ALLOCO_PORT: String(node.port),
     ALLOCO_VOLUMES_DIR: layout.volumesDir,
-    ALLOCO_MANAGED_DIR: layout.managedDir,
     ALLOCO_BACKUPS_DIR: layout.backupsDir,
-    ALLOCO_CGROUP_ROOT: CGROUP_ROOT,
-    ALLOCO_DOCKER_SOCKET: `${DOCKER_SOCKET_MOUNT}/${basename(node.dockerSocket)}`,
+    ALLOCO_ENGINE_DIR: layout.engineDir,
+    ALLOCO_STATE_DIR: layout.stateDir,
+    ALLOCO_CONTAINERD_SOCKET: node.containerdSocket,
     ALLOCO_BUILDER_IMAGE: node.builderImage,
     ALLOCO_GATEWAY_IMAGE: node.gatewayImage,
-    ALLOCO_GATEWAY_SOCKET_DIR: `${layout.runDir}/gateway`,
     ALLOCO_GATEWAY_LOG_DIR: `${layout.logDir}/gateway`,
     ALLOCO_NODE_ADDRESSES: node.nodeAddresses,
     ALLOCO_ORIGINS: node.origins,
     ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
     ALLOCO_ADDRESS_POOL: node.addressPool || kept["ALLOCO_ADDRESS_POOL"],
-    ALLOCO_USERNS_OFFSET: node.usernsOffset,
+    [GatewayPorts.HTTP_VARIABLE]: node.httpPort?.toString() ?? kept[GatewayPorts.HTTP_VARIABLE],
+    [GatewayPorts.HTTPS_VARIABLE]: node.httpsPort?.toString() ?? kept[GatewayPorts.HTTPS_VARIABLE],
   };
   const operator = Object.entries(kept).filter(([name]) => !Object.hasOwn(owned, name));
   return {
     name: node.name,
     env: { ...definedOf(owned), ...Object.fromEntries(operator) },
-    binds: [
-      `${layout.dataDir}:/data`,
-      `${layout.volumesDir}:${layout.volumesDir}`,
-      `${layout.managedDir}:${layout.managedDir}`,
-      `${layout.backupsDir}:${layout.backupsDir}`,
-      `${layout.runDir}:${RUN_MOUNT}`,
-      `${layout.logDir}:${LOG_MOUNT}`,
-      `/sys/fs/cgroup:${CGROUP_ROOT}:ro`,
-      // dockerd on unix:// unlinks and recreates its socket at every start (only systemd's fd:// keeps
-      // it): binding the parent directory, not the socket file, reaches a restarted daemon again.
-      `${dirname(node.dockerSocket)}:${DOCKER_SOCKET_MOUNT}:ro`,
-      // Only files that exist: Docker would make a missing bind source a directory.
-      ...(node.subordinateIds.uid ? [`/etc/subuid:${HOST_SUBORDINATE_IDS.uid}:ro`] : []),
-      ...(node.subordinateIds.gid ? [`/etc/subgid:${HOST_SUBORDINATE_IDS.gid}:ro`] : []),
-    ],
-    networkMode: "host",
-    usernsMode: "host",
-    capAdd: CAPABILITIES,
+    mounts: mountsOf(node),
+    logDir: nodeLogs(layout),
   };
 };
 
-/** Only migrate the installer’s original bind. The updater keeps the old settings for rollback. */
-export const migrateManagedBind = (
-  settings: UpdateRecord.LaunchSettings,
-): UpdateRecord.LaunchSettings => {
-  const volumes = settings.env["ALLOCO_VOLUMES_DIR"];
-  if (volumes === undefined || !volumes.endsWith("/volumes")) return settings;
-  const root = volumes.slice(0, -"/volumes".length);
-  const old = `${root}/managed`;
-  const bind = `${old}:${old}`;
-  if (settings.env["ALLOCO_MANAGED_DIR"] !== old || !settings.binds.includes(bind)) return settings;
-  const { managedDir } = layoutOf(root);
-  return {
-    ...settings,
-    env: { ...settings.env, ALLOCO_MANAGED_DIR: managedDir },
-    binds: settings.binds.map((entry) => (entry === bind ? `${managedDir}:${managedDir}` : entry)),
-  };
+const RESTATED = [
+  ["ALLOCO_ORIGINS", "--origins"],
+  ["ALLOCO_NODE_ADDRESSES", "--node-addresses"],
+  ["ALLOCO_S3_LOOPBACK_ORIGINS", "--s3-loopback-origins"],
+] as const;
+
+/** Names each setting in `kept` that `launch` drops because its flag was not given again. */
+export const droppedSettings = (
+  launch: UpdateRecord.LaunchSettings,
+  kept: Readonly<Record<string, string>> = {},
+) =>
+  RESTATED.flatMap(([name, flag]) => {
+    const value = kept[name] ?? "";
+    return value === "" || launch.env[name] !== undefined
+      ? []
+      : [
+          `${name} was ${value} and is now unset. To keep it, add ${flag} ${shellQuote(value)} to this command and run it again.`,
+        ];
+  });
+
+export const launchPorts = ({ env }: UpdateRecord.LaunchSettings) => {
+  const portOf = (name: string, unset: number) => Number(env[name] ?? unset);
+  return Result.mapError(
+    GatewayPorts.parse({
+      panelPort: portOf(GatewayPorts.PANEL_VARIABLE, DEFAULT_PORT),
+      httpPort: portOf(GatewayPorts.HTTP_VARIABLE, GatewayPorts.DEFAULT.httpPort),
+      httpsPort: portOf(GatewayPorts.HTTPS_VARIABLE, GatewayPorts.DEFAULT.httpsPort),
+    }),
+    (reason) => `${PORT_FLAGS}: ${reason}`,
+  );
 };
 
 /** A release's gateway and builder images, set over the ones `settings` names; absent ones stay. */
@@ -299,7 +331,7 @@ const isControl = (text: string) => {
 export const holdsControl = (settings: UpdateRecord.LaunchSettings) =>
   [
     settings.name,
-    ...settings.binds,
+    ...settings.mounts.map((mount) => mount.source),
     ...Object.keys(settings.env),
     ...Object.values(settings.env),
   ].some(isControl);
@@ -307,39 +339,66 @@ export const holdsControl = (settings: UpdateRecord.LaunchSettings) =>
 export const shellQuote = (word: string) =>
   /^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 
-const logsCommand = (layout: Layout, image: string) =>
-  `docker run --rm -v ${shellQuote(`${layout.dataDir}:/data:ro`)} ${shellQuote(image)} alloco recover logs --data-dir /data --tail 200`;
+const HELPER_ENV = new Set([
+  "ALLOCO_DATA_DIR",
+  "ALLOCO_VOLUMES_DIR",
+  "ALLOCO_BACKUPS_DIR",
+  "ALLOCO_SYSTEM_BACKUPS_DIR",
+  "ALLOCO_ENGINE_DIR",
+  "ALLOCO_STATE_DIR",
+  "ALLOCO_CONTAINERD_SOCKET",
+]);
 
 /**
- * Formats copy-pasteable operator commands for accessing, updating, and recovering the node.
- * The updater replaces the node container, so it runs in its own container from the new release
- * image rather than via `docker exec`.
+ * The script behind `alloco-node`: the host may have no `alloco`, and a command that replaces the
+ * node cannot run in the node's own container.
  */
+export const helperScript = ({ name, env, mounts }: UpdateRecord.LaunchSettings) => {
+  const socket = env["ALLOCO_CONTAINERD_SOCKET"] ?? "";
+  const passed = [
+    ["ALLOCO_CONTAINER", name],
+    ...Object.entries(env).filter(([key]) => HELPER_ENV.has(key)),
+  ];
+  return `#!/bin/sh
+# Runs an alloco command on this host. \`alloco install\` wrote this file and replaces it.
+set -eu
+export CONTAINERD_ADDRESS=${shellQuote(socket)} CONTAINERD_NAMESPACE=alloco
+image_of() { ctr containers ls "$1" | awk 'NR == 2 { print $2 }'; }
+image=\${ALLOCO_IMAGE:-$(image_of 'labels."alloco.self"==${name}')}
+image=\${image:-$(image_of 'labels."alloco.self"')}
+[ -n "$image" ] || { echo "error: No alloco image is in use here. Set ALLOCO_IMAGE to one." >&2; exit 1; }
+[ -n "$(ctr images ls -q "name==$image")" ] || ctr images pull "$image" >&2
+case \${1:-} in list | start | stop | remove | rename | logs | clear) set -- node "$@" ;; esac
+exec ctr run --rm --net-host --with-ns pid:/proc/1/ns/pid --privileged --label alloco.tool=true \\
+${mounts
+  .filter(({ target }) => !target.startsWith("/etc/"))
+  .map(
+    ({ source, target, readOnly }) =>
+      `  --mount type=bind,src=${source},dst=${target},options=rbind:rslave:${readOnly ? "ro" : "rw"} \\\n`,
+  )
+  .join(
+    "",
+  )}${passed.map(([key, value]) => `  --env ${shellQuote(`${key}=${value}`)} \\\n`).join("")}  "$image" "alloco-tool-$$-$(date +%s)" alloco "$@"
+`;
+};
+
+/** Formats copy-pasteable operator commands for accessing, updating, and recovering the node. */
 export const closingWords = (
   node: { readonly layout: Layout; readonly name: string; readonly port: number },
-  dockerSocket: string,
-  image: string,
   bootstrapCode?: string,
 ) => {
   const { layout, name, port } = node;
-  const q = shellQuote;
-  const socketDir = dirname(dockerSocket);
-  const socket = `${DOCKER_SOCKET_MOUNT}/${basename(dockerSocket)}`;
-  const offline = [
-    `docker run --rm --network host --userns host -v ${q(`${layout.dataDir}:/data`)} \\`,
-    `                 -v ${q(`${socketDir}:${DOCKER_SOCKET_MOUNT}:ro`)} \\`,
-    `                 -e ${q(`ALLOCO_DOCKER_SOCKET=${socket}`)} \\`,
-  ];
+  const codeFile = `${layout.dataDir}/bootstrap.code`;
   const firstAdmin =
     bootstrapCode !== undefined && bootstrapCode !== ""
       ? [
           `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
           `               http://127.0.0.1:${port}/bootstrap#code=${encodeURIComponent(bootstrapCode)}`,
-          `               (single-use, also in ${q(`${layout.dataDir}/bootstrap.code`)}; rotates every 12 hours until used)`,
+          `               (single-use, also in ${codeFile}; rotates every 12 hours until used)`,
         ]
       : [
           `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
-          `               http://127.0.0.1:${port}/bootstrap with the code in ${q(`${layout.dataDir}/bootstrap.code`)}`,
+          `               http://127.0.0.1:${port}/bootstrap with the code in ${codeFile}`,
           "               (the node writes a fresh one every 12 hours until it is used)",
         ];
   return [
@@ -347,21 +406,13 @@ export const closingWords = (
     `alloco runs as container ${name} on 127.0.0.1:${port}.`,
     "",
     ...firstAdmin,
-    `  Stopped:     a crash or a reboot restarts it; after \`docker stop\` or \`kill\`: docker start ${q(name)}`,
-    `  Logs:        docker logs ${q(name)}; if entries are missing, read the node's own log:`,
-    `               ${logsCommand(layout, image)}`,
-    "  An update:   `alloco update status`, run as below, says where it stands and what is next",
-    "  Updates:     manifest=/path/to/manifest.json image='REPLACE_WITH_ITS_IMAGES_ALLOCO'",
-    `               ${offline.join("\n")}`,
-    `                 -v "$manifest:/manifest.json:ro" "$image" \\`,
-    `                 alloco update run --container ${q(name)} --manifest /manifest.json`,
-    // Bind each directory at its host path so doctor's suggested fixes print real host paths and volume checks see the mounted roots.
-    `  Recovery:    docker run --rm -i --network host --userns host \\`,
-    `                 -v ${q(`${layout.dataDir}:${layout.dataDir}`)} -e ${q(`ALLOCO_DATA_DIR=${layout.dataDir}`)} \\`,
-    `                 -v ${q(`${layout.backupsDir}:${layout.backupsDir}`)} -e ${q(`ALLOCO_BACKUPS_DIR=${layout.backupsDir}`)} \\`,
-    `                 -v ${q(`${layout.volumesDir}:${layout.volumesDir}:ro`)} -e ${q(`ALLOCO_VOLUMES_DIR=${layout.volumesDir}`)} \\`,
-    // Mount the engine socket so doctor can inspect the node container's restart policy and Docker logs.
-    `                 -v ${q(`${socketDir}:${DOCKER_SOCKET_MOUNT}:ro`)} -e ${q(`ALLOCO_DOCKER_SOCKET=${socket}`)} \\`,
-    `                 ${q(image)} alloco recover doctor`,
+    `  Commands:    ${layout.helper} runs alloco commands on this host, as root`,
+    `  Stopped:     a crash or a reboot restarts it; after \`${HELPER} stop\`: ${HELPER} start`,
+    `  Logs:        ${HELPER} logs`,
+    `  An update:   \`${HELPER} update status\` says where it stands and what is next`,
+    "  Updates:     Node › System in the panel, or with a release's manifest.json:",
+    `               cp manifest.json ${layout.dataDir}/manifest.json`,
+    `               ALLOCO_IMAGE='REPLACE_WITH_ITS_IMAGES_ALLOCO' ${HELPER} update run --container ${name} --manifest ${layout.dataDir}/manifest.json`,
+    `  Recovery:    ${HELPER} recover doctor`,
   ];
 };

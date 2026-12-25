@@ -126,7 +126,7 @@ const walk = (
     owner = { pair: pair.value, column: slot.indent };
     node = pair.value.value;
   }
-  return Result.fail("names no key");
+  return Result.fail("key path is empty");
 };
 
 const located = (text: string, key: string) =>

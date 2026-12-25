@@ -1,4 +1,4 @@
-import * as NodeSqlite from "node:sqlite";
+import * as BunSqlite from "bun:sqlite";
 
 import { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
@@ -11,15 +11,16 @@ import * as Order from "effect/Order";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
 import { checkKeyFile } from "./KeyFile.ts";
 import { type Aad, KeyRing, layer as keyRingLayer } from "./KeyRing.ts";
 import { ReadDb } from "./ReadDb.ts";
+import { ReadSql } from "./ReadSql.ts";
 import { Secrets, type SecretScope } from "./Secrets.ts";
 import * as TestStore from "./TestStore.ts";
+import { WriteSql } from "./WriteSql.ts";
 
 const decodeFingerprint = Schema.decodeUnknownEffect(
   Schema.Tuple([Schema.Struct({ key_fingerprint: Schema.NullOr(Schema.String) })]),
@@ -39,9 +40,11 @@ const refusedFor = (error: { readonly _tag: string }) =>
 /** The fingerprint a database records, read straight from the file without booting it. */
 const recordedFingerprint = (directory: string) =>
   Effect.sync(() => {
-    const db = new NodeSqlite.DatabaseSync(TestStore.databaseFile(directory), { readOnly: true });
+    const db = new BunSqlite.Database(TestStore.databaseFile(directory), { readonly: true });
     try {
-      return db.prepare("SELECT key_fingerprint FROM installation").get()?.["key_fingerprint"];
+      return db
+        .prepare<Record<string, unknown>, []>("SELECT key_fingerprint FROM installation")
+        .get()?.["key_fingerprint"];
     } finally {
       db.close();
     }
@@ -53,7 +56,7 @@ const sorted = (values: ReadonlyArray<string>) => Arr.sort(values, Order.String)
 const fingerprint = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const [row] = yield* readDb.read(
-    SqlClient.SqlClient.use((sql) =>
+    ReadSql.use((sql) =>
       sql`SELECT key_fingerprint FROM installation`.pipe(Effect.flatMap(decodeFingerprint)),
     ),
   );
@@ -63,7 +66,7 @@ const fingerprint = Effect.gen(function* () {
 const secretIds = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const rows = yield* readDb.read(
-    SqlClient.SqlClient.use((sql) =>
+    ReadSql.use((sql) =>
       sql`SELECT id FROM secret_version ORDER BY id`.pipe(Effect.flatMap(decodeIds)),
     ),
   );
@@ -236,10 +239,10 @@ layer(TestStore.platform, { buildPerTest: true })("store/KeyRing", (it) => {
       const recovered = yield* reveal(secretId).pipe(boot(directory));
 
       assert.deepStrictEqual(refusedFor(swapped), ["key-mismatch"]);
-      assert.include(swapped.message, "not the key the database was sealed with");
+      assert.include(swapped.message, "does not match the key that sealed this database");
       assert.strictEqual(swappedLeft, foreign, "the foreign key is left for the operator");
       assert.deepStrictEqual(refusedFor(missing), ["key-missing"]);
-      assert.include(missing.message, `there is no master.key`);
+      assert.include(missing.message, `master.key is missing`);
       assert.isFalse(regenerated, "no new key was made");
       assert.deepStrictEqual(refusedFor(garbled), ["key-mismatch"]);
       assert.notInclude(garbled.message, "has mode");
@@ -465,18 +468,14 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         const secrets = yield* Secrets;
         const readDb = yield* ReadDb;
         const id = yield* createSecret("DB_PASSWORD", "correct horse", `org:${org}`);
-        const rows = yield* readDb.read(
-          SqlClient.SqlClient.use((sql) => sql`SELECT * FROM secret_version`),
-        );
+        const rows = yield* readDb.read(ReadSql.use((sql) => sql`SELECT * FROM secret_version`));
         const atRest = yield* encodeJson(rows);
         const opened = yield* secrets.decryptVersion(id);
         const logged = yield* encodeJson({ opened });
         yield* createSecret("DB_PASSWORD", "correct horse", `org:${org}`);
         yield* createSecret("DB_PASSWORD", "battery staple", `org:${org}`);
         const [digest, sameDigest, otherDigest] = yield* readDb
-          .read(
-            SqlClient.SqlClient.use((sql) => sql`SELECT digest FROM secret_version ORDER BY rowid`),
-          )
+          .read(ReadSql.use((sql) => sql`SELECT digest FROM secret_version ORDER BY rowid`))
           .pipe(Effect.flatMap(decodeDigests), Effect.map(Arr.map((row) => row.digest)));
         const missing = yield* Effect.flip(secrets.decryptVersion(unknownId));
 
@@ -503,13 +502,13 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         const second = yield* createSecret("TOKEN", "second");
 
         const edited = yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`UPDATE secret_version SET key_name = 'OTHER' WHERE id = ${first}`,
           ),
         ).pipe(Effect.flip);
         const transplantedId = yield* Ids.make("scv");
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
             INSERT INTO secret_version (id, scope, key_name, envelope, digest, created_at)
             SELECT ${transplantedId}, scope, key_name, envelope, digest, created_at
@@ -567,7 +566,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         );
 
         yield* TestStore.write(
-          SqlClient.SqlClient.use((sql) =>
+          WriteSql.use((sql) =>
             Effect.gen(function* () {
               yield* TestStore.insertOrganisation(org, "acme");
               yield* sql`
@@ -626,9 +625,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         assert.deepStrictEqual(left, sorted([...Record.values(kept), inFlight]));
         assert.deepStrictEqual(purgedAgain, []);
 
-        yield* TestStore.write(
-          SqlClient.SqlClient.use((sql) => sql`DELETE FROM variable WHERE id = 'var_1'`),
-        );
+        yield* TestStore.write(WriteSql.use((sql) => sql`DELETE FROM variable WHERE id = 'var_1'`));
         const purgedLater = yield* secrets.purgeUnreferenced;
         const gone = yield* Effect.flip(secrets.decryptVersion(kept.variable));
         const stillThere = yield* reveal(kept.spec);

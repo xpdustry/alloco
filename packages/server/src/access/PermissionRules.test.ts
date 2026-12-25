@@ -1,12 +1,11 @@
-import { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Access, Ids, Permissions } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as FastCheck from "fast-check";
 
 import * as PermissionRules from "./PermissionRules.ts";
-import { NODE, type Place, projectOf, scopeOf } from "./Places.ts";
+import { NODE, type Place, projectOf, scopeOf } from "./ResolvedScopes.ts";
 
 const suffix = (index: number) => `${Str.repeat(25)("0")}${index}`;
 

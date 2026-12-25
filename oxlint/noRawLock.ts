@@ -2,43 +2,25 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 
 import { posixFilename } from "./utils.ts";
 
-/** Where locks are made: everything else takes one through `Lease`. */
-const HOME = /(?:^|\/)packages\/server\/src\/locks\//u;
-
-/**
- * Semaphores of one permit used as locks outside `LockOrder.Locks`, each with why it is not ranked
- * yet. A lock taken outside the hierarchy is checked by nothing: rank one before adding it here.
- */
-const RAW_LOCKS: Readonly<Record<string, string>> = {
-  "packages/server/src/store/IdCounter.ts":
-    "not ranked yet: a leaf around the counter file, taken under any lock that makes an ID",
-  "packages/server/src/storage/DiskRoom.ts":
-    "not ranked yet: a leaf around room decisions, taken under the backup and volume locks",
-  "packages/server/src/catalog/DnsCheck.ts": "not ranked yet: a leaf around the zone cache",
-  "packages/server/src/catalog/DnsRecords.ts":
-    "not ranked yet: its pass commits, so it ranks below the commit lock, which needs placing",
-  "packages/server/src/host/QuotaGuard.ts":
-    "not ranked yet: it runs a probe registered from elsewhere, whose locks are not known here",
-};
+const HOME = /(?:^|\/)packages\/core\/src\/locks\//u;
 
 const LOCK_MODULES = /(?:^|[/#])locks\/(?:KeyedLock|LockOrder)\.ts$/u;
 const RAW_MEMBERS = new Set(["holding", "lend"]);
 
 const MESSAGE =
-  "Take a lock through Lease (locks/Lease.ts), with a rank in LockOrder.Locks: a callback gets a lease only it can use, and the lock order is checked.";
+  "Take a lock through Lease (core/locks/Lease.ts), with a rank in LockOrder.Locks: a callback gets a lease only it can use, and the lock order is checked.";
 
 export const noRawLock = defineRule({
   meta: {
     type: "problem",
     docs: {
       description:
-        "Locks are taken through locks/Lease.ts: no semaphore of one permit, KeyedLock or LockOrder.holding elsewhere.",
+        "Locks are taken through core/locks/Lease.ts: no semaphore of one permit, KeyedLock or LockOrder.holding elsewhere.",
     },
   },
   create: (context) => {
     const filename = posixFilename(context.physicalFilename);
     if (HOME.test(filename)) return {};
-    if (Object.keys(RAW_LOCKS).some((allowed) => filename.endsWith(allowed))) return {};
     const semaphores = new Set<string>();
     const lockOrders = new Set<string>();
     const isOne = (node: ESTree.Node | undefined) => node?.type === "Literal" && node.value === 1;

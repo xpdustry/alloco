@@ -1,20 +1,22 @@
 import { Ids } from "@alloco/contract";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { Variables } from "#catalog/Variables.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
+import { Variables } from "#catalog/VariableService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
-import { ManagedFiles, placesOf, recordRedactions } from "./ManagedFiles.ts";
+import { ManagedFiles } from "./ManagedFiles.ts";
+import { mutateInTx, placesOf } from "./ManagedPlaces.ts";
 import { onNode, type Scene } from "./TestFiles.ts";
 
 /**
@@ -77,10 +79,8 @@ const CASES = KINDS.flatMap((kind) =>
   ),
 );
 
-const run = <A, E>(
-  commits: CommitCoordinator["Service"],
-  effect: Effect.Effect<A, E, SqlClient.SqlClient>,
-) => commits.commit(Effect.as(effect, { result: undefined })).pipe(Effect.orDie);
+const run = <A, E>(commits: CommitCoordinator["Service"], effect: Effect.Effect<A, E, Tx>) =>
+  commits.commit(Effect.as(effect, { result: undefined })).pipe(Effect.orDie);
 
 layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) => {
   it.effect.each(CASES)("$kind, with a $change $point", ({ kind, point, change }) =>
@@ -168,19 +168,9 @@ layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) 
           `.pipe(Effect.provideService(ReadDb, readDb));
           assert.isTrue(marked || waiting.length > 0, "a secret on disk is marked or pending");
         });
-        /** A change to the unit's files or mounts, committed as the real one does. */
         const dropping = (
-          edit: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError.SqlError>,
-        ) =>
-          run(
-            commits,
-            Effect.gen(function* () {
-              const sql = yield* SqlClient.SqlClient;
-              const before = yield* placesOf(unit);
-              yield* edit(sql);
-              yield* recordRedactions(unit, before);
-            }),
-          );
+          edit: (sql: WriteSql["Service"]) => Effect.Effect<unknown, SqlError.SqlError>,
+        ) => run(commits, mutateInTx(unit, WriteSql.use(edit)));
         // What each change leaves to run once the landing is through: the redaction it asks for
         // waits for the volume's write gate.
         const later: Array<Effect.Effect<unknown>> = [];
@@ -256,7 +246,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) 
                   Effect.orDie(Fiber.join(redaction)),
                   run(
                     commits,
-                    SqlClient.SqlClient.use((sql) => sql`DELETE FROM operation_lock`),
+                    WriteSql.use((sql) => sql`DELETE FROM operation_lock`),
                   ),
                 ),
               );
@@ -320,19 +310,9 @@ layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) 
       Effect.map(host.entry(`${directory}/${relPath}`), (entry) =>
         entry?.type === "file" ? decoder.decode(entry.content) : "<none>",
       );
-    /** A change to the unit's files or mounts, committed as the real one does. */
     const change = (
-      edit: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError.SqlError>,
-    ) =>
-      run(
-        commits,
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          const before = yield* placesOf(unit);
-          yield* edit(sql);
-          yield* recordRedactions(unit, before);
-        }),
-      );
+      edit: (sql: WriteSql["Service"]) => Effect.Effect<unknown, SqlError.SqlError>,
+    ) => run(commits, mutateInTx(unit, WriteSql.use(edit)));
     const mountAt = (target: string) =>
       change((sql) => sql`UPDATE mount SET target = ${target} WHERE unit_id = ${unit}`);
     const secretFile = (target: string) =>

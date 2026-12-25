@@ -1,4 +1,3 @@
-/** Managed files and key patches share this syntax, including in recipes. */
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -24,16 +23,13 @@ const CLOSE = "}}";
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 export const PORT_PREFIX = "ALLOCO_PORT_";
 
-/** How `Builtins.ports` keys the recipe port `name`: upper-cased, with `-` as `_`. */
 export const portKey = (name: string) => Str.replaceAll("-", "_")(Str.toUpperCase(name));
 
-/** The built-in holding the host port of the recipe port `name`. */
 export const portBuiltin = (name: string) => `${PORT_PREFIX}${portKey(name)}`;
 
 const syntax = (variable: string, detail: string) =>
   TemplateError.make({ reason: "syntax", variable, detail });
 
-/** Parses `{{NAME}}` placeholders and backslash escapes; rejects any other brace syntax. */
 export const parse = (text: string): Result.Result<ReadonlyArray<Token>, TemplateError> => {
   const tokens: Array<Token> = [];
   let literal = "";
@@ -80,7 +76,6 @@ export const namesOf = (text: string): Result.Result<ReadonlyArray<string>, Temp
     Arr.dedupe(Arr.flatMap(tokens, (token) => (token._tag === "name" ? [token.name] : []))),
   );
 
-/** Whether the template `content` fills any name in. Unparseable templates count as yes. */
 export const fillsValues = (content: string) =>
   content.includes(OPEN) &&
   Result.match(namesOf(content), {

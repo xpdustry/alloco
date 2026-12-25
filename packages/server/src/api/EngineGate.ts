@@ -1,5 +1,5 @@
 /**
- * Gates engine-dependent API routes so they return 503 while Docker is offline or rootless,
+ * Gates engine-dependent API routes so they return 503 while the engine is offline,
  * before taking locks or journaling operations.
  * Enforces a strict check order: authentication (401), then route visibility and authorization
  * (404/403), and only then engine readiness (503) so unauthorized callers never learn engine state.
@@ -10,10 +10,10 @@ import * as Effect from "effect/Effect";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import type { Reference } from "#access/References.ts";
-import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
+import type { Reference } from "#access/ResourceVisibility.ts";
+import { EngineWatcher } from "#units/EngineWatcher.ts";
 
-import { type Known, problems, problemsOnEngine } from "./ProblemMap.ts";
+import { type Allowed, type Known, problems } from "./ProblemMap.ts";
 
 type Checks<E> =
   | Arr.NonEmptyReadonlyArray<Access.Check>
@@ -27,7 +27,7 @@ export const make = Effect.gen(function* () {
     status === "ready" ? Effect.void : Effect.fail(Errors.EngineOffline.make({})),
   );
 
-  const admitted = <E extends Known>(
+  const admitted = <E extends Allowed>(
     principal: Principal,
     checks: Checks<E>,
     referenced: ReadonlyArray<Reference>,
@@ -39,16 +39,13 @@ export const make = Effect.gen(function* () {
     );
 
   /** Runs authorization and visibility checks first, then checks engine readiness, then invokes `call`. */
-  const gated = <CE extends Known, A, E extends Known>(
+  const gated = <CE extends Allowed, A, E extends Known>(
     principal: Principal,
     checks: Checks<CE>,
     call: Effect.Effect<A, E>,
     referenced: ReadonlyArray<Reference> = [],
   ) =>
-    Effect.andThen(
-      admitted(principal, checks, referenced),
-      Effect.andThen(ready, problemsOnEngine(call)),
-    );
+    Effect.andThen(admitted(principal, checks, referenced), Effect.andThen(ready, problems(call)));
 
   /** Checks authorization and engine readiness without running an effect, for handlers that conditionally use the engine. */
   const required = (

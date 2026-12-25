@@ -1,16 +1,12 @@
-/**
- * Wire schemas for the gateway: organisation DNS integrations, unit domains, and node gateway
- * state. Integration credentials are write-only and never returned.
- */
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { Actor } from "./Access.ts";
+import * as DiscordIds from "./DiscordIds.ts";
+import * as DnsResolvers from "./DnsResolvers.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
-import * as DiscordIds from "./pure/DiscordIds.ts";
-import * as DnsResolvers from "./pure/DnsResolvers.ts";
 import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -23,20 +19,22 @@ export const IntegrationKind = Schema.Literals(["cloudflare", "git", "s3", "regi
   .annotate({
     identifier: "IntegrationKind",
     description:
-      "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry; `discord` posts the organisation's problems to a Discord channel through a webhook.",
+      "External service provider kind. `cloudflare` manages DNS records and DNS-01 certificates. `git` authenticates private repository builds. `s3` connects to S3-compatible backup storage. `registry` authenticates private OCI image pulls. `discord` sends notifications to a Discord webhook.",
   })
   .pipe(listingChoices);
 export type IntegrationKind = typeof IntegrationKind.Type;
 
-/** Discord's ID, not one of alloco's: a schema named "…Id" is checked as a resource somebody may see. */
 export const DiscordSnowflake = Schema.String.check(Schema.isPattern(DiscordIds.PATTERN)).annotate({
   identifier: "DiscordSnowflake",
-  description: "The ID of a Discord user or role: 17 to 19 digits, as a string.",
+  description: "Discord user or role ID (17 to 19 digits as a string).",
 });
 
 export const DiscordPings = Schema.Array(DiscordSnowflake)
   .check(Schema.isMaxLength(DiscordIds.MAX))
-  .annotate({ identifier: "DiscordPings", description: "Discord IDs to ping, at most 10." });
+  .annotate({
+    identifier: "DiscordPings",
+    description: "Up to 10 Discord user or role IDs to ping.",
+  });
 
 const DiscordSends = {
   startsAndStops: Schema.Boolean,
@@ -53,7 +51,7 @@ const DiscordChoices = Schema.Struct({
 }).annotate({
   identifier: "DiscordChoices",
   description:
-    "What a `discord` integration sends besides problems, which it always sends: `startsAndStops` of the organisation's servers, and their `deploys`. Both start off. `pingUsers` and `pingRoles` are the Discord IDs a new problem's message pings, at most 10 of each and none at first; its later changes, starts, stops, deploys and tests ping nobody. One left out stays as it was; an empty list pings nobody.",
+    "Notification preferences for a `discord` integration. Alerts are always sent. Enable `startsAndStops` or `deploys` for additional server events (both default to false). `pingUsers` and `pingRoles` specify up to 10 IDs pinged on new alerts only; omitted fields keep their values and empty lists ping nobody.",
 });
 
 export const DiscordDelivery = Schema.Struct({
@@ -62,7 +60,7 @@ export const DiscordDelivery = Schema.Struct({
   detail: Schema.NullOr(Schema.String),
 }).annotate({
   identifier: "DiscordDelivery",
-  description: "The last message sent to the webhook: whether Discord took it, and why not.",
+  description: "Most recent webhook delivery attempt, indicating success or failure reason.",
 });
 export type DiscordDelivery = typeof DiscordDelivery.Type;
 
@@ -71,7 +69,7 @@ export const DiscordState = Schema.Struct({
   lastDelivery: Schema.NullOr(DiscordDelivery),
   stopped: Schema.Boolean.annotate({
     description:
-      "Discord refused the webhook (deleted, or its URL is wrong): nothing is sent until a new URL is saved or a test goes through.",
+      "True when Discord rejected the webhook (deleted or invalid URL). Delivery stays paused until a new URL is saved or a test succeeds.",
   }),
 }).annotate({ identifier: "DiscordState" });
 export type DiscordState = typeof DiscordState.Type;
@@ -92,26 +90,26 @@ export const Integration = Schema.Struct({
 }).annotate({
   identifier: "Integration",
   description:
-    "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. For `discord`, it is the webhook's id: its URL is the credential. `accessKeyId` applies only to `s3`, `username` only to `registry`, `discord` only to `discord`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+    "External service configured for an organisation. `address` is the Cloudflare zone (token checked for `Zone:Read`; `DNS:Edit` required to write records), Git `https://host[/path]` prefix, S3 `http(s)://` origin without a path, OCI registry `host[:port]` (`docker.io` for Docker Hub; at most one per registry per organisation), or Discord webhook ID. `accessKeyId` applies only to `s3`, `username` only to `registry`, and `discord` only to `discord`. Credentials are write-only and never returned.",
 });
 export type Integration = typeof Integration.Type;
 
 const Credential = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)).annotate({
   description:
-    "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token; for `discord`, the webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, optionally with `?thread_id=`).",
+    "Write-only credential encrypted at rest and never returned. S3 secret access key, registry password or token, Cloudflare API token, Git token, or Discord webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, optionally with `?thread_id=`).",
 });
 
 const AccessKeyId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)).annotate({
-  description: "The S3 access key id: required for `s3`, refused for other kinds.",
+  description: "S3 access key ID. Required for `s3`, rejected for other kinds.",
 });
 
 const Username = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)).annotate({
-  description: "The registry username: required for `registry`, refused for other kinds.",
+  description: "Registry username. Required for `registry`, rejected for other kinds.",
 });
 
 const Address = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)).annotate({
   description:
-    "Required, except for `discord`, which takes none: its webhook URL is the credential.",
+    "Service target address. Required for all kinds except `discord`, which must omit it because its webhook URL is sent in `credential`.",
 });
 
 export const IntegrationCreate = Schema.Struct({
@@ -136,7 +134,7 @@ export const IntegrationUpdate = Schema.Struct({
 }).annotate({
   identifier: "IntegrationUpdate",
   description:
-    "A new `credential`, `accessKeyId` or `username` replaces the old one; leaving it out keeps it.",
+    "Updates an integration. Supplied `credential`, `accessKeyId`, or `username` values replace existing ones; omitted fields remain unchanged.",
 });
 export type IntegrationUpdate = typeof IntegrationUpdate.Type;
 
@@ -162,7 +160,7 @@ export const VerificationMethod = Schema.Literals([
 ]).annotate({
   identifier: "VerificationMethod",
   description:
-    "Why a claim counts as its owner's. `txt`: its own TXT record was published. `cloudflare`: a Cloudflare integration of the claim's organisation holds the hostname in an active zone. `zone`: the organisation proved the hostname's zone at its apex. `org_override`: a node admin approved the hostname for the organisation (see `OrgDomainVerification.approvedDomains`). `first_claim`: verified under the former `first_claim_wins` node policy, which no longer exists; no claim is verified this way any more. `manual`: a node admin verified this one claim without proof, which only a name another project holds or a zone another organisation proved refuses.",
+    "Method that proved domain ownership. `txt`: per-claim TXT record matched. `cloudflare`: an organisation Cloudflare integration manages the active zone. `zone`: the organisation proved the zone apex via TXT record. `org_override`: a node admin pre-approved the domain (`OrgDomainVerification.approvedDomains`). `first_claim`: legacy policy no longer issued. `manual`: verified directly by a node admin.",
 });
 export type VerificationMethod = typeof VerificationMethod.Type;
 
@@ -179,19 +177,19 @@ export const DomainVerification = Schema.Struct({
   method: Schema.NullOr(VerificationMethod),
   zone: Schema.NullOr(Schema.String).annotate({
     description:
-      "What the method rested on: the proven zone (`zone`), the Cloudflare zone (`cloudflare`), or the approved domain matching the hostname (`org_override`); `null` otherwise.",
+      "Matched zone or approved domain pattern for `zone`, `cloudflare`, or `org_override` verification; `null` otherwise.",
   }),
   by: Schema.NullOr(Actor).annotate({
-    description: "The node admin who verified the claim without proof; `null` unless `manual`.",
+    description: "Node admin who verified the claim manually; `null` unless `method` is `manual`.",
   }),
   zoneRecord: Schema.NullOr(DnsTxtRecord).annotate({
     description:
-      "The organisation's own TXT record at the apex of the hostname's zone: publishing it once proves the whole zone, for this claim and every later one of the organisation beneath it. `null` when the hostname is itself a public suffix.",
+      "Organisation-level TXT record at the zone apex that verifies the entire zone for future claims. `null` if the hostname is a public suffix.",
   }),
 }).annotate({
   identifier: "DomainVerification",
   description:
-    "How the claim's DNS is shown to be its owner's. The TXT record at `name` reading `value` proves this one claim: `_alloco-verify.` in front of the hostname, without its `*.`. `zoneRecord` proves its whole zone instead. Neither is needed when `method` could be established another way. Until `verifiedAt`, the claim holds nothing: another project may claim the same name, and the first verified keeps it and drops the others. Once verified, a claim stays verified: its records may be deleted.",
+    "Domain ownership verification status. Publish TXT record `name` = `value` (`_alloco-verify.<hostname>`, with any leading `*.` stripped) to verify this claim, or `zoneRecord` to verify the entire zone. Until `verifiedAt` is set, the claim does not reserve the hostname and will be deleted if another project verifies an overlapping claim first. Once verified, TXT records can be removed.",
 });
 export type DomainVerification = typeof DomainVerification.Type;
 
@@ -204,27 +202,24 @@ export type CertificateState = typeof CertificateState.Type;
 
 export const DomainCertificate = Schema.Struct({
   state: CertificateState,
-  /** Failure reason reported by the gateway; `null` unless `state` is `failed`. */
   reason: Schema.NullOr(Schema.String),
   notAfter: Schema.NullOr(Schema.DateTimeUtcFromString),
   issuer: Schema.NullOr(Schema.String),
-  /** Timestamp of the last gateway check; `null` before the first check since startup. */
   checkedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }).annotate({
   identifier: "DomainCertificate",
   description:
-    "The certificate the gateway serves for an active domain. One domain's failure leaves every other domain and the panel served.",
+    "TLS certificate status served by the gateway for an active domain. Failures on one domain do not affect other domains or the panel.",
 });
 export type DomainCertificate = typeof DomainCertificate.Type;
 
 export const DomainDnsWarning = Schema.Struct({
-  /** Timestamp when periodic DNS checks first saw the record stop pointing here. */
   since: Schema.DateTimeUtcFromString,
   detail: Schema.String,
 }).annotate({
   identifier: "DomainDnsWarning",
   description:
-    "An active domain whose DNS moved away. The route stays, so a brief DNS change does not take the site down; the claim is not revoked.",
+    "Warning emitted when an active domain's DNS stops pointing to this node. The route stays active so temporary DNS changes do not cause downtime.",
 });
 export type DomainDnsWarning = typeof DomainDnsWarning.Type;
 
@@ -233,12 +228,11 @@ export const DnsResolver = Schema.Struct({
   server: Schema.String,
   name: Schema.NullOr(Schema.String),
   zone: Schema.NullOr(Schema.String),
-  // A check stored before the field existed holds none.
   reason: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
 }).annotate({
   identifier: "DnsResolver",
   description:
-    "The DNS server at IP address `server` that gave an answer. `authoritative`: one of the nameservers of `zone`, named `name`, asked directly, so the answer is what the zone holds now. `recursive`: one of the node's fallback resolvers, whose answer may be minutes old; `reason` says why no nameserver of the zone answered in its stead (`null` otherwise). A nameserver is only ever asked at a globally routable address: one whose name resolves into a private, loopback, link-local or reserved range is never contacted, and `reason` names it.",
+    "DNS server (`server` IP) that answered the lookup. `authoritative` queried a nameserver (`name`) for `zone` directly. `recursive` used a fallback resolver because authoritative lookup failed (`reason` explains why). Authoritative nameservers resolving to private, loopback, link-local, or reserved IPs are never contacted.",
 });
 export type DnsResolver = typeof DnsResolver.Type;
 
@@ -249,7 +243,7 @@ export const DomainCheckRecord = Schema.Struct({
 }).annotate({
   identifier: "DomainCheckRecord",
   description:
-    "One record a check found, and whether it is one the check expected. An `A` or `AAAA` record that does not match points somewhere other than this node or Cloudflare's edge. `zone` is a Cloudflare zone's status.",
+    "Single DNS record or Cloudflare zone status observed during a check, and whether it matched expectations.",
 });
 export type DomainCheckRecord = typeof DomainCheckRecord.Type;
 
@@ -257,7 +251,7 @@ export const ZoneName = Schema.String.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,252}$/u),
 ).annotate({
   identifier: "ZoneName",
-  description: "A zone as alloco names one: a lowercase registrable domain such as `example.com`.",
+  description: "Lowercase registrable DNS zone name such as `example.com`.",
 });
 
 export const DomainCheck = Schema.Struct({
@@ -272,7 +266,7 @@ export const DomainCheck = Schema.Struct({
 }).annotate({
   identifier: "DomainCheck",
   description:
-    "One thing a domain check looked at. `address`: the hostname's `A`/`AAAA` records, which must all be this node's or Cloudflare's edge (`points_elsewhere` names each one that is not in `found`). `txt`: the claim's verification record. `zone_txt`: the organisation's record at the zone apex. `cloudflare`: the zone as the organisation's Cloudflare integration sees it. `missing`: nothing is published at `name`. `wrong_value`: records are there, none of them `expected`. `lookup_failed`: nobody could be asked, and `error` says why; `resolver` is who answered otherwise. `found` keeps at most 32 of the records published at `name`, those that do not match first, each value cut to 512 characters and ended with `…`; `omitted` counts the records left out. Record values, `error` and the resolver's `name` are what DNS or the provider said, character for character: escape control and text-direction characters before showing them on a terminal.",
+    "Single diagnostic check on a domain. `check` identifies the target (`address`, `txt`, `zone_txt`, or `cloudflare`). `status` is `ok`, `missing`, `wrong_value`, `points_elsewhere`, or `lookup_failed` (details in `error`). `found` retains up to 32 records (mismatches first, truncated at 512 chars), with `omitted` counting excluded records. Values reflect raw DNS or provider responses; escape control and bidi characters before printing to a terminal.",
 });
 export type DomainCheck = typeof DomainCheck.Type;
 
@@ -283,7 +277,7 @@ export const DomainCheckWarning = Schema.Struct({
 }).annotate({
   identifier: "DomainCheckWarning",
   description:
-    "Something a check noticed that serves visitors badly without stopping the claim. `origin_lock_unproxied`: origin lock is on, yet the hostname resolves straight to this node, so visitors are refused with 403. `source` says how it is known: `provider` when the record alloco itself keeps at Cloudflare is DNS-only, `dns` when it is inferred from what the hostname resolved to.",
+    "Non-blocking configuration warning. `origin_lock_unproxied` means origin lock is enabled while the hostname resolves directly to this node, causing 403 responses for visitors (`source` indicates whether detected from Cloudflare `provider` config or `dns`).",
 });
 export type DomainCheckWarning = typeof DomainCheckWarning.Type;
 
@@ -295,14 +289,14 @@ export const DomainLastCheck = Schema.Struct({
 }).annotate({
   identifier: "DomainLastCheck",
   description:
-    "What the latest DNS check of the domain looked at and found. `summary` says in one sentence where the domain stands and what it still waits for; control and text-direction characters in what it quotes are spelled `\\u{hex}`.",
+    "Result of the latest DNS diagnostic check. `summary` states the current status and next required action in one sentence with control and bidi characters escaped as `\\u{hex}`.",
 });
 export type DomainLastCheck = typeof DomainLastCheck.Type;
 
 export const DnsState = Schema.Literals(["pending", "synced", "conflict", "failed"]).annotate({
   identifier: "DnsState",
   description:
-    "`pending` until alloco writes the records, `synced` while Cloudflare matches desired state, `conflict` when a pre-existing record not created by alloco occupies the name (alloco never modifies it), or `failed` when Cloudflare refused or was unreachable (retried automatically). A `direct` domain that does not hold its hostname yet reports `failed` until Cloudflare calls its integration's zone `active` (asked again every minute), and `conflict` while another organisation's proven zone or another project's domain holds the name.",
+    "Managed Cloudflare DNS record status. `pending`: records not written yet. `synced`: Cloudflare matches desired records. `conflict`: an unmanaged DNS record or another project's verified domain/proven zone already owns the hostname. `failed`: Cloudflare rejected the request, was unreachable, or the zone is not yet `active` (waiting direct zones are retried every minute; regular DNS reconciliation defaults to every 10 minutes).",
 });
 export type DnsState = typeof DnsState.Type;
 
@@ -320,7 +314,7 @@ export const RedirectStatus = Schema.Literals([301, 302, 307, 308])
   .annotate({
     identifier: "RedirectStatus",
     description:
-      "`301` and `308` are permanent (browsers and search engines remember them), `302` and `307` temporary. `307` and `308` keep the request's method and body; `301` and `302` may turn a `POST` into a `GET`.",
+      "HTTP redirect status code. `301` and `308` are permanent; `302` and `307` are temporary. `307` and `308` preserve the request method and body; `301` and `302` may rewrite `POST` to `GET`.",
   })
   .pipe(listingChoices);
 export type RedirectStatus = typeof RedirectStatus.Type;
@@ -328,39 +322,39 @@ export type RedirectStatus = typeof RedirectStatus.Type;
 export const DomainRedirect = Schema.Struct({
   to: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)).annotate({
     description:
-      "Absolute `https://` or `http://` URL with a host, in printable ASCII without `{`, `}` or `\\`, and never on the domain's own hostname. alloco keeps it as browsers read it: scheme and host in lower case, a default port dropped, other unsafe characters percent-encoded. A bare host keeps or leaves out its trailing `/` as given.",
+      "Absolute `http://` or `https://` target URL on a different hostname, using printable ASCII without `{`, `}`, or `\\`. Normalized by lowercasing scheme and host, dropping default ports, and percent-encoding unsafe characters.",
   }),
   status: RedirectStatus,
   preservePath: Schema.Boolean.annotate({
     description:
-      "Appends the request's path and query to `to` (whose trailing `/` is dropped), so `old.example/a?b` goes to `new.example/a?b`. `to` then holds no `?` or `#`.",
+      "When true, appends the incoming path and query string to `to` (stripping a trailing `/` from `to`). Requires `to` to omit `?` and `#`.",
   }),
 }).annotate({
   identifier: "DomainRedirect",
   description:
-    "Answers every request to the domain with a redirect instead of proxying it, such as an apex to its `www.` name or an old name to a new one. The domain is still verified and served over HTTPS, and origin lock still applies.",
+    "Responds to all requests on this domain with an HTTP redirect instead of proxying to the port. Domain verification, HTTPS, and origin lock still apply.",
 });
 export type DomainRedirect = typeof DomainRedirect.Type;
 
 const RoutePath = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)).annotate({
   description:
-    "A path prefix ending in `/*`, such as `/api/*`: it matches `/api` and everything beneath it, without regard to case. Segments hold letters, digits and `-._~!$&'()+,;=:@`; `.` and `..` are refused, as is `/*`, which is the domain's own port.",
+    "Case-insensitive path prefix ending in `/*`, such as `/api/*`. Segments may use letters, digits, and `-._~!$&'()+,;=:@`. Rejects `.`, `..`, and bare `/*`.",
 });
 
 export const DomainPathRoute = Schema.Struct({
   path: RoutePath,
   portId: Ids.PortId.annotate({
     description:
-      "An HTTP port of any unit of the domain's organisation that the caller may change the network of.",
+      "Target HTTP port ID belonging to a unit in the same organisation that the caller has `network.write` permission on.",
   }),
   stripPrefix: Schema.Boolean.annotate({
     description:
-      "Removes the prefix before proxying, so `/api/users` reaches the port as `/users`.",
+      "When true, removes the matched prefix before forwarding (for example, `/api/users` becomes `/users`).",
   }),
 }).annotate({
   identifier: "DomainPathRoute",
   description:
-    "Sends requests under `path` to another HTTP port. The longest matching prefix wins; everything else goes to the domain's own port.",
+    "Routes requests matching `path` to another HTTP port. Longest matching prefix wins; unmatched requests go to the domain's primary port.",
 });
 export type DomainPathRoute = typeof DomainPathRoute.Type;
 
@@ -369,7 +363,7 @@ export const DomainRoute = Schema.Struct({
   unitId: Ids.UnitId,
 }).annotate({
   identifier: "DomainRoute",
-  description: "A path route as stored, with the unit owning its port.",
+  description: "Stored path route including the unit that owns `portId`.",
 });
 export type DomainRoute = typeof DomainRoute.Type;
 
@@ -387,7 +381,7 @@ const DomainTimes = {
 
 const Primary = Schema.Boolean.annotate({
   description:
-    "Whether this is the unit's primary domain, its `ALLOCO_DOMAIN`: the one selected, else the earliest `http` domain, else the earliest `direct` one. Only an exact `http` hostname supplies `ALLOCO_URL`.",
+    "True if this domain supplies `ALLOCO_DOMAIN` (explicitly selected, or the earliest `http` domain, or the earliest `direct` domain). Only exact `http` domains supply `ALLOCO_URL`.",
 });
 
 export const HttpDomain = Schema.Struct({
@@ -402,22 +396,22 @@ export const HttpDomain = Schema.Struct({
   routeRevision: Count,
   primary: Primary,
   redirect: Schema.NullOr(DomainRedirect).annotate({
-    description: "`null` while the domain proxies to its port.",
+    description: "Redirect configuration, or `null` when proxying directly to the port.",
   }),
   routes: Schema.Array(DomainRoute).annotate({
-    description: "Path prefixes sent to other HTTP ports, in the order the gateway tries them.",
+    description: "Path prefix routes forwarded to other HTTP ports in evaluation order.",
   }),
   verification: DomainVerification,
   certificate: DomainCertificate,
   dnsWarning: Schema.NullOr(DomainDnsWarning),
   lastCheck: Schema.NullOr(DomainLastCheck).annotate({
-    description: "`null` until the domain's DNS was first checked.",
+    description: "Latest DNS diagnostic check result, or `null` before the first check.",
   }),
   ...DomainTimes,
 }).annotate({
   identifier: "HttpDomain",
   description:
-    "An HTTPS hostname routed by the gateway to one of a unit's HTTP ports. One of a unit's domains, of either kind, is `primary`. `routeRevision` increments when gateway routing changes. When `provisionDns` is enabled, alloco manages the `A`/`AAAA` records (optionally `proxied` through Cloudflare's edge) and verification `TXT` record at Cloudflare; `dns` reports their status (`null` when disabled).",
+    "HTTPS hostname routed by the gateway to a unit's HTTP port. `routeRevision` increments when gateway routing changes. When `provisionDns` is enabled, alloco manages `A`/`AAAA` (optionally `proxied`) and verification `TXT` records at Cloudflare, reported in `dns`.",
 });
 export type HttpDomain = typeof HttpDomain.Type;
 
@@ -431,14 +425,14 @@ export const DirectDomain = Schema.Struct({
 }).annotate({
   identifier: "DirectDomain",
   description:
-    "A hostname attached to a unit's published TCP or UDP port, reached at `hostname:hostPort`. alloco manages DNS-only `A`/`AAAA` records pointing at the node's public addresses through the Cloudflare integration (`dns` reports their status). The domain holds its hostname, and alloco writes its records, once Cloudflare has called the integration's zone `active`: a zone merely added to a Cloudflare account shows nothing. Until then it waits, `dns` says what for, it keeps no other domain off the hostname, and it is deleted once another project's domain of an overlapping name is verified. What it holds it keeps, whatever becomes of the zone. Changing the public port keeps the domain attached; unpublishing or deleting the port, or deleting the unit, deletes the domain and any records alloco created.",
+    "Hostname attached to a published TCP or UDP port, reached at `hostname:hostPort`. Alloco manages DNS-only `A`/`AAAA` records pointing at the node's public addresses via Cloudflare (`dns` reports status). The claim reserves the hostname and writes DNS records once Cloudflare marks the zone `active`. While waiting, it does not block other claims and is deleted if another project verifies an overlapping domain. Once reserved, it stays reserved even if the Cloudflare zone status later changes. Changing `hostPort` keeps the domain; unpublishing or deleting the port or unit deletes the domain and its managed DNS records.",
 });
 export type DirectDomain = typeof DirectDomain.Type;
 
 export const Domain = Schema.Union([HttpDomain, DirectDomain]).annotate({
   identifier: "Domain",
   description:
-    "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. One domain holds a hostname across the node, beside the panel hostname: an `http` domain once verified, a `direct` one once its zone was active.",
+    "Hostname attached to a unit port: `http` for HTTPS gateway routing or `direct` for a published TCP/UDP port. Each active hostname is reserved uniquely across the node.",
 });
 export type Domain = typeof Domain.Type;
 
@@ -451,7 +445,7 @@ const DomainFlags = {
   routes: Schema.optionalKey(
     Schema.Array(DomainPathRoute).check(Schema.isMaxLength(32)).annotate({
       description:
-        "Replaces the domain's path routes (`[]` removes them all). At most 32, each `path` once.",
+        "Replaces all path routes (pass `[]` to clear). Maximum 32 routes with unique `path` values.",
     }),
   ),
 };
@@ -463,7 +457,7 @@ export const DomainClaim = Schema.Struct({
 }).annotate({
   identifier: "DomainClaim",
   description:
-    "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. `redirect` answers every request with a redirect instead of proxying to the port, and `routes` sends path prefixes to other HTTP ports of the organisation (not both; neither by default). `originLock` with `provisionDns` requires `proxied`: a DNS-only record sends visitors straight to the node, which the lock refuses. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`, and outside any zone another organisation proved; `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected. Cloudflare is asked at once whether that zone is `active`, and the answer is in the returned domain's `dns`.",
+    "Claims a hostname on `portId`; the port type determines `http` vs `direct`. For `http` ports: `dnsIntegrationId` enables DNS-01 certificates via Cloudflare, `originLock` restricts traffic to Cloudflare edge IPs, `provisionDns` (requires `dnsIntegrationId`) manages DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying. Enabling both `originLock` and `provisionDns` requires `proxied: true`. `redirect` and `routes` are mutually exclusive. For `direct` ports: `hostname` must be exact (no `*.`) inside the required Cloudflare `dnsIntegrationId` zone and outside zones proven by other organisations; `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected.",
 });
 export type DomainClaim = typeof DomainClaim.Type;
 
@@ -472,13 +466,13 @@ export const DomainUpdate = Schema.Struct({
   primary: Schema.optionalKey(
     Schema.Literal(true).annotate({
       description:
-        "Makes this non-wildcard domain the unit's primary domain, its `ALLOCO_DOMAIN` and, on an `http` domain, `ALLOCO_URL`, which the unit reads on its next start. Routing and DNS records stay as they are. To change it, make another domain primary.",
+        "Marks this non-wildcard domain as the unit's primary domain (`ALLOCO_DOMAIN` and, for `http` domains, `ALLOCO_URL`) on the next start. Does not alter routing or DNS records. To switch primary, set `primary: true` on another domain.",
     }),
   ),
 }).annotate({
   identifier: "DomainUpdate",
   description:
-    "Updates domain settings; what is left out stays. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created, `redirect: null` turns a redirect back into proxying, `routes` replaces every path route. A redirect and path routes exclude each other: set one while clearing the other. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname and `primary` are allowed (`dnsIntegrationId: null`, `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected). `primary: true` makes a domain of either kind the unit's primary domain.",
+    "Updates domain settings; omitted fields stay unchanged. For `http` domains, disabling `provisionDns` removes only records created by alloco, `redirect: null` restores proxying, and `routes` replaces all path routes (`redirect` and `routes` are mutually exclusive). For `direct` domains, only switching to another matching Cloudflare `dnsIntegrationId` and setting `primary: true` are allowed.",
 });
 export type DomainUpdate = typeof DomainUpdate.Type;
 
@@ -488,7 +482,7 @@ export const DomainList = Schema.Struct({
   routedPortIds: Schema.optionalKey(
     Schema.Array(Ids.PortId).annotate({
       description:
-        "Ports of this unit targeted by HTTP path routes, including routes on domains owned by other units. Older nodes omit this field.",
+        "Ports of this unit targeted by HTTP path routes, including routes on domains owned by other units.",
     }),
   ),
 }).annotate({ identifier: "DomainList" });
@@ -507,7 +501,7 @@ export const GatewayState = Schema.Literals([
 ]).annotate({
   identifier: "GatewayState",
   description:
-    "`synced`: the gateway was read back at `checkedAt` running exactly what the node holds. `pending`: it was not, and a push is on its way or retrying. `rejected`: the gateway refused it and keeps serving what it ran. `unreachable`: its admin socket has answered nothing since `unreachableSince`; alloco restarts a gateway it manages, up to three times in a row.",
+    "Gateway synchronization state. `synced`: Caddy is serving the node's desired config. `pending`: a config push is queued or retrying. `rejected`: Caddy rejected the update and continues serving the previous config. `unreachable`: the admin socket has not responded since `unreachableSince`; alloco restarts a managed gateway up to three consecutive times.",
 });
 export type GatewayState = typeof GatewayState.Type;
 
@@ -538,7 +532,7 @@ export const PanelHostname = Schema.Struct({
 }).annotate({
   identifier: "PanelHostname",
   description:
-    "The hostname the panel is served at; no unit may claim it. `dnsIntegrationId` issues its certificate through DNS-01 with any organisation's Cloudflare integration whose zone holds it, so the panel can sit behind Cloudflare's proxy; `originLock` then refuses requests from outside Cloudflare's edge. Both are left as they are when omitted, and cleared with `hostname: null`.",
+    "Hostname serving the panel; reserved so no unit can claim it. `dnsIntegrationId` enables DNS-01 TLS via a Cloudflare integration covering the hostname, and `originLock` restricts access to Cloudflare edge IPs. Omitted fields remain unchanged; setting `hostname: null` clears all fields.",
 });
 export type PanelHostname = typeof PanelHostname.Type;
 
@@ -549,12 +543,12 @@ const ResolverList = Schema.Array(
 export const DomainSettings = Schema.Struct({
   dnsResolvers: ResolverList.annotate({
     description:
-      "IP addresses of the recursive resolvers a domain check falls back to, in order, when a zone's own nameservers cannot be asked. Never the host's own resolver. Any address a resolver can listen on is taken, a private one included; the unspecified address, a multicast address and the IPv4 broadcast address are refused.",
+      "Ordered fallback recursive resolver IP addresses used when authoritative nameservers cannot be reached. Private IPs are allowed; unspecified, multicast, and IPv4 broadcast addresses are rejected.",
   }),
   revision: Revision,
 }).annotate({
   identifier: "DomainSettings",
-  description: "How this node looks up the DNS of domain claims.",
+  description: "Node-wide DNS lookup settings for domain verification checks.",
 });
 export type DomainSettings = typeof DomainSettings.Type;
 
@@ -573,7 +567,7 @@ export type ProvenZone = typeof ProvenZone.Type;
 const ApprovedDomain = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)).annotate(
   {
     description:
-      "An exact hostname (`example.org`, approving that name alone) or a wildcard suffix (`*.example.org`, approving every name beneath `example.org` at any depth, but not `example.org` itself: list both to approve both). Written in punycode (`xn--`) form; case and a trailing dot are ignored. A public suffix, or a wildcard over one, is refused.",
+      "Exact hostname (`example.org`) or wildcard suffix (`*.example.org`, matching subdomains at any depth but not the apex). Normalized to lowercase punycode (`xn--`) without trailing dots. Public suffixes are rejected.",
   },
 );
 
@@ -581,11 +575,11 @@ export const OrgDomainVerification = Schema.Struct({
   organisationId: Ids.OrgId,
   approvedDomains: Schema.Array(Schema.String).annotate({
     description:
-      "Domains a node admin approved for the organisation, sorted: a claim of a name one of them approves is verified as soon as it is made, without a TXT record (method `org_override`). The claim's DNS is still checked and shown.",
+      "Sorted list of admin-approved domains. Matching claims verify immediately as `org_override` without a TXT record, while DNS diagnostics still run.",
   }),
   zoneRecordValue: Schema.String.annotate({
     description:
-      "The value of the organisation's own TXT record. Published at `_alloco-verify.` in front of a zone's apex, it proves that zone for every claim of the organisation.",
+      "Organisation TXT record value. Publishing it at `_alloco-verify.<zone>` proves the entire zone for all claims in this organisation.",
   }),
   zones: Schema.Array(ProvenZone),
   revision: Count,
@@ -593,7 +587,7 @@ export const OrgDomainVerification = Schema.Struct({
 }).annotate({
   identifier: "OrgDomainVerification",
   description:
-    "How an organisation's domain claims are verified: the domains a node admin approved for it, and the `zones` it has proven, whose names need no further proof. No approval lets it take a name another organisation holds, or a name in a zone another organisation has proven or holds active at Cloudflare through an integration. A zone merely added to a Cloudflare account, which Cloudflare does not call `active`, stops nothing, but it may become active at any moment: alloco keeps the status Cloudflare last gave each integration's zone, asks again when a claim depends on an `active` older than five minutes or on any other answer older than a minute, and lets the claim go without proof only once Cloudflare has answered for every such zone. `revision` is `0` until the approved domains were first set.",
+    "Domain verification settings and proven zones for an organisation. Approvals cannot override hostnames another organisation has verified or holds, or zones proven or active in another organisation's Cloudflare integration. Approval waits while Cloudflare's status for another organisation's overlapping zone is missing or stale. `revision` is `0` until `approvedDomains` is first saved.",
 });
 export type OrgDomainVerification = typeof OrgDomainVerification.Type;
 
@@ -603,7 +597,7 @@ export const OrgDomainVerificationUpdate = Schema.Struct({
 }).annotate({
   identifier: "OrgDomainVerificationUpdate",
   description:
-    "Takes `node.settings` on the node. Replaces the organisation's approved domains with `approvedDomains` (at most 64, duplicates merged). Removing a domain unverifies no claim already verified through it.",
+    "Replaces the organisation's approved domains (up to 64 unique entries). Requires `node.settings` on `node`. Removing a domain does not unverify existing claims.",
 });
 export type OrgDomainVerificationUpdate = typeof OrgDomainVerificationUpdate.Type;
 
@@ -613,7 +607,7 @@ export const AccessLogStatus = Schema.String.check(
   Schema.isPattern(/^[1-5](?:xx|XX|\d\d)$/u),
 ).annotate({
   identifier: "AccessLogStatus",
-  description: "One status (`404`) or a class of them (`5xx`).",
+  description: "Exact HTTP status code (`404`) or status class (`5xx`).",
 });
 
 export const AccessLogHost = Schema.String.check(
@@ -622,8 +616,7 @@ export const AccessLogHost = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9.*-]+$/u),
 ).annotate({
   identifier: "AccessLogHost",
-  description:
-    "Only requests to this domain, ignoring case and any port; `*.example.com` takes its subdomains.",
+  description: "Filter by hostname, ignoring case and port. Prefix with `*.` to match subdomains.",
 });
 
 export const AccessLogCursor = Schema.String.check(
@@ -631,26 +624,31 @@ export const AccessLogCursor = Schema.String.check(
   Schema.isPattern(/^[LR]\d{1,15}\.\d{1,15}$/u),
 ).annotate({
   identifier: "AccessLogCursor",
-  description: "Where the previous page stopped: its `next`.",
+  description: "Opaque pagination cursor returned as `next` by the previous page.",
 });
 
 export const AccessLogRequest = Schema.Struct({
-  at: Schema.DateTimeUtcFromString.annotate({ description: "When the gateway answered it." }),
+  at: Schema.DateTimeUtcFromString.annotate({
+    description: "Timestamp when the gateway handled the request.",
+  }),
   method: Schema.String,
   host: Schema.String,
   uri: Schema.String.annotate({
     description:
-      "Path and query. Values of query parameters that carry credentials read `REDACTED`.",
+      "Request path and query string. Credential query parameter values are replaced with `REDACTED`.",
   }),
-  status: Count.annotate({ description: "`0` if the client left before an answer." }),
+  status: Count.annotate({
+    description: "HTTP status code, or `0` if the client disconnected before a response.",
+  }),
   durationMs: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  bytes: Count.annotate({ description: "Bytes of the response body." }),
+  bytes: Count.annotate({ description: "Response body size in bytes." }),
   clientIp: Schema.NullOr(Schema.String).annotate({
-    description: "The client's address, behind Cloudflare too; `null` if the gateway logged none.",
+    description:
+      "Client IP address (resolved behind Cloudflare when proxied), or `null` if unavailable.",
   }),
 }).annotate({
   identifier: "AccessLogRequest",
-  description: "One HTTP request the gateway routed to the unit.",
+  description: "Single HTTP request routed by the gateway to the unit.",
 });
 export type AccessLogRequest = typeof AccessLogRequest.Type;
 
@@ -658,16 +656,15 @@ export const AccessLogPage = Schema.Struct({
   requests: Schema.Array(AccessLogRequest),
   next: Schema.NullOr(AccessLogCursor).annotate({
     description:
-      "Pass as `cursor` to read on, older. A page may come back short, even empty, with a `next`: a read scans at most 64 MiB of log. `null` once nothing older is kept.",
+      "Pass as `cursor` to read older requests. Pages may be short or empty with a non-null `next` because each request scans at most 64 MiB of log files. `null` when no older logs remain.",
   }),
 }).annotate({
   identifier: "AccessLogPage",
   description:
-    "HTTP requests the gateway routed to a unit's domains, newest first, from the gateway's access log: the current 25 MiB file and up to five before it, those kept a week, shared by every domain on the node. Requests from before the node named each request's unit in its log are not found.",
+    "HTTP requests routed to a unit's domains, newest first. Reads from the gateway's rotated access logs (current 25 MiB file plus up to five archived files retained for 7 days, shared across the node).",
 });
 export type AccessLogPage = typeof AccessLogPage.Type;
 
-/** One request a line, as agents and the CLI read it: `time method host+path status duration bytes client-ip`. */
 export const accessLogLine = (request: AccessLogRequest): string =>
   [
     DateTime.formatIso(request.at),

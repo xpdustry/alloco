@@ -1,6 +1,5 @@
 /** The request fields documented in OpenAPI, including the streams served beside HttpApi. */
-import { Api } from "@alloco/contract";
-import { IdSuffix } from "@alloco/contract/pure";
+import { Api, IdSuffix } from "@alloco/contract";
 import { OpenApi } from "effect/http-api";
 
 const document = OpenApi.fromApi(Api);
@@ -25,7 +24,6 @@ interface Field {
   readonly isId: boolean;
 }
 
-/** Keep each variant that declares a field. For example, a "keep" edit carries no revision. */
 const fields = (
   node: Node | undefined,
   path: string,

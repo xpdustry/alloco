@@ -6,8 +6,7 @@
  * Overwriting an existing file preserves its owner and mode, adding group-write on shared volumes.
  */
 import { FileMode } from "@alloco/contract";
-
-import { type HostGid, type HostUid, remapGid, remapUid } from "#host/Ownership.ts";
+import { type HostGid, type HostUid, diskGid, diskUid } from "@alloco/runtime/host/Ownership.ts";
 
 import { directoryModeOf, type VolumeOwner, type VolumeRecord } from "./VolumeRows.ts";
 
@@ -17,14 +16,10 @@ interface Existing {
   readonly mode: FileMode.FileMode;
 }
 
-export const ownershipIn = (
-  volume: Pick<VolumeRecord, "shareGroupGid">,
-  owner: VolumeOwner,
-  offset: number,
-) => {
+export const ownershipIn = (volume: Pick<VolumeRecord, "shareGroupGid">, owner: VolumeOwner) => {
   const shared = volume.shareGroupGid !== null;
   const container = { uid: owner.uid, gid: volume.shareGroupGid ?? owner.gid };
-  const host = { uid: remapUid(container.uid, offset), gid: remapGid(container.gid, offset) };
+  const host = { uid: diskUid(container.uid), gid: diskGid(container.gid) };
   return {
     shared,
     container,

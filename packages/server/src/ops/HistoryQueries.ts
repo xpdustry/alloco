@@ -1,5 +1,4 @@
-import { Access, History, Ids, type Runtime } from "@alloco/contract";
-import { HistoryVerbs } from "@alloco/contract/pure";
+import { Access, History, HistoryVerbs, Ids, type Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -7,10 +6,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
 import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 
 import { type Filed, newestPerScope, type Page, scopedPage } from "./OperationQueries.ts";
@@ -118,7 +117,7 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
 
 // Restarts are recorded as stop/start. The place index finds the preceding
 // event on just this server, before any search terms hide either half.
-const restartMatch = (sql: SqlClient.SqlClient) => sql`(
+const restartMatch = (sql: Query) => sql`(
   (i.verb = 'unit.stop' AND json_extract(i.detail_json, '$.reason') = 'Restarting.')
   OR (i.verb = 'unit.start' AND (
     SELECT prev.verb = 'unit.stop' AND json_extract(prev.detail_json, '$.reason') = 'Restarting.'
@@ -132,7 +131,7 @@ const restartMatch = (sql: SqlClient.SqlClient) => sql`(
 
 // Keep name matching in step with the public actor projection below. A removed person's
 // username and their token names must no longer match, even if a name is reused.
-const matches = (sql: SqlClient.SqlClient, word: string, allowedJson: string) => {
+const matches = (sql: Query, word: string, allowedJson: string) => {
   // SQLite's lower() folds ASCII only. Apply it on both sides so e.g. Équipe
   // typed exactly is not silently changed to a different Unicode string.
   const term = sql`lower(${word})`;
@@ -171,7 +170,7 @@ const matches = (sql: SqlClient.SqlClient, word: string, allowedJson: string) =>
 
 // Whose token an entry's actor is shows only as its owner's name, and no longer once they are
 // removed. A removed person therefore matches nothing, or their ID would still tie the two.
-const doneBy = (sql: SqlClient.SqlClient, person: Ids.PersonId) => sql`i.actor IN (
+const doneBy = (sql: Query, person: Ids.PersonId) => sql`i.actor IN (
   SELECT 'person:' || id FROM person WHERE id = ${person} AND deactivated_at IS NULL
   UNION ALL
   SELECT 'token:' || t.id FROM token t JOIN person o ON o.id = t.person_id
@@ -179,7 +178,7 @@ const doneBy = (sql: SqlClient.SqlClient, person: Ids.PersonId) => sql`i.actor I
 )`;
 
 const conditions = (
-  sql: SqlClient.SqlClient,
+  sql: Query,
   filter: HistoryFilter,
   allowedJson: string,
   canListMembers: boolean,
@@ -203,7 +202,7 @@ const make = Effect.gen(function* () {
 
   const load =
     (filter: HistoryFilter, canListMembers: boolean) => (allowedJson: string, limit: number) =>
-      SqlClient.SqlClient.use((sql) =>
+      ReadSql.use((sql) =>
         Effect.gen(function* () {
           const ids = yield* newestPerScope(
             HISTORY,

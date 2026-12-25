@@ -5,8 +5,7 @@
     {
       "name": "alloco",
       "specifier": "./oxlint/plugin.ts"
-    },
-    "@shadcn/lint"
+    }
   ],
   "options": {
     "typeAware": true
@@ -14,7 +13,7 @@
   "categories": {
     "correctness": "error"
   },
-  "ignorePatterns": ["**/dist/**", "packages/panel/src/api/schema.d.ts"],
+  "ignorePatterns": ["**/dist/**"],
   "rules": {
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",
@@ -24,7 +23,12 @@
   },
   "overrides": [
     {
-      "files": ["packages/contract/**/*.ts", "packages/server/**/*.ts"],
+      "files": [
+        "packages/contract/**/*.ts",
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/**/*.ts",
+        "packages/panel/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
       "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
       "rules": {
         "effecttsgo/abort-controller-in-effect": "error",
@@ -205,7 +209,10 @@
       }
     },
     {
-      "files": ["packages/server/src/**/*.ts"],
+      "files": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
       "rules": {
         "alloco/service-module-shape": "error",
         "alloco/no-raw-write-tx": "error",
@@ -214,54 +221,77 @@
       }
     },
     {
-      "files": ["packages/server/src/**/*.ts"],
-      "excludeFiles": ["packages/server/src/**/*.test.ts"],
+      "files": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
+      "excludeFiles": ["packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.test.ts"],
       "rules": {
-        "alloco/no-callback-into-tx": "error"
+        "alloco/no-callback-into-tx": "error",
+        "alloco/no-io-in-write-tx": "error",
+        "alloco/no-write-through-read-sql": "error"
       }
     },
     {
-      "files": ["packages/server/src/**/*.ts"],
+      "files": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
       "excludeFiles": [
-        "packages/server/src/**/*.test.ts",
-        "packages/server/src/app/docker-labs/VolumeTrees.ts",
-        "packages/server/src/host/Native.ts",
-        "packages/server/src/worker/contained/Modes.ts",
-        "packages/server/src/worker/contained/TestFuzz.ts",
-        "packages/server/src/worker/contained/TestTrees.ts"
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.test.ts",
+        "packages/labs/src/containerd/VolumeTrees.ts",
+        "packages/runtime/src/host/Native.ts",
+        "packages/worker/src/FileModeBits.ts",
+        "packages/worker/src/TestFuzz.ts",
+        "packages/worker/src/TestTrees.ts"
       ],
       "rules": {
         "alloco/no-raw-file-mode": "error"
       }
     },
     {
-      "files": ["packages/server/src/**/*.ts"],
-      "excludeFiles": ["packages/server/src/locks/KeyedLock.ts"],
+      "files": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
+      "excludeFiles": ["packages/core/src/locks/KeyedLock.ts"],
       "rules": {
         "alloco/no-map-semaphore": "error"
       }
     },
     {
-      "files": ["packages/server/src/**/*.ts"],
-      "excludeFiles": ["packages/server/src/**/*.test.ts"],
+      "files": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
+      "excludeFiles": ["packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.test.ts"],
       "rules": {
         "alloco/no-raw-lock": "error"
       }
     },
     {
-      "files": ["packages/server/src/**/*.ts"],
-      "excludeFiles": ["packages/server/src/**/*.test.ts", "packages/server/src/events/Drafts.ts"],
+      "files": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
+      "excludeFiles": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.test.ts",
+        "packages/core/src/events/EventDrafts.ts"
+      ],
       "rules": {
         "alloco/no-raw-resource-event": "error"
       }
     },
     {
-      "files": ["packages/server/src/**/*.ts"],
+      "files": [
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.ts",
+        "scripts/**/*.ts"
+      ],
       "excludeFiles": [
-        "packages/server/src/**/*.test.ts",
-        "packages/server/src/**/Test*.ts",
-        "packages/server/src/**/Fake*.ts",
-        "packages/server/src/app/docker-labs/**"
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/*.test.ts",
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/Test*.ts",
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/src/**/Fake*.ts",
+        "packages/labs/src/containerd/**"
       ],
       "rules": {
         "alloco/no-raw-fork": "error",
@@ -271,9 +301,9 @@
       }
     },
     {
-      "files": ["packages/server/src/engine/Live.ts"],
+      "files": ["packages/runtime/src/engine/containerd/Protobuf.ts"],
       "rules": {
-        "alloco/no-raw-engine-url": "error"
+        "effecttsgo/experimental-api-usage": "off"
       }
     },
     {
@@ -293,15 +323,15 @@
       }
     },
     {
-      "files": ["packages/server/src/host/**/*.ts"],
+      "files": ["packages/runtime/src/host/**/*.ts"],
       "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
       "rules": {
         "effecttsgo/node-builtin-import": "off"
       }
     },
     {
-      "files": ["packages/server/src/host/**/*.ts"],
-      "excludeFiles": ["packages/server/src/host/**/*.test.ts"],
+      "files": ["packages/runtime/src/host/**/*.ts"],
+      "excludeFiles": ["packages/runtime/src/host/**/*.test.ts"],
       "rules": {
         "alloco/no-pathname-fs-security-ops": "error"
       }
@@ -316,16 +346,24 @@
           {
             "patterns": [
               {
-                "group": ["node:*", "@effect/platform-node", "@effect/platform-node/*"],
-                "message": "The contract runs in the browser too: no Node."
+                "group": [
+                  "node:*",
+                  "bun",
+                  "bun:*",
+                  "@effect/platform-node",
+                  "@effect/platform-node/*",
+                  "@effect/platform-bun",
+                  "@effect/platform-bun/*"
+                ],
+                "message": "The contract must run in a browser."
               },
               {
-                "group": ["@alloco/server", "@alloco/server/*"],
-                "message": "The contract imports nothing from the server."
+                "group": ["@alloco/*"],
+                "message": "The contract imports no other workspace package."
               },
               {
                 "regex": "^#",
-                "message": "The contract imports nothing from the server. A regex: a group reads a leading # as a comment."
+                "message": "The contract has no # imports. A regex: a group reads a leading # as a comment."
               }
             ]
           }
@@ -333,65 +371,7 @@
       }
     },
     {
-      "files": ["packages/contract/src/pure/**/*.ts"],
-      "rules": {
-        "effecttsgo/abort-controller-in-effect": "off",
-        "effecttsgo/async-function": "off",
-        "effecttsgo/crypto-random-uuid": "off",
-        "effecttsgo/crypto-random-uuid-in-effect": "off",
-        "effecttsgo/extends-native-error": "off",
-        "effecttsgo/global-console": "off",
-        "effecttsgo/global-console-in-effect": "off",
-        "effecttsgo/global-date": "off",
-        "effecttsgo/global-date-in-effect": "off",
-        "effecttsgo/global-fetch": "off",
-        "effecttsgo/global-fetch-in-effect": "off",
-        "effecttsgo/global-json": "off",
-        "effecttsgo/global-json-in-effect": "off",
-        "effecttsgo/global-random": "off",
-        "effecttsgo/global-random-in-effect": "off",
-        "effecttsgo/global-timers": "off",
-        "effecttsgo/global-timers-in-effect": "off",
-        "effecttsgo/instance-of-schema": "off",
-        "effecttsgo/new-promise": "off",
-        "effecttsgo/node-builtin-import": "off",
-        "effecttsgo/process-env": "off",
-        "effecttsgo/process-env-in-effect": "off",
-        "effecttsgo/promise-all-in-effect": "off",
-        "effecttsgo/promise-race-in-effect": "off",
-        "effecttsgo/schema-sync": "off",
-        "alloco/wire-schema-identifier": "off",
-        "eslint/no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "group": ["effect", "effect/*", "@effect/*", "node:*"],
-                "message": "contract/pure stays free of Effect and Node: the panel bundles it."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": ["packages/server/src/mcp/**/*.ts"],
-      "rules": {
-        "eslint/no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "regex": "^(#([^m]|m[^c]|mc[^p]|mcp[^/])|\\.\\./)",
-                "message": "An MCP tool calls the HTTP API with its caller's own token, so the API's rights checks decide what it may do. Reaching into the server would skip them: add or extend an API route instead. Files under mcp/ reach each other through ./ or #mcp/…, never ../."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": ["packages/server/src/worker/contained/**/*.ts"],
+      "files": ["packages/worker/src/**/*.ts", "packages/runtime/src/host/ArchiveBound*.test.ts"],
       "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
       "rules": {
         "effecttsgo/async-function": "off",
@@ -403,6 +383,22 @@
       }
     },
     {
+      "files": ["packages/panel/**/*.ts"],
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
+      "rules": {
+        "effecttsgo/experimental-api-usage": "off"
+      }
+    },
+    {
+      "files": ["packages/panel/src/browser/{historyRouter,watchViewport}.ts"],
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
+      "rules": {
+        "effecttsgo/global-random": "off",
+        "effecttsgo/global-timers": "off",
+        "effecttsgo/strict-boolean-expressions": "off"
+      }
+    },
+    {
       "files": ["oxlint/**/*.ts"],
       "rules": {
         "alloco/namespace-effect-imports": "error",
@@ -410,7 +406,7 @@
       }
     },
     {
-      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "files": ["**/*.test.ts"],
       "rules": {
         "alloco/no-module-mocking": "error",
         "alloco/no-manual-effect-runtime-in-tests": "error",
@@ -425,7 +421,10 @@
       }
     },
     {
-      "files": ["packages/contract/**/*.test.ts", "packages/server/**/*.test.ts"],
+      "files": [
+        "packages/contract/**/*.test.ts",
+        "packages/{cli,core,labs,mcp,runtime,server,worker}/**/*.test.ts"
+      ],
       "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
       "rules": {
         "effecttsgo/strict-effect-provide": "off",
@@ -439,169 +438,138 @@
       }
     },
     {
-      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
-      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "react", "jsx-a11y"],
+      "files": ["packages/panel/src/**/*.ts"],
       "rules": {
-        "react/purity": "error",
-        "react/refs": "error",
-        "react/immutability": "error",
-        "react/set-state-in-effect": "error",
-        "react/exhaustive-effect-dependencies": "error",
-        "react/memo-dependencies": "error",
-        "react/static-components": "error",
-        "react/capitalized-calls": "error",
-        "react/incompatible-library": "error",
-        "react/globals": "error",
-        "react/void-use-memo": "error",
-        "react/jsx-key": "error",
-        "react/rules-of-hooks": "error",
-        "react/error-boundaries": "error",
-        "react/no-unstable-nested-components": [
-          "error",
-          {
-            "allowAsProps": true
-          }
-        ],
-        "react/no-array-index-key": "warn",
-        "react/exhaustive-deps": "off",
-        "jsx-a11y/no-autofocus": "off",
-        "jsx-a11y/control-has-associated-label": "off",
-        "jsx-a11y/prefer-tag-over-role": "off",
-        "jsx-a11y/label-has-associated-control": "off",
-        "alloco/no-manual-memo": "error",
-        "alloco/no-unreasoned-state-sync": "error",
-        "alloco/no-hookless-use-function": "error",
-        "alloco/no-unscoped-has": "error",
         "alloco/no-copy-marks": "error",
-        "alloco/no-empty-query-fallback": "error",
-        "alloco/no-direct-fetch-in-ui": "error",
         "alloco/no-raw-bytes-units": "error",
-        "alloco/panel-function-style": "error",
-        "alloco/seen-revision": "error",
         "alloco/no-width-keyed-target-size": "error",
-        "shadcn/no-unknown-classes": "error",
-        "shadcn/no-arbitrary-values": "error",
-        "typescript/no-explicit-any": "error",
-        "typescript/no-non-null-assertion": "error",
-        "typescript/switch-exhaustiveness-check": "error",
-        "typescript/consistent-type-assertions": [
-          "error",
-          {
-            "assertionStyle": "never"
-          }
-        ],
-        "import/no-cycle": "error",
-        "eslint/no-restricted-imports": [
-          "error",
-          {
-            "paths": [
-              {
-                "name": "@alloco/contract",
-                "message": "The main contract entry pulls in Effect: import @alloco/contract/pure, and wire types from src/api/schema.d.ts."
-              }
-            ],
-            "patterns": [
-              {
-                "group": ["effect", "effect/*", "@effect/*"],
-                "message": "The panel stays free of the Effect runtime: use the typed client in src/api/ and @alloco/contract/pure."
-              },
-              {
-                "group": [
-                  "@alloco/contract/*",
-                  "!@alloco/contract/pure",
-                  "!@alloco/contract/recipe.schema.json"
-                ],
-                "message": "Only @alloco/contract/pure and the recipe JSON Schema are bundled into the panel; wire types come from src/api/schema.d.ts."
-              }
-            ]
-          }
-        ]
+        "alloco/no-unscoped-has": "error",
+        "alloco/no-direct-fetch-in-ui": "error"
       }
     },
     {
-      "files": ["packages/panel/src/ui/shadcn/**", "packages/panel/src/ui/reui/**"],
+      "files": ["packages/panel/src/**/*.ts"],
+      "excludeFiles": ["packages/panel/src/**/*.test.ts"],
       "rules": {
-        "shadcn/no-arbitrary-values": "off"
+        "alloco/panel-motion": "error",
+        "alloco/panel-viewport": "error"
       }
     },
     {
-      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
-      "excludeFiles": ["packages/panel/src/ui/**"],
-      "rules": {
-        "alloco/panel-button": "error",
-        "alloco/panel-remove": "error",
-        "alloco/panel-dialog": "error",
-        "alloco/panel-surface": "error",
-        "alloco/no-native-title-tooltip": "error",
-        "alloco/no-raw-resize-observer": "error",
-        "eslint/no-restricted-imports": [
-          "error",
-          {
-            "paths": [
-              {
-                "name": "@alloco/contract",
-                "message": "The main contract entry pulls in Effect: import @alloco/contract/pure, and wire types from src/api/schema.d.ts."
-              }
-            ],
-            "patterns": [
-              {
-                "group": [
-                  "@base-ui/react",
-                  "@base-ui/react/{dialog,drawer,alert-dialog,collapsible,accordion}",
-                  "**/ui/shadcn/{dialog,sheet,alert-dialog}*"
-                ],
-                "message": "Use the shared Dialog, FormSurface, ConfirmDialog, LogSheet or Disclosure. Keep primitive composition in ui/."
-              },
-              {
-                "group": ["**/ui/*"],
-                "importNames": ["buttonVariants", "badgeVariants", "toggleVariants"],
-                "message": "Render <Button>, <Badge> or <Toggle> instead of borrowing their variants."
-              },
-              {
-                "group": ["effect", "effect/*", "@effect/*"],
-                "message": "The panel stays free of the Effect runtime: use the typed client in src/api/ and @alloco/contract/pure."
-              },
-              {
-                "group": [
-                  "@alloco/contract/*",
-                  "!@alloco/contract/pure",
-                  "!@alloco/contract/recipe.schema.json"
-                ],
-                "message": "Only @alloco/contract/pure and the recipe JSON Schema are bundled into the panel; wire types come from src/api/schema.d.ts."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
-      "excludeFiles": [
-        "packages/panel/src/ui/CopyValue.tsx",
-        "packages/panel/src/**/*.test.ts",
-        "packages/panel/src/**/*.test.tsx"
-      ],
+      "files": ["packages/panel/src/**/*.ts"],
+      "excludeFiles": ["packages/panel/src/ui/CopyValue.ts", "packages/panel/src/**/*.test.ts"],
       "rules": {
         "alloco/panel-copy-value": "error"
       }
     },
     {
-      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
-      "excludeFiles": [
-        "packages/panel/src/ui/**",
-        "packages/panel/src/**/*.test.ts",
-        "packages/panel/src/**/*.test.tsx"
-      ],
+      "files": ["packages/panel/src/**/*.ts"],
+      "excludeFiles": ["packages/panel/src/ui/**", "packages/panel/src/**/*.test.ts"],
       "rules": {
+        "alloco/no-native-title-tooltip": "error",
+        "alloco/no-raw-resize-observer": "error",
+        "alloco/panel-button": "error",
+        "alloco/panel-dialog": "error",
+        "alloco/panel-file-input": "error",
+        "alloco/panel-raw-button": "error",
+        "alloco/panel-raw-select": "error",
+        "alloco/panel-remove": "error",
+        "alloco/panel-surface": "error",
         "alloco/panel-tone": "error"
       }
     },
     {
-      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
-      "excludeFiles": ["packages/panel/src/**/*.test.ts", "packages/panel/src/**/*.test.tsx"],
+      "files": ["packages/panel/src/**/*.ts"],
       "rules": {
-        "alloco/panel-motion": "error",
-        "alloco/panel-viewport": "error"
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@effect/platform-node",
+                  "@effect/platform-node/*",
+                  "@effect/platform-bun",
+                  "@effect/platform-bun/*"
+                ],
+                "message": "The panel runs in a browser. Use an API that browsers have."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/panel/src/**/*.ts"],
+      "excludeFiles": [
+        "packages/panel/src/ui/**",
+        "packages/panel/src/alerts/AlertsBell.ts",
+        "packages/panel/src/files/VolumeLabel.ts",
+        "packages/panel/src/org/ProviderButton.ts",
+        "packages/panel/src/palette/CommandPaletteDialog.ts"
+      ],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect/ui/kit",
+                "allowImportNames": [
+                  "Checkbox",
+                  "Field",
+                  "FileDrop",
+                  "Input",
+                  "Meter",
+                  "Progress",
+                  "Toaster",
+                  "ToastProvider",
+                  "VirtualList",
+                  "VirtualListScrollTarget",
+                  "VirtualListScrollTo"
+                ],
+                "message": "Use the view functions in ui/, such as Dialog, Menu, TextField or Disclosure. Compose kit parts in ui/."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "@effect/platform-node",
+                  "@effect/platform-node/*",
+                  "@effect/platform-bun",
+                  "@effect/platform-bun/*"
+                ],
+                "message": "The panel runs in a browser. Use an API that browsers have."
+              },
+              {
+                "group": ["effect/ui/kit/*"],
+                "message": "Use the view functions in ui/, such as Dialog, Menu, TextField or Disclosure. Compose kit parts in ui/."
+              },
+              {
+                "group": ["**/ui/Button.ts"],
+                "importNames": ["ButtonShape"],
+                "message": "Render Button instead of borrowing its shape."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/panel/src/files/FilesPanel.ts", "packages/panel/src/fleet/Fleet.ts"],
+      "rules": {
+        "alloco/panel-raw-button": "off"
+      }
+    },
+    {
+      "files": ["packages/contract/src/**/*.ts"],
+      "excludeFiles": [
+        "packages/contract/src/**/*.test.ts",
+        "packages/contract/src/TestIdsSetup.ts",
+        "packages/contract/src/exportRecipeSchema.ts"
+      ],
+      "rules": {
+        "alloco/contract-module-purity": "error"
       }
     }
   ]

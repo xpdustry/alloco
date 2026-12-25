@@ -169,7 +169,7 @@ describe("RecipeFormat", () => {
     assert.deepStrictEqual(problemsOf(inherited), [
       {
         path: ["install", 0, "steamcmd", "login", "username"],
-        message: "names no declared variable",
+        message: "does not match a declared variable",
       },
     ]);
   });
@@ -251,7 +251,7 @@ describe("RecipeFormat", () => {
     // A process environment cannot hold one: Node refuses it when the container is made.
     assert.deepStrictEqual(
       problemsOf({ ...BASE, runtime: { ...BASE.runtime, env: { HOME: "/da\0ta" } } }),
-      [{ path: ["runtime", "env", "HOME"], message: "Holds a NUL character." }],
+      [{ path: ["runtime", "env", "HOME"], message: "Cannot contain a NUL character." }],
     );
   });
 
@@ -284,7 +284,7 @@ describe("RecipeFormat", () => {
       "Recipe.properties.install.items.anyOf[2].title": "GitHub release step",
     });
     assert.deepNestedInclude(definitions, {
-      "Recipe.description": "A recipe's YAML document, before the node's checks across fields.",
+      "Recipe.description": "Recipe YAML schema before cross-field semantic validation.",
     });
     const kind = field(field(field(definitions, "Recipe"), "properties"), "kind");
     assert.include(

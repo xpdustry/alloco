@@ -2,8 +2,8 @@
  * Real SIGKILL durability sweep at every point of the commit path. Runs on `os.tmpdir()`, not the
  * RAM disk the other store tests use: run with `TMPDIR` on a real disk to check durability there.
  */
+import * as BunSqlite from "bun:sqlite";
 import * as NodeChildProcess from "node:child_process";
-import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import { assert, layer } from "@effect/vitest";
@@ -65,17 +65,26 @@ layer(TestStore.platform, { buildPerTest: true, concurrent: true })(
         assert.strictEqual(child.signal, "SIGKILL", `${child.stdout}\n${child.stderr}`);
 
         const committed = committedAt(point);
-        const db = new NodeSqlite.DatabaseSync(TestStore.databaseFile(directory), {
-          readOnly: true,
+        const db = new BunSqlite.Database(TestStore.databaseFile(directory), {
+          readonly: true,
         });
         try {
-          assert.strictEqual(db.prepare("PRAGMA integrity_check").get()?.["integrity_check"], "ok");
           assert.strictEqual(
-            db.prepare("SELECT count(*) AS n FROM organisation").get()?.["n"],
+            db.prepare<Record<string, unknown>, []>("PRAGMA integrity_check").get()?.[
+              "integrity_check"
+            ],
+            "ok",
+          );
+          assert.strictEqual(
+            db
+              .prepare<Record<string, unknown>, []>("SELECT count(*) AS n FROM organisation")
+              .get()?.["n"],
             committed,
           );
           assert.strictEqual(
-            db.prepare("SELECT event_seq AS n FROM installation").get()?.["n"],
+            db
+              .prepare<Record<string, unknown>, []>("SELECT event_seq AS n FROM installation")
+              .get()?.["n"],
             committed,
           );
         } finally {

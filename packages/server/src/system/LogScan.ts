@@ -1,6 +1,6 @@
 /**
  * One page of alloco's own log, newest first, read straight from its rotated files. Each line is
- * read as the JSON `observability/Logger.ts` writes; a torn one, or one without a timestamp, is
+ * read as the JSON `@alloco/core/observability/Logger.ts` writes; a torn one, or one without a timestamp, is
  * skipped.
  *
  * A cursor names the page's oldest line by its millisecond, a hash of its text, and which of the
@@ -9,14 +9,13 @@
  * millisecond, which is nothing once rotation has taken every older one too.
  */
 import { System } from "@alloco/contract";
+import * as LogFile from "@alloco/runtime/host/LogFile.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-
-import * as LogFile from "#host/LogFile.ts";
 
 export interface Query {
   readonly limit?: number | undefined;

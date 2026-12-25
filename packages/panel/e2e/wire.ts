@@ -1,0 +1,41 @@
+import type {
+  Access,
+  Alerts,
+  Builds,
+  Catalog,
+  Gateway,
+  History,
+  Runtime,
+  System,
+} from "@alloco/contract";
+
+type Editable<T> = T extends string | number | boolean | null | undefined
+  ? T
+  : T extends ReadonlyArray<infer Item>
+    ? Array<Editable<Item>>
+    : { -readonly [Key in keyof T]: Editable<T[Key]> };
+
+type Wire<S extends { readonly Encoded: unknown }> = Editable<S["Encoded"]>;
+
+export interface Schemas {
+  AgentToken: Wire<typeof Access.AgentToken>;
+  AlertList: Wire<typeof Alerts.AlertList>;
+  Build: Wire<typeof Builds.Build>;
+  DomainList: Wire<typeof Gateway.DomainList>;
+  HistoryEntry: Wire<typeof History.HistoryEntry>;
+  InviteCreated: Wire<typeof Access.InviteCreated>;
+  InviteList: Wire<typeof Access.InviteList>;
+  ManagedFileList: Wire<typeof Runtime.ManagedFileList>;
+  NodeHealthSnapshot: Wire<typeof Catalog.NodeHealthSnapshot>;
+  Person: Wire<typeof System.Person>;
+  PortList: Wire<typeof Catalog.PortList>;
+  Project: Wire<typeof Catalog.Project>;
+  Recipe: Wire<typeof Catalog.Recipe>;
+  Role: Wire<typeof Access.Role>;
+  RunLogs: Wire<typeof Runtime.RunLogs>;
+  Unit: Wire<typeof Catalog.Unit>;
+  UnitList: Wire<typeof Catalog.UnitList>;
+  UnitRun: Wire<typeof Runtime.UnitRun>;
+  UnitRunList: Wire<typeof Runtime.UnitRunList>;
+  VolumeList: Wire<typeof Runtime.VolumeList>;
+}

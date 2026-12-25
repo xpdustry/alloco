@@ -1,0 +1,143 @@
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
+import { Query } from "effect/ui";
+
+import type { Change } from "./changes.ts";
+import { CursorSync } from "./CursorSync.ts";
+import { live, tracked } from "./tracked.ts";
+
+class GetItem extends Query.Service<GetItem>()("test/GetItem", {
+  args: { item: Schema.Finite, part: Schema.optionalKey(Schema.String) },
+  success: Schema.Struct({ cursor: Schema.String }),
+  ...live,
+}) {
+  static readonly layerLive = tracked(GetItem, {
+    shape: "one",
+    topics: ["unit"],
+    ids: (_, { item }) => [`${item}`],
+    cursor: ({ cursor }) => cursor,
+  });
+}
+
+class Source extends Context.Service<
+  Source,
+  {
+    readonly seq: Ref.Ref<number>;
+    readonly reads: Ref.Ref<ReadonlyArray<number>>;
+    readonly cut: Ref.Ref<number>;
+  }
+>()("test/Source") {
+  static readonly layer = Layer.effect(
+    Source,
+    Effect.gen(function* () {
+      return Source.of({
+        seq: yield* Ref.make(1),
+        reads: yield* Ref.make<ReadonlyArray<number>>([]),
+        cut: yield* Ref.make(0),
+      });
+    }),
+  );
+}
+
+const Fetcher = GetItem.toLayer(
+  Effect.map(
+    Source,
+    ({ seq, reads, cut }) =>
+      ({ item }) =>
+        Effect.gen(function* () {
+          yield* Ref.update(reads, Arr.append(item));
+          const at = yield* Ref.get(seq);
+          yield* Effect.sleep("20 millis").pipe(
+            Effect.onInterrupt(() => Ref.update(cut, (count) => count + 1)),
+          );
+          return { cursor: `boot:${at}` };
+        }),
+  ),
+);
+
+const SyncTest = GetItem.layerLive.pipe(
+  Layer.provide(Fetcher),
+  Layer.provideMerge(CursorSync.layer),
+  Layer.provideMerge(Layer.mergeAll(Query.layer(), Source.layer)),
+);
+
+const everything: Change = { topic: "everything", ids: [] };
+
+const watch = (args: typeof GetItem.args.Type) =>
+  GetItem.changes(args).pipe(Stream.runDrain, Effect.forkScoped);
+
+const pass = (steps: number) => Effect.repeat(TestClock.adjust("10 millis"), { times: steps - 1 });
+
+const change = Effect.fn(function* (about: Change) {
+  const { seq } = yield* Source;
+  const { advance } = yield* CursorSync;
+  const at = yield* Ref.updateAndGet(seq, (held) => held + 1);
+  yield* advance(`boot:${at}`, about);
+});
+
+layer(SyncTest, { buildPerTest: true })("CursorSync", (it) => {
+  it.effect("gives eight entries in a burst an equal share of the refetches", () =>
+    Effect.gen(function* () {
+      const { reads, cut } = yield* Source;
+      const items = Arr.range(1, 8);
+      yield* Effect.forEach(items, (item) => watch({ item }), { concurrency: 1 });
+      yield* pass(20);
+      yield* Ref.set(reads, []);
+
+      for (let event = 0; event < 80; event += 1) {
+        yield* change(everything);
+        yield* pass(5);
+      }
+      const during = yield* Ref.get(reads);
+      const counts = items.map((item) => during.filter((each) => each === item).length);
+      assert.isAtMost(Math.max(...counts) - Math.min(...counts), 1, counts.join(" "));
+      assert.isAtLeast(Math.min(...counts), 2, counts.join(" "));
+
+      yield* pass(400);
+      const settled = yield* Ref.get(reads);
+      assert.sameMembers(Arr.takeRight(settled, 8), items, "every entry ends on the last event");
+      yield* pass(100);
+      const after = yield* Ref.get(reads);
+      const cutOff = yield* Ref.get(cut);
+      assert.lengthOf(after, settled.length);
+      assert.strictEqual(cutOff, 0);
+    }),
+  );
+
+  it.effect("tells queries apart by all their arguments", () =>
+    Effect.gen(function* () {
+      const { reads } = yield* Source;
+      yield* watch({ item: 1 });
+      yield* watch({ item: 1, part: "logs" });
+      yield* pass(20);
+      yield* Ref.set(reads, []);
+      yield* change({ topic: "unit", ids: ["1"] });
+      yield* pass(20);
+      const after = yield* Ref.get(reads);
+      assert.deepStrictEqual(after, [1, 1]);
+    }),
+  );
+
+  it.effect("stops following an entry once the cache has dropped it", () =>
+    Effect.gen(function* () {
+      const { reads } = yield* Source;
+      const { oldest } = yield* CursorSync;
+      yield* Effect.scoped(Effect.andThen(watch({ item: 1 }), pass(20)));
+      const before = yield* oldest;
+      assert.strictEqual(before, "boot:1");
+      yield* Effect.repeat(TestClock.adjust(Duration.minutes(5)), { times: 9 });
+      const after = yield* oldest;
+      const read = yield* Ref.get(reads);
+      assert.isNull(after);
+      assert.deepStrictEqual(read, [1]);
+    }),
+  );
+});

@@ -2,6 +2,8 @@
  * `Updater` dying at each host, lock, engine or HTTP call of an update that goes through and of one
  * that rolls back: fenced at the crash, and the same command run again finishes it.
  */
+import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
@@ -10,8 +12,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
-import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
-import { Host } from "#host/Host.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BootGuard from "./BootGuard.ts";

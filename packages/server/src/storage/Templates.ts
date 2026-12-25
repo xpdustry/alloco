@@ -8,8 +8,8 @@ import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
-import * as Builtins from "#catalog/Builtins.ts";
-import { Invalid } from "#store/Errors.ts";
+import * as Builtins from "#catalog/BuiltinVariables.ts";
+import { Invalid } from "#store/StoreErrors.ts";
 
 const { TemplateError } = TemplateSyntax;
 type TemplateError = TemplateSyntax.TemplateError;

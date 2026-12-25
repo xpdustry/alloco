@@ -1,44 +1,138 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 
-import {
-  canShareEngine,
-  LAB_SUFFIX,
-  pack,
-  requiresGateway,
-} from "../../packages/server/src/app/docker-labs/DindPlan.ts";
-import { dockerShards } from "./plan-ci.mjs";
+import { labShards, recipeShards } from "./plan-ci.mjs";
 
-export const dindShards = dockerShards.slice(-2);
+const LABS_DIR = "packages/labs/src/containerd";
+export const LAB_SUFFIX = ".containerd.test.ts";
+export const RECIPE_SUFFIX = ".recipes.test.ts";
 
-// Each hosted runner owns one engine. Split the serial labs separately so
-// restarts never overlap with another file. Labs that need a gateway take the last
-// two shards, whose DinD harness gives them ports 80 and 443 of their own.
-export function labShards() {
-  const files = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "packages/server/src"], {
-    encoding: "utf8",
-  })
+// Approximate seconds per file, so no runner waits long for another.
+const WEIGHTS = {
+  InstallDrill: 120,
+  Updater: 115,
+  BuildDisks: 100,
+  Gateway: 90,
+  Workloads: 75,
+  Snapshots: 65,
+  ProjectNetwork: 50,
+  Conformance: 40,
+  Wake: 40,
+  BackupS3: 35,
+  Builds: 35,
+  Engine: 30,
+  StorageFailures: 30,
+  Hardening: 25,
+  Runs: 20,
+  GatewayFence: 15,
+  Quota: 15,
+  Volumes: 15,
+  Network: 15,
+  ManagedFiles: 10,
+  Memory: 10,
+  QuietVolumes: 10,
+  VolumeTransfer: 10,
+  WorkerRecovery: 10,
+  NodeContainer: 10,
+  Exec: 5,
+  RestoreTree: 5,
+  Palworld: 300,
+  Satisfactory: 170,
+  ShippedRecipes: 75,
+  Catalogue: 70,
+};
+const nameOf = (file) => {
+  const suffix = [LAB_SUFFIX, RECIPE_SUFFIX].find((ending) => file.endsWith(ending)) ?? "";
+  return NodePath.basename(file, suffix);
+};
+const weightOf = (file) => WEIGHTS[nameOf(file)] ?? 25;
+
+const LAB_WORKERS = 4;
+const SERIAL_SHARDS = 3;
+
+const SHARED_LABS = new Set([
+  "BackupS3",
+  "BuildDisks",
+  "Builds",
+  "Conformance",
+  "Exec",
+  "Gateway",
+  "GatewayFence",
+  "Hardening",
+  "ManagedFiles",
+  "Memory",
+  "Network",
+  "NodeContainer",
+  "ProjectNetwork",
+  "QuietVolumes",
+  "Quota",
+  "RestoreTree",
+  "Runs",
+  "Snapshots",
+  "StorageFailures",
+  "VolumeTransfer",
+  "Volumes",
+  "WorkerRecovery",
+  "Workloads",
+]);
+export const canShareEngine = (file) => SHARED_LABS.has(nameOf(file));
+
+// Longest first, each onto the lightest shard so far.
+function pack(files, shards) {
+  const bins = shards.map(() => ({ files: [], weight: 0 }));
+  const longestFirst = files.toSorted((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
+  for (const file of longestFirst) {
+    const lightest = bins.reduce((best, bin) => (bin.weight < best.weight ? bin : best));
+    lightest.files.push(file);
+    lightest.weight += weightOf(file);
+  }
+  return bins.map((bin) => bin.files);
+}
+
+const tracked = (suffix) =>
+  NodeChildProcess.execFileSync("git", ["ls-files", "-z", LABS_DIR], { encoding: "utf8" })
     .split("\0")
-    .filter((file) => file.endsWith(LAB_SUFFIX));
-  const nested = files.filter(requiresGateway);
-  const host = files.filter((file) => !requiresGateway(file));
-  const shared = host.filter(canShareEngine);
-  const serial = host.filter((file) => !canShareEngine(file));
-  const filesOf = (labs, shards) => pack(labs, shards).map((bin) => bin.files);
-  const hosted = dockerShards.length - dindShards.length;
-  return [...filesOf(shared, hosted - 1), serial, ...filesOf(nested, dindShards.length)];
+    .filter((file) => file.endsWith(suffix));
+
+// Every tracked file lands in exactly one shard, a new one included.
+export function packLabs() {
+  const { shared = [], serial = [] } = Object.groupBy(tracked(LAB_SUFFIX), (file) =>
+    canShareEngine(file) ? "shared" : "serial",
+  );
+  return [
+    ...pack(shared, labShards.slice(SERIAL_SHARDS)),
+    ...pack(serial, labShards.slice(0, SERIAL_SHARDS)),
+  ];
+}
+export const packRecipes = () => pack(tracked(RECIPE_SUFFIX), recipeShards);
+
+export function labRuns(files) {
+  const { shared = [], serial = [] } = Object.groupBy(files, (file) =>
+    canShareEngine(file) ? "shared" : "serial",
+  );
+  return [
+    ["--fileParallelism", `--maxWorkers=${LAB_WORKERS}`, ...shared],
+    ["--no-file-parallelism", ...serial],
+  ].filter((args) => args.some((arg) => !arg.startsWith("--")));
 }
 
-export function labArgs(files) {
-  return files.length > 1 && files.every(canShareEngine)
-    ? ["--fileParallelism", "--maxWorkers=4", ...files]
-    : files;
-}
+const SUITES = {
+  unit: { shards: [], packed: () => [] },
+  labs: { script: "test:containerd", shards: labShards, packed: packLabs, runs: labRuns },
+  recipes: {
+    script: "test:recipes",
+    shards: recipeShards,
+    packed: packRecipes,
+    runs: (files) => [files],
+  },
+};
 
-export function filtersFor(shard) {
-  const filters = shard
-    ? labShards()[dockerShards.indexOf(shard)]
-    : JSON.parse(NodeProcess.env.FILTERS);
+function filtersFor(suite, shard) {
+  const filters =
+    shard === undefined || shard === "selected"
+      ? JSON.parse(NodeProcess.env.FILTERS ?? "[]")
+      : suite.packed()[suite.shards.indexOf(shard)];
   if (
     !Array.isArray(filters) ||
     !filters.length ||
@@ -50,46 +144,25 @@ export function filtersFor(shard) {
 }
 
 if (import.meta.main) {
-  const [suite, shard] = NodeProcess.argv.slice(2);
-  if (suite !== "docker" && (suite !== "unit" || shard)) throw new Error("Invalid test suite");
-  const filters = filtersFor(shard);
-  if (suite === "docker") {
-    // A selection can mix both kinds.
-    const nested = filters.filter(requiresGateway);
-    const host = filters.filter((file) => !requiresGateway(file));
-    // These tests restart Docker. Never run on a contributor's workstation or a persistent runner.
-    if (host.length && NodeProcess.env.RUNNER_ENVIRONMENT !== "github-hosted")
+  const [name, shard] = NodeProcess.argv.slice(2);
+  const suite = Object.hasOwn(SUITES, name ?? "") ? SUITES[name] : undefined;
+  if (suite === undefined || (name === "unit" && shard)) throw new Error("Invalid test suite");
+  const filters = filtersFor(suite, shard);
+  if (suite.script === undefined) {
+    // Include the deep project so a single crash, property or schedule test actually runs.
+    NodeChildProcess.execFileSync("bun", ["--bun", "vitest", "run", ...filters], {
+      stdio: "inherit",
+    });
+  } else {
+    // Labs own the whole host. Never run them on a contributor's workstation or a persistent runner.
+    if (NodeProcess.env.RUNNER_ENVIRONMENT !== "github-hosted")
       throw new Error("Expected a hosted runner");
-    if (nested.length) {
-      NodeChildProcess.execFileSync("pnpm", ["test:docker", "--jobs", "1", "--", ...nested], {
-        stdio: "inherit",
-        env: {
-          ...NodeProcess.env,
-          ALLOCO_LAB_WORKER_IMAGE: "alloco-lab/alloco:checkout",
-          ALLOCO_LAB_GATEWAY_IMAGE: "alloco-lab/alloco-gateway:checkout",
-        },
-      });
-    }
-    if (host.length) {
+    for (const args of suite.runs(filters)) {
       NodeChildProcess.execFileSync(
         "sudo",
-        [
-          "env",
-          "PATH=" + NodeProcess.env.PATH,
-          "ALLOCO_LAB_WORKER_IMAGE=alloco-lab/alloco:checkout",
-          "pnpm",
-          "test:docker",
-          "--host",
-          "--",
-          ...labArgs(host),
-        ],
+        ["env", "PATH=" + NodeProcess.env.PATH, "bun", "run", suite.script, ...args],
         { stdio: "inherit" },
       );
     }
-  } else {
-    // Include the deep project so a single crash/property/model test actually runs.
-    NodeChildProcess.execFileSync("pnpm", ["exec", "vitest", "run", ...filters], {
-      stdio: "inherit",
-    });
   }
 }

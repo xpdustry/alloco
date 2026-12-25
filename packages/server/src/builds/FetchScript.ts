@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Str from "effect/String";
 
-import type * as Steps from "#ops/Steps.ts";
+import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 
 import { BUILDER_USER, contextPath } from "./BuildKit.ts";
 
@@ -135,7 +135,7 @@ export const fetchRequest = (
   scratch: string,
   network: string,
   credential: Credential | undefined,
-): Steps.StepWorkerRequest => {
+): StepDefinitions.StepWorkerRequest => {
   const secret = credential === undefined ? undefined : split(credential);
   return {
     kind: "git-fetch",

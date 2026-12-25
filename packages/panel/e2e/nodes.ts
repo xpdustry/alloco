@@ -1,19 +1,16 @@
-/**
- * The fake nodes the smoke runs against: one per worker, from `ALLOCO_E2E_PORT` (4180) up, so a
- * flow never sees what another changes meanwhile. Another port moves them where a node already listens.
- */
 const PORT = Number(process.env["ALLOCO_E2E_PORT"] ?? 4180);
 
 export const WORKERS = 3;
 
-/** The node worker `index` (Playwright's `parallelIndex`) signs in to and changes. */
-export const nodeOf = (index: number) => ({
-  port: PORT + index,
-  url: `http://127.0.0.1:${PORT + index}`,
-});
+export const ADMIN = { username: "admin", password: "alloco-fake-admin" };
 
-/**
- * A node as full as a real one, which no flow changes: thirty running servers, each with a reading
- * every two seconds. What the panel does per server shows here and nowhere else.
- */
-export const BUSY = nodeOf(WORKERS);
+const at = (offset: number) => ({ port: PORT + offset, url: `http://127.0.0.1:${PORT + offset}` });
+
+export const nodeOf = (index: number) => at(index);
+
+export const BUSY = at(WORKERS);
+
+/** As full as `BUSY`. Only the read budgets change it. */
+export const LIVELY = at(WORKERS + 1);
+
+export const fleetNodeOf = (index: number) => at(WORKERS + 2 + index);

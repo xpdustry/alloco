@@ -6,15 +6,15 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ADMIN, select } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { type CommitBody, CommitCoordinator } from "#store/Commit.ts";
-import { StoreFull } from "#store/Errors.ts";
+import { StoreFull } from "#store/StoreErrors.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
   answers,
@@ -51,7 +51,7 @@ const shared = Effect.fn("Shares.shared")(function* (send: Send, org: Ids.OrgId)
 const startsAfter = (unit: Ids.UnitId, after: Ids.UnitId) =>
   Effect.flatMap(CommitCoordinator, (commits) =>
     commits.commit(
-      SqlClient.SqlClient.use((sql) =>
+      WriteSql.use((sql) =>
         Effect.as(
           sql`INSERT INTO unit_dependency (unit_id, starts_after_unit_id) VALUES (${unit}, ${after})`,
           { result: undefined },
@@ -367,7 +367,7 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         const share = yield* Ids.make("shr");
         // The API makes no such share, but the store accepts one.
         yield* TestStore.write(
-          SqlClient.SqlClient.use(
+          WriteSql.use(
             (sql) => sql`
               INSERT INTO share
                 (id, source_organisation_id, scope, receiving_organisation_id, created_at)

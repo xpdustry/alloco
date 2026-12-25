@@ -1,20 +1,67 @@
-import { Ids, System } from "@alloco/contract";
+import { Access, Ids, OperationSteps, System } from "@alloco/contract";
+import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { QuotaGuard, layer as QuotaGuardLayer } from "@alloco/runtime/host/QuotaGuard.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlError } from "effect/sql";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
-import { QuotaGuard, layer as QuotaGuardLayer } from "#host/QuotaGuard.ts";
+import * as Journal from "#ops/Journal.ts";
+import * as Locks from "#ops/Locks.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
-import { BuildDisks, FIRST_QUOTA_PROJECT, layer as layerOf } from "./BuildDisks.ts";
-import { VOLUMES, world } from "./TestBuilds.ts";
+import { BuildDisks, FIRST_QUOTA_PROJECT, holdCache, layer as layerOf } from "./BuildDisks.ts";
+import * as BuildRows from "./BuildRows.ts";
+import { built, VOLUMES, world } from "./TestBuilds.ts";
 
 const DISK = System.DEFAULT_BUILD_SETTINGS.diskBytes;
+
+const startBuild = Effect.fn("startBuild")(function* (project: Ids.ProjectId) {
+  const id = yield* built(project);
+  const readDb = yield* ReadDb;
+  const row = yield* readDb.read(BuildRows.rowOf(id));
+  const context = { operationId: row.operation_id, stepIdx: 0, attempt: 1 };
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(
+    Effect.gen(function* () {
+      yield* Journal.insertOperation({
+        id: row.operation_id,
+        kind: "build",
+        actor: "system",
+        scope: Access.projectScope(project),
+        input: {},
+        steps: [
+          {
+            tag: OperationSteps.BUILD.build,
+            input: { buildId: id, limits: System.DEFAULT_BUILD_SETTINGS },
+          },
+        ],
+        now: 0,
+      });
+      yield* Journal.markStepRunning(row.operation_id, 0, 0);
+      yield* Locks.acquire(row.operation_id, [Locks.nodeBuildsLock], 0);
+      return { result: undefined };
+    }),
+  );
+  const hold = yield* readDb.read(holdCache(row, context));
+  const release = commits.commit(
+    Effect.as(Locks.releaseForOperation(row.operation_id), { result: undefined }),
+  );
+  return { hold, release, row, context };
+});
+
+const prepareCache = Effect.fn("prepareCache")(function* (
+  disks: BuildDisks["Service"],
+  project: Ids.ProjectId,
+) {
+  const { hold, release } = yield* startBuild(project);
+  return yield* disks.prepareCache(hold, DISK).pipe(Effect.ensuring(Effect.orDie(release)));
+});
 
 const idOf = Effect.fn("idOf")(function* (owner: string) {
   const [row] =
@@ -32,11 +79,11 @@ const held = (owner: string, id: number) =>
 
 /** What committing `statement` alone says, `ok` when it commits. */
 const committed = Effect.fn("committed")(function* (
-  statement: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError.SqlError>,
+  statement: (sql: WriteSql["Service"]) => Effect.Effect<unknown, SqlError.SqlError>,
 ) {
   const commits = yield* CommitCoordinator;
   return yield* commits
-    .commit(Effect.as(SqlClient.SqlClient.use(statement), { result: "ok" }))
+    .commit(Effect.as(WriteSql.use(statement), { result: "ok" }))
     .pipe(Effect.catch((error) => Effect.succeed(String(error))));
 });
 
@@ -44,6 +91,29 @@ const committed = Effect.fn("committed")(function* (
 const LISTED = 50;
 
 layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
+  it.effect("rejects a stale build attempt or released cache lock", () =>
+    world(({ org }) =>
+      Effect.gen(function* () {
+        const disks = yield* BuildDisks;
+        const readDb = yield* ReadDb;
+        const project = yield* TestAccess.project(org, "web");
+        const { hold, release, row, context } = yield* startBuild(project);
+        // @ts-expect-error -- a project ID cannot prove ownership of the build lock.
+        const raw = disks.prepareCache(project, DISK);
+        assert.isTrue(Effect.isEffect(raw));
+        const wrongAttempt = yield* Effect.flip(
+          readDb.read(holdCache(row, { ...context, attempt: 2 })),
+        );
+        assert.strictEqual(wrongAttempt._tag, "StepFailed");
+        yield* release;
+        const stale = yield* Effect.flip(disks.prepareCache(hold, DISK));
+        assert.strictEqual(stale._tag, "StepFailed");
+        const allocation = yield* idOf(project);
+        assert.isUndefined(allocation);
+      }),
+    ),
+  );
+
   it.effect("gives each build directory the lowest free id from 2^30, freed only with it", () =>
     world(({ org }) =>
       Effect.gen(function* () {
@@ -57,7 +127,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
         const project = yield* TestAccess.project(org, "web");
         const capped = yield* disks.prepareScratch(first, DISK);
         assert.strictEqual(capped, "hard");
-        yield* disks.prepareCache(project, DISK);
+        yield* prepareCache(disks, project);
         yield* disks.prepareScratch(first, DISK);
         yield* disks.prepareScratch(second, DISK);
         assert.deepStrictEqual(
@@ -183,11 +253,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
         assert.isUndefined(gone);
         const released = yield* idOf(last);
         assert.isUndefined(released);
-      }).pipe(
-        Effect.provide(
-          Layer.fresh(layerOf({ volumesDir: VOLUMES, usernsRemapOffset: 0, listed: LISTED })),
-        ),
-      ),
+      }).pipe(Effect.provide(Layer.fresh(layerOf({ volumesDir: VOLUMES, listed: LISTED })))),
     ),
   );
 
@@ -200,17 +266,17 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
         const denied = yield* TestAccess.project(org, "denied");
         const unavailable = yield* TestAccess.project(org, "unavailable");
         yield* guard.settle(false);
-        const first = yield* disks.prepareCache(denied, DISK);
+        const first = yield* prepareCache(disks, denied);
         yield* guard.settle(true);
         yield* host.setQuotaUnavailable("mounted without prjquota");
-        const second = yield* disks.prepareCache(unavailable, DISK);
+        const second = yield* prepareCache(disks, unavailable);
         assert.deepStrictEqual([first, second], ["soft", "soft"]);
         // What a build makes in a directory without a project id inherits none.
         yield* host.addFile(`${disks.cacheOf(denied)}/uncounted`);
         yield* host.addFile(`${disks.cacheOf(unavailable)}/uncounted`);
         yield* host.setQuotaUnavailable(undefined);
         for (const project of [denied, unavailable]) {
-          const capped = yield* disks.prepareCache(project, DISK);
+          const capped = yield* prepareCache(disks, project);
           assert.strictEqual(capped, "hard");
           const left = yield* host.entry(`${disks.cacheOf(project)}/uncounted`);
           assert.isUndefined(left, "the kernel would have counted none of it");
@@ -218,7 +284,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
           assert.deepStrictEqual([quota?.projectId, quota?.bytesCap], [yield* idOf(project), DISK]);
           // Made under the id, the next build's files are counted: the cache stays.
           yield* host.addFile(`${disks.cacheOf(project)}/counted`);
-          yield* disks.prepareCache(project, DISK);
+          yield* prepareCache(disks, project);
           const kept = yield* host.entry(`${disks.cacheOf(project)}/counted`);
           assert.isDefined(kept);
         }
@@ -230,17 +296,15 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
     world(({ org }) =>
       Effect.gen(function* () {
         const project = yield* TestAccess.project(org, "web");
-        const warm = yield* Effect.flatMap(BuildDisks, (disks) =>
-          disks.prepareCache(project, DISK),
-        );
+        const warm = yield* Effect.flatMap(BuildDisks, (disks) => prepareCache(disks, project));
         assert.strictEqual(warm, "hard");
         // A node whose first probe failed before its verdict: neither allowed nor denied.
         const unanswered = Layer.provide(
-          Layer.fresh(layerOf({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
+          Layer.fresh(layerOf({ volumesDir: VOLUMES })),
           Layer.fresh(QuotaGuardLayer),
         );
         const refused = yield* Effect.flatMap(BuildDisks, (disks) =>
-          disks.prepareCache(project, DISK),
+          prepareCache(disks, project),
         ).pipe(Effect.provide(unanswered), Effect.flip);
         assert.strictEqual(refused._tag, "StepFailed");
         const cacheId = yield* idOf(project);
@@ -256,12 +320,12 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
         const host = yield* FakeHostControl;
         const guard = yield* QuotaGuard;
         const project = yield* TestAccess.project(org, "web");
-        const capped = yield* disks.prepareCache(project, DISK);
+        const capped = yield* prepareCache(disks, project);
         assert.strictEqual(capped, "hard");
         yield* host.addFile(`${disks.cacheOf(project)}/warm`);
         yield* guard.settle(false);
         // Another tenant's files could be moved into the cache's predictable id.
-        const uncapped = yield* disks.prepareCache(project, DISK);
+        const uncapped = yield* prepareCache(disks, project);
         assert.strictEqual(uncapped, "soft");
         const warm = yield* host.entry(`${disks.cacheOf(project)}/warm`);
         assert.isUndefined(warm);

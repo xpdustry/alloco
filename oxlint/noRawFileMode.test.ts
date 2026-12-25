@@ -3,7 +3,9 @@ import { describe } from "vitest";
 import { noRawFileMode } from "./noRawFileMode.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
-const rule = ruleHarness(noRawFileMode, { filename: "packages/server/src/storage/Files.ts" });
+const rule = ruleHarness(noRawFileMode, {
+  filename: "packages/server/src/storage/UnitFilesService.ts",
+});
 
 describe("alloco/no-raw-file-mode", () => {
   rule.valid(

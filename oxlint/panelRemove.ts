@@ -1,45 +1,38 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-import { attribute, contains } from "./panelButton.ts";
+import { contains, viewCall } from "./htmlBuilder.ts";
 
 const REMOVES = /^\s*(?:Remove|Delete|Revoke|Withdraw|Unmount|Detach|Release|Disconnect)\b/u;
 
-const isIcon = (child: ESTree.Node, icon: string) =>
-  child.type === "JSXElement" &&
-  child.openingElement.name.type === "JSXIdentifier" &&
-  child.openingElement.name.name === "Icon" &&
-  contains(attribute(child.openingElement, "name")?.value ?? child, (name) => name === icon);
+const CLOSE_REMOVES =
+  "× closes, clears or unticks. Show what takes a row off its list with the trash icon.";
 
-/** The words and elements a button shows, without the blank text between them. */
-const shownIn = (button: ESTree.JSXElement) =>
-  button.children.filter((child) => child.type !== "JSXText" || child.value.trim() !== "");
-
-/** The first words a button shows, plain or in an element of their own. */
-const wordsOf = (node: ESTree.Node): string => {
-  if (node.type === "JSXText") return node.value;
-  return node.type === "JSXElement" ? shownIn(node).map(wordsOf).join(" ") : "";
+const iconIn = (child: ESTree.Node, icon: string) => {
+  const view = viewCall(child);
+  return (
+    view?.name === "Icon" &&
+    view.second !== undefined &&
+    contains(view.second, (name) => name === icon)
+  );
 };
 
-const messageFor = (button: ESTree.JSXElement) => {
-  const shown = shownIn(button);
+const messageFor = (
+  shown: ReadonlyArray<ESTree.Node>,
+  label: ESTree.Node | undefined,
+): string | null => {
   const [only] = shown;
-  const label = attribute(button.openingElement, "aria-label")?.value;
-  if (shown.length === 1 && only !== undefined && isIcon(only, "trash"))
-    return "A bin on its own is a RemoveButton, which names it on hover and ends the row.";
   if (
     shown.length === 1 &&
     only !== undefined &&
-    isIcon(only, "close") &&
+    iconIn(only, "close") &&
     label &&
     contains(label, (text) => REMOVES.test(text))
   )
-    return "× closes, clears or unticks. What takes a row off its list is a RemoveButton.";
-  if (
-    shown.some((child) => REMOVES.test(wordsOf(child))) &&
-    !shown.some((child) => isIcon(child, "trash"))
-  )
-    return 'In a row this is a RemoveButton. Elsewhere put <Icon name="trash" /> before the word.';
-  return null;
+    return CLOSE_REMOVES;
+  return shown.some((child) => contains(child, (text) => REMOVES.test(text))) &&
+    !shown.some((child) => iconIn(child, "trash"))
+    ? 'Put Icon(h, "trash") before the word on a button that removes.'
+    : null;
 };
 
 export const panelRemove = defineRule({
@@ -51,11 +44,13 @@ export const panelRemove = defineRule({
   },
   create(context) {
     return {
-      JSXElement(node) {
-        const { name } = node.openingElement;
-        if (name.type !== "JSXIdentifier" || !["Button", "GatedButton"].includes(name.name)) return;
-        const message = messageFor(node);
-        if (message !== null) context.report({ node: node.openingElement, message });
+      CallExpression(node) {
+        const view = viewCall(node);
+        const children = view?.options.get("children");
+        if (view?.name !== "Button" || children?.type !== "ArrayExpression") return;
+        const shown = children.elements.flatMap((each) => (each === null ? [] : [each]));
+        const message = messageFor(shown, view.options.get("label"));
+        if (message !== null) context.report({ node, message });
       },
       ObjectExpression(node) {
         const valueOf = (key: string) =>
@@ -64,6 +59,15 @@ export const panelRemove = defineRule({
               part.type === "Property" && part.key.type === "Identifier" && part.key.name === key,
           )?.value;
         const label = valueOf("label");
+        const icon = valueOf("icon");
+        if (
+          valueOf("value") !== undefined &&
+          label !== undefined &&
+          icon !== undefined &&
+          contains(label, (text) => REMOVES.test(text)) &&
+          !contains(icon, (name) => name === "trash")
+        )
+          context.report({ node: icon, message: 'Give a menu entry that removes icon: "trash".' });
         if (valueOf("onSelect") === undefined || label === undefined || valueOf("icon")) return;
         if (contains(label, (text) => REMOVES.test(text)))
           context.report({ node: label, message: 'Give a menu entry that removes icon: "trash".' });
