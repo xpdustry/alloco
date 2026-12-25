@@ -289,6 +289,16 @@ describe("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  it.effect("rolls back a candidate that restarted between two checks and answered both", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.newNode = "ready";
+      node.script.crashLoop = true;
+      const record = yield* finishes(runOnce(), "rolled_back");
+      assert.include(record.failure ?? "", "restarted 2 time(s)");
+    }).pipe(Effect.provide(world)),
+  );
+
   it.effect("calls a candidate done only once it stayed ready for the settle period", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;

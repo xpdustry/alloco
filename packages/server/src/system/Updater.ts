@@ -381,12 +381,31 @@ const awaitReady = Effect.fn("Updater.awaitReady")(function* (
   }
 });
 
+/**
+ * A candidate can crash and answer again between two polls, or exit right after the last one: only
+ * its container shows either. An engine that does not answer here undoes nothing: the candidate was
+ * ready all along.
+ */
+const restarted = Effect.fn("Updater.restarted")(function* (run: Run) {
+  const containers = yield* SelfContainers;
+  const found = yield* containers
+    .inspect(run.settings.name)
+    .pipe(Effect.orElseSucceed(Option.none));
+  if (Option.isNone(found)) return undefined;
+  const { restarting, restartCount } = found.value;
+  if (restartCount > 0) {
+    return `the container restarted ${restartCount} time(s) while it was checked`;
+  }
+  return restarting ? "the container exited while it was checked" : undefined;
+});
+
 const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
-  const failed = yield* awaitReady(run, run.settleSeconds, ({ version, buildId }) =>
+  const unready = yield* awaitReady(run, run.settleSeconds, ({ version, buildId }) =>
     version === record.to.version && buildId === record.to.digest
       ? undefined
       : `the node answering runs ${version} (${buildId})`,
   );
+  const failed = unready ?? (yield* restarted(run));
   if (failed === undefined) return;
   const what = record.kind === "restart" ? "The restarted node" : record.to.version;
   return yield* refuse(
