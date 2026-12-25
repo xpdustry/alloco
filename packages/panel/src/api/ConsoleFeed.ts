@@ -36,6 +36,7 @@ import {
   tailKept,
 } from "./consoleBuffer.ts";
 import { ServerClient } from "./ServerApi.ts";
+import * as WebSocketConstructor from "./webSocketConstructor.ts";
 
 const PACE = Duration.millis(50);
 const GAP_PAGE = 1000;
@@ -213,5 +214,5 @@ export class ConsoleFeed extends Query.StreamService<ConsoleFeed>()("panel/Conso
             { bufferSize: 1, strategy: "sliding" },
           ).pipe(Stream.changesWith((before, after) => before === after)),
     ),
-  ).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal), Layer.provide(ServerClient.layer));
+  ).pipe(Layer.provide(WebSocketConstructor.layer), Layer.provide(ServerClient.layer));
 }

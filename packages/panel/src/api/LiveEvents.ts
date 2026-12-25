@@ -164,7 +164,6 @@ export class LiveEvents extends Context.Service<
           Stream.map(({ data }) => Option.toArray(decodeEvent(data))),
           Stream.flattenIterable,
           Stream.runForEach((event) => receive(event)),
-          Effect.raceFirst(mayBeDead),
         );
         return yield* StreamEnded.make();
       });
@@ -189,7 +188,10 @@ export class LiveEvents extends Context.Service<
         let again = false;
         while (true) {
           const opened = yield* Clock.currentTimeMillis;
-          const error = yield* Effect.flip(connection(tell, again));
+          const error = yield* connection(tell, again).pipe(
+            Effect.raceFirst(Effect.andThen(mayBeDead, StreamEnded.make())),
+            Effect.flip,
+          );
           again = true;
           const lasted = (yield* Clock.currentTimeMillis) - opened;
           attempt = lasted >= Duration.toMillis(STEADY) ? 1 : attempt + 1;

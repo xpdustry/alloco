@@ -506,8 +506,12 @@ describe("alloco install", () => {
 
         const replaced = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
         expect(replaced, 0);
+        assert.notInclude(replaced.err, "certificates");
+        assert.include(replaced.err, "warning: The images that this node built from Git stayed");
         const launch = yield* w.launch;
         assert.isNotEmpty(launch.mounts);
+        const again = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
+        assert.notInclude(again.err, "stayed in Docker");
         const previous = yield* fs.readFileString(`${data}/launch.json.previous`);
         assert.strictEqual(previous, docker);
       }),

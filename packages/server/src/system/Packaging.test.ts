@@ -290,6 +290,7 @@ describe("install.sh", () => {
       `  ${docker} inspect serv3`,
     ]);
     assert.include(refused.stderr, "Stop every server in the panel first, so that games save.");
+    assert.include(refused.stderr, "Images that this node built from Git do not move.");
     assert.include(refused.stderr, "run install.sh again with --reconfigure");
     assert.deepStrictEqual(refused.run, []);
     const dry = shim([...args, "--dry-run"], left);

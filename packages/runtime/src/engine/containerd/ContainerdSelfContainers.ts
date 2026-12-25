@@ -26,7 +26,7 @@ import {
   TaskStatus,
 } from "./ContainerdMessages.ts";
 import * as Restarts from "./ContainerdRestarts.ts";
-import { discard, exitOf } from "./ContainerdWaits.ts";
+import { abandoning, discard, exitOf, untilTaskIsFree } from "./ContainerdWaits.ts";
 import * as Records from "./ContainerExtensionCodecs.ts";
 import * as Grpc from "./Grpc.ts";
 import * as Images from "./Images.ts";
@@ -218,18 +218,29 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
     const operation = "start alloco's container";
     const ask = askOf(operation, id);
     const found = yield* find(operation, id);
-    if (!(yield* isLive(operation, id))) {
-      const { logPath } = yield* createdOf(operation, found);
-      yield* deleteTask(operation, id);
-      const rootfs = yield* snapshots.mounts(operation, id);
-      const uri = `file://${logPath}`;
-      yield* connection
-        .call(Tasks.Create, { container_id: id, rootfs, stdout: uri, stderr: uri }, ask)
-        .pipe(
-          Effect.andThen(connection.call(Tasks.Start, { container_id: id }, ask)),
-          Effect.onError(() => discard(connection, { container_id: id }, ask)),
+    const { logPath } = yield* createdOf(operation, found);
+    const abandon = discard(connection, { container_id: id }, ask);
+    yield* untilTaskIsFree(
+      Effect.fnUntraced(function* (free) {
+        const task = yield* taskOf(operation, id);
+        if (task?.status === TaskStatus.running) return;
+        yield* free(operation, id, task, deleteTask(operation, id));
+        const rootfs = yield* snapshots.mounts(operation, id);
+        const uri = `file://${logPath}`;
+        yield* abandoning(
+          connection.call(
+            Tasks.Create,
+            { container_id: id, rootfs, stdout: uri, stderr: uri },
+            ask,
+          ),
+          abandon,
         );
-    }
+        yield* Effect.onError(
+          connection.call(Tasks.Start, { container_id: id }, ask),
+          () => abandon,
+        );
+      }),
+    );
     if (Restarts.policyOf(found.labels) === "always") {
       yield* relabel(operation, id, Restarts.WATCHED);
     }

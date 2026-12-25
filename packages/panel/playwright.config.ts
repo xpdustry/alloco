@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-import { BUSY, fleetNodeOf, nodeOf, WORKERS } from "./e2e/nodes.ts";
+import { BUSY, fleetNodeOf, LIVELY, nodeOf, WORKERS } from "./e2e/nodes.ts";
 
 /**
  * WebKit needs system libraries some hosts lack. Point this at a Playwright server that has them,
@@ -11,7 +11,7 @@ const webkit = WEBKIT_SERVER === undefined ? {} : { connectOptions: { wsEndpoint
 
 const workers = Array.from({ length: WORKERS }, (_, index) => index);
 const SMALL = workers.map(nodeOf);
-const SHOWCASE = [BUSY, ...workers.map(fleetNodeOf)];
+const SHOWCASE = [BUSY, LIVELY, ...workers.map(fleetNodeOf)];
 
 export default defineConfig({
   testDir: "e2e",

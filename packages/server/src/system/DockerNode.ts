@@ -36,6 +36,9 @@ export const envOf = (text: string) =>
 export const REINSTALL =
   "This node runs on Docker. This release requires containerd. Reinstall with install.sh.";
 
+export const IMAGES_NOT_KEPT =
+  "The images that this node built from Git stayed in Docker. Servers that use one cannot start until you build it again and deploy the new build.";
+
 /** For where Docker cannot be asked which containers are this node's. */
 export const REMOVE =
   "First stop every server in the panel, so that games save. Then stop and remove this node's Docker containers. install.sh prints the commands. If it prints none, find the containers with `docker ps -a --filter label=alloco.installation`, and check with `docker inspect` that they belong to this node.";

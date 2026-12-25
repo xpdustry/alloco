@@ -233,6 +233,48 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
     }),
   );
 
+  it.effect("starts a container that something else is starting or stopped starting", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const containers = yield* SelfContainers.SelfContainers;
+      const { caddyImage } = yield* Lab.settings;
+      yield* Lab.imageId(caddyImage);
+      const image = yield* Effect.flatMap(containers.inspectImage(caddyImage), Effect.fromOption);
+      yield* Effect.addFinalizer(() => removeMine("raced"));
+      const logDir = yield* Lab.scratch("raced-");
+      const id = yield* containers.create({
+        name: "alloco-lab-raced",
+        image: image.id,
+        env: { CADDY_ADMIN: "localhost:2020" },
+        mounts: [],
+        logDir,
+        labels: { "alloco-lab": "raced" },
+        restartPolicy: "no",
+      });
+
+      // What containerd leaves for a moment when the client of a `Tasks.Create` is killed.
+      const bundle = `/run/containerd/io.containerd.runtime.v2.task/alloco/${id}`;
+      yield* fs.makeDirectory(bundle);
+      const starting = yield* Effect.forkChild(containers.start(id));
+      const early = yield* Effect.timeoutOption(Fiber.join(starting), "1 second");
+      assert.isTrue(Option.isNone(early), "waits for the other start");
+      yield* fs.remove(bundle, { recursive: true });
+      yield* Fiber.join(starting);
+      const waited = yield* nodeNamed(id);
+      assert.isTrue(waited.running);
+      yield* containers.stop(id, { timeoutSeconds: 1 });
+
+      for (let round = 0; round < 10; round += 1) {
+        yield* Effect.all([containers.start(id), containers.start(id), containers.start(id)], {
+          concurrency: "unbounded",
+        });
+        const raced = yield* nodeNamed(id);
+        assert.isTrue(raced.running, `round ${round}`);
+        yield* containers.stop(id, { timeoutSeconds: 1 });
+      }
+    }),
+  );
+
   it.effect("updates to done and rolls a broken build back", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

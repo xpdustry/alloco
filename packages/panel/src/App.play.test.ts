@@ -77,6 +77,35 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
     }),
   );
 
+  it.effect("says it is offline when the network goes before the stream opens", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* node.answer(EVENTS, Effect.never);
+      const { play } = yield* open;
+      yield* seconds(1);
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const before = Object.getOwnPropertyDescriptor(globalThis.navigator, "onLine");
+          Object.defineProperty(globalThis.navigator, "onLine", {
+            value: false,
+            configurable: true,
+          });
+          return before;
+        }),
+        (before) =>
+          Effect.sync(() => {
+            Reflect.deleteProperty(globalThis.navigator, "onLine");
+            if (before !== undefined) Object.defineProperty(globalThis.navigator, "onLine", before);
+          }),
+      );
+      globalThis.dispatchEvent(new Event("offline"));
+      yield* seconds(1);
+      yield* play
+        .expect(Locator.inside(HtmlLocator.role("status"), Locator.text("Offline")))
+        .toHaveCount(1);
+    }),
+  );
+
   it.effect("asks who is signed in when the stream answers 401, and goes to sign-in", () =>
     Effect.gen(function* () {
       const { node, play } = yield* open;

@@ -279,6 +279,20 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
     ),
   );
 
+  it.effect("tells of a volume once its preparation decides its quota", () =>
+    onNode(({ admin, project, events }) =>
+      Effect.gen(function* () {
+        const volume = yield* createVolume(admin, project, "world");
+        const before = yield* events;
+        yield* prepare(admin, volume);
+        const after = yield* events;
+        const prepared = yield* fetch(volume.id);
+        assert.strictEqual(prepared.allocation?.preparation.quota, "hard");
+        assert.include(after.slice(before.length), `resource.changed:${volume.id}`);
+      }),
+    ),
+  );
+
   it.effect(
     "prepares once: directory, quota, bind volume, seed, hand over and shared permissions",
     () =>

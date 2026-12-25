@@ -48,6 +48,13 @@ ssh -L 4180:127.0.0.1:4180 root@<host>
 
 On standard installations, Alloco uses `/run` for managed files that live outside a volume. If one of these files contains a secret, its host directory must be on tmpfs or ramfs. Check **Node → Health** after upgrading. The old `<install-root>/managed` directory may contain plaintext secrets. Remove it only after all affected servers have restarted with the new mounts and you no longer need to roll back.
 
+#### Moving a node from Docker to containerd
+
+Releases up to `v2026.12.12` ran on Docker. This release requires containerd. Run `install.sh`: it prints the commands that stop the node, copy its database and gateway certificates, and remove its Docker containers. Run them in order, then run `install.sh` again with `--reconfigure`. Volumes, settings, backups and certificates stay.
+
+- **Images built from Git must be built again.** They were only in Docker's image store. A server that uses one cannot start until you build it again in **Project → Builds** and deploy the new build. Images from a registry are pulled as usual.
+- **Keep the `data.docker-*` copy until you no longer need to go back.** This release changes the database, and older releases refuse to start on it.
+
 ### CLI
 
 Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, containerd or Bun.

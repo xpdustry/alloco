@@ -16,13 +16,16 @@ export const TEST_KEY = Buffer.alloc(32, 7);
 
 export const TEST_SWEEP = { key: TEST_KEY, keep: [] };
 
+/** One test leaves 66,000 folders. */
+const CLEANUP_MS = 120_000;
+
 export const scratch = (): string => {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "alloco-contained-"));
   onTestFinished(() => {
     NodeFS.chmodSync(dir, 0o700);
     makeRemovable(dir);
     NodeFS.rmSync(dir, { recursive: true, force: true });
-  });
+  }, CLEANUP_MS);
   return dir;
 };
 

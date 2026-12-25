@@ -695,6 +695,7 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   const text = yield* encodeLaunch(launch);
   const plan = yield* planLaunch(run, launch, current);
   for (const dropped of InstallSettings.droppedSettings(launch, currentEnv)) yield* warn(dropped);
+  const wasDocker = Option.exists(current, ({ text: kept }) => DockerNode.isDockerLaunch(kept));
 
   yield* makeDirectories(run);
   if (plan.write) yield* writeLaunch(run, text, plan.previous);
@@ -706,5 +707,6 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   for (const line of InstallSettings.closingWords(run, Option.getOrUndefined(bootstrapCode))) {
     yield* say(line);
   }
+  if (wasDocker) yield* warn(DockerNode.IMAGES_NOT_KEPT);
   return text;
 }, Effect.scoped);

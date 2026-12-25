@@ -156,6 +156,7 @@ docker_leftovers() {
     echo "Alloco's data stays in $root."
     [[ -z $node ]] || echo "Keep data.docker-*: this release changes the database, and going back to Docker needs that copy."
     [[ -z $copies ]] || echo "The other cp keeps the gateway's certificates."
+    echo "Images that this node built from Git do not move. Build them again in the panel, then deploy the new builds."
   fi
   if [[ -n $unknown ]]; then
     printf '%s\n' "Docker has Alloco containers or networks that may belong to another installation:$unknown" \

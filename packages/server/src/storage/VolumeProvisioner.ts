@@ -5,7 +5,7 @@
  * Each phase records completion on the allocation and never re-runs, ensuring volumes already in
  * use are never re-chowned.
  */
-import { Access, FileMode, Ids, OperationSteps } from "@alloco/contract";
+import { Access, type Events, FileMode, Ids, OperationSteps } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import * as Hardening from "@alloco/runtime/engine/Hardening.ts";
 import { objectName } from "@alloco/runtime/engine/Labels.ts";
@@ -17,6 +17,7 @@ import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
 import type { WorkerDiskCapReached, WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -44,6 +45,7 @@ import {
   fetchVolume,
   type Preparation as Done,
   recordPreparation,
+  volumeChanged,
   volumeLabels,
   type VolumeOwner,
   type VolumeRecord,
@@ -221,8 +223,15 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
       new Map(),
     );
 
-  const record = (context: StepDefinitions.StepContext, allocation: Ids.AllocationId, done: Done) =>
-    context.commitStepData(Effect.as(recordPreparation(allocation, done), { result: undefined }));
+  const record = (
+    context: StepDefinitions.StepContext,
+    allocation: Ids.AllocationId,
+    done: Done,
+    events: ReadonlyArray<Events.EventDraft> = [],
+  ) =>
+    context.commitStepData(
+      Effect.as(recordPreparation(allocation, done), { result: undefined, events }),
+    );
 
   const hostOwner = (owner: VolumeOwner) => ({
     uid: diskUid(owner.uid),
@@ -259,12 +268,14 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
                   Effect.as("hard" as const),
                   Effect.catchTags({ QuotaUnavailable: () => Effect.succeed("soft" as const) }),
                 );
+        const now = yield* Clock.currentTimeMillis;
         yield* record(
           context,
           allocation.id,
           quota === "hard"
             ? { quota, appliedCapBytes: volume.capBytes, appliedCapRevision: volume.revision }
             : { quota },
+          [volumeChanged(volume.projectId, volume.id, volume.revision, now)],
         );
       }
       // Propagate any cap update committed while this step ran, serialized with `updateCap`.
