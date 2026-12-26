@@ -18,6 +18,7 @@ import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
 import {
   recordedText,
+  saidBy,
   StepCancelled,
   StepFailed,
   StepRefused,
@@ -333,11 +334,13 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     if (postcondition === undefined) return Effect.succeed(Result.succeed(undefined));
     return Effect.map(
       settled(tag, () => postcondition(context, state)),
-      Result.mapError((error) =>
-        StepFailed.make({
-          reason: `Step ${tag} finished, but its result could not be verified. ${error.message}`,
-        }),
-      ),
+      Result.mapError((error) => {
+        const { reason, rest } = saidBy(error);
+        return StepFailed.make({
+          reason: `Step ${tag} finished, but its result could not be verified`,
+          rest: [reason, ...rest],
+        });
+      }),
     );
   };
 

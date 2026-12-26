@@ -33,7 +33,7 @@ import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
 import { refuseDependants, retireUnit, seesNone } from "#catalog/UnitService.ts";
 import { RouteSignal } from "#domains/RouteSignal.ts";
 import * as Journal from "#ops/Journal.ts";
-import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
+import { saidBy, StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { mutateInTx } from "#storage/ManagedPlaces.ts";
@@ -251,7 +251,7 @@ const make = Effect.gen(function* () {
     yield* managedFiles.removeSources(input.unitId).pipe(Effect.ignore);
     // The volumes never reached the disk; free their allocations now instead of on the next sweep.
     if (made.length > 0) yield* volumes.finishDeletes.pipe(Effect.ignore);
-    return yield* isRefused(failure) ? failure : StepRefused.make({ reason: failure.message });
+    return yield* isRefused(failure) ? failure : StepRefused.make(saidBy(failure));
   });
 
   const recordProcess = Effect.fn("UnitSteps.recordProcess")(function* (
