@@ -1086,18 +1086,33 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   /** Lets every dependency wait and restart delay run out. */
   const waitOut = Effect.andThen(TestClock.adjust("10 minutes"), TestLifecycle.recorded);
 
-  it.effect("never starts a server that was to start later on a volume left half replaced", () =>
-    onNode(function* (scene, backups, operationRunner) {
-      const { record, later } = yield* startingLater(scene);
-      yield* Ref.set(scene.script.restoreExit, 137);
-      yield* Ref.set(scene.script.restoreResult, null);
-      const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
-      assert.strictEqual(restore.state, "needs_attention");
-      yield* operationRunner.recover(scene.admin, restore.id, "abandon");
-      yield* waitOut;
-      yield* expectValue(statesOf(later), ["exited", "exited"]);
-      yield* expectValue(wantedOf(later), ["stopped", "stopped"]);
-    }),
+  it.effect.each([true, false])(
+    "never starts a server that was to start later on a volume left half replaced (progress readable: %s)",
+    (readable) =>
+      onNode(function* (scene, backups, operationRunner) {
+        const { record, later } = yield* startingLater(scene);
+        yield* Ref.set(scene.script.restoreExit, 137);
+        yield* Ref.set(scene.script.restoreResult, null);
+        const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+        assert.strictEqual(restore.state, "needs_attention");
+        yield* expectValue(wantedOf(later), ["running", "running"], "a retry can still start them");
+        if (!readable) {
+          yield* write(
+            WriteSql.use(
+              (sql) => sql`
+                UPDATE operation_step
+                SET checkpoint_json = json_set(checkpoint_json, '$.state.phase', 'unknown')
+                WHERE operation_id = ${restore.id} AND tag = ${BackupStepStates.STEPS.replace}
+              `,
+            ),
+          );
+        }
+        const { state } = yield* operationRunner.recover(scene.admin, restore.id, "abandon");
+        assert.strictEqual(state, "cancelled");
+        yield* waitOut;
+        yield* expectValue(statesOf(later), ["exited", "exited"]);
+        yield* expectValue(wantedOf(later), ["stopped", "stopped"]);
+      }),
   );
 
   it.effect.each([true, false])(
@@ -1107,11 +1122,27 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const { record, later } = yield* startingLater(scene);
         const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped }));
         assert.strictEqual(restore.state, "done", restore.error ?? "");
+        yield* expectValue(statesOf(later), ["exited", "exited"], "not before their turn");
         yield* waitOut;
         const [state, wanted] = keepStopped ? ["exited", "stopped"] : ["running", "running"];
         yield* expectValue(statesOf(later), [state, state]);
         yield* expectValue(wantedOf(later), [wanted, wanted]);
       }),
+  );
+
+  it.effect("is not done while a server it stopped cannot start again", () =>
+    onNode(function* (scene, backups) {
+      const engine = yield* FakeEngineControl;
+      yield* server(scene, "paper", "game");
+      const record = yield* takeBackup(scene);
+      yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+        tag === BackupStepStates.STEPS.start
+          ? Effect.andThen(engine.failNext("start container", 1, "server"), run)
+          : run,
+      );
+      const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+      assert.strictEqual(restore.state, "needs_attention");
+    }),
   );
 
   it.effect("still starts a server that was to start later when nothing was replaced", () =>
