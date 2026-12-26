@@ -53,7 +53,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeHealth", (it) => {
             title: "Project quotas",
             found: "ext4 without prjquota",
             effect: "Disk limits fall back to soft limits.",
-            fix: "Mount /srv/alloco/volumes with prjquota.",
+            fix: [{ text: "Mount /srv/alloco/volumes with prjquota." }],
             ranAt: DateTime.makeUnsafe(0),
           },
         ],

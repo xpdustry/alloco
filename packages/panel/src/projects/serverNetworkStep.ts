@@ -112,10 +112,10 @@ export const PortReach = <M>(
   const advice = ports.addRange.allowed ? [] : [ASK_ADMIN];
   const reason =
     room.ranges.length === 0
-      ? ["This organisation has no public ports yet.", ...advice]
+      ? [`${which} ${one ? "stays" : "stay"} private: no public ports here yet.`, ...advice]
       : free
         ? [`${which} ${one ? "is" : "are"} private to this project.`]
-        : ["Every public port of this organisation is taken.", ...advice];
+        : [`${which} ${one ? "stays" : "stay"} private: every public port is taken.`, ...advice];
   return h.div.key("reach").children(
     Callout(h, {
       tone: "warning",

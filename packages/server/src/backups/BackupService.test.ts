@@ -1342,7 +1342,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       assert.strictEqual(corrupt.state, "failed");
       assert.include(
         corrupt.error ?? "",
-        "no longer matches what was recorded. Choose another backup. Nothing was changed.",
+        "no longer matches what was recorded. Choose another backup.\nNothing was changed.",
       );
       yield* expectValue(Ref.get(scene.script.restores), 1);
       stub.objects.set(key, stored);

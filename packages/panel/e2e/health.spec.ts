@@ -21,7 +21,7 @@ const reportUnprotected = (page: Page, node: WorkerNode, volumes: ReadonlyArray<
       title: `${volumes.length} volumes have no automatic backups`,
       found: "If the disk fails, their data is lost.",
       effect: "Alloco does not back up these volumes on its own.",
-      fix: "Choose a backup policy for each volume.",
+      fix: [{ text: "Choose a backup policy for each volume." }],
       ranAt: new Date().toISOString(),
       volumes: volumes.map(({ id, name }) => ({
         id,
@@ -226,7 +226,7 @@ test("opens one check at a time with the keyboard, and keeps it in the address @
       status,
       title,
       found: `${title}, in short`,
-      fix: `What to do about ${id}`,
+      fix: [{ text: `What to do about ${id}` }],
     });
     report.checks = [
       problem("late", "degraded", "Backups are late"),

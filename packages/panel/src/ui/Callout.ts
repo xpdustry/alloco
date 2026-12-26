@@ -143,7 +143,12 @@ export const ProblemBanner = <M>(
     readonly error: unknown;
     readonly title?: string;
     readonly raised?: boolean;
-    readonly retry?: { readonly onPress: M; readonly pending: boolean };
+    readonly retry?: {
+      readonly onPress: M;
+      readonly pending: boolean;
+      /** Nothing reads it again once the person has the right, so a refusal keeps its button too. */
+      readonly untracked?: boolean;
+    };
   },
 ) => {
   const problem = problemOf(options.error);
@@ -154,7 +159,7 @@ export const ProblemBanner = <M>(
     title: shown.title,
     children: explain(h, shown),
     actions:
-      options.retry === undefined || problem.denied === true
+      options.retry === undefined || (problem.denied === true && options.retry.untracked !== true)
         ? []
         : [
             Button(h, {

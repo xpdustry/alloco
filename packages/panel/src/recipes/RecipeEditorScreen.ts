@@ -72,7 +72,11 @@ const Unread = (h: H, reads: ReadonlyArray<AsyncResult.AsyncResult<unknown, unkn
     ? PendingBlock(h, "Loading the recipe draft")
     : ProblemBanner(h, {
         error: failure.cause,
-        retry: { onPress: RecipeEditorMessage.ClickedRetry(), pending: failure.waiting },
+        retry: {
+          onPress: RecipeEditorMessage.ClickedRetry(),
+          pending: failure.waiting,
+          untracked: true,
+        },
       });
 };
 

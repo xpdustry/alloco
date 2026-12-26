@@ -11,7 +11,13 @@ export const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_
   identifier: "Port",
 });
 
-export const Name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(64)).annotate({
+export const Name = Schema.Trimmed.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, {
+    message: "Use a name on one line, without control characters.",
+  }),
+).annotate({
   identifier: "Name",
 });
 

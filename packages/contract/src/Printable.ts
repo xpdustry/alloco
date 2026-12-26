@@ -16,3 +16,13 @@ const STEERING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
  */
 export const escape = (text: string): string =>
   text.replace(STEERING, (character) => `\\u{${(character.codePointAt(0) ?? 0).toString(16)}}`);
+
+/** `text` on one line: its line breaks become spaces, and `escape` spells out the rest. */
+export const line = (text: string): string => escape(text.trim().replace(/\s*[\n\r]\s*/gu, " "));
+
+/** Each line of what a program printed, marked so that none reads as a line of ours. */
+export const quoted = (output: string): ReadonlyArray<string> =>
+  output
+    .split("\n")
+    .filter((each) => each.trim() !== "")
+    .map((each) => `> ${escape(each.trim())}`);

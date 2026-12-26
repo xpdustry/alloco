@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import { StepRefused, StepFailed } from "#ops/OperationErrors.ts";
+import { saidBy, StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as DiskRoom from "#storage/DiskRoom.ts";
 import { archiveOf } from "#storage/ManagedPlaces.ts";
@@ -46,9 +46,8 @@ export const RESTORE_ARCHIVE = "restore.archive";
 export const unchanged = (error: { readonly message: string }) =>
   Effect.fail(
     StepRefused.make({
-      reason: error.message.endsWith(".")
-        ? `${error.message} Nothing was changed.`
-        : `${error.message}; nothing was changed`,
+      reason: saidBy(error).reason,
+      rest: [...saidBy(error).rest, "Nothing was changed."],
     }),
   );
 

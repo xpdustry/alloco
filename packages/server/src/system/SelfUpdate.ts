@@ -170,7 +170,7 @@ export const updaterSpec = (
 const hostCommandsOf = ({ env }: UpdateRecord.LaunchSettings): Wire.HostCommands | null => {
   const dataDir = env["ALLOCO_DATA_DIR"];
   if (dataDir === undefined) return null;
-  const alloco = InstallSettings.shellQuote(InstallSettings.binaryOf(dataDir));
+  const alloco = InstallSettings.hostCommandOf(dataDir);
   return {
     resume: `${alloco} update resume`,
     updaterLog: `${alloco} node logs ${UPDATER_NAME}`,

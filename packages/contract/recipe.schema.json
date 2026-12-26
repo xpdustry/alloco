@@ -12,7 +12,12 @@
       "type": "string",
       "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
       "minLength": 1,
-      "maxLength": 64
+      "maxLength": 64,
+      "allOf": [
+        {
+          "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+        }
+      ]
     },
     "ShareGroup": {
       "type": "object",

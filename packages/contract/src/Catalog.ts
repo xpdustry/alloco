@@ -537,13 +537,23 @@ export const HealthStorage = Schema.Struct({
 });
 export type HealthStorage = typeof HealthStorage.Type;
 
+export const HealthStep = Schema.Union([
+  Schema.Struct({ text: Schema.String }),
+  Schema.Struct({ command: Schema.String }),
+]).annotate({
+  identifier: "HealthStep",
+  description:
+    "`text` is a sentence to read, and may quote names from servers and files. `command` is written by Alloco, to run as it is.",
+});
+export type HealthStep = typeof HealthStep.Type;
+
 export const NodeHealthCheck = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/u)),
   status: HealthStatus,
   title: Schema.String,
   found: Schema.String,
   effect: Schema.String,
-  fix: Schema.NullOr(Schema.String),
+  fix: Schema.NullOr(Schema.Array(HealthStep)),
   ranAt: Schema.DateTimeUtcFromString,
   volumes: Schema.optionalKey(Schema.Array(HealthVolume)),
   organisations: Schema.optionalKey(
@@ -553,7 +563,7 @@ export const NodeHealthCheck = Schema.Struct({
 }).annotate({
   identifier: "NodeHealthCheck",
   description:
-    "Single node health check result, its operational impact, and a remediation step if applicable. `volumes`, `organisations` and `storage` name what the check is about. `ranAt` is when the check last ran.",
+    "Single node health check result, its operational impact, and the steps that fix it if applicable. `volumes`, `organisations` and `storage` name what the check is about. `ranAt` is when the check last ran.",
 });
 export type NodeHealthCheck = typeof NodeHealthCheck.Type;
 

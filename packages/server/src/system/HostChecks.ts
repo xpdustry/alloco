@@ -29,8 +29,11 @@ const cgroupFound = (version: string, missing: ReadonlyArray<string>) => {
     : `cgroup v2, missing ${Arr.join(missing, ", ")}`;
 };
 
-const CGROUP_FIX =
-  "Take cgroup_disable off the host's kernel command line, and boot it with only cgroup v2 (systemd.unified_cgroup_hierarchy=1 with systemd).";
+const CGROUP_FIX = [
+  {
+    text: "Take cgroup_disable off the host's kernel command line, and boot it with only cgroup v2 (systemd.unified_cgroup_hierarchy=1 with systemd).",
+  },
+];
 
 export const cgroupV2 = ({ cgroup }: Pick<HostProbe, "cgroup">): Check => {
   const missing = Arr.filter(CGROUP_CONTROLLERS, (controller) => !cgroup[controller]);
@@ -83,8 +86,13 @@ export const lsm = (probe: HostProbe, info: EngineInfo): Check => {
       status === "pass"
         ? null
         : cannotLoad
-          ? "Alloco needs securityfs to load AppArmor profiles. Mount it, add it to /etc/fstab, then restart Alloco:\n`mount -t securityfs securityfs /sys/kernel/security`"
-          : "Install and enable AppArmor, then restart Alloco.",
+          ? [
+              {
+                text: "Alloco needs securityfs to load AppArmor profiles. Mount it, add it to /etc/fstab, then restart Alloco:",
+              },
+              { command: "mount -t securityfs securityfs /sys/kernel/security" },
+            ]
+          : [{ text: "Install and enable AppArmor, then restart Alloco." }],
   };
 };
 
@@ -106,7 +114,13 @@ export const hostFirewall = ({ forwardingRefused }: EngineInfo): Check => {
     title: "The host's firewall blocks servers",
     found: `A rule in the iptables FORWARD chain refuses all ${families} traffic before Alloco's rules`,
     effect: `Servers cannot reach the network over ${families}, and nobody can reach their published ports over ${families}.`,
-    fix: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain.\nTo keep refusing other traffic, set the chain's policy to DROP. With ufw:\n\`ufw default deny routed\``,
+    fix: [
+      {
+        text: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain.`,
+      },
+      { text: "To keep refusing other traffic, set the chain's policy to DROP. With ufw:" },
+      { command: "ufw default deny routed" },
+    ],
   };
 };
 
@@ -133,8 +147,16 @@ export const projectQuotas = (
     fix: active
       ? null
       : supported
-        ? "Fix the degraded Seccomp check so hard project quotas can be enabled safely."
-        : "Put the volumes directory on ext4 (-O project,quota, mounted prjquota) or XFS (pquota), kernel 5.14 or later.",
+        ? [
+            {
+              text: "Fix the degraded Seccomp check so hard project quotas can be enabled safely.",
+            },
+          ]
+        : [
+            {
+              text: "Put the volumes directory on ext4 (-O project,quota, mounted prjquota) or XFS (pquota), kernel 5.14 or later.",
+            },
+          ],
   };
 };
 
@@ -147,6 +169,7 @@ export const addressPool = (
   pool: AddressPool.Pool,
   routes: HostProbe["routes"],
   own: { readonly projectSubnets: ReadonlyArray<string>; readonly buildsBridge: string },
+  alloco = "alloco",
 ): Check => {
   const cidr = AddressPool.format(pool);
   const projects = new Set(own.projectSubnets);
@@ -187,9 +210,18 @@ export const addressPool = (
     )}`,
     effect: "A project whose subnet falls in the overlap cannot reach those addresses.",
     fix: Option.match(free, {
-      onNone: () => "Free a private /16 on this host, then give it to new projects.",
-      onSome: (found) =>
-        `Give new projects a free range. Existing projects keep their networks, and Alloco restarts.\nRun this on the host, with the --root, --name and --socket of this node, if it has any:\n\`alloco install --reconfigure --address-pool ${AddressPool.format(found)}\``,
+      onNone: () => [{ text: "Free a private /16 on this host, then give it to new projects." }],
+      onSome: (found) => [
+        {
+          text: "Give new projects a free range. Existing projects keep their networks, and Alloco restarts.",
+        },
+        {
+          text: "Run this on the host, with the --root, --name and --socket of this node, if it has any:",
+        },
+        {
+          command: `${alloco} install --reconfigure --address-pool ${AddressPool.format(found)}`,
+        },
+      ],
     }),
   };
 };
@@ -208,7 +240,7 @@ export const managedFiles = (
       title: "Secret files could not be checked",
       found: `${directory} could not be read: ${inMemory.failure.message}`,
       effect: "Where managed files outside volumes are kept could not be checked.",
-      fix: "Check that the node binds this directory.",
+      fix: [{ text: "Check that the node binds this directory." }],
     };
   }
   return inMemory.success
@@ -225,7 +257,11 @@ export const managedFiles = (
         title: "Secret files would be written to a disk",
         found: `${directory} is on a disk`,
         effect: "Servers cannot start if a managed file outside a volume contains a secret.",
-        fix: "Use a tmpfs mount for the managed directory on the host. Recreate the node container after changing its mounts.",
+        fix: [
+          {
+            text: "Use a tmpfs mount for the managed directory on the host. Recreate the node container after changing its mounts.",
+          },
+        ],
       };
 };
 
@@ -263,7 +299,7 @@ export const storageHeadroom = (
       title: "Disk space is unknown",
       found: "The filesystem of the volumes directory reports no size.",
       effect: "Alloco cannot tell when the disk is full.",
-      fix: "Check that the volumes directory exists and can be read.",
+      fix: [{ text: "Check that the volumes directory exists and can be read." }],
     };
   }
   const reserve = reserveOf(totalBytes);
@@ -288,7 +324,7 @@ export const storageHeadroom = (
     effect: low
       ? `Less than ${Bytes.format(reserve)} is free, so Alloco refuses backups and uploads. Image downloads, builds, logs and certificates may fail.`
       : "Images, build cache, logs and temporary backup files need room too. Volume limits do not cover them.",
-    fix: "Delete what nobody needs from the largest volumes, or grow the disk.",
+    fix: [{ text: "Delete what nobody needs from the largest volumes, or grow the disk." }],
     ...(uses === undefined
       ? {}
       : {

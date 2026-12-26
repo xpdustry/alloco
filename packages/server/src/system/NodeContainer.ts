@@ -10,6 +10,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
+import * as InstallSettings from "./InstallSettings.ts";
+
 type Check = Omit<Catalog.NodeHealthCheck, "ranAt">;
 
 export interface Problem {
@@ -52,16 +54,20 @@ export const NodeSelf = Context.Reference<Shape>("alloco/system/NodeSelf", {
   }),
 });
 
+/** The host's command for this installation, as a shell takes it. */
+export const HostCommand = Context.Reference<string>("alloco/system/HostCommand", {
+  defaultValue: () => "alloco",
+});
+
 /** What keeps containerd from starting a running node again after a crash or a reboot. */
-export const restartPolicyProblem = ({
-  name,
-  restartPolicy,
-  watched,
-}: Omit<Container, "id">): Option.Option<Problem> => {
-  const fix = `alloco node start ${name}`;
+export const restartPolicyProblem = (
+  { name, restartPolicy, watched }: Omit<Container, "id">,
+  alloco: string,
+): Option.Option<Problem> => {
+  const fix = `${alloco} node start ${InstallSettings.shellQuote(name)}`;
   if (restartPolicy !== "always") {
     return Option.some({
-      what: `Container ${name} uses restart policy \`${restartPolicy}\`. Set it to \`always\` for automatic recovery.`,
+      what: `Container ${name} uses restart policy ${restartPolicy}. Set it to always for automatic recovery.`,
       fix,
     });
   }
@@ -77,6 +83,7 @@ const RESTART = { id: "node-restart-policy", title: "Automatic restart" } as con
 
 export const restartPolicyCheck = (
   read: Result.Result<Option.Option<Container>, string>,
+  alloco: string,
 ): Option.Option<Check> => {
   if (Result.isFailure(read)) {
     return Option.some({
@@ -85,11 +92,11 @@ export const restartPolicyCheck = (
       title: "Automatic restart could not be checked",
       found: `Could not read the node's restart policy: ${read.failure}`,
       effect: "Automatic recovery after a crash or reboot could not be checked.",
-      fix: "Try again when containerd is available.",
+      fix: [{ text: "Try again when containerd is available." }],
     });
   }
   return Option.map(read.success, (container) =>
-    Option.match(restartPolicyProblem(container), {
+    Option.match(restartPolicyProblem(container, alloco), {
       onNone: (): Check => ({
         ...RESTART,
         status: "pass",
@@ -103,7 +110,7 @@ export const restartPolicyCheck = (
         title: "Alloco may not restart by itself",
         found: problem.what,
         effect: "Alloco may not restart after a crash or a reboot.",
-        fix: `Run this on the host:\n\`${problem.fix}\``,
+        fix: [{ text: "Run this on the host:" }, { command: problem.fix }],
       }),
     }),
   );
@@ -111,10 +118,17 @@ export const restartPolicyCheck = (
 
 const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 
+const STAGES = {
+  running: "is running",
+  rolling_back: "is rolling back",
+  awaiting_previous: "waits for the previous release",
+} as const;
+
 const UPDATE = { id: "last-update", title: "Last update or restart" } as const;
 
 export const lastUpdateCheck = (
   read: Result.Result<Option.Option<LastUpdate>, string>,
+  alloco: string,
 ): Option.Option<Check> => {
   if (Result.isFailure(read)) {
     return Option.some({
@@ -123,11 +137,14 @@ export const lastUpdateCheck = (
       title: "The update record cannot be read",
       found: `update.json is unreadable: ${read.failure}`,
       effect: "Updates and recovery are blocked until the update record can be read.",
-      fix: "See how to recover it, on the host:\n`alloco update status`",
+      fix: [
+        { text: "See how to recover it, on the host:" },
+        { command: `${alloco} update status` },
+      ],
     });
   }
   return Option.map(read.success, (update): Check => {
-    if (update.kind === "restart") return restartCheck(update);
+    if (update.kind === "restart") return restartCheck(update, alloco);
     switch (update.stage) {
       case "done":
         return {
@@ -144,7 +161,11 @@ export const lastUpdateCheck = (
           title: "The last update was rolled back",
           found: `The update to ${update.version} rolled back at ${iso(update.at)}: ${update.failure ?? "no reason recorded"}`,
           effect: "The previous release is running.",
-          fix: "Fix the reported problem, then retry the update.\nSee the details on the host:\n`alloco update status`",
+          fix: [
+            { text: "Fix the reported problem, then retry the update." },
+            { text: "See the details on the host:" },
+            { command: `${alloco} update status` },
+          ],
         };
       case "running":
       case "rolling_back":
@@ -153,16 +174,16 @@ export const lastUpdateCheck = (
           ...UPDATE,
           status: "report",
           title: "An update is not finished",
-          found: `Update to ${update.version}: ${update.stage.replace("_", " ")} since ${iso(update.at)}`,
+          found: `The update to ${update.version} ${STAGES[update.stage]}. Last change at ${iso(update.at)}.`,
           effect: "Scheduled backups are paused until the update finishes or rolls back.",
-          fix: "See the next step on the host:\n`alloco update status`",
+          fix: [{ text: "See the next step on the host:" }, { command: `${alloco} update status` }],
         };
     }
   });
 };
 
 /** A restart's record, worded as one: the release never changed. */
-const restartCheck = (restart: LastUpdate): Check => {
+const restartCheck = (restart: LastUpdate, alloco: string): Check => {
   switch (restart.stage) {
     case "done":
       return {
@@ -179,7 +200,11 @@ const restartCheck = (restart: LastUpdate): Check => {
         title: "The last restart was rolled back",
         found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
         effect: "Alloco runs as it did before the restart; saved settings still wait for one.",
-        fix: "Fix the reported problem in Node › System, then restart again.\nSee the details on the host:\n`alloco update status`",
+        fix: [
+          { text: "Fix the reported problem in Node › System, then restart again." },
+          { text: "See the details on the host:" },
+          { command: `${alloco} update status` },
+        ],
       };
     case "running":
     case "rolling_back":
@@ -188,9 +213,9 @@ const restartCheck = (restart: LastUpdate): Check => {
         ...UPDATE,
         status: "report",
         title: "A restart is not finished",
-        found: `Restart: ${restart.stage.replace("_", " ")} since ${iso(restart.at)}`,
+        found: `The restart ${STAGES[restart.stage]}. Last change at ${iso(restart.at)}.`,
         effect: "Scheduled backups are paused until the restart finishes or rolls back.",
-        fix: "See the next step on the host:\n`alloco update status`",
+        fix: [{ text: "See the next step on the host:" }, { command: `${alloco} update status` }],
       };
   }
 };

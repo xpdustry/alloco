@@ -7,7 +7,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
-import { NodeSelf } from "#system/NodeContainer.ts";
+import * as InstallSettings from "#system/InstallSettings.ts";
+import { HostCommand, NodeSelf } from "#system/NodeContainer.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 
 export const layer = (options: {
@@ -59,4 +60,11 @@ export const layer = (options: {
         ),
       };
     }),
-  ).pipe(Layer.provide(SelfContainers.layer({ socketPath: options.socketPath })));
+  ).pipe(
+    Layer.provide(SelfContainers.layer({ socketPath: options.socketPath })),
+    Layer.merge(
+      Option.isNone(options.nodeContainer)
+        ? Layer.empty
+        : Layer.succeed(HostCommand, InstallSettings.hostCommandOf(options.dataDir)),
+    ),
+  );

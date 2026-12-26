@@ -167,14 +167,18 @@ const handlers = {
       Arr.flatMap(over.volumes, (volume) => {
         const items: Array<Errors.Capacity> = [];
         if (volume.bytesUsed > volume.capBytes) {
-          items.push(overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk"));
+          items.push(
+            overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk", volume.name),
+          );
         }
         if (volume.inodesUsed > volume.inodesCap) {
-          items.push(overCap(volume.volumeId, volume.inodesUsed, volume.inodesCap, 0, "inodes"));
+          items.push(
+            overCap(volume.volumeId, volume.inodesUsed, volume.inodesCap, 0, "inodes", volume.name),
+          );
         }
         return items.length > 0
           ? items
-          : [overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk")];
+          : [overCap(volume.volumeId, volume.bytesUsed, volume.capBytes, 0, "disk", volume.name)];
       }),
     ),
   OperationNotRecoverable: (settledAlready) =>

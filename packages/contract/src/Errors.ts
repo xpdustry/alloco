@@ -141,6 +141,7 @@ const Amount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const Capacity = Schema.Struct({
   resource: Schema.Literals(["cpu", "memory", "disk", "inodes"]),
   volumeId: Schema.optionalKey(Ids.VolumeId),
+  volumeName: Schema.optionalKey(Schema.String),
   requested: Amount,
   available: Amount,
   limit: Amount,

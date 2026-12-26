@@ -138,7 +138,7 @@ const shortfall = (capacity: Errors.Capacity) => {
   ].map((value) => amountOf(capacity, value));
   return capacity.volumeId === undefined
     ? `${RESOURCES[capacity.resource]}: requires ${requested}, with ${available} of ${limit} available.`
-    : `A volume would use ${requested}, over its ${limit} limit.`;
+    : `${capacity.volumeName ?? "A volume"} would use ${requested}, over its ${limit} limit.`;
 };
 
 const waitOf = (seconds: number) => {
@@ -212,6 +212,7 @@ const nodeWords = (title: string, point: string): Words => ({
 
 const denial = (point: string): Words => ({
   ...words("You may not do this", [point]),
+  detail: null,
   denied: true,
 });
 

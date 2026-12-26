@@ -537,7 +537,7 @@ const StepRow = (
                     : "text-destructive-foreground",
                 )
                 .children(errorLines(error).what),
-              errorLines(error).rest.map((line) => h.p.key(line).children(line)),
+              errorLines(error).rest.map((line, index) => h.p.key(`${index}`).children(line)),
             ),
       step.hasLogs === true
         ? FoldPanel(h, {

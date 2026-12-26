@@ -1,4 +1,4 @@
-import { Catalog } from "@alloco/contract";
+import { Catalog, Printable } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -18,6 +18,7 @@ import type { NotFound } from "#store/StoreErrors.ts";
 import { healthCheckOf, WriteDb } from "#store/WriteDb.ts";
 
 import * as BackupChecks from "./BackupChecks.ts";
+import { HostCommand } from "./NodeContainer.ts";
 import * as OffsiteBackups from "./OffsiteBackups.ts";
 
 interface Shape {
@@ -62,8 +63,10 @@ export const unknownBecause = (
     : {
         ...check,
         status: "unknown",
-        found: `${why} Last result (${DateTime.formatIso(check.ranAt)}): ${check.found}`,
-        fix: check.fix ?? "Checks resume when the engine reconnects. Select Recheck to try now.",
+        found: `${why} Last result at ${DateTime.formatIso(check.ranAt)}: ${check.found}`,
+        fix: check.fix ?? [
+          { text: "Checks resume when the engine reconnects. Select Recheck to try now." },
+        ],
       };
 
 export const asOf = (
@@ -75,6 +78,25 @@ export const asOf = (
       ? unknownBecause(check, "This check is out of date.")
       : check,
   );
+
+/**
+ * A check may quote a server, a volume, a file or a remote service: none of them may steer the
+ * terminal it shows in, nor bring a command.
+ */
+export const printable = (check: Catalog.NodeHealthCheck): Catalog.NodeHealthCheck => ({
+  ...check,
+  title: Printable.escape(check.title),
+  found: Printable.escape(check.found),
+  effect: Printable.escape(check.effect),
+  fix:
+    check.fix === null
+      ? null
+      : Arr.map(check.fix, (step) => {
+          if ("text" in step) return { text: Printable.escape(step.text) };
+          const shown = Printable.escape(step.command);
+          return shown === step.command ? step : { text: shown };
+        }),
+});
 
 const ChecksJson = Catalog.NodeHealthCheck.pipe(Schema.Array, Schema.fromJsonString);
 const StoredRow = Schema.Struct({
@@ -91,6 +113,7 @@ const CommittedRow = Schema.Struct({ cpu_millis: Schema.Finite, memory_mib: Sche
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const writeDb = yield* WriteDb;
+  const alloco = yield* HostCommand;
 
   const stored = ReadSql.use((sql) =>
     Effect.all(
@@ -109,7 +132,12 @@ const make = Effect.gen(function* () {
         ...Option.match(row, {
           onNone: (): ReadonlyArray<Catalog.NodeHealthCheck> => [],
           onSome: (found) => [
-            BackupChecks.offsiteBackup(found.offsite !== null, found.offsite_backups_json, now),
+            BackupChecks.offsiteBackup(
+              found.offsite !== null,
+              found.offsite_backups_json,
+              now,
+              alloco,
+            ),
             BackupChecks.masterKeyBackup(found.master_key_backed_up_at, now),
             ...asOf(found.health_checks_json, now),
           ],
@@ -128,7 +156,7 @@ const make = Effect.gen(function* () {
         viewer.require("node.health.read", {}),
         // Read live SQLite integrity from `WriteDb` in memory rather than from a stored row.
         Effect.zipWith(stored, writeDb.integrity, (checks, integrity): Catalog.NodeHealthReport => {
-          const store = healthCheckOf(integrity);
+          const store = healthCheckOf(integrity, alloco);
           return { checks: store.status === "pass" ? [...checks, store] : [store, ...checks] };
         }),
       ),
@@ -161,7 +189,7 @@ const make = Effect.gen(function* () {
       ).pipe(
         Effect.map(([checks, integrity, held]): Summary => ({
           degraded: Arr.some(
-            [...checks, healthCheckOf(integrity)],
+            [...checks, healthCheckOf(integrity, alloco)],
             (check) => check.status === "degraded",
           ),
           checkedAt: Arr.isReadonlyArrayNonEmpty(checks)

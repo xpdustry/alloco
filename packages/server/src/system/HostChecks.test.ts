@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import * as AddressPool from "#catalog/AddressPool.ts";
 
 import { addressPool, storageHeadroom } from "./HostChecks.ts";
+import { stepsOf } from "./TestHealth.ts";
 
 const GiB = 1024 ** 3;
 
@@ -61,7 +62,7 @@ describe("storage headroom", () => {
   it("asks for the directory when the disk could not be read", () => {
     const check = storageHeadroom(disk(0, 0));
     assert.strictEqual(check.status, "degraded");
-    assert.include(check.fix, "volumes directory");
+    assert.include(stepsOf(check), "volumes directory");
     assert.isUndefined(check.storage);
   });
 });
@@ -73,10 +74,10 @@ describe("address pool", () => {
       { device: "eth0", destination: "0.0.0.0/0" },
       { device: "wg0", destination: "10.42.0.0/15" },
     ];
-    assert.include(
-      addressPool(AddressPool.DEFAULT, routes, own).fix,
-      "`alloco install --reconfigure --address-pool 10.45.0.0/16`",
-    );
+    const check = addressPool(AddressPool.DEFAULT, routes, own, "'/opt/my edge/bin/alloco'");
+    assert.deepInclude(check.fix ?? [], {
+      command: "'/opt/my edge/bin/alloco' install --reconfigure --address-pool 10.45.0.0/16",
+    });
   });
 
   it("finds a pool outside 10.0.0.0/8, or none", () => {

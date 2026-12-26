@@ -43,7 +43,10 @@ export interface Integrity {
   readonly checkedAt: number;
 }
 
-export const healthCheckOf = (integrity: Integrity): Catalog.NodeHealthCheck => ({
+export const healthCheckOf = (
+  integrity: Integrity,
+  alloco = "alloco",
+): Catalog.NodeHealthCheck => ({
   id: "store-integrity",
   status: integrity.sound ? "pass" : "degraded",
   title: integrity.sound ? "Database integrity" : "The database is damaged",
@@ -53,7 +56,14 @@ export const healthCheckOf = (integrity: Integrity): Catalog.NodeHealthCheck => 
     : "Reads may fail or return incorrect data. New system backups are blocked. Existing backups are preserved.",
   fix: integrity.sound
     ? null
-    : "On the host, run `alloco node stop`, then `alloco recover doctor`. It prints the command that restores the newest valid backup. Copy this first: the panel is gone while alloco is stopped.",
+    : [
+        {
+          text: "Run these on the host. Copy both first: the panel is gone while Alloco is stopped.",
+        },
+        { command: `${alloco} node stop` },
+        { command: `${alloco} recover doctor` },
+        { text: "The second prints the command that restores the newest valid backup." },
+      ],
   ranAt: DateTime.makeUnsafe(integrity.checkedAt),
 });
 

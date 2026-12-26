@@ -1307,7 +1307,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(restore.state, "failed");
         assert.include(
           restore.error ?? "",
-          `The restore was refused: dev: character devices are refused; nothing was changed`,
+          `The restore was refused: dev: character devices are refused\nNothing was changed.`,
         );
         yield* expectValue(statesOf([writer]), ["running"]);
         const safety = yield* TestAccess.select`SELECT state FROM backup WHERE kind = 'safety'`;
@@ -1773,7 +1773,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(over.state, "failed");
         assert.include(
           over.error ?? "",
-          "does not fit the volume: the entries take at least 2867200 bytes in 4096-byte blocks, more than the 2093056 bytes there is room for; nothing was changed",
+          "does not fit the volume: the entries take at least 2867200 bytes in 4096-byte blocks, more than the 2093056 bytes there is room for\nNothing was changed.",
         );
 
         yield* Ref.set(scene.script.restoreExit, AllocoWorker.EXIT_DISK_FULL);
@@ -2117,7 +2117,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const before = yield* backupRows;
       const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
       assert.strictEqual(restore.state, "failed", restore.error ?? "");
-      assert.match(restore.error ?? "", /(; nothing was changed| Nothing was changed\.)$/u);
+      assert.match(restore.error ?? "", /\nNothing was changed\.$/u);
       yield* expectValue(
         Ref.get(scene.script.restores),
         exit === "has its worker refuse the archive" ? 1 : 0,

@@ -1,5 +1,6 @@
 import { type Access, Bytes, type Catalog, type Ids } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -17,7 +18,6 @@ import { ReplaceView } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Card } from "../ui/Card.ts";
-import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { FoldContent, Folding } from "../ui/Fold.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
@@ -104,36 +104,34 @@ const FoldRow = <const T extends View.Children<Message>, const C extends View.Ch
 
 const MOMENT = /(?: (?:at|on))? (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/u;
 
-/** The node writes a moment in ISO 8601. */
+/** The node writes a moment in ISO 8601. What it quotes may only look like one. */
 const withMoments = (h: Html.H<Message>, text: string) =>
-  text
-    .split(MOMENT)
-    .map((part, index) =>
-      index % 2 === 0
-        ? part
-        : h.span
-            .key(`${index}`)
-            .children(
-              " ",
-              RelativeTime(h, { key: `${index}`, props: { at: DateTime.makeUnsafe(part) } }),
-            ),
-    );
-
-/** One line for each step, and one of its own for each command, which the node quotes in backticks. */
-const Steps = (h: Html.H<Message>, fix: string) =>
-  h.div.class("flex flex-col items-start gap-1.5 text-sm").children(
-    fix
-      .split(/\n|(`[^`]+`)/u)
-      .filter((part) => part !== undefined && part.trim() !== "")
-      .map((part, index) =>
-        part.startsWith("`")
-          ? CopyValue(h, {
-              key: `${index}`,
-              props: { text: part.slice(1, -1), what: "Command", long: "wrap" },
-            })
-          : h.p.key(`${index}`).children(part.trim()),
-      ),
+  text.split(MOMENT).map((part, index) =>
+    index % 2 === 0
+      ? part
+      : h.span.key(`${index}`).children(
+          " ",
+          Option.match(DateTime.make(part), {
+            onNone: () => part,
+            onSome: (at) => RelativeTime(h, { key: `${index}`, props: { at } }),
+          }),
+        ),
   );
+
+const Steps = (h: Html.H<Message>, steps: ReadonlyArray<Catalog.HealthStep>) =>
+  h.div.class("copy-room flex flex-col items-start gap-1.5 text-sm").children(
+    steps.map((step, index) =>
+      "command" in step
+        ? CopyValue(h, {
+            key: `${index}`,
+            props: { text: step.command, what: "Command", long: "wrap" },
+          })
+        : h.p.key(`${index}`).children(step.text),
+    ),
+  );
+
+/** What two lines of a phone hold. A longer finding stands whole below, where it can be selected. */
+const PREVIEW_CHARS = 100;
 
 const ProblemRow = (
   h: Html.H<Message>,
@@ -155,7 +153,7 @@ const ProblemRow = (
         .children(
           h.span.class("font-medium wrap-anywhere").children(title),
           h.span
-            .class(cn("text-xs wrap-anywhere text-muted-foreground", !open && "line-clamp-2"))
+            .class("line-clamp-2 text-xs wrap-anywhere text-muted-foreground")
             .children(withMoments(h, found)),
         ),
       storage === undefined
@@ -168,6 +166,7 @@ const ProblemRow = (
     ],
     children: [
       h.div.class("flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 wrap-anywhere sm:pl-11").children(
+        found.length > PREVIEW_CHARS ? h.p.class("text-sm").children(withMoments(h, found)) : null,
         fix === null ? null : Steps(h, fix),
         SYNCED.has(id)
           ? h.div.children(SyncGatewayButton(h, { key: "sync", props: { size: "sm" } }))

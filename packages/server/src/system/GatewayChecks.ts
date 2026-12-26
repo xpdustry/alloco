@@ -43,7 +43,9 @@ export const gatewayPorts = (
       title,
       found: "Other gateways could not be checked.",
       effect: "Another gateway may be serving these ports.",
-      fix: "Check that containerd can read the containers on this host, then try again.",
+      fix: [
+        { text: "Check that containerd can read the containers on this host, then try again." },
+      ],
     };
   }
   const [first] = foreign;
@@ -62,8 +64,12 @@ export const gatewayPorts = (
       effect: `Another gateway may be serving ports ${both}. Alloco cannot configure or remove it.`,
       fix:
         named.length > 0
-          ? `It belongs to another installation. If nobody needs it, stop it with that installation's own command, or remove container ${Arr.join(named, ", ")} from containerd.`
-          : "Stop the other gateway before starting this node's gateway.",
+          ? [
+              {
+                text: `It belongs to another installation. If nobody needs it, stop it with that installation's own command, or remove container ${Arr.join(named, ", ")} from containerd.`,
+              },
+            ]
+          : [{ text: "Stop the other gateway before starting this node's gateway." }],
     };
   }
   if (free || serving) {
@@ -82,7 +88,10 @@ export const gatewayPorts = (
     title: "Another program uses the gateway's ports",
     found: `${taken} in use, and Alloco's gateway is not serving`,
     effect: "No domain can be reached.",
-    fix: "Stop the program that uses the port, then sync the gateway. Find it on the host:\n`ss -ltnp`",
+    fix: [
+      { text: "Stop the program that uses the port, then sync the gateway. Find it on the host:" },
+      { command: "ss -ltnp" },
+    ],
   };
 };
 
@@ -96,7 +105,11 @@ export const gatewayOverlay = (overlay: OverlayStatus): Check => {
         title: "Gateway overlay is not applied",
         found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
         effect: "Custom overlay handlers are not running on any domain.",
-        fix: `Fix or remove ${OVERLAY_FILE} in Alloco's data directory (/srv/alloco/data by default). Then sync the gateway to apply it at once.`,
+        fix: [
+          {
+            text: `Fix or remove ${OVERLAY_FILE} in Alloco's data directory (/srv/alloco/data by default). Then sync the gateway to apply it at once.`,
+          },
+        ],
       };
     case "applied":
       return {

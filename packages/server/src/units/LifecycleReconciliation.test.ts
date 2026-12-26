@@ -61,6 +61,7 @@ import { MetricsLoop } from "#system/MetricsLoop.ts";
 import { asOf, NodeHealth, PROBE_EVERY_MS, STALE_AFTER_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { parseSeccompGuardOutput, seccomp, SECCOMP_GUARD_OK_LINE } from "#system/SeccompGuard.ts";
+import { stepsOf } from "#system/TestHealth.ts";
 
 import { EnginePhase } from "./EnginePhase.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
@@ -205,7 +206,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const found = report.checks.find((check) => check.id === "lost-volumes");
       assert.strictEqual(found?.status, "degraded");
       assert.strictEqual(found?.found, "Alloco cannot find the files of lost.");
-      assert.include(found?.fix ?? "", `\n\`${lost.directory}\`\n`);
+      assert.deepInclude(found?.fix ?? [], { text: `lost: ${lost.directory}` });
       const again = yield* Effect.flip(
         engine.inspectVolume(objectName(engine.installation, lost.id)),
       );
@@ -608,13 +609,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       });
       const info = yield* engine.info;
       const fixOf = (kind: "apparmor" | "none", applied: "apparmor" | "none") =>
-        lsm({ ...found, lsm: { kind, detail: "" } }, { ...info, lsm: applied }).fix;
-      assert.isNull(fixOf("apparmor", "apparmor"));
+        lsm({ ...found, lsm: { kind, detail: "" } }, { ...info, lsm: applied });
+      assert.isNull(fixOf("apparmor", "apparmor").fix);
       assert.include(
-        fixOf("apparmor", "none") ?? "",
+        stepsOf(fixOf("apparmor", "none")),
         "mount -t securityfs securityfs /sys/kernel/security",
       );
-      assert.include(fixOf("none", "none") ?? "", "Install and enable AppArmor");
+      assert.include(stepsOf(fixOf("none", "none")), "Install and enable AppArmor");
     }),
   );
 
@@ -707,10 +708,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       );
       assert.strictEqual(reported?.status, "degraded");
       assert.include(reported?.found ?? "", "copied");
-      assert.include(reported?.fix ?? "", `${nested.directory}/world`);
+      assert.include(stepsOf(reported), `${nested.directory}/world`);
       assert.notInclude(reported?.found ?? "", "intact");
       assert.notInclude(reported?.found ?? "", "deleted");
-      assert.include(reported?.fix ?? "", "\n`chattr -R -p ");
+      assert.include(stepsOf(reported), "\nchattr -R -p ");
     }),
   );
 
@@ -916,7 +917,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     const disk = managedFiles("/srv/alloco/managed", Result.succeed(false));
     assert.strictEqual(disk.status, "degraded");
     assert.include(disk.effect, "cannot start");
-    assert.include(disk.fix ?? "", "tmpfs");
+    assert.include(stepsOf(disk), "tmpfs");
     const unread = managedFiles(at, Result.fail({ message: "ENOENT" }));
     assert.deepInclude(unread, { status: "report", found: `${at} could not be read: ENOENT` });
   });

@@ -182,17 +182,21 @@ export const heldGatewayCheck = (
   if (container.restartsHeldSince === null) return [];
   const silent =
     sync.unreachableSince === null
-      ? ""
-      : ` since ${DateTime.formatIso(DateTime.makeUnsafe(sync.unreachableSince))}`;
+      ? "does not answer"
+      : `stopped answering at ${DateTime.formatIso(DateTime.makeUnsafe(sync.unreachableSince))}`;
   return [
     {
       id: "gateway-admin",
       status: "degraded",
       title: "The gateway does not answer",
-      found: `The gateway's admin socket has answered nothing${silent}. alloco restarted the gateway ${MAX_ADMIN_RESTARTS} times in a row, then stopped at ${DateTime.formatIso(container.restartsHeldSince)}.`,
+      found: `The gateway's admin socket ${silent}. Alloco restarted the gateway ${MAX_ADMIN_RESTARTS} times in a row, then stopped at ${DateTime.formatIso(container.restartsHeldSince)}.`,
       effect:
         "The gateway keeps serving its last configuration, but new domains and route changes wait until it answers.",
-      fix: "Read the gateway's log on the host, then sync the gateway to restart it and try again.",
+      fix: [
+        {
+          text: "Read the gateway's log on the host, then sync the gateway to restart it and try again.",
+        },
+      ],
       ranAt: DateTime.makeUnsafe(observedAt),
     },
   ];
@@ -254,7 +258,11 @@ const asHealthCheck = (
       : "Affected work is blocked. Updates would roll back.",
     fix: ready
       ? null
-      : "Read alloco's log under Node › Logs and fix the failing service. This check updates on its own.",
+      : [
+          {
+            text: "Read Alloco's log under Node › Logs and fix the failing service. This check updates on its own.",
+          },
+        ],
     ranAt: DateTime.makeUnsafe(observedAt),
   };
 };

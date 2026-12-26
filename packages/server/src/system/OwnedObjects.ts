@@ -1,3 +1,4 @@
+import { Printable } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { ContainerSummary } from "@alloco/runtime/engine/EngineTypes.ts";
 import { type Kind, Label, type Labels } from "@alloco/runtime/engine/Labels.ts";
@@ -53,8 +54,12 @@ const KnownRow = Schema.Struct({ owner: Schema.String, id: Schema.String });
 
 const ORPHANS_NAMED = 10;
 
-const BY_HAND =
-  "Look at each one on the host, and remove those that nobody needs. Take off the containerd.io/restart.status label first, or containerd starts them again.\n`ctr -n alloco containers ls`";
+const LIST = { command: "ctr -n alloco containers ls" };
+
+/** Without its label off, containerd starts a removed container again. */
+const REMOVE = {
+  text: "Look at each one on the host, and remove those that nobody needs. Take off a container's containerd.io/restart.status label first, or containerd starts it again.",
+};
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -70,7 +75,7 @@ export const orphanedObjects = (
       title: "Containers and volumes could not be listed",
       found: "the engine did not list Alloco's containers and volumes",
       effect: "Containers and volumes the database no longer knows cannot be found.",
-      fix: "Check again once the engine answers.",
+      fix: [{ text: "Check again once the engine answers." }],
     };
   }
   if (orphans.value.length === 0) {
@@ -97,9 +102,17 @@ export const orphanedObjects = (
       " and ",
     )} the database does not know: ${Arr.join(names, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
     effect: "They keep their disk, memory and ports. Alloco does not touch them.",
-    fix: `They are usually left over from a restored backup or a rolled back update.\n${BY_HAND}`,
+    fix: [
+      { text: "They are usually left over from a restored backup or a rolled back update." },
+      ...(containers === 0
+        ? [{ text: "Look at each volume on the host, and remove those that nobody needs." }]
+        : [REMOVE, LIST]),
+    ],
   };
 };
+
+const serverOf = ({ labels }: ContainerSummary) =>
+  labels[Label.unitName] ?? labels[Label.unit] ?? "a server";
 
 /** Reports unit-labeled containers that are not the unit's server (`UnitContainer.holdingOf`; advisory only). */
 export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummary>>): Check => {
@@ -111,7 +124,7 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummar
       title: "Server containers could not be listed",
       found: "the engine did not list Alloco's server containers",
       effect: "A copy of a server running beside it cannot be found.",
-      fix: "Check again once the engine answers.",
+      fix: [{ text: "Check again once the engine answers." }],
     };
   }
   if (strays.value.length === 0) {
@@ -123,18 +136,28 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummar
       fix: null,
     };
   }
+  const shown = Arr.take(strays.value, ORPHANS_NAMED);
   const named = Arr.map(
-    Arr.take(strays.value, ORPHANS_NAMED),
-    (container) => `${container.name}, which is ${container.state}`,
+    shown,
+    (container) =>
+      `${container.name}, a copy of ${serverOf(container)}, which is ${container.state}`,
   );
   const more = strays.value.length - named.length;
   return {
     ...base,
     status: "report",
     title: "Someone started a second copy of a server",
-    found: `Alloco did not start ${Arr.join(named, "; ")}${more > 0 ? `, and ${more} more` : ""}.`,
+    found: `A second copy can damage the server's files. Alloco did not start ${Arr.join(named, "; ")}${more > 0 ? `, and ${more} more` : ""}.`,
     effect: "Backups, restores and file changes are refused on the volumes they use.",
-    fix: `Keep the container that is the server.\n${BY_HAND}`,
+    fix: [
+      { text: "Stop the copy first, and keep the container that is the server." },
+      ...Arr.map(shown, ({ id, name }) => ({
+        text: `${Printable.escape(name)} is container ${id}.`,
+      })),
+      ...(more > 0 ? [{ text: `And ${more} more.` }] : []),
+      REMOVE,
+      LIST,
+    ],
   };
 };
 

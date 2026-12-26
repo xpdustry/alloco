@@ -240,7 +240,8 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
         const verdict = yield* quotaGuard.firstVerdict;
         if (Option.isNone(verdict)) {
           return yield* StepFailed.make({
-            reason: "The disk limit could not be set yet\nRetry once Node › Health has run.",
+            reason: "The disk limit could not be set yet",
+            rest: ["Retry once Node › Health has run."],
           });
         }
         const quota =
@@ -301,7 +302,8 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
 
   const leftBehind = (path: string) =>
     StepFailed.make({
-      reason: `The volume holds only a part of the image's files\nThe image no longer has ${path}. Delete the volume and create it again.`,
+      reason: "The volume holds only a part of the image's files",
+      rest: [`The image no longer has ${path}. Delete the volume and create it again.`],
     });
 
   /**

@@ -69,7 +69,7 @@ import {
   managedFiles,
   storageHeadroom,
 } from "./HostChecks.ts";
-import { lastUpdateCheck, NodeSelf, restartPolicyCheck } from "./NodeContainer.ts";
+import { HostCommand, lastUpdateCheck, NodeSelf, restartPolicyCheck } from "./NodeContainer.ts";
 import { PROBE_EVERY_MS, unknownBecause } from "./NodeHealth.ts";
 import { type Claimed, orphanedObjects, strayServers, makeOwnedObjects } from "./OwnedObjects.ts";
 import { type SeccompGuardVerdict, seccomp, makeSeccompGuard } from "./SeccompGuard.ts";
@@ -119,9 +119,13 @@ const recoveryCheck = (reason: string): Check => ({
   id: "engine-recovery",
   title: "Servers wait for the container engine",
   status: "degraded",
-  found: `alloco could not record its volumes again after the engine came back: ${reason}`,
+  found: `Alloco could not record its volumes again after the engine came back: ${reason}`,
   effect: "Servers do not start, and changes that need the engine are refused, until it does.",
-  fix: "alloco tries again every few seconds. If this stays, check that containerd answers and that the volumes directory is readable.",
+  fix: [
+    {
+      text: "Alloco tries again every few seconds. If this stays, check that containerd answers and that the volumes directory is readable.",
+    },
+  ],
 });
 
 const findLostOrNone = (engine: EngineShape, readDb: ReadDb["Service"]) =>
@@ -154,6 +158,7 @@ interface Found {
   readonly escaped: Option.Option<ReadonlyArray<Escaped>>;
   readonly uses: Uses | undefined;
   readonly self: ReadonlyArray<Check>;
+  readonly alloco: string;
 }
 
 const checksOf = (
@@ -178,6 +183,7 @@ const checksOf = (
     escaped,
     uses,
     self,
+    alloco,
   }: Found,
   ranAt: DateTime.Utc,
 ): ReadonlyArray<Catalog.NodeHealthCheck> => {
@@ -191,7 +197,7 @@ const checksOf = (
     gatewayPorts(probe, ports, serving, foreignGateways),
     gatewayOverlay(overlay),
     hostFirewall(info),
-    addressPool(pool, probe.routes, { projectSubnets, buildsBridge }),
+    addressPool(pool, probe.routes, { projectSubnets, buildsBridge }, alloco),
     storageHeadroom(probe, uses),
     organisationBudgets(budgets, {
       cpuMillis: info.ncpu * 1000,
@@ -282,12 +288,13 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     }
     const quotaVerdict = yield* quotaGuard.verdict;
     const nodeSelf = yield* NodeSelf;
+    const alloco = yield* HostCommand;
     const container = yield* Effect.result(nodeSelf.container);
     const lastUpdate = yield* Effect.result(nodeSelf.lastUpdate);
     const managedInMemory = yield* Effect.result(host.inMemory(managedDir));
     const failedRecovery = yield* Ref.get(recovery);
     const self = [
-      ...Arr.getSomes([restartPolicyCheck(container), lastUpdateCheck(lastUpdate)]),
+      ...Arr.getSomes([restartPolicyCheck(container, alloco), lastUpdateCheck(lastUpdate, alloco)]),
       managedFiles(managedDir, managedInMemory),
       ...Option.toArray(Option.map(failedRecovery, recoveryCheck)),
     ];
@@ -313,6 +320,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         escaped,
         uses,
         self,
+        alloco,
       },
       DateTime.makeUnsafe(now),
     );

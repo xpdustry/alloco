@@ -150,19 +150,24 @@ export const OverLimit = {
 
 export class FilesOverDiskLimit extends Schema.TaggedError<FilesOverDiskLimit>()(
   "FilesOverDiskLimit",
-  { volumeId: Schema.String, ...OverLimit },
+  {
+    volumeId: Schema.String,
+    volumeName: Schema.optionalKey(Schema.String),
+    ...OverLimit,
+  },
 ) {
   override get message() {
     if (this.unmeasured !== undefined) return unmeasuredMessage(this.unmeasured);
+    const volume = this.volumeName ?? "The volume";
     if (
       this.resource === "inodes" &&
       this.inodesUsed !== undefined &&
       this.incomingInodes !== undefined &&
       this.inodesCap !== undefined
     ) {
-      return `The volume has no room for ${this.incomingInodes} more files: it has ${this.inodesUsed} of ${this.inodesCap}. Remove files or raise its limit.`;
+      return `${volume} has no room for ${this.incomingInodes} more files: it has ${this.inodesUsed} of ${this.inodesCap}. Remove files or raise its limit.`;
     }
-    return `The volume has no room for ${Bytes.format(this.incomingBytes)} more: it uses ${Bytes.format(this.bytesUsed)} of ${Bytes.format(this.capBytes)}. Remove files or raise its limit.`;
+    return `${volume} has no room for ${Bytes.format(this.incomingBytes)} more: it uses ${Bytes.format(this.bytesUsed)} of ${Bytes.format(this.capBytes)}. Remove files or raise its limit.`;
   }
 }
 

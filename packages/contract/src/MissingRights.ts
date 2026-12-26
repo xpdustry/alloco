@@ -83,7 +83,11 @@ export const plain = (rights: ReadonlyArray<MissingRight>): string =>
 
 /** What a person in the panel does about `rights`: `Ask an admin for “A” and “B” on the project.` */
 export const request = (rights: ReadonlyArray<MissingRight>): string =>
-  rights.length === 0 ? "" : `Ask an admin for ${plainly(rights)}.`;
+  rights.some(({ kind }) => kind === "person")
+    ? "Sign in as a person to do this."
+    : rights.length === 0
+      ? ""
+      : `Ask an admin for ${plainly(rights)}.`;
 
 const holderOf = (permission: PermissionId): string =>
   `someone who holds “${permissionOf(permission).label}”`;

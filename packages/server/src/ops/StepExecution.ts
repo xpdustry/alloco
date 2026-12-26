@@ -16,7 +16,13 @@ import type { StoreFailure } from "#store/StoreErrors.ts";
 
 import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
-import { StepCancelled, StepFailed, StepRefused, UnknownStepTag } from "./OperationErrors.ts";
+import {
+  recordedText,
+  StepCancelled,
+  StepFailed,
+  StepRefused,
+  UnknownStepTag,
+} from "./OperationErrors.ts";
 import { endDecided, type OperationTransitions } from "./OperationTransitions.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
 
@@ -199,7 +205,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     yield* transition(operationId, (now) =>
       Effect.andThen(
         Journal.setStepState(operationId, stepIdx, "needs_attention", now),
-        Journal.setOperationState(operationId, "needs_attention", error.message, now),
+        Journal.setOperationState(operationId, "needs_attention", recordedText(error), now),
       ),
     );
     yield* cleanup(operationId, stepIdx, "attention");
@@ -264,7 +270,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
         if (isStepCancelled(error)) {
           return Effect.andThen(
             Journal.setStepState(operationId, stepIdx, "cancelled", now),
-            Journal.setOperationState(operationId, "running", error.message, now),
+            Journal.setOperationState(operationId, "running", recordedText(error), now),
           );
         }
         return isStepRefused(error) ||
@@ -272,13 +278,13 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
           ? Journal.markStepFailed(
               operationId,
               stepIdx,
-              error.message,
+              recordedText(error),
               now,
               isStepRefused(error) ? error.problem : undefined,
             )
           : Effect.andThen(
               Journal.setStepState(operationId, stepIdx, "needs_attention", now),
-              Journal.setOperationState(operationId, "needs_attention", error.message, now),
+              Journal.setOperationState(operationId, "needs_attention", recordedText(error), now),
             );
       }),
     );

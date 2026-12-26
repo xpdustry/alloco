@@ -15,6 +15,7 @@ import * as Migration0038 from "./migrations/0038_unit_source.ts";
 import * as Migration0039 from "./migrations/0039_backups_elsewhere.ts";
 import * as Migration0040 from "./migrations/0040_unsaved_backups.ts";
 import * as Migration0041 from "./migrations/0041_interrupted_write.ts";
+import * as Migration0042 from "./migrations/0042_readable_checks.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -33,6 +34,7 @@ const MIGRATIONS = {
   "0039_backups_elsewhere": Migration0039.migration,
   "0040_unsaved_backups": Migration0040.migration,
   "0041_interrupted_write": Migration0041.migration,
+  "0042_readable_checks": Migration0042.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

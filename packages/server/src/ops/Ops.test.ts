@@ -621,7 +621,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           const stopped = yield* operationRunner.awaitOperation(id);
           assert.strictEqual(stopped.state, "needs_attention");
           assert.deepStrictEqual(stepStates(stopped), ["failed"]);
-          assert.include(stopped.error ?? "", "copy fails; the operation's driver failed");
+          assert.include(stopped.error ?? "", "copy fails\nthe operation's driver failed");
           yield* expect(held, [Locks.unitLock(paper)]);
           yield* expect(
             TestAccess.refusal(operationRunner.recover(admin, id, "retry")),
@@ -1790,7 +1790,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const id = yield* submit(admin, lobby, ["stuck"]);
             const stopped = yield* operationRunner.awaitOperation(id);
             assert.strictEqual(stopped.state, "needs_attention");
-            assert.strictEqual(stopped.error, "stuck; abandon cleanup failed for step stuck");
+            assert.strictEqual(stopped.error, "stuck\nabandon cleanup failed for step stuck");
             yield* expect(held, [Locks.unitLock(lobby)]);
             const abandoned = yield* operationRunner.recover(admin, id, "abandon");
             assert.strictEqual(abandoned.state, "needs_attention");

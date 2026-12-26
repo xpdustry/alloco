@@ -354,7 +354,10 @@ const layoutAround = (dataDir: string) => layoutOf(dataDir.slice(0, dataDir.last
 export const binDirOf = (dataDir: string) => layoutAround(dataDir).binDir;
 
 /** The host's `alloco`, which knows its node without flags and may not be on the PATH. */
-export const binaryOf = (dataDir: string) => layoutAround(dataDir).binary;
+const binaryOf = (dataDir: string) => layoutAround(dataDir).binary;
+
+/** `binaryOf` as a shell takes it. */
+export const hostCommandOf = (dataDir: string) => shellQuote(binaryOf(dataDir));
 
 /** Formats copy-pasteable operator commands for accessing, updating, and recovering the node. */
 export const closingWords = (
