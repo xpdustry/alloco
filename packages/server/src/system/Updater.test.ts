@@ -233,6 +233,20 @@ describe("Updater", () => {
       yield* fs.writeFileString(`${node.dataDir}/update.json`, "{");
       const unsettled4 = yield* UpdateRecord.unsettled(node.dataDir);
       assert.isTrue(unsettled4);
+      const broken = yield* Effect.flip(UpdateRecord.read(node.dataDir));
+      assert.include(broken.message, "repair or remove it by hand");
+      const host = yield* Host;
+      const down = yield* Effect.flip(UpdateRecord.read(node.dataDir)).pipe(
+        Effect.provideService(
+          Host,
+          Host.of({
+            ...host,
+            readFile: (path) => HostFsError.make({ operation: "read", path, detail: "EIO" }),
+          }),
+        ),
+      );
+      assert.include(down.message, UpdateRecord.DISK_ADVICE);
+      assert.notInclude(down.message, "by hand");
     }).pipe(Effect.provide(world)),
   );
 

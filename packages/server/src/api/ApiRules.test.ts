@@ -4,19 +4,24 @@
  * come in (who may not see, then who may not act, then the engine), and what a problem says.
  */
 import { Access, type Api, Errors } from "@alloco/contract";
+import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import type { HttpApiEndpoint } from "effect/http-api";
 import * as Layer from "effect/Layer";
+import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
+import { Authenticator } from "#access/Authenticator.ts";
 import { FilesOverDiskLimit } from "#storage/StorageErrors.ts";
-import { StoreError } from "#store/StoreErrors.ts";
+import { fromSqlError, isDiskFailure, StoreError } from "#store/StoreErrors.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { DISK_FAILED } from "#system/SelfUpdate.ts";
 import { LoginThrottled, SystemBackupFailed } from "#system/SystemErrors.ts";
 import * as TestSystem from "#system/TestSystem.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import { MEDIA_POLICY, normalizeProblem } from "./HttpSecurity.ts";
 import { type ProblemOf, problems } from "./ProblemMap.ts";
@@ -137,6 +142,21 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
   );
 });
 
+/** A store below which the disk fails, as SQLite says it, for whoever signs in with a token. */
+const brokenDisk = Layer.effect(
+  Authenticator,
+  Effect.map(Authenticator, (authenticator) =>
+    Authenticator.of({
+      ...authenticator,
+      authenticateBearer: () =>
+        StoreError.make({
+          operation: "read",
+          cause: Object.assign(new Error("disk I/O error"), { errno: 266 }),
+        }),
+    }),
+  ),
+);
+
 describe("api problems", () => {
   it.effect("answers a failed system backup with its reason, not a bare outage", () =>
     Effect.gen(function* () {
@@ -190,6 +210,36 @@ describe("api problems", () => {
       const exit = yield* Effect.exit(problems(Effect.fail(fault)));
       assert.isTrue(Exit.isFailure(exit) && exit.cause.reasons.every((r) => r._tag === "Die"));
     }),
+  );
+
+  it.effect("says that the disk failed, and logs why, when the login check cannot read it", () =>
+    TestLifecycle.world(() =>
+      Effect.gen(function* () {
+        const domain = brokenDisk.pipe(Layer.provideMerge(TestSystem.layer()));
+        const { send, logged } = yield* harnessOf(routes, domain);
+        const sent = yield* send("/v1/system/update", {
+          headers: { authorization: "Bearer alo_x" },
+        });
+        assert.strictEqual(sent.status, 503);
+        assert.deepInclude(sent.json, { service: "node", detail: DISK_FAILED });
+        const lines = yield* logged;
+        const failed = lines.filter((line) => line.includes('"http.failed"'));
+        assert.lengthOf(failed, 1);
+        assert.include(failed[0], "disk I/O error");
+      }),
+    ).pipe(Effect.provide(TestStore.platform)),
+  );
+
+  it.effect("tells a disk failure from any other, whatever wraps it", () =>
+    Effect.gen(function* () {
+      const nowhere = yield* SqliteClient.make({
+        filename: "/nonexistent/a.db",
+        readonly: true,
+      }).pipe(Effect.mapError(fromSqlError("open")), Effect.flip);
+      assert.isTrue(nowhere._tag === "StoreError" && isDiskFailure(nowhere), nowhere._tag);
+      const query = StoreError.make({ operation: "read", cause: new Error("no such table: a") });
+      assert.isFalse(isDiskFailure(query));
+    }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
   );
 
   it.effect("names a refusal's text, never a fault's", () =>

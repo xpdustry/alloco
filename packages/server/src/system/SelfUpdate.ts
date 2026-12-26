@@ -26,6 +26,7 @@ import type { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type { Forbidden } from "#access/AccessErrors.ts";
@@ -63,8 +64,12 @@ export interface Options {
 
 type Failure = UpdaterUnavailable | StoreFailure;
 
-/** What has not settled: an update, a restart, or a record no one can read to tell. */
-export type Settling = "update" | "restart" | "unreadable";
+/** What has not settled: an update, a restart, a record no one can read to tell, or a disk that does not give it. */
+export type Settling = "update" | "restart" | "unreadable" | "disk";
+
+/** How to recover a node whose data disk failed: its files may all be whole. */
+export const DISK_FAILED =
+  "The data disk cannot be read. Check it and reboot the host. If an update was under way, run `alloco update resume` after that.";
 
 /** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
@@ -224,11 +229,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
 
   const updater = containers.inspect(UPDATER_NAME).pipe(Effect.mapError(engineDown));
 
-  const record = (dir: string) =>
-    UpdateRecord.read(dir).pipe(
-      Effect.provideService(Host, host),
-      Effect.mapError((error) => UpdaterUnavailable.make({ detail: error.message })),
-    );
+  const record = (dir: string) => Effect.provideService(UpdateRecord.read(dir), Host, host);
 
   const isSettled = (dir: string, last: UpdateRecord.UpdateRecord) =>
     Effect.provideService(UpdateRecord.isSettled(dir, last), Host, host);
@@ -245,20 +246,23 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
 
   const settling: Shape["settling"] = unfinished.pipe(
     Effect.map(Option.map((last): Settling => last.kind ?? "update")),
-    Effect.orElseSucceed(() => Option.some<Settling>("unreadable")),
+    Effect.catch((error) =>
+      Effect.succeedSome<Settling>(error.isDiskError ? "disk" : "unreadable"),
+    ),
   );
 
   const statusNow = Effect.gen(function* () {
     const settings = yield* launch;
     const read =
       dataDir === undefined
-        ? Option.some(Option.none<UpdateRecord.UpdateRecord>())
-        : yield* Effect.option(record(dataDir));
-    const unreadable = Option.isNone(read);
-    const last = Option.flatten(read);
+        ? Result.succeed(Option.none<UpdateRecord.UpdateRecord>())
+        : yield* Effect.result(record(dataDir));
+    const last = Result.getOrElse(read, () => Option.none());
     const reason = yield* Effect.gen(function* () {
       if (typeof settings === "string") return settings;
-      if (unreadable) return UNREADABLE_RECORD;
+      if (Result.isFailure(read)) {
+        return read.failure.isDiskError ? DISK_FAILED : UNREADABLE_RECORD;
+      }
       const node = yield* containers.inspect(settings.name);
       if (Option.isNone(node) || !node.value.running) {
         return `Container ${settings.name} is not running, so the updater cannot replace it.`;
@@ -354,7 +358,9 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
         `The updater (container ${UPDATER_NAME}) is already running.`,
       );
     }
-    const last = yield* unfinished;
+    const last = yield* unfinished.pipe(
+      Effect.mapError((error) => UpdaterUnavailable.make({ detail: error.message })),
+    );
     if (Option.isSome(last)) {
       return yield* conflict("update_in_progress")(
         "An earlier update was interrupted before it finished. Run `alloco update resume` on the host to finish it.",

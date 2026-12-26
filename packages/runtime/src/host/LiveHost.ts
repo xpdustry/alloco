@@ -42,6 +42,8 @@ import * as PathGuard from "./PathGuard.ts";
 import * as ProjectQuota from "./ProjectQuota.ts";
 
 export interface Options {
+  /** Runs before each fsync of a write, for a test that breaks the disk there. */
+  readonly beforeSync?: () => void;
   /** Root prefix for `/proc`, `/sys`, and `/dev` (overridden by fixture tests). */
   readonly root?: string;
   /** How long a soft-quota disk usage walk is reused when its caller names no age (60 s). */
@@ -226,6 +228,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
 
   const syncFd = (operation: string, target: string, fd: number) =>
     onFd<void>(operation, target, (done) => {
+      options?.beforeSync?.();
       NodeFS.fsync(fd, (error) => done(error, undefined));
     });
 

@@ -17,6 +17,7 @@ import { CaddySync } from "#domains/CaddySync.ts";
 import { Domains } from "#domains/DomainService.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { DEFAULTS } from "#system/LoginThrottle.ts";
+import { DISK_FAILED } from "#system/SelfUpdate.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
@@ -415,7 +416,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
             assert.deepInclude(sent.json, {
               type: "https://alloco.dev/problems/unavailable",
               service: "node",
-              detail: `alloco is finishing ${what}; try again in a moment. If it does not finish, run \`alloco update resume\` on the host.`,
+              detail: `alloco is finishing ${what}; try again in a moment. If it does not finish, run \`alloco update resume\` on the host. After a disk error, check the disk and reboot the host first.`,
             });
           };
 
@@ -481,9 +482,16 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
               "alloco cannot tell whether an update or restart is still settling. update.json is unreadable: run `alloco update status` on the host.",
           });
 
+          // The disk does not give it: the record may be whole, so nothing is repaired by hand.
+          const disk = yield* FakeHostControl;
+          yield* disk.failReads(data, "EIO");
+          const down = yield* change();
+          assert.strictEqual(down.status, 503);
+          assert.deepInclude(down.json, { detail: DISK_FAILED });
+          yield* disk.failReads(data, undefined);
+
           // While the updater keeps its copy of the database, `done` may not be on disk yet.
           yield* recordAt("done", "restart");
-          const disk = yield* FakeHostControl;
           yield* disk.addFile(`${data}/${UpdateRecord.DATABASE_COPY}`, new Uint8Array());
           const early = yield* change();
           settling(early, "a restart");

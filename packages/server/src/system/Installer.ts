@@ -164,8 +164,12 @@ const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: s
   const file = `${dataDir}/update.json`;
   const found = yield* UpdateRecord.read(dataDir).pipe(
     Effect.catchTags({
-      UpdateRecordUnreadable: () =>
-        refuse(`Cannot read the update record ${file}. Repair or remove it first.`),
+      UpdateRecordUnreadable: (error) =>
+        refuse(
+          error.isDiskError
+            ? error.message
+            : `Cannot read the update record ${file}. Repair or remove it first.`,
+        ),
     }),
   );
   if (Option.isNone(found)) return;
