@@ -13,7 +13,11 @@ const SECOND = 1_000_000_000n;
 const DAEMON = 1000n * SECOND;
 const STARTED = 2000n * SECOND;
 const NOW: Decisions.Now = { wall: 3_000_000, mono: 50_000 };
-const WATCHING: Decisions.Engine = { bootedAt: DAEMON, watchedSince: DAEMON + SECOND };
+const WATCHING: Decisions.Engine = {
+  bootedAt: DAEMON,
+  watchedSince: DAEMON + SECOND,
+  recovering: false,
+};
 
 const open: Decisions.OpenRun = {
   runId: RUN,
@@ -245,6 +249,7 @@ describe("units/reconciler/Decisions table", () => {
       {
         bootedAt: DAEMON,
         watchedSince: STARTED + 100n * SECOND,
+        recovering: false,
       },
     );
     assert.strictEqual(plan.close?.cause, "unknown");
@@ -879,6 +884,7 @@ describe("units/reconciler/Decisions judge", () => {
     const plan = decide(rows(), exited(1), Supervision.EMPTY, {
       bootedAt: DAEMON,
       watchedSince: STARTED + 100n * SECOND,
+      recovering: false,
     });
     assert.strictEqual(plan.close?.rule, "unwatched");
     assert.strictEqual(plan.close?.cause, "unknown");
@@ -896,7 +902,7 @@ describe("units/reconciler/Decisions judge", () => {
   });
 
   it("waits up to 30 s for a broken events stream to come back before judging an end", () => {
-    const down = { bootedAt: DAEMON, watchedSince: null };
+    const down = { bootedAt: DAEMON, watchedSince: null, recovering: false };
     const waiting = decide(rows(), exited(1), Supervision.EMPTY, down);
     assert.isNull(waiting.close);
     const later = { wall: NOW.wall, mono: NOW.mono + 30_000 };

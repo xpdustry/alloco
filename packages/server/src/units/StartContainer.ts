@@ -5,7 +5,7 @@
  */
 import type { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { EngineConflict } from "@alloco/runtime/engine/EngineErrors.ts";
+import { EngineConflict, EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import type {
   ContainerInspect,
   EngineShape,
@@ -44,6 +44,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
+import { EnginePhase } from "./EnginePhase.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
@@ -129,6 +130,7 @@ export const make = Effect.fn("StartContainer.make")(function* () {
   const secrets = yield* Secrets;
   const managed = yield* ManagedFiles;
   const registries = yield* Registries;
+  const phase = yield* EnginePhase;
 
   const nodeIpv6 = Effect.flatMap(probe.capabilities, (capabilities) =>
     Option.match(capabilities, {
@@ -274,10 +276,14 @@ export const make = Effect.fn("StartContainer.make")(function* () {
     checked: ReadonlyArray<PreparedMount>,
   ) => {
     const attempt = (volumes: ReadonlyArray<PreparedMount>) =>
-      engine.createContainer({
-        ...built.spec,
-        mounts: ContainerSpec.sortedMounts([...volumes, ...built.files]),
-      });
+      Effect.flatMap(phase.current, (now) =>
+        now === "ready"
+          ? engine.createContainer({
+              ...built.spec,
+              mounts: ContainerSpec.sortedMounts([...volumes, ...built.files]),
+            })
+          : EngineOffline.make({ operation: "create container", cause: now }),
+      );
     return attempt(checked).pipe(
       Effect.catchTags({
         EngineNotFound: (missing) => {

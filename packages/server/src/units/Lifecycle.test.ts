@@ -8,6 +8,7 @@ import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { EngineOffline, EngineNotFound } from "@alloco/runtime/engine/EngineErrors.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
@@ -51,7 +52,7 @@ import { NodeProbe } from "#system/NodeProbe.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
-import { DISK_LIMIT_CAUSE, HALTED_CAUSE } from "./reconciler/Causes.ts";
+import { DISK_LIMIT_CAUSE, HALTED_CAUSE, RECOVERING_CAUSE } from "./reconciler/Causes.ts";
 import { expectValue } from "./TestLifecycle.ts";
 import {
   awaitActivity,
@@ -85,6 +86,7 @@ import {
   toMinuteBoundary,
   unitIs,
   volume,
+  wantRunning,
   WAIT_MS,
   write,
   zone,
@@ -138,6 +140,78 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* expectValue(TestOps.budgetHolds, []);
         }).pipe(boot);
       }),
+  );
+
+  it.effect(
+    "waits for the engine to finish recovering when it lost its volume records, then starts",
+    () =>
+      Effect.gen(function* () {
+        const { outside, boot, arrive } = yield* onMachine();
+        const paper = yield* Effect.gen(function* () {
+          const scene = yield* arrive;
+          const paper = yield* server(scene, "paper");
+          const data = yield* volume(scene, "paper-data");
+          yield* mount(paper.id, data.id, "/data");
+          yield* startNow(paper.id);
+          yield* recorded;
+          const container = yield* containerOf(paper.id);
+          return { id: paper.id, container, volume: data.id };
+        }).pipe(boot);
+        // A move to a new engine: the files stay, the engine's records do not.
+        yield* Effect.gen(function* () {
+          const engine = yield* Engine;
+          const control = yield* FakeEngineControl;
+          yield* control.reboot;
+          yield* engine.removeContainer(paper.container, { force: true });
+          const [found] = yield* engine.listVolumes({ [Label.volume]: paper.volume });
+          if (found === undefined) return assert.fail("the volume has no engine volume");
+          yield* engine.removeVolume(found.name);
+        }).pipe(Effect.provide(outside));
+        yield* Effect.gen(function* () {
+          const starts = yield* startsOf;
+          yield* (yield* UnitReconciler).boot;
+          yield* unitIs(paper.id, (unit) => unit.state === "waiting" || unit.state === "stopped");
+          yield* recorded;
+          yield* expectRuntime(paper.id, { state: "waiting", cause: RECOVERING_CAUSE });
+          yield* expectValue(startsOf, starts);
+          yield* (yield* EngineWatcher).onEngineBack;
+          yield* unitIs(paper.id, (unit) => unit.state === "running");
+          yield* check(historyOf(paper.id), (verbs) =>
+            assert.notInclude(verbs, "unit.start.failed"),
+          );
+        }).pipe(boot);
+      }),
+  );
+
+  it.effect("holds no budget for a server it cannot afford while the engine recovers", () =>
+    Effect.gen(function* () {
+      const { boot, arrive } = yield* onMachine();
+      const { first, second } = yield* Effect.gen(function* () {
+        const scene = yield* arrive;
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE organisation SET budget_cpu_millis = 1000, budget_memory_bytes = ${1024 * MiB} WHERE id = ${scene.org}`,
+          ),
+        );
+        const first = yield* server(scene, "first");
+        const second = yield* server(scene, "second");
+        yield* startNow(first.id);
+        yield* wantRunning([second.id]);
+        yield* (yield* FakeEngineControl).reboot;
+        return { first: first.id, second: second.id };
+      }).pipe(boot);
+      yield* Effect.gen(function* () {
+        yield* (yield* UnitReconciler).boot;
+        yield* recorded;
+        yield* expectValue(budgetOf(second), []);
+        yield* (yield* EngineWatcher).onEngineBack;
+        yield* unitIs(first, (unit) => unit.state === "running");
+        yield* recorded;
+        yield* expectValue(budgetOf(second), []);
+        assert.notStrictEqual((yield* runtimeOf(second)).state, "running");
+      }).pipe(boot);
+    }),
   );
 
   it.effect(

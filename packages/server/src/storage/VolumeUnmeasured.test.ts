@@ -5,8 +5,12 @@
  */
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 
 import * as TestStore from "#store/TestStore.ts";
 
@@ -42,5 +46,62 @@ layer(TestStore.platform, { buildPerTest: true })("A volume its walk could not m
         }),
       { softQuota: true },
     ),
+  );
+
+  it.effect("is never stopped by alloco on a walk while the kernel's verdict is pending", () =>
+    Effect.gen(function* () {
+      const verdict = yield* Ref.make(Option.some(true));
+      const answersOnRead = yield* Ref.make(false);
+      const read = Effect.tap(Ref.get(verdict), () =>
+        Effect.flatMap(Ref.get(answersOnRead), (answers) =>
+          answers ? Ref.set(verdict, Option.some(true)) : Effect.void,
+        ),
+      );
+      const guard = Layer.succeed(
+        QuotaGuard,
+        QuotaGuard.of({
+          hardQuotasAllowed: Effect.map(
+            read,
+            Option.getOrElse(() => false),
+          ),
+          verdict: read,
+          firstVerdict: Ref.get(verdict),
+          settle: (allowed) => Ref.set(verdict, Option.some(allowed)),
+          probeWith: () => Effect.void,
+        }),
+      );
+      yield* onNode(
+        ({ unit, volume, directory }) =>
+          Effect.gen(function* () {
+            const volumes = yield* Volumes;
+            assert.strictEqual(volume.allocation?.preparation.quota, "hard");
+            yield* (yield* FakeHostControl).setUsage(directory, {
+              bytesUsed: 2 * volume.capBytes,
+              inodesUsed: 2,
+            });
+            yield* (yield* Host).invalidateDiskUsageCache(directory);
+            const listedAs = Effect.map(volumes.overCapVolumes(unit), (over) =>
+              over.map((usage) => usage.source),
+            );
+            const kernel = yield* listedAs;
+            assert.deepStrictEqual(kernel, [], "allowed: the kernel holds the cap");
+            yield* Ref.set(verdict, Option.none());
+            const pending = yield* listedAs;
+            assert.deepStrictEqual(pending, [], "pending: the kernel may hold the cap");
+            yield* Ref.set(verdict, Option.some(false));
+            const denied = yield* listedAs;
+            assert.deepStrictEqual(denied, ["walk"], "denied: alloco holds the cap");
+            yield* Ref.set(verdict, Option.none());
+            yield* Ref.set(answersOnRead, true);
+            const answeredMeanwhile = yield* listedAs;
+            assert.deepStrictEqual(answeredMeanwhile, [], "the walk began while it was pending");
+            yield* Ref.set(answersOnRead, false);
+            yield* (yield* FakeHostControl).setQuotaUnavailable("no project quotas here");
+            const unavailable = yield* listedAs;
+            assert.deepStrictEqual(unavailable, ["walk"], "allowed, but the kernel cannot cap it");
+          }),
+        { quotaGuard: guard },
+      );
+    }),
   );
 });

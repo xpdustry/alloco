@@ -62,6 +62,7 @@ import * as FakeDiscord from "#system/discord/FakeDiscord.ts";
 
 import * as ConsoleAttach from "./ConsoleAttach.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
+import { EnginePhase } from "./EnginePhase.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import type { UnitView } from "./reconciler/UnitViews.ts";
 import * as RunLines from "./RunLines.ts";
@@ -186,6 +187,11 @@ export const addImage = (image: string) =>
   Effect.flatMap(FakeEngineControl, (control) => control.addImage(image));
 
 const enginePass = Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack);
+
+/** The engine answers and has every volume: what a full engine pass finds on a fresh node. */
+export const recovered = Effect.flatMap(EnginePhase, (phase) =>
+  Effect.andThen(phase.tell("answered"), phase.tell("recovered")),
+);
 
 export const bare = Effect.fn("TestLifecycle.bare")(function* <A, E, R>(
   test: Effect.Effect<A, E, R>,

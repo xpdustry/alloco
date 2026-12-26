@@ -69,7 +69,7 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
   /** When each unit's next timer-driven pass is due, in monotonic milliseconds. */
   const timers = new Map<Ids.UnitId, number>();
 
-  const engineNow = yield* Ref.make<Decisions.Engine>({
+  const engineNow = yield* Ref.make<Omit<Decisions.Engine, "recovering">>({
     bootedAt: null,
     watchedSince: null,
   });

@@ -6,6 +6,8 @@
 import type { Ids } from "@alloco/contract";
 import { Backups } from "@alloco/server/backups/BackupService.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
+import { ReadDb } from "@alloco/server/store/ReadDb.ts";
+import { ReadSql } from "@alloco/server/store/ReadSql.ts";
 import { NodeProbe } from "@alloco/server/system/NodeProbe.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { assert, layer } from "@effect/vitest";
@@ -13,6 +15,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { unitNamed } from "#TestNode.ts";
 
@@ -33,6 +36,25 @@ const ran = <E, R>(
     Effect.flatMap(OperationRunner, (operationRunner) =>
       operationRunner.awaitOperation(
         typeof submitted === "string" ? submitted : submitted.operationId,
+      ),
+    ),
+  );
+
+class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
+
+/** The unit's state and cause, and every History verb it has, as SQLite holds them. */
+const recordOf = (unitId: Ids.UnitId) =>
+  Effect.flatMap(ReadDb, (readDb) =>
+    readDb.read(
+      ReadSql.use((sql) =>
+        Effect.all(
+          {
+            state: sql`SELECT observed_state, observed_cause FROM unit WHERE id = ${unitId}`.values,
+            verbs: sql`SELECT verb FROM history_entry WHERE unit_id = ${unitId} ORDER BY at, rowid`
+              .values,
+          },
+          { concurrency: 1 },
+        ),
       ),
     ),
   );
@@ -111,5 +133,59 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           yield* Lab.noLockOrderViolations;
         }),
       ),
+  );
+
+  it.effect(
+    "starts a server again once its volume is recorded on an engine that lost its records",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const persisted = {
+          root: yield* Lab.scratch("node-"),
+          store: yield* Lab.scratch("store-"),
+        };
+        yield* fs.chmod(persisted.store, 0o700);
+        const before = yield* Lab.live(
+          () =>
+            Effect.gen(function* () {
+              const { scene, unit, directory } = yield* echo;
+              yield* Lab.eventually(
+                Effect.flatMap(unitNamed(scene, "echo"), (found) =>
+                  Option.exists(found, (each) => each.observedState === "running")
+                    ? Effect.void
+                    : NotYet.make({ detail: "not running yet" }),
+                ),
+              );
+              const container = yield* Lab.serverOf(unit.id);
+              return { unitId: unit.id, container, directory };
+            }),
+          { ...persisted, keep: true },
+        );
+        // A move to a new engine: the files stay, the engine's container and volume records go.
+        yield* Lab.removeByHand(before.container);
+        yield* fs.remove(`${persisted.root}/engine/volumes`, { recursive: true });
+        yield* fs.writeFileString(`${before.directory}/kept.txt`, "kept");
+        yield* Lab.live(
+          () =>
+            Effect.gen(function* () {
+              yield* Lab.eventually(
+                Effect.flatMap(recordOf(before.unitId), ({ state }) =>
+                  state[0]?.[0] === "running"
+                    ? Effect.void
+                    : NotYet.make({ detail: String(state[0]) }),
+                ),
+              );
+              const { verbs } = yield* recordOf(before.unitId);
+              assert.notDeepInclude(verbs, ["unit.start.failed"], "no start failed meanwhile");
+              const kept = yield* fs.readFileString(`${before.directory}/kept.txt`);
+              assert.strictEqual(kept, "kept", "the server runs on the files it had");
+              const report = yield* (yield* NodeProbe).runSystem;
+              const lost = Arr.findFirst(report.checks, (check) => check.id === "lost-volumes");
+              assert.strictEqual(Option.getOrUndefined(lost)?.status, "pass");
+              yield* Lab.noLockOrderViolations;
+            }),
+          persisted,
+        );
+      }),
   );
 });

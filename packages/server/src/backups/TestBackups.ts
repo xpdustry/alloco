@@ -385,6 +385,7 @@ export const onNode = Effect.fn("onNode")(function* <
     const control = yield* FakeEngineControl;
     yield* control.addImage(IMAGE);
     yield* control.addImage(WORKER);
+    yield* TestLifecycle.recovered;
     const supervisor = yield* UnitReconciler;
     yield* supervisor.boot;
     const volumes = yield* Volumes.Volumes;

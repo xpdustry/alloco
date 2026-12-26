@@ -234,30 +234,34 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
     },
   );
 
-  const recover: Shape["recover"] = Effect.fn("OperationRunner.recover")(
-    function* (principal, operationId, decision) {
-      const existing = yield* readDb.read(Journal.readOperation(operationId));
-      const initial = yield* Effect.fromOption(existing, notFound(operationId));
-      const checks = Arr.isReadonlyArrayNonEmpty(initial.requiredChecks)
-        ? initial.requiredChecks
-        : ([NODE_ADMIN] as const);
-      yield* authorizer.runRecorded(
-        principal,
-        checks,
-        Effect.fn("OperationRunner.recoverBody")(function* (proof) {
-          const now = yield* Clock.currentTimeMillis;
-          const found = yield* Journal.readOperation(operationId);
-          const operation = yield* Effect.fromOption(found, notFound(operationId));
-          if (!Equal.equals(operation.requiredChecks, initial.requiredChecks))
-            return yield* notFound(operationId)();
-          const recorded = yield* recoverIn({ actor: proof.actor, operation }, decision, now);
-          return { result: undefined, ...recorded };
-        }),
-      );
-      if (decision === "abandon") return yield* awaitOperation(operationId);
-      return yield* readDb.read(readOrDie(operationId));
-    },
-  );
+  const recover: Shape["recover"] = Effect.fn("OperationRunner.recover")(function* <E>(
+    principal: PrincipalLoader.Principal,
+    operationId: Ids.OperationId,
+    decision: RecoveryDecision,
+    ready: Effect.Effect<void, E> = Effect.void,
+  ) {
+    const existing = yield* readDb.read(Journal.readOperation(operationId));
+    const initial = yield* Effect.fromOption(existing, notFound(operationId));
+    const checks = Arr.isReadonlyArrayNonEmpty(initial.requiredChecks)
+      ? initial.requiredChecks
+      : ([NODE_ADMIN] as const);
+    yield* authorizer.runRecorded(
+      principal,
+      checks,
+      Effect.fn("OperationRunner.recoverBody")(function* (proof) {
+        yield* ready;
+        const now = yield* Clock.currentTimeMillis;
+        const found = yield* Journal.readOperation(operationId);
+        const operation = yield* Effect.fromOption(found, notFound(operationId));
+        if (!Equal.equals(operation.requiredChecks, initial.requiredChecks))
+          return yield* notFound(operationId)();
+        const recorded = yield* recoverIn({ actor: proof.actor, operation }, decision, now);
+        return { result: undefined, ...recorded };
+      }),
+    );
+    if (decision === "abandon") return yield* awaitOperation(operationId);
+    return yield* readDb.read(readOrDie(operationId));
+  });
 
   const awaitOperation: Shape["awaitOperation"] = Effect.fn("OperationRunner.awaitOperation")(
     function* (operationId) {

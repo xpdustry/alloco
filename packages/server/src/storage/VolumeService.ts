@@ -182,7 +182,10 @@ interface Shape {
     volume: Ids.VolumeId,
   ) => Effect.Effect<number, MeasureFailure | VolumeUnmeasurable>;
   readonly isOverCap: (volume: Ids.VolumeId) => Effect.Effect<boolean, MeasureFailure>;
-  /** Lists a unit's writable volumes currently over cap (for soft-limit start gate and watchdog). */
+  /**
+   * Lists a unit's writable volumes over a cap that alloco itself holds, for the start gate and the
+   * watchdog: never one the kernel caps or may cap.
+   */
   readonly overCapVolumes: (
     unit: Ids.UnitId,
   ) => Effect.Effect<ReadonlyArray<Usage>, MeasureFailure>;
@@ -380,40 +383,44 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     return { volume, allocation };
   });
 
-  const measureUsage: Shape["measureUsage"] = Effect.fn("Volumes.measureUsage")(function* (id) {
+  /**
+   * The volume's usage, and whether alloco itself holds its cap. It does not for a volume the kernel
+   * caps, nor for a hard one while the quota verdict is pending: the kernel may hold that cap.
+   */
+  const measured = Effect.fn("Volumes.measured")(function* (id: Ids.VolumeId) {
+    const verdict = yield* quotaGuard.verdict;
     const { volume, allocation } = yield* allocated(id);
     const base = { volumeId: id, name: volume.name, capBytes: volume.capBytes };
     // Before preparation creates the directory, nothing exists on disk yet; once prepared, a
     // missing directory must surface as a HostFsError rather than reading as zero.
     if (allocation.preparation.directory !== true) {
-      return { ...base, bytesUsed: 0, inodesUsed: 0, source: "walk" } satisfies Usage;
+      const usage: Usage = { ...base, bytesUsed: 0, inodesUsed: 0, source: "walk" };
+      return { usage, enforced: true };
     }
-    if (
-      allocation.preparation.quota === "hard" &&
-      allocation.quotaProjectId !== null &&
-      (yield* quotaGuard.hardQuotasAllowed)
-    ) {
+    const hard = allocation.preparation.quota === "hard" && allocation.quotaProjectId !== null;
+    if (hard && Option.getOrElse(verdict, () => false)) {
       const quota = yield* host
         .getVolumeQuotaUsage(allocation.directory, allocation.quotaProjectId)
         .pipe(Effect.asSome, Effect.catchTags({ QuotaUnavailable: () => Effect.succeedNone }));
       if (Option.isSome(quota)) {
-        return {
-          ...base,
-          bytesUsed: quota.value.bytesUsed,
-          inodesUsed: quota.value.inodesUsed,
-          source: "quota",
-        } satisfies Usage;
+        const { bytesUsed, inodesUsed } = quota.value;
+        const usage: Usage = { ...base, bytesUsed, inodesUsed, source: "quota" };
+        return { usage, enforced: false };
       }
     }
     const walked = yield* host.walkDiskUsage(allocation.directory);
-    return {
+    const usage: Usage = {
       ...base,
       bytesUsed: walked.bytesUsed,
       inodesUsed: walked.inodesUsed,
       source: "walk",
       ...(walked.unmeasured === undefined ? {} : { unmeasured: walked.unmeasured }),
-    } satisfies Usage;
+    };
+    return { usage, enforced: !hard || Option.isSome(verdict) };
   });
+
+  const measureUsage: Shape["measureUsage"] = (id) =>
+    Effect.map(measured(id), ({ usage }) => usage);
 
   const measureArchive: Shape["measureArchive"] = Effect.fn("Volumes.measureArchive")(
     function* (id) {
@@ -449,10 +456,12 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           `.pipe(Rows.all(VolumeIdRow)),
         ),
       );
-      const usages = yield* Effect.forEach(writable, ({ id }) => measureUsage(id), {
+      const usages = yield* Effect.forEach(writable, ({ id }) => measured(id), {
         concurrency: 1,
       });
-      return Arr.filter(usages, usageOverCap);
+      return Arr.filterMap(usages, ({ usage, enforced }) =>
+        enforced && usageOverCap(usage) ? Result.succeed(usage) : Result.failVoid,
+      );
     },
   );
 

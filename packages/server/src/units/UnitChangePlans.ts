@@ -16,6 +16,7 @@ import { writersOf } from "#storage/VolumeRows.ts";
 import { type Invalid, type StoreFailure } from "#store/StoreErrors.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
+import type { EngineRecovering } from "./UnitErrors.ts";
 import { invalid } from "./UnitSpecs.ts";
 
 /**
@@ -148,4 +149,4 @@ export const when = <A>(condition: boolean, items: ReadonlyArray<A>): ReadonlyAr
  */
 export type Ready = (
   checks: ReadonlyArray<Check>,
-) => Effect.Effect<void, Refusal | Invalid | StoreFailure | EngineOffline>;
+) => Effect.Effect<void, Refusal | Invalid | StoreFailure | EngineOffline | EngineRecovering>;

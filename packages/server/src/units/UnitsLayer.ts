@@ -4,6 +4,7 @@ import * as MetricsLoop from "#system/MetricsLoop.ts";
 import * as NodeHealth from "#system/NodeHealth.ts";
 import * as NodeProbe from "#system/NodeProbe.ts";
 
+import * as EnginePhase from "./EnginePhase.ts";
 import * as EngineWatcher from "./EngineWatcher.ts";
 import * as ImageCollector from "./ImageCollector.ts";
 import * as UnitReconciler from "./UnitReconciler.ts";
@@ -18,6 +19,7 @@ export const core = (options: Options = {}) =>
     Layer.provideMerge(NodeProbe.layer(options)),
     Layer.provideMerge(NodeHealth.layer),
     Layer.provideMerge(ImageCollector.layer({ workerImage: options.workerImage })),
+    Layer.provideMerge(EnginePhase.layer),
   );
 
 /** Metrics loop and engine watcher (sits above `OperationRunner`). */

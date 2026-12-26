@@ -49,3 +49,13 @@ export class DiskLimitExceeded extends Schema.TaggedError<DiskLimitExceeded>()(
     return `Over its disk limit: ${Arr.join(listed, "; ")}.`;
   }
 }
+
+/** The engine is back, but alloco has not finished recording its volumes again. */
+export class EngineRecovering extends Schema.TaggedError<EngineRecovering>()(
+  "EngineRecovering",
+  {},
+) {
+  override get message() {
+    return "The engine is back, and alloco is still recording its volumes again. Try again in a moment.";
+  }
+}

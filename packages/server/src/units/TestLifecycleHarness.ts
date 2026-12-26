@@ -247,6 +247,7 @@ const arrived = Effect.fn("arrived")(function* (
   const project = yield* projects.create(admin, org, { name: "games" });
   const control = yield* FakeEngineControl;
   yield* control.addImage(IMAGE);
+  yield* TestLifecycle.recovered;
   const supervisor = yield* UnitReconciler;
   yield* supervisor.boot;
   const scene: Scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
@@ -491,10 +492,10 @@ export const wantRunning = (units: ReadonlyArray<Ids.UnitId>) =>
     ),
   );
 
-/** Every automatic start the node owes, queued together and granted by rank, as at boot. */
+/** Every automatic start the node owes, queued together and granted by rank, as when the engine is back. */
 export const automatic = Effect.gen(function* () {
   const reconciler = yield* UnitReconciler;
-  yield* reconciler.boot;
+  yield* reconciler.engineBack;
   yield* recorded;
 });
 

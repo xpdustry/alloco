@@ -41,6 +41,19 @@ describe("problemOf", () => {
     assert.deepStrictEqual([title, detail], ["This organisation only runs recipes.", null]);
   });
 
+  it("says the engine is recording its volumes again", () => {
+    const { title, points } = problemOf(
+      wire("unavailable", { status: 503, service: "engine", detail: "from the node" }),
+    );
+    assert.deepStrictEqual(
+      [title, points],
+      [
+        "The engine is back, and alloco is recording its volumes again.",
+        ["Try again in a moment."],
+      ],
+    );
+  });
+
   it("rounds a sign-in delay up to whole minutes", () => {
     assert.deepStrictEqual(problemOf(wire("too-many-requests", { retryAfterSeconds: 90 })).points, [
       "Wait 2 minutes before trying again.",

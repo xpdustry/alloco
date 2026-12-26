@@ -4,14 +4,14 @@ import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
-import { HALTED_CAUSE } from "./Causes.ts";
+import { HALTED_CAUSE, RECOVERING_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
 import * as Supervision from "./Supervision.ts";
 
 const unitId = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzz");
 const dependency = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzd");
 const runId = Ids.RunId.make("run_01hzzzzzzzzzzzzzzzzzzzzzzz");
-const engine = { bootedAt: null, watchedSince: 0n };
+const watching = { bootedAt: null, watchedSince: 0n };
 const now = 10_000;
 const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
 const live: Decisions.ObservedContainer = {
@@ -30,6 +30,8 @@ interface State {
   readonly seen: Decisions.ObservedContainer | null;
   readonly memory: Supervision.Memory;
   readonly at: number;
+  /** The engine came back and alloco has not recorded its volumes again yet. */
+  readonly recovering: boolean;
 }
 
 const exited = (state: State, cause: "crash" | "oom" | "stop"): State => {
@@ -85,8 +87,18 @@ const initial = function* (readiness: Decisions.Readiness): Generator<State> {
     Arr.bind("waiting", () => blockers),
     Arr.bind("streak", () => [0, 1, 2]),
     Arr.bind("openRun", () => [null, open, { ...open, readyAt: now, readyBy: null }]),
+    Arr.bind("recovering", () => [false, true]),
   );
-  for (const { wanted, held, intent, configPending, waiting, streak, openRun } of cases) {
+  for (const {
+    wanted,
+    held,
+    intent,
+    configPending,
+    waiting,
+    streak,
+    openRun,
+    recovering,
+  } of cases) {
     const rows: Decisions.Rows = {
       unitId,
       wanted,
@@ -105,7 +117,7 @@ const initial = function* (readiness: Decisions.Readiness): Generator<State> {
     };
     const crashes = [now - 5000, now - 2500].slice(0, streak);
     const memory = { ...Supervision.EMPTY, crashes, streak };
-    const state = { rows, seen: live, memory, at: now };
+    const state = { rows, seen: live, memory, at: now, recovering };
     yield state;
     const replacement = { ...live, containerId: "c2" };
     yield {
@@ -210,7 +222,7 @@ const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
   }
 };
 
-const checkStart = ({ rows, seen, at, memory }: State, plan: Decisions.Plan) => {
+const checkStart = ({ rows, seen, at, memory, recovering }: State, plan: Decisions.Plan) => {
   const { action, close, adopt } = plan;
   const open = rows.openRun;
   const running = seen?.running === true;
@@ -218,6 +230,7 @@ const checkStart = ({ rows, seen, at, memory }: State, plan: Decisions.Plan) => 
   assert.ok(
     !running && rows.wanted === "running" && rows.intent === null && rows.state !== "halted",
   );
+  assert.isFalse(recovering, "never start while the engine recovers");
   assert.ok((open === null || close !== null) && adopt === null, "one open run at launch");
   assert.ok(memory.due === null || memory.due <= at);
   assert.ok(Supervision.holdsSlot(memory, at));
@@ -233,6 +246,20 @@ const checkStart = ({ rows, seen, at, memory }: State, plan: Decisions.Plan) => 
           ? blocker.readyBy
           : (memory.waitingSince ?? at) + rows.dependencyWaitMs),
     );
+  }
+};
+
+const checkRecovering = ({ rows, memory, recovering }: State, plan: Decisions.Plan) => {
+  if (plan.row !== "recovering") return;
+  assert.isTrue(recovering);
+  assert.strictEqual(rows.wanted, "running");
+  assert.strictEqual(plan.action._tag, "none");
+  assert.strictEqual(plan.state?.state ?? rows.state, "waiting");
+  assert.strictEqual(plan.state?.cause ?? rows.cause, RECOVERING_CAUSE);
+  assert.strictEqual(plan.memory.slot, "none", "a recovering engine gives no start slot");
+  if (plan.close === null) {
+    assert.deepStrictEqual(plan.memory.crashes, memory.crashes, "waiting is not a crash");
+    assert.strictEqual(plan.memory.due, memory.due, "waiting is not a failed start");
   }
 };
 
@@ -281,7 +308,10 @@ const checkBackoff = ({ rows, memory, at }: State, plan: Decisions.Plan) => {
     assert.ok(plan.state === null && action._tag !== "start");
 };
 
-const openRun = ({ rows, seen, at, memory }: State, { action, adopt }: Decisions.Plan): State[] => {
+const openRun = (
+  { rows, seen, at, memory, recovering }: State,
+  { action, adopt }: Decisions.Plan,
+): State[] => {
   const fresh = action._tag === "start" && !action.reuse;
   const readiness = fresh ? rows.savedReadiness : rows.readiness;
   const generation = rows.generation + 1;
@@ -315,6 +345,7 @@ const openRun = ({ rows, seen, at, memory }: State, { action, adopt }: Decisions
       },
       seen: adopt === null ? { ...live, startedAt } : seen,
       memory: ready ? { ...started, slot: "none" } : started,
+      recovering,
     },
   ];
 };
@@ -334,7 +365,7 @@ const advance = (state: State, plan: Decisions.Plan): State[] => {
         ? null
         : { ...open, readyAt: plan.ready ? at : open.readyAt, probe: plan.probe ?? open.probe },
   };
-  const next = { rows: after, seen, at, memory };
+  const next = { rows: after, seen, at, memory, recovering: state.recovering };
   if (adopt !== null || action._tag === "start") return openRun(next, plan);
   if (rows.held) return [{ ...next, rows: { ...after, held: false } }];
   if (action._tag === "stop") return [exited(next, "stop")];
@@ -343,6 +374,10 @@ const advance = (state: State, plan: Decisions.Plan): State[] => {
   if (plan.row === "queued") {
     assert.strictEqual(memory.slot, "queued");
     return [{ ...next, memory: Supervision.granted(memory, at) }];
+  }
+  if (plan.row === "recovering") {
+    assert.isNull(plan.wakeAt, "the engine's recovery wakes every unit once it ends");
+    return [{ ...next, recovering: false }];
   }
   if (plan.row === "waitingOnDependencies" && plan.wakeAt === null) {
     assert.strictEqual(rows.blockers[0]?._tag, "queued");
@@ -387,20 +422,24 @@ const wake = (next: State, plan: Decisions.Plan): State[] => {
   return [];
 };
 
-const decided = ({ rows, seen, memory, at }: State) =>
-  Decisions.decide(rows, seen, engine, memory, { mono: at, wall: at });
+const decided = ({ rows, seen, memory, at, recovering }: State) =>
+  Decisions.decide(rows, seen, { ...watching, recovering }, memory, { mono: at, wall: at });
 
 const describe = (state: State) => {
-  const { rows, seen, memory, at } = state;
+  const { rows, seen, memory, at, recovering } = state;
   const plan = decided(state);
-  return `${at} ${rows.readiness.kind} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag} ${rows.wanted}/${rows.state} held=${rows.held} intent=${rows.intent?.containerId ?? "-"} seen=${seen?.containerId ?? "-"}:${seen === null ? "missing" : seen.paused ? "paused" : seen.running ? "running" : seen.exitCode} open=${rows.openRun?.containerId ?? "-"} crashes=${memory.streak} -> ${plan.row}/${plan.action._tag}`;
+  return `${at} ${rows.readiness.kind} recovering=${recovering} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag} ${rows.wanted}/${rows.state} held=${rows.held} intent=${rows.intent?.containerId ?? "-"} seen=${seen?.containerId ?? "-"}:${seen === null ? "missing" : seen.paused ? "paused" : seen.running ? "running" : seen.exitCode} open=${rows.openRun?.containerId ?? "-"} crashes=${memory.streak} -> ${plan.row}/${plan.action._tag}`;
 };
+
+const reached = new Set<Decisions.Row | null>();
 
 const next = (state: State) => {
   const plan = decided(state);
+  reached.add(plan.row);
   checkRun(state, plan);
   checkPower(state, plan);
   checkStart(state, plan);
+  checkRecovering(state, plan);
   checkCause(state, plan);
   checkBackoff(state, plan);
   return advance(state, plan);
@@ -418,4 +457,5 @@ it("exhausts reconciler passes through release, readiness, crash backoff and hal
     });
   }
   assert.isAtLeast(states, 40_000);
+  assert.includeMembers([...reached], ["recovering", "start"]);
 });

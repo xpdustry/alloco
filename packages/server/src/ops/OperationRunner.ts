@@ -56,13 +56,14 @@ export interface Shape<S extends StepDefinitions.Spec = StepDefinitions.AllSpecs
   readonly resumeAll: Effect.Effect<ReadonlyArray<Ids.OperationId>, StoreFailure | CommitFailure>;
   /**
    * Applies a `retry` or `abandon` decision to a `needs_attention` operation after re-checking its
-   * stored `requiredChecks`. Abandon awaits completion before returning.
+   * stored `requiredChecks`, then `ready`. Abandon awaits completion before returning.
    */
-  readonly recover: (
+  readonly recover: <E = never>(
     principal: PrincipalLoader.Principal,
     operationId: Ids.OperationId,
     decision: RecoveryDecision,
-  ) => Effect.Effect<Journal.OperationRecord, RecoverFailure>;
+    ready?: Effect.Effect<void, E>,
+  ) => Effect.Effect<Journal.OperationRecord, RecoverFailure | E>;
   readonly abandonBuildIn: (
     proof: Authorized<"build.cancel", ActionTargets["build.cancel"], PrincipalLoader.Caller>,
     now: number,
