@@ -77,10 +77,11 @@ layer(TestStore.platform, { buildPerTest: true })("units/GracefulStop", (it) => 
     ),
   );
 
-  it.effect("signals a game whose save is never confirmed, sending it no stop line", () =>
+  it.effect("lets the game exit normally even when its save timed out", () =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
         const game = yield* runningGame(world);
+        yield* TestLifecycle.obeys(game.container, { saves: false, exits: true });
         const stopping = yield* Effect.forkChild(
           (yield* UnitReconciler).stop(world.admin, game.unit),
         );
@@ -88,9 +89,9 @@ layer(TestStore.platform, { buildPerTest: true })("units/GracefulStop", (it) => 
         yield* TestClock.adjust("5 seconds");
         yield* Fiber.join(stopping);
         const written = yield* TestLifecycle.stdinOf(game.container);
-        assert.strictEqual(written, "save alloco\n");
+        assert.strictEqual(written, "save alloco\nexit\n");
         const ended = yield* ending(game.container);
-        assert.deepStrictEqual(ended, { exitCode: 143, signalled: true });
+        assert.deepStrictEqual(ended, { exitCode: 0, signalled: false });
       }),
     ),
   );

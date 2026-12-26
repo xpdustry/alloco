@@ -3,13 +3,16 @@
  * settings only while each copy is still the bytes it recorded, no candidate starts beside an old
  * node that outlived its stop, and only the previous build answering ends a rollback.
  */
+import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import { drive, liveUntil, layer as world, POLL, TARGET, UpdateWorld } from "./TestUpdater.ts";
@@ -94,6 +97,35 @@ describe("Updater rules", () => {
           ["rolling_back", database, settings],
         );
       }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("retries parking both nodes when each shim misses one stop", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.newNode = "other-build";
+      node.script.dieAfterRecording = (record) => record.stage === "rolling_back";
+      yield* runOnce(TARGET);
+      node.script.dieAfterRecording = undefined;
+      const containers = yield* SelfContainers;
+      const missed = new Set<string>();
+      const slow = SelfContainers.of({
+        ...containers,
+        stop: (id, options) =>
+          Effect.suspend(() => {
+            if (missed.has(id)) return containers.stop(id, options);
+            missed.add(id);
+            return Effect.andThen(
+              Queue.offer(node.answered, { url: "stop", pending: new Set() }),
+              EngineOffline.make({ operation: "stop", cause: "slow shim" }),
+            );
+          }),
+      });
+      const exit = yield* runOnce(undefined).pipe(Effect.provideService(SelfContainers, slow));
+      assert.isTrue(Exit.isSuccess(exit), String(exit));
+      assert.strictEqual(missed.size, 2);
+      const stage = yield* stageOf(node.dataDir);
+      assert.strictEqual(stage, "rolled_back");
+    }).pipe(Effect.provide(world)),
   );
 
   it.effect("starts no candidate while the old node still runs after its stop", () =>

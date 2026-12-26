@@ -37,7 +37,7 @@ import { WriteSql, provideSql } from "#store/WriteSql.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as IdGuard from "./IdGuard.ts";
-import { OLD_NAME, copyDurably, holdUpdaterLock } from "./UpdateParts.ts";
+import { OLD_NAME, copyDurably, dropSidecars, holdUpdaterLock } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", {
@@ -62,19 +62,20 @@ const holdUpdater = (dataDir: string) =>
   );
 
 /** Holds `store.lock`: no node runs on `dataDir`. */
-export const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
+const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
   const host = yield* Host;
   const path = yield* Path.Path;
   const lock = path.join(dataDir, "store.lock");
   yield* host.acquireStoreLock(lock).pipe(
     Effect.catchTags({
-      LockHeld: () => refuse(`alloco is using ${lock}. Stop it before recovering ${dataDir}.`),
+      LockHeld: () => refuse(`alloco is using ${lock}. Stop it first.`),
     }),
   );
 });
 
 /** Holds `updater.lock`, then `store.lock`, in the updater's order: no update or node runs alongside. */
-const exclusively = (dataDir: string) => Effect.andThen(holdUpdater(dataDir), holdStore(dataDir));
+export const exclusively = (dataDir: string) =>
+  Effect.andThen(holdUpdater(dataDir), holdStore(dataDir));
 
 /**
  * Refuses while `update.json` records an update not yet settled: its rollback would put the
@@ -502,7 +503,12 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
           }),
         ),
       );
+      const fs = yield* FileSystem.FileSystem;
+      yield* dropSidecars(dataDir, STAGED);
       const sha256 = yield* copyDurably(file, dataDir, STAGED);
+      if (Option.isNone(manifest) && (yield* fs.exists(`${file}-wal`))) {
+        yield* copyDurably(`${file}-wal`, dataDir, `${STAGED}-wal`);
+      }
       const inspection = yield* vet(
         staged,
         path.join(dataDir, KEY_FILE),
@@ -515,7 +521,6 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
         { dataDir, volumesDir: options.volumesDir, backupsDir: options.backupsDir },
         options.revokeCredentials === true,
       );
-      const fs = yield* FileSystem.FileSystem;
       const before = yield* Preflight.check({
         dataDir,
         depth: "quick",

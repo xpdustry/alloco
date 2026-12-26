@@ -463,16 +463,15 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
     return removed;
   });
 
-  const sweepRings = Effect.gen(function* () {
-    const live = yield* readDb.read(
-      ReadSql.use((sql) =>
-        sql`SELECT id FROM unit WHERE deleted_at IS NULL`.pipe(Rows.all(UnitRow)),
+  const liveUnits = readDb.read(
+    ReadSql.use((sql) =>
+      sql`SELECT id FROM unit WHERE deleted_at IS NULL`.pipe(
+        Rows.all(UnitRow),
+        Effect.map((rows) => new Set<string>(Arr.map(rows, (row) => row.id))),
       ),
-    );
-    const keep = new Set<string>(Arr.map(live, (row) => row.id));
-    const swept = yield* consoles.sweepRings((unitId) => keep.has(unitId));
-    return swept.removed;
-  });
+    ),
+  );
+  const sweepRings = Effect.map(consoles.sweepRings(liveUnits), ({ removed }) => removed);
 
   const freePages = readDb.read(
     ReadSql.use((sql) =>

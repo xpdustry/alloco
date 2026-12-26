@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
-import type * as NetErrors from "../../net/NetworkErrors.ts";
+import * as NetErrors from "../../net/NetworkErrors.ts";
 import type { NetworkRuntime } from "../../net/NetworkRuntime.ts";
 import type * as Topology from "../../net/Topology.ts";
 import {
@@ -141,13 +141,16 @@ export const make = (dependencies: {
       ipv4: subnet,
       ipv6: ipv6?.subnet ?? null,
     };
-    yield* ensure(operation, stored);
-    yield* fs
-      .makeDirectory(dir, { recursive: true, mode: PRIVATE_DIR })
-      .pipe(
-        Effect.andThen(file.write(fs, recordOf(name), stored)),
-        Effect.mapError(failed(operation)),
-      );
+    const record = fs.makeDirectory(dir, { recursive: true, mode: PRIVATE_DIR }).pipe(
+      Effect.andThen(file.write(fs, recordOf(name), stored)),
+      Effect.mapError((error) =>
+        NetErrors.NetworkStateFailed.make({ path: recordOf(name), detail: error.message }),
+      ),
+    );
+    yield* Effect.mapError(
+      runtime.ensureNetwork({ key: name, ipv4: subnet, ipv6: stored.ipv6 }, record),
+      failureOf(operation),
+    );
     return NetworkId.make(name);
   });
 

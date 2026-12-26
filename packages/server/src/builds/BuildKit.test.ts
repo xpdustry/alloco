@@ -61,7 +61,13 @@ const delivered = Effect.fn("delivered")(function* (
     ...engine,
     listContainers: () =>
       Effect.succeed([
-        { id: container, name: "buildkit", image: "builder", state: "running", labels: {} },
+        {
+          id: container,
+          name: "buildkit",
+          image: "builder",
+          state: "running" as const,
+          labels: {},
+        },
       ]),
     logs: () =>
       Stream.concat(

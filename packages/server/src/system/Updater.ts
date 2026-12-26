@@ -24,6 +24,7 @@
 import * as NodeUtil from "node:util";
 
 import { FileMode, Ids } from "@alloco/contract";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
@@ -34,6 +35,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as OfflineStore from "#store/OfflineStore.ts";
@@ -44,11 +46,13 @@ import {
   baseUrlOf,
   copyDurably,
   DATABASE,
+  DEFAULT_SETTLE_SECONDS,
   dropSidecars,
   FAILED_NAME,
   failedAs,
   holdUpdaterLock,
   lacking,
+  monotonicMillis,
   type NodeImage,
   nodeSpec,
   OLD_NAME,
@@ -103,7 +107,6 @@ const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const encodeSettings = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 const DEFAULT_DEADLINE_SECONDS = 60;
 const DEFAULT_STOP_SECONDS = 30;
-const DEFAULT_SETTLE_SECONDS = 15;
 
 type Record = UpdateRecord.UpdateRecord;
 
@@ -263,21 +266,30 @@ const atName = Effect.fn("Updater.atName")(function* (run: Run) {
   return yield* containers.inspect(run.settings.name);
 });
 
-const parkOld = Effect.fn("Updater.parkOld")(function* (run: Run, record: Record) {
+const PARK_RETRY = {
+  times: 2,
+  schedule: Schedule.spaced("500 millis"),
+  while: (error: { readonly _tag: string }) => error._tag === "EngineOffline",
+};
+
+const parkOld = Effect.fn("Updater.parkOld")(function* (
+  run: Run,
+  record: Record,
+  required: boolean = false,
+) {
   const containers = yield* SelfContainers;
   const old = yield* containers.inspect(record.from.containerId);
-  if (Option.isNone(old)) return;
+  if (Option.isNone(old)) {
+    if (required) return yield* refuse("handover", `container ${record.from.containerId} is gone`);
+    return;
+  }
   yield* parkContainer(old.value, run.timing);
   if (old.value.name !== OLD_NAME) yield* containers.rename(old.value.id, OLD_NAME);
-});
+}, Bounded.retry(PARK_RETRY));
 
 const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Record) {
-  const containers = yield* SelfContainers;
   const path = yield* Path.Path;
-  const old = yield* containers.inspect(record.from.containerId);
-  if (Option.isNone(old))
-    return yield* refuse("handover", `container ${record.from.containerId} is gone`);
-  yield* parkOld(run, record);
+  yield* parkOld(run, record, true);
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* storeLock(run.dataDir);
@@ -325,9 +337,6 @@ const ensureNode = Effect.fn("Updater.ensureNode")(function* (
   yield* containers.start(id);
 });
 
-/** Uses the monotonic clock so wall-clock jumps mid-update cannot shift deadlines. */
-const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
-
 /**
  * Checks whether the started container exited or crash-looped. A start resets `restartCount`, so
  * any nonzero count means startup failed.
@@ -336,7 +345,8 @@ const exited = Effect.fn("Updater.exited")(function* (run: Run) {
   const containers = yield* SelfContainers;
   const found = yield* containers
     .inspect(run.settings.name)
-    .pipe(Effect.orElseSucceed(Option.none));
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (found === undefined) return undefined;
   if (Option.isNone(found)) return "the new container is missing";
   const { running, restarting, restartCount } = found.value;
   if (restartCount > 0) return `the container restarted ${restartCount} time(s) during startup`;
@@ -540,9 +550,8 @@ const revive = Effect.fn("Updater.revive")(function* (run: Run, record: Record) 
   return rolledBack;
 });
 
-const restore = Effect.fn("Updater.restore")(function* (run: Run, record: Record) {
+const parkCandidate = Effect.fn("Updater.parkCandidate")(function* (run: Run, record: Record) {
   const containers = yield* SelfContainers;
-  const path = yield* Path.Path;
   const found = yield* atName(run);
   if (
     Option.isSome(found) &&
@@ -552,6 +561,11 @@ const restore = Effect.fn("Updater.restore")(function* (run: Run, record: Record
     yield* dropFailed;
     yield* containers.rename(found.value.id, FAILED_NAME);
   }
+}, Bounded.retry(PARK_RETRY));
+
+const restore = Effect.fn("Updater.restore")(function* (run: Run, record: Record) {
+  const path = yield* Path.Path;
+  yield* parkCandidate(run, record);
   yield* parkOld(run, record);
   const backup = record.backup;
   if (backup !== null) {
