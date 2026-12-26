@@ -7,7 +7,6 @@ export const FileProblem = Schema.Struct({
   ...Problem.fields,
   code: Schema.optionalKey(Schema.String),
   entries: Schema.optionalKey(Schema.Finite),
-  unconfirmed: Schema.optionalKey(Schema.Boolean),
 });
 export type FileProblem = typeof FileProblem.Type;
 

@@ -72,6 +72,7 @@ interface FakeContainer {
   oomKilled: boolean;
   startedAt: string | null;
   finishedAt: string | null;
+  rebooted: boolean;
   limits: Policy.Limits;
   exited: Deferred.Deferred<number>;
   readonly stdin: Array<Uint8Array>;
@@ -330,6 +331,7 @@ const stateOf = (container: FakeContainer): ContainerInspect["state"] => ({
   exitCode: container.exitCode,
   startedAt: container.startedAt,
   finishedAt: container.finishedAt,
+  rebooted: container.rebooted,
   pid: isUp(container.status) ? 4242 : 0,
   health: container.health,
 });
@@ -427,8 +429,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     ),
   );
 
-  const bootedAt = yield* Effect.flatMap(now, (at) => Ref.make(at));
-
   const publish = (event: Omit<EngineEvent, "timeNano">) =>
     Effect.flatMap(nextTime, (timeNano) =>
       unheard ? Effect.void : PubSub.publish(events, { ...event, timeNano }),
@@ -478,7 +478,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       forwardingRefused: [],
       ncpu: hostCapacity.ncpu,
       memTotalBytes: hostCapacity.memTotalBytes,
-      bootedAt: yield* Ref.get(bootedAt),
     } satisfies EngineInfo;
   });
 
@@ -569,6 +568,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       signalled: yield* Deferred.make<void>(),
       health: null,
       restarting: false,
+      rebooted: false,
     };
     return container;
   });
@@ -938,6 +938,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       container.oomKilled = false;
       container.startedAt = yield* now;
       container.finishedAt = null;
+      container.rebooted = false;
       container.exited = yield* Deferred.make<number>();
       // A new run's `HEALTHCHECK` starts over.
       if (container.health !== null) container.health = "starting";
@@ -1359,12 +1360,12 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
               endRun(container, UNKNOWN_EXIT_CODE, false),
               Effect.sync(() => {
                 container.finishedAt = null;
+                container.rebooted = true;
               }),
             ),
           { concurrency: 1, discard: true },
         ),
       );
-      yield* Effect.flatMap(now, (at) => Ref.set(bootedAt, at));
       yield* PubSub.publish(events, STREAMS_ENDED);
     }),
   };

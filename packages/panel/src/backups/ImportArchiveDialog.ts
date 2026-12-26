@@ -9,14 +9,13 @@ import { GetOperation } from "../api/sharedQueries.ts";
 import { CheckField } from "../operations/CheckField.ts";
 import { OperationDetail, OperationProgressBar } from "../operations/OperationDetail.ts";
 import { Button } from "../ui/Button.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
 import { ArchivePicker } from "./ArchivePicker.ts";
 import { ChooseArchive, ChosenArchive, UploadArchive, UploadStep } from "./archiveUpload.ts";
-import { WarningNote } from "./BackupFormField.ts";
+import { RestoreProblem, WarningNote } from "./BackupFormField.ts";
 import { RestoreBackup } from "./backupsApi.ts";
 import { holdsData, listed, importHint, serversOf, uploadRefusal } from "./backupWording.ts";
 
@@ -62,7 +61,7 @@ const restoring = (backupId: Ids.BackupId, startAgain: boolean) =>
 const titleOf = (
   name: string,
   phase: Phase,
-  refused: boolean,
+  problem: Problem | null,
   state: Runtime.Operation["state"] | null,
 ) => {
   switch (phase) {
@@ -74,7 +73,10 @@ const titleOf = (
     case "lost":
       return `Upload to ${name} may have finished`;
     case "stored":
-      return refused ? `Import into ${name} did not start` : `Starting import into ${name}…`;
+      if (problem === null) return `Starting import into ${name}…`;
+      return problem.unconfirmed === true
+        ? `Import into ${name} may have started`
+        : `Import into ${name} did not start`;
     case "importing":
       if (state === "done") return `Imported into ${name}`;
       return state === null || state === "running"
@@ -170,6 +172,7 @@ export const ImportArchiveDialog = Html.component({
     const servers = serversOf(volume);
     const refusal = archive === null ? null : uploadRefusal(volume, archive);
     const refused = phase === "stored" && problem !== null;
+    const unknown = refused && problem.unconfirmed === true;
     const sending = phase === "uploading" || phase === "storing";
     const locked = phase !== "idle";
     return h.div.class("contents").children(
@@ -184,7 +187,7 @@ export const ImportArchiveDialog = Html.component({
         title: titleOf(
           volume.name,
           phase,
-          refused,
+          problem,
           retainedQueryValue(h.queries.operation)?.operation.state ?? null,
         ),
         ...(phase === "importing"
@@ -197,7 +200,7 @@ export const ImportArchiveDialog = Html.component({
           operationId !== null
             ? OperationDetail(h, { key: operationId, props: { operationId } })
             : h.div.class("flex flex-col gap-4").children(
-                problem === null ? null : ProblemBanner(h, { error: problem }),
+                problem === null ? null : RestoreProblem(h, problem, volume.projectId),
                 refused ? h.p.class("text-xs text-muted-foreground").children(KEPT) : null,
                 phase === "lost"
                   ? WarningNote(h, `The connection dropped. If the upload finished: ${KEPT}`)
@@ -217,7 +220,7 @@ export const ImportArchiveDialog = Html.component({
                       label: `Restart ${listed(servers)} after importing`,
                       description: importHint(servers, model.startAgain),
                       checked: model.startAgain,
-                      disabled: locked && !refused,
+                      disabled: locked && (!refused || unknown),
                       onChange: (startAgain) => ImportArchiveMessage.ToggledRestart({ startAgain }),
                     }),
                 h.p
@@ -243,7 +246,7 @@ export const ImportArchiveDialog = Html.component({
               ),
         ],
         footer: (dialog) => {
-          if (phase === "importing" || phase === "lost")
+          if (phase === "importing" || phase === "lost" || unknown)
             return [
               Button(h, { onPress: ImportArchiveMessage.ClickedClose(), children: ["Close"] }),
             ];

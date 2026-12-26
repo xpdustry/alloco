@@ -472,14 +472,6 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
         fromCgroup?.memory.max,
       );
     }
-    const oomKill = fromCgroup?.memory.events?.oomKill;
-    if (oomKill !== undefined) {
-      yield* reconciler.oomSample({
-        containerId: run.containerId,
-        generation: run.generation,
-        oomKill,
-      });
-    }
     // `"max"` means swap was re-enabled unbounded; `null` means the cgroup has no swap file.
     const swapMax = fromCgroup?.memory.swapMax ?? null;
     if (swapMax !== null && swapMax !== 0) yield* rezeroSwap(unit.unitId, swapMax);

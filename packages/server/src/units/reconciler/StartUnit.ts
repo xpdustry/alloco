@@ -7,11 +7,9 @@ import { Ids } from "@alloco/contract";
 import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
-import * as Cgroups from "@alloco/runtime/engine/Cgroups.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { EngineNotFound, EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { ContainerId, type ContainerInspect } from "@alloco/runtime/engine/EngineTypes.ts";
-import { Host } from "@alloco/runtime/host/Host.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
@@ -79,7 +77,6 @@ type Launched =
       readonly generation: number;
       readonly engineStartedAt: bigint;
       /** Cgroup `oom_kill` baseline sampled immediately after start for later OOM detection. */
-      readonly oomBaseline: number | null;
     }
   | { readonly _tag: "alreadyRunning"; readonly containerId: string };
 
@@ -102,7 +99,6 @@ const PORT_LIST = new Intl.ListFormat("en", { type: "conjunction" });
 export const make = Effect.fn("StartUnit.make")(function* () {
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
-  const host = yield* Host;
   const logger = yield* Logger;
   const locks = yield* VolumeStartLocks;
   const probe = yield* NodeProbe;
@@ -266,17 +262,6 @@ export const make = Effect.fn("StartUnit.make")(function* () {
       ),
     );
 
-  const oomBaseline = Effect.fn("StartUnit.oomBaseline")(function* (containerId: string) {
-    const path = Cgroups.containerPath(containerId);
-    return yield* host.readCgroupMetrics(path).pipe(
-      Effect.map((metrics) => metrics.memory.events?.oomKill ?? null),
-      Effect.catchTags({
-        CgroupNotFound: () =>
-          Effect.as(logger.emit("unit.cgroup.missing", { containerId, path }, "warn"), null),
-      }),
-    );
-  });
-
   const containerFor = Effect.fn("StartUnit.containerFor")(function* (
     unitId: Ids.UnitId,
     reuse: boolean,
@@ -291,6 +276,7 @@ export const make = Effect.fn("StartUnit.make")(function* () {
     ) {
       const inputs = yield* readDb.read(ContainerSpec.readInputs(unitId, "applied"));
       yield* StartContainer.requirePrepared(inputs);
+      yield* readDb.read(ReconcileRows.requireEndRead(unitId));
       return { inputs, containerId: applied.appliedContainerId, running: false };
     }
     return yield* container.reconcileSpec(unitId);
@@ -384,13 +370,11 @@ export const make = Effect.fn("StartUnit.make")(function* () {
         id: target.containerId,
       });
     }
-    const baseline = yield* oomBaseline(target.containerId);
     return {
       _tag: "started",
       containerId: target.containerId,
       generation: request.generation,
       engineStartedAt: startedAt,
-      oomBaseline: baseline,
     } satisfies Launched;
   });
 

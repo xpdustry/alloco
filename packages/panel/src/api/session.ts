@@ -5,6 +5,7 @@ import { UiHttpApi } from "effect/ui";
 import { lasting } from "./Mutations.ts";
 import { SessionApi, SessionClient } from "./SessionApi.ts";
 import { live, tracked } from "./tracked.ts";
+import { isBetweenEyes } from "./viewAs.ts";
 
 const contract = { api: SessionApi, client: SessionClient } as const;
 
@@ -13,6 +14,8 @@ export class GetMe extends UiHttpApi.QueryService<GetMe>()("panel/GetMe", {
   ...live,
   group: "auth",
   endpoint: "me",
+  // Every other read waits for this one after a view, so a node that is briefly away must not end it.
+  refetchInterval: () => (isBetweenEyes() ? "2 seconds" : undefined),
 }) {
   static readonly layerLive = tracked(GetMe, {
     shape: "one",

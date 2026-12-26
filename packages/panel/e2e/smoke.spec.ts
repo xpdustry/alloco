@@ -1655,7 +1655,7 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
     await expect(
       page
         .locator('[role="alert"], [aria-live="assertive"]')
-        .getByText("Unable to reach the node."),
+        .getByText("The change may have been made."),
     ).toBeVisible();
     await expect(backUp).toBeEnabled();
     expect(committedStatus).toBe(202);

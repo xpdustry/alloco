@@ -247,7 +247,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
             Option.some(null),
           );
           const history = yield* historyOf(unitId);
-          assert.include(history, "unit.restarted.outside");
           assert.notInclude(history, "unit.halted");
         });
         const paper = yield* Effect.gen(function* () {
@@ -275,7 +274,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* recorded;
           yield* restartedOutside(paper.id, paper.container, 3);
           yield* expectValue(runsOf(paper.id), [
-            [1, "manual stop"],
+            [1, "unknown"],
             [2, "unknown"],
             [3, null],
           ]);
@@ -284,59 +283,44 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
   );
 
   it.effect(
-    "judges a server adopted after alloco restarts: a crash restarts it, a stop by hand keeps it stopped",
+    "judges a server adopted after alloco restarts: a crash restarts it, and no other",
     () =>
       Effect.gen(function* () {
         const { boot, arrive } = yield* onMachine();
-        const { crashing, stopping } = yield* Effect.gen(function* () {
+        const { crashing, steady } = yield* Effect.gen(function* () {
           const scene = yield* arrive;
           const crashing = yield* server(scene, "crashing");
-          const stopping = yield* server(scene, "stopping");
+          const steady = yield* server(scene, "steady");
           yield* startNow(crashing.id);
-          yield* startNow(stopping.id);
+          yield* startNow(steady.id);
           yield* recorded;
           return {
             crashing: { id: crashing.id, container: yield* containerOf(crashing.id) },
-            stopping: { id: stopping.id, container: yield* containerOf(stopping.id) },
+            steady: { id: steady.id, container: yield* containerOf(steady.id) },
           };
         }).pipe(boot);
         yield* Effect.gen(function* () {
           const supervisor = yield* UnitReconciler;
-          const activity = yield* supervisor.activity;
           const control = yield* FakeEngineControl;
-          const engine = yield* Engine;
           yield* supervisor.boot;
           yield* control.eventsOpened(2);
           yield* (yield* EngineWatcher).onEngineBack;
           yield* unitIs(crashing.id, (unit) => unit.run !== null);
-          yield* unitIs(stopping.id, (unit) => unit.run !== null);
+          yield* unitIs(steady.id, (unit) => unit.run !== null);
 
           yield* control.exit(crashing.container, { exitCode: 7 });
           yield* unitIs(crashing.id, (unit) => unit.state === "starting" && unit.run === null);
           yield* TestClock.adjust(1000);
           yield* unitIs(crashing.id, (unit) => unit.run?.generation === 2);
-          yield* engine.stopContainer(stopping.container);
-          yield* awaitActivity(
-            activity,
-            (entry) =>
-              entry._tag === "observed" &&
-              entry.action === "stop" &&
-              entry.containerId === stopping.container,
-          );
-          // A restart by hand would start it again right away: a stop is one that stays down.
-          yield* TestClock.adjust("3 seconds");
-          yield* unitIs(stopping.id, (unit) => unit.run === null);
           yield* recorded;
 
           yield* expectValue(runsOf(crashing.id), [
             [1, "crash"],
             [2, null],
           ]);
-          yield* expectValue(runsOf(stopping.id), [[1, "manual stop"]]);
-          yield* expectRuntime(stopping.id, { state: "stopped", wanted: "stopped" });
-          yield* expectValue(budgetOf(stopping.id), []);
+          yield* expectValue(runsOf(steady.id), [[1, null]]);
           yield* check(budgetOf(crashing.id), (actual) => assert.lengthOf(actual, 1));
-          // Both first starts, then the crash restart: the stopped server is not started again.
+          // Both first starts, then the crash restart.
           yield* expectValue(startsOf, 3);
         }).pipe(boot);
       }),
@@ -549,6 +533,38 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* expectValue(budgetOf(killed.unitId), []);
         }).pipe(TestStore.boot(zone(copy, hooks, logged, {}, outside)));
       }),
+  );
+
+  it.effect("records a crash no pass has seen before an operation starts the server again", () =>
+    onNode(function* (scene) {
+      const paper = yield* runningServer(scene, "paper");
+      const operation = yield* holdByOperation(paper.id);
+      yield* Ref.set(scene.hooks.beforeEvent, (event) =>
+        event.action === "die" ? Effect.never : Effect.void,
+      );
+      const container = yield* containerOf(paper.id);
+      yield* (yield* FakeEngineControl).exit(container, { exitCode: 1 });
+      yield* (yield* UnitReconciler).startFor(paper.id, { operationId: operation });
+      yield* expectValue(exactRuns(paper.id), [
+        [1, 0, "crash", 1, 0],
+        [2, 1, null, null, 0],
+      ]);
+    }),
+  );
+
+  it.effect("keeps that a server ran out of memory while alloco stopped it", () =>
+    onNode(function* (scene) {
+      const paper = yield* runningServer(scene, "paper");
+      const container = yield* containerOf(paper.id);
+      const control = yield* FakeEngineControl;
+      yield* control.ignoreStopSignal(container);
+      const stopping = yield* Effect.forkScoped(stopNow(scene.admin, paper.id));
+      yield* unitIs(paper.id, (unit) => unit.state === "stopping");
+      yield* control.exit(container, { exitCode: 137, oomKilled: true });
+      yield* Fiber.join(stopping);
+      yield* expectValue(exactRuns(paper.id), [[1, 0, "planned stop", 137, 1]]);
+      assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
+    }),
   );
 
   it.effect(
@@ -2022,32 +2038,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
     }),
   );
 
-  it.effect("calls a stop by hand a manual stop and does not restart it", () =>
-    onNode(function* (scene) {
-      const supervisor = yield* UnitReconciler;
-      const activity = yield* supervisor.activity;
-      const paper = yield* runningServer(scene, "paper");
-      const engine = yield* Engine;
-      yield* Effect.flatMap(containerOf(paper.id), (id) => engine.stopContainer(id));
-      yield* awaitActivity(
-        activity,
-        (entry) => entry._tag === "observed" && entry.action === "stop",
-      );
-      // Not started again within the settle window: a stop by hand, not a restart.
-      yield* TestClock.adjust("3 seconds");
-      yield* recorded;
-      yield* expectValue(runsOf(paper.id), [[1, "manual stop"]]);
-      yield* expectRuntime(paper.id, {
-        state: "stopped",
-        cause: "Stopped outside alloco.",
-        wanted: "stopped",
-      });
-      yield* check(historyOf(paper.id), (actual) => assert.include(actual, "unit.stopped.outside"));
-      yield* expectValue(budgetOf(paper.id), []);
-      yield* expectValue(startsOf, 1);
-    }),
-  );
-
   it.effect(
     "samples every 2 s into the ring and the unit.metrics stream, rolls minutes up and prunes 7 days",
     () =>
@@ -2291,40 +2281,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         yield* stopNow(scene.admin, paper.id);
         yield* tick;
         assert.deepStrictEqual(yield* exported, []);
-      }),
-  );
-
-  it.effect(
-    "counts an OOM kill seen in memory.events once, as evidence, while the server runs",
-    () =>
-      onNode(function* (scene) {
-        const supervisor = yield* UnitReconciler;
-        const activity = yield* supervisor.activity;
-        yield* (yield* NodeProbe).runSystem;
-        const paper = yield* runningServer(scene, "paper");
-        const container = yield* containerOf(paper.id);
-        const host = yield* FakeHostControl;
-        const path = Cgroups.containerPath(container);
-        const events = (oomKill: number) =>
-          host.setCgroup(path, {
-            ...FakeHost.freshCgroup,
-            memory: {
-              ...FakeHost.freshCgroup.memory,
-              events: { low: 0, high: 0, max: 0, oom: oomKill, oomKill },
-            },
-          });
-        const metrics = yield* MetricsLoop;
-        yield* events(0);
-        yield* metrics.tickOnce;
-        yield* events(1);
-        yield* metrics.tickOnce;
-        yield* metrics.tickOnce;
-        const evidence = yield* awaitActivity(activity, (entry) => entry._tag === "oomEvidence");
-        assert.deepInclude(evidence, { source: "cgroup" });
-        const unit = yield* runtimeOf(paper.id);
-        assert.strictEqual(unit.state, "running");
-        yield* recorded;
-        yield* expectValue(runsOf(paper.id), [[1, null]]);
       }),
   );
 

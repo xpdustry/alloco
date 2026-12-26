@@ -6,7 +6,6 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
-import * as Ref from "effect/Ref";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -77,11 +76,6 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
 
   /** When each unit's next timer-driven pass is due, in monotonic milliseconds. */
   const timers = new Map<Ids.UnitId, number>();
-
-  const engineNow = yield* Ref.make<Omit<Decisions.Engine, "recovering">>({
-    bootedAt: null,
-    watchedSince: null,
-  });
 
   const unitLocks = Lease.keyed(LockOrder.Locks.unit);
 
@@ -228,7 +222,6 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
     refreshView,
     takeUnseen,
     forget,
-    engineNow,
     owed,
     unitLocks,
     failures,

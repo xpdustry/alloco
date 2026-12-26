@@ -14,10 +14,11 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict } from "#store/StoreErrors.ts";
 
+import type { StartOutcome } from "../UnitReconciler.ts";
 import type { UnitContainers } from "./ContainerInspection.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
 import { type LockedUnit, now, type ReconcilerState } from "./ReconcilerState.ts";
-import type { UnitStarts } from "./StartAdmission.ts";
+import type { StartFailure, UnitStarts } from "./StartAdmission.ts";
 import * as Supervision from "./Supervision.ts";
 import type { UnitPasses } from "./UnitPasses.ts";
 
@@ -217,19 +218,34 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
       })),
     );
     yield* refreshView(unitId);
-    const readAt = yield* now;
-    const found = yield* readDb.read(ReconcileRows.read(unitId, startOf, readAt));
-    if (Option.isNone(found)) {
-      return yield* Conflict.make({
-        code: "unit_not_startable",
-        detail: "The server no longer exists.",
+    const attempt = Effect.gen(function* () {
+      const readAt = yield* now;
+      const found = yield* readDb.read(ReconcileRows.read(unitId, startOf, readAt));
+      if (Option.isNone(found)) {
+        return yield* Conflict.make({
+          code: "unit_not_startable",
+          detail: "The server no longer exists.",
+        });
+      }
+      return yield* startAction(unit, found.value, {
+        reuse: false,
+        admission,
+        operationId: by.operationId,
       });
-    }
-    const started = yield* startAction(unit, found.value, {
-      reuse: false,
-      admission,
-      operationId: by.operationId,
     });
+    const launch: Effect.Effect<StartOutcome, StartFailure, S> = Effect.catchTags(attempt, {
+      RunEndUnread: () =>
+        pass(unit).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              // The crash the pass counted came before the start that was asked for.
+              memories.set(unitId, Supervision.admitted(memoryOf(unitId)));
+            }),
+          ),
+          Effect.andThen(Effect.suspend(() => launch)),
+        ),
+    });
+    const started = yield* launch;
     // Already running: let the pass adopt it as the unit's run.
     if (started._tag === "alreadyRunning") yield* pass(unit);
     return started;

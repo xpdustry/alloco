@@ -613,7 +613,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     id: string,
     { at, pid }: { readonly at: string; readonly pid: number },
   ) {
-    const started = yield* Records.started.pack(operation, { at, pid, bootId });
+    const start = { at, pid, bootId };
+    const started = yield* Records.started.pack(operation, start);
     yield* connection.call(
       Containers.Update,
       {
@@ -622,7 +623,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       },
       askOf(operation, id),
     );
-    return { at };
+    return start;
   });
 
   const look = Effect.fnUntraced(function* (operation: string, id: string) {
@@ -681,6 +682,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
                 : 0,
           startedAt: started?.at ?? null,
           finishedAt: process?.status === TaskStatus.stopped ? isoOf(process.exitedAt) : null,
+          rebooted: process === null && started !== null && started.bootId !== bootId,
           pid: running ? (process?.pid ?? 0) : 0,
           health: created.healthcheck === null ? null : probes.healthOf(id),
         },
