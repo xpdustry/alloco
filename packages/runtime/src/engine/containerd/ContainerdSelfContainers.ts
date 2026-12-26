@@ -27,7 +27,7 @@ import {
   TaskStatus,
 } from "./ContainerdMessages.ts";
 import * as Restarts from "./ContainerdRestarts.ts";
-import { abandoning, discard, exitOf, untilTaskIsFree } from "./ContainerdWaits.ts";
+import { abandoning, discard, exitOf, processOf, untilTaskIsFree } from "./ContainerdWaits.ts";
 import * as Records from "./ContainerExtensionCodecs.ts";
 import * as Grpc from "./Grpc.ts";
 import * as Images from "./Images.ts";
@@ -99,10 +99,7 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
     Records.self.unpack(operation, extensions[Records.SELF]);
 
   const taskOf = (operation: string, id: string) =>
-    connection.call(Tasks.Get, { container_id: id }, askOf(operation, id)).pipe(
-      Effect.map(({ process }) => process ?? null),
-      Effect.catchTags({ EngineNotFound: () => Effect.succeed(null) }),
-    );
+    processOf(connection, { container_id: id }, askOf(operation, id));
 
   const isLive = (operation: string, id: string) =>
     Effect.map(

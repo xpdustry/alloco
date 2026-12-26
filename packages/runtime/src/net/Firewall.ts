@@ -1,3 +1,4 @@
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Arr from "effect/Array";
 import * as Equal from "effect/Equal";
 import * as NetAddress from "effect/net/NetAddress";
@@ -349,36 +350,41 @@ const guards = (topology: Topology.Topology, { veths }: RulesetOptions) =>
     veths.has(endpoint.veth) ? sourceGuard(endpoint) : [],
   );
 
-export const replace = (topology: Topology.Topology, options: RulesetOptions): string => {
-  const { installation } = options;
-  const sets = Arr.flatMap(collections(topology, options), ({ lines }) => lines);
-  return script([
-    ...replaced(inetOf(installation), [...sets, ...chains(topology, bridgesOf(installation))]),
-    ...replaced(netdevOf(installation), guards(topology, options)),
-  ]);
+// A table flush preserves the chains. Its rules, including this marker, go away.
+const marked = (lines: ReadonlyArray<string>) => {
+  const marker = `comment "alloco-${Crypto.sha256Hex(script(lines))}"`;
+  return { marker, lines: [...lines, ...block("chain generation", [`return ${marker}`])] };
 };
 
-/**
- * Takes the tables that `replace` made for `from` to `to`, also in one transaction. The chains stay
- * registered with the kernel throughout. While a new one takes over from an old one, a packet can
- * pass both without NAT, and its connection then never reaches the container.
- */
-export const update = (from: Applied, to: Applied): string => {
+/** Updates inet chains in place so a packet cannot miss NAT between two registrations. */
+export const render = (to: Applied, from?: Applied) => {
   const { installation } = to.options;
   const inet = inetOf(installation);
   const sets = collections(to.topology, to.options);
-  const before = guards(from.topology, from.options);
-  const after = guards(to.topology, to.options);
-  return script([
-    `flush table ${inet}`,
-    ...Arr.map(sets, ({ id }) => `flush ${id.replace(" ", ` ${inet} `)}`),
-    ...block(`table ${inet}`, [
-      ...Arr.flatMap(sets, ({ lines }) => lines),
-      ...chains(to.topology, bridgesOf(installation)),
-    ]),
-    ...(Equal.equals(before, after) ? [] : replaced(netdevOf(installation), after)),
+  const rules = marked([
+    ...Arr.flatMap(sets, ({ lines }) => lines),
+    ...chains(to.topology, bridgesOf(installation)),
   ]);
+  const after = guards(to.topology, to.options);
+  const sources = marked(after);
+  const keep = from !== undefined && Equal.equals(guards(from.topology, from.options), after);
+  const text = script([
+    ...(from === undefined
+      ? replaced(inet, rules.lines)
+      : [
+          `flush table ${inet}`,
+          ...Arr.map(sets, ({ id }) => `flush ${id.replace(" ", ` ${inet} `)}`),
+          ...block(`table ${inet}`, rules.lines),
+        ]),
+    ...(keep ? [] : replaced(netdevOf(installation), sources.lines)),
+  ]);
+  return { text, markers: [rules.marker, sources.marker] };
 };
+
+export const verified = (markers: ReadonlyArray<string>, listings: ReadonlyArray<string>) =>
+  markers.every((marker, i) => listings[i]?.includes(marker) === true)
+    ? Crypto.sha256Hex(script(listings))
+    : undefined;
 
 /**
  * Accept rules for the iptables `filter` table that ufw and Docker leave with a `drop` policy: a

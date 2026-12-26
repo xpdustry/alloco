@@ -3,8 +3,11 @@ import * as Schema from "effect/Schema";
 export class EngineOffline extends Schema.TaggedError<EngineOffline>()("EngineOffline", {
   operation: Schema.String,
   cause: Schema.Defect(),
+  containerId: Schema.optionalKey(Schema.String),
 }) {
   override get message() {
+    if (this.containerId !== undefined)
+      return `Cannot read the state of container ${this.containerId} during ${this.operation}. Try again.`;
     return `engine offline during ${this.operation}`;
   }
 }

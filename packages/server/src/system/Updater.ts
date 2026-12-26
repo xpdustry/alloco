@@ -401,7 +401,8 @@ const exited = Effect.fn("Updater.exited")(function* (run: Run, role: UpdateReco
   const containers = yield* SelfContainers;
   const found = yield* containers
     .inspect(run.settings.name)
-    .pipe(Effect.orElseSucceed(Option.none));
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (found === undefined) return undefined;
   if (Option.isNone(found)) return "the new container is missing";
   const { running, restarting, restartCount } = found.value;
   if (restartCount > 0 && role === "candidate") {
