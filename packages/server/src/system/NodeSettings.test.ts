@@ -8,12 +8,15 @@ import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
+import { CaddyContainer } from "#domains/CaddyContainer.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import * as NodeSettings from "./NodeSettings.ts";
 
@@ -418,6 +421,54 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
           assert.strictEqual(view.gatewayMemoryMib, 4096);
         }).pipe(boot(directory, { env: {}, hostName: "host-1", previous: true }));
       }),
+  );
+
+  it.effect("rolls back past settings saved before the gateway served", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      yield* Effect.andThen(
+        save({ gatewayMemoryMib: 4096 }),
+        // Only the first edit was made on what the node runs with.
+        save({ gatewayMemoryMib: 8192 }),
+      ).pipe(boot(directory, { env: {}, hostName: "host-1" }));
+      const { boot: rolledBack } = yield* NodeSettings.NodeSettings.pipe(
+        boot(directory, { env: {}, hostName: "host-1", previous: true }),
+      );
+      assert.strictEqual(rolledBack.gatewayMemoryMib, 1024);
+    }),
+  );
+
+  it.effect("records what the node runs with again after the store refused it", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      yield* Effect.gen(function* () {
+        const statement = (text: string) =>
+          CommitCoordinator.use((commits) =>
+            commits.commit(
+              WriteSql.use((sql) => Effect.as(sql.unsafe(text), { result: undefined })),
+            ),
+          );
+        const recorded = Effect.gen(function* () {
+          yield* TestClock.adjust("2 seconds");
+          const [row] = yield* columns;
+          return row?.[1] !== null;
+        });
+        yield* statement(`
+          CREATE TRIGGER refuse BEFORE UPDATE OF node_applied_json ON installation
+          BEGIN SELECT RAISE(ABORT, 'refused'); END
+        `);
+        yield* NodeSettings.recordApplied;
+        const refused = yield* recorded;
+        assert.isFalse(refused);
+        yield* statement("DROP TRIGGER refuse");
+        const retried = yield* recorded;
+        assert.isTrue(retried);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mock(CaddyContainer, { serving: Effect.succeed(true) })),
+        boot(directory, { env: {}, hostName: "host-1" }),
+      );
+    }),
   );
 
   it.effect("refuses what it cannot run with, naming the field but never its value", () =>
