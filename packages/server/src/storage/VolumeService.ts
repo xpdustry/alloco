@@ -182,7 +182,10 @@ interface Shape {
     volume: Ids.VolumeId,
   ) => Effect.Effect<number, MeasureFailure | VolumeUnmeasurable>;
   readonly isOverCap: (volume: Ids.VolumeId) => Effect.Effect<boolean, MeasureFailure>;
-  /** Lists a unit's writable volumes currently over cap (for soft-limit start gate and watchdog). */
+  /**
+   * Lists a unit's writable volumes over a cap that alloco itself holds, for the start gate and the
+   * watchdog: never one the kernel caps or may cap.
+   */
   readonly overCapVolumes: (
     unit: Ids.UnitId,
   ) => Effect.Effect<ReadonlyArray<Usage>, MeasureFailure>;
@@ -380,6 +383,19 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     return { volume, allocation };
   });
 
+  /**
+   * The volume's usage, and whether alloco itself holds its cap. It does not for a volume the kernel
+   * caps, nor for a hard one while the quota verdict is pending: the kernel may hold that cap.
+   */
+  const measured = Effect.fn("Volumes.measured")(function* (id: Ids.VolumeId) {
+    const usage = yield* measureUsage(id);
+    if (usage.source === "quota") return { usage, enforced: false };
+    const { allocation } = yield* allocated(id);
+    const hard = allocation.preparation.quota === "hard" && allocation.quotaProjectId !== null;
+    const verdict = yield* quotaGuard.verdict;
+    return { usage, enforced: !hard || Option.isSome(verdict) };
+  });
+
   const measureUsage: Shape["measureUsage"] = Effect.fn("Volumes.measureUsage")(function* (id) {
     const { volume, allocation } = yield* allocated(id);
     const base = { volumeId: id, name: volume.name, capBytes: volume.capBytes };
@@ -449,10 +465,12 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           `.pipe(Rows.all(VolumeIdRow)),
         ),
       );
-      const usages = yield* Effect.forEach(writable, ({ id }) => measureUsage(id), {
+      const usages = yield* Effect.forEach(writable, ({ id }) => measured(id), {
         concurrency: 1,
       });
-      return Arr.filter(usages, usageOverCap);
+      return Arr.filterMap(usages, ({ usage, enforced }) =>
+        enforced && usageOverCap(usage) ? Result.succeed(usage) : Result.failVoid,
+      );
     },
   );
 

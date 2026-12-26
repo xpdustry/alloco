@@ -51,6 +51,8 @@ export interface NodeOptions {
   readonly uploadChunkBytes?: number;
   /** How each worker ends: `QUIET`, unless scripted. */
   readonly workers?: Layer.Layer<Engine | FakeEngineControl | WorkerRunner>;
+  /** The quota verdict: a probe that passed, unless given. */
+  readonly quotaGuard?: Layer.Layer<QuotaGuard.QuotaGuard>;
 }
 
 export interface Scene {
@@ -65,7 +67,7 @@ export interface Scene {
 /** Files and what it stands on, down to `store`: the engine, its workers and the host are left to provide. */
 export const services = <ROut, E, RIn>(
   store: Layer.Layer<ROut, E, RIn>,
-  { managedDir, uploadChunkBytes }: NodeOptions = {},
+  { managedDir, uploadChunkBytes, quotaGuard }: NodeOptions = {},
 ) =>
   Files.layer({ volumesDir: VOLUMES, workerImage: WORKER, uploadChunkBytes }).pipe(
     Layer.provideMerge(
@@ -77,8 +79,6 @@ export const services = <ROut, E, RIn>(
         }),
       ),
     ),
-    // No NodeProbe here: the seccomp guard probe passed.
-    Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(
       StorageLayer.layer({
         volumesDir: VOLUMES,
@@ -86,7 +86,10 @@ export const services = <ROut, E, RIn>(
       }),
     ),
     Layer.provideMerge(Registries.layer),
-    Layer.provideMerge(QuotaGuard.layer),
+    // No NodeProbe here: the seccomp guard probe passed.
+    Layer.provideMerge(
+      quotaGuard ?? QuotaGuard.settled(true).pipe(Layer.provideMerge(QuotaGuard.layer)),
+    ),
     Layer.provideMerge(CatalogVariables.layer),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(store),

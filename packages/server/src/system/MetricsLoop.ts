@@ -342,9 +342,8 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const last = diskCheckedAt.get(runId);
     if (last !== undefined && now - last < DISK_CHECK_INTERVAL_MS) return;
     const over = yield* volumes.overCapVolumes(unitId);
-    const soft = Arr.filter(over, (usage) => usage.source === "walk");
     // A failed check or stop is retried on the next sample, not 30 s later.
-    if (soft.length > 0) yield* traced(reconciler.stopForDiskLimit(unitId, soft));
+    if (over.length > 0) yield* traced(reconciler.stopForDiskLimit(unitId, over));
     diskCheckedAt.set(runId, now);
   });
 
