@@ -7,7 +7,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { compress } from "./Compress.ts";
 import { extract } from "./Extract.ts";
 import { remove, rename } from "./FileMutations.ts";
-import { put, runJob, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
+import { put, runJob, scratch, tarOf, tree } from "./TestTrees.ts";
 import { Exists, Missing, Refused } from "./WorkerRefusals.ts";
 
 /** Files' worker runs as the volume's owner with no capability: a mode refuses it, never root. */
@@ -35,21 +35,19 @@ describe("Changes", () => {
     NodeFS.symlinkSync("nowhere", NodePath.join(root, "dangling"));
     for (const taken of ["keep", "dangling", "keep/file"]) {
       assert.instanceOf(
-        failureOf(() => rename({ exclude: [], volume: root, from: "a", to: taken }, TEST_KEY)),
+        failureOf(() => rename({ exclude: [], volume: root, from: "a", to: taken })),
         Exists,
       );
     }
     assert.instanceOf(
-      failureOf(() => rename({ exclude: [], volume: root, from: "gone", to: "b" }, TEST_KEY)),
+      failureOf(() => rename({ exclude: [], volume: root, from: "gone", to: "b" })),
       Missing,
     );
     assert.instanceOf(
-      failureOf(() =>
-        rename({ exclude: [], volume: root, from: "keep", to: "keep/inside" }, TEST_KEY),
-      ),
+      failureOf(() => rename({ exclude: [], volume: root, from: "keep", to: "keep/inside" })),
       Refused,
     );
-    rename({ exclude: [], volume: root, from: "a", to: "keep/a" }, TEST_KEY);
+    rename({ exclude: [], volume: root, from: "a", to: "keep/a" });
     assert.deepStrictEqual(tree(root), {
       dangling: "-> nowhere",
       keep: "/",
@@ -68,12 +66,12 @@ describe("Changes", () => {
       ["keep", ".alloco-1.tmp"],
     ] as const) {
       assert.instanceOf(
-        failureOf(() => rename({ exclude: [], volume: root, from, to }, TEST_KEY)),
+        failureOf(() => rename({ exclude: [], volume: root, from, to })),
         Refused,
       );
     }
     assert.instanceOf(
-      failureOf(() => remove({ exclude: [], volume: root, path: "" }, TEST_KEY)),
+      failureOf(() => remove({ exclude: [], volume: root, path: "" })),
       Refused,
     );
     assert.deepStrictEqual(tree(root), { keep: "/", "keep/file": "kept" });
@@ -93,10 +91,10 @@ describe("Changes", () => {
       // What Files used to run: it cannot.
       const shell = NodeChildProcess.spawnSync("rm", ["-rf", "--", NodePath.join(root, "srv")]);
       assert.notStrictEqual(shell.status, 0);
-      remove({ exclude: [], volume: root, path: "srv" }, TEST_KEY);
+      remove({ exclude: [], volume: root, path: "srv" });
       assert.deepStrictEqual(tree(root), { keep: "/", "keep/file": "kept" });
       assert.deepStrictEqual(tree(outside), { secret: "s" });
-      remove({ exclude: [], volume: root, path: "nothing-there" }, TEST_KEY);
+      remove({ exclude: [], volume: root, path: "nothing-there" });
     },
   );
 
@@ -133,46 +131,36 @@ describe("Leftovers", () => {
   it.each([
     [
       "rename",
-      async (root: string) =>
-        rename({ exclude: [], volume: root, from: "keep/file", to: "file" }, TEST_KEY),
+      async (root: string) => rename({ exclude: [], volume: root, from: "keep/file", to: "file" }),
     ],
-    [
-      "remove",
-      async (root: string) => remove({ exclude: [], volume: root, path: "file" }, TEST_KEY),
-    ],
+    ["remove", async (root: string) => remove({ exclude: [], volume: root, path: "file" })],
     [
       "compress",
       async (root: string) =>
-        compress(
-          {
-            exclude: [],
-            replace: true,
-            volume: root,
-            sources: ["keep"],
-            archive: "k.tar",
-            format: "tar",
-            maxBytes: null,
-          },
-          TEST_KEY,
-        ),
+        compress({
+          exclude: [],
+          replace: true,
+          volume: root,
+          sources: ["keep"],
+          archive: "k.tar",
+          format: "tar",
+          maxBytes: null,
+        }),
     ],
     [
       "extract",
       async (root: string) => {
         put(root, "a.tar", await tarOf({ name: "x", content: "x" }));
-        await extract(
-          {
-            exclude: [],
-            replace: true,
-            volume: root,
-            archive: "a.tar",
-            into: "",
-            staging: ".alloco-extract-op",
-            room: null,
-            shared: false,
-          },
-          TEST_KEY,
-        );
+        await extract({
+          exclude: [],
+          replace: true,
+          volume: root,
+          archive: "a.tar",
+          into: "",
+          staging: ".alloco-extract-op",
+          room: null,
+          shared: false,
+        });
       },
     ],
   ] as const)("are swept by the next %s on the volume", async (_job, job) => {

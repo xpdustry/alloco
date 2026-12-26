@@ -76,6 +76,7 @@ export const archiveFailure = (
   failure: WorkerOutcome,
   what: string,
   job: "backup" | "restore",
+  advice = "",
 ): WorkerOutcome | StepFailed | StepRefused => {
   const result = AllocoWorker.resultOf(failure.logs);
   if (Option.isNone(result) || result.value.status === "ok") return failure;
@@ -84,9 +85,7 @@ export const archiveFailure = (
   }
   const said = result.value.detail ?? result.value.status;
   const tail =
-    result.value.mutated === true
-      ? ". The volume was partially overwritten. Restore the retained safety backup."
-      : "";
+    result.value.mutated === true ? `. The volume was partially overwritten. ${advice}` : "";
   if (result.value.status === "disk_full") {
     const lead =
       job === "backup" ? `${what} ran out of scratch space` : `${what} does not fit the volume`;
@@ -118,17 +117,26 @@ export const makeBackupScratch = Effect.fnUntraced(function* ({
   const host = yield* Host;
   const readDb = yield* ReadDb;
 
-  /** Removes scratch on abandon (after the runner stopped the worker); a retry still needs it. */
+  /**
+   * Removes scratch on abandon (after the runner stopped the worker); a retry still needs it. What
+   * cannot be removed is left to the hourly retention pass, so it never keeps the locks.
+   */
   const discardAbandonedScratch = Effect.fn("BackupSteps.discardAbandonedScratch")(function* (
     context: StepDefinitions.CleanupContext,
     input: { readonly backupId: Ids.BackupId },
   ) {
     if (context.reason !== "abandon") return;
-    if (context.tag === STEPS.check || context.tag === STEPS.replace) {
-      yield* host.removeTree(`${scratchRoot}/${context.operationId}`);
-      return;
-    }
-    yield* host.removeTree(`${scratchRoot}/${input.backupId}`);
+    const owner =
+      context.tag === STEPS.check || context.tag === STEPS.replace
+        ? context.operationId
+        : input.backupId;
+    yield* host
+      .removeTree(`${scratchRoot}/${owner}`)
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("an abandoned operation's scratch folder stays", error.message),
+        ),
+      );
   });
 
   const prepared = Effect.fn("BackupSteps.prepared")(function* (volumeId: Ids.VolumeId) {

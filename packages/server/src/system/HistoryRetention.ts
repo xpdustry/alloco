@@ -398,7 +398,19 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
     let removed = 0;
     for (const entry of listing.entries) {
       if (Arr.some(texts, (row) => row.text.includes(entry.name))) continue;
-      if ((yield* host.removeTreeAt(scratchRoot, entry.name)) === "removed") removed += 1;
+      const removal = yield* host
+        .removeTreeAt(scratchRoot, entry.name)
+        .pipe(
+          Effect.catch((error) =>
+            Effect.as(
+              Effect.logWarning("removing a scratch folder failed", error).pipe(
+                Effect.annotateLogs({ folder: entry.name }),
+              ),
+              "failed" as const,
+            ),
+          ),
+        );
+      if (removal === "removed") removed += 1;
     }
     return removed;
   });

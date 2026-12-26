@@ -171,7 +171,6 @@ const checkPlaces = (root: Root, sources: ReadonlyArray<string>, archive: string
  */
 export const compress = async (
   job: CompressJob,
-  key: Buffer,
   stop?: AbortSignal,
   report?: (progress: Progress) => void,
 ) => {
@@ -180,7 +179,7 @@ export const compress = async (
   const { sources, archive } = pathsOf(job);
   const root = Root.open(job.volume);
   try {
-    sweep(root, { key, keep: job.exclude });
+    sweep(root, job.exclude);
     checkPlaces(root, sources, archive);
     const packed = sources.map((dir) => ({ dir, exclude: excludedBelow(job, dir) }));
     if (!job.replace && root.lstatIfAny(archive) !== undefined) throw alreadyThere(archive);

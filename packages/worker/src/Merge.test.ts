@@ -9,9 +9,9 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 
 import { extract, mergeInto } from "./Extract.ts";
-import { RENAME_EXCHANGE } from "./Libc.ts";
+import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
 import { Root } from "./SafeDirectoryTree.ts";
-import { modeOf, put, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
+import { modeOf, put, scratch, tarOf, tree } from "./TestTrees.ts";
 import { DiskFull, Refused } from "./WorkerRefusals.ts";
 
 const STAGING = ".alloco-extract-op";
@@ -47,7 +47,6 @@ const mergeWith = (root: string, fail: (call: number, flags: number) => unknown)
   try {
     return mergeInto(pinned, STAGING, "out", {
       replace: true,
-      key: TEST_KEY,
       rename: (from, to, flags) => {
         call += 1;
         const failure = fail(call, flags);
@@ -117,23 +116,39 @@ describe("Extract's merge", () => {
     assert.strictEqual(kept["f"], "old f");
   });
 
+  it("claims no kept originals when only an added item cannot be moved back", () => {
+    const root = volume();
+    staged(root);
+    const before = tree(NodePath.join(root, "out"));
+    const stopped = mergeWith(root, (call, flags) =>
+      call === 5
+        ? enospc("EDQUOT")
+        : call > 5 && flags === RENAME_NOREPLACE
+          ? enospc("EPERM")
+          : undefined,
+    );
+    assert.isFalse(stopped?.kept);
+    assert.include(String(stopped?.error), "could not take back");
+    assert.include(String(stopped?.error), "Existing items are as they were");
+    assert.notInclude(String(stopped?.error), "original");
+    assert.deepInclude(tree(NodePath.join(root, "out")), before);
+    assert.isEmpty(NodeFS.readdirSync(root).filter((name) => name.includes("unrestored")));
+  });
+
   it("refuses, before anything moves, a staged file where a directory is", async () => {
     const root = volume();
     put(root, "a.tar", await tarOf({ name: "new", content: "n" }, { name: "pre", content: "x" }));
     const before = tree(root);
-    const error = await extract(
-      {
-        exclude: [],
-        replace: true,
-        volume: root,
-        archive: "a.tar",
-        into: "out",
-        staging: STAGING,
-        room: null,
-        shared: false,
-      },
-      TEST_KEY,
-    ).catch((thrown: unknown) => thrown);
+    const error = await extract({
+      exclude: [],
+      replace: true,
+      volume: root,
+      archive: "a.tar",
+      into: "out",
+      staging: STAGING,
+      room: null,
+      shared: false,
+    }).catch((thrown: unknown) => thrown);
     assert.instanceOf(error, Refused);
     assert.deepStrictEqual(tree(root), before);
   });
@@ -153,19 +168,16 @@ describe("Extract's merge", () => {
       ),
     );
     NodeFS.chmodSync(NodePath.join(root, "out/pre"), 0o755);
-    await extract(
-      {
-        exclude: [],
-        replace: true,
-        volume: root,
-        archive: "a.tar",
-        into: "out",
-        staging: STAGING,
-        room: null,
-        shared: false,
-      },
-      TEST_KEY,
-    );
+    await extract({
+      exclude: [],
+      replace: true,
+      volume: root,
+      archive: "a.tar",
+      into: "out",
+      staging: STAGING,
+      room: null,
+      shared: false,
+    });
     const out = NodePath.join(root, "out");
     assert.strictEqual(modeOf(NodePath.join(out, "locked")), 0o700);
     assert.strictEqual(modeOf(NodePath.join(out, "locked/inner")), 0o755);

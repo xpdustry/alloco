@@ -10,11 +10,6 @@ import * as Yazl from "yazl";
 
 import { bytesOf } from "./Codecs.ts";
 import { type Output, run } from "./WorkerCli.ts";
-import { JOURNAL_KEY_ENV } from "./WorkerProtocol.ts";
-
-export const TEST_KEY = Buffer.alloc(32, 7);
-
-export const TEST_SWEEP = { key: TEST_KEY, keep: [] };
 
 /** One test leaves 66,000 folders. */
 const CLEANUP_MS = 120_000;
@@ -170,7 +165,7 @@ export const runWorker = async (...args: ReadonlyArray<string>): Promise<Ran> =>
       stderr += text;
     },
   };
-  const code = await run(args, output, { [JOURNAL_KEY_ENV]: TEST_KEY.toString("hex") });
+  const code = await run(args, output);
   const line = stderr.trim().split("\n").at(-1) ?? "";
   const parsed: unknown = JSON.parse(line.replace(/^alloco-result /u, ""));
   return { code, stdout, line, result: isRecord(parsed) ? parsed : {} };

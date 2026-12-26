@@ -12,7 +12,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { MAX_DEPTH } from "./ArchiveChecker.ts";
 import { extract } from "./Extract.ts";
 import { Root } from "./SafeDirectoryTree.ts";
-import { put, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
+import { put, scratch, tarOf, tree } from "./TestTrees.ts";
 
 const codeOf = (run: () => unknown) => {
   try {
@@ -103,19 +103,16 @@ describe("Tree", () => {
     Object.assign(NodeFSDefault, { openSync: counting });
     NodeModule.syncBuiltinESMExports();
     try {
-      await extract(
-        {
-          exclude: [],
-          replace: true,
-          volume: root,
-          archive: "a.tar",
-          into: "",
-          staging: ".alloco-extract-op",
-          room: null,
-          shared: false,
-        },
-        TEST_KEY,
-      );
+      await extract({
+        exclude: [],
+        replace: true,
+        volume: root,
+        archive: "a.tar",
+        into: "",
+        staging: ".alloco-extract-op",
+        room: null,
+        shared: false,
+      });
     } finally {
       Object.assign(NodeFSDefault, { openSync });
       NodeModule.syncBuiltinESMExports();

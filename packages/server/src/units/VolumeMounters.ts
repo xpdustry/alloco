@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import * as Journal from "#ops/Journal.ts";
+import { StepFailed } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as QuietVolume from "#storage/QuietVolume.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -25,6 +26,8 @@ const UnitRow = Schema.Struct({
   kind: Schema.Literals(["app", "game"]),
   container: Schema.NullOr(Schema.String),
 });
+
+const NameRow = Schema.Struct({ name: Schema.String });
 
 type RuntimeState = "running" | "paused" | "stopped";
 
@@ -181,6 +184,26 @@ export const make = Effect.gen(function* () {
     if (firstFailure !== undefined) return yield* Effect.failCause(firstFailure);
   });
 
+  const refuseReaders = Effect.fn("VolumeMounters.refuseReaders")(function* (
+    readers: ReadonlyArray<Ids.UnitId>,
+  ) {
+    const rows = yield* readDb.read(
+      ReadSql.use((sql) =>
+        sql`SELECT name FROM unit WHERE ${sql.in("id", readers)} ORDER BY name`.pipe(
+          Rows.all(NameRow),
+        ),
+      ),
+    );
+    const one = rows.length === 1;
+    const names = Arr.join(
+      Arr.map(rows, (row) => row.name),
+      ", ",
+    );
+    return yield* StepFailed.make({
+      reason: `${names} still ${one ? "reads" : "read"} this volume, though ${one ? "its" : "their"} settings no longer mount it. Restart or stop ${one ? "it" : "them"}, then restore again.`,
+    });
+  });
+
   const survey = Effect.fn("VolumeMounters.survey")(function* (
     context: { readonly operationId: Ids.OperationId; readonly stepIdx: number },
     targets: ReadonlyArray<QuietVolume.Target>,
@@ -193,11 +216,12 @@ export const make = Effect.gen(function* () {
     );
     const recorded = yield* readDb.read(AppliedContainers.all);
     const mounters = yield* QuietVolume.liveMounters(engine, targets, recorded, context);
-    const { quiesce, blockers } = QuietVolume.judge(mounters, {
+    const { quiesce, blockers, readers } = QuietVolume.judge(mounters, {
       ...context,
       allowed: new Set(options.allowed),
     });
     yield* QuietVolume.refuseBlockers(blockers);
+    if (options.how === "restore" && readers.length > 0) return yield* refuseReaders(readers);
     const units = Arr.dedupe(
       Arr.filterMap(quiesce, (mounter) =>
         mounter.unit === null || (mounter.state === "paused" && options.how !== "restore")

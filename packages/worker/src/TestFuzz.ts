@@ -14,8 +14,6 @@ import { RESTORE_TOOLS, restore } from "./VolumeArchiveJobs.ts";
 import { verdictOf } from "./WorkerCli.ts";
 import { Stopped } from "./WorkerRefusals.ts";
 
-const TEST_KEY = Buffer.alloc(32, 7);
-
 export class Rng {
   #state: number;
   constructor(seed: number) {
@@ -84,8 +82,8 @@ const NAMES: ReadonlyArray<string | Buffer> = [
   "dl/x",
   ".alloco-extract-op",
   ".alloco-extract-op/x",
-  ".alloco-extract-op.journal",
-  ".alloco-extract-forged.journal",
+  ".alloco-merge-op",
+  ".alloco-merge-op/x",
   ".alloco-pack-1.tmp",
   ".alloco-flat-1",
   ".alloco-notes",
@@ -135,8 +133,8 @@ const LINKS: ReadonlyArray<string | Buffer> = [
   "x".repeat(5000),
   "nul\u0000x",
   ".alloco-extract-op",
-  ".alloco-extract-op.journal",
-  "../.alloco-extract-forged.journal",
+  ".alloco-merge-op",
+  "../.alloco-merge-op",
   "../keep",
   Buffer.from([0xff]),
 ];
@@ -704,20 +702,6 @@ interface Outcome {
 
 const STAGING = ".alloco-extract-op";
 
-// Plants an unauthenticated merge journal targeting `keep` to verify sweeps reject forged journals.
-const plantForged = (volume: string) => {
-  const stat = NodeFS.lstatSync(NodePath.join(volume, "keep"), { bigint: true });
-  const journal = {
-    into: "",
-    moves: [{ child: "keep", swap: false, inode: `${stat.dev}:${stat.ino}` }],
-  };
-  NodeFS.mkdirSync(NodePath.join(volume, ".alloco-extract-forged"));
-  NodeFS.writeFileSync(
-    NodePath.join(volume, ".alloco-extract-forged.journal"),
-    JSON.stringify(journal),
-  );
-};
-
 export const runCase = async (work: string, data: Buffer, merge: boolean, shared: boolean) => {
   removeTree(work);
   const outside = NodePath.join(work, "outside");
@@ -729,7 +713,6 @@ export const runCase = async (work: string, data: Buffer, merge: boolean, shared
   NodeFS.writeFileSync(NodePath.join(volume, "keep/file"), "kept");
   NodeFS.symlinkSync("../outside", NodePath.join(volume, "link-out"));
   NodeFS.writeFileSync(NodePath.join(volume, "in.archive"), data);
-  plantForged(volume);
   NodeFS.mkdirSync(out);
   if (merge) {
     NodeFS.mkdirSync(NodePath.join(out, "pre"));
@@ -738,8 +721,7 @@ export const runCase = async (work: string, data: Buffer, merge: boolean, shared
     NodeFS.symlinkSync("pre", NodePath.join(out, "dl"));
     NodeFS.writeFileSync(NodePath.join(out, "f"), "old f");
   }
-  const inOut = (rel: string) =>
-    rel === "out" || rel.startsWith("out/") || rel.startsWith(".alloco-extract-forged");
+  const inOut = (rel: string) => rel === "out" || rel.startsWith("out/");
   const beforeOutside = snapshot(outside);
   const beforeRest = snapshot(volume, inOut);
   const beforeOut = snapshot(out);
@@ -757,7 +739,7 @@ export const runCase = async (work: string, data: Buffer, merge: boolean, shared
       exclude: [],
       replace: true,
     };
-    fields = { ...(await extract(job, TEST_KEY)), status: "ok" };
+    fields = { ...(await extract(job)), status: "ok" };
   } catch (error) {
     [fields] = verdictOf(error);
   }
@@ -981,21 +963,18 @@ export const runRace = async (work: string, mode: "compress" | "extract", archiv
   let status = "ok";
   try {
     if (mode === "compress") {
-      await compress(
-        {
-          exclude: [],
-          replace: true,
-          volume,
-          sources: ["world"],
-          archive: "w.tar",
-          format: "tar",
-          maxBytes: null,
-        },
-        TEST_KEY,
-      );
+      await compress({
+        exclude: [],
+        replace: true,
+        volume,
+        sources: ["world"],
+        archive: "w.tar",
+        format: "tar",
+        maxBytes: null,
+      });
     } else {
       const job = { volume, archive: "a.tar", into: "world", room: null, shared: false };
-      await extract({ exclude: [], replace: true, ...job, staging: STAGING }, TEST_KEY);
+      await extract({ exclude: [], replace: true, ...job, staging: STAGING });
     }
   } catch (error) {
     status = String(verdictOf(error)[0]["status"]);
@@ -1121,18 +1100,15 @@ export const runRoundTrip = async (work: string, seed: number) => {
   const archive = `src.${made.format}`;
   const problems: Array<string> = [];
   try {
-    await compress(
-      {
-        exclude: [],
-        replace: true,
-        volume,
-        sources: ["src"],
-        archive,
-        format: made.format,
-        maxBytes: null,
-      },
-      TEST_KEY,
-    );
+    await compress({
+      exclude: [],
+      replace: true,
+      volume,
+      sources: ["src"],
+      archive,
+      format: made.format,
+      maxBytes: null,
+    });
   } catch (error) {
     const [fields] = verdictOf(error);
     const detail = fields.status === "stopped" ? "" : String(fields.detail);
@@ -1146,19 +1122,16 @@ export const runRoundTrip = async (work: string, seed: number) => {
   if (made.unpackable) problems.push("packed a tree it cannot carry as it is");
   NodeFS.mkdirSync(NodePath.join(volume, "out"));
   try {
-    await extract(
-      {
-        exclude: [],
-        replace: true,
-        volume,
-        archive,
-        into: "out",
-        staging: STAGING,
-        room: null,
-        shared: false,
-      },
-      TEST_KEY,
-    );
+    await extract({
+      exclude: [],
+      replace: true,
+      volume,
+      archive,
+      into: "out",
+      staging: STAGING,
+      room: null,
+      shared: false,
+    });
   } catch (error) {
     const [fields] = verdictOf(error);
     const detail = fields.status === "stopped" ? "" : String(fields.detail);

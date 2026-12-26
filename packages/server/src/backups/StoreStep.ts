@@ -59,7 +59,7 @@ interface StoreStepDependencies {
   readonly backupsDir: string;
   readonly resolve: Effect.Success<typeof resolver>;
   readonly discardAbandonedScratch: BackupScratch["discardAbandonedScratch"];
-  readonly putBackUnreplaced: RestoreMounters["putBackUnreplaced"];
+  readonly putBack: RestoreMounters["putBack"];
 }
 
 export const makeStoreStep = Effect.fnUntraced(function* ({
@@ -68,7 +68,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
   backupsDir,
   resolve,
   discardAbandonedScratch,
-  putBackUnreplaced,
+  putBack,
 }: StoreStepDependencies) {
   const readDb = yield* ReadDb;
   const room = yield* DiskRoom.DiskRoom;
@@ -358,9 +358,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
   const storeStep = StepDefinitions.define(specs.store, {
     run: (context, input, checkpoint) => runStore(context, input, checkpoint),
     cleanup: (context, input) =>
-      discardAbandonedScratch(context, input).pipe(
-        Effect.andThen(putBackUnreplaced(context, input)),
-      ),
+      Effect.andThen(putBack(context, input), discardAbandonedScratch(context, input)),
   });
 
   return { storeStep };
