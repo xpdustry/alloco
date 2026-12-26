@@ -293,7 +293,7 @@ describe("cli/api unit power waits", () => {
       assert.strictEqual(slow.code, EXIT.waitTimedOut);
       assert.deepStrictEqual(slow.requests, [`POST /v1/units/${UNIT}/actions/restart`, READ]);
       assert.deepStrictEqual(slow.err, [
-        `error: stopped waiting; ${UNIT} is stopping and its restart keeps going`,
+        `error: stopped waiting before the node answered, so the restart may not have started; ${UNIT} is stopping`,
         `  read it with: alloco unit get ${UNIT}`,
       ]);
       const [took, together] = yield* Effect.timed(

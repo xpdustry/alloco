@@ -342,15 +342,14 @@ describe("cli/api auth logout", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   );
 
-  it.effect("says when the node could not be reached, and forgets the login anyway", () =>
+  it.effect("says when the login may still work, and forgets it anyway", () =>
     Effect.gen(function* () {
       const away = yield* signedOut("token", { status: 0 });
-      assert.strictEqual(away.code, EXIT.ok);
+      assert.strictEqual(away.code, EXIT.waitTimedOut);
       assert.isFalse(away.kept);
-      assert.strictEqual(
-        away.err,
-        `warning: could not reach ${STORED}: the stored token still works until it expires or is revoked in the panel`,
-      );
+      assert.include(away.err, "the node did not answer, so the token may still work");
+      assert.include(away.err, "revoke it under Account");
+      assert.notInclude(away.out, "revoked");
       const refused = yield* signedOut("session", {
         status: 500,
         json: { title: "Internal error", status: 500 },

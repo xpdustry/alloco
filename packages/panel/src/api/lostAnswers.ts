@@ -15,6 +15,7 @@ export const layer = Layer.effect(
         HttpClientResponse.fromWeb(request, new Response(null, { status: LOST_ANSWER })),
       );
       return response.pipe(
+        Effect.flatMap(LostAnswers.whole),
         Effect.filterOrElse(
           ({ status }) => !LostAnswers.isLostStatus(request, status),
           () => lost,

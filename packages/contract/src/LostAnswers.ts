@@ -1,20 +1,34 @@
-import type { HttpClientError, HttpClientRequest } from "effect/http";
+import * as Effect from "effect/Effect";
+import type { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Predicate from "effect/Predicate";
 
-/** The requests that can be sent again although they are not GETs. */
-const REPEATABLE = /\/(?:checks|recipe-checks|preview|update\/check|pairings\/claim)$/u;
+/** The requests that change nothing although they are not GETs. */
+const READS = /\/(?:checks|recipe-checks|preview|update\/check|reveal|master-key\/export)$/u;
 
-/** What a runtime reports when it could not even connect. */
-const NEVER_SENT: ReadonlySet<unknown> = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+/** What a runtime reports when it could not even connect, `EPROTO` for a failed TLS handshake. */
+const NEVER_SENT: ReadonlySet<unknown> = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPROTO",
+]);
 
 /** A proxy that lost the node, before or after the node took the request. */
 const LOST_STATUSES: ReadonlySet<number> = new Set([502, 504]);
 
 const isChange = ({ method, url }: HttpClientRequest.HttpClientRequest) =>
-  method !== "GET" && method !== "HEAD" && !REPEATABLE.test(url.split(/[?#]/u, 1)[0] ?? "");
+  method !== "GET" && method !== "HEAD" && !READS.test(url.split(/[?#]/u, 1)[0] ?? "");
 
 export const isLostStatus = (request: HttpClientRequest.HttpClientRequest, status: number) =>
   LOST_STATUSES.has(status) && isChange(request);
+
+/** Fails as lost when the answer to a change is cut off, or is a page of something in between. */
+export const whole = (response: HttpClientResponse.HttpClientResponse) =>
+  response.status < 300 &&
+  isChange(response.request) &&
+  /^(?:application\/json|text\/html)\b/u.test(response.headers["content-type"] ?? "")
+    ? Effect.as(response.json, response)
+    : Effect.succeed(response);
 
 /** Whether a failed request is a change that the node may have made: its answer never arrived whole. */
 export const isLost = ({ reason, response }: HttpClientError.HttpClientError) => {

@@ -34,6 +34,8 @@ const decodeStored = Schema.decodeUnknownOption(
 const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 const refusalIn = (request: XMLHttpRequest): Problem => {
+  // The archive is sent whole by now: without an answer of the node's own, it may be stored.
+  if (request.status < 300 || request.status === 502 || request.status === 504) return UNCONFIRMED;
   const problem = problemOf(Option.getOrNull(decodeAnswer(request.responseText)));
   return {
     ...problem,

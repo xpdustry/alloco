@@ -158,30 +158,43 @@ const endOnNode = Effect.fn("Auth.endOnNode")(function* (stored: Credentials.Sto
     Effect.as(Option.none<Refusals.Refusal>()),
     Effect.catch((error) => Effect.asSome(Refusals.read(error))),
   );
-  if (Option.isNone(failed)) return true;
+  if (Option.isNone(failed)) return "ended";
   const refused = failed.value;
+  if (refused._tag === "unanswered") return "unknown";
   // A login the node no longer takes is already over.
   if ((refused._tag === "problem" || refused._tag === "status") && refused.status === 401) {
-    return false;
+    return "kept";
   }
   const why =
-    refused._tag === "unreachable" || refused._tag === "unanswered"
+    refused._tag === "unreachable"
       ? `could not reach ${server.origin}`
       : `${server.origin} did not end it (${refused._tag === "problem" || refused._tag === "status" ? `HTTP ${refused.status}` : refused.message})`;
   yield* Render.err(
     `warning: ${why}: the stored ${kind} still works until it expires${kind === "token" ? " or is revoked in the panel" : ""}`,
   );
-  return false;
+  return "kept";
 });
 
 const logout = Command.make("logout", {}, () =>
   Effect.gen(function* () {
     const stored = yield* Credentials.read;
-    const revoked =
-      Option.isSome(stored) &&
-      (yield* endOnNode(stored.value)) &&
-      stored.value.credential.kind === "token";
+    const end = Option.isSome(stored) ? yield* endOnNode(stored.value) : "kept";
+    const isToken = Option.isSome(stored) && stored.value.credential.kind === "token";
     const at = yield* Credentials.remove;
+    if (end === "unknown") {
+      return yield* Calls.refuseWith({
+        code: EXIT.waitTimedOut,
+        wire: { title: "sent, end unknown", config: at, revoked: null },
+        lines: [
+          `error: the node did not answer, so the ${isToken ? "token" : "session"} may still work`,
+          `  removed stored credentials at ${at}`,
+          isToken
+            ? "  revoke it under Account → Agent tokens in the panel if it is still listed"
+            : "  it ends when it expires",
+        ],
+      });
+    }
+    const revoked = end === "ended" && isToken;
     // The same token may sit in an agent's config or another machine: none of them works now.
     const said = revoked ? "revoked the token, so it stops working everywhere it is used; " : "";
     yield* Render.done(`signed out; ${said}removed stored credentials at ${at}`, {

@@ -68,6 +68,26 @@ describe("Refusals.read", () => {
     }),
   );
 
+  it.effect("takes a POST that only reads for a read, and a claim for a change", () =>
+    Effect.gen(function* () {
+      const lost = (path: string) =>
+        Refusals.read(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request: HttpClientRequest.post(`http://node.test/v1/${path}`),
+            }),
+          }),
+        );
+      const reveal = yield* lost("units/u/variables/KEY/reveal");
+      const exported = yield* lost("system/master-key/export");
+      const claim = yield* lost("auth/pairings/claim");
+      assert.deepStrictEqual(
+        [reveal._tag, exported._tag, claim._tag],
+        ["unreachable", "unreachable", "unanswered"],
+      );
+    }),
+  );
+
   it.effect("tells a change whose answer was lost from one that was never sent", () =>
     Effect.gen(function* () {
       const change = HttpClientRequest.post("http://node.test/v1/projects/p/builds");
@@ -82,7 +102,11 @@ describe("Refusals.read", () => {
         );
       const reset = yield* failing("ECONNRESET");
       const down = yield* failing("ECONNREFUSED");
-      assert.deepStrictEqual([reset._tag, down._tag], ["unanswered", "unreachable"]);
+      const noTls = yield* failing("EPROTO");
+      assert.deepStrictEqual(
+        [reset._tag, down._tag, noTls._tag],
+        ["unanswered", "unreachable", "unreachable"],
+      );
     }),
   );
 });
