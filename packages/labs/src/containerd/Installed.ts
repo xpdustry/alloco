@@ -32,6 +32,9 @@ import * as Lab from "./Lab.ts";
 
 export const NAME = "alloco-lab-install";
 export const PORT = 4188;
+/** Not 80 and 443: some GitHub runners have a proxy of their own on port 443. */
+const HTTP_PORT = 4189;
+const HTTPS_PORT = 4191;
 const BASE = `http://127.0.0.1:${PORT}`;
 export const LINK = "/usr/local/bin/alloco";
 export const PROJECT = "install";
@@ -103,7 +106,7 @@ const logFailure = Effect.fn("Installed.logFailure")(function* (root: string) {
   const reports = [
     [binary, "node", "logs", NAME],
     [binary, "node", "logs", "gateway"],
-    ["ss", "-Htunap", "sport = :80 or sport = :443"],
+    ["ss", "-Htunap", `sport = :${HTTP_PORT} or sport = :${HTTPS_PORT}`],
   ] as const;
   for (const [command, ...args] of reports) {
     const ran = yield* Lab.hostRun(command, args);
@@ -271,6 +274,10 @@ const make = Effect.gen(function* () {
     NAME,
     "--port",
     String(PORT),
+    "--http-port",
+    String(HTTP_PORT),
+    "--https-port",
+    String(HTTPS_PORT),
     "--node-addresses",
     "127.0.0.1",
   ]);
