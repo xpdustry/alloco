@@ -121,7 +121,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     installation,
     proxyToken,
   });
-  const { describe, settleReleased, tryLoad, tryOverlay, refusedOverlay } = yield* makeCaddyLoads({
+  const { describe, settleReleased, tryBare, tryOverlay, forgetRefusals } = yield* makeCaddyLoads({
     installation,
     proxyToken,
     lastRead,
@@ -260,7 +260,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       });
       return yield* settle({ _tag: "synced", pushed: false });
     }
-    const onBare = yield* tryLoad(bare, before.success, secretValues);
+    const onBare = yield* tryBare(bare, before.success, secretValues);
     if (onBare._tag !== "synced" || Option.isNone(full)) {
       yield* settled(bare.hash, waiting);
       return yield* settle(onBare);
@@ -308,7 +308,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
             const mustReload = yield* Ref.getAndSet(forced, false);
             const due = yield* Ref.getAndSet(pending, false);
             if (!due && !mustReload) return "joined" as const;
-            if (mustReload) yield* Ref.set(refusedOverlay, Option.none());
+            if (mustReload) yield* forgetRefusals;
             return yield* pass;
           }),
         ),

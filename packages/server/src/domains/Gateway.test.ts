@@ -2148,6 +2148,32 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     it.effect(
+      "leaves the access log alone between retries of a refused config",
+      onGateway(function* () {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const current = yield* lastApplied;
+        yield* control.tamper(unrolled(current));
+        const opened = yield* openNow;
+        yield* control.rejectWhen((config) =>
+          GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
+            ? "cannot open the access log"
+            : undefined,
+        );
+        yield* becomes(caddySync.reconcileNow, "rejected");
+        const attempts = yield* control.attempts;
+        yield* becomes(caddySync.reconcileNow, "rejected");
+        assert.strictEqual(yield* control.attempts, attempts);
+        yield* logsOpen(opened);
+
+        yield* control.rejectWhen(undefined);
+        yield* TestClock.adjust("5 minutes");
+        yield* becomes(caddySync.reconcileNow, "synced");
+        yield* logsOpen(policies(current));
+      }),
+    );
+
+    it.effect(
       "takes the config Caddy ran although the replies to both loads were lost",
       onGateway(function* () {
         const caddySync = yield* CaddySync;
