@@ -7,7 +7,7 @@ import * as Yauzl from "yauzl";
 
 import { compress } from "./Compress.ts";
 import { caseOf, Rng, runCase, runRace, runRestoreCase, runRoundTrip } from "./TestFuzz.ts";
-import { scratch, tarOf, TEST_KEY } from "./TestTrees.ts";
+import { scratch, tarOf } from "./TestTrees.ts";
 
 const count = (name: string, fallback: number) => {
   // oxlint-disable-next-line effecttsgo/process-env -- a plain Vitest file: the full run's size comes from its command line
@@ -134,18 +134,15 @@ describe("Compress at scale", () => {
       const size = 4 * 1024 ** 3 + 5;
       NodeFS.writeFileSync(NodePath.join(root, "a", "huge"), "");
       NodeFS.truncateSync(NodePath.join(root, "a", "huge"), size);
-      await compress(
-        {
-          exclude: [],
-          replace: false,
-          volume: root,
-          sources: ["a"],
-          archive: "a.zip",
-          format: "zip",
-          maxBytes: null,
-        },
-        TEST_KEY,
-      );
+      await compress({
+        exclude: [],
+        replace: false,
+        volume: root,
+        sources: ["a"],
+        archive: "a.zip",
+        format: "zip",
+        maxBytes: null,
+      });
       const zip = await Yauzl.openPromise(NodePath.join(root, "a.zip"), { lazyEntries: true });
       let entries = 0;
       let bytes = 0;

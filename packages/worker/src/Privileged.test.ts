@@ -7,9 +7,8 @@ import { assert, describe, it, vi } from "@effect/vitest";
 
 import { extract } from "./Extract.ts";
 import { Root, Writer } from "./SafeDirectoryTree.ts";
-import { put, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
+import { put, scratch, tarOf, tree } from "./TestTrees.ts";
 import type { ExtractJob } from "./WorkerJobs.ts";
-import { JOURNAL_KEY_ENV } from "./WorkerProtocol.ts";
 import { DiskFull, isNoSpace } from "./WorkerRefusals.ts";
 
 const has = (tool: string) =>
@@ -117,25 +116,25 @@ describe.skipIf(!has("mkfs.xfs") || !has("xfs_quota"))(
         to: string,
         flags?: number,
       ) {
-        if (!filled && from.startsWith(".alloco-extract-op/")) {
+        if (!filled && from.startsWith(".alloco-merge-op/")) {
           filled = true;
           fillUp(NodePath.join(volume, "filler"));
         }
         rename.call(this, from, to, flags);
       });
       try {
-        const error = await extract(jobIn(volume), TEST_KEY).then(
+        const error = await extract(jobIn(volume)).then(
           () => undefined,
           (thrown: unknown) => thrown,
         );
         const moves = renames.mock.results.map((result, index) =>
-          String(renames.mock.calls[index]?.[0]).startsWith(".alloco-extract-op/")
+          String(renames.mock.calls[index]?.[0]).startsWith(".alloco-merge-op/")
             ? result.type === "throw" && result.value instanceof Error && "code" in result.value
               ? String(result.value.code)
               : result.type
-            : "journal",
+            : "name",
         );
-        return { error, moves: moves.filter((move) => move !== "journal") };
+        return { error, moves: moves.filter((move) => move !== "name") };
       } finally {
         renames.mockRestore();
         Writer.prototype.finish = finish;
@@ -167,7 +166,7 @@ describe.skipIf(!has("mkfs.xfs") || !has("xfs_quota"))(
       }
     });
 
-    it("refuses as a full disk, before anything moves, when not even the merge's journal fits", async () => {
+    it("moves everything back when the project quota is full before the merge begins", async () => {
       const fs = xfs();
       try {
         const volume = NodePath.join(fs.mount, "v");
@@ -176,8 +175,7 @@ describe.skipIf(!has("mkfs.xfs") || !has("xfs_quota"))(
         await fill(volume, true);
         const out = tree(NodePath.join(volume, "out"));
         fs.limit(42, fs.used(42) + 4096);
-        const { error, moves } = await filledAt(volume, "landed");
-        assert.deepStrictEqual(moves, []);
+        const { error } = await filledAt(volume, "landed");
         assert.instanceOf(error, DiskFull);
         assert.deepStrictEqual(tree(NodePath.join(volume, "out")), out);
         assert.deepStrictEqual(NodeFS.readdirSync(volume).toSorted(), ["a.tar", "filler", "out"]);
@@ -187,6 +185,50 @@ describe.skipIf(!has("mkfs.xfs") || !has("xfs_quota"))(
     });
   },
 );
+
+/** A CI checkout may sit inside a 0750 home directory that only its owner can traverse. */
+const workerIds = () => {
+  const owner = NodeFS.statSync(import.meta.dirname);
+  return owner.uid > 0
+    ? { workerUid: owner.uid, workerGid: owner.gid }
+    : { workerUid: 1000, workerGid: 1000 };
+};
+
+const runAs = (uid: number, gid: number, job: string, input: unknown) =>
+  NodeChildProcess.spawnSync(
+    NodeProcess.execPath,
+    [NodePath.join(import.meta.dirname, "Main.ts"), job, JSON.stringify(input)],
+    {
+      uid,
+      gid,
+      encoding: "utf8",
+    },
+  );
+
+describe("A shared volume another server writes to", { tags: ["root"] }, () => {
+  it("does the job beside that server's private folders under alloco's names", () => {
+    const volume = NodePath.join(scratch(), "v");
+    put(volume, "gone", "gone");
+    put(volume, `${STAGING}/f`, "theirs");
+    put(volume, ".alloco-merge-op/f", "theirs");
+    const { workerUid, workerGid } = workerIds();
+    NodeFS.chmodSync(NodePath.dirname(volume), 0o755);
+    for (const path of ["", "gone"]) {
+      NodeFS.chownSync(NodePath.join(volume, path), workerUid, workerGid);
+    }
+    for (const path of [STAGING, ".alloco-merge-op"]) {
+      NodeFS.chownSync(NodePath.join(volume, path), workerUid + 1, workerGid);
+      NodeFS.chmodSync(NodePath.join(volume, path), 0o700);
+    }
+    const ran = runAs(workerUid, workerGid, "remove", { volume, path: "gone", exclude: [] });
+    assert.strictEqual(ran.status, 0, ran.stderr);
+    assert.include(ran.stderr, `${STAGING} was left in place: permission denied`);
+    assert.deepStrictEqual(NodeFS.readdirSync(volume).toSorted(), [
+      STAGING,
+      "alloco-unrestored-op",
+    ]);
+  });
+});
 
 describe("Extract into a shared volume", { tags: ["root"] }, () => {
   it("refuses, before anything moves, to replace another user's file in a sticky directory", async () => {
@@ -202,10 +244,7 @@ describe("Extract into a shared volume", { tags: ["root"] }, () => {
         { name: "shared/theirs.txt", content: "mine" },
       ),
     );
-    // A CI checkout may sit inside a 0750 home directory that only its owner can traverse.
-    const owner = NodeFS.statSync(import.meta.dirname);
-    const workerUid = owner.uid > 0 ? owner.uid : 1000;
-    const workerGid = owner.uid > 0 ? owner.gid : 1000;
+    const { workerUid, workerGid } = workerIds();
     const stickyOwner = workerUid + 1;
     const otherUid = workerUid + 2;
     NodeFS.chownSync(volume, workerUid, workerGid);
@@ -214,20 +253,7 @@ describe("Extract into a shared volume", { tags: ["root"] }, () => {
     NodeFS.chmodSync(NodePath.join(volume, "shared"), 0o1777);
     NodeFS.chownSync(NodePath.join(volume, "shared/theirs.txt"), otherUid, otherUid);
     const before = tree(volume);
-    const ran = NodeChildProcess.spawnSync(
-      NodeProcess.execPath,
-      [
-        NodePath.join(import.meta.dirname, "Main.ts"),
-        "extract",
-        JSON.stringify({ ...jobIn(volume), into: "" }),
-      ],
-      {
-        uid: workerUid,
-        gid: workerGid,
-        encoding: "utf8",
-        env: { ...NodeProcess.env, [JOURNAL_KEY_ENV]: TEST_KEY.toString("hex") },
-      },
-    );
+    const ran = runAs(workerUid, workerGid, "extract", { ...jobIn(volume), into: "" });
     assert.strictEqual(ran.status, 2, ran.stderr);
     assert.include(
       ran.stderr,

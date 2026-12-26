@@ -5,8 +5,8 @@
  * name or overlapping host bind). Allowed units are quiesced; any other writable mounter (external
  * container, a copy under a unit's labels, or unit outside the operation) blocks the step. Only the
  * container the store records for a unit counts as the unit: one it has not recorded yet blocks
- * until it is, so a copy is never mistaken for the server and left writing beside a backup. Read-only mounters and the
- * node's own container never block. Re-checked on every step start so state is never stale.
+ * until it is, so a copy is never mistaken for the server and left writing beside a backup. A read-only mounter
+ * blocks only a restore, and only if it is a server. The node's own container never blocks. Re-checked on every step start so state is never stale.
  */
 import { Ids } from "@alloco/contract";
 import type { ContainerId, EngineShape, LiveMounter } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -127,6 +127,12 @@ export const judge = (mounters: ReadonlyArray<Mounter>, policy: Policy) => {
   return {
     quiesce: Arr.filter(others, mayQuiesce),
     blockers: Arr.filter(others, (mounter) => !mayQuiesce(mounter) && !mounter.readOnly),
+    /** Servers that only read a volume their configuration no longer mounts. */
+    readers: Arr.filterMap(others, (mounter) =>
+      mounter.unit !== null && !mayQuiesce(mounter) && mounter.readOnly
+        ? Result.succeed(mounter.unit)
+        : Result.failVoid,
+    ),
   };
 };
 

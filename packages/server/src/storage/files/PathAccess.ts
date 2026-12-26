@@ -122,7 +122,7 @@ export const writable = (located: Located) =>
     ? Effect.fail(refused(located.path, "the server mounts this volume read-only"))
     : Effect.succeed(located);
 
-/** Rejects paths at or below reserved volume-root names (staging, journals, temps) that jobs sweep. */
+/** Rejects paths at or below reserved volume-root names (stagings, temps) that jobs sweep. */
 export const notReserved = (located: Located) =>
   inReserved(located.relPath)
     ? Effect.fail(refused(located.path, "this name is reserved for alloco. Choose another path."))

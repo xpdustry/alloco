@@ -10,7 +10,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { compress } from "./Compress.ts";
 import { extract } from "./Extract.ts";
-import { put, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
+import { put, scratch, tarOf, tree } from "./TestTrees.ts";
 
 const MANAGED = "srv/cfg/server.properties";
 
@@ -24,33 +24,27 @@ const volume = () => {
 describe("Managed paths in Files' archives", () => {
   it("are left out of an archive", async () => {
     const root = volume();
-    await compress(
-      {
-        volume: root,
-        sources: ["srv"],
-        archive: "srv.tar",
-        format: "tar",
-        maxBytes: null,
-        exclude: [MANAGED],
-        replace: true,
-      },
-      TEST_KEY,
-    );
+    await compress({
+      volume: root,
+      sources: ["srv"],
+      archive: "srv.tar",
+      format: "tar",
+      maxBytes: null,
+      exclude: [MANAGED],
+      replace: true,
+    });
     assert.isFalse(NodeFS.readFileSync(NodePath.join(root, "srv.tar")).includes("hunter2"));
     NodeFS.mkdirSync(NodePath.join(root, "out"));
-    await extract(
-      {
-        volume: root,
-        archive: "srv.tar",
-        into: "out",
-        staging: ".alloco-extract-op",
-        room: null,
-        shared: false,
-        exclude: [],
-        replace: true,
-      },
-      TEST_KEY,
-    );
+    await extract({
+      volume: root,
+      archive: "srv.tar",
+      into: "out",
+      staging: ".alloco-extract-op",
+      room: null,
+      shared: false,
+      exclude: [],
+      replace: true,
+    });
     assert.deepStrictEqual(tree(NodePath.join(root, "out")), {
       srv: "/",
       "srv/cfg": "/",
@@ -63,36 +57,30 @@ describe("Managed paths in Files' archives", () => {
     const root = volume();
     NodeFS.linkSync(NodePath.join(root, MANAGED), NodePath.join(root, "srv/world/linked"));
     NodeFS.copyFileSync(NodePath.join(root, MANAGED), NodePath.join(root, "srv/world/copied"));
-    await compress(
-      {
-        volume: root,
-        sources: ["srv"],
-        archive: "srv.tar",
-        format: "tar",
-        maxBytes: null,
-        exclude: [MANAGED],
-        replace: true,
-      },
-      TEST_KEY,
-    );
+    await compress({
+      volume: root,
+      sources: ["srv"],
+      archive: "srv.tar",
+      format: "tar",
+      maxBytes: null,
+      exclude: [MANAGED],
+      replace: true,
+    });
     const packed = NodeFS.readFileSync(NodePath.join(root, "srv.tar")).toString("latin1");
     assert.strictEqual(packed.split("hunter2").length - 1, 2);
   });
 
   it("refuse to pack a managed file itself", async () => {
     const root = volume();
-    const packing = compress(
-      {
-        volume: root,
-        sources: [MANAGED],
-        archive: "cfg.zip",
-        format: "zip",
-        maxBytes: null,
-        exclude: [MANAGED],
-        replace: true,
-      },
-      TEST_KEY,
-    );
+    const packing = compress({
+      volume: root,
+      sources: [MANAGED],
+      archive: "cfg.zip",
+      format: "zip",
+      maxBytes: null,
+      exclude: [MANAGED],
+      replace: true,
+    });
     await packing.then(
       () => assert.fail("packed a managed file"),
       (error: unknown) => assert.include(String(error), "managed files are excluded from archives"),
@@ -107,21 +95,18 @@ describe("Managed paths in Files' archives", () => {
       { name: "plugins/x.yml", content: "kept out" },
     );
     NodeFS.writeFileSync(NodePath.join(root, "in.tar"), archive);
-    await extract(
-      {
-        volume: root,
-        archive: "in.tar",
-        into: "srv",
-        staging: ".alloco-extract-op",
-        room: null,
-        shared: false,
-        // `plugins/x.yml/config` is managed but not rendered yet: a file at `plugins/x.yml` would
-        // stop the next start from writing it.
-        exclude: [MANAGED, "srv/plugins/x.yml/config"],
-        replace: true,
-      },
-      TEST_KEY,
-    );
+    await extract({
+      volume: root,
+      archive: "in.tar",
+      into: "srv",
+      staging: ".alloco-extract-op",
+      room: null,
+      shared: false,
+      // `plugins/x.yml/config` is managed but not rendered yet: a file at `plugins/x.yml` would
+      // stop the next start from writing it.
+      exclude: [MANAGED, "srv/plugins/x.yml/config"],
+      replace: true,
+    });
     assert.strictEqual(
       NodeFS.readFileSync(NodePath.join(root, MANAGED), "utf8"),
       "rcon.password=hunter2\n",

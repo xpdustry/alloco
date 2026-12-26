@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./TestStateSpace.ts": "./src/TestStateSpace.ts",
     "./recipe-format": "./src/RecipeFormat.ts",
     "./recipe.schema.json": "./recipe.schema.json"
   },

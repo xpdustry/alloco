@@ -14,7 +14,6 @@ import {
   put,
   scratch,
   tarOf,
-  TEST_KEY,
   tree,
   zipOf,
 } from "./TestTrees.ts";
@@ -33,20 +32,17 @@ const volume = () => {
 };
 
 const extractIn = (root: string, archive: string, extra: Partial<ExtractJob> = {}) =>
-  extract(
-    {
-      exclude: [],
-      replace: true,
-      volume: root,
-      archive,
-      into: "",
-      staging: STAGING,
-      room: null,
-      shared: false,
-      ...extra,
-    },
-    TEST_KEY,
-  );
+  extract({
+    exclude: [],
+    replace: true,
+    volume: root,
+    archive,
+    into: "",
+    staging: STAGING,
+    room: null,
+    shared: false,
+    ...extra,
+  });
 
 const compressIn = (
   root: string,
@@ -55,18 +51,15 @@ const compressIn = (
   format: string,
   maxBytes: number | null = null,
 ) =>
-  compress(
-    {
-      exclude: [],
-      replace: true,
-      volume: root,
-      sources: [source],
-      archive,
-      format,
-      maxBytes,
-    } satisfies CompressJob,
-    TEST_KEY,
-  );
+  compress({
+    exclude: [],
+    replace: true,
+    volume: root,
+    sources: [source],
+    archive,
+    format,
+    maxBytes,
+  } satisfies CompressJob);
 
 const failureOf = (running: Promise<unknown>) =>
   running.then(

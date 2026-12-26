@@ -447,7 +447,7 @@ const fileHelper: Specs.WorkerRequest = {
     exclude: [],
     replace: false,
   }),
-  env: { [AllocoWorker.JOURNAL_KEY_ENV]: { secret: Redacted.make("00ff"), version: "1" } },
+  env: { TOKEN: { secret: Redacted.make("00ff"), version: "1" } },
   user: owner,
   groupAdd: [2002],
   mounts: [{ type: "volume", name: "alloco.inst1.vol", target: "/v", readOnly: false }],
