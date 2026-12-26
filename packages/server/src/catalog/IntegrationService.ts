@@ -347,6 +347,17 @@ const backupUsesOf = Effect.fn("Integrations.backupUsesOf")(function* (id: Ids.I
   ];
 });
 
+const dropUnanswered = (id: Ids.IntegrationId) =>
+  WriteSql.use(
+    (sql) => sql`
+      DELETE FROM dns_record WHERE integration_id = ${id} AND record_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM domain_claim d
+          WHERE d.id = dns_record.domain_id AND d.dns_integration_id = ${id} AND d.dns_provision = 1
+        )
+    `,
+  );
+
 const checkAttached = Effect.fn("Integrations.checkAttached")(function* (
   id: Ids.IntegrationId,
   zone: string,
@@ -518,7 +529,10 @@ const make = Effect.gen(function* () {
           ? current.address
           : yield* checkAddress(current.kind, input.address);
     if (address !== current.address) {
-      if (rendered) yield* checkAttached(current.id, address);
+      if (rendered) {
+        yield* dropUnanswered(current.id);
+        yield* checkAttached(current.id, address);
+      }
       // Refuse changing S3 endpoints while backups reference them so existing archives stay reachable.
       const backups = current.kind === "s3" ? yield* backupUsesOf(current.id) : [];
       if (backups.length > 0) {
@@ -703,6 +717,7 @@ const make = Effect.gen(function* () {
           SELECT hostname FROM domain_claim
           WHERE dns_integration_id = ${id} AND kind = 'direct' ORDER BY hostname
         `.pipe(Rows.all(HostnameRow));
+        yield* dropUnanswered(id);
         const records = yield* Rows.count(
           sql`
             SELECT count(*) AS count FROM dns_record r

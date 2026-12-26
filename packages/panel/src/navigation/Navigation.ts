@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -71,6 +72,9 @@ export class Navigation extends Context.Service<
     readonly onLeave: (listener: (entry: string) => void) => () => void;
     /** Tells of a step at once, before anything has rendered it. */
     readonly onMove: (listener: () => void) => () => void;
+    /** Waits while a place that someone left is still on show. */
+    readonly arrived: Effect.Effect<void>;
+    readonly setArriving: (arriving: boolean) => void;
     /** Where the address points, which may be ahead of the screen. */
     readonly location: () => string;
     readonly navigate: (
@@ -99,6 +103,11 @@ export class Navigation extends Context.Service<
     });
     let here = router.getSnapshot();
     let isGone = (_location: string) => false;
+    const arrival = Latch.makeUnsafe(true);
+    let arriving = false;
+    const arrived: Effect.Effect<void> = Effect.suspend(() =>
+      arriving ? arrival.await.pipe(Effect.andThen(arrived)) : Effect.void,
+    );
     return Navigation.of({
       places: listen<Place>((emit) =>
         router.subscribe(() => {
@@ -151,6 +160,12 @@ export class Navigation extends Context.Service<
       stay: Effect.sync(guard.stay),
       onLeave: router.onLeave,
       onMove: router.subscribe,
+      arrived,
+      setArriving: (next) => {
+        arriving = next;
+        if (next) arrival.closeUnsafe();
+        else arrival.openUnsafe();
+      },
       location: router.getSnapshot,
       navigate: (to, { kind = "push", unguarded = false } = {}) =>
         Effect.sync(() =>

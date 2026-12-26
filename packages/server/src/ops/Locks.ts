@@ -100,16 +100,12 @@ export const waitFor = Effect.fn("Locks.waitFor")(function* <E>(
   );
 });
 
-export const release = (operationId: Ids.OperationId, key: ResourceLockKey) =>
+/** Lets another build start. A step that lets go of its servers answers `releasesLocks` instead. */
+export const releaseBuildSlot = (operationId: Ids.OperationId) =>
   WriteSql.use(
     (sql) =>
-      sql`DELETE FROM operation_lock WHERE operation_id = ${operationId} AND resource_key = ${key}`,
+      sql`DELETE FROM operation_lock WHERE operation_id = ${operationId} AND resource_key = ${nodeBuildsLock}`,
   ).pipe(Effect.asVoid);
-
-export const releaseForOperation = (operationId: Ids.OperationId) =>
-  WriteSql.use((sql) => sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`).pipe(
-    Effect.asVoid,
-  );
 
 export const heldKeys = ReadSql.use(
   (sql) => sql`SELECT resource_key FROM operation_lock ORDER BY resource_key`,
