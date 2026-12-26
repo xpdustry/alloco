@@ -57,6 +57,7 @@ const OperationRow = Schema.Struct({
   actor: Access.Actor,
   state: Events.OperationState,
   scope: Events.EventScope,
+  volume_id: Schema.NullOr(Ids.VolumeId),
   input_json: EnvelopeJson,
   error: Schema.NullOr(Schema.String),
   created_at: Schema.Int,
@@ -93,6 +94,7 @@ export interface OperationRecord {
   readonly actor: Access.Actor;
   readonly state: Events.OperationState;
   readonly scope: Events.EventScope;
+  readonly volumeId: Ids.VolumeId | null;
   readonly input: unknown;
   /** Immutable rights persisted at submit time and re-enforced on recovery. */
   readonly requiredChecks: ReadonlyArray<RecordedCheck>;
@@ -119,7 +121,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
 ) {
   const sql = yield* ReadSql;
   const found = yield* sql`
-    SELECT id, kind, actor, state, scope, input_json, error, created_at, finished_at
+    SELECT id, kind, actor, state, scope, volume_id, input_json, error, created_at, finished_at
     FROM operation WHERE id = ${operationId}
   `.pipe(Rows.oneOption(OperationRow));
   if (Option.isNone(found)) return Option.none<OperationRecord>();
@@ -135,6 +137,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
     actor: row.actor,
     state: row.state,
     scope: row.scope,
+    volumeId: row.volume_id,
     input: row.input_json.input,
     requiredChecks: Arr.map(row.input_json.requiredChecks ?? [], recorded),
     error: row.error,

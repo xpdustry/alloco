@@ -14,7 +14,7 @@ import { CheckAccess, ListVolumes } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { checking } from "../operations/accessChecks.ts";
 import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
+import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { ticks } from "../ui/clock.ts";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
@@ -55,6 +55,8 @@ const Props = Schema.Struct({
   organisationId: Ids.OrgId,
   projectId: Ids.ProjectId,
   unitId: Schema.NullOr(Ids.UnitId),
+  /** The volume a restore goes into, for someone sent here to repair it. */
+  into: Schema.NullOr(Ids.VolumeId),
 });
 
 const isVolumeId = Schema.is(Ids.VolumeId);
@@ -75,6 +77,12 @@ const mountedBy = (volumes: ReadonlyArray<Runtime.Volume>, unitId: Ids.UnitId | 
     ? volumes
     : volumes.filter(({ mounters }) => mounters.some((mounter) => mounter.unitId === unitId));
 
+/** Only a volume that still needs a restore takes one that was not made from it. */
+const targetOf = (into: Ids.VolumeId | null, volumes: ReadonlyArray<Runtime.Volume> | null) => {
+  const needs = volumes?.some(({ id, incomplete }) => id === into && incomplete !== undefined);
+  return needs === false ? null : into;
+};
+
 type VolumesRead = AsyncResult.AsyncResult<
   { readonly volumes: ReadonlyArray<Runtime.Volume> },
   unknown
@@ -86,13 +94,16 @@ type BackupsRead = AsyncResult.AsyncResult<
 
 /** One backup stands for the project's others: these rights are granted per project. */
 const checksOf = (
-  { projectId, unitId }: typeof Props.Type,
+  { projectId, unitId, into }: typeof Props.Type,
   reads: { readonly volumes: VolumesRead; readonly backups: BackupsRead },
 ): ReadonlyArray<NamedCheck> => {
   const scope = `project:${projectId}` as const;
   const backups = retainedQueryValue(reads.backups)?.backups ?? [];
   const [sample] = backups;
-  const restorable = new Set(backups.map(({ volume }) => volume.id));
+  const restorable = new Set([
+    ...backups.map(({ volume }) => volume.id),
+    ...(into === null ? [] : [into]),
+  ]);
   return [
     ...(sample === undefined
       ? []
@@ -121,6 +132,7 @@ const VolumeBackupsModel = Schema.Struct({
   sort: Sort,
   starting: Schema.Boolean,
   backup: Schema.NullOr(Backups.Backup),
+  into: Schema.NullOr(Ids.VolumeId),
   open: Schema.Literals(["none", "restore", "delete"]),
   deleting: Schema.Boolean,
   problem: Schema.NullOr(Problem),
@@ -166,7 +178,7 @@ const countOf = (shown: number, total: number) => (shown === total ? `${total}` 
 
 const Dialogs = (
   h: H,
-  { backup, open, deleting, problem }: VolumeBackupsModel,
+  { backup, into, open, deleting, problem }: VolumeBackupsModel,
   volumes: ReadonlyArray<Runtime.Volume> | null,
 ) => {
   if (backup === null) return [];
@@ -177,7 +189,7 @@ const Dialogs = (
       props: {
         open: open === "restore",
         backup,
-        volume: volumes?.find(({ id }) => id === backup.volume.id) ?? null,
+        volume: volumes?.find(({ id }) => id === into) ?? null,
       },
       onEmit: { Closed: () => VolumeBackupsMessage.ClosedDialog() },
     }),
@@ -197,6 +209,30 @@ const Dialogs = (
       },
     }),
   ];
+};
+
+const ChooseBackup = (
+  h: H,
+  target: Ids.VolumeId,
+  volumes: ReadonlyArray<Runtime.Volume> | null,
+  { unitId, organisationId }: typeof Props.Type,
+) => {
+  const name = volumes?.find(({ id }) => id === target)?.name;
+  return Callout(h, {
+    tone: "note",
+    title: `Choose a backup for the volume${name === undefined ? "" : ` ${name}`}`,
+    children: ["A restore from here replaces the files of that volume only."],
+    actions: [
+      Link(
+        h,
+        unitId === null
+          ? paths.feed(organisationId, "backups")
+          : paths.server(unitId, "backups", organisationId),
+      )
+        .class(buttonLook({ size: "sm" }))
+        .children("Cancel"),
+    ],
+  });
 };
 
 const FilterMenu = (h: H, { choices, filter, filterName, filtered }: Filtering) =>
@@ -318,6 +354,7 @@ export const VolumeBackupsPanel = Html.component({
     sort: null,
     starting: false,
     backup: null,
+    into: null,
     open: "none" as const,
     deleting: false,
     problem: null,
@@ -348,7 +385,14 @@ export const VolumeBackupsPanel = Html.component({
     PickedAction: ($, { action, backup }) =>
       action === "download"
         ? $.run(DownloadArchive.make({ backupId: backup.id }))
-        : $.evolve({ backup, open: action === "delete" ? "delete" : "restore", problem: null }),
+        : $.evolve({
+            backup,
+            into:
+              targetOf($.props.into, retainedQueryValue($.queries.volumes)?.volumes ?? null) ??
+              backup.volume.id,
+            open: action === "delete" ? "delete" : "restore",
+            problem: null,
+          }),
     ClosedDialog: ($) => $.evolve({ open: "none" }),
     ConfirmedDelete: ($) => {
       const { backup, deleting } = $.model;
@@ -383,10 +427,11 @@ export const VolumeBackupsPanel = Html.component({
     const { backups: read, volumes: volumesRead, access } = h.queries;
     const allVolumes = retainedQueryValue(volumesRead)?.volumes ?? null;
     const volumes = allVolumes === null ? null : mountedBy(allVolumes, unitId);
+    const target = targetOf(h.props.into, allVolumes);
     const gate = namedGates(checksOf(h.props, h.queries), access);
     const scoped = backupsOn(
       retainedQueryValue(read)?.backups ?? null,
-      unitId === null ? null : volumes,
+      unitId === null || target !== null ? null : volumes,
     );
     const { choices, rows } = filterBackups(scoped ?? [], model.filter);
     const picked = choices.find(({ value }) => value === model.filter);
@@ -405,7 +450,7 @@ export const VolumeBackupsPanel = Html.component({
           now,
           sort: model.sort,
           rights: {
-            restore: ({ volume }) => gate(`restore:${volume.id}`),
+            restore: ({ volume }) => gate(`restore:${target ?? volume.id}`),
             download: gate("download"),
             secrets: gate("secrets"),
             remove: gate("delete"),
@@ -423,10 +468,12 @@ export const VolumeBackupsPanel = Html.component({
             retry: { onPress: VolumeBackupsMessage.ClickedRetry(), pending: volumesRead.waiting },
           })
         : null,
+      target === null ? null : ChooseBackup(h, target, allVolumes, h.props),
       Group(h, {
         id: h.id("backups"),
         icon: "archive",
-        title: unitId !== null && volumes === null ? "Project backups" : "Backups",
+        title:
+          unitId !== null && (volumes === null || target !== null) ? "Project backups" : "Backups",
         count: empty ? undefined : countOf(rows.length, scoped.length),
         ...(empty
           ? {}

@@ -14,7 +14,7 @@ import {
   pinnedBeforeRestore,
   restoringFrom,
   isRestoreSource,
-  backupChanged,
+  archiveChanged,
 } from "./BackupRecords.ts";
 import { type SweptRow, sweptRows } from "./BackupRows.ts";
 import type { resolver } from "./BackupTargets.ts";
@@ -267,18 +267,16 @@ export const makeBackupSweeps = Effect.fnUntraced(function* ({
             `.pipe(Effect.map((changed) => (changed.length > 0 ? [row] : []))),
           { concurrency: 1 },
         );
-        const events = [
+        const events = Arr.flatten([
           ...(yield* Effect.forEach(
             Arr.flatten(lost),
-            (row) => backupChanged(row.project_id, row.id, "missing", row.size_bytes, now),
+            (row) => archiveChanged(row, "missing", now),
             { concurrency: 1 },
           )),
-          ...(yield* Effect.forEach(
-            Arr.flatten(back),
-            (row) => backupChanged(row.project_id, row.id, "done", row.size_bytes, now),
-            { concurrency: 1 },
-          )),
-        ];
+          ...(yield* Effect.forEach(Arr.flatten(back), (row) => archiveChanged(row, "done", now), {
+            concurrency: 1,
+          })),
+        ]);
         return {
           result: {
             missing: Arr.map(Arr.flatten(lost), (row) => row.id),

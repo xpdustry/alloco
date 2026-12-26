@@ -18,7 +18,7 @@ import { ArchivePicker } from "./ArchivePicker.ts";
 import { ChooseArchive, ChosenArchive, UploadArchive, UploadStep } from "./archiveUpload.ts";
 import { RestoreProblem } from "./BackupFormField.ts";
 import { RestoreBackup } from "./backupsApi.ts";
-import { holdsData, listed, importHint, serversOf, uploadRefusal } from "./backupWording.ts";
+import { importHint, importNotice, listed, serversOf, uploadRefusal } from "./backupWording.ts";
 
 const Phase = Schema.Literals(["idle", "uploading", "storing", "lost", "stored", "importing"]);
 type Phase = typeof Phase.Type;
@@ -194,7 +194,7 @@ export const ImportArchiveDialog = Html.component({
         ...(phase === "importing" || phase === "lost"
           ? {}
           : {
-              description: `All files in ${volume.name} will be deleted and replaced with the archive. Managed files are written again when its servers start.${holdsData(volume) ? " A safety backup is taken first." : ""}`,
+              description: importNotice(volume),
             }),
         onClose: ImportArchiveMessage.ClickedClose(),
         body: () => [

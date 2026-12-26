@@ -1,4 +1,4 @@
-import { Ids, Sources } from "@alloco/contract";
+import { Catalog, Ids, Sources } from "@alloco/contract";
 import { assert, layer, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -211,6 +211,7 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const unit = configuredUnit({
         observedState: "stopped",
         wantedState: "running",
+        runtime: { ...unitWith().runtime, cause: Catalog.STOPPED_FOR_RESTORE },
         config: { ...testConfig, mounts: [testMount()] },
       });
       const incomplete = {
@@ -223,6 +224,10 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       yield* pass(300);
       yield* play.expect(Locator.text("A restore stopped halfway")).toHaveCount(1);
       yield* play.expect(Locator.text("Stopped unexpectedly")).toBeAbsent();
+      yield* play.expect(title).toHaveText(/^survivalWaiting/u);
+      yield* play
+        .expect(HtmlLocator.role("button", { name: "Start" }))
+        .toHaveAttribute("aria-disabled", "true");
       const link = HtmlLocator.role("link", { name: "Open Volumes" });
       yield* play.expect(link).toHaveAttribute("href", /\/volumes$/u);
     }),

@@ -1,4 +1,4 @@
-import { type Access, Catalog, Ids, type Sources } from "@alloco/contract";
+import { type Access, Catalog, Ids, type Runtime, type Sources } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -215,6 +215,8 @@ interface Place {
   readonly model: ServerModel;
   readonly reasons: Reasons;
   readonly gate: (check: Checked) => Gate;
+  /** Whether a restore left a volume of this server unfinished, so a start is refused. */
+  readonly awaitsFiles: boolean;
   readonly source: Sources.UnitSourceView | null;
 }
 
@@ -292,7 +294,20 @@ const PhonePower = (h: H, { unit, reasons, model }: Place) =>
     .on("click", ServerMessage.AskedFor({ asking: "power" }))
     .children(model.power !== null ? Spinner(h, "size-4.5") : Icon(h, "power"));
 
-const PowerButtons = (h: H, { unit, shown, phone, model, reasons, gate }: Place) =>
+/** The mounted volumes whose files a restore has not finished. */
+const blockedOf = ({ config }: Catalog.Unit, volumes: ReadonlyArray<Runtime.Volume> | null) => {
+  const mounted = new Set(config?.mounts?.map(({ volumeId }) => volumeId));
+  return (volumes ?? []).filter(
+    ({ id, incomplete }) => incomplete !== undefined && mounted.has(id),
+  );
+};
+
+const gateOn = (check: Checked, own: Gate, waitsFor: Runtime.Volume | undefined) =>
+  check === "start" && waitsFor !== undefined
+    ? bothOf(own, deniedBecause(`This server waits for the files of the volume ${waitsFor.name}.`))
+    : own;
+
+const PowerButtons = (h: H, { unit, shown, phone, model, reasons, gate, awaitsFiles }: Place) =>
   verbsOf(unit).map((verb) => {
     const reviews = verb === "restart" && reasons !== null;
     return GatedButton(h, {
@@ -301,7 +316,7 @@ const PowerButtons = (h: H, { unit, shown, phone, model, reasons, gate }: Place)
         label: POWER[verb].label,
         icon: POWER[verb].icon,
         size: "toolbar",
-        variant: verb === "start" ? "default" : "outline",
+        variant: verb === "start" && !awaitsFiles ? "default" : "outline",
         gate: gate(verb === "skip-wait" ? "start" : verb),
         loading: model.power === verb,
         disabled: model.power !== null,
@@ -614,9 +629,9 @@ export const ServerPageNoDeps = Html.component({
       query: ListVolumes,
       args: ({ props, queries }) => {
         const unit = unitOf(queries.unit);
-        return !(props.tab === "overview" || props.tab === "files") ||
-          unit === null ||
-          unit.config === null
+        return unit === null ||
+          unit.config === null ||
+          !(props.tab === "overview" || props.tab === "files" || verbsOf(unit).includes("start"))
           ? undefined
           : { params: { projectId: unit.projectId } };
       },
@@ -762,7 +777,10 @@ export const ServerPageNoDeps = Html.component({
     const project = retainedQueryValue(queries.project)?.project ?? null;
     const { id, projectId, name, revision } = unit;
     const checks = checkOf(unitId);
-    const gate = (check: Checked) => gateOf(queries.access, checks[check]);
+    const listed = retainedQueryValue(queries.volumes)?.volumes ?? null;
+    const blocked = blockedOf(unit, listed);
+    const gate = (check: Checked) =>
+      gateOn(check, gateOf(queries.access, checks[check]), blocked[0]);
     const shown = { id, projectId, name, revision };
     const orgId = project?.organisationId ?? null;
     const place: Place = {
@@ -772,6 +790,7 @@ export const ServerPageNoDeps = Html.component({
       phone,
       model,
       gate,
+      awaitsFiles: blocked.length > 0,
       source: retainedQueryValue(queries.source)?.source ?? null,
       reasons: restartReasons(unit),
     };
@@ -791,7 +810,6 @@ export const ServerPageNoDeps = Html.component({
       key: "subtitle",
       props: { unit, network: gate("network").state },
     });
-    const listed = retainedQueryValue(queries.volumes)?.volumes ?? null;
     const sections = () => {
       if (refusal !== null)
         return EmptyState(h, {
@@ -807,11 +825,7 @@ export const ServerPageNoDeps = Html.component({
           range: model.range,
           pinned: isPinned(model.pin, unit),
           readsMounts: readsMounts(unit, listed),
-          blocked: (listed ?? []).filter(
-            ({ id, incomplete }) =>
-              incomplete !== undefined &&
-              unit.config?.mounts?.some(({ volumeId }) => volumeId === id) === true,
-          ),
+          blocked,
           subtitle: [phone ? subtitle : null],
           power: { starting: model.power === "start", locked: model.power !== null },
           gates: {

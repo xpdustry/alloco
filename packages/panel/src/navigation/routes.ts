@@ -106,7 +106,7 @@ type LinkKind = typeof LinkKind.Type;
 
 export const Route = UiSchema.TaggedEnum({
   Fleet: { orgId: Schema.NullOr(Ids.OrgId) },
-  Feed: { orgId: Ids.OrgId, feed: FeedKind },
+  Feed: { orgId: Ids.OrgId, feed: FeedKind, search: Schema.String },
   Project: { orgId: Schema.NullOr(Ids.OrgId), projectId: Ids.ProjectId, tab: ProjectTab },
   NewServer: {
     orgId: Schema.NullOr(Ids.OrgId),
@@ -145,6 +145,7 @@ const projectIdOf = Schema.decodeUnknownOption(Ids.ProjectId);
 const unitIdOf = Schema.decodeUnknownOption(Ids.UnitId);
 const roleIdOf = Schema.decodeUnknownOption(Ids.RoleId);
 const tokenIdOf = Schema.decodeUnknownOption(Ids.TokenId);
+const volumeIdOf = Schema.decodeUnknownOption(Ids.VolumeId);
 const recipeIdOf = Schema.decodeUnknownOption(Ids.RecipeId);
 const revisionIdOf = Schema.decodeUnknownOption(Ids.RecipeRevisionId);
 const buildIdOf = Schema.decodeUnknownOption(Ids.BuildId);
@@ -205,10 +206,16 @@ const parseServer = (
         }),
       );
 
-const parseOrganisation = (orgId: Ids.OrgId, [section, role, ...rest]: Segments): Parsed => {
+const parseOrganisation = (
+  orgId: Ids.OrgId,
+  [section, role, ...rest]: Segments,
+  query: URLSearchParams,
+): Parsed => {
   if (role === undefined)
     return Option.orElse(
-      Option.map(feedOf(section), (feed): Route => Route.Feed({ orgId, feed })),
+      Option.map(feedOf(section), (feed): Route =>
+        Route.Feed({ orgId, feed, search: query.toString() }),
+      ),
       () =>
         Option.map(orgTabOf(section), (tab) => Route.Organisation({ orgId, tab, roleId: null })),
     );
@@ -225,7 +232,7 @@ const parseInOrganisation = ([org, section, ...rest]: Segments, query: URLSearch
         ? Option.some(Route.Fleet({ orgId }))
         : parseProject(orgId, rest, query);
     if (section === "servers") return parseServer(orgId, rest, query);
-    return parseOrganisation(orgId, [section, ...rest]);
+    return parseOrganisation(orgId, [section, ...rest], query);
   });
 
 const parseRecipe = ([id, ...rest]: Segments, query: URLSearchParams): Parsed => {
@@ -322,6 +329,22 @@ export const parseRoute = (location: string): Route => {
   );
 };
 
+interface RestoreTarget {
+  readonly volumeId: Ids.VolumeId;
+  readonly projectId: Ids.ProjectId;
+}
+
+/** The volume that whoever opened the backups wants to restore into. */
+export const restoreTargetOf = (search: string): RestoreTarget | null => {
+  const query = new URLSearchParams(search);
+  return Option.getOrNull(
+    Option.all({
+      volumeId: volumeIdOf(query.get("into")),
+      projectId: projectIdOf(query.get("project")),
+    }),
+  );
+};
+
 const within = (orgId: Ids.OrgId | null) => (orgId === null ? "" : `/o/${orgId}`);
 const section = (name: string, home: string) => (name === home ? "" : `/${name}`);
 
@@ -346,6 +369,14 @@ export const paths = {
     })}`,
   server: (unitId: Ids.UnitId, tab: ServerTab = "overview", orgId: Ids.OrgId | null = null) =>
     `${within(orgId)}/servers/${unitId}${section(tab, "overview")}`,
+  restoreInto: (
+    { volumeId, projectId, unitId }: RestoreTarget & { readonly unitId?: Ids.UnitId | undefined },
+    orgId: Ids.OrgId,
+  ) => {
+    const backups =
+      unitId === undefined ? `/o/${orgId}/backups` : `/o/${orgId}/servers/${unitId}/backups`;
+    return `${backups}?project=${projectId}&into=${volumeId}`;
+  },
   organisation: (orgId: Ids.OrgId, tab: OrgTab = "settings", roleId: Ids.RoleId | null = null) =>
     `/o/${orgId}/${tab}${roleId === null ? "" : `/${roleId}`}`,
   organisations: "/orgs",

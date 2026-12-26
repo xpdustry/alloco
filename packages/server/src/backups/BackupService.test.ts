@@ -1,6 +1,7 @@
 import * as NodeFSP from "node:fs/promises";
 
 import { Access, Ids, Retention } from "@alloco/contract";
+import { EventBus } from "@alloco/core/events/EventBus.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { archive, entry } from "@alloco/runtime/engine/TestTar.ts";
 import { isPrepared } from "@alloco/runtime/engine/VolumePresence.ts";
@@ -928,6 +929,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.include(first.error ?? "", pristine);
         assert.include(yield* Effect.flip(backups.delete(scene.admin, pristine)), {
           code: "backup_in_use",
+          detail:
+            "This backup protects a volume whose restore stopped halfway. Restore it or keep the current files first.",
         });
         assert.include(yield* Effect.flip(backups.backup(scene.admin, scene.volume.id)), {
           code: "volume_incomplete",
@@ -1344,9 +1347,32 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       yield* expectValue(Ref.get(scene.script.restores), 1);
       stub.objects.set(key, stored);
 
+      const volume = scene.volume.id;
+      const gone = '{"operation":"op_3rjwbb"}';
+      yield* write(
+        WriteSql.use((sql) => sql`UPDATE backup SET kind = 'safety' WHERE id = ${source.id}`),
+      );
+      yield* write(
+        WriteSql.use(
+          (sql) =>
+            sql`UPDATE volume SET interrupted_write = ${gone}, restore_safety_id = ${source.id} WHERE id = ${volume}`,
+        ),
+      );
+      const live = yield* (yield* EventBus).subscribe({});
       stub.objects.delete(key);
       const checked = yield* backups.checkArchives;
       assert.deepStrictEqual(checked.missing, [source.id]);
+      const heard = Arr.filter(
+        yield* Queue.takeAll(live),
+        (signal) => signal._tag === "event" && signal.event.resourceId === volume,
+      );
+      assert.strictEqual(heard.length, 1, "the volume lost its safety backup");
+      const { incomplete } = (yield* (yield* Volumes.Volumes).get(scene.admin, volume)).value;
+      assert.deepStrictEqual(incomplete, {
+        operation: null,
+        safety: source.id,
+        available: false,
+      });
       const missing = yield* backups.get(scene.admin, source.id);
       assert.strictEqual(missing.value.state, "missing");
       const refused = yield* Effect.flip(

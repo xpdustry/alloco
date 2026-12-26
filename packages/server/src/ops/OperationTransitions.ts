@@ -119,27 +119,30 @@ export const makeOperationTransitions = Effect.gen(function* () {
     Holds.unitsOf(operationId).pipe(Effect.orElseSucceed((): ReadonlyArray<Ids.UnitId> => []));
 
   /** The only way to let go of an operation's locks: it answers the wake of the servers they held. */
-  const releaseLocks = (operationId: Ids.OperationId) =>
-    WriteSql.use((sql) =>
-      Holds.unitsOf(operationId).pipe(
-        Effect.tap(sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`),
-        Effect.map(announceHolds),
-      ),
-    );
+  const releaseLocks = Effect.fnUntraced(function* (operationId: Ids.OperationId, now: number) {
+    const sql = yield* WriteSql;
+    const units = yield* Holds.unitsOf(operationId);
+    const events = yield* Holds.restoredVolumes(operationId, now);
+    yield* sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`;
+    return { woken: announceHolds(units), events };
+  });
 
   /** Commits for a step of the operation. */
   const commitFor =
     (operationId: Ids.OperationId): StepDefinitions.StepCommit =>
     (body) =>
       commit(
-        Effect.flatMap(body, ({ releasesLocks, ...committed }) =>
-          releasesLocks === true
-            ? Effect.map(releaseLocks(operationId), (woken) => ({
-                ...committed,
-                hotUpdates: [woken],
-              }))
-            : Effect.succeed(committed),
-        ),
+        Effect.gen(function* () {
+          const { releasesLocks, ...committed } = yield* body;
+          if (releasesLocks !== true) return committed;
+          const now = yield* Clock.currentTimeMillis;
+          const { woken, events } = yield* releaseLocks(operationId, now);
+          return {
+            ...committed,
+            events: [...(committed.events ?? []), ...events],
+            hotUpdates: [woken],
+          };
+        }),
       );
 
   /** Changes the operation's state. One that ends lets go of its locks. */
@@ -153,12 +156,14 @@ export const makeOperationTransitions = Effect.gen(function* () {
         const held = yield* unitsHeldBy(operationId);
         const written = yield* change(now);
         const done = yield* announced(operationId, now);
-        const woken =
-          done.result.finishedAt === null ? announceHolds(held) : yield* releaseLocks(operationId);
+        const released =
+          done.result.finishedAt === null
+            ? { woken: announceHolds(held), events: [] }
+            : yield* releaseLocks(operationId, now);
         return {
           ...done,
-          events: [...(written ?? []), ...done.events],
-          hotUpdates: [woken],
+          events: [...(written ?? []), ...done.events, ...released.events],
+          hotUpdates: [released.woken],
         };
       }),
     ).pipe(Effect.tap(logStopped), Effect.tap(countEnded));

@@ -4,13 +4,14 @@
  */
 import { Access, type Events, Ids } from "@alloco/contract";
 import { resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { type Statement } from "effect/sql";
 
-import { workScopeOf } from "#storage/VolumeRows.ts";
+import { volumeChanged, workScopeOf } from "#storage/VolumeRows.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -95,6 +96,29 @@ export const backupChanged = (
       data: { state, sizeBytes },
     }),
   );
+
+const PinningRow = Schema.Struct({ id: Ids.VolumeId, revision: Schema.Int });
+
+/** A volume says whether its safety backup is there, so losing or finding the archive changes it. */
+export const archiveChanged = Effect.fnUntraced(function* (
+  row: {
+    readonly id: Ids.BackupId;
+    readonly project_id: Ids.ProjectId;
+    readonly size_bytes: number | null;
+  },
+  state: "done" | "missing",
+  now: number,
+) {
+  const sql = yield* ReadSql;
+  const pinning = yield* sql`
+    SELECT id, revision FROM volume
+    WHERE restore_safety_id = ${row.id} AND interrupted_write IS NOT NULL AND deleted_at IS NULL
+  `.pipe(Rows.all(PinningRow));
+  return [
+    yield* backupChanged(row.project_id, row.id, state, row.size_bytes, now),
+    ...Arr.map(pinning, ({ id, revision }) => volumeChanged(row.project_id, id, revision, now)),
+  ];
+});
 
 interface Named {
   readonly id: Ids.BackupId;

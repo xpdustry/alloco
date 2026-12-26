@@ -376,6 +376,9 @@ export const Operation = Schema.Struct({
   actor: Actor,
   state: OperationState,
   scope: EventScope,
+  volumeId: Schema.optionalKey(
+    Ids.VolumeId.annotate({ description: "The volume that a backup or restore works on." }),
+  ),
   error: Schema.NullOr(Schema.String),
   problem: Schema.NullOr(OperationProblem),
   steps: Schema.Array(OperationStep),

@@ -15,6 +15,10 @@ export const PAUSES =
 export const nounOf = ({ kind }: Pick<Backup, "kind">) =>
   kind === "uploaded" ? "upload" : kind === "export" ? "export" : "backup";
 
+/** Tells a name from the words around it. */
+export const theServers = (names: ReadonlyArray<string>) =>
+  `${names.length === 1 ? "server" : "servers"} ${listed(names)}`;
+
 export const listed = (names: ReadonlyArray<string>) =>
   names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
@@ -153,11 +157,20 @@ export const serversOf = ({ mounters }: Volume) => [
   ...new Set(mounters.map(({ unitName }) => unitName)),
 ];
 
+/** The node takes no safety backup of a volume whose last restore stopped halfway. */
+const UNFINISHED =
+  "This archive replaces the unfinished files on the volume. Alloco keeps no copy of those.";
+
+export const importNotice = (volume: Volume) => {
+  const managed = "Managed files are written again when its servers start.";
+  if (volume.incomplete !== undefined) return `${UNFINISHED} ${managed}`;
+  return `All files in ${volume.name} will be deleted and replaced with the archive. ${managed}${holdsData(volume) ? " A safety backup is taken first." : ""}`;
+};
+
 export const restoreNotice = (volume: Volume | null) => {
   if (volume === null)
-    return "This archive replaces all files on the volume. Alloco backs up any existing data first.";
-  if (volume.incomplete !== undefined)
-    return "This archive replaces the unfinished files on the volume. Alloco keeps no copy of those.";
+    return "The volume is still loading, or it no longer exists. You can restore once Alloco finds it.";
+  if (volume.incomplete !== undefined) return UNFINISHED;
   return holdsData(volume)
     ? "Alloco takes a safety backup, then replaces every file on the volume with this archive."
     : "Alloco prepares this empty volume and extracts the archive. There is no existing data to back up.";
@@ -165,16 +178,17 @@ export const restoreNotice = (volume: Volume | null) => {
 
 export const restoreTitle = (
   backup: Backup,
-  into: string,
+  into: string | null,
   state: Runtime.Operation["state"] | "unsent" | null,
 ) => {
   const running = state === null || state === "running";
   if (backup.kind === "uploaded") {
-    if (state === "unsent") return `Import into ${into}?`;
-    if (state === "done") return `Imported into ${into}`;
-    return running ? `Importing into ${into}…` : `Import into ${into} did not finish`;
+    const place = into ?? "the volume";
+    if (state === "unsent") return `Import into ${place}?`;
+    if (state === "done") return `Imported into ${place}`;
+    return running ? `Importing into ${place}…` : `Import into ${place} did not finish`;
   }
-  if (state === "unsent") return `Restore ${into}?`;
+  if (state === "unsent") return `Restore ${into ?? "this backup"}?`;
   const what = `backup from ${formatExact(backup.createdAt)}`;
   if (state === "done") return `Restored ${what}`;
   return running ? `Restoring ${what}…` : `Restore of ${what} did not finish`;
@@ -190,14 +204,14 @@ export const restoreHint = (
   const stops =
     servers === null
       ? `The ${action} stops all active servers using this volume.`
-      : `${listed(servers)} will stop during the ${action}.`;
+      : `The ${theServers(servers)} will stop during the ${action}.`;
   return `${stops} ${startAgain ? "Only servers that were active will restart." : "They will stay stopped afterwards."}`;
 };
 
 export const importHint = (servers: ReadonlyArray<string>, startAgain: boolean) =>
   startAgain
-    ? `${listed(servers)} will stop during the import and start again once files are extracted.`
-    : `${listed(servers)} will stay stopped after the import finishes.`;
+    ? `The ${theServers(servers)} will stop during the import and start again once files are extracted.`
+    : `The ${theServers(servers)} will stay stopped after the import finishes.`;
 
 export const uploadRefusal = (
   volume: Volume,

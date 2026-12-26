@@ -1,4 +1,4 @@
-import { Access, Bytes, Ids } from "@alloco/contract";
+import { Access, Bytes, Catalog, Ids } from "@alloco/contract";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { HOST_ROOT_UID, HOST_ROOT_GID } from "@alloco/runtime/host/Ownership.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
@@ -357,7 +357,7 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
         return yield* writers.whileQuiet(
           context,
           [target],
-          { allowed, record: false, how: "restore", reason: "Stopped for a restore." },
+          { allowed, record: false, how: "restore", reason: Catalog.STOPPED_FOR_RESTORE },
           readLogs(made),
         );
       }

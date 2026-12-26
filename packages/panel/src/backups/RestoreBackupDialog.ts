@@ -26,9 +26,11 @@ import {
   restoreTitle,
   serversOf,
 } from "./backupWording.ts";
+import { CHANGED_MEANWHILE, Episode, isOver, startsAt } from "./volumeEpisode.ts";
 
 const RestoreBackupMessage = UiSchema.TaggedEnum({
   Opened: {},
+  VolumeChanged: {},
   ToggledRestart: { startAgain: Schema.Boolean },
   ClickedRestore: {},
   SucceededRestore: { operationId: Ids.OperationId },
@@ -38,6 +40,39 @@ const RestoreBackupMessage = UiSchema.TaggedEnum({
 
 const FRESH = { startAgain: true, pending: false, problem: null, operationId: null };
 
+const Facts = (
+  h: Html.H<typeof RestoreBackupMessage.Type>,
+  backup: Backups.Backup,
+  volume: Runtime.Volume | null,
+) =>
+  h.div
+    .class("flex flex-wrap items-center gap-x-4 gap-y-2 border-y py-3 text-xs")
+    .children(
+      h.span
+        .class("inline-flex items-center gap-1.5")
+        .children(
+          Icon(h, "calendar", "size-3.5 text-muted-foreground"),
+          formatExact(backup.createdAt),
+        ),
+      h.span
+        .class("inline-flex min-w-0 items-center gap-1.5 wrap-anywhere")
+        .children(
+          Icon(h, "storage", "size-3.5 text-muted-foreground"),
+          destinationLabel(backup.destination),
+        ),
+      volume === null || volume.id === backup.volume.id
+        ? null
+        : h.span
+            .class("inline-flex min-w-0 items-center gap-1.5 wrap-anywhere")
+            .children(
+              Icon(h, "archive", "size-3.5 text-muted-foreground"),
+              `Backup of ${backup.volume.name}`,
+            ),
+      backup.sizeBytes === null
+        ? null
+        : DataSize(h, { key: "size", props: { bytes: backup.sizeBytes } }),
+    );
+
 export const RestoreBackupDialog = Html.component({
   name: "RestoreBackupDialog",
   props: Schema.Struct({
@@ -46,6 +81,7 @@ export const RestoreBackupDialog = Html.component({
     volume: Schema.NullOr(Runtime.Volume),
   }),
   model: Schema.Struct({
+    episode: Schema.NullOr(Episode),
     startAgain: Schema.Boolean,
     pending: Schema.Boolean,
     problem: Schema.NullOr(Problem),
@@ -61,19 +97,31 @@ export const RestoreBackupDialog = Html.component({
     },
   },
 }).make({
-  init: () => FRESH,
-  onPropsChange: (props, previous) =>
-    props.open && !previous.open ? RestoreBackupMessage.Opened() : undefined,
+  init: ({ props }) => ({ ...FRESH, episode: startsAt(props.volume) }),
+  onPropsChange: (props, previous) => {
+    if (!props.open) return undefined;
+    return previous.open ? RestoreBackupMessage.VolumeChanged() : RestoreBackupMessage.Opened();
+  },
   update: {
-    Opened: ($) => $.set(FRESH),
+    Opened: ($) => $.set({ ...FRESH, episode: startsAt($.props.volume) }),
+    VolumeChanged: ($) => {
+      const { model, props } = $;
+      if (model.operationId !== null) return model;
+      if (isOver(model, props.volume))
+        return $.evolve({ episode: null })
+          .send(ToastProvider, CHANGED_MEANWHILE)
+          .emit({ _tag: "Closed" });
+      return model.episode === null ? $.evolve({ episode: startsAt(props.volume) }) : model;
+    },
     ToggledRestart: ($, { startAgain }) => $.evolve({ startAgain }),
-    ClickedRestore: ($) =>
-      $.model.pending || $.model.operationId !== null
+    ClickedRestore: ($) => {
+      const { volume } = $.props;
+      return volume === null || $.model.pending || $.model.operationId !== null
         ? $.model
         : $.evolve({ pending: true, problem: null }).run(
             RestoreBackup.make({
               params: { backupId: $.props.backup.id },
-              payload: { keepStopped: !$.model.startAgain },
+              payload: { keepStopped: !$.model.startAgain, volumeId: volume.id },
             }).pipe(
               Command.match({
                 onSuccess: ({ operationId }) =>
@@ -82,7 +130,8 @@ export const RestoreBackupDialog = Html.component({
                   RestoreBackupMessage.FailedRestore({ problem: problemOf(error) }),
               }),
             ),
-          ),
+          );
+    },
     SucceededRestore: ($, { operationId }) =>
       $.evolve({ pending: false, operationId }).send(
         ToastProvider,
@@ -91,7 +140,14 @@ export const RestoreBackupDialog = Html.component({
           $.props.backup.kind === "uploaded" ? "Import started" : "Restore started",
         ),
       ),
-    FailedRestore: ($, { problem }) => $.evolve({ pending: false, problem }),
+    FailedRestore: ($, { problem }) => {
+      const failed = { pending: false, problem };
+      return isOver({ ...$.model, ...failed }, $.props.volume)
+        ? $.evolve({ ...failed, episode: null })
+            .send(ToastProvider, CHANGED_MEANWHILE)
+            .emit({ _tag: "Closed" })
+        : $.evolve(failed);
+    },
     ClickedClose: ($) => $.emit({ _tag: "Closed" }),
   },
   view: (h, model) => {
@@ -99,14 +155,13 @@ export const RestoreBackupDialog = Html.component({
     const { operationId, pending } = model;
     const importing = backup.kind === "uploaded";
     const unknown = model.problem?.unconfirmed === true;
-    const into = volume?.name ?? backup.volume.name;
     const servers = volume === null ? [] : serversOf(volume);
     return Dialog(h, {
       open,
       dismissible: !pending,
       title: restoreTitle(
         backup,
-        into,
+        volume?.name ?? null,
         operationId === null
           ? "unsent"
           : (retainedQueryValue(h.queries.operation)?.operation.state ?? null),
@@ -117,25 +172,7 @@ export const RestoreBackupDialog = Html.component({
         operationId !== null
           ? OperationDetail(h, { key: operationId, props: { operationId } })
           : h.div.class("flex flex-col gap-4").children(
-              h.div
-                .class("flex flex-wrap items-center gap-x-4 gap-y-2 border-y py-3 text-xs")
-                .children(
-                  h.span
-                    .class("inline-flex items-center gap-1.5")
-                    .children(
-                      Icon(h, "calendar", "size-3.5 text-muted-foreground"),
-                      formatExact(backup.createdAt),
-                    ),
-                  h.span
-                    .class("inline-flex min-w-0 items-center gap-1.5 wrap-anywhere")
-                    .children(
-                      Icon(h, "storage", "size-3.5 text-muted-foreground"),
-                      destinationLabel(backup.destination),
-                    ),
-                  backup.sizeBytes === null
-                    ? null
-                    : DataSize(h, { key: "size", props: { bytes: backup.sizeBytes } }),
-                ),
+              Facts(h, backup, volume),
               importing
                 ? h.p.children(
                     "Alloco will extract the uploaded archive and rewrite managed files when the servers start.",
@@ -172,6 +209,7 @@ export const RestoreBackupDialog = Html.component({
               Button(h, {
                 variant: "destructive",
                 loading: pending,
+                disabled: volume === null,
                 onPress: RestoreBackupMessage.ClickedRestore(),
                 children: [importing ? "Import" : "Restore"],
               }),
