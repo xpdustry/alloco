@@ -11,6 +11,7 @@ import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -403,6 +404,34 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
           yield* TestClock.adjust("30 seconds");
           const synced = yield* driverUntil((status) => stateOf(status) === "synced");
           assert.strictEqual(stateOf(synced), "synced");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("leaves a gateway that answered while its restart was looking it up running", () =>
+    onGateway(() =>
+      managed(
+        Effect.gen(function* () {
+          const container = yield* CaddyContainer;
+          const caddy = yield* FakeCaddyControl;
+          const sync = yield* CaddySync;
+          const control = yield* FakeEngineControl;
+          yield* caddy.setOffline(true);
+          yield* sync.reconcileNow;
+          yield* TestClock.adjust("119 seconds");
+          const status = yield* control.pauseNext("list containers");
+          yield* TestClock.adjust("5 seconds");
+          yield* Deferred.await(status.reached);
+          const restart = yield* control.pauseNext("list containers");
+          yield* Deferred.succeed(status.release, undefined);
+          yield* Deferred.await(restart.reached);
+          yield* caddy.setOffline(false);
+          const answered = yield* sync.reconcileNow;
+          assert.isNull(answered.unreachableSince);
+          yield* Deferred.succeed(restart.release, undefined);
+          yield* TestClock.adjust("10 seconds");
+          assert.isNull((yield* container.status).lastRestart);
         }),
       ),
     ),

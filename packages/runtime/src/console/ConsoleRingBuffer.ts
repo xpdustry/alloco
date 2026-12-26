@@ -115,11 +115,22 @@ export interface Ring {
     range: { readonly firstSeq: number; readonly lastSeq: number | null },
     limit?: number,
   ) => Effect.Effect<RangeTail, ConsoleRingError>;
+  /** Most recent retained line at or after `firstSeq` that matches, newest segments first. */
+  readonly lastMatching: (
+    unitId: string,
+    firstSeq: number,
+    matches: (line: ConsoleLine) => boolean,
+  ) => Effect.Effect<ConsoleLine | undefined, ConsoleRingError>;
   readonly lastSeq: (unitId: string) => Effect.Effect<number>;
   /** Drops expired or over-quota segments. */
   readonly prune: (unitId: string) => Effect.Effect<void, ConsoleRingError>;
-  /** Prunes rings where `keep(unitId)` is true and deletes all other unit ring directories on disk. */
-  readonly sweep: (keep: (unitId: string) => boolean) => Effect.Effect<Swept, ConsoleRingError>;
+  /**
+   * Prunes the rings of the units `live` answers and deletes every other one. It asks `live` only
+   * after listing them, so a unit made meanwhile keeps its ring.
+   */
+  readonly sweep: <E, R>(
+    live: Effect.Effect<ReadonlySet<string>, E, R>,
+  ) => Effect.Effect<Swept, ConsoleRingError | E, R>;
 }
 
 export interface Swept {
@@ -489,11 +500,13 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     unit: UnitRing,
     range: { readonly first: number; readonly last: number; readonly cutoff: number },
     limit: number,
+    matches?: (line: ConsoleLine) => boolean,
   ) {
     const chunks: Array<ReadonlyArray<ConsoleLine>> = [];
     let count = 0;
     for (let index = unit.segments.length - 1; index >= 0 && count < limit; index -= 1) {
-      const kept = yield* segmentLines(unitId, unit, index, range);
+      const lines = yield* segmentLines(unitId, unit, index, range);
+      const kept = matches === undefined ? lines : Arr.filter(lines, matches);
       chunks.unshift(kept);
       count += kept.length;
       if ((unit.segments[index]?.firstSeq ?? 0) <= range.first) break;
@@ -514,6 +527,14 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
         };
       });
     });
+
+  const lastMatching: Ring["lastMatching"] = (unitId, first, matches) =>
+    readLocked(unitId, 1, (unit, cutoff) =>
+      Effect.map(
+        collectTail(unitId, unit, { first, last: unit.nextSeq - 1, cutoff }, 1, matches),
+        ([line]) => line,
+      ),
+    );
 
   const lastSeq: Ring["lastSeq"] = (unitId) =>
     Effect.map(unitOf(unitId), (unit) => unit.nextSeq - 1);
@@ -538,16 +559,17 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
       }),
     );
 
-  const sweep: Ring["sweep"] = Effect.fnUntraced(function* (keep) {
+  const sweep: Ring["sweep"] = Effect.fnUntraced(function* (live) {
     const exists = yield* fs.exists(options.dir).pipe(Effect.mapError(failure("console", "prune")));
     if (!exists) return { pruned: 0, removed: 0 };
     const names = yield* fs
       .readDirectory(options.dir)
       .pipe(Effect.mapError(failure("console", "prune")));
+    const keep = yield* live;
     let pruned = 0;
     let removed = 0;
     for (const unitId of Arr.filter(names, (name) => UNIT_DIR.test(name))) {
-      if (keep(unitId)) {
+      if (keep.has(unitId)) {
         yield* prune(unitId);
         pruned += 1;
       } else {
@@ -558,6 +580,6 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     return { pruned, removed };
   });
 
-  const ring: Ring = { append, readAfter, readRange, lastSeq, prune, sweep };
+  const ring: Ring = { append, readAfter, readRange, lastMatching, lastSeq, prune, sweep };
   return ring;
 });

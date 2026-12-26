@@ -61,7 +61,6 @@ import { EngineWatcher } from "#units/EngineWatcher.ts";
 import * as ProjectBridges from "#units/ProjectBridges.ts";
 import * as RunLines from "#units/RunLines.ts";
 import * as UnitChanges from "#units/UnitChanges.ts";
-import * as UnitContainers from "#units/UnitContainers.ts";
 import type * as UnitProbes from "#units/UnitProbes.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 import * as UnitsLayer from "#units/UnitsLayer.ts";
@@ -235,7 +234,6 @@ export const buildDomain = <
     Layer.provideMerge(system),
     Layer.provideMerge(StepRegistry.layer),
     Layer.provideMerge(steps),
-    Layer.provideMerge(UnitContainers.layer),
     Layer.provideMerge(
       Layer.merge(
         BuildLogs.layer,

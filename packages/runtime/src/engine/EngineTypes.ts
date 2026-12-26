@@ -94,14 +94,14 @@ export interface ContainerSummary {
   readonly id: ContainerId;
   readonly name: string;
   readonly image: string;
-  readonly state: string;
+  readonly state: "created" | "running" | "paused" | "restarting" | "exited" | "unknown";
   readonly labels: Labels;
 }
 
 export interface LiveMounter {
   readonly id: ContainerId;
   readonly name: string;
-  readonly state: "running" | "paused" | "restarting";
+  readonly state: "running" | "paused" | "restarting" | "unknown";
   readonly labels: Labels;
   readonly mounts: ReadonlyArray<{
     readonly type: string;
@@ -387,7 +387,7 @@ export interface EngineShape {
   readonly createContainer: (spec: RuntimeContainer) => Call<ContainerId>;
   readonly inspectContainer: (id: ContainerId) => Call<ContainerInspect>;
   readonly listContainers: (labels?: Labels) => Call<ReadonlyArray<ContainerSummary>>;
-  /** Lists all running, paused, or restarting containers across all installations (unfiltered) to detect external volume mounts. */
+  /** Lists live containers and those whose state cannot be read across all installations (unfiltered) to detect external volume mounts. */
   readonly listLiveMounters: Call<ReadonlyArray<LiveMounter>>;
   readonly startContainer: (id: ContainerId) => Call<void>;
   readonly stopContainer: (

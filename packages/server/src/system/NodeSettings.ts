@@ -30,7 +30,7 @@ import type { SqlError } from "effect/sql";
 
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
 import * as GatewayLimits from "#domains/GatewayLimits.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
+import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -303,6 +303,9 @@ const settingsOf = (row: typeof Row.Type): Settings => ({
   otlpHeaders: row.headers,
 });
 
+const appliedIn = ({ applied }: typeof Row.Type) =>
+  applied === null ? Option.none() : decodeApplied(applied);
+
 interface Shape {
   /** The settings that apply on restart as this boot took them on. */
   readonly boot: Applied;
@@ -313,9 +316,10 @@ interface Shape {
   readonly restartInPlace: Effect.Effect<void>;
   /**
    * Records `boot` as what the node runs with, once its gateway took on the limits: a rolled-back
-   * node boots with the last settings that worked, never with ones it may have failed on.
+   * node boots with the last settings that worked, never with ones it may have failed on. `write`
+   * records it earlier when it saves the first edit that applies on restart.
    */
-  readonly markApplied: Effect.Effect<void>;
+  readonly markApplied: Effect.Effect<void, CommitFailure>;
   /** The saved settings, as of the last commit. */
   readonly current: Effect.Effect<Settings>;
   readonly keepSystemBackups: Effect.Effect<number>;
@@ -421,29 +425,25 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
 
   const row = yield* readDb.read(readRow);
   const settings = settingsOf(row);
-  const lastApplied = row.applied === null ? Option.none() : decodeApplied(row.applied);
+  const lastApplied = appliedIn(row);
   // A rolled-back node keeps what it ran with, not settings saved since that it may have failed on.
   const boot =
     options.previous === true && Option.isSome(lastApplied)
       ? lastApplied.value
       : appliedOf(settings);
   const bootJson = yield* Effect.orDie(encodeApplied(boot));
+  const recordBoot = WriteSql.use(
+    (sql) => sql`UPDATE installation SET node_applied_json = ${bootJson} WHERE singleton = 1`,
+  );
+  /** Without a record, a rollback after this edit would boot with the very settings that failed. */
+  const recordBefore = (current: typeof Row.Type, changed: ReadonlyArray<Name>) =>
+    Option.isNone(appliedIn(current)) && Arr.some(changed, (name) => name in RESTART_SETTINGS)
+      ? recordBoot
+      : Effect.void;
   const markApplied: Shape["markApplied"] =
     row.applied === bootJson
       ? Effect.void
-      : commits
-          .commit(
-            WriteSql.use((sql) =>
-              sql`UPDATE installation SET node_applied_json = ${bootJson} WHERE singleton = 1`.pipe(
-                Effect.as({ result: undefined }),
-              ),
-            ),
-          )
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("node.settings.applied_unrecorded", cause),
-            ),
-          );
+      : commits.commit(Effect.as(recordBoot, { result: undefined }));
   const live = yield* Ref.make(settings);
   // What `pendingRestart` measures against: `boot`, until the fake node restarts in place.
   let running = boot;
@@ -553,6 +553,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
         node_settings_revision = node_settings_revision + 1, updated_at = ${now}
       WHERE singleton = 1
     `;
+    yield* recordBefore(current, changed);
     if (changed.includes("systemBackupS3")) {
       yield* sql`UPDATE installation SET offsite_backups_json = NULL WHERE singleton = 1`;
     }
@@ -621,11 +622,17 @@ const APPLIED_LOOKS = Schedule.concat(
 export const recordApplied = Effect.gen(function* () {
   const caddyContainer = yield* CaddyContainer;
   const settings = yield* NodeSettings;
+  const record = settings.markApplied.pipe(
+    Effect.as(true),
+    Effect.catch((error) =>
+      Effect.as(Effect.logWarning("node.settings.applied_unrecorded", error), false),
+    ),
+  );
   yield* caddyContainer.serving.pipe(
     // A look that finds it not yet serving would only add noise.
     Effect.withTracerEnabled(false),
-    Loops.repeat({ until: (serving) => serving, schedule: APPLIED_LOOKS }),
-    Effect.andThen(settings.markApplied),
+    Effect.flatMap((serving) => (serving ? record : Effect.succeed(false))),
+    Loops.repeat({ until: (recorded) => recorded, schedule: APPLIED_LOOKS }),
     Background.forkScoped,
   );
 });

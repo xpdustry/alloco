@@ -1371,7 +1371,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     );
 
     it.effect(
-      "asks about a few integrations a check, and goes without proof once all have answered",
+      "asks every rival in one check before the first answers go stale",
       onGateway(
         function* (scene) {
           const control = yield* FakeCloudflareDns.FakeCloudflareDnsControl;
@@ -1395,16 +1395,10 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
           point(scene, "a.example.com");
 
           const before = yield* control.calls;
-          const waiting = yield* checked(scene, target, claimed.id);
-          assert.strictEqual(waiting.acmeState, "waiting_for_dns");
-          assert.include(waiting.lastCheck?.summary, UNANSWERED);
-          const first = yield* control.calls;
-          assert.strictEqual(first - before, 4);
-
           const served = yield* checked(scene, target, claimed.id);
           assert.strictEqual(served.acmeState, "active");
-          const second = yield* control.calls;
-          assert.strictEqual(second - first, 1, "only the one that had not answered");
+          const after = yield* control.calls;
+          assert.strictEqual(after - before, 5);
         },
         { zones: [{ name: "example.com", status: "pending" }] },
       ),

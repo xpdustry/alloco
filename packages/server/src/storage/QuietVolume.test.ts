@@ -124,10 +124,14 @@ describe("QuietVolume", () => {
     { state: "paused", quiet: true },
     { state: "running", quiet: false },
     { state: "restarting", quiet: false },
+    { state: "unknown", quiet: false },
   ] as const)("calls a volume an allowed $state server mounts quiet: $quiet", (row) =>
     Effect.gen(function* () {
+      const node = engine([server(row.state)]);
+      const found = yield* QuietVolume.liveMounters(node, [TARGET], RECORDED);
+      assert.isEmpty(QuietVolume.judge(found, policy([UNIT])).blockers);
       const checked = yield* Effect.result(
-        QuietVolume.requireQuiet(engine([server(row.state)]), [TARGET], policy([UNIT]), RECORDED),
+        QuietVolume.requireQuiet(node, [TARGET], policy([UNIT]), RECORDED),
       );
       assert.strictEqual(checked._tag === "Success", row.quiet);
     }),
@@ -152,6 +156,7 @@ describe("QuietVolume", () => {
     { copy: "running", server: "running" },
     { copy: "running", server: "paused" },
     { copy: "paused", server: "running" },
+    { copy: "unknown", server: "paused" },
     { copy: "running", server: "stopped" },
   ] as const)(
     "blocks on a $copy copy named like the $server server, and quiesces only the recorded one",

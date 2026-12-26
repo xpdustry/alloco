@@ -132,8 +132,8 @@ describe("domains/DomainProof", () => {
     const crowd = Array.from({ length: 9 }, (_, index) => rival(index, "pending", index));
     assert.deepStrictEqual(
       unsettled({ ...EXEMPT, rivals: crowd }, now, never).map((asked) => asked.seenAt),
-      [0, 1, 2, 3],
-      "a few per check, oldest first",
+      [0, 1, 2, 3, 4, 5, 6, 7, 8],
+      "all in one check, oldest first",
     );
     // One asked a moment ago is not asked again, whatever came of it: the next in line is.
     const asked = new Map(
@@ -141,7 +141,7 @@ describe("domains/DomainProof", () => {
     );
     assert.deepStrictEqual(
       unsettled({ ...EXEMPT, rivals: crowd }, now, asked).map((each) => each.seenAt),
-      [0, 4, 5, 6],
+      [0, 4, 5, 6, 7, 8],
     );
   });
 });

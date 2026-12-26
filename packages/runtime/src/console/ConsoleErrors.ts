@@ -1,3 +1,4 @@
+import { Console } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 
 export class ConsoleNotAttached extends Schema.TaggedError<ConsoleNotAttached>()(
@@ -6,6 +7,15 @@ export class ConsoleNotAttached extends Schema.TaggedError<ConsoleNotAttached>()
 ) {
   override get message() {
     return `the console of ${this.unitId} is not attached`;
+  }
+}
+
+export class ConsoleCommandTooLong extends Schema.TaggedError<ConsoleCommandTooLong>()(
+  "ConsoleCommandTooLong",
+  {},
+) {
+  override get message() {
+    return Console.COMMAND_TOO_LONG;
   }
 }
 

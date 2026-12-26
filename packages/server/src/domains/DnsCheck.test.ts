@@ -13,6 +13,7 @@ interface Server {
   readonly ns?: Names<string>;
   readonly cname?: Names<string>;
   readonly fails?: string;
+  readonly cnameFailure?: string;
 }
 
 const failure = (code: string) => Promise.reject(Object.assign(new Error("lookup"), { code }));
@@ -32,6 +33,8 @@ const network =
           const server = servers[address];
           asked.push(`${address} ${type} ${name}`);
           if (server === undefined) continue;
+          if (type === "CNAME" && server.cnameFailure !== undefined)
+            return failure(server.cnameFailure);
           if (server.fails !== undefined) {
             code = server.fails;
             continue;
@@ -84,6 +87,18 @@ const NAME = "_alloco-verify.play.example.com";
 const VALUE = "alloco-verify=0123456789abcdef0123456789abcdef";
 
 describe("domains/DnsCheck", () => {
+  it.effect("tries another server when a CNAME lookup failed after an empty answer", () =>
+    Effect.gen(function* () {
+      const dns = yield* session({
+        "1.1.1.1": { ...DELEGATION, txt: { [NAME]: [[VALUE]] } },
+        [NS1]: { cnameFailure: "ETIMEOUT" },
+      });
+      const answer = yield* dns.txt(NAME);
+      assert.deepStrictEqual(answer.values, [VALUE]);
+      assert.include(answer.resolver?.reason, "ETIMEOUT");
+    }),
+  );
+
   it.effect("asks the zone's own nameservers, past a resolver still saying no such record", () =>
     Effect.gen(function* () {
       const asked: Array<string> = [];
