@@ -35,16 +35,23 @@ const stops = <A, R>(effect: Effect.Effect<A, Driver.Stopped, R>, reason: string
 const copied = { _tag: "Copied", backup: { database: "d", settings: "s" } } as const;
 const started = { _tag: "Started" } as const;
 const ready = { _tag: "Ready" } as const;
-/** A new version that gets ready, or one that the engine refuses to start. */
-const work = (good: boolean) => ({
-  HandingOver: () => Effect.succeed(copied),
+/**
+ * A new version that gets ready, or one that the engine refuses to start. The copy of the
+ * database is there from the hand-over until the copies are dropped, as a node reads it.
+ */
+const work = (good: boolean, fs: FileSystem.FileSystem, dir: string) => ({
+  HandingOver: () =>
+    Effect.as(Effect.orDie(fs.writeFileString(`${dir}/${UpdateRecord.DATABASE_COPY}`, "")), copied),
   Starting: () =>
     Effect.succeed(good ? started : ({ _tag: "Refused", reason: "the image is broken" } as const)),
   Awaiting: () => Effect.succeed(ready),
   Judging: () => Effect.succeed(ready),
   Settling: () => Effect.succeed({ _tag: "Stayed" } as const),
   Accepted: () => Effect.succeed({ _tag: "Kept" } as const),
-  Clearing: () => Effect.succeed({ _tag: "Dropped" } as const),
+  Clearing: () =>
+    Effect.as(Effect.orDie(fs.remove(`${dir}/${UpdateRecord.DATABASE_COPY}`, { force: true })), {
+      _tag: "Dropped",
+    } as const),
   RollingBack: () => Effect.succeed({ _tag: "Restored" } as const),
   AwaitingPrevious: () => Effect.succeed(started),
   CheckingPrevious: () => Effect.succeed(ready),
@@ -57,7 +64,7 @@ const setup = Effect.fnUntraced(function* (good = true) {
   const driver = yield* Driver.make(Updater, {
     store: Driver.store(storage),
     holder: 1,
-    work: work(good),
+    work: work(good, fs, dir),
   });
   const file = (name: string) => fs.readFileString(`${dir}/${ID}.${name}`);
   /** Steps to the end, a second apart, and gives every state on the way. */

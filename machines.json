@@ -27,6 +27,7 @@
           "answers": [
             "Started",
             "Refused",
+            "Undecided",
             "Unknown"
           ]
         },
@@ -45,6 +46,7 @@
             "Stayed",
             "NotReady",
             "Gone",
+            "Undecided",
             "Unknown"
           ]
         },
@@ -59,6 +61,7 @@
           "name": "dropCopies",
           "answers": [
             "Dropped",
+            "Undecided",
             "Unknown"
           ]
         },
@@ -84,6 +87,7 @@
             "Ready",
             "NotReady",
             "Gone",
+            "Refused",
             "Unknown"
           ]
         }
@@ -370,7 +374,8 @@
             "startedAt",
             "backup",
             "failure",
-            "until"
+            "until",
+            "seen"
           ],
           "kind": "asks",
           "asks": "previous",
@@ -537,6 +542,15 @@
           "reason": null
         },
         {
+          "id": "Starting/startCandidate.Undecided/0",
+          "from": "Starting",
+          "event": "startCandidate.Undecided",
+          "if": null,
+          "kind": "move",
+          "to": "Paused",
+          "reason": null
+        },
+        {
           "id": "Starting/startCandidate.Unknown/0",
           "from": "Starting",
           "event": "startCandidate.Unknown",
@@ -684,10 +698,19 @@
           "id": "Settling/stayedReady.NotReady/0",
           "from": "Settling",
           "event": "stayedReady.NotReady",
-          "if": null,
+          "if": "its time to get ready is over",
           "kind": "move",
-          "to": "Awaiting",
+          "to": "RollingBack",
           "reason": null
+        },
+        {
+          "id": "Settling/stayedReady.NotReady/1",
+          "from": "Settling",
+          "event": "stayedReady.NotReady",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "It has until its time to get ready is over. The watch starts again."
         },
         {
           "id": "Settling/stayedReady.Gone/0",
@@ -696,6 +719,15 @@
           "if": null,
           "kind": "move",
           "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "id": "Settling/stayedReady.Undecided/0",
+          "from": "Settling",
+          "event": "stayedReady.Undecided",
+          "if": null,
+          "kind": "move",
+          "to": "Paused",
           "reason": null
         },
         {
@@ -768,6 +800,15 @@
           "if": null,
           "kind": "move",
           "to": "Done",
+          "reason": null
+        },
+        {
+          "id": "Clearing/dropCopies.Undecided/0",
+          "from": "Clearing",
+          "event": "dropCopies.Undecided",
+          "if": null,
+          "kind": "move",
+          "to": "Paused",
           "reason": null
         },
         {
@@ -945,6 +986,15 @@
           "id": "CheckingPrevious/previous.NotReady/0",
           "from": "CheckingPrevious",
           "event": "previous.NotReady",
+          "if": "it says something new",
+          "kind": "move",
+          "to": "CheckingPrevious",
+          "reason": null
+        },
+        {
+          "id": "CheckingPrevious/previous.NotReady/1",
+          "from": "CheckingPrevious",
+          "event": "previous.NotReady",
           "if": null,
           "kind": "stay",
           "to": null,
@@ -954,6 +1004,15 @@
           "id": "CheckingPrevious/previous.Gone/0",
           "from": "CheckingPrevious",
           "event": "previous.Gone",
+          "if": null,
+          "kind": "move",
+          "to": "Stuck",
+          "reason": null
+        },
+        {
+          "id": "CheckingPrevious/previous.Refused/0",
+          "from": "CheckingPrevious",
+          "event": "previous.Refused",
           "if": null,
           "kind": "move",
           "to": "Stuck",

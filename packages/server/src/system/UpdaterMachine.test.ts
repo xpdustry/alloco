@@ -108,6 +108,7 @@ describe("UpdaterMachine", () => {
       yield* explore(sound, 1);
       yield* explore({ ...sound, candidate: "slow" }, 1);
       yield* explore({ ...sound, candidate: "never ready" }, 1);
+      yield* explore({ ...sound, candidate: "restless" }, 1);
       yield* explore({ ...sound, candidate: "broken" }, 1);
     }),
   );
@@ -237,23 +238,29 @@ describe("an update, as the one before the machine behaves", () => {
       const { run } = yield* update({ Awaiting: () => Effect.succeed(migrating) });
       const ended = yield* run;
       assert.strictEqual(ended._tag, "RolledBack");
-      assert.include("failure" in ended && ended.failure, "After 5s the new version was not ready");
       assert.include("failure" in ended && ended.failure, "it is migrating");
     }),
   );
 
-  it.effect("goes back to waiting when the version stops being ready, with the time it had", () =>
+  it.effect("watches again while the version has time to get ready, and rolls back after it", () =>
     Effect.gen(function* () {
       const lost = { _tag: "NotReady", seen: "it lost its database" } as const;
-      const watches = [Effect.succeed(lost)];
-      const looks = [Effect.succeed(isReady)];
-      const { run } = yield* update({
-        Awaiting: () => looks.shift() ?? Effect.succeed(lost),
-        Settling: (state) => watches.shift() ?? watch(state.settleSeconds),
-      });
+      let watches = 0;
+      const unsteady = Effect.sync(() => ((watches += 1), lost));
+      // It says ready at once, and never stays so: one watch a second until its five are over.
+      const { run } = yield* update({ Settling: () => unsteady });
       const ended = yield* run;
       assert.strictEqual(ended._tag, "RolledBack");
-      assert.include("failure" in ended && ended.failure, "it lost its database");
+      assert.strictEqual("failure" in ended && ended.failure, lost.seen);
+      assert.isAbove(watches, 1);
+
+      yield* TestClock.setTime(0);
+      const once = [Effect.succeed(lost)];
+      const steady = yield* update({
+        Settling: (state) => once.shift() ?? watch(state.settleSeconds),
+      });
+      const done = yield* steady.run;
+      assert.strictEqual(done._tag, "Done");
     }),
   );
 
@@ -272,7 +279,9 @@ describe("an update, as the one before the machine behaves", () => {
         const blocked = yield* run;
         assert.deepStrictEqual([blocked._tag, "back" in blocked && blocked.back], ["Paused", back]);
         assert.include("needs" in blocked && blocked.needs, "alloco update resume");
-        assert.deepStrictEqual([mayBoot(blocked), settled(blocked)], ["candidate", false]);
+        // Once it is accepted, a node of a later start may boot too, and none takes changes yet.
+        const may = back === "Accepted" || back === "Clearing" ? "any" : "candidate";
+        assert.deepStrictEqual([mayBoot(blocked), settled(blocked)], [may, false]);
       }
     }),
   );
@@ -430,7 +439,7 @@ describe("an update, as the one before the machine behaves", () => {
       const again = yield* two.send({ _tag: "Resume", deadlineSeconds: 90 });
       assert.deepStrictEqual(
         [again._tag, "readyBy" in again && again.readyBy, "until" in again && again.until],
-        ["Settling", 16_000 + 90_000, 16_000 + 20_000],
+        ["Settling", 16_000 + 90_000, 16_000 + 90_000 + 20_000],
       );
       const ended = yield* two.run;
       assert.strictEqual(ended._tag, "Done");
@@ -447,7 +456,8 @@ describe("an update, as the one before the machine behaves", () => {
     ["HandingOver", {}, 5, 5],
     ["Starting", {}, 5, 5],
     ["Awaiting", {}, 5, 90],
-    ["Settling", {}, 7, 7],
+    // The time to get ready, in which the watch may start again, then the settle period.
+    ["Settling", {}, 12, 97],
     ["Accepted", { Settling: () => stayed }, 5, 5],
     ["Clearing", { Settling: () => stayed }, 5, 5],
     ["RollingBack", { Starting: () => refused }, 5, 5],

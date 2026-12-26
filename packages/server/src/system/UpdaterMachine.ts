@@ -56,7 +56,15 @@ const handOver = Machine.question(
   { Copied: { backup: copies }, Refused: reason },
   LONG,
 );
-const startCandidate = Machine.question("startCandidate", { Started: {}, Refused: reason }, LONG);
+/**
+ * `Undecided`, here and below: nothing is known to have failed, and the one who asks cannot find
+ * out. A person has to look.
+ */
+const startCandidate = Machine.question(
+  "startCandidate",
+  { Started: {}, Refused: reason, Undecided: reason },
+  LONG,
+);
 /**
  * `Gone`: its container exited, restarted or is missing. `NotReady`: it runs, and says that it is
  * not ready or does not answer. No answer of the engine is neither: that is `Unknown`.
@@ -68,19 +76,27 @@ const candidate = Machine.question("candidate", { Ready: {}, NotReady: seen, Gon
  */
 const stayedReady = Machine.question(
   "stayedReady",
-  { Stayed: {}, NotReady: seen, Gone: seen },
+  { Stayed: {}, NotReady: seen, Gone: seen, Undecided: reason },
   LONG,
 );
 /** The new version restarts by itself from now on, and the previous binary is dropped. */
 const keepCandidate = Machine.question("keepCandidate", { Kept: {} }, LONG);
-const dropCopies = Machine.question("dropCopies", { Dropped: {} }, LONG);
+const dropCopies = Machine.question("dropCopies", { Dropped: {}, Undecided: reason }, LONG);
 /** Removes the new version first, then puts the copies back. */
 const restoreStore = Machine.question("restoreStore", { Restored: {}, Refused: reason }, LONG);
 const startPrevious = Machine.question("startPrevious", { Started: {}, Refused: reason }, LONG);
-const previous = Machine.question("previous", { Ready: {}, NotReady: seen, Gone: seen });
+/** `Refused`: it is ready, and the host's `alloco` of before the update cannot be put back. */
+const previous = Machine.question("previous", {
+  Ready: {},
+  NotReady: seen,
+  Gone: seen,
+  Refused: reason,
+});
 
 const over = { stay: "The update has ended." } as const;
 const again = "Then run `alloco update resume`.";
+/** What is said of a node no look has reached yet. */
+const NEVER = "it never answered";
 
 type Budgets = {
   readonly deadlineSeconds: number;
@@ -96,9 +112,12 @@ const by = (seconds: number, event: At) => event.at + seconds * 1000;
 const engine = (state: Budgets, event: At) => by(state.engineSeconds, event);
 const copying = (state: Budgets, event: At) => by(state.copySeconds, event);
 const ready = (state: Budgets, event: At) => by(state.deadlineSeconds, event);
-/** Staying ready has a limit of its own: the settle period, and what the engine gets to answer. */
-const settling = (state: Budgets, event: At) =>
-  by(state.settleSeconds + state.engineSeconds, event);
+/**
+ * Staying ready has a limit of its own: the time left to get ready, in which the watch may start
+ * again, then the settle period and what the engine gets to answer.
+ */
+const settling = (state: Budgets, event: At, readyBy: number) =>
+  by(state.settleSeconds + state.engineSeconds, { at: Math.max(readyBy, event.at) });
 const resumed = <S extends Budgets>(state: S, event: Resumed) => ({
   ...state,
   deadlineSeconds: event.deadlineSeconds ?? state.deadlineSeconds,
@@ -123,13 +142,22 @@ const anew = {
   },
   settling: <S extends Budgets>(state: S, event: Resumed) => {
     const next = resumed(state, event);
-    return { ...next, readyBy: ready(next, event), until: settling(next, event) };
+    const readyBy = ready(next, event);
+    return { ...next, readyBy, until: settling(next, event, readyBy) };
   },
 };
 
+/** Whether the new version was accepted: nothing rolls the store back from here. */
+const isAccepted = (state: { readonly _tag: string; readonly back?: string }) =>
+  state._tag === "Accepted" ||
+  state._tag === "Clearing" ||
+  state._tag === "Done" ||
+  (state._tag === "Paused" && (state.back === "Accepted" || state.back === "Clearing"));
+
 /**
- * Which node may open the store while the update is in `state`. After an update that ended, a
- * node of a later start or install may: `any`. After a rollback, any but the version that failed.
+ * Which node may open the store while the update is in `state`. Once the new version is accepted
+ * or the update has ended, a node of a later start or install may: `any`. After a rollback, any
+ * but the version that failed.
  */
 export const mayBoot = (state: Machine.State<typeof Updater>) => {
   switch (state._tag) {
@@ -138,10 +166,11 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
     case "Awaiting":
     case "Judging":
     case "Settling":
+      return "candidate";
+    case "Paused":
+      return isAccepted(state) ? "any" : "candidate";
     case "Accepted":
     case "Clearing":
-    case "Paused":
-      return "candidate";
     case "Done":
       return "any";
     case "RollingBack":
@@ -229,7 +258,7 @@ export const Updater = Machine.define({
       until: "until",
     },
     CheckingPrevious: {
-      data: failed,
+      data: { ...failed, ...seen },
       about: "The previous version was started on the store from before the update.",
       asks: previous,
       until: "until",
@@ -264,11 +293,7 @@ export const Updater = Machine.define({
       state._tag === "CheckingPrevious" ||
       state._tag === "RolledBack" ||
       (state._tag === "Stuck" && state.back === "AwaitingPrevious"),
-    accepted: (state) =>
-      state._tag === "Accepted" ||
-      state._tag === "Clearing" ||
-      state._tag === "Done" ||
-      (state._tag === "Paused" && (state.back === "Accepted" || state.back === "Clearing")),
+    accepted: isAccepted,
   },
   on: {
     HandingOver: {
@@ -311,6 +336,14 @@ export const Updater = Machine.define({
           until: copying(state, event),
         }),
       },
+      Undecided: {
+        to: "Paused",
+        data: (state, event) => ({
+          ...Struct.omit(state, ["until"]),
+          needs: event.reason,
+          back: "Starting" as const,
+        }),
+      },
       Unknown: {
         stay: "Starting again finds the container this update made. No answer does not say that it failed.",
       },
@@ -330,7 +363,7 @@ export const Updater = Machine.define({
         data: (state, event) => ({
           ...state,
           readyBy: state.until,
-          until: settling(state, event),
+          until: settling(state, event, state.until),
         }),
       },
       NotReady: { stay: "It has until its deadline." },
@@ -357,14 +390,14 @@ export const Updater = Machine.define({
         data: (state, event) => ({
           ...state,
           readyBy: event.at,
-          until: settling(state, event),
+          until: settling(state, event, event.at),
         }),
       },
       NotReady: {
         to: "RollingBack",
         data: (state, event) => ({
           ...state,
-          failure: `After ${state.deadlineSeconds}s the new version was not ready: ${event.seen}`,
+          failure: event.seen,
           until: copying(state, event),
         }),
       },
@@ -395,19 +428,33 @@ export const Updater = Machine.define({
           until: engine(state, event),
         }),
       },
-      NotReady: {
-        to: "Awaiting",
-        data: (state) => ({
-          ...Struct.omit(state, ["readyBy"]),
-          until: state.readyBy,
-        }),
-      },
+      NotReady: [
+        {
+          if: "its time to get ready is over",
+          when: (state, event) => event.at >= state.readyBy,
+          to: "RollingBack",
+          data: (state, event) => ({
+            ...Struct.omit(state, ["readyBy"]),
+            failure: event.seen,
+            until: copying(state, event),
+          }),
+        },
+        { stay: "It has until its time to get ready is over. The watch starts again." },
+      ],
       Gone: {
         to: "RollingBack",
         data: (state, event) => ({
           ...Struct.omit(state, ["readyBy"]),
           failure: event.seen,
           until: copying(state, event),
+        }),
+      },
+      Undecided: {
+        to: "Paused",
+        data: (state, event) => ({
+          ...Struct.omit(state, ["readyBy", "until"]),
+          needs: event.reason,
+          back: "Settling" as const,
         }),
       },
       Unknown: { stay: "The watch starts again. No answer does not say that it failed." },
@@ -436,12 +483,20 @@ export const Updater = Machine.define({
     Clearing: {
       Resume: { to: "Clearing", data: anew.engine },
       Dropped: { to: "Done", data: (state) => Struct.omit(state, ["until"]) },
+      Undecided: {
+        to: "Paused",
+        data: (state, event) => ({
+          ...Struct.omit(state, ["until"]),
+          needs: event.reason,
+          back: "Clearing" as const,
+        }),
+      },
       Unknown: { stay: "The copies are removed again. There is no way back from here." },
       Deadline: {
         to: "Paused",
         data: (state) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The new version runs, but the node takes no changes until the copies from before the update are removed. Check the data disk. ${again}`,
+          needs: `The new version runs, but the node takes no changes until the copies from before the update are removed. ${UpdateRecord.DISK_ADVICE}`,
           back: "Clearing" as const,
         }),
       },
@@ -506,7 +561,7 @@ export const Updater = Machine.define({
       Resume: { to: "AwaitingPrevious", data: anew.engine },
       Started: {
         to: "CheckingPrevious",
-        data: (state, event) => ({ ...state, until: ready(state, event) }),
+        data: (state, event) => ({ ...state, seen: NEVER, until: ready(state, event) }),
       },
       Refused: {
         to: "Stuck",
@@ -527,14 +582,34 @@ export const Updater = Machine.define({
       },
     },
     CheckingPrevious: {
-      Resume: { to: "CheckingPrevious", data: anew.ready },
-      Ready: { to: "RolledBack", data: (state) => Struct.omit(state, ["until"]) },
-      NotReady: { stay: "It has until its deadline." },
+      Resume: {
+        to: "CheckingPrevious",
+        data: (state, event) => ({ ...anew.ready(state, event), seen: NEVER }),
+      },
+      Ready: { to: "RolledBack", data: (state) => Struct.omit(state, ["seen", "until"]) },
+      // Kept to tell the person what it says. Nothing is decided on it.
+      NotReady: [
+        {
+          if: "it says something new",
+          when: (state, event) => state.seen !== event.seen,
+          to: "CheckingPrevious",
+          data: (state, event) => ({ ...state, seen: event.seen }),
+        },
+        { stay: "It has until its deadline." },
+      ],
       Gone: {
         to: "Stuck",
         data: (state, event) => ({
-          ...Struct.omit(state, ["until"]),
-          needs: `The previous version does not stay up (${event.seen}). Read its log. ${again}`,
+          ...Struct.omit(state, ["seen", "until"]),
+          needs: event.seen,
+          back: "AwaitingPrevious" as const,
+        }),
+      },
+      Refused: {
+        to: "Stuck",
+        data: (state, event) => ({
+          ...Struct.omit(state, ["seen", "until"]),
+          needs: event.reason,
           back: "AwaitingPrevious" as const,
         }),
       },
@@ -542,8 +617,8 @@ export const Updater = Machine.define({
       Deadline: {
         to: "Stuck",
         data: (state) => ({
-          ...Struct.omit(state, ["until"]),
-          needs: `The previous version was not ready within ${state.deadlineSeconds}s. Read its log. ${again}`,
+          ...Struct.omit(state, ["seen", "until"]),
+          needs: `previous: The previous release is not ready: after ${state.deadlineSeconds}s, ${state.seen}. Run \`alloco node logs ${state.from.name}\`, then \`alloco update resume\``,
           back: "AwaitingPrevious" as const,
         }),
       },
@@ -567,7 +642,12 @@ export const Updater = Machine.define({
   },
 });
 
-/** The stage that a release without the machine reads in `update.json`, and its boot guard acts on. */
+/**
+ * The stage that a release without the machine reads in `update.json`, and its boot guard acts
+ * on. `done` from the moment the new version is accepted, as `Updater.ts` writes it: a release
+ * that reads `running` there would still roll back. Until the copy of the database is gone, a
+ * node that reads `done` takes no changes.
+ */
 export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stage => {
   switch (state._tag) {
     case "HandingOver":
@@ -575,10 +655,13 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
     case "Awaiting":
     case "Judging":
     case "Settling":
+      return "running";
+    case "Paused":
+      return isAccepted(state) ? "done" : "running";
     case "Accepted":
     case "Clearing":
-    case "Paused":
-      return "running";
+    case "Done":
+      return "done";
     case "RollingBack":
       return "rolling_back";
     case "AwaitingPrevious":
@@ -586,8 +669,6 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
       return "awaiting_previous";
     case "Stuck":
       return state.back === "RollingBack" ? "rolling_back" : "awaiting_previous";
-    case "Done":
-      return "done";
     case "RolledBack":
       return "rolled_back";
   }

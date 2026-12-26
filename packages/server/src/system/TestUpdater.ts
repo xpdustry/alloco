@@ -17,7 +17,7 @@ import { ImageId, type SelfContainer } from "@alloco/runtime/engine/SelfObjects.
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
-import { assert } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -42,6 +42,7 @@ import * as InstallSettings from "./InstallSettings.ts";
 import { failedLogOf, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
+import * as UpdaterRun from "./UpdaterRun.ts";
 
 const OLD_VERSION = "0.0.9";
 const OLD_DIGEST = "sha256:old";
@@ -108,9 +109,40 @@ interface Script {
   dieAtCall: number | undefined;
   /** Defects immediately after persisting an `update.json` record that satisfies this predicate. */
   dieAfterRecording: ((record: UpdateRecord.UpdateRecord) => boolean) | undefined;
+  /**
+   * The machine's run was killed: nothing of it reaches the world any more. Its driver takes a
+   * call that dies for one without an answer and goes on, which a process that died does not.
+   */
+  dead: boolean;
 }
 
 /** What `takesChange` leaves in the database. */
+const RUNNERS = ["Updater.ts", "the machine"] as const;
+let runner: (typeof RUNNERS)[number] = "Updater.ts";
+
+/**
+ * The scenarios of `body`, once run by `Updater.ts` and once by the machine with the same steps:
+ * both are held to the same ones. The files of one worker share this module, so the choice goes
+ * back when a suite has ended.
+ */
+export const both = (name: string, body: (by: (typeof RUNNERS)[number]) => void) => {
+  describe.each(RUNNERS)(`${name}, run by %s`, (by) => {
+    beforeAll(() => {
+      runner = by;
+    });
+    afterAll(() => {
+      runner = "Updater.ts";
+    });
+    body(by);
+  });
+};
+
+/** Where the two differ by design, a scenario says what it expects of each. */
+export const byMachine = () => runner === "the machine";
+
+export const run = (options: Updater.RunOptions) =>
+  runner === "Updater.ts" ? Updater.run(options) : UpdaterRun.run(options);
+
 export const USERS_CHANGE = "a change of a user";
 
 interface Shape {
@@ -118,6 +150,8 @@ interface Shape {
   /** Where the output of a candidate that failed is kept. */
   readonly failedLog: (updateId: string) => string;
   readonly script: Script;
+  /** Ends the run where it is called, as the death of its process would. */
+  readonly crashed: (how: string) => Effect.Effect<never>;
   /** Takes back a record that was not synced, as losing power does. */
   readonly powerCut: Effect.Effect<void>;
   /** Someone changes something, if the node takes changes now. Whether it did. */
@@ -246,17 +280,26 @@ const make = Effect.fn("TestUpdater.make")(function* (
     writesOnBoot: true,
     dieAtCall: undefined,
     dieAfterRecording: undefined,
+    dead: false,
   };
   let calls = 0;
   const changes: Array<number> = [];
   let late: Effect.Effect<void> = Effect.void;
+  /** The run ends here, as its process would. */
+  const crashed = (how: string) =>
+    Effect.suspend(() => {
+      if (!byMachine()) return Effect.die(how);
+      script.dead = true;
+      return Effect.interrupt;
+    });
   const tick = (what: string) =>
     Effect.suspend(() => {
+      if (script.dead) return Effect.interrupt;
       calls += 1;
       if (!/^(?:GET|read|engine (?:inspect|list))/u.test(what)) changes.push(calls);
       return Effect.andThen(
         late,
-        calls === script.dieAtCall ? Effect.die(`crashed at call ${calls}: ${what}`) : Effect.void,
+        calls === script.dieAtCall ? crashed(`crashed at call ${calls}: ${what}`) : Effect.void,
       );
     });
   const before: Array<ReturnType<typeof control.all>> = [];
@@ -527,7 +570,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
             relPath === "update.json" && script.dieAfterRecording !== undefined
               ? Effect.flatMap(onDisk, (record) =>
                   record !== undefined && script.dieAfterRecording?.(record) === true
-                    ? Effect.die(`crashed once ${record.stage} was recorded`)
+                    ? crashed(`crashed once ${record.stage} was recorded`)
                     : Effect.void,
                 )
               : Effect.void,
@@ -554,6 +597,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
       dataDir,
       failedLog: (updateId) => failedLogOf({ ...SETTINGS, logDir }, updateId),
       script,
+      crashed,
       powerCut,
       takesChange,
       answered,
@@ -609,11 +653,16 @@ export const layer = layerFrom();
  */
 const pollPending = (fiber: Fiber.Fiber<unknown, unknown>, answered: Answered) =>
   TestClock.testClockWith((clock) =>
-    liveUntil(
-      () =>
-        fiber.pollUnsafe() !== undefined ||
-        clock.stateUnsafe().sleeps.some(([, latch]) => !answered.pending.has(latch)),
-    ),
+    liveUntil(() => {
+      if (fiber.pollUnsafe() !== undefined) return true;
+      const { timestamp, sleeps } = clock.stateUnsafe();
+      // The machine's driver starts a clock for every question, which is no poll: a poll is due
+      // in a poll's time.
+      const within = byMachine() ? Duration.toMillis(POLL) : Number.POSITIVE_INFINITY;
+      return sleeps.some(
+        ([due, latch]) => !answered.pending.has(latch) && due - timestamp <= within,
+      );
+    }),
   );
 
 const nextTurn = Effect.callback<void>((resume) => {
@@ -631,7 +680,7 @@ export const liveUntil = (settled: () => boolean): Effect.Effect<void> =>
 
 export const driver = Effect.map(
   UpdateWorld,
-  ({ answered }) =>
+  ({ answered, script }) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
         // A run may end without the sleep it announced, which is not the next run's.
@@ -642,7 +691,11 @@ export const driver = Effect.map(
             Effect.map(Fiber.await(fiber), (exit) => ({ exit })),
             Effect.map(Queue.take(answered), (request) => ({ request })),
           );
-          if ("exit" in next) return next.exit;
+          if ("exit" in next) {
+            // The world is there for whoever looks at it next, and for the next run.
+            script.dead = false;
+            return next.exit;
+          }
           yield* pollPending(fiber, next.request);
           yield* TestClock.adjust(POLL);
         }
@@ -675,7 +728,7 @@ const runOptions = (
 /** One updater run to its end: its exit, as the updater container would see it go. */
 export const runOnce = Effect.fn("runOnce")(function* (change: Partial<Updater.RunOptions> = {}) {
   const { dataDir } = yield* UpdateWorld;
-  return yield* drive(Updater.run(runOptions(dataDir, change)));
+  return yield* drive(run(runOptions(dataDir, change)));
 });
 
 /** The record, which must be at `stage`. */
@@ -692,7 +745,8 @@ export const crashes = Effect.fn("crashes")(function* <A, E, R>(
   run: Effect.Effect<Exit.Exit<A, E>, never, R>,
 ) {
   const exit = yield* run;
-  assert.isTrue(Exit.isFailure(exit) && exit.cause.reasons.some((reason) => reason._tag === "Die"));
+  const how = byMachine() ? "Interrupt" : "Die";
+  assert.isTrue(Exit.isFailure(exit) && exit.cause.reasons.some((reason) => reason._tag === how));
 });
 
 export const finishes = Effect.fn("finishes")(function* <A, E, R>(

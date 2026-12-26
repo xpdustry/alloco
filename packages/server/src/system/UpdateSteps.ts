@@ -624,7 +624,7 @@ export const restoreStore = Effect.fn("UpdateSteps.restoreStore")(function* (
 export const runOf = Effect.fn("UpdateSteps.runOf")(function* (
   options: RunOptions,
   settingsFile: string,
-  record?: Record,
+  record?: Pick<Record, "backup" | "deadlineSeconds">,
 ) {
   const path = yield* Path.Path;
   // Fall back to this update's own copy, and only when launch.json is missing: another update's may
@@ -662,7 +662,7 @@ export const runOf = Effect.fn("UpdateSteps.runOf")(function* (
  */
 export const refuseElsewhere = Effect.fn("UpdateSteps.refuseElsewhere")(function* (
   dataDir: string,
-  record: Record,
+  record: Pick<Record, "updateId" | "settingsFile">,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;

@@ -33,8 +33,11 @@ export const initial: Machine.Initial<typeof Updater> = {
 };
 
 export interface Knobs {
-  /** The new version is ready at once or after a while, never says ready, or does not start. */
-  readonly candidate: "ready" | "slow" | "never ready" | "broken";
+  /**
+   * The new version is ready at once or after a while, never says ready, or does not start. Or it
+   * is restless: ready at one look and not at the next, so it never stays ready.
+   */
+  readonly candidate: "ready" | "slow" | "restless" | "never ready" | "broken";
   /** An updater that ended starts again at once, or after every deadline has passed. */
   readonly restart: "at once" | "late";
   /** A node reads the update's state as the driver gives it, or as the file shows it. */
@@ -148,8 +151,11 @@ export const world =
           }),
           boot(node),
         );
+      let looks = 0;
       const answersReady = () => {
+        looks += 1;
         if (candidate === "never ready" || sick) return false;
+        if (candidate === "restless") return looks % 2 === 1;
         return candidate !== "slow" || (upSince !== undefined && clock - upSince >= SLOW);
       };
       const looked = (node: Node) =>

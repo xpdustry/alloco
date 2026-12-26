@@ -15,6 +15,7 @@ import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 
 import * as Attached from "../fibers/Attached.ts";
+import * as Spans from "../fibers/Spans.ts";
 import type * as Machine from "./Machine.ts";
 
 /** A machine's record as storage keeps it. */
@@ -566,10 +567,10 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
     return yield* stopped(id, "store", `the record changed ${TRIES} times under a signal`);
   });
 
-  const runUntilBlocked = Effect.fn("Machine.runUntilBlocked")(function* (id: string) {
-    // oxlint-disable-next-line alloco/no-span-around-loop -- one lifecycle, which ends or waits for a person: this span is its trace.
+  /** Each step is a trace of its own, linked to whoever runs the machine: a lifecycle takes many. */
+  const runUntilBlocked = Effect.fnUntraced(function* (id: string) {
     while (true) {
-      const done = yield* step(id);
+      const done = yield* Spans.apart(step(id));
       if (done._tag === "Final" || done._tag === "Waiting") return done;
       if (done._tag === "Early") {
         const from = yield* now;

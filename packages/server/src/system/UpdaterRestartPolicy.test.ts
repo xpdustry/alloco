@@ -3,7 +3,7 @@
  * set it to `no` meanwhile would otherwise leave the node down after the next crash or reboot.
  */
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -15,14 +15,15 @@ import {
   TARGET,
   layer as world,
   UpdateWorld,
+  both,
+  run,
 } from "./TestUpdater.ts";
-import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 const runOnce = Effect.gen(function* () {
   const { dataDir } = yield* UpdateWorld;
   return yield* drive(
-    Updater.run({
+    run({
       dataDir,
       updateId: "upd-policy",
       target: TARGET,
@@ -44,7 +45,7 @@ const finishedAt = Effect.fn("finishedAt")(function* (stage: UpdateRecord.Stage)
   assert.strictEqual(Option.getOrUndefined(record)?.stage, stage);
 });
 
-describe("the node an update leaves", () => {
+both("the node an update leaves", () => {
   it.effect("restarts always once done, whatever set it to no meanwhile", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;

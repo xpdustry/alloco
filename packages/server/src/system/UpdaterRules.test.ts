@@ -6,7 +6,7 @@
 import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -15,14 +15,23 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
-import { drive, liveUntil, layer as world, POLL, TARGET, UpdateWorld } from "./TestUpdater.ts";
+import {
+  drive,
+  liveUntil,
+  layer as world,
+  POLL,
+  TARGET,
+  UpdateWorld,
+  both,
+  run,
+} from "./TestUpdater.ts";
 import { sha256Of } from "./UpdateParts.ts";
-import * as Updater from "./Updater.ts";
+import type * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 const runOf = (target: Updater.Target | undefined) =>
   Effect.flatMap(UpdateWorld, ({ dataDir }) =>
-    Updater.run({
+    run({
       dataDir,
       updateId: "upd-copies",
       target,
@@ -69,7 +78,7 @@ const failedTags = (exit: Exit.Exit<unknown, unknown>) =>
       )
     : [];
 
-describe("Updater rules", () => {
+both("Updater rules", () => {
   it.effect.each([UpdateRecord.DATABASE_COPY, UpdateRecord.SETTINGS_COPY])(
     "refuses a rollback from a %s that changed since it was copied, leaving the live files",
     (copy) =>
@@ -202,7 +211,7 @@ describe("Updater rules", () => {
       );
       const before = engine.calls().length;
       const exit = yield* drive(
-        Updater.run({
+        run({
           dataDir: node.dataDir,
           updateId: "upd-next",
           target: TARGET,

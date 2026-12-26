@@ -35,6 +35,8 @@ import {
   TARGET,
   UPDATE_ID,
   UpdateWorld,
+  both,
+  byMachine,
 } from "./TestUpdater.ts";
 import { sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
@@ -123,7 +125,7 @@ const leapingWallClock = Effect.fn("leapingWallClock")(function* <A, E, R>(
   return yield* Effect.provideService(effect, Clock.Clock, leaping);
 });
 
-describe("Updater", () => {
+both("Updater", () => {
   it.effect("swaps the node, holding the store lock only while it copies", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
@@ -476,7 +478,8 @@ describe("Updater", () => {
   it.effect("rolls back a candidate that exits right after its last answer", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
-      node.script.exitsAfter = 4;
+      // The machine watches the settle period afresh once the candidate said ready: one look more.
+      node.script.exitsAfter = byMachine() ? 5 : 4;
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(record.failure ?? "", "exited while it was checked");
     }).pipe(Effect.provide(world)),
@@ -808,7 +811,14 @@ describe("Updater", () => {
       const left = yield* recordedAt("running");
       // Started in a container that saw the data directory elsewhere than this run does.
       const settingsFile = "/elsewhere/data/launch.json";
-      yield* UpdateRecord.write(node.dataDir, { ...left, settingsFile });
+      const fs = yield* FileSystem.FileSystem;
+      const file = `${node.dataDir}/update.json`;
+      const written = yield* fs.readFileString(file);
+      // Every place the record names its settings, in the form of whoever wrote it.
+      yield* fs.writeFileString(
+        file,
+        written.replaceAll(`"${left.settingsFile}"`, `"${settingsFile}"`),
+      );
       const before = containers.calls();
       yield* stops(
         runOnce({ target: undefined }),
@@ -817,7 +827,7 @@ describe("Updater", () => {
       assert.deepStrictEqual(containers.calls(), before);
       const kept = yield* recordedAt("running");
       assert.deepStrictEqual(kept, { ...left, settingsFile });
-      yield* UpdateRecord.write(node.dataDir, left);
+      yield* fs.writeFileString(file, written);
       yield* finishes(runOnce({ target: undefined }), "done");
       yield* swapped;
     }).pipe(Effect.provide(world)),
@@ -974,9 +984,10 @@ describe("Updater", () => {
   it.effect("finishes an update left mid-way, refusing another target until then", () =>
     Effect.gen(function* () {
       const containers = yield* FakeSelfContainersControl;
+      const node = yield* UpdateWorld;
       // The process dies as it starts the new node: the copies are durable, the record running.
       containers.onCall((operation) =>
-        operation === "start" ? Effect.die("crashed starting the new node") : Effect.void,
+        operation === "start" ? node.crashed("crashed starting the new node") : Effect.void,
       );
       yield* crashes(runOnce());
       containers.onCall(() => Effect.void);

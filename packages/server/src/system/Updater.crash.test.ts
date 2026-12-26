@@ -4,7 +4,7 @@
  */
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -28,6 +28,7 @@ import {
   template,
   UPDATE_ID,
   UpdateWorld,
+  both,
 } from "./TestUpdater.ts";
 import { sha256Of } from "./UpdateParts.ts";
 import type * as Updater from "./Updater.ts";
@@ -123,7 +124,7 @@ const sweep = Effect.fn("sweep")(function* <E>(
   );
 });
 
-describe("Updater crash sweep", () => {
+both("Updater crash sweep", (by) => {
   it.effect("converges after a crash at any one call of an update that goes through", () =>
     sweep(
       () => undefined,
@@ -155,7 +156,9 @@ describe("Updater crash sweep", () => {
     ).pipe(Effect.provide(TestStore.platform)),
   );
 
-  const PARTS = 8;
+  // The machine writes its record at every state, synced each time: more calls to crash at, and
+  // each run takes longer.
+  const PARTS = by === "the machine" ? 40 : 8;
   it.effect.each(Arr.range(1, PARTS))(
     "rolls back after any crash, whenever containerd starts the candidate again, part %i",
     (part) =>
