@@ -324,36 +324,48 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
-  it.effect("gives up on a volume whose inspection hangs, and stops at an offline engine", () =>
-    onNode(function* (scene) {
-      const hung = yield* volume(scene, "hung");
-      const fine = yield* volume(scene, "fine");
-      const engine = yield* Engine;
-      const host = yield* Host;
-      const readDb = yield* ReadDb;
-      const engineVolume = ({ id }: { readonly id: string }) => objectName(engine.installation, id);
-      yield* Effect.forEach([hung, fine], (each) => engine.removeVolume(engineVolume(each)), {
-        concurrency: 1,
-        discard: true,
-      });
-      const stalled: EngineShape = {
-        ...engine,
-        inspectVolume: (name) =>
-          name === engineVolume(hung) ? Effect.never : engine.inspectVolume(name),
-      };
-      const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, host, readDb));
-      yield* TestClock.adjust("2 minutes");
-      yield* Fiber.join(adopting);
-      const lost = yield* LostVolumes.findLost(engine, readDb);
-      assert.deepStrictEqual(
-        Arr.map(lost, ({ id }) => id),
-        [hung.id],
-      );
-      yield* engine.removeVolume(engineVolume(fine));
-      yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
-      const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
-      assert.strictEqual(offline._tag, "EngineOffline");
-    }),
+  it.effect(
+    "gives up on a volume whose inspection or adoption hangs, and stops at an offline engine",
+    () =>
+      onNode(function* (scene) {
+        const hung = yield* volume(scene, "hung");
+        const frozen = yield* volume(scene, "frozen");
+        const fine = yield* volume(scene, "fine");
+        const engine = yield* Engine;
+        const host = yield* Host;
+        const readDb = yield* ReadDb;
+        const engineVolume = ({ id }: { readonly id: string }) =>
+          objectName(engine.installation, id);
+        yield* Effect.forEach(
+          [hung, frozen, fine],
+          (each) => engine.removeVolume(engineVolume(each)),
+          { concurrency: 1, discard: true },
+        );
+        const stalled: EngineShape = {
+          ...engine,
+          inspectVolume: (name) =>
+            name === engineVolume(hung) ? Effect.never : engine.inspectVolume(name),
+          createVolume: (spec) =>
+            spec.device === frozen.directory ? Effect.never : engine.createVolume(spec),
+        };
+        const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, host, readDb));
+        yield* TestClock.adjust("3 minutes");
+        yield* Fiber.join(adopting);
+        const lost = yield* LostVolumes.findLost(engine, readDb);
+        assert.sameMembers(
+          Arr.map(lost, ({ id }) => id),
+          [hung.id, frozen.id],
+        );
+        const checking = yield* Effect.forkChild(
+          Effect.flip(LostVolumes.findLost(stalled, readDb)),
+        );
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual((yield* Fiber.join(checking))._tag, "TimeoutError");
+        yield* engine.removeVolume(engineVolume(fine));
+        yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
+        const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
+        assert.strictEqual(offline._tag, "EngineOffline");
+      }),
   );
 
   it.effect("stays offline when its recovery fails, then recovers on the next tick", () =>
@@ -389,6 +401,16 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const report = yield* (yield* NodeProbe).runSystem;
       const check = report.checks.find(({ id }) => id === "lost-volumes");
       assert.strictEqual(check?.status, "report");
+    }),
+  );
+
+  it.effect("creates no container while the engine recovers", () =>
+    onNode(function* (scene) {
+      const paper = yield* server(scene, "paper");
+      yield* (yield* EnginePhase).tell("answered");
+      const refused = yield* Effect.flip(startNow(paper.id));
+      assert.strictEqual(refused._tag, "EngineOffline");
+      yield* expectValue(Effect.map((yield* FakeEngineControl).created, Arr.length), 0);
     }),
   );
 

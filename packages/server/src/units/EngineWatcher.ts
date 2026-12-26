@@ -192,7 +192,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     }
     if (full) {
       yield* reconciler.reconcileAll;
-      yield* step("operations", operationRunner.resumeAll);
+      if ((yield* phase.current) === "ready") yield* step("operations", operationRunner.resumeAll);
     } else {
       yield* reconciler.sweep;
     }

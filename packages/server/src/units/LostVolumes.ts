@@ -53,7 +53,11 @@ const recordedVolumes = ReadSql.use((sql) =>
   `.pipe(Rows.all(RecordedRow)),
 );
 
-const knows = (engine: EngineShape, row: Recorded) => isPresent(engine, row.engine_volume, row.id);
+/** A stalled mount can hold an inspection for ever. */
+const INSPECTION_TIMEOUT = Duration.seconds(30);
+
+const knows = (engine: EngineShape, row: Recorded) =>
+  isPresent(engine, row.engine_volume, row.id).pipe(Effect.timeout(INSPECTION_TIMEOUT));
 
 export const findLost = Effect.fn("LostVolumes.findLost")(function* (
   engine: EngineShape,
