@@ -28,9 +28,7 @@ import type * as Scope from "effect/Scope";
 import type { Forbidden } from "#access/AccessErrors.ts";
 import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
-import { unitChanged } from "#storage/UnitConfigAccess.ts";
 import { Volumes } from "#storage/VolumeService.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -38,9 +36,8 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import type { NotFound } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-import * as ContainerSpec from "#units/ContainerSpec.ts";
-import * as ReconcileRows from "#units/reconciler/ReconcileRows.ts";
 import type { UnitRun, UnitView } from "#units/reconciler/UnitViews.ts";
+import { UnitContainers } from "#units/UnitContainers.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import { bucketOf, type Rollup, type Sample, SampleRing } from "./MetricsRing.ts";
@@ -253,6 +250,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const probe = yield* NodeProbe;
   const gateway = yield* Effect.serviceOption(CaddyContainer);
   const volumes = yield* Volumes;
+  const containers = yield* UnitContainers;
   const commits = yield* CommitCoordinator;
   const readDb = yield* ReadDb;
   const authorizer = yield* Authorizer;
@@ -298,39 +296,6 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
       data: { ...sample, sampledAt: DateTime.makeUnsafe(sample.sampledAt) },
     });
 
-  /** Re-applies container limits when something else on the host gave the container swap. */
-  const rezeroSwap = Effect.fn("MetricsLoop.rezeroSwap")(function* (
-    unit: UnitView,
-    containerId: string,
-    swapMax: number | "max",
-  ) {
-    const row = yield* readDb.read(ReconcileRows.readUnit(unit.unitId));
-    if (Option.isNone(row)) return;
-    const applied = row.value.limits;
-    yield* engine.updateContainer(ContainerId.make(containerId), ContainerSpec.liveLimits(applied));
-    // Mark saved limits applied since `updateContainer` just enforced them.
-    yield* commits.commit(
-      Effect.gen(function* () {
-        const now = yield* ReconcileRows.readUnit(unit.unitId);
-        const still = Option.exists(
-          now,
-          (found) =>
-            found.facts.appliedContainerId === containerId &&
-            found.limits.cpuMillis === applied.cpuMillis &&
-            found.limits.memoryMiB === applied.memoryMiB &&
-            found.limits.pidsLimit === applied.pidsLimit,
-        );
-        if (!still) return { result: undefined };
-        // Limits that had failed to apply now have: the server's page stops saying otherwise.
-        const behind = yield* UnitConfig.limitsBehind(unit.unitId);
-        yield* UnitConfig.recordAppliedLimits(unit.unitId);
-        const at = yield* Clock.currentTimeMillis;
-        return { result: undefined, events: behind ? [unitChanged(unit.unitId, at)] : [] };
-      }),
-    );
-    yield* logger.emit("unit.swap.rezeroed", { unitId: unit.unitId, swapMax }, "debug");
-  });
-
   /** When each running run's volumes were last checked, so a new run is checked at once. */
   const diskCheckedAt = new Map<Ids.RunId, number>();
 
@@ -343,7 +308,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     if (last !== undefined && now - last < DISK_CHECK_INTERVAL_MS) return;
     const over = yield* volumes.overCapVolumes(unitId);
     // A failed check or stop is retried on the next sample, not 30 s later.
-    if (over.length > 0) yield* traced(reconciler.stopForDiskLimit(unitId, over));
+    if (over.length > 0) yield* traced(reconciler.stopForDiskLimit(unitId, runId, over));
     diskCheckedAt.set(runId, now);
   });
 
@@ -460,7 +425,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const stats = Option.isSome(cgroup)
       ? Option.none<ContainerStats>()
       : yield* Effect.option(engine.stats(container));
-    if (Option.isNone(cgroup) && Option.isNone(stats)) return;
+    if (Option.isNone(cgroup) && Option.isNone(stats)) return null;
     const traffic = yield* Effect.orElseSucceed(engine.traffic(container), () => null);
     const previous = cpuSeen.get(unit.unitId);
     const nanos = cpuNanosOf(cgroup, stats);
@@ -497,23 +462,32 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
         oomKill,
       });
     }
-    // `"max"` means swap was re-enabled unbounded; `null` means the cgroup has no swap file.
-    const swapMax = fromCgroup?.memory.swapMax ?? null;
-    if (swapMax !== null && swapMax !== 0) {
-      yield* traced(rezeroSwap(unit, run.containerId, swapMax)).pipe(
-        Effect.catch((error) =>
-          logger.emit("unit.swap.failed", { unitId: unit.unitId, reason: error._tag }, "warn"),
-        ),
-      );
-    }
+    return fromCgroup?.memory.swapMax ?? null;
   });
+
+  /**
+   * Re-applies container limits when something else on the host gave the container swap: `"max"` for
+   * no bound. `null` means the cgroup has no swap file.
+   */
+  const rezeroSwap = Effect.fn("MetricsLoop.rezeroSwap")(
+    function* (unitId: Ids.UnitId, swapMax: number | "max") {
+      yield* containers.applyLimits(unitId);
+      yield* logger.emit("unit.swap.rezeroed", { unitId, swapMax }, "debug");
+    },
+    (effect, unitId) =>
+      Effect.catch(traced(effect), (error) =>
+        logger.emit("unit.swap.failed", { unitId, reason: error._tag }, "warn"),
+      ),
+  );
 
   const sampleUnit = (unit: UnitView, run: UnitRun, named: Named | undefined) =>
     sampleMetrics(unit, run, named).pipe(
       Effect.timeoutOption(SAMPLE_TIMEOUT),
       Effect.flatMap((sampled) =>
         Option.isSome(sampled)
-          ? Effect.void
+          ? sampled.value === null || sampled.value === 0
+            ? Effect.void
+            : rezeroSwap(unit.unitId, sampled.value)
           : logger.emit("unit.metrics.failed", { unitId: unit.unitId, reason: "timeout" }, "warn"),
       ),
       Effect.andThen(

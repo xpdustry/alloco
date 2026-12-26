@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import { Authorizer } from "#access/Authorizer.ts";
 import { edges } from "#catalog/UnitRows.ts";
 import * as Holds from "#ops/Holds.ts";
+import { stillOverCap, type Usage } from "#storage/VolumeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
@@ -27,15 +28,7 @@ import { causeOf } from "./StartAdmission.ts";
 import * as Supervision from "./Supervision.ts";
 import type { UnitLoops } from "./UnitLoops.ts";
 
-export interface OverCap {
-  readonly volumeId: Ids.VolumeId;
-  readonly name: string;
-  readonly bytesUsed: number;
-  readonly inodesUsed: number;
-  readonly capBytes: number;
-}
-
-const describeOverCap = (volume: OverCap) => {
+const describeOverCap = (volume: Usage) => {
   const inodesCap = inodeCapOf(volume.capBytes);
   const bytesOver = volume.bytesUsed > volume.capBytes;
   const inodesOver = volume.inodesUsed > inodesCap;
@@ -234,22 +227,18 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
     },
   );
 
-  const stopInternal = (
-    unitId: Ids.UnitId,
-    hold: Holds.OperationUnitHold | null,
-    options: Parameters<Shape["stopFor"]>[1],
-  ) =>
-    quiesced(unitId, (unit) =>
+  const stopFor: Shape["stopFor"] = (hold, options) =>
+    quiesced(hold.unitId, (unit) =>
       Effect.gen(function* () {
-        const containerId = yield* runningContainer(unitId);
-        yield* authorizer.runSystem("stop", "power.stop", { unit: unitId }, () =>
+        const containerId = yield* runningContainer(hold.unitId);
+        yield* authorizer.runSystem("stop", "power.stop", { unit: hold.unitId }, () =>
           Effect.andThen(
-            hold === null ? Effect.void : Holds.recheck(hold),
-            prepareStop(unitId, {
+            Holds.recheck(hold),
+            prepareStop(hold.unitId, {
               reason: options.reason,
               wanted: options.wanted ?? null,
               actor: SYSTEM,
-              operationId: hold?.operationId ?? null,
+              operationId: hold.operationId,
               containerId,
             }),
           ),
@@ -257,8 +246,6 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
         yield* settleStop(unit, containerId);
       }),
     );
-
-  const stopFor: Shape["stopFor"] = (hold, options) => stopInternal(hold.unitId, hold, options);
 
   const restartFor: Shape["restartFor"] = (hold) =>
     Effect.andThen(
@@ -272,10 +259,35 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
     );
 
   const stopForDiskLimit: Shape["stopForDiskLimit"] = Effect.fn("UnitReconciler.stopForDiskLimit")(
-    function* (unitId, overCap) {
-      yield* stopInternal(unitId, null, { reason: DISK_LIMIT_CAUSE });
+    function* (unitId, runId, measured) {
+      const over = yield* quiesced(unitId, (unit) =>
+        Effect.gen(function* () {
+          const containerId = yield* runningContainer(unitId);
+          const stopped = yield* authorizer.runSystem(
+            "stop",
+            "power.stop",
+            { unit: unitId },
+            Effect.fnUntraced(function* () {
+              const runs = yield* ReconcileRows.isOpenRun(runId, containerId);
+              const still = runs ? yield* stillOverCap(unitId, measured) : [];
+              if (still.length === 0) return { result: still };
+              const stop = yield* prepareStop(unitId, {
+                reason: DISK_LIMIT_CAUSE,
+                wanted: null,
+                actor: SYSTEM,
+                operationId: null,
+                containerId,
+              });
+              return { ...stop, result: still };
+            }),
+          );
+          if (stopped.length > 0) yield* settleStop(unit, containerId);
+          return stopped;
+        }),
+      );
+      if (over.length === 0) return;
       const at = yield* Clock.currentTimeMillis;
-      const volumes = Arr.join(Arr.map(overCap, describeOverCap), "; ");
+      const volumes = Arr.join(Arr.map(over, describeOverCap), "; ");
       yield* logger.emit("unit.stopped.diskLimit", { unitId, volumes }, "warn");
       yield* commits.commit(
         Effect.map(

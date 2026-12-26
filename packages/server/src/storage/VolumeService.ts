@@ -74,7 +74,7 @@ export interface VolumeCreate {
   readonly shareGroupGid?: number | null | undefined;
 }
 
-interface Usage {
+export interface Usage {
   readonly volumeId: Ids.VolumeId;
   readonly name: string;
   readonly bytesUsed: number;
@@ -194,6 +194,30 @@ interface Shape {
 }
 
 export class Volumes extends Context.Service<Volumes, Shape>()("alloco/storage/Volumes") {}
+
+const usageOverCap = (usage: Usage) =>
+  usage.unmeasured !== undefined ||
+  usage.bytesUsed > usage.capBytes ||
+  usage.inodesUsed > inodeCapOf(usage.capBytes);
+
+const writableVolumes = (unit: Ids.UnitId) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT m.volume_id AS id, v.cap_bytes FROM mount m JOIN volume v ON v.id = m.volume_id
+      WHERE m.unit_id = ${unit} AND m.read_only = 0 AND v.deleted_at IS NULL
+      ORDER BY v.name
+    `.pipe(Rows.all(Schema.Struct({ id: Ids.VolumeId, cap_bytes: Schema.Int }))),
+  );
+
+/** Which of the `measured` volumes are over the caps saved now, still written by `unit`. */
+export const stillOverCap = (unit: Ids.UnitId, measured: ReadonlyArray<Usage>) =>
+  Effect.map(writableVolumes(unit), (volumes) => {
+    const caps = new Map(Arr.map(volumes, (volume) => [volume.id, volume.cap_bytes]));
+    return Arr.filter(measured, (usage) => {
+      const capBytes = caps.get(usage.volumeId);
+      return capBytes !== undefined && usageOverCap({ ...usage, capBytes });
+    });
+  });
 
 const VolumeIdRow = Schema.Struct({ id: Ids.VolumeId });
 
@@ -449,24 +473,11 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     },
   );
 
-  const usageOverCap = (usage: Usage) =>
-    usage.unmeasured !== undefined ||
-    usage.bytesUsed > usage.capBytes ||
-    usage.inodesUsed > inodeCapOf(usage.capBytes);
-
   const isOverCap: Shape["isOverCap"] = (id) => Effect.map(measureUsage(id), usageOverCap);
 
   const overCapVolumes: Shape["overCapVolumes"] = Effect.fn("Volumes.overCapVolumes")(
     function* (unit) {
-      const writable = yield* readDb.read(
-        ReadSql.use((sql) =>
-          sql`
-            SELECT m.volume_id AS id FROM mount m JOIN volume v ON v.id = m.volume_id
-            WHERE m.unit_id = ${unit} AND m.read_only = 0 AND v.deleted_at IS NULL
-            ORDER BY v.name
-          `.pipe(Rows.all(VolumeIdRow)),
-        ),
-      );
+      const writable = yield* readDb.read(writableVolumes(unit));
       const usages = yield* Effect.forEach(writable, ({ id }) => measured(id), {
         concurrency: 1,
       });
