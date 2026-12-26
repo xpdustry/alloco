@@ -51,13 +51,6 @@
           ]
         },
         {
-          "name": "keepCandidate",
-          "answers": [
-            "Kept",
-            "Unknown"
-          ]
-        },
-        {
           "name": "dropCopies",
           "answers": [
             "Dropped",
@@ -222,35 +215,8 @@
           ]
         },
         {
-          "name": "Accepted",
-          "about": "The new version stayed ready. Nothing rolls the store back any more.",
-          "data": [
-            "updateId",
-            "kind",
-            "from",
-            "to",
-            "imageId",
-            "settingsFile",
-            "deadlineSeconds",
-            "settleSeconds",
-            "copySeconds",
-            "engineSeconds",
-            "startedAt",
-            "backup",
-            "until"
-          ],
-          "kind": "asks",
-          "asks": "keepCandidate",
-          "waits": null,
-          "until": "until",
-          "holds": [
-            "copied",
-            "accepted"
-          ]
-        },
-        {
           "name": "Clearing",
-          "about": "The new version restarts by itself. It takes no changes while the copies exist.",
+          "about": "The new version stayed ready. Nothing rolls the store back any more, and it takes no changes while the copies exist.",
           "data": [
             "updateId",
             "kind",
@@ -691,7 +657,7 @@
           "event": "stayedReady.Stayed",
           "if": null,
           "kind": "move",
-          "to": "Accepted",
+          "to": "Clearing",
           "reason": null
         },
         {
@@ -742,42 +708,6 @@
         {
           "id": "Settling/Deadline/0",
           "from": "Settling",
-          "event": "Deadline",
-          "if": null,
-          "kind": "move",
-          "to": "Paused",
-          "reason": null
-        },
-        {
-          "id": "Accepted/Resume/0",
-          "from": "Accepted",
-          "event": "Resume",
-          "if": null,
-          "kind": "move",
-          "to": "Accepted",
-          "reason": null
-        },
-        {
-          "id": "Accepted/keepCandidate.Kept/0",
-          "from": "Accepted",
-          "event": "keepCandidate.Kept",
-          "if": null,
-          "kind": "move",
-          "to": "Clearing",
-          "reason": null
-        },
-        {
-          "id": "Accepted/keepCandidate.Unknown/0",
-          "from": "Accepted",
-          "event": "keepCandidate.Unknown",
-          "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "It is done again. There is no way back from here."
-        },
-        {
-          "id": "Accepted/Deadline/0",
-          "from": "Accepted",
           "event": "Deadline",
           "if": null,
           "kind": "move",
@@ -860,18 +790,9 @@
           "id": "Paused/Resume/3",
           "from": "Paused",
           "event": "Resume",
-          "if": "the copies are not removed yet",
-          "kind": "move",
-          "to": "Clearing",
-          "reason": null
-        },
-        {
-          "id": "Paused/Resume/4",
-          "from": "Paused",
-          "event": "Resume",
           "if": null,
           "kind": "move",
-          "to": "Accepted",
+          "to": "Clearing",
           "reason": null
         },
         {

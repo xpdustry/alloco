@@ -9,10 +9,12 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import { Reactivity } from "effect/reactivity";
 import type { SqlError } from "effect/sql";
+import * as TestClock from "effect/testing/TestClock";
 
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -37,9 +39,11 @@ import {
   UpdateWorld,
   both,
   byMachine,
+  byTheMachine,
 } from "./TestUpdater.ts";
 import { sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
+import * as UpdaterRun from "./UpdaterRun.ts";
 
 /** The run stopped on a failure it reported, not a crash. */
 const stops = Effect.fn("stops")(function* <A, E, R>(
@@ -97,16 +101,17 @@ const finishAll = onStore(
 );
 
 /**
- * Runs `effect` with a wall clock an hour further on at every reading, as across a host asleep:
- * everything else, `TestClock.adjust` included, still reaches the test clock underneath.
+ * Runs `effect` with a wall clock `hours` further on at every reading, as across a host asleep or
+ * a clock that is set back: everything else, `TestClock.adjust` included, still reaches the test clock underneath.
  */
 const leapingWallClock = Effect.fn("leapingWallClock")(function* <A, E, R>(
   effect: Effect.Effect<A, E, R>,
+  hours = 1,
 ) {
   const clock = yield* Clock.Clock;
   let leaps = 0;
   const wall = () => {
-    leaps += 1;
+    leaps += hours;
     return clock.currentTimeMillisUnsafe() + leaps * 3_600_000;
   };
   const leapt: Partial<Clock.Clock> = {
@@ -145,28 +150,46 @@ both("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  /** Runs `run` on a disk that does not remove the copy of the database: it stops and says so. */
+  const keepsCopy = Effect.fn("keepsCopy")(function* <A, E, R>(
+    run: Effect.Effect<Exit.Exit<A, E>, never, R>,
+  ) {
+    const node = yield* UpdateWorld;
+    const host = yield* Host;
+    const stuck = Host.of({
+      ...host,
+      removePath: (root, relPath) =>
+        relPath === UpdateRecord.DATABASE_COPY
+          ? HostFsError.make({ operation: "remove", path: relPath, detail: "EIO" })
+          : host.removePath(root, relPath),
+    });
+    yield* stops(run.pipe(Effect.provideService(Host, stuck)), "the node takes no changes until");
+    yield* recordedAt("done");
+    const isHeld = yield* UpdateRecord.unsettled(node.dataDir);
+    assert.isTrue(isHeld);
+  });
+
   it.effect("says so when it cannot remove the copy of the database, and a resume ends it", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
-      const host = yield* Host;
-      const stuck = Host.of({
-        ...host,
-        removePath: (root, relPath) =>
-          relPath === UpdateRecord.DATABASE_COPY
-            ? HostFsError.make({ operation: "remove", path: relPath, detail: "EIO" })
-            : host.removePath(root, relPath),
-      });
-      const says = "the node takes no changes until";
-      yield* stops(runOnce().pipe(Effect.provideService(Host, stuck)), says);
-      yield* recordedAt("done");
-      const isHeld = yield* UpdateRecord.unsettled(node.dataDir);
-      assert.isTrue(isHeld);
+      yield* keepsCopy(runOnce());
       const resume = runOnce({ target: undefined });
-      yield* stops(resume.pipe(Effect.provideService(Host, stuck)), says);
+      yield* keepsCopy(resume);
       yield* finishes(resume, "done");
       yield* swapped;
       const isStillHeld = yield* UpdateRecord.unsettled(node.dataDir);
       assert.isFalse(isStillHeld);
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("starts the update asked for under another ID once that copy is removed", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      yield* keepsCopy(runOnce());
+      const next = yield* finishes(runOnce({ updateId: "upd-next" }), "done");
+      assert.strictEqual(next.updateId, "upd-next");
+      const isHeld = yield* UpdateRecord.unsettled(node.dataDir);
+      assert.isFalse(isHeld);
     }).pipe(Effect.provide(world)),
   );
 
@@ -256,11 +279,13 @@ both("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
-  it.effect("waits out the health deadline on the monotonic clock, not the wall clock", () =>
-    Effect.gen(function* () {
-      yield* finishes(leapingWallClock(runOnce()), "done");
-      yield* swapped;
-    }).pipe(Effect.provide(world)),
+  it.effect.each([1, -1])(
+    "counts every time of the update on the monotonic clock, with a wall clock that leaps %d hour",
+    (hours) =>
+      Effect.gen(function* () {
+        yield* finishes(leapingWallClock(runOnce(), hours), "done");
+        yield* swapped;
+      }).pipe(Effect.provide(world)),
   );
 
   it.effect("rolls back a candidate that never answers, restoring the store it wrote", () =>
@@ -1047,6 +1072,51 @@ both("Updater", () => {
       const record = yield* finishes(runOnce({ target: undefined }), "done");
       assert.strictEqual(record.updateId, UPDATE_ID);
       yield* swapped;
+    }).pipe(Effect.provide(world)),
+  );
+});
+
+byTheMachine("What Updater.ts does not do", () => {
+  it.effect.each(["2026.12.14", "2026.12.14-dev", "2025.3.1"])(
+    "does not start release %s, whose node takes changes before the end of the update is confirmed",
+    (version) =>
+      Effect.gen(function* () {
+        const old = { ...TARGET, version };
+        yield* stops(runOnce({ target: old }), "Releases up to 2026.12.14 take changes before");
+        yield* untouched;
+      }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("rolls nothing back while neither the new version nor the engine answers", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.newNode = "down";
+      // The engine goes as the new version is looked at first.
+      node.script.candidateSays = () => {
+        node.script.blind ??= { atCall: 0, looks: Number.POSITIVE_INFINITY };
+        return undefined;
+      };
+      yield* stops(runOnce(), "No look at the new version got an answer");
+      yield* recordedAt("running");
+      // The engine is back, and says that the container runs: this look rolls back.
+      node.script.blind = undefined;
+      node.script.candidateSays = undefined;
+      const record = yield* finishes(runOnce({ target: undefined }), "rolled_back");
+      yield* restored(record);
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("gives a call of the engine that never answers 30 seconds", () =>
+    Effect.gen(function* () {
+      const control = yield* FakeSelfContainersControl;
+      control.onCall(() => Effect.never);
+      const engine = yield* Effect.map(SelfContainers, UpdaterRun.bounded);
+      const asking = yield* Effect.forkChild(Effect.exit(engine.inspect("alloco")));
+      yield* TestClock.adjust("29 seconds");
+      assert.isUndefined(asking.pollUnsafe());
+      yield* TestClock.adjust("1 second");
+      const exit = yield* Fiber.join(asking);
+      assert.include(String(exit), "containerd did not answer within 30s");
     }).pipe(Effect.provide(world)),
   );
 });

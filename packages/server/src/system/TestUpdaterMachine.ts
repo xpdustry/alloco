@@ -7,7 +7,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
-import { mayBoot, settled, Updater } from "./UpdaterMachine.ts";
+import { isAccepted, mayBoot, settled, Updater } from "./UpdaterMachine.ts";
 
 type State = Machine.State<typeof Updater>;
 type Node = "old" | "candidate" | "previous";
@@ -259,15 +259,15 @@ export const world =
                 }),
               ),
             ),
-          Accepted: () =>
-            Effect.as(engine("candidate.keep", Effect.void), { _tag: "Kept" } as const),
           Clearing: () =>
-            Effect.as(
-              call(
-                "copy.drop",
-                Effect.sync(() => void (copy = false)),
+            engine("candidate.keep", Effect.void).pipe(
+              Effect.andThen(
+                call(
+                  "copy.drop",
+                  Effect.sync(() => void (copy = false)),
+                ),
               ),
-              { _tag: "Dropped" } as const,
+              Effect.as({ _tag: "Dropped" } as const),
             ),
           RollingBack: (state) =>
             engine("candidate.stop", stop("candidate")).pipe(
@@ -289,7 +289,7 @@ export const world =
           "the engine goes away for a while": Effect.sync(() => void (away = AWAY)),
           "the new version takes changes": Effect.map(seen, (state) => {
             if (up !== "candidate" || state === undefined) return;
-            const may = changes === "settled" ? settled(state) : state._tag === "Accepted";
+            const may = changes === "settled" ? settled(state) : isAccepted(state);
             if (may) taken = true;
           }),
         },
@@ -313,7 +313,7 @@ export const world =
           if (taken && "failure" in state) return "a rollback takes back changes the node took";
           if (taken && copy) return "the node took changes while a copy could still replace them";
           if (unfair) return "a version that runs is rolled back without a look of this updater";
-          if (state._tag === "Accepted") {
+          if (state._tag === "Clearing") {
             const wrong = accepted(state.settleSeconds);
             if (wrong !== undefined) return wrong;
           }

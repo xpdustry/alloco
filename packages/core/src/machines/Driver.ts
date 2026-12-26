@@ -233,6 +233,8 @@ interface Driving<State, Initial, Signal, R> {
   readonly runUntilBlocked: (id: string) => Effect.Effect<Blocked<State>, Stopped, R>;
   /** The state, if it survives a power cut: what anyone else who acts on it must read. */
   readonly read: (id: string) => Effect.Effect<State, Stopped>;
+  /** The time as the driver reads it for every event: what a first state counts its time from. */
+  readonly now: Effect.Effect<number>;
 }
 
 export type Driver<M extends Machine.Untyped, R> = Driving<
@@ -588,7 +590,14 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
     return state;
   });
 
-  const driving: Driving<State, object, State, R> = { start, step, send, runUntilBlocked, read };
+  const driving: Driving<State, object, State, R> = {
+    start,
+    step,
+    send,
+    runUntilBlocked,
+    read,
+    now,
+  };
   return driving;
 });
 

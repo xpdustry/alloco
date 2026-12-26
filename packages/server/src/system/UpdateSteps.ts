@@ -388,7 +388,7 @@ const ensureNode = Effect.fn("UpdateSteps.ensureNode")(
  * means a boot failed. That ends a candidate, but the previous node gets another: its boot also
  * fails when the candidate, started again by containerd, has the store at that moment.
  */
-export const exited = Effect.fn("UpdateSteps.exited")(function* (
+export const inspected = Effect.fn("UpdateSteps.inspected")(function* (
   run: Run,
   role: UpdateRecord.Role,
 ) {
@@ -396,14 +396,21 @@ export const exited = Effect.fn("UpdateSteps.exited")(function* (
   const found = yield* containers
     .inspect(run.settings.name)
     .pipe(Effect.orElseSucceed(() => undefined));
-  if (found === undefined) return undefined;
-  if (Option.isNone(found)) return "the new container is missing";
+  // The engine did not say: nothing is known of the container.
+  if (found === undefined) return { known: false } as const;
+  if (Option.isNone(found)) return { known: true, gone: "the new container is missing" } as const;
   const { running, restarting, restartCount } = found.value;
   if (restartCount > 0 && role === "candidate") {
-    return `the container restarted ${restartCount} time(s) during startup`;
+    const gone = `the container restarted ${restartCount} time(s) during startup`;
+    return { known: true, gone } as const;
   }
-  return running || restarting ? undefined : "the container exited during startup";
+  const gone = running || restarting ? undefined : "the container exited during startup";
+  return { known: true, gone } as const;
 });
+
+/** `inspected`, for a wait that goes on when the engine did not say. */
+export const exited = (run: Run, role: UpdateRecord.Role) =>
+  Effect.map(inspected(run, role), (container) => (container.known ? container.gone : undefined));
 
 /** Why the node that answers is not the new version, if it is not. */
 export const notCandidate =
@@ -422,7 +429,10 @@ export const notPrevious = (record: Update) => {
       : `the node answering runs ${version} (${buildId}), not the previous build`;
 };
 
-/** Asks the node once whether it is ready. `missing` is why it is not, and `at` when it said so. */
+/**
+ * Asks the node once whether it is ready. `missing` is why it is not, `at` when it said so, and
+ * `answered` whether it said anything.
+ */
 export const probe = Effect.fn("UpdateSteps.probe")(function* (
   run: Run,
   within: number,
@@ -434,7 +444,7 @@ export const probe = Effect.fn("UpdateSteps.probe")(function* (
     onNone: () => "it does not answer",
     onSome: (found) => wrong(found) ?? (found.ready ? undefined : lacking(found)),
   });
-  return { at, missing };
+  return { at, missing, answered: Option.isSome(answer) };
 });
 
 /**

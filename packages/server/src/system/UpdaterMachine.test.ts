@@ -31,7 +31,6 @@ const well: Work = {
   Awaiting: () => Effect.succeed(isReady),
   Judging: () => Effect.succeed(isReady),
   Settling: (state) => watch(state.settleSeconds),
-  Accepted: () => Effect.succeed({ _tag: "Kept" } as const),
   Clearing: () => Effect.succeed({ _tag: "Dropped" } as const),
   RollingBack: () => Effect.succeed({ _tag: "Restored" } as const),
   AwaitingPrevious: () => Effect.succeed(started),
@@ -222,11 +221,11 @@ describe("an update, as the one before the machine behaves", () => {
   it.effect("takes the settle period before it accepts, on the clock of the watch", () =>
     Effect.gen(function* () {
       let acceptedAt = -1;
-      const kept = Effect.map(Clock.currentTimeMillis, (at) => {
+      const dropped = Effect.map(Clock.currentTimeMillis, (at) => {
         acceptedAt = at;
-        return { _tag: "Kept" } as const;
+        return { _tag: "Dropped" } as const;
       });
-      const { run } = yield* update({ Accepted: () => kept }, { settleSeconds: 15 });
+      const { run } = yield* update({ Clearing: () => dropped }, { settleSeconds: 15 });
       yield* run;
       assert.isAtLeast(acceptedAt, 15_000);
     }),
@@ -264,13 +263,34 @@ describe("an update, as the one before the machine behaves", () => {
     }),
   );
 
+  it.effect("says how long it waited for a call that never answered", () =>
+    Effect.gen(function* () {
+      const { run } = yield* update({ Starting: () => Effect.never });
+      const blocked = yield* run;
+      assert.strictEqual(blocked._tag, "Paused");
+      // The time of the state is 5 seconds, and the call was cut at the limit of its question.
+      assert.include("needs" in blocked && blocked.needs, "not started the new version in 1800s");
+    }),
+  );
+
+  it.effect("waits for a host binary that takes longer to put back than a look", () =>
+    Effect.gen(function* () {
+      const slow = Effect.as(Effect.sleep("31 seconds"), isReady);
+      const { run } = yield* update({
+        Starting: () => refused,
+        CheckingPrevious: () => slow,
+      });
+      const ended = yield* run;
+      assert.strictEqual(ended._tag, "RolledBack");
+    }),
+  );
+
   it.effect("returns to the person when the engine is silent, and rolls nothing back", () =>
     Effect.gen(function* () {
       const silent: ReadonlyArray<readonly [Partial<Work>, string]> = [
         [{ Starting: () => busy }, "Starting"],
         [{ Awaiting: () => busy }, "Awaiting"],
         [{ Settling: () => busy }, "Settling"],
-        [{ Accepted: () => busy }, "Accepted"],
         [{ Clearing: () => busy }, "Clearing"],
       ];
       for (const [work, back] of silent) {
@@ -280,7 +300,7 @@ describe("an update, as the one before the machine behaves", () => {
         assert.deepStrictEqual([blocked._tag, "back" in blocked && blocked.back], ["Paused", back]);
         assert.include("needs" in blocked && blocked.needs, "alloco update resume");
         // Once it is accepted, a node of a later start may boot too, and none takes changes yet.
-        const may = back === "Accepted" || back === "Clearing" ? "any" : "candidate";
+        const may = back === "Clearing" ? "any" : "candidate";
         assert.deepStrictEqual([mayBoot(blocked), settled(blocked)], [may, false]);
       }
     }),
@@ -426,11 +446,11 @@ describe("an update, as the one before the machine behaves", () => {
   it.effect("watches the whole settle period again after the updater died in a watch", () =>
     Effect.gen(function* () {
       let acceptedAt = -1;
-      const kept = Effect.map(Clock.currentTimeMillis, (at) => {
+      const dropped = Effect.map(Clock.currentTimeMillis, (at) => {
         acceptedAt = at;
-        return { _tag: "Kept" } as const;
+        return { _tag: "Dropped" } as const;
       });
-      const work: Partial<Work> = { Accepted: () => kept };
+      const work: Partial<Work> = { Clearing: () => dropped };
       const one = yield* update(work, { deadlineSeconds: 2, settleSeconds: 15 });
       yield* one.reach("Settling");
       yield* one.dying;
@@ -458,7 +478,6 @@ describe("an update, as the one before the machine behaves", () => {
     ["Awaiting", {}, 5, 90],
     // The time to get ready, in which the watch may start again, then the settle period.
     ["Settling", {}, 12, 97],
-    ["Accepted", { Settling: () => stayed }, 5, 5],
     ["Clearing", { Settling: () => stayed }, 5, 5],
     ["RollingBack", { Starting: () => refused }, 5, 5],
     ["AwaitingPrevious", { Starting: () => refused }, 5, 5],
@@ -504,7 +523,6 @@ describe("an update, as the one before the machine behaves", () => {
         ["Starting", "Paused", "Starting"],
         ["Awaiting", "Done", false],
         ["Settling", "Paused", "Settling"],
-        ["Accepted", "Paused", "Accepted"],
         ["Clearing", "Paused", "Clearing"],
       ] as const;
       for (const [state, ends, back] of forward) {

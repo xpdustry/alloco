@@ -45,16 +45,17 @@ const reason = { reason: Schema.String };
 const seen = { seen: Schema.String };
 
 /**
- * Done once, and for as long as it takes: the limit only keeps a call from hanging for ever. A
- * state's `until` says for how long it is tried again.
+ * The limit of one call that copies, or waits for the engine: longer than any of them takes, and
+ * the handlers put a shorter one on each thing they wait for. A state's `until` is another
+ * matter: for how long the call is made again when it gave no answer.
  */
-const LONG = { within: "1 hour" } as const;
+const DOING = { within: "30 minutes" } as const;
 
 /** `Refused`: it cannot be done. The old node may be stopped by then, so the update rolls back. */
 const handOver = Machine.question(
   "handOver",
   { Copied: { backup: copies }, Refused: reason },
-  LONG,
+  DOING,
 );
 /**
  * `Undecided`, here and below: nothing is known to have failed, and the one who asks cannot find
@@ -63,13 +64,17 @@ const handOver = Machine.question(
 const startCandidate = Machine.question(
   "startCandidate",
   { Started: {}, Refused: reason, Undecided: reason },
-  LONG,
+  DOING,
 );
 /**
  * `Gone`: its container exited, restarted or is missing. `NotReady`: it runs, and says that it is
  * not ready or does not answer. No answer of the engine is neither: that is `Unknown`.
  */
-const candidate = Machine.question("candidate", { Ready: {}, NotReady: seen, Gone: seen });
+const candidate = Machine.question(
+  "candidate",
+  { Ready: {}, NotReady: seen, Gone: seen },
+  { within: "1 minute" },
+);
 /**
  * Watches the new version for the settle period, on a clock that does not go back. The watch is
  * not stored: after a restart of the updater it starts again.
@@ -77,21 +82,21 @@ const candidate = Machine.question("candidate", { Ready: {}, NotReady: seen, Gon
 const stayedReady = Machine.question(
   "stayedReady",
   { Stayed: {}, NotReady: seen, Gone: seen, Undecided: reason },
-  LONG,
+  DOING,
 );
-/** The new version restarts by itself from now on, and the previous binary is dropped. */
-const keepCandidate = Machine.question("keepCandidate", { Kept: {} }, LONG);
-const dropCopies = Machine.question("dropCopies", { Dropped: {}, Undecided: reason }, LONG);
+const dropCopies = Machine.question("dropCopies", { Dropped: {}, Undecided: reason }, DOING);
 /** Removes the new version first, then puts the copies back. */
-const restoreStore = Machine.question("restoreStore", { Restored: {}, Refused: reason }, LONG);
-const startPrevious = Machine.question("startPrevious", { Started: {}, Refused: reason }, LONG);
-/** `Refused`: it is ready, and the host's `alloco` of before the update cannot be put back. */
-const previous = Machine.question("previous", {
-  Ready: {},
-  NotReady: seen,
-  Gone: seen,
-  Refused: reason,
-});
+const restoreStore = Machine.question("restoreStore", { Restored: {}, Refused: reason }, DOING);
+const startPrevious = Machine.question("startPrevious", { Started: {}, Refused: reason }, DOING);
+/**
+ * `Ready` once the host's `alloco` of before the update is back too, which is a copy as the
+ * others. `Refused`: the node is ready, and that copy cannot be put back.
+ */
+const previous = Machine.question(
+  "previous",
+  { Ready: {}, NotReady: seen, Gone: seen, Refused: reason },
+  DOING,
+);
 
 const over = { stay: "The update has ended." } as const;
 const again = "Then run `alloco update resume`.";
@@ -118,6 +123,13 @@ const ready = (state: Budgets, event: At) => by(state.deadlineSeconds, event);
  */
 const settling = (state: Budgets, event: At, readyBy: number) =>
   by(state.settleSeconds + state.engineSeconds, { at: Math.max(readyBy, event.at) });
+/**
+ * For how long a state has asked by the time of `event`: the time it had, and what its last call
+ * took beyond it. A call that is out is not cut at the state's deadline.
+ */
+const asked = (seconds: number, state: { readonly until: number }, event: At) =>
+  `${seconds + Math.ceil((event.at - state.until) / 1000)}s`;
+
 const resumed = <S extends Budgets>(state: S, event: Resumed) => ({
   ...state,
   deadlineSeconds: event.deadlineSeconds ?? state.deadlineSeconds,
@@ -148,11 +160,10 @@ const anew = {
 };
 
 /** Whether the new version was accepted: nothing rolls the store back from here. */
-const isAccepted = (state: { readonly _tag: string; readonly back?: string }) =>
-  state._tag === "Accepted" ||
+export const isAccepted = (state: { readonly _tag: string; readonly back?: string }) =>
   state._tag === "Clearing" ||
   state._tag === "Done" ||
-  (state._tag === "Paused" && (state.back === "Accepted" || state.back === "Clearing"));
+  (state._tag === "Paused" && state.back === "Clearing");
 
 /**
  * Which node may open the store while the update is in `state`. Once the new version is accepted
@@ -169,7 +180,6 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
       return "candidate";
     case "Paused":
       return isAccepted(state) ? "any" : "candidate";
-    case "Accepted":
     case "Clearing":
     case "Done":
       return "any";
@@ -224,15 +234,10 @@ export const Updater = Machine.define({
       asks: stayedReady,
       until: "until",
     },
-    Accepted: {
-      data: working,
-      about: "The new version stayed ready. Nothing rolls the store back any more.",
-      asks: keepCandidate,
-      until: "until",
-    },
     Clearing: {
       data: working,
-      about: "The new version restarts by itself. It takes no changes while the copies exist.",
+      about:
+        "The new version stayed ready. Nothing rolls the store back any more, and it takes no changes while the copies exist.",
       asks: dropCopies,
       until: "until",
     },
@@ -240,7 +245,7 @@ export const Updater = Machine.define({
       data: {
         ...copied,
         needs: Schema.String,
-        back: Schema.Literals(["Starting", "Awaiting", "Settling", "Accepted", "Clearing"]),
+        back: Schema.Literals(["Starting", "Awaiting", "Settling", "Clearing"]),
       },
       about: "The update cannot go on by itself. Nothing says that the new version failed.",
       waits: "a person does what `needs` says, then runs `alloco update resume`",
@@ -317,7 +322,7 @@ export const Updater = Machine.define({
         data: (state, event) => ({
           ...state,
           backup: null,
-          failure: `The store was not copied within ${state.copySeconds}s.`,
+          failure: `The store was not copied in ${asked(state.copySeconds, state, event)}.`,
           until: copying(state, event),
         }),
       },
@@ -349,9 +354,9 @@ export const Updater = Machine.define({
       },
       Deadline: {
         to: "Paused",
-        data: (state) => ({
+        data: (state, event) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The engine did not start the new version within ${state.engineSeconds}s. Check the engine. ${again}`,
+          needs: `The engine has not started the new version in ${asked(state.engineSeconds, state, event)}. Check the engine. ${again}`,
           back: "Starting" as const,
         }),
       },
@@ -422,7 +427,7 @@ export const Updater = Machine.define({
     Settling: {
       Resume: { to: "Settling", data: anew.settling },
       Stayed: {
-        to: "Accepted",
+        to: "Clearing",
         data: (state, event) => ({
           ...Struct.omit(state, ["readyBy"]),
           until: engine(state, event),
@@ -464,19 +469,6 @@ export const Updater = Machine.define({
           ...Struct.omit(state, ["readyBy", "until"]),
           needs: `The new version said ready, and no watch of ${state.settleSeconds}s got to its end. Check the engine. ${again}`,
           back: "Settling" as const,
-        }),
-      },
-    },
-    Accepted: {
-      Resume: { to: "Accepted", data: anew.engine },
-      Kept: { to: "Clearing", data: (state, event) => ({ ...state, until: engine(state, event) }) },
-      Unknown: { stay: "It is done again. There is no way back from here." },
-      Deadline: {
-        to: "Paused",
-        data: (state) => ({
-          ...Struct.omit(state, ["until"]),
-          needs: `The new version runs, and the engine did not answer within ${state.engineSeconds}s. Check the engine. ${again}`,
-          back: "Accepted" as const,
         }),
       },
     },
@@ -522,13 +514,7 @@ export const Updater = Machine.define({
           data: (state, event) => anew.settling(Struct.omit(state, ["needs", "back"]), event),
         },
         {
-          if: "the copies are not removed yet",
-          when: (state) => state.back === "Clearing",
           to: "Clearing",
-          data: (state, event) => anew.engine(Struct.omit(state, ["needs", "back"]), event),
-        },
-        {
-          to: "Accepted",
           data: (state, event) => anew.engine(Struct.omit(state, ["needs", "back"]), event),
         },
       ],
@@ -550,9 +536,9 @@ export const Updater = Machine.define({
       Unknown: { stay: "The restore is done again from the copies, which it checks first." },
       Deadline: {
         to: "Stuck",
-        data: (state) => ({
+        data: (state, event) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The store was not restored within ${state.copySeconds}s. Check the engine and the data disk. ${again}`,
+          needs: `The store was not restored in ${asked(state.copySeconds, state, event)}. Check the engine and the data disk. ${again}`,
           back: "RollingBack" as const,
         }),
       },
@@ -574,9 +560,9 @@ export const Updater = Machine.define({
       Unknown: { stay: "Starting again finds the container this update made." },
       Deadline: {
         to: "Stuck",
-        data: (state) => ({
+        data: (state, event) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The engine did not start the previous version within ${state.engineSeconds}s. Check the engine. ${again}`,
+          needs: `The engine has not started the previous version in ${asked(state.engineSeconds, state, event)}. Check the engine. ${again}`,
           back: "AwaitingPrevious" as const,
         }),
       },
@@ -616,9 +602,9 @@ export const Updater = Machine.define({
       Unknown: { stay: "One look without an answer says nothing about the previous version." },
       Deadline: {
         to: "Stuck",
-        data: (state) => ({
+        data: (state, event) => ({
           ...Struct.omit(state, ["seen", "until"]),
-          needs: `previous: The previous release is not ready: after ${state.deadlineSeconds}s, ${state.seen}. Run \`alloco node logs ${state.from.name}\`, then \`alloco update resume\``,
+          needs: `previous: The previous release is not ready: after ${asked(state.deadlineSeconds, state, event)}, ${state.seen}. Run \`alloco node logs ${state.from.name}\`, then \`alloco update resume\``,
           back: "AwaitingPrevious" as const,
         }),
       },
@@ -658,7 +644,6 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
       return "running";
     case "Paused":
       return isAccepted(state) ? "done" : "running";
-    case "Accepted":
     case "Clearing":
     case "Done":
       return "done";

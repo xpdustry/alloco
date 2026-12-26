@@ -47,7 +47,6 @@ const work = (good: boolean, fs: FileSystem.FileSystem, dir: string) => ({
   Awaiting: () => Effect.succeed(ready),
   Judging: () => Effect.succeed(ready),
   Settling: () => Effect.succeed({ _tag: "Stayed" } as const),
-  Accepted: () => Effect.succeed({ _tag: "Kept" } as const),
   Clearing: () =>
     Effect.as(Effect.orDie(fs.remove(`${dir}/${UpdateRecord.DATABASE_COPY}`, { force: true })), {
       _tag: "Dropped",
@@ -128,7 +127,7 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
           const ended = yield* walk(readers);
           yield* readers(ended);
         }
-        for (const state of ["Starting", "Awaiting", "Settling", "Accepted", "Clearing", "Done"]) {
+        for (const state of ["Starting", "Awaiting", "Settling", "Clearing", "Done"]) {
           assert.include(seen, state);
         }
         for (const state of ["RollingBack", "AwaitingPrevious", "CheckingPrevious", "RolledBack"]) {

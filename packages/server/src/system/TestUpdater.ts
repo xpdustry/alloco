@@ -129,8 +129,12 @@ let runner: Runner = "Updater.ts";
  * both are held to the same ones. The files of one worker share this module, so the choice goes
  * back when a suite has ended.
  */
-export const both = (name: string, body: (by: Runner) => void) => {
-  describe.each(RUNNERS)(`${name}, run by %s`, (by) => {
+export const both = (
+  name: string,
+  body: (by: Runner) => void,
+  runners: ReadonlyArray<Runner> = RUNNERS,
+) => {
+  describe.each(runners)(`${name}, run by %s`, (by) => {
     beforeAll(() => {
       runner = by;
     });
@@ -140,6 +144,9 @@ export const both = (name: string, body: (by: Runner) => void) => {
     body(by);
   });
 };
+
+/** The scenarios of what `Updater.ts` does not do. */
+export const byTheMachine = (name: string, body: () => void) => both(name, body, ["the machine"]);
 
 /** Where the two differ by design, a scenario says what it expects of each. */
 export const byMachine = () => runner === "the machine";
