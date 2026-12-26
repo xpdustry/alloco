@@ -101,6 +101,19 @@ const reveal = (control: Element) => {
   requestAnimationFrame(() => look(0));
 };
 
+/** Keeps a section of the page in `view` while what is around it loads, until the reader does anything. */
+export const keepInView = (view: Element, id: string) => {
+  const reader = new AbortController();
+  const { signal } = reader;
+  const stop = () => reader.abort();
+  const show = () =>
+    document.getElementById(id)?.closest("section")?.scrollIntoView({ block: "nearest" });
+  signal.addEventListener("abort", watchSize([...view.children], show));
+  for (const type of INPUTS)
+    document.addEventListener(type, stop, { capture: true, passive: true, signal });
+  return stop;
+};
+
 /** Scrolls to what a press on a fold's own button, or on a control given `reveals`, opens. */
 export const watchReveals = () =>
   document.addEventListener(

@@ -150,6 +150,24 @@ test("goes from a health warning to its section of the settings @mobile @idle", 
   }
 });
 
+test("keeps a section in view while the page above it still loads @mobile @firefox", async ({
+  page,
+}) => {
+  const access = Promise.withResolvers<void>();
+  await page.route("**/v1/checks", async (route) => {
+    if (route.request().postData()?.includes("node.settings.update") === true) await access.promise;
+    await route.continue();
+  });
+  await page.goto("/node/system?section=master-key");
+  const heading = page.getByRole("heading", { name: "Master key", exact: true });
+  await waitUntilSettled(page);
+  await expect(heading).toBeInViewport();
+  access.resolve();
+  await expect(page.getByRole("heading", { name: "Starts", exact: true })).toBeAttached();
+  await waitUntilSettled(page);
+  await expect(heading).toBeInViewport();
+});
+
 for (const count of [1, 5, 30])
   test(`fits ${count} volumes without backups @mobile @touch @idle`, async ({ page, node }) => {
     const volumes = await listOf(node, count);
