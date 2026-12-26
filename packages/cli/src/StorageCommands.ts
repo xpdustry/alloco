@@ -55,6 +55,7 @@ const volumeLines = (volume: Runtime.Volume) =>
       ) || "-",
     ],
     ["revision", String(volume.revision)],
+    ["files", volume.incomplete !== undefined ? Runtime.interruptedFiles(volume) : "ready"],
   ]);
 
 const showVolume = Render.answer(Runtime.VolumeSnapshot, (snapshot) =>
@@ -138,6 +139,49 @@ const volumeCap = Command.make(
     ).pipe(Effect.flatMap(showVolumeChanged)),
 ).pipe(Command.withDescription("Resize a volume's storage cap"));
 
+const acceptFiles = Command.make(
+  "accept-files",
+  {
+    volume: Args.volume,
+    confirm: Args.count("confirm-revision", "Accept the files shown at this volume revision").pipe(
+      Flag.optional,
+    ),
+  },
+  ({ volume, confirm }) =>
+    Effect.gen(function* () {
+      const params = { volumeId: volume };
+      if (Option.isNone(confirm)) {
+        const { volume: current } = yield* Calls.send((api) =>
+          api.storage.previewVolumeFiles({ params }),
+        );
+        if (current.incomplete === undefined)
+          return yield* usage("This volume has no interrupted write.");
+        const count = current.incomplete.files === undefined ? " File count unavailable." : "";
+        const names = current.incomplete.starts ?? [];
+        const starts =
+          names.length > 0
+            ? ` Servers that will start: ${names.join(", ")}.`
+            : " No servers will start.";
+        const release =
+          current.incomplete.safety === null
+            ? ""
+            : " and release the safety backup from protection";
+        const confirmWith = Runtime.acceptFilesCommand(current);
+        return yield* Render.done(
+          `${Runtime.interruptedFiles(current)}${count}${starts} Use these files as they are${release}? To confirm, run ${confirmWith}`,
+          { incomplete: current.incomplete, confirmWith },
+        );
+      }
+      return yield* Calls.send((api) =>
+        api.storage.acceptVolumeFiles({ params, payload: { revision: confirm.value } }),
+      ).pipe(Effect.flatMap(showVolumeChanged));
+    }),
+).pipe(
+  Command.withDescription(
+    "Review incomplete files before allowing servers and backups to use them",
+  ),
+);
+
 const volumeDelete = Command.make(
   "delete",
   {
@@ -219,6 +263,7 @@ export const volume = Command.make("volume").pipe(
     volumeCreate,
     volumeCap,
     volumeUsage,
+    acceptFiles,
     volumeDelete,
     volumeBackupPolicy,
     ...transfers,

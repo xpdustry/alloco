@@ -76,7 +76,6 @@ export const archiveFailure = (
   failure: WorkerOutcome,
   what: string,
   job: "backup" | "restore",
-  advice = "",
 ): WorkerOutcome | StepFailed | StepRefused => {
   const result = AllocoWorker.resultOf(failure.logs);
   if (Option.isNone(result) || result.value.status === "ok") return failure;
@@ -84,18 +83,16 @@ export const archiveFailure = (
     return StepFailed.make({ reason: `${what} failed: stopped` });
   }
   const said = result.value.detail ?? result.value.status;
-  const tail =
-    result.value.mutated === true ? `. The volume was partially overwritten. ${advice}` : "";
   if (result.value.status === "disk_full") {
     const lead =
       job === "backup" ? `${what} ran out of scratch space` : `${what} does not fit the volume`;
-    return StepFailed.make({ reason: `${lead}: ${said}${tail}` });
+    return StepFailed.make({ reason: `${lead}: ${said}` });
   }
   if (result.value.status === "refused" && job === "backup") {
     return StepRefused.make({ reason: `${what} was refused: ${said}` });
   }
   const verb = result.value.status === "refused" ? "was refused" : "failed";
-  return StepFailed.make({ reason: `${what} ${verb}: ${said}${tail}` });
+  return StepFailed.make({ reason: `${what} ${verb}: ${said}` });
 };
 
 export type WorkerOutcome = WorkerFailed | WorkerDiskCapReached;

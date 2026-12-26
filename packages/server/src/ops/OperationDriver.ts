@@ -1,4 +1,4 @@
-import { Ids } from "@alloco/contract";
+import { Ids, OperationSteps } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
@@ -7,6 +7,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 import { ReadDb } from "#store/ReadDb.ts";
 
@@ -20,6 +21,10 @@ import {
   type OperationTransitions,
 } from "./OperationTransitions.ts";
 import { within, type StepExecution } from "./StepExecution.ts";
+
+const isSafety = Schema.is(
+  Schema.Struct({ kind: Schema.Literal("safety"), backupId: Ids.BackupId }),
+);
 
 const withoutId = (all: ReadonlySet<Ids.OperationId>, id: Ids.OperationId) => {
   const next = new Set(all);
@@ -122,9 +127,18 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
         return;
       }
     }
+    const copies = Arr.flatMap(operation.steps, ({ tag, state, checkpoint: { input } }) =>
+      tag === OperationSteps.BACKUP.store && state === "done" && isSafety(input)
+        ? [input.backupId]
+        : [],
+    );
+    const error = failure ?? operation.error;
     const ending: Ending = {
       state: failure === undefined ? "cancelled" : "failed",
-      error: failure ?? operation.error,
+      error:
+        copies.length > 0 && operation.kind.startsWith("unit.")
+          ? `${error ?? ""}\nSafety backups: ${Arr.join(copies, ", ")}.`.trim()
+          : error,
     };
     yield* transition(id, (now) =>
       Effect.andThen(

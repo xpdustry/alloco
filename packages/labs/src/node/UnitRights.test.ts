@@ -16,12 +16,14 @@ import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { CommitCoordinator } from "@alloco/server/store/Commit.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { WriteSql } from "@alloco/server/store/WriteSql.ts";
+import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { UnitChanges } from "@alloco/server/units/UnitChanges.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   booted,
@@ -182,6 +184,47 @@ const concealed = Effect.fn("concealed")(function* <R>(
 });
 
 layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit rights", (it) => {
+  it.effect("refuses a blocked volume before creating, editing or restarting a server", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const { cookie, send, volume } = node;
+        const app = yield* appOn(node, "reader", volume.id);
+        const other = yield* created(node, { ...APP, name: "other", start: true });
+        yield* TestStore.write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume SET interrupted_write = '{"operation":null}' WHERE id = ${volume.id}`,
+          ),
+        );
+        const mounts = [{ volumeId: volume.id, target: "/srv", readOnly: true }];
+        for (const request of [
+          send(`/v1/projects/${node.project.id}/units`, {
+            method: "POST",
+            cookie,
+            json: { ...APP, name: "new", mounts },
+          }),
+          send(`/v1/units/${other.id}`, {
+            method: "PATCH",
+            cookie,
+            json: { revision: other.revision, mounts },
+          }),
+          send(`/v1/units/${app.id}/actions/restart`, { method: "POST", cookie }),
+        ])
+          assert.strictEqual((yield* refused(request, 409)).code, "volume_incomplete");
+        assert.strictEqual((yield* unitOf(node, app.id)).observedState, "running");
+        const before = yield* TestLifecycle.containerOf(other.id);
+        yield* TestLifecycle.exits(before, { exitCode: 1 });
+        yield* TestLifecycle.recorded;
+        yield* TestClock.adjust("1 second");
+        yield* TestLifecycle.recorded;
+        assert.strictEqual((yield* unitOf(node, other.id)).observedState, "running");
+        const after = yield* TestLifecycle.containerOf(other.id);
+        assert.strictEqual(after, before);
+      }),
+    ),
+  );
+
   it.effect("starts a created unit only with power.control on its project", () =>
     booted(
       Effect.gen(function* () {

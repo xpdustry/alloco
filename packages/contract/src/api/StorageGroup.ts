@@ -37,6 +37,17 @@ export class StorageGroup extends HttpApiGroup.make("storage")
       success: Runtime.VolumeSnapshot,
       error: SharedRefusals,
     }),
+    HttpApiEndpoint.get("previewVolumeFiles", "/volumes/:volumeId/accept-files", {
+      params: VolumeParams,
+      success: Runtime.VolumeSnapshot,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.post("acceptVolumeFiles", "/volumes/:volumeId/accept-files", {
+      params: VolumeParams,
+      payload: Runtime.AcceptVolumeFiles,
+      success: Runtime.Volume,
+      error: SharedRefusals,
+    }),
     HttpApiEndpoint.patch("updateVolumeCap", "/volumes/:volumeId/cap", {
       params: VolumeParams,
       payload: Runtime.VolumeCapUpdate,

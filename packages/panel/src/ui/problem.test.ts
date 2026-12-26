@@ -21,6 +21,16 @@ describe("problemOf", () => {
     );
   });
 
+  it("leaves out what the node says about a half restored volume, which names IDs", () => {
+    const problem = problemOf(
+      wire("conflict", { code: "volume_incomplete", detail: "Volume vol_3rjwbb may have" }),
+    );
+    assert.strictEqual(
+      sentenceOf(problem),
+      "A restore of a volume stopped halfway. Open Volumes to finish it first.",
+    );
+  });
+
   it("gives the figures of a shortfall", () => {
     const capacity = [
       { resource: "memory", requested: 2 ** 31, available: 2 ** 30, limit: 2 ** 32 },

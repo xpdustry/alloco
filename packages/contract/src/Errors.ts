@@ -91,6 +91,7 @@ export const ConflictCode = Schema.Literals([
   "upload_rejected",
   "volume_has_backups",
   "volume_changed",
+  "volume_incomplete",
   "volume_in_use",
   "volume_unmeasurable",
 ]).annotate({

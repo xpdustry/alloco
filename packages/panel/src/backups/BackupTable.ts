@@ -14,6 +14,7 @@ import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { Menu, type MenuEntry } from "../ui/Menu.ts";
 import { dayHeading, formatExact, formatRelative, RelativeTime } from "../ui/RelativeTime.ts";
 import { COLUMN_CELL, COLUMN_ROW, type Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
+import { withSecrets } from "./backupAccess.ts";
 import { isExpired, KINDS, statusOf, unfinishedReason } from "./backupWording.ts";
 
 type Backup = Backups.Backup;
@@ -125,13 +126,7 @@ const noted = ({ allowed, reason }: Gate) =>
 const actionOn = (backup: Backup, own: Gate, secrets: Gate, doing: string, now: number): Gate => {
   const unfinished = unfinishedReason(backup, now);
   if (unfinished !== null) return { allowed: false, reason: unfinished };
-  if (!own.allowed) return own;
-  return backup.includesManagedFiles && !secrets.allowed
-    ? {
-        allowed: false,
-        reason: `This backup contains managed files. To ${doing} it, you also need permission to reveal the project's secrets.`,
-      }
-    : own;
+  return withSecrets(backup, own, secrets, doing);
 };
 
 const actionsOf = (backup: Backup, rights: BackupRights, now: number): ReadonlyArray<MenuEntry> => {

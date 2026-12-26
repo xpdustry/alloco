@@ -64,6 +64,7 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   upload_rejected: "The upload was rejected.",
   volume_has_backups:
     "Delete this volume’s backups before deleting the volume, or delete both together.",
+  volume_incomplete: "A restore of a volume stopped halfway",
   volume_changed: "The volume changed while the archive uploaded. Import it again.",
   volume_in_use: "This volume is still mounted by a server.",
   volume_unmeasurable:
@@ -193,6 +194,7 @@ const REMEDIES = {
 
 interface Words {
   readonly title: string;
+  /** Drops what the node said, where it names IDs or says less. */
   readonly detail?: null;
   readonly wholeNode?: true;
   readonly points: ReadonlyArray<string>;
@@ -214,7 +216,9 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
     case "https://alloco.dev/problems/validation":
       return words(VALIDATION[problem.code]);
     case "https://alloco.dev/problems/conflict":
-      return words(CONFLICT[problem.code], (problem.capacity ?? []).map(shortfall));
+      return problem.code === "volume_incomplete"
+        ? { ...words(CONFLICT[problem.code], ["Open Volumes to finish it first."]), detail: null }
+        : words(CONFLICT[problem.code], (problem.capacity ?? []).map(shortfall));
     case "https://alloco.dev/problems/busy":
       return words("Another operation is in progress. Try again once it finishes.");
     case "https://alloco.dev/problems/forbidden":

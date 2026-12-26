@@ -10,7 +10,7 @@ import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import type { Submission } from "#ops/OperationSubmission.ts";
 import * as DiskRoom from "#storage/DiskRoom.ts";
-import { writersOf, workScopeOf } from "#storage/VolumeRows.ts";
+import { requireComplete, writersOf, workScopeOf } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/VolumeService.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Conflict } from "#store/StoreErrors.ts";
@@ -114,6 +114,7 @@ export const makeBackupRequests = Effect.fnUntraced(function* ({
           beforeInsert: () =>
             Effect.all(
               [
+                requireComplete({ volume: volumeId }),
                 refuseIfDestinationGone(destination),
                 refuseIfPolicyChanged(volumeId, kind, policy),
                 refuseIfMountersChanged(volumeId, units, writersOf),
@@ -189,7 +190,12 @@ export const makeBackupRequests = Effect.fnUntraced(function* ({
 
   /** Never waits for the volume: a server that starts on it makes it busy. */
   const scheduled = Effect.fn("Backups.scheduled")(function* (volumeId: Ids.VolumeId) {
-    const { submission } = yield* backupSubmission(volumeId, "scheduled");
+    const { submission, volume } = yield* backupSubmission(volumeId, "scheduled");
+    if (volume.allocation === null || !isPrepared(volume.allocation.preparation))
+      return yield* Conflict.make({
+        code: "volume_incomplete",
+        detail: "Volume preparation is incomplete.",
+      });
     return yield* operationRunner.submitSystem(
       "backup policy",
       "backup.create",

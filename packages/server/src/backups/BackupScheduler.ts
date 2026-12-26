@@ -213,8 +213,11 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
         WHERE o.kind = 'volume.backup' AND o.state = 'failed' AND o.actor = 'system'
           AND o.volume_id = v.id
       )
-      WHERE v.deleted_at IS NULL AND v.backup_policy_id IS NOT NULL
+      WHERE v.deleted_at IS NULL AND v.interrupted_write IS NULL AND v.backup_policy_id IS NOT NULL
         AND json_extract(a.preparation_json, '$.engineVolume') IS NOT NULL
+        AND json_extract(a.preparation_json, '$.seed') IS NOT 'started'
+        AND json_extract(a.preparation_json, '$.handOver') = 1
+        AND json_extract(a.preparation_json, '$.permissions') IS NOT NULL
       ORDER BY v.id
     `.pipe(Rows.all(Candidate)),
     ),
