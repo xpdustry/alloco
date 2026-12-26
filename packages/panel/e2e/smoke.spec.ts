@@ -1999,13 +1999,13 @@ test(
       .filter({ hasText: /Viewer\s*on\s*paper/u })
       .first();
     await expect(link).toContainText("Created by you");
-    const withdraw = link.getByRole("button", { name: "Withdraw" });
-    await withdraw.click();
-    const confirm = page.getByRole("alertdialog", { name: "Withdraw invite?" });
+    const revoke = link.getByRole("button", { name: "Revoke the Viewer invite" });
+    await revoke.click();
+    const confirm = page.getByRole("alertdialog", { name: "Revoke invite?" });
     await confirm.getByRole("button", { name: "Cancel" }).click();
     await expect(link).toBeVisible();
-    await withdraw.click();
-    await confirm.getByRole("button", { name: "Withdraw" }).click();
+    await revoke.click();
+    await confirm.getByRole("button", { name: "Revoke link" }).click();
     await expect(link).toBeHidden();
     await expect
       .poll(async () => {

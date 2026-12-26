@@ -401,6 +401,44 @@ const inviteWithdraw = Command.make(
     ),
 ).pipe(Command.withDescription("Withdraw an invite nobody has taken yet"));
 
+const inviteRemove = Command.make(
+  "remove",
+  {
+    invite: Args.argument("invite", Ids.InviteId, "Invite ID (inv_...)"),
+    ...homeFlags,
+  },
+  ({ invite, ...given }) =>
+    Effect.flatMap(homeOf(given), (home) =>
+      Calls.send((api) =>
+        home === Access.NODE_SCOPE
+          ? api.access.removeNodeInvite({ params: { inviteId: invite } })
+          : api.access.removeInvite({ params: { orgId: home, inviteId: invite } }),
+      ),
+    ).pipe(Effect.andThen(Render.done(`removed ${invite}`, { inviteId: invite }))),
+).pipe(
+  Command.withDescription(
+    "Remove a used, withdrawn or expired invite from the list (withdraw a pending one first)",
+  ),
+);
+
+const inviteClear = Command.make("clear", homeFlags, (given) =>
+  Effect.flatMap(homeOf(given), (home) =>
+    Calls.send((api) =>
+      home === Access.NODE_SCOPE
+        ? api.access.clearNodeInvites()
+        : api.access.clearInvites({ params: { orgId: home } }),
+    ),
+  ).pipe(
+    Effect.flatMap(({ removed }) =>
+      Render.done(`removed ${removed} finished invite${removed === 1 ? "" : "s"}`, { removed }),
+    ),
+  ),
+).pipe(
+  Command.withDescription(
+    "Remove every used, withdrawn and expired invite of an organisation, or the node's (--node)",
+  ),
+);
+
 const invitePreview = Command.make("preview", code, (source) =>
   Effect.flatMap(Input.requiredSecret("code", source), (secret) =>
     Calls.read(
@@ -418,7 +456,15 @@ const inviteAccept = Command.make("accept", { ...code }, ({ ...source }) =>
 
 export const invite = Command.make("invite").pipe(
   Command.withDescription("Invite people into an organisation, or onto the node"),
-  Command.withSubcommands([inviteList, inviteCreate, inviteWithdraw, invitePreview, inviteAccept]),
+  Command.withSubcommands([
+    inviteList,
+    inviteCreate,
+    inviteWithdraw,
+    inviteRemove,
+    inviteClear,
+    invitePreview,
+    inviteAccept,
+  ]),
 );
 
 const shareRow = (direction: string) => (share: Access.Share) => [

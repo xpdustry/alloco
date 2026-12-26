@@ -75,6 +75,18 @@ export const definitions = [
     parameters: Schema.Struct({ inviteId: Ids.InviteId }),
     success: changed(Schema.Null),
   }),
+  tool("alloco_invite_remove", REMOVES, {
+    description:
+      "Remove a used, withdrawn or expired invite from alloco_invites_list. Withdraw a pending invite first. Pass exactly one of `orgId` or `node: true`.",
+    parameters: Schema.Struct({ inviteId: Ids.InviteId, ...AccessHome.fields }),
+    success: changed(Schema.Null),
+  }),
+  tool("alloco_invites_clear", REMOVES, {
+    description:
+      "Remove every used, withdrawn and expired invite. Pending invites stay. Pass exactly one of `orgId` or `node: true`.",
+    parameters: AccessHome,
+    success: changed(Access.InvitesCleared),
+  }),
   tool("alloco_roles_list", READS, {
     description:
       "List built-in and custom roles with the permissions they hold, holders and revisions. Pass exactly one of `orgId` or `node: true` for node roles.",
@@ -248,6 +260,24 @@ export const handlers = (api: V1, origin: Effect.Effect<string>) =>
         next: "The invite code is shown only once. Share it privately with the intended recipient.",
       })),
     alloco_invite_withdraw: (params) => change(emptied(api.access.withdrawInvite({ params }))),
+    alloco_invite_remove: ({ inviteId, ...place }) =>
+      Effect.flatMap(accessHome(place), (home) =>
+        change(
+          emptied(
+            home === Access.NODE_SCOPE
+              ? api.access.removeNodeInvite({ params: { inviteId } })
+              : api.access.removeInvite({ params: { orgId: home, inviteId } }),
+          ),
+        ),
+      ),
+    alloco_invites_clear: (place) =>
+      Effect.flatMap(accessHome(place), (home) =>
+        change(
+          home === Access.NODE_SCOPE
+            ? api.access.clearNodeInvites()
+            : api.access.clearInvites({ params: { orgId: home } }),
+        ),
+      ),
     alloco_roles_list: (place) =>
       Effect.flatMap(accessHome(place), (home) =>
         call(

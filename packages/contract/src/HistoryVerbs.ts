@@ -35,6 +35,8 @@ export type Verb =
   | "access.invite.created"
   | "access.invite.accepted"
   | "access.invite.withdrawn"
+  | "access.invite.removed"
+  | "access.invites.cleared"
   | "access.member.granted"
   | "access.member.updated"
   | "access.member.removed"
@@ -121,6 +123,8 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "access.invite.created",
     "access.invite.accepted",
     "access.invite.withdrawn",
+    "access.invite.removed",
+    "access.invites.cleared",
     "access.member.granted",
     "access.member.updated",
     "access.member.removed",

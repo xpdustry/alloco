@@ -102,6 +102,14 @@ export const layer = HttpApiBuilder.group(
         }),
       )
       .handle("withdrawInvite", ({ params }) => call(memberships.withdrawInvite, params.inviteId))
+      .handle("removeInvite", ({ params }) =>
+        call(memberships.removeInvite, params.orgId, params.inviteId),
+      )
+      .handle("removeNodeInvite", ({ params }) =>
+        call(memberships.removeInvite, Access.NODE_SCOPE, params.inviteId),
+      )
+      .handle("clearInvites", ({ params }) => call(memberships.clearInvites, params.orgId))
+      .handle("clearNodeInvites", () => call(memberships.clearInvites, Access.NODE_SCOPE))
       .handle("listTokens", () => snapshot("tokens", tokens.list))
       .handle("mintToken", ({ payload }) => call(tokens.mint, payload))
       .handle("updateToken", ({ params, payload }) =>

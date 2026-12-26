@@ -184,6 +184,7 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "invite.list": on("members.read"),
   "invite.create": { ...on("members.manage"), grants: true, ceiling: true },
   "invite.withdraw": { ...on("members.manage"), grants: true, ceiling: true },
+  "invite.remove": on("members.manage"),
   "invite.accept": PERSON,
   "session.revoke": PERSON,
   "pin.update": PERSON,

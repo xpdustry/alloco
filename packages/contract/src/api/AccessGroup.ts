@@ -153,6 +153,25 @@ export class AccessGroup extends HttpApiGroup.make("access")
       success: removed,
       error: SharedRefusals,
     }),
+    HttpApiEndpoint.delete("removeInvite", "/orgs/:orgId/invites/:inviteId", {
+      params: { ...OrgParams, inviteId: Ids.InviteId },
+      success: removed,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.delete("removeNodeInvite", "/node/invites/:inviteId", {
+      params: { inviteId: Ids.InviteId },
+      success: removed,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.delete("clearInvites", "/orgs/:orgId/invites", {
+      params: OrgParams,
+      success: Access.InvitesCleared,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.delete("clearNodeInvites", "/node/invites", {
+      success: Access.InvitesCleared,
+      error: SharedRefusals,
+    }),
     HttpApiEndpoint.get("listTokens", "/me/tokens", {
       success: Access.TokenList,
       error: SharedRefusals,

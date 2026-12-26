@@ -115,6 +115,7 @@ layer(PanelTest, { buildPerTest: true })("OrgScreen", (it) => {
             createdAt: at("01"),
             expiresAt: at("08"),
             state: "pending",
+            usedBy: null,
           },
         }),
       );

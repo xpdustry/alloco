@@ -973,7 +973,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             "alloco_managed_file_get",
             "alloco_managed_files_edit",
           ]);
-          assert.strictEqual(names.length, 87);
+          assert.strictEqual(names.length, 89);
           assert.isFalse(
             Arr.some(listed.tools, ({ name }) => /master|key/iu.test(name)),
             "no tool hands out the master key",

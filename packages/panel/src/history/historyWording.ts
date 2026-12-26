@@ -406,7 +406,13 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     ),
   "access.invite.created": (d) => access(`Created an invite for ${role(d)}`, text(d["places"])),
   "access.invite.accepted": (d) => access(`Accepted an invite for ${role(d)}`, text(d["places"])),
-  "access.invite.withdrawn": (d) => access(`Withdrew an invite for ${role(d)}`, text(d["places"])),
+  "access.invite.withdrawn": (d) => access(`Revoked an invite for ${role(d)}`, text(d["places"])),
+  "access.invite.removed": (d) =>
+    access(`Removed a finished invite for ${role(d)}`, text(d["places"])),
+  "access.invites.cleared": (d) => {
+    const count = Number(text(d["count"]) ?? 0);
+    return access(`Cleared ${count} finished invite${count === 1 ? "" : "s"}`, null);
+  },
   "access.member.granted": (d) => access(`Granted ${role(d)} to ${member(d)}`, text(d["places"])),
   "access.member.updated": (d) =>
     access(`Changed ${member(d)}’s role to ${role(d)}`, text(d["places"])),

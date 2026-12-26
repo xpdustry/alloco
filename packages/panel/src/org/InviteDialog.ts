@@ -234,7 +234,7 @@ const InviteDialogNoDeps = Html.component({
     },
     SucceededWithdraw: ($) =>
       $.set(emptyFor($.props.home))
-        .send(ToastProvider, notice("success", "Invite withdrawn"))
+        .send(ToastProvider, notice("success", "Invite revoked"))
         .emit(InviteDialogEvents.Closed()),
     ClickedClose: ($) => $.set(emptyFor($.props.home)).emit(InviteDialogEvents.Closed()),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
@@ -385,7 +385,7 @@ const InviteDialogNoDeps = Html.component({
                 ? GatedButton(h, {
                     key: "withdraw",
                     props: {
-                      label: "Withdraw",
+                      label: "Revoke",
                       icon: "trash",
                       variant: "ghost",
                       gate: gateOf(queries.offers, withdrawCheck(created)),

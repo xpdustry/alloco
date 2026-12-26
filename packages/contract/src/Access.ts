@@ -129,6 +129,7 @@ export const Action = Schema.Literals([
   "invite.list",
   "invite.create",
   "invite.withdraw",
+  "invite.remove",
   "invite.accept",
   "session.revoke",
   "pin.update",
@@ -390,6 +391,9 @@ export const Invite = Schema.Struct({
   createdAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
   state: LinkState,
+  usedBy: Schema.NullOr(Ids.PersonId).annotate({
+    description: "Person who accepted the invite, or `null` when nobody has.",
+  }),
 }).annotate({ identifier: "Invite" });
 export type Invite = typeof Invite.Type;
 
@@ -750,6 +754,14 @@ export const InviteList = Schema.Struct({
   cursor: Cursor,
   invites: Schema.Array(Invite),
 }).annotate({ identifier: "InviteList" });
+
+export const InvitesCleared = Schema.Struct({
+  removed: Schema.Int.annotate({ description: "Number of finished invites removed." }),
+}).annotate({
+  identifier: "InvitesCleared",
+  description: "Result of removing every used, withdrawn and expired invite. Pending invites stay.",
+});
+export type InvitesCleared = typeof InvitesCleared.Type;
 
 export const InviteCode = Schema.Struct({ code: Secret }).annotate({ identifier: "InviteCode" });
 

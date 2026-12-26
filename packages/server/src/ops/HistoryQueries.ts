@@ -87,6 +87,8 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "access.invite.created": "created invite invitation",
   "access.invite.accepted": "accepted invite invitation",
   "access.invite.withdrawn": "withdrew withdrawn invite invitation",
+  "access.invite.removed": "removed invite invitation",
+  "access.invites.cleared": "cleared finished invites invitations",
   "access.member.granted": "granted role to",
   "access.member.updated": "changed role access for",
   "access.member.removed": "removed role from",

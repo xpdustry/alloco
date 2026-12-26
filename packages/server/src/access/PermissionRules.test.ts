@@ -80,6 +80,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "invite.list": ["target = members.read"],
   "invite.create": ["target = members.manage"],
   "invite.withdraw": ["target = members.manage"],
+  "invite.remove": ["target = members.manage"],
   "invite.accept": ["person"],
   "session.revoke": ["person"],
   "pin.update": ["person"],

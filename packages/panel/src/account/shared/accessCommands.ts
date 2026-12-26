@@ -89,9 +89,53 @@ export class WithdrawInvite extends UiHttpApi.CommandService<WithdrawInvite>()(
   },
 ) {
   static readonly layerLasting = lasting(WithdrawInvite, () => ({
-    done: "Invite withdrawn",
-    refused: "Could not withdraw the invite",
+    done: "Invite revoked",
+    refused: "Could not revoke the invite",
   })).pipe(Layer.provide(WithdrawInvite.layer));
+}
+
+export class RemoveInvite extends Command.Service<RemoveInvite>()("panel/RemoveInvite", {
+  args: { home: AccessHome, inviteId: Ids.InviteId },
+  success: Schema.Void,
+  error: Problem,
+  invalidates: () => [ListInvites],
+}) {
+  static readonly layer = RemoveInvite.toLayer(
+    Effect.map(
+      AccountOrgNodeClient,
+      ({ access }) =>
+        ({ home, inviteId }) =>
+          (home === NODE_HOME
+            ? access.removeNodeInvite({ params: { inviteId } })
+            : access.removeInvite({ params: { orgId: home, inviteId } })
+          ).pipe(Effect.asVoid, Effect.mapError(problemOf)),
+    ),
+  );
+  static readonly layerLasting = lasting(RemoveInvite, () => ({
+    refused: "Could not remove the invite",
+  })).pipe(Layer.provide(RemoveInvite.layer));
+}
+
+export class ClearInvites extends Command.Service<ClearInvites>()("panel/ClearInvites", {
+  args: { home: AccessHome },
+  success: Access.InvitesCleared,
+  error: Problem,
+  invalidates: () => [ListInvites],
+}) {
+  static readonly layer = ClearInvites.toLayer(
+    Effect.map(
+      AccountOrgNodeClient,
+      ({ access }) =>
+        ({ home }) =>
+          (home === NODE_HOME
+            ? access.clearNodeInvites()
+            : access.clearInvites({ params: { orgId: home } })
+          ).pipe(Effect.mapError(problemOf)),
+    ),
+  );
+  static readonly layerLasting = lasting(ClearInvites, () => ({
+    refused: "Could not clear the finished invites",
+  })).pipe(Layer.provide(ClearInvites.layer));
 }
 
 export class CreateRole extends Command.Service<CreateRole>()("panel/CreateRole", {

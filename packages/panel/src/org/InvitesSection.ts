@@ -1,4 +1,4 @@
-import { Access, PermissionScopes } from "@alloco/contract";
+import { Access, Ids, PermissionScopes } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -6,7 +6,7 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { WithdrawInvite } from "../account/shared/accessCommands.ts";
+import { ClearInvites, RemoveInvite, WithdrawInvite } from "../account/shared/accessCommands.ts";
 import { type Gate, gateOf } from "../account/shared/accessGates.ts";
 import { homeScope, homeTargets, NODE_HOME, roleNameOf } from "../account/shared/accessRoles.ts";
 import {
@@ -27,7 +27,9 @@ import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
-import { notice } from "../ui/notices.ts";
+import { Disclosure } from "../ui/Disclosure.ts";
+import { GatedButton } from "../ui/GatedButton.ts";
+import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { isPast, nowStream, RelativeTime } from "../ui/RelativeTime.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
@@ -43,6 +45,12 @@ const InvitesMessage = UiSchema.TaggedEnum({
   FailedWithdraw: { problem: Problem },
   ClosedDialog: {},
   ClickedRetry: {},
+  ToggledFinished: { open: Schema.Boolean },
+  ClickedRemove: { inviteId: Ids.InviteId },
+  SettledRemove: { inviteId: Ids.InviteId, problem: Schema.NullOr(Problem) },
+  ClickedClear: {},
+  SucceededClear: { removed: Schema.Int },
+  FailedClear: { problem: Problem },
 });
 const Message = InvitesMessage;
 type Message = typeof Message.Type;
@@ -50,7 +58,7 @@ type Message = typeof Message.Type;
 const STATES = {
   pending: { label: "Pending", variant: "info" },
   used: { label: "Used", variant: "success" },
-  withdrawn: { label: "Withdrawn", variant: "secondary" },
+  withdrawn: { label: "Revoked", variant: "secondary" },
   expired: { label: "Expired", variant: "outline" },
 } as const;
 
@@ -85,17 +93,32 @@ const withdrawCheck = ({ id }: Access.Invite): Access.Check => ({
   targets: { resource: id },
 });
 
-const InviteRow = (
-  h: Html.H<Message>,
-  options: {
-    readonly invite: Access.Invite;
-    readonly roleName: string;
-    readonly author: string | null;
-    readonly choices: ScopeChoices;
-    readonly gate: Gate;
-  },
-) => {
-  const { invite, roleName, author, choices, gate } = options;
+const removeCheck = (home: AccessHome): Access.Check => ({
+  action: "invite.remove",
+  targets: homeTargets(home),
+});
+
+interface RowOptions {
+  readonly invite: Access.Invite;
+  readonly roleName: string;
+  readonly author: string | null;
+  readonly usedBy: string | null;
+  readonly choices: ScopeChoices;
+  readonly gate: Gate;
+  readonly removing: boolean;
+}
+
+const finishedSummary = (finished: ReadonlyArray<Access.Invite>) =>
+  (["used", "withdrawn", "expired"] as const)
+    .map((state) => {
+      const count = finished.filter((invite) => invite.state === state).length;
+      return count === 0 ? null : `${count} ${STATES[state].label.toLowerCase()}`;
+    })
+    .filter((part) => part !== null)
+    .join(", ");
+
+const InviteRow = (h: Html.H<Message>, options: RowOptions) => {
+  const { invite, roleName, author, usedBy, choices, gate, removing } = options;
   const scopes = inviteScopesOf(invite);
   const pending = invite.state === "pending";
   const { label, variant } = STATES[invite.state];
@@ -121,6 +144,11 @@ const InviteRow = (
               .children(
                 RelativeTime(h, { key: `created:${invite.id}`, props: { at: invite.createdAt } }),
               ),
+            usedBy === null
+              ? null
+              : h.span
+                  .class("ml-2 max-w-full truncate")
+                  .children("Used by ", h.span.class("text-foreground").children(usedBy)),
           ),
       ),
       pending
@@ -134,19 +162,34 @@ const InviteRow = (
               RelativeTime(h, { key: `expires:${invite.id}`, props: { at: invite.expiresAt } }),
             )
         : null,
-      pending
-        ? h.div
-            .key("withdraw")
-            .class("col-start-2 row-start-1 row-end-3 ml-auto")
-            .children(
-              RemoveButton(h, {
+      h.div
+        .key("actions")
+        .class("col-start-2 row-start-1 row-end-3 ml-auto flex items-center gap-2")
+        .children(
+          pending
+            ? GatedButton(h, {
                 key: `withdraw:${invite.id}`,
-                label: `Withdraw the ${roleName} invite`,
-                gate,
-                onPress: Message.ClickedWithdraw({ invite }),
-              }),
-            )
-        : Badge(h, { variant }).children(label),
+                props: {
+                  label: "Revoke",
+                  name: `Revoke the ${roleName} invite`,
+                  variant: "outline",
+                  size: "sm",
+                  opensDialog: true,
+                  gate,
+                },
+                onEmit: { Pressed: () => Message.ClickedWithdraw({ invite }) },
+              })
+            : [
+                Badge(h, { variant }).children(label),
+                RemoveButton(h, {
+                  key: `remove:${invite.id}`,
+                  label: `Remove the ${label.toLowerCase()} ${roleName} invite from the list`,
+                  gate,
+                  disabled: removing,
+                  onPress: Message.ClickedRemove({ inviteId: invite.id }),
+                }),
+              ],
+        ),
     );
 };
 
@@ -158,13 +201,18 @@ const InvitesSectionNoDeps = Html.component({
     withdrawing: Schema.NullOr(Access.Invite),
     pending: Schema.Boolean,
     problem: Schema.NullOr(Problem),
+    finishedOpen: Schema.Boolean,
+    removing: Schema.Array(Ids.InviteId),
+    clearing: Schema.Boolean,
   }),
   message: Message,
   queries: {
     me: { query: GetMe, args: () => ({}) },
     gates: {
       query: CheckAccess,
-      args: ({ props: { home } }) => ({ checks: [listCheck(home), roleListCheck(home)] }),
+      args: ({ props: { home } }) => ({
+        checks: [listCheck(home), roleListCheck(home), removeCheck(home)],
+      }),
     },
     invites: {
       query: ListInvites,
@@ -210,7 +258,15 @@ const InvitesSectionNoDeps = Html.component({
     units: { queryMany: ListUnits, args: ({ queries }) => unitArgsIn(queries.projects) },
   },
 }).make({
-  init: () => ({ now: null, withdrawing: null, pending: false, problem: null }),
+  init: () => ({
+    now: null,
+    withdrawing: null,
+    pending: false,
+    problem: null,
+    finishedOpen: false,
+    removing: [],
+    clearing: false,
+  }),
   update: {
     Ticked: ($, { now }) => $.evolve({ now }),
     ClickedWithdraw: ($, { invite }) => $.evolve({ withdrawing: invite, problem: null }),
@@ -230,22 +286,64 @@ const InvitesSectionNoDeps = Html.component({
     SucceededWithdraw: ($) =>
       $.evolve({ pending: false, withdrawing: null }).send(
         ToastProvider,
-        notice("success", "Invite withdrawn"),
+        notice("success", "Invite revoked", "Its link no longer works."),
       ),
     FailedWithdraw: ($, { problem }) => $.evolve({ pending: false, problem }),
     ClosedDialog: ($) => $.evolve({ withdrawing: null, problem: null }),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    ToggledFinished: ($, { open }) => $.evolve({ finishedOpen: open }),
+    ClickedRemove: ($, { inviteId }) =>
+      $.model.removing.includes(inviteId)
+        ? $.model
+        : $.evolve({ removing: [...$.model.removing, inviteId] }).run(
+            RemoveInvite.make({ home: $.props.home, inviteId }).pipe(
+              Command.match({
+                onSuccess: () => Message.SettledRemove({ inviteId, problem: null }),
+                onFailure: (error) =>
+                  Message.SettledRemove({ inviteId, problem: problemOf(error) }),
+              }),
+            ),
+          ),
+    SettledRemove: ($, { inviteId, problem }) => {
+      const next = $.evolve({ removing: $.model.removing.filter((each) => each !== inviteId) });
+      return problem === null
+        ? next
+        : next.send(ToastProvider, failureNotice("Could not remove the invite", problem));
+    },
+    ClickedClear: ($) =>
+      $.model.clearing
+        ? $.model
+        : $.evolve({ clearing: true }).run(
+            ClearInvites.make({ home: $.props.home }).pipe(
+              Command.match({
+                onSuccess: ({ removed }) => Message.SucceededClear({ removed }),
+                onFailure: (error) => Message.FailedClear({ problem: problemOf(error) }),
+              }),
+            ),
+          ),
+    SucceededClear: ($, { removed }) =>
+      $.evolve({ clearing: false, finishedOpen: false }).send(
+        ToastProvider,
+        notice("success", `Cleared ${removed} finished invite${removed === 1 ? "" : "s"}`),
+      ),
+    FailedClear: ($, { problem }) =>
+      $.evolve({ clearing: false }).send(
+        ToastProvider,
+        failureNotice("Could not clear the finished invites", problem),
+      ),
   },
   subscriptions: () => [nowStream((now) => Message.Ticked({ now }))],
-  view: (h, { now, withdrawing, pending, problem }) => {
+  view: (h, { now, withdrawing, pending, problem, finishedOpen, removing, clearing }) => {
     const { queries, props } = h;
-    const { scope } = props;
+    const { home, scope } = props;
     const listed = retainedQueryValue(queries.invites);
     const links = visibleInvites(listed?.invites ?? [], scope, now);
+    const open = links.filter((invite) => invite.state === "pending");
+    const finished = links.filter((invite) => invite.state !== "pending");
     const failed = queries.invites._tag === "Failure";
     const roles = retainedQueryValue(queries.roles)?.roles ?? [];
     const choices = scopeChoicesOf(queries.projects, queries.units);
-    const authors = new Map([
+    const names = new Map([
       ...(retainedQueryValue(queries.people)?.people ?? []).map(
         ({ id, username }) => [id, username] as const,
       ),
@@ -254,6 +352,9 @@ const InvitesSectionNoDeps = Html.component({
       ),
     ]);
     const mine = retainedQueryValue(queries.me)?.person.id;
+    const nameOf = (person: Ids.PersonId) =>
+      person === mine ? "you" : (names.get(person) ?? null);
+    const removeGate = gateOf(queries.gates, removeCheck(home));
     const kind = scope === null ? null : PermissionScopes.kindOfScope(scope);
     const title =
       kind === "unit"
@@ -261,6 +362,19 @@ const InvitesSectionNoDeps = Html.component({
         : kind === "project"
           ? "Pending project invites"
           : "Invite links";
+    const row = (invite: Access.Invite) =>
+      InviteRow(h, {
+        invite,
+        roleName: roleNameOf(roles, invite.roleId),
+        author: nameOf(invite.createdBy),
+        usedBy: invite.state === "used" && invite.usedBy !== null ? nameOf(invite.usedBy) : null,
+        choices,
+        gate:
+          invite.state === "pending"
+            ? gateOf(queries.withdrawals, withdrawCheck(invite))
+            : removeGate,
+        removing: removing.includes(invite.id),
+      });
     return h.div.class("contents").children(
       links.length === 0 && !failed
         ? null
@@ -268,30 +382,65 @@ const InvitesSectionNoDeps = Html.component({
             id: h.id("invites"),
             icon: "link",
             title,
-            count: listed === null ? undefined : `${links.length}`,
+            count: listed === null || open.length === 0 ? undefined : `${open.length}`,
+            actions:
+              finished.length === 0 || !removeGate.allowed
+                ? []
+                : [
+                    GatedButton(h, {
+                      key: "clear",
+                      props: {
+                        label: "Clear finished",
+                        icon: "trash",
+                        variant: "ghost",
+                        size: "sm",
+                        gate: removeGate,
+                        loading: clearing,
+                      },
+                      onEmit: { Pressed: () => Message.ClickedClear() },
+                    }),
+                  ],
             children: ReadState(h, {
               result: queries.invites,
               what: "invite links",
               className: "p-4",
               onRetry: Message.ClickedRetry(),
               children: () => [
-                h.ul
-                  .class("divide-y divide-border/60")
-                  .attr("aria-labelledby", h.id("invites"))
-                  .children(
-                    links.map((invite) =>
-                      InviteRow(h, {
-                        invite,
-                        roleName: roleNameOf(roles, invite.roleId),
-                        author:
-                          invite.createdBy === mine
-                            ? "you"
-                            : (authors.get(invite.createdBy) ?? null),
-                        choices,
-                        gate: gateOf(queries.withdrawals, withdrawCheck(invite)),
-                      }),
-                    ),
-                  ),
+                open.length === 0
+                  ? null
+                  : h.ul
+                      .key("pending")
+                      .class("divide-y divide-border/60")
+                      .attr("aria-labelledby", h.id("invites"))
+                      .children(open.map(row)),
+                finished.length === 0
+                  ? null
+                  : h.div
+                      .key("finished")
+                      .class(open.length === 0 ? "" : "border-t border-border/60")
+                      .children(
+                        Disclosure(h, {
+                          key: "finished",
+                          open: finishedOpen,
+                          onToggle: (next) => Message.ToggledFinished({ open: next }),
+                          summary: [
+                            h.span
+                              .class("flex items-baseline gap-2")
+                              .children(
+                                h.span.children("Finished"),
+                                h.span
+                                  .class("text-xs font-normal text-muted-foreground")
+                                  .children(finishedSummary(finished)),
+                              ),
+                          ],
+                          children: [
+                            h.ul
+                              .class("divide-y divide-border/60 border-t border-border/60")
+                              .attr("aria-label", "Finished invites")
+                              .children(finished.map(row)),
+                          ],
+                        }),
+                      ),
               ],
             }),
           }),
@@ -299,7 +448,7 @@ const InvitesSectionNoDeps = Html.component({
         key: "withdraw",
         props: {
           open: withdrawing !== null,
-          title: "Withdraw invite?",
+          title: "Revoke invite?",
           description:
             withdrawing === null
               ? ""
@@ -307,8 +456,8 @@ const InvitesSectionNoDeps = Html.component({
                   withdrawing,
                 )
                   .map((each) => scopePhrase(each, choices))
-                  .join(", ")}. It will stop working immediately.`,
-          confirmLabel: "Withdraw",
+                  .join(", ")}. Nobody can use it after this.`,
+          confirmLabel: "Revoke link",
           pending,
           problem,
         },
@@ -330,6 +479,8 @@ export const InvitesSection = InvitesSectionNoDeps.pipe(
       ListPeople.layerLive,
       CheckAccess.layerLive,
       WithdrawInvite.layerLasting,
+      RemoveInvite.layerLasting,
+      ClearInvites.layerLasting,
     ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
   ),
 );

@@ -326,6 +326,10 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: (ids) => ({ json: { scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID } }),
   },
   "access.withdrawInvite": ADMINISTERS,
+  "access.removeInvite": ADMINISTERS,
+  "access.removeNodeInvite": NODE,
+  "access.clearInvites": ADMINISTERS,
+  "access.clearNodeInvites": NODE,
   "access.listTokens": MINE,
   "access.mintToken": {
     refused: [MEMBER, HUMAN],

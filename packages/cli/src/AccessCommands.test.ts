@@ -195,6 +195,7 @@ const nodeInvite = {
   createdAt: AT,
   expiresAt: AT,
   state: "pending",
+  usedBy: null,
 };
 
 const NODE_INVITES = "/v1/node/invites";
