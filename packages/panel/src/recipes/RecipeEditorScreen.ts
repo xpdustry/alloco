@@ -5,6 +5,7 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetRecipe } from "../api/sharedQueries.ts";
@@ -135,7 +136,7 @@ const DraftNotes = (
       copied.length === 0 ? null : CopiedNotice(h, copied),
     );
 
-export const RecipeEditorScreen = Html.component({
+const RecipeEditorScreenNoDeps = Html.component({
   name: "RecipeEditorScreen",
   props: Schema.Struct({ origin: RecipeOrigin }),
   model: Schema.Struct({
@@ -186,6 +187,7 @@ export const RecipeEditorScreen = Html.component({
     ToggledLeftOut: ($, { open }) => $.evolve({ leftOutOpen: open }),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
+  subscriptions: ({ model }) => expecting([model.saving], () => model.saving),
   view: (h, model) => {
     const { origin } = h.props;
     const { source, drafted, access } = h.queries;
@@ -266,3 +268,5 @@ export const RecipeEditorScreen = Html.component({
     });
   },
 });
+
+export const RecipeEditorScreen = RecipeEditorScreenNoDeps.pipe(withReceipts);

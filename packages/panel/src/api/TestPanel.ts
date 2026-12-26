@@ -30,7 +30,7 @@ const still = Layer.succeed(Screen, {
   frame: Stream.never,
 });
 
-const navigation = Layer.effect(
+export const TestNavigation = Layer.effect(
   Navigation,
   Effect.map(Navigation.make(router), (made) => ({ ...made, links: Stream.never })),
 );
@@ -50,7 +50,7 @@ export const PanelTest = Layer.mergeAll(
   themes,
   installApp,
   Notices.layer,
-  navigation,
+  TestNavigation,
   unsavedLayer,
   Layer.succeed(SidebarKeys, { presses: Stream.never }),
 ).pipe(

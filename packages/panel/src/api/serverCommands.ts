@@ -45,6 +45,7 @@ export class RenameUnit extends UiHttpApi.CommandService<RenameUnit>()("panel/Re
   static readonly layerLasting = lasting(RenameUnit, ({ name }) => ({
     done: `Renamed to ${name}`,
     refused: `Could not rename to ${name}`,
+    receipt: "rename",
   })).pipe(Layer.provide(RenameUnit.layer));
 }
 
@@ -59,6 +60,7 @@ export class DeleteUnit extends UiHttpApi.CommandService<DeleteUnit>()("panel/De
   static readonly layerLasting = lasting(DeleteUnit, ({ name }) => ({
     done: `${name} deleted`,
     refused: `Could not delete ${name}`,
+    receipt: "delete",
   })).pipe(Layer.provide(DeleteUnit.layer));
 }
 
@@ -96,9 +98,10 @@ export class PowerUnit extends Command.Service<PowerUnit>()("panel/PowerUnit", {
           ),
     ),
   );
-  static readonly layerLasting = lasting(PowerUnit, ({ name, verb }) => OUTCOMES[verb](name)).pipe(
-    Layer.provide(PowerUnit.layer),
-  );
+  static readonly layerLasting = lasting(PowerUnit, ({ name, verb }) => ({
+    ...OUTCOMES[verb](name),
+    receipt: "power",
+  })).pipe(Layer.provide(PowerUnit.layer));
 }
 
 export class SendConsoleCommand extends UiHttpApi.CommandService<SendConsoleCommand>()(

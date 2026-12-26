@@ -157,7 +157,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* startNow(paper.id);
           yield* recorded;
           const container = yield* containerOf(paper.id);
-          return { id: paper.id, container, volume: data.id };
+          return { id: paper.id, container, volume: data.id, directory: data.directory };
         }).pipe(boot);
         // A move to a new engine: the files stay, the engine's records do not.
         yield* Effect.gen(function* () {
@@ -168,6 +168,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           const [found] = yield* engine.listVolumes({ [Label.volume]: paper.volume });
           if (found === undefined) return assert.fail("the volume has no engine volume");
           yield* engine.removeVolume(found.name);
+          yield* (yield* FakeHostControl).addFile(`${paper.directory}/world.dat`);
         }).pipe(Effect.provide(outside));
         yield* Effect.gen(function* () {
           const starts = yield* startsOf;

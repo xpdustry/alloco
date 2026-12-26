@@ -13,6 +13,7 @@ import { followOperation, stopOperation } from "./fileOperationFollower.ts";
 import { joinPath, nameOf, parentOf } from "./filePaths.ts";
 import {
   CANCELLED,
+  LOOK_FIRST,
   explain,
   FileProblem,
   fileProblem,
@@ -122,7 +123,7 @@ export class MoveFiles extends Command.Service<MoveFiles>()("panel/MoveFiles", {
       const client = yield* FilesClient;
       const transfers = yield* FileTransfers;
       return ({ unitId, moves }) =>
-        transfers.run({ unitId, label: "Moving", cancellable: false }, (report) =>
+        transfers.run({ unitId, label: "Moving" }, (report) =>
           changeEach(moves, {
             report,
             pathOf: ({ from }) => from,
@@ -192,7 +193,7 @@ export class DeleteFiles extends Command.Service<DeleteFiles>()("panel/DeleteFil
       const client = yield* FilesClient;
       const transfers = yield* FileTransfers;
       return ({ unitId, folder, entries }) =>
-        transfers.run({ unitId, label: "Deleting", cancellable: false }, (report) =>
+        transfers.run({ unitId, label: "Deleting" }, (report) =>
           Effect.gen(function* () {
             const listing = yield* client.files
               .listFiles({ params: { unitId }, query: { path: folder } })
@@ -244,13 +245,11 @@ export class ExtractArchive extends Command.Service<ExtractArchive>()("panel/Ext
       const client = yield* FilesClient;
       const transfers = yield* FileTransfers;
       return ({ unitId, ...payload }) =>
-        transfers.run(
-          { unitId, label: `Extracting ${nameOf(payload.archive)}`, cancellable: false },
-          () =>
-            client.files.extractArchive({ params: { unitId }, payload }).pipe(
-              Effect.mapError(fileProblemOf),
-              Effect.flatMap(({ operationId }) => followOperation(client, operationId)),
-            ),
+        transfers.run({ unitId, label: `Extracting ${nameOf(payload.archive)}` }, () =>
+          client.files.extractArchive({ params: { unitId }, payload }).pipe(
+            Effect.mapError(fileProblemOf),
+            Effect.flatMap(({ operationId }) => followOperation(client, operationId)),
+          ),
         );
     }),
   );
@@ -265,9 +264,14 @@ const sourcesLabel = (paths: ReadonlyArray<string>) => {
   return only !== undefined && others.length === 0 ? nameOf(only) : `${paths.length} items`;
 };
 
+const UNSURE = fileProblem("It is unclear whether the archive was created", LOOK_FIRST, {
+  unconfirmed: true,
+});
+
 export class CompressFiles extends Command.Service<CompressFiles>()("panel/CompressFiles", {
   args: { ...UnitRef, ...Files.ArchiveCompress.fields },
-  success: Schema.Void,
+  /** Whether it was asked to stop, and had the archive in place first. */
+  success: Schema.Boolean,
   error: FileProblem,
   invalidates: relistsFolders,
 }) {
@@ -277,7 +281,7 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
       const transfers = yield* FileTransfers;
       return ({ unitId, ...payload }) => {
         const label = `Compressing ${sourcesLabel(payload.sources)} into ${nameOf(payload.archive)}`;
-        return transfers.run({ unitId, label, cancellable: true }, (report) =>
+        return transfers.run({ unitId, label, unsure: UNSURE }, (report, cancel) =>
           Effect.gen(function* () {
             const { operationId } = yield* client.files
               .compressArchive({ params: { unitId }, payload })
@@ -286,8 +290,16 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
               progress === undefined
                 ? Effect.void
                 : report(label, progress.total === 0 ? null : progress.done / progress.total),
-            ).pipe(Effect.onInterrupt(() => stopOperation(client, operationId)));
+            ).pipe(
+              Effect.raceFirst(
+                cancel.asked.pipe(
+                  Effect.andThen(stopOperation(client, operationId)),
+                  Effect.andThen(Effect.never),
+                ),
+              ),
+            );
             yield* transfers.announce(unitId, [payload.archive]);
+            return yield* cancel.isAsked;
           }),
         );
       };
