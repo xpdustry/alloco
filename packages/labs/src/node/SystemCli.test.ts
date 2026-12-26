@@ -143,13 +143,35 @@ describe("alloco recover", () => {
         Effect.andThen(holdingLock(dataDir), alloco(argv, "s3cret\n")),
       );
       assert.strictEqual(held.code, 1);
-      assert.include(held.err, "Stop it before recovering");
+      assert.include(held.err, "Stop it first");
       yield* TestRecovery.yields(TestRecovery.sessionsOpen(dataDir), 2);
       yield* expect(2, argv, "\n");
       const done = yield* expect(0, [...argv, "--json"], "s3cret\n");
       assert.include(done.out, '"sessionsRevoked": 2');
       yield* TestRecovery.yields(TestRecovery.sessionsOpen(dataDir), 0);
     }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), BunServices.layer])),
+  );
+
+  it.effect.each(["store.lock", "updater.lock"])(
+    "node clear starts no engine while %s is held",
+    (lock) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const host = yield* Host;
+        const dataDir = yield* fs.makeTempDirectoryScoped();
+        const engine = `${dataDir}/engine`;
+        yield* host.acquireStoreLock(`${dataDir}/${lock}`);
+        const argv = ["node", "clear", "--data-dir", dataDir, "--installation", "ins_1"];
+        const { code, err } = yield* ran(
+          Cli.run([...argv, "--socket", `${dataDir}/containerd.sock`]),
+          undefined,
+          { ALLOCO_ENGINE_DIR: engine, ALLOCO_STATE_DIR: engine },
+        );
+        assert.strictEqual(code, 1);
+        assert.include(err, `using ${dataDir}/${lock}`);
+        const started = yield* fs.exists(engine);
+        assert.isFalse(started);
+      }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), BunServices.layer])),
   );
 
   it.effect("restore-db restores a backup by id and refuses one whose checksum is off", () =>
