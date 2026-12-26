@@ -257,32 +257,37 @@ describe("Driver", () => {
       }),
   );
 
-  it.effect("gives Deadline from the state's time on, whatever is answered after it", () =>
+  it.effect("takes the answer of a look that began before the deadline and ended after it", () =>
     Effect.gen(function* () {
-      // The driver is made at a time of its own: its clock goes on from there.
-      yield* TestClock.adjust(200);
-      let asked = 0;
-      const { driver } = yield* latch(() => {
-        asked += 1;
-        return Effect.as(Effect.sleep("5 seconds"), { _tag: "Open" });
-      });
+      const { driver } = yield* latch(() => Effect.as(Effect.sleep("5 seconds"), { _tag: "Open" }));
       yield* driver.start(ID, { tries: 0, until: 1000 });
-      const slow = yield* Effect.forkChild(driver.step(ID));
-      yield* TestClock.adjust(700);
-      assert.isUndefined(slow.pollUnsafe());
-      yield* TestClock.adjust(100);
-      assert.isDefined(slow.pollUnsafe());
-      const moved = yield* Fiber.join(slow);
+      yield* TestClock.adjust(999);
+      const last = yield* Effect.forkChild(driver.step(ID));
+      yield* TestClock.adjust("5 seconds");
+      const moved = yield* Fiber.join(last);
       assert.deepStrictEqual(
-        [moved._tag, "event" in moved && moved.event, "state" in moved && moved.state._tag],
-        ["Moved", "Deadline", "Waiting"],
+        ["event" in moved && moved.event, "state" in moved && moved.state._tag],
+        ["Open", "Opened"],
       );
+    }),
+  );
 
-      const passed = yield* latch(open);
-      yield* passed.driver.start(ID, { tries: 0, until: 500 });
-      const over = yield* passed.driver.step(ID);
-      assert.strictEqual("event" in over && over.event, "Deadline");
-      assert.deepStrictEqual([asked, passed.tickets.length], [1, 0]);
+  it.effect("gives Deadline to a step that begins at the deadline, and asks nothing", () =>
+    Effect.gen(function* () {
+      const { driver, tickets } = yield* latch(() => shut());
+      yield* driver.start(ID, { tries: 0, until: 1000 });
+      const before = yield* driver.step(ID);
+      yield* TestClock.adjust(1000);
+      const over = yield* driver.step(ID);
+      assert.deepStrictEqual(
+        [
+          "event" in before && before.event,
+          "event" in over && over.event,
+          "state" in over && over.state._tag,
+          tickets.length,
+        ],
+        ["Shut", "Deadline", "Waiting", 1],
+      );
     }),
   );
 

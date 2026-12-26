@@ -41,6 +41,7 @@ const work = (good: boolean) => ({
   Starting: () =>
     Effect.succeed(good ? started : ({ _tag: "Refused", reason: "the image is broken" } as const)),
   Awaiting: () => Effect.succeed(ready),
+  Judging: () => Effect.succeed(ready),
   Settling: () => Effect.succeed({ _tag: "Stayed" } as const),
   Accepted: () => Effect.succeed({ _tag: "Kept" } as const),
   Clearing: () => Effect.succeed({ _tag: "Dropped" } as const),
@@ -155,28 +156,49 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
       }).pipe(Effect.scoped),
     );
 
-    it.effect("starts over an update that ended, and refuses another one until then", () =>
+    it.effect("goes on with an unfinished update to the same release, and refuses any other", () =>
       Effect.gen(function* () {
-        const { driver, walk, file } = yield* setup();
-        const other = { ...initial, updateId: "u2" };
+        const { driver } = yield* setup();
         yield* begin(driver, ID, initial);
-        const again = yield* begin(driver, ID, { ...initial, startedAt: 99 });
-        assert.deepStrictEqual([again._tag, again.startedAt], ["HandingOver", initial.startedAt]);
-        const unfinished = yield* Effect.flip(begin(driver, ID, other));
-        assert.include(unfinished.message, "Update u1 to 2 has not ended");
-        const retargeted = { ...initial, to: { ...initial.to, digest: "sha256:three" } };
-        const target = yield* Effect.flip(begin(driver, ID, retargeted));
-        assert.include(target.message, "is already the update to 2");
-
-        yield* walk(() => Effect.void);
-        const done = yield* begin(driver, ID, initial);
-        assert.strictEqual(done._tag, "Done");
-        const next = yield* begin(driver, ID, other);
-        assert.deepStrictEqual([next._tag, next.updateId], ["HandingOver", "u2"]);
-        const stored = yield* file("json");
-        assert.include(stored, `"updateId":"u2"`);
-        assert.include(stored, `"stage":"running"`);
+        // Under another ID too: what counts is what it puts on the node.
+        const again = yield* begin(driver, ID, { ...initial, updateId: "u2", startedAt: 99 });
+        assert.deepStrictEqual(
+          [again._tag, again.updateId, again.startedAt],
+          ["HandingOver", "u1", initial.startedAt],
+        );
+        const others = [
+          { ...initial, to: { ...initial.to, image: "alloco:3" } },
+          { ...initial, to: { ...initial.to, version: "3" } },
+          { ...initial, to: { ...initial.to, digest: "sha256:three" } },
+          { ...initial, to: { ...initial.to, gatewayImage: "gateway:3" } },
+          { ...initial, to: { ...initial.to, builderImage: "builder:3" } },
+          { ...initial, kind: "restart" as const },
+        ];
+        for (const other of others) {
+          const refused = yield* Effect.flip(begin(driver, ID, other));
+          assert.include(refused.message, "Update u1 to 2 has not ended");
+        }
+        const state = yield* driver.read(ID);
+        assert.deepStrictEqual([state._tag, state.to], ["HandingOver", initial.to]);
       }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "answers the ID of an update that ended with it, and starts over it under another",
+      () =>
+        Effect.gen(function* () {
+          const { driver, walk, file } = yield* setup();
+          yield* begin(driver, ID, initial);
+          yield* walk(() => Effect.void);
+          const other = { ...initial.to, version: "3" };
+          const done = yield* begin(driver, ID, { ...initial, to: other });
+          assert.deepStrictEqual([done._tag, done.to.version], ["Done", "2"]);
+          const next = yield* begin(driver, ID, { ...initial, updateId: "u2" });
+          assert.deepStrictEqual([next._tag, next.updateId], ["HandingOver", "u2"]);
+          const stored = yield* file("json");
+          assert.include(stored, `"updateId":"u2"`);
+          assert.include(stored, `"stage":"running"`);
+        }).pipe(Effect.scoped),
     );
 
     it.effect("leaves an update of a release without the machine alone until it has ended", () =>
@@ -199,11 +221,42 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
         assert.include(said, "update u0 to 2, which a release before this one started");
         const kept = yield* UpdateRecord.read(dir);
         assert.deepStrictEqual(Option.getOrThrow(kept), legacy);
-
-        yield* UpdateRecord.write(dir, { ...legacy, stage: "rolled_back" });
-        const state = yield* begin(driver, ID, initial);
-        assert.strictEqual(state._tag, "HandingOver");
       }).pipe(Effect.scoped),
+    );
+
+    it.effect.each(["rolled_back", "done"] as const)(
+      "takes an update that ended as %s in a release without the machine for one that ended",
+      (stage) =>
+        Effect.gen(function* () {
+          const { dir, driver, file } = yield* setup();
+          const legacy: UpdateRecord.UpdateRecord = {
+            updateId: "u0",
+            stage,
+            from: initial.from,
+            to: initial.to,
+            imageId: initial.imageId,
+            settingsFile: initial.settingsFile,
+            backup: { database: "d", settings: "s" },
+            failure: stage === "done" ? null : "it did not start",
+            startedAt: 0,
+            updatedAt: 10,
+          };
+          yield* UpdateRecord.write(dir, legacy);
+          const before = yield* file("json");
+          // The same ID again, also for another release: the update that ran under it is the answer.
+          const other = { ...initial.to, version: "3" };
+          const same = yield* begin(driver, ID, { ...initial, updateId: "u0", to: other });
+          assert.deepStrictEqual(
+            [same._tag, same.updateId, same.to.version, "failure" in same && same.failure],
+            stage === "done"
+              ? ["Done", "u0", "2", false]
+              : ["RolledBack", "u0", "2", legacy.failure],
+          );
+          const after = yield* file("json");
+          assert.strictEqual(after, before);
+          const state = yield* begin(driver, ID, initial);
+          assert.deepStrictEqual([state._tag, state.updateId], ["HandingOver", "u1"]);
+        }).pipe(Effect.scoped),
     );
 
     it.effect("refuses a record longer than it is read, before it replaces the one there", () =>

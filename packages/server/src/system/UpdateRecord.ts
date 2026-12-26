@@ -88,6 +88,25 @@ export type UpdateRecord = typeof UpdateRecord.Type;
 
 export const isFinal = (stage: Stage) => stage === "done" || stage === "rolled_back";
 
+/** Whether `target` is what `record` puts on the node: the same release, in the same way. */
+export const sameTarget = (
+  record: Pick<UpdateRecord, "kind" | "to">,
+  target: {
+    readonly image: string;
+    readonly version: string;
+    readonly digest: string;
+    readonly gatewayImage?: string | undefined;
+    readonly builderImage?: string | undefined;
+    readonly restart?: boolean | undefined;
+  },
+) =>
+  (record.kind === "restart") === (target.restart === true) &&
+  record.to.image === target.image &&
+  record.to.version === target.version &&
+  record.to.digest === target.digest &&
+  record.to.gatewayImage === target.gatewayImage &&
+  record.to.builderImage === target.builderImage;
+
 export type Role = "candidate" | "previous";
 
 /**

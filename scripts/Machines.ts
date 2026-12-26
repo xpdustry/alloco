@@ -22,10 +22,7 @@ interface Entry {
 export const machines: ReadonlyArray<Entry> = [
   {
     machine: Updater,
-    table: TestPlanner.check(Updater, {
-      initial: TestUpdaterMachine.initial,
-      events: TestUpdaterMachine.events,
-    }),
+    table: TestPlanner.check(Updater, { initial: TestUpdaterMachine.initial }),
     world: TestUpdaterMachine.explore(TestUpdaterMachine.sound, 1),
   },
 ];

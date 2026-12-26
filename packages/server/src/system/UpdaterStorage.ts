@@ -53,6 +53,33 @@ class UpdateRecordRefused extends Schema.TaggedError<UpdateRecordRefused>()("Upd
   }
 }
 
+/**
+ * A settled update of a release before the machine, as the machine that ended there: the update
+ * that ran under its ID is still the answer to that ID. Its write is named after the record, so
+ * the next update replaces this one and no other. That release did not record the times it gave
+ * the update. A state that has ended does not use them.
+ */
+const ended = (legacy: UpdateRecord.UpdateRecord): Driver.Stored => {
+  const { stage, backup, failure, updatedAt, deadlineSeconds, ...update } = legacy;
+  const times = {
+    deadlineSeconds: deadlineSeconds ?? 0,
+    settleSeconds: 0,
+    copySeconds: 0,
+    engineSeconds: 0,
+  };
+  return {
+    revision: 0,
+    write: `${stage}.${update.updateId}.${updatedAt}`,
+    holder: 0,
+    owner: "",
+    moves: 0,
+    state:
+      stage === "done"
+        ? { _tag: "Done", ...update, ...times, backup }
+        : { _tag: "RolledBack", ...update, ...times, backup, failure: failure ?? "" },
+  };
+};
+
 /** Another writer holds the lock for the time of one write: a few tries outlast it. */
 const waiting = {
   schedule: Schedule.spaced("20 millis"),
@@ -71,7 +98,7 @@ export const make = Effect.fnUntraced(function* (dir: string) {
 
   /**
    * The file as it is, and the machine's record in it. A file without one is of a release before
-   * the machine: once its update is settled nothing is in the way, until then it is not ours.
+   * the machine: its update has ended once it is settled, until then it is not ours.
    */
   const stored = Effect.fnUntraced(function* () {
     const found = yield* text(`${ID}.json`);
@@ -79,7 +106,7 @@ export const make = Effect.fnUntraced(function* (dir: string) {
     const { machine, ...legacy } = yield* decodeFile(found.value);
     if (machine !== undefined) return { content: found.value, machine };
     const settled = yield* Effect.provideService(UpdateRecord.isSettled(dir, legacy), Host, host);
-    if (settled) return undefined;
+    if (settled) return { content: found.value, machine: ended(legacy) };
     return yield* UpdateRecordRefused.make({
       path,
       why: "legacy",

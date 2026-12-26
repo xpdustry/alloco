@@ -9,6 +9,12 @@ describe("UpdaterMachine", () => {
   it.effect("ends done or rolled back whatever two things go wrong", () => explore(sound, 2), LONG);
 
   it.effect(
+    "rolls back no version that got ready late, whatever two things go wrong and however late the updater starts again",
+    () => explore({ ...sound, candidate: "slow", restart: "late" }, 2),
+    LONG,
+  );
+
+  it.effect(
     "ends rolled back whatever two things go wrong with a version that cannot start",
     () => explore({ ...sound, candidate: "broken" }, 2),
     LONG,
