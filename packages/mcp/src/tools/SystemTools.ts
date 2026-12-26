@@ -1,4 +1,12 @@
-import { Alerts, Catalog, Gateway, Ids, NodeStatusSnapshot, System } from "@alloco/contract";
+import {
+  Alerts,
+  Backups,
+  Catalog,
+  Gateway,
+  Ids,
+  NodeStatusSnapshot,
+  System,
+} from "@alloco/contract";
 import { Toolkit } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -10,6 +18,9 @@ import {
   PlaceParams,
   READS,
   type V1,
+  WAITS,
+  awaitable,
+  awaited,
   bare,
   call,
   change,
@@ -17,6 +28,7 @@ import {
   limitUpTo,
   needsNode,
   placeOf,
+  started,
   tool,
   writes,
 } from "./ToolHelpers.ts";
@@ -45,6 +57,11 @@ export const definitions = [
     description: `Replace node-wide Git build resource limits. Send all fields with the \`revision\` from alloco_system_builds_get. ${needsNode("node.recipes")}`,
     parameters: Schema.Struct(System.RevisedBuildSettings.fields),
     success: changed(System.RevisedBuildSettings),
+  }),
+  tool("alloco_system_builds_clear_cache", CHANGES, {
+    description: `Empty every project's build cache to free disk space. It starts once no build runs, and new builds wait for it. The next build of each project is slower. Servers and their images are not affected. Returns \`operationId\`. ${WAITS} ${needsNode("node.recipes")}`,
+    parameters: awaitable({}),
+    success: started(Backups.OperationAccepted),
   }),
   bare("alloco_system_domains_get", READS, {
     description: `Get the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` alloco_system_domains_set takes. ${needsNode("node.settings")}`,
@@ -127,6 +144,8 @@ export const handlers = (api: V1) =>
       ),
     alloco_system_builds_get: () => call(api.system.getBuildSettings()),
     alloco_system_builds_set: (payload) => change(api.system.updateBuildSettings({ payload })),
+    alloco_system_builds_clear_cache: ({ waitMs }) =>
+      awaited(api, waitMs, api.system.clearBuildCache()),
     alloco_system_domains_get: () => call(api.gateway.getDomainSettings()),
     alloco_system_domains_set: (payload) => change(api.gateway.updateDomainSettings({ payload })),
     alloco_alerts_list: ({ state, limit, orgId, projectId, unitId, node, ...query }) =>

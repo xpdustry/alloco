@@ -286,6 +286,10 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "system.readSystemLogs": { cli: "system logs", mcp: NODE },
   "system.getBuildSettings": { cli: "build settings get", mcp: "alloco_system_builds_get" },
   "system.updateBuildSettings": { cli: "build settings set", mcp: "alloco_system_builds_set" },
+  "system.clearBuildCache": {
+    cli: "build clear-cache",
+    mcp: "alloco_system_builds_clear_cache",
+  },
   "system.getStartSettings": { cli: "system starts get", mcp: "alloco_system_starts_get" },
   "system.updateStartSettings": { cli: "system starts set", mcp: "alloco_system_starts_set" },
   "system.getDockerHubCredential": { cli: "system docker-hub get", mcp: NODE },

@@ -11,6 +11,7 @@ import * as Redacted from "effect/Redacted";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import { appendNodeHistory, Users } from "#access/PeopleService.ts";
+import { Builds } from "#builds/BuildService.ts";
 import * as BuildSettings from "#builds/BuildSettings.ts";
 import * as Registries from "#catalog/Registries.ts";
 import { CaddyContainer } from "#domains/CaddyContainer.ts";
@@ -42,6 +43,7 @@ export const layer = HttpApiBuilder.group(
     const caddyContainer = yield* CaddyContainer;
     const caddySync = yield* CaddySync;
     const build = yield* NodeBuild;
+    const builds = yield* Builds;
     const logs = yield* SystemLogs;
     const updates = yield* SelfUpdate;
     const reconciler = yield* UnitReconciler;
@@ -171,6 +173,13 @@ export const layer = HttpApiBuilder.group(
               Effect.flatMap((now) => BuildSettings.write(payload, now)),
               Effect.map((saved) => ({ result: saved })),
             ),
+          ),
+        ),
+      )
+      .handle("clearBuildCache", () =>
+        asCaller((principal) =>
+          problems(builds.clearCache(principal)).pipe(
+            Effect.map((operationId) => ({ operationId })),
           ),
         ),
       )

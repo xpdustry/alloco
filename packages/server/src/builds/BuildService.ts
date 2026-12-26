@@ -1,4 +1,4 @@
-import { Access, type Builds as Wire, Ids } from "@alloco/contract";
+import { Access, type Builds as Wire, Ids, OperationSteps } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -70,6 +70,9 @@ interface Shape {
     actor: PrincipalLoader.Actor,
     operation: Ids.OperationId,
   ) => Effect.Effect<void, Invalid | Conflict | SqlError.SqlError, Tx>;
+  readonly clearCache: (
+    principal: PrincipalLoader.Principal,
+  ) => Effect.Effect<Ids.OperationId, RunFailure<OperationBusy> | StoreFailure>;
   /** Requests cancellation of an active build (killing its worker or abandoning a `needs_attention` op); no-op if already finished. */
   readonly cancel: (
     principal: PrincipalLoader.Principal,
@@ -221,12 +224,36 @@ const make = Effect.gen(function* () {
         yield* BuildArgs.insert(secrets, owner.organisation_id, build, args);
       });
 
+  const clearCache: Shape["clearCache"] = (principal) =>
+    operationRunner.submit(
+      principal,
+      "system.builds.update",
+      {},
+      {
+        kind: OperationSteps.BUILD.clearCache,
+        scope: "node",
+        steps: [{ tag: OperationSteps.BUILD.clearCache, input: {} }],
+        history: { verb: "system.buildCache.cleared", detail: {} },
+      },
+    );
+
+  const afterClearing = Effect.fn("Builds.afterClearing")(function* (busy: OperationBusy) {
+    for (const id of busy.operations ?? []) {
+      const holder = yield* readDb.read(Journal.readOperation(id));
+      if (!Option.exists(holder, ({ kind }) => kind === OperationSteps.BUILD.clearCache))
+        return yield* busy;
+      yield* operationRunner
+        .awaitOperation(id)
+        .pipe(Effect.catchTags({ NotFound: () => Effect.void }));
+    }
+  });
+
   const create: Shape["create"] = Effect.fn("Builds.create")(
     function* (principal, project, source) {
       yield* Effect.ignore(buildKit.usable);
       const limits = yield* readDb.read(BuildSettings.read);
       const build = yield* Ids.make("bld");
-      return yield* operationRunner
+      const submitted = operationRunner
         .submit(
           principal,
           "build.create",
@@ -246,6 +273,11 @@ const make = Effect.gen(function* () {
           },
         )
         .pipe(Effect.map((operationId): Wire.BuildAccepted => ({ operationId, buildId: build })));
+      return yield* submitted.pipe(
+        Effect.catchTags({
+          OperationBusy: (busy) => Effect.andThen(afterClearing(busy), submitted),
+        }),
+      );
     },
     Effect.catchTags({
       OperationBusy: () =>
@@ -344,6 +376,7 @@ const make = Effect.gen(function* () {
     get,
     create,
     record: recordBuild,
+    clearCache,
     cancel,
     log,
   });

@@ -50,6 +50,7 @@ export const BUILD = {
   fetch: "build.fetch",
   build: "build.buildkit",
   cleanup: "build.cleanup",
+  clearCache: "build.clearCache",
 } as const;
 
 type Values<T extends Readonly<Record<string, string>>> = T[keyof T];

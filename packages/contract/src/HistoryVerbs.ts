@@ -59,6 +59,7 @@ export type Verb =
   | "system.backup.deleted"
   | "system.update.started"
   | "system.restart.started"
+  | "system.buildCache.cleared"
   | "system.settings.changed"
   | "system.masterKey.exported"
   | "system.masterKey.confirmed"
@@ -146,7 +147,13 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "secret.revealed",
   ],
   commands: ["unit.console.sent", "unit.exec", "unit.forward"],
-  storage: ["system.backup.created", "system.backup.deleted", "volume.export", "volume.import"],
+  storage: [
+    "system.buildCache.cleared",
+    "system.backup.created",
+    "system.backup.deleted",
+    "volume.export",
+    "volume.import",
+  ],
   system: [
     "system.update.started",
     "system.restart.started",

@@ -2,6 +2,7 @@ import { Bytes, type Catalog } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
 import { DataSize } from "../ui/DataSize.ts";
+import { ClearBuildCacheButton } from "./ClearBuildCacheButton.ts";
 import { VolumeLinks } from "./HealthVolumes.ts";
 
 const USES = [
@@ -47,6 +48,7 @@ export const HealthStorage = <M>(h: Html.H<M>, storage: Catalog.HealthStorage) =
         ),
         storage.otherBytes === null ? h.li.key("rest").children("Some sizes are not known") : null,
       ),
+    ClearBuildCacheButton(h, { key: "cache", props: { bytes: storage.buildCacheBytes ?? 0 } }),
     h.ul
       .class("divide-y divide-border/60")
       .attr("aria-label", "Largest volumes")

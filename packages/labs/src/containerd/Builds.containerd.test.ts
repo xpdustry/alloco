@@ -2,6 +2,7 @@ import type { Ids } from "@alloco/contract";
 import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
+import { BuildDisks } from "@alloco/server/builds/BuildDisks.ts";
 import { BuildKit, imageTag } from "@alloco/server/builds/BuildKit.ts";
 import { Builds } from "@alloco/server/builds/BuildService.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
@@ -19,6 +20,14 @@ import * as Lab from "./Lab.ts";
 
 const SOURCE = { repository: `https://${BuildGit.HOST}:${BuildGit.PORT}/app.git`, ref: "v1" };
 const LAB_SECRET = "lab-s3cret-value";
+const APP = {
+  ...SOURCE,
+  args: {
+    LAB_VERSION: { value: "1" },
+    LAB_TOKEN: { value: LAB_SECRET, secret: true },
+    LAB_ONE: { value: "1", secret: true },
+  },
+};
 
 const DOCKERFILE = `${BuildGit.BASE}
 ARG LAB_VERSION
@@ -102,14 +111,7 @@ layer(Lab.platform, { excludeTestServices: true })(
               method: "POST",
               cookie: scene.cookie,
               // A secret "1" masks every 1 in the log, and the build still reports its image.
-              json: {
-                ...SOURCE,
-                args: {
-                  LAB_VERSION: { value: "1" },
-                  LAB_TOKEN: { value: LAB_SECRET, secret: true },
-                  LAB_ONE: { value: "1", secret: true },
-                },
-              },
+              json: APP,
             });
             assert.strictEqual(sent.status, 202, canonicalJson(sent.json));
             const { operationId } = yield* decodeAccepted(sent.json);
@@ -175,6 +177,65 @@ layer(Lab.platform, { excludeTestServices: true })(
               Lab.exec(container.id, ["nc", "-w", "2", "127.0.0.1", "8080"]),
             );
             assert.strictEqual(reply, "alloco");
+
+            const disks = yield* BuildDisks;
+            const cacheDir = disks.cacheOf(scene.project.id);
+            const measured = Effect.gen(function* () {
+              const du = yield* Lab.host("sh", ["-c", `du -sb ${cacheDir} 2>/dev/null || true`]);
+              const quota = yield* disks.cacheBytes;
+              return { quota: Option.getOrNull(quota), du: du.trim() };
+            });
+            const operationRunner = yield* OperationRunner;
+            const active = yield* builds.create(scene.admin, scene.project.id, {
+              ...SOURCE,
+              ref: "main",
+            });
+            yield* Lab.eventually(
+              engine
+                .listContainers({ [Label.operation]: active.operationId, [Label.step]: "2" })
+                .pipe(
+                  Effect.flatMap((found) =>
+                    Effect.fromOption(
+                      Option.fromNullishOr(found.find(({ state }) => state === "running")),
+                    ),
+                  ),
+                ),
+            );
+            const before = yield* measured;
+            const clearing = yield* builds.clearCache(scene.admin);
+            const db = yield* ReadDb;
+            yield* Lab.eventually(
+              Effect.flatMap(
+                db.read(
+                  ReadSql.use(
+                    (sql) => sql`
+                      SELECT 1 FROM operation_step
+                      WHERE operation_id = ${clearing} AND state = 'running'
+                    `,
+                  ),
+                ),
+                (rows) => Effect.fromOption(Option.fromNullishOr(rows[0])),
+              ),
+            );
+            const during = yield* measured;
+            assert.notStrictEqual(during.du, "", "the cache stays under a running build");
+            yield* builds.cancel(scene.admin, active.buildId);
+            const cleared = yield* operationRunner.awaitOperation(clearing);
+            assert.strictEqual(cleared.state, "done", cleared.error ?? "");
+            const after = yield* measured;
+            assert.strictEqual(after.du, "");
+            assert.include([0, null], after.quota);
+            const server = yield* engine.inspectContainer(container.id);
+            assert.strictEqual(server.state.running, true);
+            assert.strictEqual(server.image, build.imageId);
+            const again = yield* builds.create(scene.admin, scene.project.id, APP);
+            const rebuilt = yield* operationRunner.awaitOperation(again.operationId);
+            assert.strictEqual(rebuilt.state, "done", rebuilt.error ?? "");
+            const refilled = yield* measured;
+            yield* fs.writeFileString(
+              `${dir}/clear-cache-evidence.json`,
+              canonicalJson({ before, during, after, refilled }),
+            );
             yield* Lab.noLockOrderViolations;
             return build.id;
           }),

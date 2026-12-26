@@ -189,6 +189,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "system.viewAsPerson": ACTS,
   "system.revokePersonSessions": ACTS,
   "system.updateBuildSettings": REVISION,
+  "system.clearBuildCache": ACTS,
   "system.updateStartSettings": REVISION,
   "system.updateNodeSettings": REVISION,
   "system.updateDockerHubCredential": REVISION,

@@ -594,6 +594,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: body({ revision: 1, username: null }),
   },
   "system.getBuildSettings": NODE,
+  "system.clearBuildCache": NODE,
   "system.updateBuildSettings": {
     ...NODE,
     request: body({

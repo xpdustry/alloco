@@ -205,6 +205,7 @@ const COMMANDS: Readonly<Record<string, ReadonlyArray<Run>>> = {
       answer: always({ status: 202, json: { operationId: OPERATION, buildId: BUILD } }),
     },
   ],
+  "system.clearBuildCache": [{ argv: ["build", "clear-cache"], answer: always(ACCEPTED) }],
   "builds.cancelBuild": [
     { argv: ["build", "cancel", BUILD], answer: always({ status: 200, json: buildJson() }) },
   ],

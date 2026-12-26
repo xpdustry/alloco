@@ -102,7 +102,9 @@ const zone = (
       ),
     ),
     Layer.provideMerge(
-      BuildSteps.layer({ workerImage: WORKER, cancelPoll }).pipe(Layer.provide(registries)),
+      BuildSteps.layer({ workerImage: WORKER, cancelPoll, checkHealth: Effect.void }).pipe(
+        Layer.provide(registries),
+      ),
     ),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(QuotaGuard.settled(true)),

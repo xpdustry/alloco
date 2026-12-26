@@ -150,7 +150,9 @@ const zone = (directory: string, options: Options) => {
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir: VOLUMES, backupsDir })),
     Layer.provideMerge(
-      BuildSteps.layer({ workerImage: WORKER }).pipe(Layer.provide(RegistryAuths.layer)),
+      BuildSteps.layer({ workerImage: WORKER, checkHealth: Effect.void }).pipe(
+        Layer.provide(RegistryAuths.layer),
+      ),
     ),
     Layer.provideMerge(UnitSteps.layer),
     Layer.provideMerge(UnitContainers.layer),
