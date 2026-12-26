@@ -12,7 +12,7 @@
         "@types/node": "26.6.6",
         "effect": "4.2.2",
         "fallow": "3.39.0",
-        "ox-mutator": "https://codeload.github.com/xpdustry/ox-mutator/tar.gz/0c3c400819b05121d1d79639f33fada6f8a80461",
+        "ox-mutator": "https://codeload.github.com/xpdustry/ox-mutator/tar.gz/b4993fc04cf7d02d7ab4fe437a97c23468e64b15",
         "oxfmt": "0.79.0",
         "oxlint": "1.98.0",
         "tsrs": "7.1.0",
@@ -785,7 +785,7 @@
 
     "obug": ["obug@3.0.0", "", {}, "sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw=="],
 
-    "ox-mutator": ["ox-mutator@https://codeload.github.com/xpdustry/ox-mutator/tar.gz/0c3c400819b05121d1d79639f33fada6f8a80461", { "dependencies": { "cross-spawn": "8.0.0", "oxc-parser": "0.163.0", "pathe": "2.0.3", "picomatch": "4.0.7", "tinyglobby": "0.2.17" }, "peerDependencies": { "vitest": ">=4.1.0" }, "hasInstallScript": true, "bin": { "ox-mutator": "./bin/ox-mutator.js" } }, "sha512-bCprmGXq17T7wv5hN/Jj+I2L5/B5M5nc081AOsMpv71Wf8UVacqmcnPxlY47hurWoRmw/BrzJSIqgdF2pXSWHg=="],
+    "ox-mutator": ["ox-mutator@https://codeload.github.com/xpdustry/ox-mutator/tar.gz/b4993fc04cf7d02d7ab4fe437a97c23468e64b15", { "dependencies": { "cross-spawn": "8.0.0", "oxc-parser": "0.163.0", "pathe": "2.0.3", "picomatch": "4.0.7", "tinyglobby": "0.2.17" }, "peerDependencies": { "vitest": ">=4.1.0" }, "hasInstallScript": true, "bin": { "ox-mutator": "./bin/ox-mutator.js" } }, "sha512-p8NS5ZNBuV7XMuwngYGmulaJZz0YzF5AABDLyIoJzIbwuGj72C0o1osLN1sA7fbScqt6qnuU9JwdIFwVDcpDvw=="],
 
     "oxc-parser": ["oxc-parser@0.163.0", "", { "dependencies": { "@oxc-project/types": "^0.163.0" }, "optionalDependencies": { "@oxc-parser/binding-android-arm-eabi": "0.163.0", "@oxc-parser/binding-android-arm64": "0.163.0", "@oxc-parser/binding-darwin-arm64": "0.163.0", "@oxc-parser/binding-darwin-x64": "0.163.0", "@oxc-parser/binding-freebsd-x64": "0.163.0", "@oxc-parser/binding-linux-arm-gnueabihf": "0.163.0", "@oxc-parser/binding-linux-arm-musleabihf": "0.163.0", "@oxc-parser/binding-linux-arm64-gnu": "0.163.0", "@oxc-parser/binding-linux-arm64-musl": "0.163.0", "@oxc-parser/binding-linux-ppc64-gnu": "0.163.0", "@oxc-parser/binding-linux-riscv64-gnu": "0.163.0", "@oxc-parser/binding-linux-riscv64-musl": "0.163.0", "@oxc-parser/binding-linux-s390x-gnu": "0.163.0", "@oxc-parser/binding-linux-x64-gnu": "0.163.0", "@oxc-parser/binding-linux-x64-musl": "0.163.0", "@oxc-parser/binding-openharmony-arm64": "0.163.0", "@oxc-parser/binding-win32-arm64-msvc": "0.163.0", "@oxc-parser/binding-win32-ia32-msvc": "0.163.0", "@oxc-parser/binding-win32-x64-msvc": "0.163.0" } }, "sha512-ktvP6q6QTdmtb5E8pFIdKBaD2r17TFtswwxNuZUxY9rwIR200wVPP3OmG209vYjcronGfz9A34twqRcP7d0D2w=="],
 

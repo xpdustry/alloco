@@ -65,7 +65,7 @@
     "@types/node": "26.6.6",
     "effect": "4.2.2",
     "fallow": "3.39.0",
-    "ox-mutator": "https://codeload.github.com/xpdustry/ox-mutator/tar.gz/0c3c400819b05121d1d79639f33fada6f8a80461",
+    "ox-mutator": "https://codeload.github.com/xpdustry/ox-mutator/tar.gz/b4993fc04cf7d02d7ab4fe437a97c23468e64b15",
     "oxfmt": "0.79.0",
     "oxlint": "1.98.0",
     "tsrs": "7.1.0",
