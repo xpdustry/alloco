@@ -58,11 +58,13 @@ test("starts a server, stops it and renames it meanwhile @mobile", async ({ page
   await expect(page.getByText("Stopping").first()).toBeVisible();
 });
 
-test("deletes a server once someone types its name @mobile", async ({ page, node }, {
+test("deletes a server once someone types its name @mobile", async ({ page, node, refusals }, {
   project,
 }) => {
   const name = fresh("doomed", project.name);
-  const { path, projectPath } = await node.create(name);
+  const { id, path, projectPath } = await node.create(name);
+  // The server is read once more as it goes.
+  refusals.push({ method: "GET", path: `/v1/units/${id}`, status: 404 });
   await page.goto(projectPath);
   await page.locator(`main a[href="${path}"]`).first().click();
   await openTab(page, "Settings");
@@ -76,6 +78,33 @@ test("deletes a server once someone types its name @mobile", async ({ page, node
   await expect(page.getByText(`${name} deleted`)).toBeVisible();
   // The panel refetches at most four reads a second, so a rights change just before can hold this one back.
   await expect(page.locator(`main a[href="${path}"]`)).toHaveCount(0, { timeout: 20_000 });
+});
+
+test("does not show a deleted server again on the way forward @mobile", async ({
+  page,
+  node,
+  refusals,
+}, { project }) => {
+  const name = fresh("gone", project.name);
+  const { id, path, projectPath } = await node.create(name);
+  refusals.push({ method: "GET", path: `/v1/units/${id}`, status: 404 });
+  await page.goto(projectPath);
+  await page.locator(`main a[href="${path}"]`).first().click();
+  await openTab(page, "Settings");
+  await page.getByRole("button", { name: "Delete server" }).click();
+  const remove = page.getByRole("alertdialog", { name: `Delete ${name}?` });
+  await remove.getByRole("textbox").fill(name);
+  await remove.getByRole("button", { name: `Delete ${name}` }).click();
+  await expect(page).toHaveURL(projectPath);
+  await page.route(new RegExp(`/v1/units/[^/]+$`, "u"), async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await route.continue();
+  });
+  await page.goForward();
+  await expect(page).not.toHaveURL(projectPath);
+  await page.waitForTimeout(700);
+  expect(await page.getByRole("button", { name: "Delete server" }).count()).toBe(0);
+  await expect(page.getByRole("link", { name: "Go home" })).toBeVisible();
 });
 
 test("keeps up with a console that floods and finds a line in it @mobile", async ({
