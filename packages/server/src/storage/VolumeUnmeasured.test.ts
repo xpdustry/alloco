@@ -51,14 +51,20 @@ layer(TestStore.platform, { buildPerTest: true })("A volume its walk could not m
   it.effect("is never stopped by alloco on a walk while the kernel's verdict is pending", () =>
     Effect.gen(function* () {
       const verdict = yield* Ref.make(Option.some(true));
+      const answersOnRead = yield* Ref.make(false);
+      const read = Effect.tap(Ref.get(verdict), () =>
+        Effect.flatMap(Ref.get(answersOnRead), (answers) =>
+          answers ? Ref.set(verdict, Option.some(true)) : Effect.void,
+        ),
+      );
       const guard = Layer.succeed(
         QuotaGuard,
         QuotaGuard.of({
           hardQuotasAllowed: Effect.map(
-            Ref.get(verdict),
+            read,
             Option.getOrElse(() => false),
           ),
-          verdict: Ref.get(verdict),
+          verdict: read,
           firstVerdict: Ref.get(verdict),
           settle: (allowed) => Ref.set(verdict, Option.some(allowed)),
           probeWith: () => Effect.void,
@@ -83,6 +89,14 @@ layer(TestStore.platform, { buildPerTest: true })("A volume its walk could not m
             yield* Ref.set(verdict, Option.some(false));
             const denied = yield* listedAs;
             assert.deepStrictEqual(denied, ["walk"], "denied: alloco holds the cap");
+            yield* Ref.set(verdict, Option.none());
+            yield* Ref.set(answersOnRead, true);
+            const answeredMeanwhile = yield* listedAs;
+            assert.deepStrictEqual(answeredMeanwhile, [], "the walk began while it was pending");
+            yield* Ref.set(answersOnRead, false);
+            yield* (yield* FakeHostControl).setQuotaUnavailable("no project quotas here");
+            const unavailable = yield* listedAs;
+            assert.deepStrictEqual(unavailable, ["walk"], "allowed, but the kernel cannot cap it");
           }),
         { quotaGuard: guard },
       );

@@ -388,48 +388,39 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
    * caps, nor for a hard one while the quota verdict is pending: the kernel may hold that cap.
    */
   const measured = Effect.fn("Volumes.measured")(function* (id: Ids.VolumeId) {
-    const usage = yield* measureUsage(id);
-    if (usage.source === "quota") return { usage, enforced: false };
-    const { allocation } = yield* allocated(id);
-    const hard = allocation.preparation.quota === "hard" && allocation.quotaProjectId !== null;
     const verdict = yield* quotaGuard.verdict;
-    return { usage, enforced: !hard || Option.isSome(verdict) };
-  });
-
-  const measureUsage: Shape["measureUsage"] = Effect.fn("Volumes.measureUsage")(function* (id) {
     const { volume, allocation } = yield* allocated(id);
     const base = { volumeId: id, name: volume.name, capBytes: volume.capBytes };
     // Before preparation creates the directory, nothing exists on disk yet; once prepared, a
     // missing directory must surface as a HostFsError rather than reading as zero.
     if (allocation.preparation.directory !== true) {
-      return { ...base, bytesUsed: 0, inodesUsed: 0, source: "walk" } satisfies Usage;
+      const usage: Usage = { ...base, bytesUsed: 0, inodesUsed: 0, source: "walk" };
+      return { usage, enforced: true };
     }
-    if (
-      allocation.preparation.quota === "hard" &&
-      allocation.quotaProjectId !== null &&
-      (yield* quotaGuard.hardQuotasAllowed)
-    ) {
+    const hard = allocation.preparation.quota === "hard" && allocation.quotaProjectId !== null;
+    if (hard && Option.getOrElse(verdict, () => false)) {
       const quota = yield* host
         .getVolumeQuotaUsage(allocation.directory, allocation.quotaProjectId)
         .pipe(Effect.asSome, Effect.catchTags({ QuotaUnavailable: () => Effect.succeedNone }));
       if (Option.isSome(quota)) {
-        return {
-          ...base,
-          bytesUsed: quota.value.bytesUsed,
-          inodesUsed: quota.value.inodesUsed,
-          source: "quota",
-        } satisfies Usage;
+        const { bytesUsed, inodesUsed } = quota.value;
+        const usage: Usage = { ...base, bytesUsed, inodesUsed, source: "quota" };
+        return { usage, enforced: false };
       }
     }
     const walked = yield* host.walkDiskUsage(allocation.directory);
-    return {
+    const usage: Usage = {
       ...base,
       bytesUsed: walked.bytesUsed,
       inodesUsed: walked.inodesUsed,
       source: "walk",
       ...(walked.unmeasured === undefined ? {} : { unmeasured: walked.unmeasured }),
-    } satisfies Usage;
+    };
+    return { usage, enforced: !hard || Option.isSome(verdict) };
   });
+
+  const measureUsage: Shape["measureUsage"] = (id) =>
+    Effect.map(measured(id), ({ usage }) => usage);
 
   const measureArchive: Shape["measureArchive"] = Effect.fn("Volumes.measureArchive")(
     function* (id) {
