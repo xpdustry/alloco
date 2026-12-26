@@ -26,8 +26,10 @@ const sample = async (trigger: Element, watch: Watch) => {
     let at = trigger.parentElement;
     at !== null && at !== stage && !scrolls(at);
     at = at.parentElement
-  )
-    holders.push(at);
+  ) {
+    // One without a box of its own has no foot to follow.
+    if (getComputedStyle(at).display !== "contents") holders.push(at);
+  }
   const read = (moving: boolean): Sample => {
     const { top, left, width } = stage.getBoundingClientRect();
     const from = trigger.getBoundingClientRect().top;
