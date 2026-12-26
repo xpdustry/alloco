@@ -1,4 +1,5 @@
 import type { Events, Ids } from "@alloco/contract";
+import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import type {
   WorkerCheckpoint,
   WorkerError,
@@ -120,6 +121,14 @@ export interface StepContext {
    * auto-restarting.
    */
   readonly runWorker: (request: StepWorkerRequest) => Effect.Effect<WorkerResult, RunWorkerFailure>;
+  /** Creates the worker a later `runWorker` starts, unless this step already has one. */
+  readonly createWorker: (
+    request: StepWorkerRequest,
+  ) => Effect.Effect<ContainerId, RunWorkerFailure>;
+  /** Removes the step's worker, running or not, so that the next one starts from nothing. */
+  readonly discardWorker: Effect.Effect<void, RunWorkerFailure>;
+  /** Shows `text` ahead of the step's worker output, in place of any earlier note; `null` for none. */
+  readonly note: (text: string | null) => Effect.Effect<void, CommitFailure>;
   readonly commitStepData: StepCommit;
 }
 
@@ -320,13 +329,23 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
   const stepIdx = step.idx;
   const current = yield* Ref.make(step.checkpoint);
 
-  const recordWorker = (phase: WorkerCheckpoint) =>
+  const record = (change: (checkpoint: Journal.StepCheckpoint) => Journal.StepCheckpoint) =>
     Effect.flatMap(Ref.get(current), (checkpoint) => {
-      const next: Journal.StepCheckpoint = { ...checkpoint, worker: phase };
+      const next = change(checkpoint);
       return commit(
         Journal.writeCheckpoint(operationId, stepIdx, next).pipe(Effect.as({ result: undefined })),
       ).pipe(Effect.andThen(Ref.set(current, next)));
     });
+
+  const recordWorker = (worker: WorkerCheckpoint) =>
+    record((checkpoint) => ({ ...checkpoint, worker }));
+
+  const note: StepContext["note"] = (text) =>
+    Effect.flatMap(Ref.get(current), (checkpoint) =>
+      (checkpoint.note ?? null) === text
+        ? Effect.void
+        : record(({ note: _earlier, ...rest }) => (text === null ? rest : { ...rest, note: text })),
+    );
 
   const resumePoint = Effect.fn("Steps.resumePoint")(function* (
     recorded: WorkerCheckpoint | undefined,
@@ -357,6 +376,21 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
     return yield* worker.resume({ ...request, operationId, stepIdx }, from, hooks);
   });
 
+  const createWorker: StepContext["createWorker"] = Effect.fn("Steps.createWorker")(function* (request) {
+    const from = yield* resumePoint((yield* Ref.get(current)).worker);
+    if (from.phase !== "fresh") return from.containerId;
+    const containerId = yield* worker.create({ ...request, operationId, stepIdx });
+    yield* recordWorker({ phase: "created", containerId });
+    return containerId;
+  });
+
+  const discardWorker: StepContext["discardWorker"] = Effect.gen(function* () {
+    const found = yield* worker.findContainers(operationId, stepIdx);
+    yield* Effect.forEach(found, worker.remove, { concurrency: 1, discard: true });
+    if ((yield* Ref.get(current)).worker === undefined) return;
+    yield* record(({ worker: _discarded, ...rest }) => rest);
+  });
+
   const commitState: StepCommit<unknown> = (body) =>
     Effect.flatMap(Ref.get(current), (existing) => {
       let saved: Journal.StepCheckpoint | undefined = undefined;
@@ -378,6 +412,9 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
     recordWriterStates: (writers) =>
       commit(Effect.as(Journal.writeWriters(operationId, stepIdx, writers), { result: undefined })),
     runWorker,
+    createWorker,
+    discardWorker,
+    note,
     commitStepData: commit,
   };
   const state: JournaledState = {

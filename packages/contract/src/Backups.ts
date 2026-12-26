@@ -24,7 +24,7 @@ export const BackupTiers = Schema.Struct({
 }).annotate({
   identifier: "BackupTiers",
   description:
-    "Retention counts per tier for scheduled backups: the most recent `last` backups, plus the latest backup in each hour, day, week, and month.",
+    "Retention counts per tier for scheduled backups: the most recent `last` backups, plus the latest backup in each hour, day, week, and month. The newest backup for which every server confirmed its save is always kept too.",
 });
 export type BackupTiers = typeof BackupTiers.Type;
 
@@ -38,6 +38,10 @@ const TIERS_TO_SAVE = BackupTiers.annotate({
   description:
     "Retention counts per tier. At least one of `hourly`, `daily`, `weekly` or `monthly` must be above 0. `last` only keeps backups; it never schedules one.",
 });
+
+/** What a backup or an export does to the servers that write to its volume. */
+export const PAUSES =
+  "Servers that write to the volume pause while it is copied, for 20 seconds at most, then resume. If Alloco itself is killed during a pause, they resume as soon as it starts again. A server whose recipe sets `lifecycle.save` saves first. For any other, the copy holds what it last saved by itself. A volume over 256 MiB that the node cannot snapshot is only copied once those servers are stopped. All servers that write to a shared volume pause together. Each volume is copied on its own, so keep a database and its log on the same volume.";
 
 export const BackupDestination = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("local") }),
@@ -145,6 +149,10 @@ export const Backup = Schema.Struct({
   includesManagedFiles: Schema.Boolean.annotate({
     description:
       "Includes managed files, which may contain secret values. Restoring and downloading require `secrets.manage` on the project.",
+  }),
+  saveUnconfirmed: Schema.Boolean.annotate({
+    description:
+      "A running server did not confirm that it saved before the copy. The backup holds what was on disk.",
   }),
   format: Schema.NullOr(ArchiveFormat),
   createdAt: Schema.DateTimeUtcFromString,

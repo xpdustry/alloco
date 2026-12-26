@@ -112,7 +112,7 @@ const stepsOf = (volume: Runtime.Volume, held: Held): ReadonlyArray<Step> => {
   };
   const onProject: Access.Targets = { scope: Access.projectScope(volume.projectId) };
   const unchanged = { revision: volume.revision };
-  // A backup stops or pauses each server writing to the volume, then starts it again.
+  // A backup pauses each server writing to the volume.
   const writers = Arr.dedupe(
     Arr.filterMap(volume.mounters, (mounter) =>
       mounter.readOnly ? Result.failVoid : Result.succeed(mounter.unitId),

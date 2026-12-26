@@ -1026,7 +1026,7 @@ const backup = (
   kind: Prune.BackupKind = "scheduled",
   state: Prune.Candidate["state"] = "done",
   seq = createdAt,
-): Prune.Candidate => ({ id, kind, state, seq, createdAt });
+): Prune.Candidate => ({ id, kind, state, unsaved: false, seq, createdAt });
 
 describe("Prune", () => {
   it("never selects manual or safety backups, nor unfinished ones", () => {
@@ -1039,6 +1039,15 @@ describe("Prune", () => {
       backup("new", 5),
     ];
     assert.deepStrictEqual(Prune.prunable(backups, { last: 1 }), ["old"]);
+  });
+
+  it("keeps the newest confirmed backup beside the unsaved ones the tiers keep", () => {
+    const unsaved = (id: string, at: number) => ({ ...backup(id, at), unsaved: true });
+    const backups = [backup("older", 0), backup("saved", 1), unsaved("a", 2), unsaved("b", 3)];
+    assert.deepStrictEqual(Prune.prunable(backups, { last: 1 }), ["older", "a"]);
+    const saved = [...backups, backup("newest", 4)];
+    assert.deepStrictEqual(Prune.prunable(saved, { last: 1 }), ["older", "saved", "a", "b"]);
+    assert.deepStrictEqual(Prune.prunable([unsaved("a", 0), unsaved("b", 1)], { last: 1 }), ["a"]);
   });
 
   it("keeps the newest of each of the most recent hours, days, weeks and months", () => {

@@ -1404,14 +1404,14 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       }),
   );
 
-  it.effect("says nothing for a stop that changes nothing, as a resumed backup's", () =>
+  it.effect("says nothing for a stop that changes nothing, as a resumed restore's", () =>
     onNode(function* (scene) {
       const reconciler = yield* UnitReconciler;
       const paper = yield* runningServer(scene, "paper");
-      // The backup holds the server's lock while it stops it, and lets go once done.
+      // The restore holds the server's lock while it stops it, and lets go once done.
       const operation = yield* holdByOperation(paper.id);
       const hold = yield* holdUnit(yield* ReadDb, operation)(paper.id);
-      const options = { reason: "Stopped for a backup." };
+      const options = { reason: "Stopped for a restore." };
       const copied = { unitId: hold.unitId, operationId: hold.operationId };
       // @ts-expect-error -- copying the IDs loses proof of lock ownership.
       expectTypeOf(reconciler.pauseFor).toBeCallableWith(copied);

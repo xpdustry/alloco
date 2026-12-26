@@ -5,6 +5,7 @@ import { inspectUnitContainer } from "@alloco/runtime/engine/UnitContainer.ts";
 import { ownedVolume } from "@alloco/runtime/engine/VolumePresence.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -22,30 +23,28 @@ import * as Rows from "#store/Rows.ts";
 
 import { UnitReconciler } from "./UnitReconciler.ts";
 
-const UnitRow = Schema.Struct({
-  kind: Schema.Literals(["app", "game"]),
-  container: Schema.NullOr(Schema.String),
-});
+const UnitRow = Schema.Struct({ container: Schema.NullOr(Schema.String) });
 
 const NameRow = Schema.Struct({ name: Schema.String });
 
-type RuntimeState = "running" | "paused" | "stopped";
+export type RuntimeState = "running" | "paused" | "stopped";
 
 /**
- * Quiescence strategy per operation type:
- * - `backup`: stops games (saving first) and pauses apps; leaves already-paused units frozen.
+ * How an operation stops the units that mount a volume. A backup only pauses them: `runPaused`.
  * - `recipe`: stops all running units; leaves already-paused units frozen.
  * - `restore`: stops all units (even paused ones) because open file descriptors will be replaced.
  */
-export type Quiescence = "backup" | "recipe" | "restore";
-
-export interface QuietOptions {
-  readonly allowed: Iterable<Ids.UnitId>;
-  readonly how: Quiescence;
+export interface Quiescence {
+  readonly how: "recipe" | "restore";
   readonly reason: string;
+}
+
+interface QuietScope {
+  readonly allowed: Iterable<Ids.UnitId>;
   /** Record prior writer states on the step before quiescing (false for restores, which resume in a dedicated step). */
   readonly record: boolean;
 }
+export type QuietOptions = QuietScope & Quiescence;
 
 export const recordedOn = Effect.fn("VolumeMounters.recordedOn")(function* (
   readDb: ReadDb["Service"],
@@ -129,6 +128,20 @@ export const earlierState = Effect.fn("VolumeMounters.earlierState")(function* <
     : Option.none<C["Type"]>();
 });
 
+/** Resumes every server an operation held paused as alloco ended, without waiting for the engine. */
+export const thawInterrupted = Effect.gen(function* () {
+  const engine = yield* Engine;
+  const freezers = yield* (yield* ReadDb).read(Journal.listFreezers);
+  yield* Effect.forEach(
+    freezers,
+    (freezer) =>
+      engine
+        .thaw(freezer)
+        .pipe(Effect.catch((error) => Effect.logError("a server could not be resumed", error))),
+    { concurrency: "unbounded", discard: true },
+  );
+}).pipe(Effect.withSpan("VolumeMounters.thawInterrupted"));
+
 export const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
@@ -137,12 +150,11 @@ export const make = Effect.gen(function* () {
   const runtimeOf = Effect.fn("VolumeMounters.runtimeOf")(function* (unit: Ids.UnitId) {
     const row = yield* readDb.read(
       ReadSql.use((sql) =>
-        sql`SELECT kind, applied_container_id AS container FROM unit WHERE id = ${unit}`.pipe(
+        sql`SELECT applied_container_id AS container FROM unit WHERE id = ${unit}`.pipe(
           Rows.oneOption(UnitRow),
         ),
       ),
     );
-    const kind = Option.match(row, { onNone: () => "app" as const, onSome: (found) => found.kind });
     const recorded = Option.getOrNull(Option.flatMapNullishOr(row, (found) => found.container));
     const inspected = yield* inspectUnitContainer(engine, unit, recorded);
     const container: ContainerId | null = Option.getOrNull(
@@ -153,7 +165,7 @@ export const make = Effect.gen(function* () {
       onSome: (found): RuntimeState =>
         found.state.paused ? "paused" : found.state.running ? "running" : "stopped",
     });
-    return { kind, container, state };
+    return { container, state };
   });
 
   const resume = Effect.fn("VolumeMounters.resume")(function* (
@@ -207,7 +219,7 @@ export const make = Effect.gen(function* () {
   const survey = Effect.fn("VolumeMounters.survey")(function* (
     context: { readonly operationId: Ids.OperationId; readonly stepIdx: number },
     targets: ReadonlyArray<QuietVolume.Target>,
-    options: Pick<QuietOptions, "allowed" | "how">,
+    options: Pick<QuietScope, "allowed"> & { readonly how: Quiescence["how"] | "backup" },
   ) {
     yield* Effect.forEach(
       targets,
@@ -233,8 +245,7 @@ export const make = Effect.gen(function* () {
       units,
       Effect.fnUntraced(function* (unit) {
         const runtime = yield* runtimeOf(unit);
-        const quiesced: Journal.WriterState["quiesced"] =
-          options.how === "backup" && runtime.kind !== "game" ? "paused" : "stopped";
+        const quiesced = options.how === "backup" ? "paused" : "stopped";
         const state: Journal.WriterState = { writer: unit, quiesced, resumeTo: runtime.state };
         return state;
       }),
@@ -245,18 +256,13 @@ export const make = Effect.gen(function* () {
   const quiesceAll = Effect.fn("VolumeMounters.quiesceAll")(function* (
     holdUnit: StepDefinitions.StepContext["holdUnit"],
     writers: ReadonlyArray<Journal.WriterState>,
-    reason: string,
+    quiescence: Quiescence,
   ) {
     for (const writer of writers) {
       const runtime = yield* runtimeOf(writer.writer);
       if (runtime.state === "stopped" || runtime.container === null) continue;
-      if (writer.quiesced === "stopped") {
-        const hold = yield* holdUnit(writer.writer);
-        yield* reconciler.stopFor(hold, { reason });
-      } else if (runtime.state === "running") {
-        const hold = yield* holdUnit(writer.writer);
-        yield* reconciler.pauseFor(hold);
-      }
+      const hold = yield* holdUnit(writer.writer);
+      yield* reconciler.stopFor(hold, { reason: quiescence.reason });
     }
   });
 
@@ -270,8 +276,19 @@ export const make = Effect.gen(function* () {
     const earlier = options.record ? yield* recordedOn(readDb, context) : [];
     const recorded = options.record ? mergeWriters(earlier, found) : [];
     if (recorded.length !== earlier.length) yield* context.recordWriterStates(recorded);
-    yield* quiesceAll(context.holdUnit, found, options.reason);
+    yield* quiesceAll(context.holdUnit, found, options);
     return recorded;
+  });
+
+  /** Fails if a container the operation did not quiesce can write to `targets`. */
+  const requireQuiet = Effect.fn("VolumeMounters.requireQuiet")(function* (
+    { operationId, stepIdx }: StepDefinitions.StepContext,
+    targets: ReadonlyArray<QuietVolume.Target>,
+    allowed: Iterable<Ids.UnitId>,
+  ) {
+    const recorded = yield* readDb.read(AppliedContainers.all);
+    const policy = { operationId, stepIdx, allowed: new Set(allowed) };
+    yield* QuietVolume.requireQuiet(engine, targets, policy, recorded);
   });
 
   /** Runs `work` while `targets` are quiet and re-verifies quiescence afterward to catch concurrent mounters. */
@@ -283,19 +300,55 @@ export const make = Effect.gen(function* () {
   ) {
     yield* quiet(context, targets, options);
     const done = yield* work;
-    const recorded = yield* readDb.read(AppliedContainers.all);
-    yield* QuietVolume.requireQuiet(
-      engine,
-      targets,
-      {
-        operationId: context.operationId,
-        stepIdx: context.stepIdx,
-        allowed: new Set(options.allowed),
-      },
-      recorded,
-    );
+    yield* requireQuiet(context, targets, options.allowed);
     return done;
   });
 
-  return { runtimeOf, resumeAll, survey, quiesceAll, quiet, whileQuiet };
+  /**
+   * Runs a worker made beforehand to its end while `writers`, as `survey` found them, are paused:
+   * `None` if it did not end within `atMost`.
+   */
+  const runPaused = Effect.fn("VolumeMounters.runPaused")(function* (
+    context: StepDefinitions.StepContext,
+    targets: ReadonlyArray<QuietVolume.Target>,
+    paused: Pick<QuietScope, "allowed"> & {
+      readonly writers: ReadonlyArray<Journal.WriterState>;
+      readonly worker: ContainerId;
+      readonly atMost: Duration.Input;
+    },
+  ) {
+    const runs = yield* Effect.forEach(
+      paused.writers,
+      Effect.fnUntraced(function* (state) {
+        const { container, state: now } = yield* runtimeOf(state.writer);
+        if (container === null || now !== "running") return [];
+        const freezer = yield* engine.freezerOf(container);
+        const hold = yield* context.holdUnit(state.writer);
+        return [{ hold, freezer, state: { ...state, freezer } }];
+      }),
+      { concurrency: 1 },
+    ).pipe(Effect.map(Arr.flatten));
+    yield* context.recordWriterStates(Arr.map(runs, ({ state }) => state));
+    return yield* reconciler.whilePaused(
+      runs,
+      paused.atMost,
+      engine
+        .startContainer(paused.worker)
+        .pipe(
+          Effect.andThen(engine.waitContainer(paused.worker)),
+          Effect.andThen(requireQuiet(context, targets, paused.allowed)),
+        ),
+    );
+  });
+
+  return {
+    runtimeOf,
+    resumeAll,
+    survey,
+    quiesceAll,
+    quiet,
+    requireQuiet,
+    whileQuiet,
+    runPaused,
+  };
 });

@@ -80,7 +80,7 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
         });
         yield* checkpoint.write({ mounters });
       }
-      yield* writers.quiesceAll(context.holdUnit, found, options.reason);
+      yield* writers.quiesceAll(context.holdUnit, found, options);
     }),
     cleanup: (context, input) => putBack(context, input),
   });

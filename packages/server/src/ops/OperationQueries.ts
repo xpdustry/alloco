@@ -5,6 +5,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { type SqlError, type Statement } from "effect/sql";
 
@@ -305,7 +306,10 @@ const outputsOf = (operation: Journal.OperationRecord): ReadonlyArray<Runtime.Op
         attempts: step.attempts,
         outcome: worker.phase,
         exitCode: worker.phase === "exited" ? worker.exitCode : null,
-        output: worker.logs,
+        output: Arr.join(
+          Arr.filter([step.checkpoint.note, worker.logs], Predicate.isNotUndefined),
+          "\n",
+        ),
       },
     ];
   });

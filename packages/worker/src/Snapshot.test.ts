@@ -41,6 +41,7 @@ const jobOf = (volume: string, archive: string, snapshot: string | null): Backup
   exclude: [],
   leaveOut: [],
   maxBytes: null,
+  maxReadBytes: null,
   snapshot,
 });
 

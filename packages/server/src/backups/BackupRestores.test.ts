@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import { Access, Ids, Ownership, Retention } from "@alloco/contract";
 import { sha256Hex } from "@alloco/core/crypto/Crypto.ts";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
+import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
@@ -16,6 +17,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
@@ -29,11 +31,13 @@ import { Roles } from "#access/RoleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Units } from "#catalog/UnitService.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
+import * as OperationQueries from "#ops/OperationQueries.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/VolumeService.ts";
+import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -49,6 +53,7 @@ import * as BackupScratch from "./BackupScratch.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
 import {
   backupRows,
+  dyingAt,
   excludedBy,
   firstRecord,
   takeBackup,
@@ -108,7 +113,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       yield* expectValue(statesOf([game, app]), ["running", "running"]);
       const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
       assert.strictEqual(operation.state, "done");
-      yield* expectValue(Ref.get(scene.script.seen), ["exited", "paused"]);
+      yield* expectValue(Ref.get(scene.script.seen), ["paused", "paused"]);
       yield* expectValue(statesOf([game, app]), ["running", "running"]);
       const record = yield* firstRecord(scene);
       assert.deepInclude(record, {
@@ -142,7 +147,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       assert.strictEqual(operation.state, "done", operation.error ?? "");
       const [copy] = yield* Ref.get(copies);
       assert.include(copy, { snapshot: "/out/snapshot", archive: "/out/archive.tar.zst" });
-      yield* expectValue(Ref.get(scene.script.seen), ["exited", "paused"]);
+      yield* expectValue(Ref.get(scene.script.seen), ["paused", "paused"]);
       // The pack reads the snapshot alone, its writers back as they were.
       const packs = yield* Ref.get(scene.script.packs);
       assert.lengthOf(packs, 1);
@@ -344,8 +349,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             supervisor.wake(app),
             supervisor.reconcile(app),
             look,
-            // The node's own pass, due every 30 s: it wakes every server.
-            TestClock.adjust("30 seconds"),
+            // The node's own passes while the longest copy lasts.
+            TestClock.adjust("15 seconds"),
             watcher.reconcile,
             supervisor.reconcile(app),
             look,
@@ -371,7 +376,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const app = yield* server(scene, "web", "app");
       yield* Ref.set(scene.script.watched, [app]);
       const control = yield* FakeEngineControl;
-      yield* control.failNext("unpause container");
+      yield* control.failNext("unpause container", 2);
       const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
       assert.strictEqual(operation.state, "failed");
       yield* expectValue(Ref.get(scene.script.seen), ["paused"]);
@@ -391,13 +396,12 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const app = yield* server(scene, "web", "app");
         yield* Ref.set(scene.script.watched, [game, app]);
         yield* Ref.set(scene.script.copyExit, 2);
-        const operation = yield* ran(
-          kind === "scheduled"
-            ? backups.scheduled(scene.volume.id)
-            : backups.backup(scene.admin, scene.volume.id),
-        );
+        const operation = yield* kind === "scheduled"
+          ? ran(backups.scheduled(scene.volume.id))
+          : ran(backups.backup(scene.admin, scene.volume.id));
         assert.strictEqual(operation.state, "failed");
         assert.match(operation.error ?? "", /the volume's backup failed/u);
+        yield* expectValue(workerJobs, ["backup"]);
         assert.deepStrictEqual(
           Arr.map(operation.steps, (step) => step.state),
           ["failed", "cancelled"],
@@ -408,7 +412,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           host.listDir(`${scene.volumesDir}/.scratch`, "", { limit: 100 }),
         );
         assert.deepStrictEqual(scratch._tag === "listed" ? scratch.entries : undefined, []);
-        yield* expectValue(Ref.get(scene.script.seen), ["exited", "paused"]);
+        yield* expectValue(Ref.get(scene.script.seen), ["paused", "paused"]);
         yield* expectValue(statesOf([game, app]), ["running", "running"]);
         assert.deepStrictEqual(
           Arr.flatMap(operation.steps, (step) => step.writers),
@@ -504,33 +508,382 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     }),
   );
 
-  it.effect("saves and stops a game over its console for a backup and for a restore", () =>
+  it.effect("has a game save before a backup pauses it, and saves and stops it for a restore", () =>
     onNode(function* (scene, backups) {
       const recipeRevision = yield* TestLifecycle.recipeRevision();
       const game = yield* server(scene, "paper", "game", { recipeRevision });
       const control = yield* FakeEngineControl;
       const container = yield* TestLifecycle.started(game);
-      /** The game's run answering its console, as each stop finds it. */
+      yield* Ref.set(scene.script.watched, [game]);
+      /** The game's run answering its console, as each save finds it. */
       const obeying = Effect.andThen(
         TestLifecycle.consoleAttached(game),
         TestLifecycle.obeys(container, { saves: true, exits: true }),
       );
-      yield* obeying;
+      const runs = TestAccess.select`SELECT id FROM run WHERE unit_id = ${game}`;
+      const before = yield* runs;
+      const answering = yield* obeying;
       const backedUp = yield* ran(backups.backup(scene.admin, scene.volume.id));
       assert.strictEqual(backedUp.state, "done");
-      yield* expectValue(TestLifecycle.stdinOf(container), "save alloco\nexit\n");
+      yield* expectValue(TestLifecycle.stdinOf(container), "save alloco\n");
+      yield* expectValue(Ref.get(scene.script.seen), ["paused"]);
+      yield* expectValue(statesOf([game]), ["running"]);
+      yield* expectValue(runs, before, "the backup kept the game's run");
+      assert.isUndefined(backedUp.steps[0]?.checkpoint.note);
+      yield* Fiber.interrupt(answering);
 
       yield* obeying;
       const record = yield* firstRecord(scene);
       const restored = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
       assert.strictEqual(restored.state, "done");
-      yield* expectValue(
-        TestLifecycle.stdinOf(container),
-        "save alloco\nexit\nsave alloco\nexit\n",
-      );
+      yield* expectValue(TestLifecycle.stdinOf(container), "save alloco\nsave alloco\nexit\n");
       const calls = yield* control.calls;
       assert.notInclude(calls, "stop container", "each stop exited by itself, unsignalled");
       yield* expectValue(statesOf([game]), ["running"]);
+    }),
+  );
+
+  it.effect.each([
+    { recipe: "waits 5 seconds", timeoutMs: 5000, waited: "5 seconds" },
+    { recipe: "waits an hour", timeoutMs: 3_600_000, waited: "1 minute" },
+  ] as const)(
+    "backs up what is on disk when a game whose recipe $recipe never confirms its save, and says so",
+    ({ timeoutMs, waited }) =>
+      onNode(function* (scene, backups) {
+        const recipeRevision = yield* TestLifecycle.recipeRevision(
+          TestLifecycle.GRACEFUL_RECIPE.replace("timeoutMs: 5000", `timeoutMs: ${timeoutMs}`),
+        );
+        const game = yield* server(scene, "paper", "game", { recipeRevision });
+        const container = yield* TestLifecycle.started(game);
+        yield* TestLifecycle.consoleAttached(game);
+        yield* Ref.set(scene.script.watched, [game]);
+        const backing = yield* Effect.forkChild(ran(backups.backup(scene.admin, scene.volume.id)));
+        yield* TestLifecycle.toldOnStdin(container, "save alloco\n");
+        yield* Effect.replicateEffect(Effect.yieldNow, 100);
+        yield* TestClock.adjust(waited);
+        const operation = yield* Fiber.join(backing);
+        assert.strictEqual(operation.state, "done", operation.error ?? "");
+        yield* expectValue(Ref.get(scene.script.seen), ["paused"]);
+        yield* expectValue(statesOf([game]), ["running"]);
+        const { value } = yield* Effect.flatMap(OperationQueries.OperationQueries, (queries) =>
+          queries.log(scene.admin, operation.id, undefined),
+        ).pipe(Effect.provide(OperationQueries.layer));
+        assert.include(value.entries[0]?.output, "paper did not confirm that it saved");
+      }),
+  );
+
+  it.effect.each([
+    { disk: "cannot clone files", clones: false, freeMiB: 1024, says: "cannot make instant" },
+    { disk: "has no room for a snapshot", clones: true, freeMiB: 400, says: "of free space" },
+  ] as const)(
+    "refuses to freeze a server for a large copy where the disk $disk, and copies once it stops",
+    ({ clones, freeMiB, says }) =>
+      onNode(function* (scene, backups) {
+        const host = yield* FakeHostControl;
+        const control = yield* FakeEngineControl;
+        const game = yield* server(scene, "paper", "game");
+        const directory = scene.volume.allocation?.directory ?? "";
+        const total = 200 * 1024 * MiB;
+        yield* host.setClones(scene.volumesDir, clones);
+        yield* host.setStorage(
+          scene.volumesDir,
+          Option.some({
+            availableBytes: freeMiB * MiB + reserveOf(total),
+            totalBytes: total,
+            blockBytes: 4096,
+            availableFiles: 10_000,
+            totalFiles: 13_000_000,
+          }),
+        );
+        yield* host.addFile(`${directory}/small.dat`, new Uint8Array(8 * MiB));
+        const small = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(small.state, "done", small.error ?? "");
+
+        yield* host.addFile(`${directory}/world.dat`, new Uint8Array(300 * MiB));
+        const before = (yield* control.calls).length;
+        const refused = yield* ran(backups.scheduled(scene.volume.id));
+        assert.strictEqual(refused.state, "failed");
+        assert.include(refused.error ?? "", says);
+        assert.include(refused.error ?? "", "top the server");
+        const calls = (yield* control.calls).slice(before);
+        assert.notInclude(calls, "pause container");
+        assert.notInclude(calls, "start container");
+        yield* expectValue(
+          TestAccess.select`SELECT kind FROM alert WHERE subject = ${`volume:${scene.volume.id}`}`,
+          [["backup_failed"]],
+        );
+
+        yield* TestLifecycle.stopNow(scene.admin, game);
+        // With no server paused for it, a copy may take as long as it needs.
+        yield* Ref.set(scene.script.duringCopy, () => TestClock.adjust("10 minutes"));
+        const stopped = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(stopped.state, "done", stopped.error ?? "");
+      }),
+  );
+
+  it.effect("resumes a server whose copy takes too long, and fails the backup", () =>
+    onNode(function* (scene, backups) {
+      const game = yield* server(scene, "paper", "game");
+      const copying = yield* Deferred.make<void>();
+      yield* Ref.set(scene.script.duringCopy, () =>
+        Effect.andThen(Deferred.succeed(copying, undefined), Effect.never),
+      );
+      const backing = yield* Effect.forkChild(ran(backups.backup(scene.admin, scene.volume.id)));
+      yield* Deferred.await(copying);
+      yield* expectValue(statesOf([game]), ["paused"]);
+      yield* Effect.replicateEffect(Effect.yieldNow, 100);
+      yield* TestClock.adjust("30 seconds");
+      const operation = yield* Fiber.join(backing);
+      assert.strictEqual(operation.state, "failed");
+      assert.include(operation.error ?? "", "took too long");
+      yield* expectValue(statesOf([game]), ["running"]);
+    }),
+  );
+
+  it.effect("makes a copy again that was cut short, however its worker ended", () =>
+    onNode(function* (scene, backups) {
+      const game = yield* server(scene, "paper", "game");
+      yield* Ref.set(scene.script.watched, [game]);
+      const copying = yield* Deferred.make<void>();
+      yield* Ref.set(scene.script.duringCopy, () =>
+        Effect.asVoid(Deferred.succeed(copying, undefined)),
+      );
+      const includeManaged = write(
+        WriteSql.use(
+          (sql) => sql`UPDATE volume SET backup_managed_files = 1 WHERE id = ${scene.volume.id}`,
+        ),
+      );
+      const commits = yield* CommitCoordinator;
+      yield* dyingAt(
+        scene,
+        Deferred.await(copying),
+        Effect.replicateEffect(Effect.yieldNow, 100).pipe(
+          Effect.andThen(includeManaged.pipe(Effect.provideService(CommitCoordinator, commits))),
+          Effect.orDie,
+        ),
+      );
+      const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      yield* expectValue(workerJobs, ["backup", "backup"]);
+      yield* expectValue(Ref.get(scene.script.seen), ["paused"]);
+      yield* expectValue(statesOf([game]), ["running"]);
+      const record = yield* firstRecord(scene);
+      assert.isTrue(record.includesManagedFiles, "as the volume is set when it is copied");
+    }),
+  );
+
+  it.effect("resumes a server a killed node left paused, and copies its volume again", () =>
+    onNode(function* (scene, backups) {
+      const game = yield* server(scene, "paper", "game");
+      yield* Ref.set(scene.script.watched, [game]);
+      const control = yield* FakeEngineControl;
+      const engine = yield* Engine;
+      const container = yield* TestLifecycle.containerOf(game);
+      const copying = yield* Deferred.make<void>();
+      yield* Ref.set(scene.script.duringCopy, () =>
+        Effect.asVoid(Deferred.succeed(copying, undefined)),
+      );
+      yield* dyingAt(
+        scene,
+        Deferred.await(copying),
+        // Killed, it would not have resumed the server either.
+        Effect.orDie(engine.pauseContainer(container)),
+      );
+      const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      const calls = yield* control.calls;
+      assert.lengthOf(
+        Arr.filter(calls, (call) => call === "pause container"),
+        3,
+      );
+      yield* expectValue(Ref.get(scene.script.seen), ["paused"]);
+      yield* expectValue(statesOf([game]), ["running"]);
+    }),
+  );
+
+  it.effect.each(["still copies", "has ended"] as const)(
+    "goes on after a restart with a worker that %s, where no server was paused",
+    (worker) =>
+      onNode(function* (scene, backups) {
+        const control = yield* FakeEngineControl;
+        const reached = yield* Deferred.make<void>();
+        const end = yield* Deferred.make<void>();
+        const removing = yield* control.pauseNext("remove container");
+        yield* Ref.set(scene.script.duringCopy, () =>
+          worker === "has ended"
+            ? Effect.void
+            : Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(end)),
+        );
+        yield* dyingAt(
+          scene,
+          Deferred.await(worker === "has ended" ? removing.reached : reached),
+          Effect.andThen(
+            Deferred.succeed(end, undefined),
+            Effect.asVoid(Deferred.succeed(removing.release, undefined)),
+          ),
+        );
+        const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(operation.state, "done", operation.error ?? "");
+        yield* expectValue(workerJobs, ["backup"]);
+      }),
+  );
+
+  it.effect.each([true, false])(
+    "fails a backup beside which something else began to write (servers paused: %s)",
+    (paused) =>
+      onNode(function* (scene, backups) {
+        const games = paused ? [yield* server(scene, "paper", "game")] : [];
+        const control = yield* FakeEngineControl;
+        const directory = scene.volume.allocation?.directory ?? "";
+        yield* Ref.set(scene.script.duringCopy, () =>
+          control
+            .plantForeignContainer(
+              "intruder",
+              {},
+              { mounts: [{ type: "folder", source: directory, target: "/data" }] },
+            )
+            .pipe(Effect.asVoid),
+        );
+        const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(operation.state, "failed");
+        assert.include(operation.error ?? "", "intruder");
+        yield* expectValue(
+          statesOf(games),
+          Arr.map(games, () => "running"),
+        );
+      }),
+  );
+
+  it.effect("backs up a volume whose paused server is killed during the copy", () =>
+    onNode(function* (scene, backups) {
+      const game = yield* server(scene, "paper", "game");
+      const engine = yield* Engine;
+      const container = yield* TestLifecycle.containerOf(game);
+      yield* Ref.set(scene.script.duringCopy, () => Effect.orDie(engine.killContainer(container)));
+      const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+    }),
+  );
+
+  it.effect.each([true, false])(
+    "bounds what a copy reads only while it keeps servers paused (%s)",
+    (paused) =>
+      onNode(function* (scene, backups) {
+        if (paused) yield* server(scene, "paper", "game");
+        const jobs = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        yield* Ref.set(scene.script.duringCopy, (job) =>
+          Ref.update(jobs, (seen) => [
+            ...seen,
+            Predicate.hasProperty(job, "maxReadBytes") ? job.maxReadBytes : undefined,
+          ]),
+        );
+        const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(operation.state, "done", operation.error ?? "");
+        yield* expectValue(Ref.get(jobs), [paused ? 256 * MiB : null]);
+        yield* expectValue(TestAccess.select`SELECT unsaved FROM backup`, [[0]]);
+      }),
+  );
+
+  it.effect("drops the note of a save that failed before a restart once a later one succeeds", () =>
+    onNode(function* (scene, backups) {
+      const recipeRevision = yield* TestLifecycle.recipeRevision();
+      const game = yield* server(scene, "paper", "game", { recipeRevision });
+      const container = yield* TestLifecycle.started(game);
+      yield* TestLifecycle.consoleAttached(game);
+      const writes = yield* VolumeWrites;
+      // A direct write under way keeps the step between its save and its copy.
+      const letWrite = yield* Deferred.make<void>();
+      const writing = yield* Effect.forkChild(
+        writes.exclusive(scene.volume.id, Deferred.await(letWrite)),
+      );
+      const died = yield* Deferred.make<void>();
+      const answering = yield* Deferred.make<void>();
+      const die = yield* Deferred.make<void>();
+      yield* dyingAt(
+        scene,
+        Deferred.await(die),
+        Effect.andThen(Deferred.succeed(died, undefined), Deferred.await(answering)),
+      );
+      const backing = yield* Effect.forkChild(ran(backups.backup(scene.admin, scene.volume.id)));
+      yield* TestLifecycle.toldOnStdin(container, "save alloco\n");
+      yield* Effect.replicateEffect(Effect.yieldNow, 100);
+      yield* TestClock.adjust("5 seconds");
+      yield* Effect.replicateEffect(Effect.yieldNow, 100);
+      yield* expectValue(
+        TestAccess.select`
+          SELECT count(*) FROM operation_step WHERE checkpoint_json LIKE '%did not confirm%'
+        `,
+        [[1]],
+      );
+      yield* Deferred.succeed(die, undefined);
+      yield* Deferred.await(died);
+      yield* Deferred.succeed(letWrite, undefined);
+      yield* Fiber.join(writing);
+      yield* TestLifecycle.obeys(container, { saves: true, exits: true });
+      yield* Deferred.succeed(answering, undefined);
+      const operation = yield* Fiber.join(backing);
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      assert.isUndefined(operation.steps[0]?.checkpoint.note);
+    }),
+  );
+
+  it.effect("waits for a console alloco has yet to attach again before it asks for a save", () =>
+    onNode(function* (scene, backups) {
+      const recipeRevision = yield* TestLifecycle.recipeRevision();
+      const game = yield* server(scene, "paper", "game", { recipeRevision });
+      const container = yield* TestLifecycle.started(game);
+      yield* TestLifecycle.consoleAttached(game);
+      yield* TestLifecycle.obeys(container, { saves: true, exits: true });
+      const broker = yield* ConsoleBroker;
+      yield* broker.detach(game);
+      const backing = yield* Effect.forkChild(ran(backups.backup(scene.admin, scene.volume.id)));
+      yield* Effect.replicateEffect(Effect.yieldNow, 200);
+      yield* TestClock.adjust("5 seconds");
+      yield* broker.attach(game, container, 1);
+      const operation = yield* Fiber.join(backing);
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      yield* expectValue(TestLifecycle.stdinOf(container), "save alloco\n");
+      assert.isUndefined(operation.steps[0]?.checkpoint.note);
+    }),
+  );
+
+  it.effect("asks no save of a server that is still starting, and says so", () =>
+    onNode(function* (scene, backups) {
+      const recipeRevision = yield* TestLifecycle.recipeRevision(
+        TestLifecycle.GRACEFUL_RECIPE.replace(
+          "volumes:\n",
+          'readiness: { type: console, doneLine: "Done (" }\nvolumes:\n',
+        ),
+      );
+      const game = yield* server(scene, "paper", "game", { recipeRevision });
+      const container = yield* TestLifecycle.started(game);
+      yield* TestLifecycle.consoleAttached(game);
+      const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      yield* expectValue(TestLifecycle.stdinOf(container), "");
+      assert.include(operation.steps[0]?.checkpoint.note ?? "", "paper was still starting");
+    }),
+  );
+
+  it.effect("makes the copy's worker before it pauses anything", () =>
+    onNode(function* (scene, backups) {
+      yield* server(scene, "paper", "game");
+      const control = yield* FakeEngineControl;
+      const before = (yield* control.calls).length;
+      const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      const calls = (yield* control.calls).slice(before);
+      const order = Arr.filter(calls, (call) =>
+        ["create container", "pause container", "start container", "unpause container"].includes(
+          call,
+        ),
+      );
+      assert.deepStrictEqual(order, [
+        "create container",
+        "pause container",
+        "start container",
+        "unpause container",
+      ]);
     }),
   );
 

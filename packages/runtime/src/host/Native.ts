@@ -208,6 +208,32 @@ export const projectAttrOf = (fd: number): Outcome<ProjectAttr> => {
   return checked(bindings().libc.ioctl(fd, FS_IOC_FSGETXATTR, attr), () => readProjectAttr(attr));
 };
 
+/** `_IOW(0x94, 13, struct file_clone_range)` from `linux/fs.h`. */
+const FICLONERANGE = 0x40_20_94_0dn;
+
+/** `__O_TMPFILE` from `asm-generic/fcntl.h`; `open(2)` wants `O_DIRECTORY` with it. */
+const O_TMPFILE = 0o20_000_000 | NodeFS.constants.O_DIRECTORY;
+
+/** Tries a clone between two unnamed files in `directory`, which leave nothing behind. */
+export const clonesIn = (directory: string): boolean => {
+  const opened: Array<number> = [];
+  const unnamed = () => {
+    const fd = NodeFS.openSync(directory, NodeFS.constants.O_RDWR | O_TMPFILE, 0o600);
+    opened.push(fd);
+    return fd;
+  };
+  try {
+    const from = unnamed();
+    NodeFS.writeSync(from, "x");
+    // The source's descriptor, then zeros: from its start to its end, onto the start.
+    const range = Buffer.alloc(32);
+    range.writeBigInt64LE(BigInt(from), 0);
+    return bindings().libc.ioctl(unnamed(), FICLONERANGE, range) === 0;
+  } finally {
+    for (const fd of opened) NodeFS.closeSync(fd);
+  }
+};
+
 const quotactl = (fd: number, command: number, projectId: number, block: Buffer) =>
   bindings().libc.syscall(
     SYS_QUOTACTL_FD,

@@ -2,6 +2,7 @@ import { Access, Archives, Bytes, Ids, Retention } from "@alloco/contract";
 import { isPrepared } from "@alloco/runtime/engine/VolumePresence.ts";
 import * as Arr from "effect/Array";
 import * as Brand from "effect/Brand";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -16,6 +17,7 @@ import {
   DEFAULT_BLOCK_BYTES,
   emptyRoomOf,
   fetchVolume,
+  startingUntil,
   workScopeOf,
   writersOf,
 } from "#storage/VolumeRows.ts";
@@ -72,7 +74,7 @@ const mountersChanged = Conflict.make({
 /**
  * In the submitting transaction: refuses if the volume's mounters differ from the ones the
  * operation locks and was authorized for. Otherwise a mount added since the read could make the
- * copy pause or stop a server it has not locked.
+ * copy pause a server it has not locked.
  */
 export const refuseIfMountersChanged = (
   volume: Ids.VolumeId,
@@ -113,6 +115,50 @@ export const refuseIfDestinationGone = Effect.fn("Backups.refuseIfDestinationGon
   }
 });
 
+/** The policy a backup of the volume follows. Exports stay on this node whatever it says. */
+const policyFor = Effect.fnUntraced(function* (volume: VolumeRecord, kind: BackupKind) {
+  if (kind === "export" || volume.backupPolicyId === null) return null;
+  return yield* fetchPolicy(volume.backupPolicyId).pipe(
+    Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
+  );
+});
+
+/** In the submitting transaction: refuses a backup planned from a policy that changed since. */
+export const refuseIfPolicyChanged = Effect.fn("Backups.refuseIfPolicyChanged")(function* (
+  volumeId: Ids.VolumeId,
+  kind: BackupKind,
+  planned: Effect.Success<ReturnType<typeof policyFor>>,
+) {
+  const now = yield* Effect.orDie(
+    Effect.flatMap(fetchVolume(volumeId), (volume) => policyFor(volume, kind)),
+  );
+  if (now?.id !== planned?.id || now?.revision !== planned?.revision) {
+    return yield* Conflict.make({
+      code: "backup_destination_invalid",
+      detail: "The volume's backup policy changed. Try again.",
+    });
+  }
+});
+
+const StartingRow = Schema.Struct({ until: Schema.NullOr(Schema.Int) });
+
+/** In the submitting transaction: refuses a scheduled backup beside a server that still starts. */
+export const refuseWhileStarting = Effect.fn("Backups.refuseWhileStarting")(function* (
+  volumeId: Ids.VolumeId,
+) {
+  const sql = yield* ReadSql;
+  const { until } = yield* sql`SELECT ${startingUntil(sql, sql`${volumeId}`)} AS until`.pipe(
+    Rows.one(StartingRow),
+    Effect.orDie,
+  );
+  if (until !== null && until > (yield* Clock.currentTimeMillis)) {
+    return yield* Conflict.make({
+      code: "volume_in_use",
+      detail: "A server that uses this volume is still starting.",
+    });
+  }
+});
+
 export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   volumeId: Ids.VolumeId,
   kind: BackupKind,
@@ -121,14 +167,7 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   stopsReaders?: boolean,
 ) {
   const volume = yield* fetchVolume(volumeId);
-  // Exports stay on this node even if the volume's backup policy points elsewhere.
-  const policyId = kind === "export" ? null : volume.backupPolicyId;
-  const policy =
-    policyId === null
-      ? null
-      : yield* fetchPolicy(policyId).pipe(
-          Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
-        );
+  const policy = yield* policyFor(volume, kind);
   const destination = policy?.destination ?? NODE_LOCAL;
   const backupId = yield* Ids.make("bak");
   const steps: ReadonlyArray<StepDefinitions.StepDefinition> = [
@@ -153,12 +192,12 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
       },
     },
   ];
-  return { volume, steps, destination, backupId };
+  return { volume, steps, policy, destination, backupId };
 });
 
 const refused = (detail: string) => Conflict.make({ code: "restore_refused", detail });
 
-/** What a backup takes of each server writing to its volume: it stops or pauses each, then restores it. */
+/** What a backup takes of each server writing to its volume: it pauses each, then resumes it. */
 export const restartsOf = (units: ReadonlyArray<Ids.UnitId>): ReadonlyArray<Check> =>
   Arr.map(units, (unit) => ({ action: "power.restart", targets: { unit } }));
 

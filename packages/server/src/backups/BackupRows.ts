@@ -24,6 +24,7 @@ export const Row = Schema.Struct({
   size_bytes: Schema.NullOr(Schema.Int),
   sha256: Schema.NullOr(Schema.String),
   managed_files: Schema.Literals([0, 1]),
+  unsaved: Schema.Literals([0, 1]),
   format: Schema.NullOr(Wire.ArchiveFormat),
   created_at: Schema.Int,
   finished_at: Schema.NullOr(Schema.Int),
@@ -53,6 +54,7 @@ export const recordOf = (row: Row): Wire.Backup => ({
   sizeBytes: row.size_bytes,
   sha256: row.sha256,
   includesManagedFiles: row.managed_files === 1,
+  saveUnconfirmed: row.unsaved === 1,
   format: row.format,
   createdAt: DateTime.makeUnsafe(row.created_at),
   finishedAt: row.finished_at === null ? null : DateTime.makeUnsafe(row.finished_at),
@@ -63,7 +65,7 @@ export const selectRows = (where: (sql: Query) => Statement.Fragment) =>
   ReadSql.use(
     (sql) => sql`
       SELECT id, project_id, backup_policy_id, kind, volume_id, volume_name, destination_json,
-        object_key, state, size_bytes, sha256, managed_files, format, created_at, finished_at,
+        object_key, state, size_bytes, sha256, managed_files, unsaved, format, created_at, finished_at,
         expires_at
       FROM backup WHERE ${where(sql)} ORDER BY seq DESC
     `,
@@ -81,7 +83,7 @@ export const sweptRows = (where: (sql: Query) => Statement.Fragment) =>
   ReadSql.use((sql) =>
     sql`
       SELECT b.id, b.project_id, b.kind, b.state, b.object_key, b.destination_json, b.size_bytes,
-        b.sha256, b.seq, b.created_at, j.organisation_id, b.volume_id
+        b.sha256, b.unsaved, b.seq, b.created_at, j.organisation_id, b.volume_id
       FROM backup b JOIN project j ON j.id = b.project_id
       WHERE ${where(sql)}
       ORDER BY b.seq DESC

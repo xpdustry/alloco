@@ -9,6 +9,8 @@ import * as Stream from "effect/Stream";
 export interface Crash {
   /** Arms the counter to crash at 1-based call `dieAt`, or counts without crashing when `undefined`. */
   readonly arm: (dieAt: number | undefined) => void;
+  /** Counts as `arm` does, and runs `reached` before 1-based call `at`, which then goes on. */
+  readonly watch: (at: number, reached: Effect.Effect<void>) => void;
   readonly calls: () => number;
   readonly crashed: () => boolean;
   /** Runs `effect` until completion or crash, whichever occurs first. */
@@ -22,6 +24,7 @@ const isStream = (value: unknown): value is Stream.Stream<unknown> => Stream.isS
 export const make = (): Crash => {
   let armed = false;
   let dieAt: number | undefined;
+  let watched: { readonly at: number; readonly reached: Effect.Effect<void> } | undefined;
   let dead = false;
   let calls = 0;
   const died = Deferred.makeUnsafe<void>();
@@ -31,6 +34,7 @@ export const make = (): Crash => {
       if (dead) return Effect.die(`called ${what} after the crash`);
       if (!armed) return Effect.void;
       calls += 1;
+      if (calls === watched?.at) return watched.reached;
       if (calls !== dieAt) return Effect.void;
       dead = true;
       return Effect.andThen(
@@ -61,6 +65,10 @@ export const make = (): Crash => {
     arm: (at) => {
       armed = true;
       dieAt = at;
+    },
+    watch: (at, reached) => {
+      armed = true;
+      watched = { at, reached };
     },
     calls: () => calls,
     crashed: () => dead,

@@ -19,6 +19,8 @@ import {
   backupSteps,
   restartsOf,
   refuseIfDestinationGone,
+  refuseIfPolicyChanged,
+  refuseWhileStarting,
   refuseIfMountersChanged,
   refuseIfFiledElsewhere,
   listingOf,
@@ -90,7 +92,7 @@ export const makeBackupRequests = Effect.fnUntraced(function* ({
   ) {
     return yield* readDb.read(
       Effect.gen(function* () {
-        const { volume, steps, destination, backupId } = yield* backupSteps(
+        const { volume, steps, policy, destination, backupId } = yield* backupSteps(
           volumeId,
           kind,
           options.workerImage,
@@ -113,6 +115,7 @@ export const makeBackupRequests = Effect.fnUntraced(function* ({
             Effect.all(
               [
                 refuseIfDestinationGone(destination),
+                refuseIfPolicyChanged(volumeId, kind, policy),
                 refuseIfMountersChanged(volumeId, units, writersOf),
                 refuseIfFiledElsewhere(volume, scope),
               ],
@@ -184,16 +187,18 @@ export const makeBackupRequests = Effect.fnUntraced(function* ({
     return { operationId, backupId };
   });
 
+  /** Never waits for the volume: a server that starts on it makes it busy. */
   const scheduled = Effect.fn("Backups.scheduled")(function* (volumeId: Ids.VolumeId) {
-    const { submission, destination } = yield* backupSubmission(volumeId, "scheduled");
-    yield* refuseWithoutRoom("this backup", volumeId, destination, 0).pipe(
-      Effect.catchTags({ NoDiskRoom: DiskRoom.refusedInGeneral }),
-    );
+    const { submission } = yield* backupSubmission(volumeId, "scheduled");
     return yield* operationRunner.submitSystem(
       "backup policy",
       "backup.create",
       { volume: volumeId },
-      submission,
+      {
+        ...submission,
+        beforeInsert: () =>
+          Effect.andThen(submission.beforeInsert(), refuseWhileStarting(volumeId)),
+      },
     );
   });
 

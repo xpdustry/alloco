@@ -369,6 +369,7 @@ const backupCopy: Specs.WorkerRequest = {
     exclude: [],
     leaveOut: [".alloco-scratch"],
     maxBytes: 1024 * MiB,
+    maxReadBytes: null,
     snapshot: "/out/snapshot.tar",
   }),
   mounts: [

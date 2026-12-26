@@ -8,6 +8,10 @@ import { formatExact } from "../ui/RelativeTime.ts";
 type Backup = Backups.Backup;
 type Volume = Runtime.Volume;
 
+/** What a backup or an export does to running servers, where people choose one. */
+export const PAUSES =
+  "Servers pause briefly while their volume is copied. Games that can save on command save first. The copy of any other game holds its last autosave. If the node cannot copy a large volume that quickly, the backup fails and says what to do.";
+
 export const nounOf = ({ kind }: Pick<Backup, "kind">) =>
   kind === "uploaded" ? "upload" : kind === "export" ? "export" : "backup";
 

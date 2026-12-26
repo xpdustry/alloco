@@ -43,6 +43,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
             format: "tar",
             sizeBytes: ARCHIVE.byteLength,
             includesManagedFiles: false,
+            saveUnconfirmed: false,
           });
           assert.isNotNull(backup.expiresAt);
           // An upload is what was sent to restore: it never downloads.

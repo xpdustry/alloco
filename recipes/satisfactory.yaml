@@ -21,6 +21,7 @@ notes: |
   Claim the server in the game's Server Manager right after it starts, because whoever connects first can claim it.
   Give the server 8 GiB of memory, or at least 12 GiB for large factories.
   Stopping the server while players are online can lose up to 5 minutes of progress, so wait for them to leave first.
+  A backup holds the last autosave, up to 5 minutes old.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl

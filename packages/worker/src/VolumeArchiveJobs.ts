@@ -51,6 +51,16 @@ const O_PATH_DIR = O_PATH | NodeFS.constants.O_DIRECTORY | O_NOFOLLOW;
 
 const landingPolicy = (volume: string): Policy => ({ base: volume });
 
+const outgrown = (maxBytes: number) =>
+  new Refused(
+    `The volume outgrew the ${maxBytes} bytes measured for its backup while it was copied. Try the backup again.`,
+  );
+
+const tooLongPaused = (maxBytes: number) =>
+  new Refused(
+    `The disk made no instant snapshot, and the volume holds more than the ${maxBytes / (1024 * 1024)} MiB that are copied while its servers are paused. Stop the server and back up the volume then.`,
+  );
+
 const writeAll = async (
   fd: number,
   source: AsyncIterable<Uint8Array>,
@@ -59,11 +69,7 @@ const writeAll = async (
   let written = 0;
   for await (const chunk of source) {
     written += chunk.byteLength;
-    if (maxBytes !== null && written > maxBytes) {
-      throw new Refused(
-        `The volume outgrew the ${maxBytes} bytes measured for its backup while it was copied. Try the backup again.`,
-      );
-    }
+    if (maxBytes !== null && written > maxBytes) throw outgrown(maxBytes);
     let offset = 0;
     while (offset < chunk.byteLength) {
       offset += NodeFS.writeSync(fd, chunk, offset, chunk.byteLength - offset);
@@ -125,23 +131,35 @@ export const backup = async (job: BackupJob) => {
   const root = Root.open(job.volume);
   try {
     const options = { dir: "", exclude: new Set(job.exclude), leaveOut: new Set(job.leaveOut) };
-    const checked = (checker: Checker) => (visit: Visit) =>
-      walk(root, options, async (item) => {
-        checker.add(item.entry);
-        await visit(item);
-      });
+    /** Walks the volume, up to `most` bytes of file contents. */
+    const bounded = (checker: Checker, most: number | null, over: (most: number) => Refused) => {
+      let contents = 0;
+      return (visit: Visit) =>
+        walk(root, options, async (item) => {
+          checker.add(item.entry);
+          contents += item.entry.size;
+          if (most !== null && contents > most) throw over(most);
+          await visit(item);
+        });
+    };
     const directory = job.snapshot;
     if (directory !== null) {
       const checker = new Checker(landingPolicy(job.volume));
-      const skipped = await snapshot(directory, checked(checker)).catch((error: unknown) => {
-        throw diskFullOf(directory, error);
-      });
+      const skipped = await snapshot(directory, bounded(checker, job.maxBytes, outgrown)).catch(
+        (error: unknown) => {
+          throw diskFullOf(directory, error);
+        },
+      );
       if (skipped !== undefined) {
         return { footprint: checker.finish(), skipped, snapshotted: true };
       }
     }
     const checker = new Checker(landingPolicy(job.volume));
-    const skipped = await archived(job.archive, job.maxBytes, checked(checker));
+    const skipped = await archived(
+      job.archive,
+      job.maxBytes,
+      bounded(checker, job.maxReadBytes, tooLongPaused),
+    );
     return { footprint: checker.finish(), skipped, snapshotted: false };
   } finally {
     root.close();

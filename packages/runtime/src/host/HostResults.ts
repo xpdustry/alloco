@@ -163,6 +163,8 @@ export interface HostShape {
   readonly storageOf: (path: string) => Effect.Effect<Storage, HostFsError>;
   /** Whether `path` is on a filesystem kept in memory (tmpfs or ramfs), never written to a disk. */
   readonly inMemory: (path: string) => Effect.Effect<boolean, HostFsError>;
+  /** Whether files below `from` can be cloned into the directory `into`, sharing their blocks. */
+  readonly canClone: (from: string, into: string) => Effect.Effect<boolean, HostFsError>;
   readonly probeIpv6: Effect.Effect<Ipv6Probe>;
   readonly portsInUse: Effect.Effect<HostPortsInUse>;
   /** Opens or creates `path` via its parent handle, refusing symlinks, and applies `options` owner/mode even if it already existed. */

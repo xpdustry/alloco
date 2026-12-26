@@ -1,6 +1,7 @@
 import { Ids } from "@alloco/contract";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import type { Freezer } from "@alloco/runtime/engine/EngineTypes.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -52,7 +53,9 @@ interface OperationPowerDependencies {
   readonly unitLocks: ReconcilerState["unitLocks"];
   readonly memories: ReconcilerState["memories"];
   readonly memoryOf: ReconcilerState["memoryOf"];
+  readonly pauses: ReconcilerState["pauses"];
   readonly recordFor: ReconcilerState["recordFor"];
+  readonly wakeWaiting: ReconcilerState["wakeWaiting"];
   readonly wake: UnitLoops["wake"];
   readonly runningContainer: UnitContainers["runningContainer"];
   readonly prepareStop: PowerIntents["prepareStop"];
@@ -66,7 +69,9 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
   unitLocks,
   memories,
   memoryOf,
+  pauses,
   recordFor,
+  wakeWaiting,
   wake,
   runningContainer,
   prepareStop,
@@ -84,6 +89,67 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
   const containerNow = (unitId: Ids.UnitId) =>
     unitContainer(unitId).pipe(Effect.map(Option.getOrNull));
 
+  /** Gives a resumed unit's unready run the time it was paused for back. */
+  const extendReadiness = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
+    const pausedMs = yield* unitLocks.withKey(unitId, () =>
+      Effect.sync(() => {
+        const pause = pauses.get(unitId);
+        if (pause === undefined || pause.until === null) return 0;
+        const lost = pause.until - pause.since;
+        memories.set(unitId, Supervision.extended(memoryOf(unitId), lost));
+        pauses.delete(unitId);
+        return lost;
+      }),
+    );
+    if (pausedMs === 0) return;
+    yield* recordFor(unitId, ReconcileRows.extendReadiness(unitId, pausedMs)).pipe(Effect.ignore);
+    yield* wake(unitId);
+    yield* wakeWaiting;
+  });
+
+  const resumed = (unitId: Ids.UnitId) =>
+    Effect.map(now, ({ mono }) => {
+      const pause = pauses.get(unitId);
+      if (pause?.until === null) pauses.set(unitId, { ...pause, until: mono });
+    });
+
+  const whilePaused: Shape["whilePaused"] = Effect.fn("UnitReconciler.whilePaused")(
+    function* (holds, atMost, use) {
+      const taken = new Map<Ids.UnitId, Freezer>();
+      const pause = ({ hold, freezer }: (typeof holds)[number]) =>
+        unitLocks.withKey(hold.unitId, () =>
+          Effect.gen(function* () {
+            yield* readDb.read(Holds.recheck(hold));
+            const { mono } = yield* now;
+            taken.set(hold.unitId, freezer);
+            pauses.set(hold.unitId, { since: mono, until: null });
+            yield* engine.freeze(freezer);
+          }),
+        );
+      // Neither the unit's lock nor the store is asked: either may be waiting for a full disk.
+      const resume = Effect.suspend(() =>
+        Effect.forEach(
+          Arr.filter(Array.from(taken), ([unitId]) => pauses.get(unitId)?.until === null),
+          ([unitId, freezer]) => Effect.exit(Effect.andThen(engine.thaw(freezer), resumed(unitId))),
+          { concurrency: "unbounded" },
+        ),
+      ).pipe(Effect.flatMap(Effect.all), Effect.asVoid);
+      // Beside `use`, not after it: ending a call to an engine that hangs takes longer than `atMost`.
+      const deadline = Effect.sleep(atMost).pipe(
+        Effect.ensuring(Effect.ignore(resume)),
+        Effect.andThen(Effect.succeedNone),
+      );
+      const ended = yield* Effect.forEach(holds, pause, { concurrency: 1, discard: true }).pipe(
+        Effect.andThen(Effect.asSome(use)),
+        Effect.raceFirst(deadline),
+        Effect.onExit(() => resume),
+        Effect.exit,
+      );
+      yield* Effect.forEach(taken.keys(), extendReadiness, { concurrency: 1, discard: true });
+      return yield* ended;
+    },
+  );
+
   const pauseFor: Shape["pauseFor"] = (hold) =>
     unitLocks.withKey(hold.unitId, () =>
       Effect.gen(function* () {
@@ -96,12 +162,15 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
     );
 
   const unpauseFor: Shape["unpauseFor"] = (unitId) =>
-    unitLocks.withKey(unitId, () =>
-      Effect.gen(function* () {
-        const found = yield* containerNow(unitId);
-        if (found !== null && found.state.paused) yield* engine.unpauseContainer(found.id);
-      }),
-    );
+    unitLocks
+      .withKey(unitId, () =>
+        Effect.gen(function* () {
+          const found = yield* containerNow(unitId);
+          if (found !== null && found.state.paused) yield* engine.unpauseContainer(found.id);
+          yield* resumed(unitId);
+        }),
+      )
+      .pipe(Effect.andThen(extendReadiness(unitId)));
 
   /** Stops a unit the budget cannot fit, keeps it wanted running, and retries later. */
   const notEnoughBudget = Effect.fn("UnitReconciler.notEnoughBudget")(function* (
@@ -204,5 +273,14 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
     },
   );
 
-  return { startFor, startAllFor, stopFor, restartFor, pauseFor, unpauseFor, stopForDiskLimit };
+  return {
+    startFor,
+    startAllFor,
+    stopFor,
+    restartFor,
+    whilePaused,
+    pauseFor,
+    unpauseFor,
+    stopForDiskLimit,
+  };
 });

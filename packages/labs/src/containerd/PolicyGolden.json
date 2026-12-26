@@ -3108,7 +3108,7 @@
     }
   },
   "backup copy (apparmor)": {
-    "specHash": "6ba5b9df2ff0e03666bc36878f6d9f0d11a8a0ef82a5beb9ae4fa9f712c80f0f",
+    "specHash": "4d3555f31aae2c64de4226f787a97bc0db5bb7e52f16c136852b8e96b9ebec41",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -3122,7 +3122,7 @@
           "/usr/local/bin/alloco",
           "worker",
           "backup",
-          "{\"archive\":\"/out/archive.tar.zst\",\"exclude\":[],\"leaveOut\":[\".alloco-scratch\"],\"maxBytes\":1073741824,\"snapshot\":\"/out/snapshot.tar\",\"volume\":\"/v\"}"
+          "{\"archive\":\"/out/archive.tar.zst\",\"exclude\":[],\"leaveOut\":[\".alloco-scratch\"],\"maxBytes\":1073741824,\"maxReadBytes\":null,\"snapshot\":\"/out/snapshot.tar\",\"volume\":\"/v\"}"
         ],
         "env": ["PATH=/image/bin", "HOSTNAME=0123456789ab"],
         "cwd": "/",

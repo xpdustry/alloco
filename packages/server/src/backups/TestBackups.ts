@@ -199,6 +199,7 @@ const helperOf = (script: Script) => (resolved: Resolved) =>
     const { job, input } = yield* TestWorker.jobOf(resolved);
     if (job === "backup") {
       const result = yield* Ref.get(script.copyResult);
+      const exitCode = yield* Ref.get(script.copyExit);
       const source = yield* outOf(resolved);
       if (result?.status === "ok" && result.snapshotted === true) {
         const host = yield* FakeHostControl;
@@ -213,7 +214,6 @@ const helperOf = (script: Script) => (resolved: Resolved) =>
       const states = yield* statesOf(watched);
       yield* Ref.set(script.seen, states);
       yield* Effect.flatMap(Ref.get(script.duringCopy), (during) => during(input));
-      const exitCode = yield* Ref.get(script.copyExit);
       return { exitCode, logs: yield* resultLine(result, exitCode) };
     }
     if (job === "pack") {
@@ -416,7 +416,11 @@ export const server = Effect.fn("server")(function* (
   scene: Scene,
   name: string,
   kind: "game" | "app",
-  options: { readonly readOnly?: boolean; readonly recipeRevision?: Ids.RecipeRevisionId } = {},
+  options: {
+    readonly readOnly?: boolean;
+    readonly recipeRevision?: Ids.RecipeRevisionId;
+    readonly volume?: Ids.VolumeId;
+  } = {},
 ) {
   const units = yield* Units;
   const unit = yield* units.create(scene.admin, scene.project.id, {
@@ -428,7 +432,7 @@ export const server = Effect.fn("server")(function* (
   yield* write(
     VolumeMounts.attachMount({
       unitId: unit.id,
-      volumeId: scene.volume.id,
+      volumeId: options.volume ?? scene.volume.id,
       target: "/data",
       readOnly: options.readOnly === true,
       user: { uid: 1000, gid: 1000 },
@@ -486,11 +490,9 @@ export const takeBackup = Effect.fn("takeBackup")(function* (
   kind: "manual" | "scheduled" = "manual",
 ) {
   const backups = yield* Backups;
-  const operation = yield* ran(
-    kind === "scheduled"
-      ? backups.scheduled(scene.volume.id)
-      : backups.backup(scene.admin, scene.volume.id),
-  );
+  const operation = yield* kind === "scheduled"
+    ? ran(backups.scheduled(scene.volume.id))
+    : ran(backups.backup(scene.admin, scene.volume.id));
   assert.strictEqual(operation.state, "done", operation.error ?? "");
   return yield* firstRecord(scene);
 });
@@ -630,3 +632,11 @@ export const leftOutByBackups = Effect.flatMap(inputsOf("backup"), (inputs) =>
     concurrency: 1,
   }),
 );
+
+/** Runs a copy step until `reached`, as a node that dies there would, then `between`, then again. */
+export const dyingAt = (scene: Scene, reached: Effect.Effect<void>, between: Effect.Effect<void>) =>
+  Ref.set(scene.script.aroundRun, (tag, run) =>
+    tag === BackupStepStates.STEPS.copy
+      ? Effect.raceFirst(run, reached).pipe(Effect.andThen(between), Effect.andThen(run))
+      : run,
+  );

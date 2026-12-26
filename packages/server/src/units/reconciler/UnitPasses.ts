@@ -90,6 +90,8 @@ interface UnitPassesDependencies {
   readonly probing: ReadinessChecks["probing"];
   readonly takeUnseen: ReconcilerState["takeUnseen"];
   readonly memoryOf: ReconcilerState["memoryOf"];
+  readonly startOf: ReconcilerState["startOf"];
+  readonly pauses: ReconcilerState["pauses"];
   readonly forget: ReconcilerState["forget"];
   readonly inspect: UnitContainers["inspect"];
   readonly engineNow: ReconcilerState["engineNow"];
@@ -113,6 +115,8 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
   probing,
   takeUnseen,
   memoryOf,
+  startOf,
+  pauses,
   forget,
   inspect,
   engineNow,
@@ -230,13 +234,16 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
     const traced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       woken ? ownWakeTrace(effect) : effect;
     const readAt = yield* now;
-    const found = yield* readDb.read(ReconcileRows.read(unitId, memoryOf, readAt));
+    const found = yield* readDb.read(ReconcileRows.read(unitId, startOf, readAt));
     if (Option.isNone(found)) {
       yield* traced(forget(unitId));
       return null;
     }
     const read = found.value;
-    const seen = yield* inspect(unitId);
+    const inspected = yield* inspect(unitId);
+    // Just resumed, its deadline is still the one from before the pause.
+    const seen =
+      inspected !== null && pauses.has(unitId) ? { ...inspected, paused: true } : inspected;
     const clock = yield* now;
     const memory = memoryOf(unitId);
     const watched = yield* Ref.get(engineNow);

@@ -31,11 +31,16 @@ describe("recipes/RecipeCompatibility", () => {
   it.each(Object.keys(BEFORE))("parses shipped %s to the game it always made", (file) => {
     const parsed = Parser.parse(NodeFS.readFileSync(`${SHIPPED}/${file}`, "utf8"));
     if (Result.isFailure(parsed)) return assert.fail(parsed.failure.message);
-    const { kind, ports, ...rest } = parsed.success.recipe;
+    const { kind, ports, lifecycle, ...rest } = parsed.success.recipe;
     // What the format added reads as what it meant before: a game, its ports not HTTP.
     assert.strictEqual(kind, "game");
     assert.isTrue(ports.every((port) => !port.http));
-    const recipe = { ...rest, ports: ports.map((port) => Struct.omit(port, ["http"])) };
+    const recipe = {
+      ...rest,
+      ports: ports.map((port) => Struct.omit(port, ["http"])),
+      // Dropped from the format since: nothing read it.
+      lifecycle: { ...lifecycle, backup: "stop" },
+    };
     const behaviour = {
       recipe,
       spec: specOfRecipe(parsed.success.recipe),

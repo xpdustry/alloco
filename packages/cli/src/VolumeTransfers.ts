@@ -83,7 +83,7 @@ const volumeExport = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    `Download a .tar.zst archive without managed files. During the copy, alloco stops game servers and pauses apps that write to the volume. With --no-wait, use alloco backup download within ${Retention.EXPORT_KEPT_HOURS} hours. A new export replaces the previous one`,
+    `Download a .tar.zst archive without managed files. ${Backups.PAUSES} With --no-wait, use alloco backup download within ${Retention.EXPORT_KEPT_HOURS} hours. A new export replaces the previous one`,
   ),
 );
 

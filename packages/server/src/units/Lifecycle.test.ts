@@ -1175,7 +1175,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         const quieted = yield* Effect.flip(
           Effect.flatMap(holdUnit(yield* ReadDb, stranger)(paper.id), (hold) =>
             how === "stop"
-              ? supervisor.stopFor(hold, { reason: "Stopped for a backup." })
+              ? supervisor.stopFor(hold, { reason: "Stopped for a restore." })
               : supervisor.pauseFor(hold),
           ),
         );

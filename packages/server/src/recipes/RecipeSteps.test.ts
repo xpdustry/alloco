@@ -53,6 +53,9 @@ const contextOf = (operationId: Ids.OperationId): StepDefinitions.StepContext =>
   holdUnit: () => Effect.die("unexpected unit hold"),
   recordWriterStates: () => Effect.void,
   runWorker: () => Effect.die("the wipe runs no worker"),
+  createWorker: () => Effect.die("the wipe makes no worker"),
+  discardWorker: Effect.die("the wipe makes no worker"),
+  note: () => Effect.die("the wipe notes nothing"),
   commitStepData: () => Effect.die("the wipe commits nothing"),
 });
 

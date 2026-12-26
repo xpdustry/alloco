@@ -83,6 +83,9 @@ const delivered = Effect.fn("delivered")(function* (
     holdUnit: () => unused,
     recordWriterStates: () => unused,
     commitStepData: () => unused,
+    createWorker: () => unused,
+    discardWorker: unused,
+    note: () => unused,
     runWorker: () => {
       const logs = mask.text(harvested);
       return Effect.andThen(

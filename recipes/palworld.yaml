@@ -33,7 +33,7 @@ notes: |
   Set a join password, or anyone with the address can join.
   Edit the other world settings in PalWorldSettings.ini, under server/Pal/Saved/Config/LinuxServer, only while the server is stopped: the game rewrites the file when it stops.
   Give the server 8 GiB of memory, or 16 GiB for many players or a long-running world, as Pocketpair recommends.
-  The world saves every 30 seconds, and stopping the server can lose up to 30 seconds of progress.
+  The world saves every 30 seconds, and stopping the server can lose up to 30 seconds of progress. A backup holds the last of these saves.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl

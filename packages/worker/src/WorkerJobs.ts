@@ -20,6 +20,11 @@ const BackupJob = Schema.Struct({
   /** The most the compressed archive may take: what the host reserved for it. */
   maxBytes: Schema.NullOr(Schema.Int),
   /**
+   * The most file contents to read into an archive, `null` for any: servers are paused meanwhile,
+   * and a snapshot reads none.
+   */
+  maxReadBytes: Schema.NullOr(Schema.Int),
+  /**
    * Where to clone the volume for a later `pack` instead of archiving it, if the filesystem can
    * clone; `null` always archives.
    */

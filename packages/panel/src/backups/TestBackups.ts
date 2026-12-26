@@ -35,6 +35,7 @@ export const backupWith = (rest: Partial<Backups.Backup> = {}): Backups.Backup =
   sizeBytes: 2048,
   sha256: null,
   includesManagedFiles: false,
+  saveUnconfirmed: false,
   format: "tar.zst",
   createdAt: AT,
   finishedAt: AT,

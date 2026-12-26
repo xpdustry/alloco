@@ -75,7 +75,10 @@ export interface Readiness {
 export type Blocker =
   /** Its start has its turn: it is given up on at `readyBy` (monotonic ms). */
   | { readonly _tag: "starting"; readonly unitId: Ids.UnitId; readonly readyBy: number }
-  /** It waits for its own dependencies or for a start slot: no clock runs meanwhile. */
+  /**
+   * It waits for its own dependencies or for a start slot, or an operation holds it paused: no
+   * clock runs meanwhile.
+   */
   | { readonly _tag: "queued"; readonly unitId: Ids.UnitId }
   /** It is not starting at all, so this unit's own wait is timed. */
   | { readonly _tag: "idle"; readonly unitId: Ids.UnitId };
@@ -563,6 +566,8 @@ const readying = (
   if (run.readyAt !== null) {
     return { memory: settled, healthy: lasting.healthy, wakeAt: lasting.at };
   }
+  // Its wait goes on once `whilePaused` has moved the deadline by how long the pause took.
+  if (running.paused) return { memory };
   const { readiness } = pass.rows;
   const { mono } = pass.now;
   if (readiness.kind === "running") {

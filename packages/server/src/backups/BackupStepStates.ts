@@ -50,6 +50,8 @@ const CopySource = Schema.Struct({
   organisationId: Ids.OrgId,
   /** Whether the copy includes the volume's managed files; the backup record keeps this. */
   managedFiles: Schema.Boolean,
+  /** Whether a server that saves for backups ran and did not confirm that it had. */
+  unsaved: Schema.optionalKey(Schema.Boolean),
   /** The backup's place among copies, and when its copy was taken: the record keeps both. */
   seq: Schema.Int,
   capturedAt: Schema.Int,
@@ -64,16 +66,27 @@ const CopySource = Schema.Struct({
 
 export type CopySource = typeof CopySource.Type;
 
-/** The tar size `copy` measured and whether it snapshots: a resumed copy keeps both. */
+/** The writers this operation found with a process and that did not confirm a save in it. */
+const Unsaved = Schema.Array(Ids.UnitId);
+
+/** What `copy` decided before its worker was made: a resumed copy keeps all of it. */
 const Measured = Schema.Struct({
   tarBytes: Schema.Int,
   /** The most disk a snapshot can hold, `null` when the copy archives directly. */
   heldBytes: Schema.NullOr(Schema.Int),
+  /** Whether running servers are paused for the copy, which bounds how long it may take. */
+  pauses: Schema.Boolean,
+  unsaved: Unsaved,
+  exclude: Schema.Array(Schema.String),
+  /** Root entries left out: the scratch of a recipe that installs into the volume. */
+  leaveOut: Schema.Array(Schema.String),
+  managedFiles: Schema.Boolean,
 });
 
 export type Measured = typeof Measured.Type;
 
 export const CopyState = Schema.Union([
+  Schema.Struct({ phase: Schema.Literal("saving"), unsaved: Unsaved }),
   Schema.Struct({ phase: Schema.Literal("measured"), measured: Measured }),
   Schema.Struct({ phase: Schema.Literal("copied"), source: CopySource }),
 ]);
