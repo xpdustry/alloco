@@ -11,7 +11,11 @@ export const unfoldArrivals = (content: HTMLElement | null, as: "fold" | "fields
   const clip = content?.parentElement ?? null;
   if (content === null || clip === null) return;
   const panel = as === "fold" ? clip.parentElement : null;
-  if (panel !== null) arrived({ part: panel, box: panel, holds: true });
+  const opens = () => {
+    if (panel?.hasAttribute("data-open") === true)
+      arrived({ part: panel, box: panel, holds: true });
+  };
+  opens();
   // As a fold opens in styles/panel.css.
   const timing = { duration: as === "rows" ? ROW_MS : FOLD_MS, easing: PANEL_EASE };
   let height = content.offsetHeight;
@@ -22,6 +26,8 @@ export const unfoldArrivals = (content: HTMLElement | null, as: "fold" | "fields
   });
   // Hears of new content before it is painted.
   const arrivals = new MutationObserver((changes) => {
+    // Opened again while it closes.
+    if (changes.some(({ target }) => target === panel)) opens();
     // What a fold or a glide inside this one receives, it moves itself.
     const own = changes.filter(({ target }) => {
       const at = target instanceof Element ? target : target.parentElement;
@@ -46,6 +52,7 @@ export const unfoldArrivals = (content: HTMLElement | null, as: "fold" | "fields
   });
   const deep = panel !== null;
   arrivals.observe(content, { childList: true, characterData: deep, subtree: deep });
+  if (panel !== null) arrivals.observe(panel, { attributeFilter: ["data-open"] });
   return () => {
     unwatch();
     arrivals.disconnect();

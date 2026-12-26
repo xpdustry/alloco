@@ -501,6 +501,23 @@ test("keeps the focus where a button changes or goes", EVERYWHERE, async ({ page
   await expect(start).toBeFocused();
 });
 
+test("goes on at the new half of a split range", EVERYWHERE, async ({ page, node }) => {
+  await (await openPorts(page, node)).click();
+  const lanes = page.getByRole("list", { name: "Port range draft" }).getByRole("listitem");
+  await page.getByRole("button", { name: "Add ports", exact: true }).click();
+  const last = () => lanes.last();
+  await expect(last().getByLabel(/^Start port/u)).toBeFocused();
+  const count = await lanes.count();
+  await last()
+    .getByRole("button", { name: /^Add a port to/u })
+    .click();
+  const split = last().getByRole("button", { name: /^Split/u });
+  await expect(split).toBeEnabled();
+  await split.press("Enter");
+  await expect(lanes).toHaveCount(count + 1);
+  await expect(last().getByLabel(/^Start port/u)).toBeFocused();
+});
+
 test("adds the last tier without shrinking the dialog", EVERYWHERE, async ({ page, node }) => {
   await page.goto(`${node.orgPath}/settings`);
   await waitUntilSettled(page);
@@ -607,24 +624,53 @@ test.describe("scrolls to what a press opens", () => {
     }
   });
 
-  test("clear of the unsaved changes that a choice brings", EVERYWHERE, async ({ page, node }) => {
-    await page.setViewportSize({ width: isCompactViewport(page) ? 390 : 1280, height: 520 });
-    await page.goto(`${node.orgPath}/settings`);
-    await waitUntilSettled(page);
-    const chosen = page.getByRole("main").getByText("Chosen recipes", { exact: true });
-    await chosen.evaluate((each) => each.scrollIntoView({ block: "end" }));
-    await scrollingOf(chosen);
-    const pill = page.locator("[data-unsaved-pill]");
-    await expect(pill).toBeVisible();
-    const gap = await chosen.evaluate((each) => {
-      const panel = [...document.querySelectorAll('main [data-slot="disclosure-panel"]')].find(
-        (at) => each.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_FOLLOWING,
-      );
-      const top = document.querySelector("[data-unsaved-pill]")!.getBoundingClientRect().top;
-      return top - panel!.getBoundingClientRect().bottom;
+  test("below one that still closes", EVERYWHERE, async ({ page }) => {
+    if (!isCompactViewport(page)) await page.setViewportSize({ width: 1440, height: 560 });
+    const last = await lastRole(page);
+    const above = page.getByRole("main").getByRole("button", { name: /^Maintainer/u });
+    await scrollingOf(above);
+    await toTheEnd(last);
+    await above.evaluate(async (each: HTMLElement) => {
+      each.click();
+      for (let frame = 0; frame < 14; frame += 1) {
+        await new Promise(requestAnimationFrame);
+        globalThis.stepAnimations(1000 / 60);
+      }
     });
-    expect(gap).toBeGreaterThanOrEqual(0);
+    const frames = await scrollingOf(last);
+    expect(frames.at(-1)!.foot).toBeGreaterThanOrEqual(-1);
   });
+
+  for (const again of [false, true])
+    test(
+      `clear of the unsaved changes that a choice brings${again ? ", made again as it closes" : ""}`,
+      EVERYWHERE,
+      async ({ page, node }) => {
+        await page.setViewportSize({ width: isCompactViewport(page) ? 390 : 1280, height: 520 });
+        await page.goto(`${node.orgPath}/settings`);
+        await waitUntilSettled(page);
+        const chosen = page.getByRole("main").getByText("Chosen recipes", { exact: true });
+        if (again) {
+          await scrollingOf(chosen);
+          await page
+            .getByRole("main")
+            .getByText("All recipes", { exact: true })
+            .evaluate((each: HTMLElement) => each.click());
+        }
+        await chosen.evaluate((each) => each.scrollIntoView({ block: "end" }));
+        await scrollingOf(chosen);
+        const pill = page.locator("[data-unsaved-pill]");
+        await expect(pill).toBeVisible();
+        const gap = await chosen.evaluate((each) => {
+          const panel = [...document.querySelectorAll('main [data-slot="disclosure-panel"]')].find(
+            (at) => each.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_FOLLOWING,
+          );
+          const top = document.querySelector("[data-unsaved-pill]")!.getBoundingClientRect().top;
+          return top - panel!.getBoundingClientRect().bottom;
+        });
+        expect(gap).toBeGreaterThanOrEqual(0);
+      },
+    );
 
   test("with what loads while it opens", EVERYWHERE, async ({ page, node }) => {
     await page.setViewportSize({
@@ -659,45 +705,44 @@ test.describe("scrolls to what a press opens", () => {
     const cuts = INTERRUPTIONS.map((by) => ({ by, after: 2 }));
     for (const cut of [{ by: "wheel", after: 0 }, ...cuts]) {
       await toTheEnd(last);
-      // A page moved by something else has moved once more.
-      const moves = cut.after + (cut.by === "scroll" ? 1 : 0);
       const said = `${cut.by} after ${cut.after} moves`;
-      expect.soft(movesOf(await scrollingOf(last, cut)), said).toBe(moves);
+      expect.soft(movesOf(await scrollingOf(last, cut)), said).toBe(cut.after);
       await scrollingOf(last);
     }
   });
 
-  for (const typing of [false, true])
-    test(
-      `clear of the wizard's footer${typing ? " above a keyboard" : ""}`,
-      EVERYWHERE,
-      async ({ page, node }) => {
-        await page.setViewportSize({
-          width: typing || isCompactViewport(page) ? 390 : 1280,
-          height: typing ? 464 : 620,
-        });
-        await page.goto(`${node.projectPath}/new`);
-        await toNetworkStep(page);
-        if (typing)
-          await page.evaluate(() => (document.documentElement.dataset["keyboard"] = "open"));
-        await waitUntilSettled(page);
-        const footer = page.locator(".wizard-footer");
-        for (const [name, list] of [
-          ["Add variable", "Environment variables"],
-          ["Add port", "Ports"],
-        ] as const)
-          for (let added = 0; added < 4; added += 1) {
-            await scrollingOf(page.getByRole("button", { name, exact: true }));
-            const row = page.getByRole("list", { name: list, exact: true }).locator("> li").last();
-            const gap = await row.evaluate(
-              (each, foot) =>
-                foot!.getBoundingClientRect().top - each.getBoundingClientRect().bottom,
-              await footer.elementHandle(),
-            );
-            expect.soft(gap, `${name} ${added + 1}`).toBeGreaterThanOrEqual(-1);
-          }
-      },
-    );
+  for (const way of ["", " above a keyboard", " after a look at Git"]) {
+    const typing = way === " above a keyboard";
+    test(`clear of the wizard's footer${way}`, EVERYWHERE, async ({ page, node }) => {
+      await page.setViewportSize({
+        width: typing || isCompactViewport(page) ? 390 : 1280,
+        height: typing ? 464 : 620,
+      });
+      await page.goto(`${node.projectPath}/new`);
+      if (way === " after a look at Git") {
+        await page.getByRole("button", { name: "Git repository" }).click();
+        await page.getByRole("button", { name: "Back", exact: true }).click();
+      }
+      await toNetworkStep(page);
+      if (typing)
+        await page.evaluate(() => (document.documentElement.dataset["keyboard"] = "open"));
+      await waitUntilSettled(page);
+      const footer = page.locator(".wizard-footer").filter({ visible: true });
+      for (const [name, list] of [
+        ["Add variable", "Environment variables"],
+        ["Add port", "Ports"],
+      ] as const)
+        for (let added = 0; added < 4; added += 1) {
+          await scrollingOf(page.getByRole("button", { name, exact: true }));
+          const row = page.getByRole("list", { name: list, exact: true }).locator("> li").last();
+          const gap = await row.evaluate(
+            (each, foot) => foot!.getBoundingClientRect().top - each.getBoundingClientRect().bottom,
+            await footer.elementHandle(),
+          );
+          expect.soft(gap, `${name} ${added + 1}`).toBeGreaterThanOrEqual(-1);
+        }
+    });
+  }
 
   test("in the list that starts to scroll", EVERYWHERE, async ({ page }) => {
     await lastRole(page);

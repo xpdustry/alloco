@@ -23,8 +23,8 @@ export const stepsAnimations = (page: Page) =>
         stepped.add(animation);
         return false;
       }
-      // The browser rounds the time it was given: a hair short of the end is the end.
-      if (at >= end - 0.02) {
+      // Firefox rounds the time it was given to 0.2 ms: a hair short of the end is the end.
+      if (at >= end - 0.25) {
         animation.finish();
         return false;
       }

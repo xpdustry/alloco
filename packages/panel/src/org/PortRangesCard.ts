@@ -205,7 +205,9 @@ export const PortRangesCard = Html.component({
         problem: null,
       });
       const removed = lanes.length < editing.lanes.length;
-      return added === null && !removed ? changed : changed.run(focusOn(added));
+      // A new range takes the focus itself.
+      const stays = editing.lanes.some(({ key }) => key === added);
+      return removed || stays ? changed.run(focusOn(added)) : changed;
     },
     ToldLimit: ($, { told }) =>
       $.evolve({ editing: (editing) => (editing === null ? null : { ...editing, told }) }),

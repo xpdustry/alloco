@@ -26,7 +26,7 @@ export const arrived = (opened: Opened) => {
   if (outer && around.contains(opened.box)) latest.opened = opened;
 };
 
-/** A copied value, and a fold pressed again as it closes, are in the page already. */
+/** A copied value is in the page already. */
 const unfoldedBy = (trigger: Element): Opened | null => {
   const content = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
   const box = content?.closest('[data-slot="disclosure-panel"], .value-disclosure') ?? null;
@@ -44,26 +44,15 @@ const scrollerOf = (part: Element) => {
   return null;
 };
 
-/** Keeps `part` in view each time its box grows, until something else scrolls. */
-const follow = ({ part, box, holds }: Opened, control: Element, reader: AbortController) => {
-  let scroller: HTMLElement | null = null;
-  let written = 0;
+/** Keeps `part` in view each time its box grows. */
+const follow = ({ part, box, holds }: Opened, control: Element, signal: AbortSignal) => {
   const show = () => {
     const next = scrollerOf(box);
-    if (next === null || reader.signal.aborted) return;
-    if (next !== scroller) {
-      scroller = next;
-      written = next.scrollTop;
-      // The browser would scroll too, to keep what is read in place.
-      next.style.overflowAnchor = "none";
-      reader.signal.addEventListener("abort", () => (next.style.overflowAnchor = ""));
-    }
-    // What shrinks for a moment takes the page along, which is not the reader.
-    const most = next.scrollHeight - next.clientHeight;
-    if (Math.abs(next.scrollTop - Math.min(written, most)) > 1) return reader.abort();
+    if (next === null || signal.aborted) return;
     const { scrollPaddingTop, scrollPaddingBottom } = getComputedStyle(next);
     const view = next.getBoundingClientRect();
-    const footer = next.querySelector<HTMLElement>(".wizard-footer")?.offsetHeight ?? 0;
+    const footer =
+      next.querySelector<HTMLElement>(".wizard-footer:not([hidden] *)")?.offsetHeight ?? 0;
     const { top, bottom } = part.getBoundingClientRect();
     const held = control.getBoundingClientRect();
     const start =
@@ -74,27 +63,29 @@ const follow = ({ part, box, holds }: Opened, control: Element, reader: AbortCon
       start - view.top - px(scrollPaddingTop),
     );
     if (by >= 1) next.scrollTop += Math.floor(by);
-    written = next.scrollTop;
   };
-  reader.signal.addEventListener("abort", watchSize([box], show));
+  signal.addEventListener("abort", watchSize([box], show));
   return show;
 };
 
 const reveal = (control: Element) => {
   const reader = new AbortController();
   const { signal } = reader;
-  const stop = () => reader.abort();
-  for (const type of INPUTS)
-    document.addEventListener(type, stop, { capture: true, passive: true, signal });
   const asked: Asked = { control, opened: null };
   latest = asked;
+  const stop = () => {
+    reader.abort();
+    if (latest === asked) latest = null;
+  };
+  for (const type of INPUTS)
+    document.addEventListener(type, stop, { capture: true, passive: true, signal });
   let opened: Opened | null = null;
   let show: (() => void) | undefined;
   // What a press opens is there within a few frames. A later arrival is not its answer.
   const look = (frame: number) => {
     opened ??= asked.opened ?? unfoldedBy(control);
     if (signal.aborted || (opened === null && frame === 5)) return stop();
-    if (opened !== null) show ??= follow(opened, control, reader);
+    if (opened !== null) show ??= follow(opened, control, signal);
     // Firefox may show several frames before a fold starts to open.
     const shut = opened?.box.clientHeight === 0;
     if (frame < 5 || (shut && frame < 60)) return void requestAnimationFrame(() => look(frame + 1));

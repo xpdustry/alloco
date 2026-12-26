@@ -234,7 +234,7 @@ export const PortLanes = <M>(
                   className: "ml-auto text-muted-foreground",
                   label: `Split ${named}`,
                   disabled: disabled || span === null || sizeOf(span) < 2,
-                  onPress: replace(lane.key, splitLane(lane, fresh)),
+                  onPress: replace(lane.key, splitLane(lane, fresh), fresh),
                   children: ["Split"],
                 }),
               ),

@@ -142,8 +142,8 @@ interface Followed {
   readonly foot: number;
 }
 
-/** What a reader may do while something opens, or what else may move the page. */
-export const INTERRUPTIONS = ["wheel", "touchstart", "pointerdown", "keydown", "input", "scroll"];
+/** What a reader may do while something opens. */
+export const INTERRUPTIONS = ["wheel", "touchstart", "pointerdown", "keydown", "input"];
 
 /**
  * Presses `trigger` and follows what scrolls around it, a frame at a time, until all is still.
@@ -180,8 +180,7 @@ export const scrollingOf = (
     const interrupt = () => {
       if (cut === null || !waiting || moves < cut.after) return;
       waiting = false;
-      if (cut.by === "scroll") scroller.scrollTop -= 20;
-      else if (cut.by === "keydown")
+      if (cut.by === "keydown")
         button.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
       else button.dispatchEvent(new Event(cut.by, { bubbles: true }));
     };
@@ -200,7 +199,8 @@ export const scrollingOf = (
       frames.push(now);
       globalThis.stepAnimations(0);
       interrupt();
-      quiet = moving ? 0 : quiet + 1;
+      const held = document.getAnimations().some(({ playState }) => playState === "paused");
+      quiet = moving || held ? 0 : quiet + 1;
     }
     return frames;
   }, cut);
