@@ -23,6 +23,7 @@ import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1167,17 +1168,46 @@ describe("alloco install", () => {
     ),
   );
 
-  it.effect.each(["other", "missing"] as const)(
-    "refuses a ready answer with %s container identity",
-    (identity) =>
-      run(
-        Effect.fn(function* (w) {
-          w.health.identity = identity;
-          const result = yield* w.alloco(["--image", IMAGE]);
-          expect(result, 1);
-          assert.include(result.err, identity === "other" ? "another node" : "did not identify");
-        }),
-      ),
+  it.effect("refuses a different node answering on the same port", () =>
+    run(
+      Effect.fn(function* (w) {
+        w.health.identity = "other";
+        const result = yield* w.alloco(["--image", IMAGE]);
+        expect(result, 1);
+        assert.include(result.err, "another node");
+      }),
+    ),
+  );
+
+  it.effect("gives a release without a readiness identity the same 15 seconds to settle", () =>
+    run(
+      Effect.fn(function* (w) {
+        w.health.identity = "missing";
+        const start = yield* Clock.currentTimeMillis;
+        const result = yield* w.alloco(["--image", IMAGE]);
+        expect(result, 0);
+        const elapsed = (yield* Clock.currentTimeMillis) - start;
+        assert.isAtLeast(elapsed, 15_000);
+        assert.isBelow(elapsed, 90_000);
+      }),
+    ),
+  );
+
+  it.effect("lets a node first ready at 84 seconds finish settling past the startup deadline", () =>
+    run(
+      Effect.fn(function* (w) {
+        let probes = 0;
+        w.health.onProbe = () => {
+          probes += 1;
+          w.health.engine = probes > 42;
+        };
+        const start = yield* Clock.currentTimeMillis;
+        const result = yield* w.alloco(["--image", IMAGE]);
+        expect(result, 0);
+        const elapsed = (yield* Clock.currentTimeMillis) - start;
+        assert.isAtLeast(elapsed, 99_000);
+      }),
+    ),
   );
 
   it.effect("refuses a node that answers ready between every two restarts", () =>

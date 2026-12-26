@@ -748,9 +748,7 @@ const unready = Effect.fn("Installer.unready")(function* (
   if (node.restarting) return "the container is restarting";
   const answer = yield* probeReady(`http://127.0.0.1:${run.port}`, Duration.millis(left));
   if (Option.isNone(answer)) return "it did not answer";
-  if (answer.value.readyId === undefined)
-    return "the answering node did not identify its container";
-  if (answer.value.readyId !== Crypto.sha256Hex(node.id)) {
+  if (answer.value.readyId !== undefined && answer.value.readyId !== Crypto.sha256Hex(node.id)) {
     return `another node answered on port ${run.port}`;
   }
   if (!answer.value.ready) return lacking(answer.value);
@@ -759,18 +757,21 @@ const unready = Effect.fn("Installer.unready")(function* (
 
 const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed: Placed) {
   const deadline = (yield* monotonicMillis) + Duration.toMillis(HEALTH_DEADLINE);
+  const settle = DEFAULT_SETTLE_SECONDS * 1000;
   let seen = "it never answered";
   let since: { at: number; restarts: number } | undefined;
   yield* say("waiting for the node to answer ready");
   // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
   for (;;) {
     const node = yield* checkPlaced(run, placed);
-    const left = deadline - (yield* monotonicMillis);
-    if (left <= 0) {
+    if (node.restarting || since?.restarts !== node.restartCount) since = undefined;
+    const now = yield* monotonicMillis;
+    if (now >= deadline && since === undefined) {
       seen += yield* lastRefusal(node, placed);
       break;
     }
-    const problem = yield* unready(run, node, left);
+    const end = since === undefined ? deadline : Math.max(deadline, since.at + settle);
+    const problem = yield* unready(run, node, Math.max(end - now, 1000));
     if (problem !== undefined) {
       seen = problem;
       since = undefined;
@@ -779,8 +780,8 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
       const at = yield* monotonicMillis;
       seen = `it did not stay ready for ${DEFAULT_SETTLE_SECONDS}s without restarting`;
       if (after.restarting || after.restartCount !== node.restartCount) since = undefined;
-      else if (since?.restarts !== node.restartCount) since = { at, restarts: node.restartCount };
-      else if (at - since.at >= DEFAULT_SETTLE_SECONDS * 1000) return;
+      else if (since === undefined) since = { at, restarts: node.restartCount };
+      else if (at - since.at >= settle) return;
     }
     yield* Effect.sleep(run.pollEvery ?? DEFAULT_POLL);
   }
