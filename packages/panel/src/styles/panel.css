@@ -71,10 +71,18 @@
 /*
  * The shell, picked on <html data-shell> before first paint (public/boot.js): phone chrome on a narrow
  * screen or a phone on its side, the desktop sidebar otherwise. Content density reads the width
- * (`sm:`, `lg:`, container queries) and target size reads the pointer, never the shell.
+ * (`sm:`, `lg:`, container queries) and target size reads the pointer, on phones alone.
  */
 @custom-variant phone (:where([data-shell="phone"]) &);
 @custom-variant desk (:where([data-shell="desktop"]) &);
+/* Finger-sized controls are for phones: a laptop's touchscreen, or a tablet, gets the desktop's. */
+@custom-variant pointer-coarse {
+  @media (pointer: coarse) {
+    &:where([data-shell="phone"], [data-shell="phone"] *) {
+      @slot;
+    }
+  }
+}
 /* A keyboard leaves room for little more than the field (ui/viewport.ts), as on a phone on its side. */
 @custom-variant tight (:where([data-keyboard="tight"]) &);
 
@@ -481,7 +489,7 @@
   --unfold-end: calc(50% - 0.4375rem);
 }
 @utility copy-room {
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     --copy-room: 2.75rem;
   }
 }
@@ -629,7 +637,7 @@
    * A finger gets a grip halfway down instead of the whole edge, which would take the taps of the
    * buttons beside it. It leans over the tree, whose rows answer along their whole width.
    */
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     @apply -mr-2 -ml-9 h-22 w-11 self-center;
 
     &::after {
@@ -675,7 +683,7 @@
     @apply h-8 min-h-0 flex-row rounded-md;
   }
   /* On touch the whole header cell is the target, so it grows to 44 px while the button keeps its paint. */
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     & > thead > tr {
       height: auto;
     }
@@ -1200,14 +1208,14 @@
   --editor-tint: 0%;
 }
 /*
- * Target size follows the input, never the width (Apple's 44 pt, WCAG 2.2 SC 2.5.8). A coarse
- * primary pointer paints 44px controls: the primitives carry `pointer-coarse:` sizes. Where the
+ * Target size follows the input, never the width (Apple's 44 pt, WCAG 2.2 SC 2.5.8). A phone's
+ * touchscreen gets 44px controls: the primitives carry `pointer-coarse:` sizes. Where the
  * paint stays smaller, this transparent extension gives the control its 44px hit area. Reserve space
- * in the layout around it. A laptop whose trackpad comes first is a desktop, touchscreen or not.
+ * in the layout around it. A laptop is a desktop, touchscreen or not.
  */
 /* Text that links: transparent padding takes the taps around it without moving the line. */
 @utility touch-pad {
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     padding-block: calc((2.75rem - 1lh) / 2);
     margin-block: calc((1lh - 2.75rem) / 2);
   }
@@ -1216,13 +1224,13 @@
 @utility rows-height {
   --row: 2.25rem;
   height: clamp(8rem, calc(var(--rows) * var(--row) + 0.625rem), 20rem);
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     --row: 2.75rem;
   }
 }
 
 @utility touch-target {
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     position: relative;
     &::before {
       content: "";
@@ -1240,7 +1248,7 @@
 /* Compact toolbar controls can keep a 32px paint box. Reserve the rest of the
    44px target in the row, including 6px on either side of square icons. */
 @layer components {
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     [data-compact-control="toolbar-icon"] {
       margin: 0.375rem;
       /* At the end of a row, the card's own margin is that room. */
@@ -1260,11 +1268,11 @@
 /* Only icon groups can rely on the space reserved around every control. */
 /*
  * A pane's bar: one height on every tab, so its divider holds still between them.
- * A mouse keeps 48px, even beside a touchscreen; touch-first screens and phones use 56px to clear 44px controls.
+ * A desktop keeps 48px, touchscreen or not; phones use 56px to clear 44px controls.
  */
 :root {
   --header-bar: 3rem;
-  @media (width < 48rem), (pointer: coarse) {
+  @media (width < 48rem) {
     --header-bar: 3.5rem;
   }
 }
@@ -1276,8 +1284,8 @@
   /* Its border takes a pixel of its height. */
   padding-block: calc(var(--bar-air) - 0.5px);
   padding-inline: var(--bar-air);
-  /* A touch-first screen grows the bar to 56px, so a 44px hit area keeps 6px of air. */
-  @media (pointer: coarse) {
+  /* A phone grows the bar to 56px, so a 44px hit area keeps 6px of air. */
+  @variant pointer-coarse {
     row-gap: 0;
     padding-block: calc(0.375rem - 0.5px);
     /* Its compact controls bring 6px of their own, which makes 12px beside them, as above them. */
@@ -1291,12 +1299,12 @@
   }
 }
 /*
- * Paint by role, hit by input. In a chrome bar (the app header and what stands above a card) a touch-first
- * screen paints controls at 36px and their 44px hit areas fit the 56px bar. Compact toolbar controls
+ * Paint by role, hit by input. In a chrome bar (the app header and what stands above a card) a
+ * phone paints controls at 36px and their 44px hit areas fit the 56px bar. Compact toolbar controls
  * keep 32px, as do the fields beside them in a pane's bar; rows, fields and buttons elsewhere paint 44px.
  */
 @layer utilities {
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     :is([data-chrome-bar], [data-slot="group-head"])
       :is(
         [data-slot="button"]:not([data-compact-control]),
@@ -1406,7 +1414,7 @@
   }
   @variant desk {
     height: 2rem;
-    @media (pointer: coarse) {
+    @variant pointer-coarse {
       height: 2.75rem;
     }
   }
@@ -1416,7 +1424,7 @@
   @variant desk {
     height: 2rem;
     margin-block: var(--page-tab-margin, 0px);
-    @media (pointer: coarse) {
+    @variant pointer-coarse {
       height: 2.75rem;
     }
   }
@@ -1424,7 +1432,7 @@
 @utility toolbar-icons {
   align-items: center;
   gap: 0.25rem;
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     gap: 0;
   }
 }

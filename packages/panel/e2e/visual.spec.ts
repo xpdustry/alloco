@@ -812,8 +812,6 @@ test("keeps Jump and Search usable through a resize across shells @phone", async
   await expect(search).toHaveAttribute("data-slot", "sheet-content");
   await expect(input).toHaveValue("paper");
   await input.focus();
-  await expect(input).toHaveCSS("font-size", "16px");
-  await expect(search.locator('[data-slot="input-group"]')).toHaveCSS("height", "44px");
   const list = await boxOf(search.locator('[data-slot="command-list"]'));
   expect(list.y + list.height).toBeCloseTo(768, 0);
   await page.keyboard.press("Escape");

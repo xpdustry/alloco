@@ -5,8 +5,10 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * serialises this function, so its helpers live inside it.
  */
 function targetIssues(elements: Element[]) {
-  // The pointer decides, never the width.
-  const coarse = matchMedia("(pointer: coarse)").matches;
+  // Only a phone has finger-sized controls.
+  const coarse =
+    matchMedia("(pointer: coarse)").matches &&
+    document.documentElement.dataset["shell"] === "phone";
   const radius = coarse ? 21 : 15;
 
   const filterHeight = (el: Element) => {

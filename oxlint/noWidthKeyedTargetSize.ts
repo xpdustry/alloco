@@ -14,8 +14,8 @@ const CONTROL_NAME =
 const REACHES_CONTROLS =
   /\[[^\]]*(?:[&_>~+]a(?![\w-])|button|input|select|textarea|copy-value|role=|data-slot=(?:input|select|button|dropdown-menu-item|tabs-list))/u;
 /**
- * Viewport breakpoints, named or arbitrary, and the shell (`phone:`, `desk:`), which an iPad
- * shares with a desktop. `@md` and `@max-md` follow a container, which is layout.
+ * Viewport breakpoints, named or arbitrary, and the shell (`phone:`, `desk:`), which a
+ * narrow window with a mouse shares with a phone. `@md` and `@max-md` follow a container, which is layout.
  */
 const BREAKPOINT = /^(?:max-)?(?:sm|md|lg|xl|2xl)$|^(?:min|max)-\[[^\]]+\]$|^(?:phone|desk)$/u;
 const TARGET_SIZE =
@@ -84,13 +84,14 @@ const recipe = (node: ESTree.Node, matches: (value: string) => boolean): boolean
 };
 
 const MESSAGE =
-  "A target's size follows the primary pointer, not the width or a second pointer. Let the primitive size it, or use pointer-coarse: (paint) or touch-target (hit area). A layout-only exception needs a disable comment with its reason.";
+  "A target's size follows a phone's touchscreen, not the width or a second pointer. Let the primitive size it, or use pointer-coarse: (paint) or touch-target (hit area). A layout-only exception needs a disable comment with its reason.";
 
 export const noWidthKeyedTargetSize = defineRule({
   meta: {
     type: "problem",
     docs: {
-      description: "Size controls by the primary pointer, not the viewport: an iPad is past md.",
+      description:
+        "Size controls with pointer-coarse:, not the viewport: a narrow window can have a mouse.",
     },
   },
   create(context) {

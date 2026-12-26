@@ -11,7 +11,7 @@
   --bar-height: 4rem;
   --floor: 0rem;
   --frame: 0rem;
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     --pill-height: 3.375rem;
   }
   /* The narrowest phones give the labels the room. */

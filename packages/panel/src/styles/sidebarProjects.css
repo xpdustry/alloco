@@ -54,7 +54,7 @@
   }
   height: 2rem;
   /* A finger's rows. */
-  @media (pointer: coarse) {
+  @variant pointer-coarse {
     height: 2.75rem;
   }
   /* The frame is still wide on the first frame of collapse. Keep the

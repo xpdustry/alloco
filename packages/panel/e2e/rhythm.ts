@@ -217,7 +217,11 @@ export function probeRhythm(): ReadonlyArray<string> {
     // A table in a row, such as a domain's checks, is part of that row.
     if (!shown(head) || head.closest("td") !== null) return;
     const { height } = head.getBoundingClientRect();
-    const right = matchMedia("(pointer: coarse)").matches ? 44 : 36;
+    const right =
+      matchMedia("(pointer: coarse)").matches &&
+      document.documentElement.dataset["shell"] === "phone"
+        ? 44
+        : 36;
     if (!near(height, right, 1)) problems.add(`${words(head)}: a head of ${round(height)}px`);
   };
 
@@ -319,7 +323,11 @@ export function probeLook(): ReadonlyArray<string> {
   const checkControls = (head: Element) => {
     const CONTROL =
       '[data-slot="button"], [data-slot="dropdown-menu-trigger"], [data-slot="input-group"], [data-slot="select-trigger"], [role="group"]';
-    const tall = matchMedia("(pointer: coarse)").matches ? 36 : 32;
+    const tall =
+      matchMedia("(pointer: coarse)").matches &&
+      document.documentElement.dataset["shell"] === "phone"
+        ? 36
+        : 32;
     const boxes = [...head.querySelectorAll(CONTROL)]
       .filter((el) => shown(el) && !el.parentElement?.closest(CONTROL))
       .map((el) => ({
