@@ -117,15 +117,16 @@ interface Script {
 }
 
 /** What `takesChange` leaves in the database. */
-const RUNNERS = ["Updater.ts", "the machine"] as const;
-let runner: (typeof RUNNERS)[number] = "Updater.ts";
+export const RUNNERS = ["Updater.ts", "the machine"] as const;
+type Runner = (typeof RUNNERS)[number];
+let runner: Runner = "Updater.ts";
 
 /**
  * The scenarios of `body`, once run by `Updater.ts` and once by the machine with the same steps:
  * both are held to the same ones. The files of one worker share this module, so the choice goes
  * back when a suite has ended.
  */
-export const both = (name: string, body: (by: (typeof RUNNERS)[number]) => void) => {
+export const both = (name: string, body: (by: Runner) => void) => {
   describe.each(RUNNERS)(`${name}, run by %s`, (by) => {
     beforeAll(() => {
       runner = by;
@@ -140,8 +141,11 @@ export const both = (name: string, body: (by: (typeof RUNNERS)[number]) => void)
 /** Where the two differ by design, a scenario says what it expects of each. */
 export const byMachine = () => runner === "the machine";
 
-export const run = (options: Updater.RunOptions) =>
-  runner === "Updater.ts" ? Updater.run(options) : UpdaterRun.run(options);
+/** The update as `by` runs it, for a scenario that names who runs it. */
+export const runBy = (by: Runner) => (options: Updater.RunOptions) =>
+  by === "Updater.ts" ? Updater.run(options) : UpdaterRun.run(options);
+
+export const run = (options: Updater.RunOptions) => runBy(runner)(options);
 
 export const USERS_CHANGE = "a change of a user";
 
