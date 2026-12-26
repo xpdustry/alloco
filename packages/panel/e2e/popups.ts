@@ -70,11 +70,13 @@ export const slide = (trigger: ElementHandle, anchor: Anchor | null) =>
       const left = at === "start" ? 0 : at === "end" ? width - box.width : (width - box.width) / 2;
       return { left, top: (window.innerHeight - box.height) / 2 };
     };
-    // Moving a trigger can scroll a box that clips it, so correct the offset until it lands.
+    // Moving a trigger can scroll a box that clips it, and a live reading can change its width, so
+    // correct the offset until it lands.
     let [x, y] = [0, 0];
-    for (let pass = 0; pass < 3; pass += 1) {
+    for (let pass = 0; pass < 30 && element.isConnected; pass += 1) {
       const box = element.getBoundingClientRect();
       const { left, top } = target();
+      if (Math.abs(box.left - left) < 2 && Math.abs(box.top - top) < 2) return true;
       x += left - box.left;
       y += top - box.top;
       if (inline) {
@@ -85,9 +87,7 @@ export const slide = (trigger: ElementHandle, anchor: Anchor | null) =>
       }
       await frame();
     }
-    const { left, top } = target();
-    const moved = element.getBoundingClientRect();
-    return element.isConnected && Math.abs(moved.left - left) < 2 && Math.abs(moved.top - top) < 2;
+    return false;
   }, anchor);
 
 /**
