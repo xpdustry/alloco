@@ -9,13 +9,14 @@ import { GetOperation } from "../api/sharedQueries.ts";
 import { CheckField } from "../operations/CheckField.ts";
 import { OperationDetail } from "../operations/OperationDetail.ts";
 import { Button } from "../ui/Button.ts";
+import { InlineCallout } from "../ui/Callout.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatExact } from "../ui/RelativeTime.ts";
-import { RestoreProblem, WarningNote } from "./BackupFormField.ts";
+import { RestoreProblem } from "./BackupFormField.ts";
 import { RestoreBackup } from "./backupsApi.ts";
 import {
   destinationLabel,
@@ -141,7 +142,10 @@ export const RestoreBackupDialog = Html.component({
                   )
                 : null,
               backup.includesManagedFiles
-                ? WarningNote(h, "Restoring managed files can bring back old secret values.")
+                ? InlineCallout(h, {
+                    tone: "warning",
+                    text: "Restoring managed files can bring back old secret values.",
+                  })
                 : null,
               volume === null || servers.length > 0
                 ? CheckField(h, {

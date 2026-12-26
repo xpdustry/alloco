@@ -302,7 +302,7 @@ const InviteDialogNoDeps = Html.component({
           ? h.p
               .class("text-sm text-destructive")
               .attr("role", "alert")
-              .children("This role is unavailable. Choose another role.")
+              .children("This role is unavailable, so choose another.")
           : RolePreview(h, {
               key: "preview",
               props: { role: Struct.pick(picked, ["id", "permissions"]), scope: previewScope },

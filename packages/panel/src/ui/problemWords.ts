@@ -137,7 +137,7 @@ const shortfall = (capacity: Errors.Capacity) => {
   ].map((value) => amountOf(capacity, value));
   return capacity.volumeId === undefined
     ? `${RESOURCES[capacity.resource]}: requires ${requested}, with ${available} of ${limit} available.`
-    : `Volume ${capacity.volumeId} would use ${requested}, exceeding its ${limit} limit.`;
+    : `A volume would use ${requested}, over its ${limit} limit.`;
 };
 
 const waitOf = (seconds: number) => {
@@ -220,7 +220,7 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
     case "https://alloco.dev/problems/forbidden":
       return problem.missing.length === 0
         ? words(problem.detail ?? DENIED)
-        : words(DENIED, [MissingRights.sentence(problem.missing)]);
+        : words(DENIED, [MissingRights.plain(problem.missing)]);
     case "https://alloco.dev/problems/not-found":
       return words("This resource was not found, or you don't have access to it.");
     case "https://alloco.dev/problems/unauthenticated":

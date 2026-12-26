@@ -19,9 +19,9 @@ export const RestartNotes = <M>(h: Html.H<M>, unit: Pick<Catalog.Unit, "config">
     return h.div.key(note.code).children(
       Callout(h, {
         tone: "info",
+        title: "The new memory limit is live",
         children: [
           h.p.children(
-            "The new memory limit is live. ",
             InfoPopover(h, {
               key: `paths-${note.code}`,
               view: (popover) =>

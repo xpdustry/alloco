@@ -30,6 +30,7 @@ const TONES = {
 
 export type CalloutTone = keyof typeof TONES;
 
+/** A message: what happened in `title`, then at most two short sentences, then one main action. */
 export const Callout = <
   M,
   const C extends View.Children<M> = [],
@@ -38,7 +39,7 @@ export const Callout = <
   h: Html.H<M>,
   options: {
     readonly tone: CalloutTone;
-    readonly title?: string;
+    readonly title: string;
     readonly busy?: boolean;
     readonly raised?: boolean;
     readonly children?: C;
@@ -65,12 +66,10 @@ export const Callout = <
               options.busy === true
                 ? Spinner(h, "size-4.5")
                 : Icon(h, TONES[options.tone].icon, "size-4.5"),
-              options.title === undefined
-                ? null
-                : h.div
-                    .class("font-semibold tracking-tight wrap-anywhere")
-                    .attr("data-slot", "alert-title")
-                    .children(options.title),
+              h.div
+                .class("font-semibold tracking-tight wrap-anywhere")
+                .attr("data-slot", "alert-title")
+                .children(options.title),
               options.children === undefined
                 ? null
                 : h.div
@@ -87,7 +86,7 @@ export const Callout = <
         ),
     );
 
-/** One wrapping line for cards, rows and fields, with the actions at its end. */
+/** A hint of one line for cards, rows and fields, with the actions at its end. More takes a `Callout`. */
 export const InlineCallout = <M, const A extends View.Children<M> = []>(
   h: Html.H<M>,
   options: { readonly tone: CalloutTone; readonly text: string; readonly actions?: A },

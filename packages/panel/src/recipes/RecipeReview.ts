@@ -1,7 +1,7 @@
 import type { Html } from "effect/ui/html";
 
 import { Button, PlainButton } from "../ui/Button.ts";
-import { Callout, ProblemBanner } from "../ui/Callout.ts";
+import { Callout, InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { Fold } from "../ui/Fold.ts";
@@ -264,7 +264,7 @@ export const RecipeReview = (h: H, review: Review) => {
             ? null
             : h.div
                 .key("blocked")
-                .children(Callout(h, { tone: "warning", children: [review.blocked] })),
+                .children(InlineCallout(h, { tone: "warning", text: review.blocked })),
           review.check === "checking"
             ? h.p
                 .key("checking")

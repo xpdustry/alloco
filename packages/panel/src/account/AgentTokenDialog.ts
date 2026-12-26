@@ -520,15 +520,13 @@ const ScopesAccess = (h: H, view: FormView, drafts: ReadonlyArray<ScopeDraft>) =
 };
 
 const AccountAccess = (h: H, until: DateTime.Utc | null) =>
-  h.p
-    .class("flex items-start gap-1.5 text-sm text-pretty")
-    .attr("role", "note")
-    .children(
-      Icon(h, "alert", "mt-0.5 text-warning-foreground"),
-      h.span.children(
-        `Anyone with this token can do nearly everything you can until ${until === null ? "you revoke it" : formatDate(until)}. Invitations and permissions granted with it survive ${until === null ? "revocation" : "expiry"}.`,
-      ),
-    );
+  Callout(h, {
+    tone: "warning",
+    title: "This token can do nearly everything you can",
+    children: [
+      `It works until ${until === null ? "you revoke it" : formatDate(until)}. Invitations and permissions given with it stay after that.`,
+    ],
+  });
 
 const TITLES = {
   Mint: () => "New token",

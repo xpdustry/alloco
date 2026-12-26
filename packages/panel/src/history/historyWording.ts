@@ -323,7 +323,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
       after: "",
       glyph: "command",
       tone: "plain",
-      note: "Through the node, with alloco unit forward",
+      note: "Through the node, from the CLI",
     };
   },
   "unit.deploy": (detail) => {

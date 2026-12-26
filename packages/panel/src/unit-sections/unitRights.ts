@@ -33,7 +33,7 @@ export const onUnitScope = <const Action extends Access.Action>(
 const rightIn = (decision: Access.CapabilityDecision | undefined): Right => {
   if (decision === undefined) return { allowed: false, missing: null };
   if (decision.status === "allow") return { allowed: true, missing: null };
-  const missing = MissingRights.sentence(decision.missing);
+  const missing = MissingRights.plain(decision.missing);
   return {
     allowed: false,
     missing: missing === "" ? (decision.reason ?? "You do not have permission.") : missing,

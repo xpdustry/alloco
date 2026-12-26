@@ -54,9 +54,7 @@ export const LazyPending = <M>(
         Callout(h, {
           tone: "warning",
           title: "This part of the panel did not load",
-          children: [
-            "The node may be restarting. This page continues on its own once the node answers. If it does not, reload it.",
-          ],
+          children: ["The node may be restarting. This page continues once it answers."],
         }),
       )
     : h.div

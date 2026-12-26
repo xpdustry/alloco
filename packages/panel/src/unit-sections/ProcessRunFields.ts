@@ -1,7 +1,7 @@
 import { Capabilities, type Catalog } from "@alloco/contract";
 import type { Html } from "effect/ui/html";
 
-import { Callout } from "../ui/Callout.ts";
+import { InlineCallout } from "../ui/Callout.ts";
 import { ValueList } from "../ui/ValueList.ts";
 import { UnitCheckbox, UnitTextArea, UnitTextField } from "./unitFormFields.ts";
 import { CAPABILITY_WORDS, type RunDraft, scratchProblems, userIn } from "./unitProcessDraft.ts";
@@ -120,9 +120,9 @@ export const ProcessRunFields = <M>(
           ),
         idle
           ? h.div.key("idle").children(
-              Callout(h, {
+              InlineCallout(h, {
                 tone: "warning",
-                children: [h.p("Run as is not 0, so the capabilities ticked grant nothing.")],
+                text: "Run as is not 0, so the capabilities ticked grant nothing.",
               }),
             )
           : null,

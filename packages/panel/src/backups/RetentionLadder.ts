@@ -267,9 +267,7 @@ export const RetentionLadder = Html.component({
           : h.p
               .class("py-1 text-sm text-destructive")
               .attr("data-instant", "Says at once what is wrong.")
-              .children(
-                "This policy would never run a backup. Add an hourly, daily, weekly or monthly tier.",
-              ),
+              .children("Add an hourly, daily, weekly or monthly tier to run any backup."),
         Glide(h, {
           content: h.ol.class("flex flex-col gap-4 sm:gap-3 pointer-coarse:gap-1"),
           rows: true,

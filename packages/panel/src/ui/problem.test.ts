@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { failureNotice } from "./notices.ts";
 import { problemOf, sentenceOf } from "./problem.ts";
 
 const wire = (type: string, fields: object) => ({
@@ -62,6 +63,18 @@ describe("problemOf", () => {
     assert.strictEqual(
       sentenceOf(problem),
       "Alloco cannot read its data disk. Check the disk, then reboot the host.",
+    );
+  });
+
+  it("names a problem of the whole node first in a toast", () => {
+    const { toast } = failureNotice(
+      "Could not save paper",
+      problemOf(wire("unavailable", { status: 503, service: "disk" })),
+    );
+    assert.strictEqual(toast.title, "Alloco cannot read its data disk");
+    assert.strictEqual(
+      toast.description,
+      "Could not save paper. Check the disk, then reboot the host.",
     );
   });
 
