@@ -181,6 +181,19 @@ export const PowerSheet = Html.component({
           .key("actions")
           .class("-mx-4 divide-y border-t")
           .children(
+            image === null
+              ? null
+              : ActionRow(h, {
+                  key: "image",
+                  label: image.label,
+                  icon: image.icon,
+                  note: image.gate.reason ?? image.tip ?? null,
+                  busy: image.runs || image.loading,
+                  disabled: !image.gate.allowed || image.loading,
+                  danger: false,
+                  leads: image.opensDialog,
+                  onPress: PowerSheetMessage.PressedImage(),
+                }),
             verbs.map((verb) =>
               ActionRow(h, {
                 key: verb,
@@ -198,19 +211,6 @@ export const PowerSheet = Html.component({
                 onPress: PowerSheetMessage.PressedVerb({ verb }),
               }),
             ),
-            image === null
-              ? null
-              : ActionRow(h, {
-                  key: "image",
-                  label: image.label,
-                  icon: image.icon,
-                  note: image.gate.reason ?? image.tip ?? null,
-                  busy: image.runs || image.loading,
-                  disabled: !image.gate.allowed || image.loading,
-                  danger: false,
-                  leads: image.opensDialog,
-                  onPress: PowerSheetMessage.PressedImage(),
-                }),
           ),
       ],
     });
