@@ -35,10 +35,11 @@ import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistory
 import { EscapeLayers } from "../browser/escapeLayers.ts";
 import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
 import { FileTransfers } from "../files/fileTransfers.ts";
-import { ExpandAddress, GoTo, LeavePlace, LeaveSettings, Place } from "../navigation/Navigation.ts";
+import { ExpandAddress, GoTo, LeaveSettings, Place } from "../navigation/Navigation.ts";
 import { inSettings, orgOf, parseRoute, type Route } from "../navigation/routes.ts";
 import { isHeld, moveBetween, screenIn } from "../navigation/screenMove.ts";
 import { projectsRecipesLayer } from "../projects/projectsRecipesApi.ts";
+import { LeaveServer } from "../server/LeaveServer.ts";
 import { Announcer } from "../ui/Announcer.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { Toaster } from "../ui/toasts.ts";
@@ -530,7 +531,7 @@ export const Shell = ShellNoDeps.pipe(
       PowerUnit.layerLasting,
       RenameUnit.layerLasting,
       DeleteUnit.layerLasting,
-      LeavePlace.layer,
+      LeaveServer.layer,
       ListVolumes.layerLive,
       GetUnitSource.layerLive,
       DeployUnit.layerLasting,

@@ -21,7 +21,7 @@ import { unitWith } from "../api/TestUnits.ts";
 import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
 import { LocalChoices } from "../browser/localChoices.ts";
 import { FileTransfers } from "../files/fileTransfers.ts";
-import { GoTo, LeavePlace } from "../navigation/Navigation.ts";
+import { GoTo } from "../navigation/Navigation.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { SOURCE_FORM, UnsavedForms } from "../ui/UnsavedForms.ts";
@@ -36,6 +36,7 @@ import {
   unitPath,
 } from "../unit-sections/TestUnitSections.ts";
 import { DeployUnit, GetUnitSource } from "../unit-sections/unitSourceApi.ts";
+import { LeaveServer } from "./LeaveServer.ts";
 import { ServerPage } from "./ServerPage.ts";
 
 const ServerPageTest = ServerPage.pipe(
@@ -43,7 +44,7 @@ const ServerPageTest = ServerPage.pipe(
     PowerUnit.layerLasting,
     RenameUnit.layerLasting,
     DeleteUnit.layerLasting,
-    LeavePlace.layer,
+    LeaveServer.layer,
     GoTo.layer,
     GetUnitSource.layerLive,
     DeployUnit.layerLasting,

@@ -94,12 +94,13 @@ test("does not show a deleted server again on the way forward @mobile", async ({
   await page.getByRole("button", { name: "Delete server" }).click();
   const remove = page.getByRole("alertdialog", { name: `Delete ${name}?` });
   await remove.getByRole("textbox").fill(name);
-  await remove.getByRole("button", { name: `Delete ${name}` }).click();
-  await expect(page).toHaveURL(projectPath);
+  // Slow enough that the read after the delete is still out when its page closes.
   await page.route(new RegExp(`/v1/units/[^/]+$`, "u"), async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     await route.continue();
   });
+  await remove.getByRole("button", { name: `Delete ${name}` }).click();
+  await expect(page).toHaveURL(projectPath);
   await page.goForward();
   await expect(page).not.toHaveURL(projectPath);
   await page.waitForTimeout(700);
