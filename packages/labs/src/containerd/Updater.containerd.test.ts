@@ -8,7 +8,7 @@ import * as Host from "@alloco/runtime/host/Host.ts";
 import * as HostBinary from "@alloco/server/system/HostBinary.ts";
 import * as InstallSettings from "@alloco/server/system/InstallSettings.ts";
 import {
-  FAILED_LOG,
+  failedLogOf,
   nodeSpec,
   probeReady,
   UPDATE_LABEL,
@@ -351,7 +351,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       assert.include(rolledBack.failure, `${versionOf(3)} failed to start`);
       // It exited, so the check failed at once, and only its log stays.
       assert.include(rolledBack.failure, "during startup");
-      const failedLog = `${launch.logDir}/${FAILED_LOG}`;
+      const failedLog = failedLogOf(launch, "lab-v2-v3");
       assert.include(rolledBack.failure, failedLog);
       const isKept = yield* fs.exists(failedLog);
       assert.isTrue(isKept);

@@ -301,7 +301,10 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
     yield* end(operation, id, Duration.seconds(timeoutSeconds));
   });
 
-  const remove: SelfContainersShape["remove"] = Effect.fn("SelfContainers.remove")(function* (id) {
+  const remove: SelfContainersShape["remove"] = Effect.fn("SelfContainers.remove")(function* (
+    id,
+    { keepLog = false } = {},
+  ) {
     const operation = "remove alloco's container";
     const container = yield* find(operation, id);
     const { logPath } = yield* createdOf(operation, container);
@@ -309,6 +312,7 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
     yield* deleteTask(operation, id);
     yield* snapshots.remove(operation, id);
     yield* connection.call(Containers.Delete, { id }, askOf(operation, id));
+    if (keepLog) return;
     yield* Effect.forEach(
       [logPath, LogFiles.olderOf(logPath)],
       (file) => Effect.ignore(fs.remove(file, { force: true })),

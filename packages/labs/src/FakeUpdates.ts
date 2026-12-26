@@ -132,7 +132,7 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
             if (fails) {
               yield* write({
                 ...recordOf(updateId, "rolled_back", at, restart),
-                failure: `check: The restarted node failed to start: its gateway never ran with ${saved.gatewayMemoryMib} MiB. Read its log: /srv/alloco/logs/node/alloco-failed.log`,
+                failure: `check: The restarted node failed to start: its gateway never ran with ${saved.gatewayMemoryMib} MiB. Read its log: /srv/alloco/logs/node/alloco-failed-${updateId}.log`,
                 updatedAt: done,
               });
             } else {

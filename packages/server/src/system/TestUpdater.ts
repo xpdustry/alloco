@@ -34,7 +34,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as BootGuard from "./BootGuard.ts";
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
-import { FAILED_LOG, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
+import { failedLogOf, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -101,7 +101,8 @@ interface Script {
 
 interface Shape {
   readonly dataDir: string;
-  readonly logDir: string;
+  /** Where the output of a candidate that failed is kept. */
+  readonly failedLog: (updateId: string) => string;
   readonly script: Script;
   readonly answered: Queue.Queue<Answered>;
   /** Records the on-disk update stage each time `store.lock` is released. */
@@ -164,7 +165,7 @@ export const template = Effect.gen(function* () {
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const STORE_FILES = ["alloco.db", "master.key"];
 const OLD_ID = "old-1";
-export const CANDIDATE_SAYS = "the candidate cannot start";
+export const candidateSays = (updateId: string) => `the candidate of ${updateId} cannot start`;
 
 const make = Effect.fn("TestUpdater.make")(function* (
   answered: Queue.Queue<Answered>,
@@ -259,7 +260,9 @@ const make = Effect.fn("TestUpdater.make")(function* (
     }
     if (!isCandidate(container.labels) || started.has(container.id)) return Effect.void;
     started.add(container.id);
-    const says = Effect.orDie(fs.writeFileString(container.logPath, CANDIDATE_SAYS));
+    const says = Effect.orDie(
+      fs.writeFileString(container.logPath, candidateSays(container.labels[UPDATE_LABEL] ?? "")),
+    );
     if (script.crashLoop) {
       const { id, restartCount: _count, restarting: _restarting, ...rest } = container;
       control.seed({ ...rest, id, restartCount: 2, restarting: true });
@@ -475,7 +478,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
   return {
     world: UpdateWorld.of({
       dataDir,
-      logDir,
+      failedLog: (updateId) => failedLogOf({ ...SETTINGS, logDir }, updateId),
       script,
       answered,
       lockReleases: () => [...releases],
@@ -721,8 +724,8 @@ export const rollsBack = Effect.fn("rollsBack")(
     );
     yield* restored(record);
     const fs = yield* FileSystem.FileSystem;
-    const log = yield* fs.readFileString(`${node.logDir}/${FAILED_LOG}`);
-    assert.include(log, CANDIDATE_SAYS);
+    const log = yield* fs.readFileString(node.failedLog(UPDATE_ID));
+    assert.include(log, candidateSays(UPDATE_ID));
     yield* finishes(runOnce({ target: undefined }), "rolled_back");
     yield* restored(record);
     return made;

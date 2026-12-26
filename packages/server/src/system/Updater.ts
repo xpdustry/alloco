@@ -47,7 +47,7 @@ import {
   copyDurably,
   DATABASE,
   dropSidecars,
-  FAILED_LOG,
+  failedLogOf,
   failedAs,
   holdUpdaterLock,
   lacking,
@@ -164,7 +164,23 @@ const storeLock = (dataDir: string) =>
 
 const decodeImageId = Schema.decodeUnknownOption(ImageId);
 
-const failedLogOf = ({ logDir }: UpdateRecord.LaunchSettings) => `${logDir}/${FAILED_LOG}`;
+/**
+ * The node's image by its digest, so that a rollback can pull it again though its tag has moved.
+ * The image must be here: its container, which kept it, goes before the update is checked.
+ */
+const pinnedImage = Effect.fn("Updater.pinnedImage")(function* (image: string, id: ImageId) {
+  const containers = yield* SelfContainers;
+  const here = yield* containers.inspectImage(id);
+  if (Option.isNone(here)) {
+    return yield* UpdateRefused.make({
+      detail: `The image ${id} of the running node is gone, so a rollback could not start it again. Pull ${image} or import it with \`ctr -n alloco images import\` first.`,
+    });
+  }
+  if (image.includes("@sha256:")) return image;
+  const { repoDigests } = here.value;
+  const isSameRepository = (ref: string) => image.startsWith(`${ref.slice(0, ref.indexOf("@"))}:`);
+  return repoDigests.find(isSameRepository) ?? repoDigests[0] ?? image;
+});
 
 /** Pulls a release's gateway or builder image before the old node stops, so the candidate finds it. */
 const releaseImage = Effect.fn("Updater.releaseImage")(function* (ref: string) {
@@ -180,13 +196,43 @@ const releaseImage = Effect.fn("Updater.releaseImage")(function* (ref: string) {
   );
 });
 
+/** The running node, once it is known to be this installation's and possible to roll back to. */
+const nodeToReplace = Effect.fn("Updater.nodeToReplace")(function* (
+  options: RunOptions,
+  settings: UpdateRecord.LaunchSettings,
+) {
+  const containers = yield* SelfContainers;
+  const path = yield* Path.Path;
+  const old = yield* containers.inspect(options.container);
+  if (Option.isNone(old) || !old.value.running) {
+    return yield* UpdateRefused.make({
+      detail: `Container ${options.container} is not running. Run \`alloco node start ${options.container}\` before updating.`,
+    });
+  }
+  const other = otherNode(old.value, path.resolve(options.dataDir));
+  if (other !== undefined) return yield* UpdateRefused.make({ detail: other });
+  const { ALLOCO_DATA_DIR: launchDir } = settings.env;
+  if (settings.name !== old.value.name || launchDir !== old.value.env["ALLOCO_DATA_DIR"]) {
+    return yield* UpdateRefused.make({
+      detail: `${options.settingsFile} is for container ${settings.name} with the data directory ${launchDir ?? "(none)"}, not for ${old.value.name} with ${path.resolve(options.dataDir)}. Name the settings of this node with --settings-file.`,
+    });
+  }
+  const imageId = decodeImageId(old.value.imageId);
+  if (Option.isNone(imageId)) {
+    return yield* UpdateRefused.make({
+      detail: `Cannot roll back container ${options.container}. Its image ID ${old.value.imageId} is invalid.`,
+    });
+  }
+  const image = yield* pinnedImage(old.value.image, imageId.value);
+  return { old: old.value, imageId: imageId.value, image };
+});
+
 const begin = Effect.fn("Updater.begin")(function* (
   options: RunOptions,
   target: Target,
   settings: UpdateRecord.LaunchSettings,
 ) {
   const containers = yield* SelfContainers;
-  const path = yield* Path.Path;
   yield* releaseImage(target.image);
   const image = yield* containers.inspectImage(target.image);
   if (Option.isNone(image)) {
@@ -199,25 +245,12 @@ const begin = Effect.fn("Updater.begin")(function* (
     image.value.repoDigests.some((ref) => ref.endsWith(`@${target.digest}`));
   if (!pinned)
     return yield* UpdateRefused.make({ detail: `${target.image} is not ${target.digest}` });
-  const old = yield* containers.inspect(options.container);
-  if (Option.isNone(old) || !old.value.running) {
-    return yield* UpdateRefused.make({
-      detail: `Container ${options.container} is not running. Run \`alloco node start ${options.container}\` before updating.`,
-    });
-  }
-  const other = otherNode(old.value, path.resolve(options.dataDir));
-  if (other !== undefined) return yield* UpdateRefused.make({ detail: other });
-  const oldImage = decodeImageId(old.value.imageId);
-  if (Option.isNone(oldImage)) {
-    return yield* UpdateRefused.make({
-      detail: `Cannot roll back container ${options.container}. Its image ID ${old.value.imageId} is invalid.`,
-    });
-  }
+  const { old, imageId: oldImage, image: fromImage } = yield* nodeToReplace(options, settings);
   // Before anything is recorded or stopped: a restart that changed the image would be an update
   // nobody checked, recorded as a restart.
-  if (target.restart === true && image.value.id !== oldImage.value) {
+  if (target.restart === true && image.value.id !== oldImage) {
     return yield* UpdateRefused.make({
-      detail: `${target.image} is ${image.value.id}, but a restart recreates the node with the image it runs (${oldImage.value}). Update to change the image.`,
+      detail: `${target.image} is ${image.value.id}, but a restart recreates the node with the image it runs (${oldImage}). Update to change the image.`,
     });
   }
   const busy = yield* busyWith(options.dataDir);
@@ -225,10 +258,8 @@ const begin = Effect.fn("Updater.begin")(function* (
   for (const ref of [target.gatewayImage, target.builderImage]) {
     if (ref !== undefined) yield* releaseImage(ref);
   }
-  const fs = yield* FileSystem.FileSystem;
-  yield* Effect.ignore(fs.remove(failedLogOf(settings), { force: true }));
   const updateId = options.updateId ?? (yield* Ids.unprefixed());
-  const label = old.value.labels[UPDATE_LABEL];
+  const label = old.labels[UPDATE_LABEL];
   if (label === updateId || label === UpdateRecord.ticketOf(updateId, "previous")) {
     return yield* UpdateRefused.make({
       detail: `Update ID ${updateId} is already in use by the running node. Choose a new ID.`,
@@ -240,11 +271,11 @@ const begin = Effect.fn("Updater.begin")(function* (
     ...(target.restart === true ? { kind: "restart" as const } : {}),
     stage: "running",
     from: {
-      containerId: old.value.id,
-      name: old.value.name,
-      image: old.value.image,
-      imageId: oldImage.value,
-      digest: old.value.env["ALLOCO_IMAGE_DIGEST"] ?? null,
+      containerId: old.id,
+      name: old.name,
+      image: fromImage,
+      imageId: oldImage,
+      digest: old.env["ALLOCO_IMAGE_DIGEST"] ?? null,
     },
     to: {
       image: target.image,
@@ -283,12 +314,19 @@ const removeCandidate = Effect.fn("Updater.removeCandidate")(function* (run: Run
   const named = yield* atName(run);
   const found = Option.filter(named, isMadeBy(run, record, "candidate"));
   if (Option.isNone(found)) return;
-  const kept = failedLogOf(run.settings);
-  yield* fs.exists(kept).pipe(
-    Effect.flatMap((isKept) => (isKept ? Effect.void : fs.rename(found.value.logPath, kept))),
-    Effect.catch((error) => Effect.logWarning(`${kept} is not kept: ${error.message}`)),
+  const { id, logPath } = found.value;
+  const kept = failedLogOf(run.settings, record.updateId);
+  const isMoved = yield* fs.exists(kept).pipe(
+    Effect.flatMap((isKept) => (isKept ? Effect.void : fs.rename(logPath, kept))),
+    Effect.as(true),
+    Effect.catch((error) =>
+      Effect.as(
+        Effect.logWarning(`the log of the failed release stays at ${logPath}: ${error.message}`),
+        false,
+      ),
+    ),
   );
-  yield* removeContainer(found.value.id, run.timing);
+  yield* removeContainer(id, run.timing, { keepLog: !isMoved });
 });
 
 const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Record) {
@@ -330,7 +368,7 @@ const ensureNode = Effect.fn("Updater.ensureNode")(function* (
     if (isMadeBy(run, record, role)(found.value)) return yield* containers.start(found.value.id);
     return yield* refuse(
       "start",
-      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: run \`alloco node stop ${run.settings.name}\` and \`alloco node remove ${run.settings.name}\`, then run \`alloco update resume\``,
+      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make. Look at it first with \`alloco node logs ${run.settings.name}\`, then stop it with \`alloco node stop ${run.settings.name}\`. If you need it, run \`alloco node rename ${run.settings.name} NAME\`, else \`alloco node remove ${run.settings.name}\`. Then run \`alloco update resume\``,
     );
   }
   const id = yield* containers.create(
@@ -428,7 +466,7 @@ const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
   const what = record.kind === "restart" ? "The restarted node" : record.to.version;
   return yield* refuse(
     "check",
-    `${what} failed to start: ${failed}. Read its log: ${failedLogOf(run.settings)}`,
+    `${what} failed to start: ${failed}. Read its log: ${failedLogOf(run.settings, record.updateId)}`,
   );
 });
 
@@ -516,7 +554,7 @@ const previousImage = Effect.fn("Updater.previousImage")(function* (record: Reco
   }
   return yield* refuse(
     "previous",
-    `the previous image ${imageId} is gone from this node: pull it again (ctr -n alloco images pull ${image}), then run \`alloco update resume\``,
+    `the previous image ${imageId} is gone from this node: pull it again (ctr -n alloco images pull ${image}) or, if no registry has it, import it (ctr -n alloco images import FILE), then run \`alloco update resume\``,
   );
 });
 
@@ -623,13 +661,18 @@ const sameTarget = (record: Record, target: Target) =>
 const runOf = Effect.fn("Updater.runOf")(function* (
   options: RunOptions,
   settingsFile: string,
-  recordedDeadline?: number,
+  record?: Record,
 ) {
   const path = yield* Path.Path;
-  // Fall back to the pre-update copy only when launch.json is missing; surface parse errors directly.
+  // Fall back to this update's own copy, and only when launch.json is missing: another update's may
+  // be old, and the update could not copy what is not there once the node is gone.
   const settings = yield* readSettings(settingsFile).pipe(
     Effect.catchIf(
-      (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+      (error) =>
+        record !== undefined &&
+        record.backup !== null &&
+        error._tag === "PlatformError" &&
+        error.reason._tag === "NotFound",
       () => readSettings(path.join(options.dataDir, UpdateRecord.SETTINGS_COPY)),
     ),
     failedAs("settings"),
@@ -637,7 +680,7 @@ const runOf = Effect.fn("Updater.runOf")(function* (
   const run: Run = {
     dataDir: options.dataDir,
     binDir: InstallSettings.binDirOf(path.resolve(options.dataDir)),
-    deadlineSeconds: options.deadlineSeconds ?? recordedDeadline ?? DEFAULT_DEADLINE_SECONDS,
+    deadlineSeconds: options.deadlineSeconds ?? record?.deadlineSeconds ?? DEFAULT_DEADLINE_SECONDS,
     settleSeconds: options.settleSeconds ?? DEFAULT_SETTLE_SECONDS,
     timing: {
       pollEvery: options.pollEvery ?? DEFAULT_POLL,
@@ -678,7 +721,7 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
     const current = yield* runOf(
       options,
       finished ? options.settingsFile : record.settingsFile,
-      record.deadlineSeconds,
+      record,
     );
     if (!finished) {
       if (options.target !== undefined && !sameTarget(record, options.target)) {
@@ -699,5 +742,10 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
   const current = yield* runOf(options, options.settingsFile);
   const record = yield* begin(options, options.target, current.settings);
   const running = yield* advance(current, record).pipe(failedAs("record"));
+  if (Option.isSome(found)) {
+    const fs = yield* FileSystem.FileSystem;
+    const log = failedLogOf(current.settings, found.value.updateId);
+    yield* Effect.ignore(fs.remove(log, { force: true }));
+  }
   return yield* proceed(current, running);
 }, Effect.scoped);

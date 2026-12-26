@@ -45,8 +45,9 @@ export const failedAs =
 export const refuse = (step: string, detail: string) =>
   Effect.fail(UpdateStepFailed.make({ step, detail }));
 
-/** Beside the logs of the nodes: the output of the last release that failed, whose container is gone. */
-export const FAILED_LOG = "alloco-failed.log";
+/** The output of the release that failed in an update, beside the nodes' logs: its container is gone. */
+export const failedLogOf = ({ logDir }: LaunchSettings, updateId: string) =>
+  `${logDir}/alloco-failed-${encodeURIComponent(updateId)}.log`;
 /** Container label carrying the update ticket so reruns identify updater-owned containers. */
 export const UPDATE_LABEL = "alloco.update";
 export const DATABASE = "alloco.db";
@@ -74,10 +75,11 @@ export const baseUrlOf = (settings: LaunchSettings) =>
 export const removeContainer = Effect.fn("UpdateParts.removeContainer")(function* (
   id: ContainerId,
   timing: Timing,
+  options: { readonly keepLog?: boolean } = {},
 ) {
   const containers = yield* SelfContainers;
   yield* containers.stop(id, { timeoutSeconds: timing.stopTimeoutSeconds }).pipe(
-    Effect.andThen(containers.remove(id)),
+    Effect.andThen(containers.remove(id, options)),
     Effect.catchTags({ EngineNotFound: () => Effect.void }),
     // One that started in between cannot be removed: it is stopped again first.
     Bounded.retry({ times: REMOVE_TRIES, schedule: Schedule.spaced(timing.pollEvery) }),

@@ -254,14 +254,14 @@ const make = Effect.sync(() => {
           (container) => `stop:${container.name}`,
         ),
       ),
-    remove: (id) =>
+    remove: (id, { keepLog = false } = {}) =>
       hooked(
         "remove",
         change(
           "remove",
           id,
           (container) => container,
-          (container) => `remove:${container.name}`,
+          (container) => `remove:${container.name}${keepLog ? " without its log" : ""}`,
         ).pipe(Effect.andThen(Effect.sync(() => containers.delete(id)))),
       ),
     rename: (id, name) =>
