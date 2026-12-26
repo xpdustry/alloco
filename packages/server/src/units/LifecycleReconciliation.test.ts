@@ -35,6 +35,7 @@ import { expectTypeOf } from "vitest";
 import { Authenticator } from "#access/Authenticator.ts";
 import { Organisations } from "#access/OrganisationService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import * as BuildObjects from "#builds/BuildObjects.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import { Units } from "#catalog/UnitService.ts";
 import { Variables } from "#catalog/VariableService.ts";
@@ -471,6 +472,26 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       assert.deepInclude(byId["address-pool"], {
         status: "pass",
         found: "10.42.0.0/16, which no other network on this host uses",
+      });
+    }),
+  );
+
+  it.effect("tells alloco's builds network apart from another on the same subnet", () =>
+    onNode(function* () {
+      const host = yield* FakeHostControl;
+      const builds = BuildObjects.bridgeName((yield* Engine).installation);
+      const probe = yield* NodeProbe;
+      const poolCheck = probe.runSystem.pipe(
+        Effect.map(({ checks }) => checks.find(({ id }) => id === "address-pool")),
+      );
+      yield* host.setProbe({ routes: [{ device: builds, destination: "10.42.255.0/24" }] });
+      assert.strictEqual((yield* poolCheck)?.status, "pass");
+      yield* host.setProbe({
+        routes: [{ device: "br-0123456789ab", destination: "10.42.255.0/24" }],
+      });
+      assert.deepInclude(yield* poolCheck, {
+        status: "degraded",
+        found: "10.42.0.0/16 overlaps 10.42.255.0/24 on br-0123456789ab",
       });
     }),
   );

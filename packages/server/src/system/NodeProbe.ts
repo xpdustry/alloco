@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
+import * as BuildObjects from "#builds/BuildObjects.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
@@ -124,6 +125,7 @@ interface Found {
   readonly overlay: OverlayStatus;
   readonly pool: AddressPool.Pool;
   readonly projectSubnets: ReadonlyArray<string>;
+  readonly buildsBridge: string;
   readonly budgets: OrganisationBudgets;
   readonly orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>;
   readonly imageSpace: ImageSpace;
@@ -146,6 +148,7 @@ const checksOf = (
     overlay,
     pool,
     projectSubnets,
+    buildsBridge,
     budgets,
     orphans,
     imageSpace,
@@ -166,7 +169,7 @@ const checksOf = (
     gatewayPorts(probe, ports, serving, foreignGateways),
     gatewayOverlay(overlay),
     hostFirewall(info),
-    addressPool(pool, probe.routes, projectSubnets),
+    addressPool(pool, probe.routes, { projectSubnets, buildsBridge }),
     storageHeadroom(probe),
     organisationBudgets(budgets, {
       cpuMillis: info.ncpu * 1000,
@@ -269,6 +272,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         overlay,
         pool,
         projectSubnets,
+        buildsBridge: BuildObjects.bridgeName(engine.installation),
         budgets,
         orphans,
         imageSpace,
