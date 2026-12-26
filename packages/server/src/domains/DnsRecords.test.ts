@@ -866,6 +866,130 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
+      "a restored database leaves newer records of the same installation alone",
+      onNode(function* (scene) {
+        const fake = yield* control;
+        yield* cloudflare(scene);
+        const installation = yield* installationId;
+        const newer = yield* Ids.make("dnr");
+        yield* fake.seed("example.com", {
+          type: "A",
+          name: "new.example.com",
+          content: NODE_IP,
+          proxied: false,
+          comment: `alloco ${installation} ${newer}`,
+        });
+        yield* expectUntracked;
+        yield* reconcile;
+        yield* expectLines([`A new.example.com ${NODE_IP}`]);
+      }),
+    );
+
+    it.effect.each(["release", "re-add", "remove integration"] as const)(
+      "handles an unanswered create on %s",
+      (action) =>
+        onNode(function* (scene) {
+          const domains = yield* Domains;
+          const fake = yield* control;
+          const integration = yield* cloudflare(scene);
+          const game = yield* gameUnit(scene);
+          const name = "play.example.com";
+          yield* fake.failNext("createRecord");
+          const claim = yield* direct(scene, game, name, integration.id);
+          yield* reconcile;
+          const rows = yield* tracked;
+          yield* domains.release(scene.admin, game.unit.id, claim.id);
+          yield* reconcile;
+          const left = yield* tracked;
+          assert.deepStrictEqual(left, rows);
+          const installation = yield* installationId;
+          yield* fake.seed("example.com", {
+            type: "A",
+            name,
+            content: NODE_IP,
+            proxied: false,
+            comment: `alloco ${installation} ${String(rows[0]?.[0])}`,
+          });
+          if (action === "remove integration") {
+            const remove = (yield* Integrations).delete(scene.admin, scene.org, integration.id);
+            yield* fake.after("listRecords", Effect.orDie(remove));
+            yield* reconcile;
+            yield* expectLines([`A ${name} ${NODE_IP}`]);
+            return yield* expectUntracked;
+          }
+          if (action === "release") {
+            yield* reconcile;
+            yield* expectLines([]);
+            return yield* expectUntracked;
+          }
+          yield* direct(scene, game, name, integration.id);
+          yield* TestClock.adjust("2 seconds");
+          const [listed] = yield* listOf(scene, game.unit.id);
+          assert.strictEqual(listed?.dns?.state, "synced");
+          yield* expectLines([`A ${name} ${NODE_IP}`]);
+        })(),
+    );
+
+    it.effect(
+      "upgrades old comments in place and releases tracked records with either marker",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const fake = yield* control;
+        const integration = yield* cloudflare(scene);
+        const web = yield* TestCatalog.httpUnit(scene.admin, scene.org);
+        const domain = yield* provision(scene, web, integration.id);
+        yield* reconcile;
+        const before = yield* zone;
+        const rows = yield* tracked;
+        for (const [row, id] of rows)
+          yield* fake.edit(String(id), { comment: `alloco ${String(row)}` });
+        yield* reconcile;
+        const upgraded = yield* zone;
+        assert.deepStrictEqual(upgraded, before);
+        const [legacy] = rows;
+        if (legacy === undefined) return assert.fail("expected a tracked record");
+        yield* fake.edit(String(legacy[1]), { comment: `alloco ${String(legacy[0])}` });
+        yield* domains.release(scene.admin, web.unit.id, domain.id);
+        yield* reconcile;
+        yield* expectLines([]);
+        yield* expectUntracked;
+      }),
+    );
+
+    it.effect(
+      "reports edited comments without duplicating matching content or deleting it on release",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const fake = yield* control;
+        const integration = yield* cloudflare(scene);
+        const web = yield* TestCatalog.httpUnit(scene.admin, scene.org);
+        const domain = yield* provision(scene, web, integration.id);
+        yield* reconcile;
+        const rows = yield* tracked;
+        for (const record of yield* zone)
+          yield* fake.edit(record.id, {
+            comment: record.line.startsWith("A ") ? null : "managed by hand",
+          });
+        const edited = yield* zone;
+        yield* reconcile;
+        const [listed] = yield* listOf(scene, web.unit.id);
+        assert.strictEqual(listed?.dns?.state, "conflict");
+        yield* TestClock.adjust("2 minutes");
+        yield* (yield* DnsRecords).wake;
+        yield* TestClock.adjust("2 seconds");
+        const [woken] = yield* listOf(scene, web.unit.id);
+        assert.deepStrictEqual(woken?.dns, listed?.dns);
+        const held = yield* tracked;
+        assert.deepStrictEqual(held, rows);
+        yield* domains.release(scene.admin, web.unit.id, domain.id);
+        yield* reconcile;
+        const left = yield* zone;
+        assert.deepStrictEqual(left, edited);
+        yield* expectUntracked;
+      }),
+    );
+
+    it.effect(
       "adopts the record of a create whose answer was lost, exactly once",
       onNode(function* (scene) {
         const fake = yield* control;
@@ -894,7 +1018,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
-      "adopts a record its row made before the marker named the node, and no other node's",
+      "adopts only a marker naming this installation and row",
       onNode(function* (scene) {
         const fake = yield* control;
         const integration = yield* cloudflare(scene);
@@ -917,7 +1041,13 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         const [refused] = yield* listOf(scene, game.unit.id);
         assert.strictEqual(refused?.dns?.state, "conflict");
         yield* fake.drop(theirs);
-        const ours = yield* record(`alloco ${row}`);
+        const legacy = yield* record(`alloco ${row}`);
+        yield* reconcile;
+        const notOurs = yield* tracked;
+        assert.isNull(notOurs[0]?.[1]);
+        yield* fake.drop(legacy);
+        const installation = yield* installationId;
+        const ours = yield* record(`alloco ${installation} ${row}`);
         yield* reconcile;
         assert.deepStrictEqual(
           Arr.map(yield* tracked, ([, adopted]) => adopted),
@@ -983,6 +1113,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         yield* expectLines(['TXT play.example.com "copied by hand"']);
         const writes = yield* fake.writes;
         assert.isFalse(writes.some((write) => write.endsWith(copied)));
+        yield* TestClock.adjust("1 day");
+        yield* reconcile;
         yield* expectUntracked;
       }),
     );
