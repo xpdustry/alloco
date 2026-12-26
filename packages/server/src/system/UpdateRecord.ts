@@ -45,6 +45,14 @@ export const Stage = Schema.Literals([
 ]);
 export type Stage = typeof Stage.Type;
 
+/**
+ * The stage as `update.json` has it. `accepted` is `running` to everyone who reads the record here.
+ * v2026.12.14 cannot read it and stops: it would roll a version back whose changes were taken.
+ */
+export const StageOnDisk = Schema.Literals([...Stage.literals, "accepted"]);
+export const stageOnDisk = (stage: typeof StageOnDisk.Type): Stage =>
+  stage === "accepted" ? "running" : stage;
+
 export const UpdateRecord = Schema.Struct({
   updateId: Schema.NonEmptyString,
   /** `restart` recreates the node with the image it ran, so settings that apply on restart do. */
@@ -117,7 +125,15 @@ export const ticketOf = (updateId: string, role: Role) =>
   role === "candidate" ? updateId : `${updateId}.previous`;
 
 const RecordJson = Schema.fromJsonString(UpdateRecord);
-const decodeRecord = Schema.decodeUnknownEffect(RecordJson);
+const RecordOnDisk = Schema.fromJsonString(
+  Schema.Struct({ ...UpdateRecord.fields, stage: StageOnDisk }),
+);
+const decodeOnDisk = Schema.decodeEffect(RecordOnDisk);
+const decodeRecord = (text: string) =>
+  Effect.map(decodeOnDisk(text), (record): UpdateRecord => ({
+    ...record,
+    stage: stageOnDisk(record.stage),
+  }));
 const encodeRecord = Schema.encodeEffect(RecordJson);
 
 /** Once a filesystem has seen a disk error, only mounting it again brings it back. */

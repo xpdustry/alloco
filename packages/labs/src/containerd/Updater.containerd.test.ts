@@ -882,6 +882,13 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
 
         // The power goes: the end was never on disk.
         yield* fs.writeFileString(file, synced);
+        if (ends === "done") {
+          // The same command again, as after a reboot. That release would roll back a `running` one.
+          const again = yield* Lab.hostRun(cli, ["update", "resume", "--data-dir", data]);
+          assert.notStrictEqual(again.code, 0);
+          assert.include(again.output, "is unreadable");
+          yield* answering(versionOf(to));
+        }
         const record = yield* machine({ dataDir: data, settingsFile, container: NAME });
         assert.deepStrictEqual([record.updateId, record.stage], ["lab-unconfirmed", ends]);
         yield* answering(versionOf(ends === "done" ? to : 1));

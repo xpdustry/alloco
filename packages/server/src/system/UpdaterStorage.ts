@@ -35,7 +35,11 @@ const Stored = Schema.Struct({
   state: Schema.Unknown,
 });
 const File = Schema.fromJsonString(
-  Schema.Struct({ ...UpdateRecord.UpdateRecord.fields, machine: Stored.pipe(Schema.optionalKey) }),
+  Schema.Struct({
+    ...UpdateRecord.UpdateRecord.fields,
+    stage: UpdateRecord.StageOnDisk,
+    machine: Stored.pipe(Schema.optionalKey),
+  }),
 );
 const decodeFile = Schema.decodeUnknownEffect(File);
 const encodeFile = Schema.encodeEffect(File);
@@ -103,7 +107,8 @@ export const make = Effect.fnUntraced(function* (dir: string) {
   const stored = Effect.fnUntraced(function* () {
     const found = yield* text(`${ID}.json`);
     if (Option.isNone(found)) return undefined;
-    const { machine, ...legacy } = yield* decodeFile(found.value);
+    const { machine, ...onDisk } = yield* decodeFile(found.value);
+    const legacy = { ...onDisk, stage: UpdateRecord.stageOnDisk(onDisk.stage) };
     if (machine !== undefined) return { content: found.value, machine };
     const settled = yield* Effect.provideService(UpdateRecord.isSettled(dir, legacy), Host, host);
     if (settled) return { content: found.value, machine: ended(legacy) };
@@ -121,7 +126,7 @@ export const make = Effect.fnUntraced(function* (dir: string) {
     const content = yield* encodeFile({
       updateId,
       ...(state.kind === undefined ? {} : { kind: state.kind }),
-      stage: stageOf(state),
+      stage: state._tag === "Accepted" ? "accepted" : stageOf(state),
       from,
       to,
       imageId,

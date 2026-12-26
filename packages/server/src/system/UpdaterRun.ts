@@ -57,6 +57,8 @@ const updateOf = (state: State): UpdateSteps.Update => ({
   backup: "backup" in state ? state.backup : null,
 });
 
+const isOffline = Schema.is(EngineOffline);
+
 /** The engine with a limit on each call the steps make, far below the limit of a question. */
 export const bounded = (engine: SelfContainers["Service"]): SelfContainers["Service"] => {
   const within =
@@ -88,6 +90,9 @@ export const bounded = (engine: SelfContainers["Service"]): SelfContainers["Serv
       );
   return {
     ...engine,
+    // The host's `alloco` is copied again on each try to start: the version may run by then.
+    withImageFile: (image, file, use) =>
+      engine.withImageFile(image, file, use).pipe(Effect.catchIf(isOffline, Effect.die)),
     pullImage: (ref) => engine.pullImage(ref).pipe(within("pullImage", PULL)),
     inspect: (ref) => engine.inspect(ref).pipe(within("inspect")),
     inspectImage: (ref) => engine.inspectImage(ref).pipe(within("inspectImage")),

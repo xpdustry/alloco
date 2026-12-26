@@ -1108,6 +1108,23 @@ byTheMachine("What Updater.ts does not do", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  /** Runs an update with `engine` to its end. Real files are slow on a busy machine: only a call that hangs takes its time. */
+  const stepped = Effect.fn("stepped")(function* (
+    engine: SelfContainers["Service"],
+    isHanging: () => boolean = () => false,
+  ) {
+    const { dataDir } = yield* UpdateWorld;
+    const update = UpdaterRun.run(runOptions(dataDir)).pipe(
+      Effect.provideService(SelfContainers, engine),
+    );
+    const running = yield* Effect.forkChild(Effect.exit(update));
+    while (running.pollUnsafe() === undefined) {
+      yield* liveTurns(20);
+      yield* TestClock.adjust(isHanging() ? "30 seconds" : "10 millis");
+    }
+    return yield* Fiber.join(running);
+  });
+
   it.effect("does not roll back a version whose start took effect and got no answer", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
@@ -1125,23 +1142,49 @@ byTheMachine("What Updater.ts does not do", () => {
           );
         },
       });
-      const running = yield* Effect.forkChild(
-        Effect.exit(
-          UpdaterRun.run(runOptions(node.dataDir)).pipe(
-            Effect.provideService(SelfContainers, mute),
-          ),
-        ),
-      );
-      while (running.pollUnsafe() === undefined) {
-        yield* liveTurns(20);
-        // Real files are slow on a busy machine: only a start that hangs takes the update's time.
-        yield* TestClock.adjust(isHanging ? "30 seconds" : "10 millis");
-      }
-      const exit = yield* Fiber.join(running);
+      const exit = yield* stepped(mute, () => isHanging);
       assert.include(String(exit), "The engine has not started the new version");
       assert.isAbove(starts, 1);
       assert.notInclude(node.recorded(), "rolling_back");
       yield* finishes(runOnce({ target: undefined }), "done");
+      yield* swapped;
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("does not roll back when the engine goes away as the new version starts", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const containers = yield* SelfContainers;
+      const gone = (operation: string) =>
+        Effect.fail(EngineOffline.make({ operation, cause: "containerd restarts" }));
+      let isAway = false;
+      let reads = 0;
+      const restarting = SelfContainers.of({
+        ...containers,
+        start: (id) =>
+          Effect.andThen(
+            containers.start(id),
+            Effect.suspend(() => {
+              isAway = true;
+              return gone("start");
+            }),
+          ),
+        // It is away for the next copy of the host's `alloco`, and back for the one after.
+        withImageFile: (image, file, use) =>
+          Effect.suspend(() => {
+            if (!isAway) return containers.withImageFile(image, file, use);
+            isAway = false;
+            reads += 1;
+            return gone("read");
+          }),
+      });
+      const once = SelfContainers.of({
+        ...restarting,
+        start: (id) => (reads > 0 ? containers.start(id) : restarting.start(id)),
+      });
+      yield* finishes(stepped(once), "done");
+      assert.strictEqual(reads, 1);
+      assert.notInclude(node.recorded(), "rolling_back");
       yield* swapped;
     }).pipe(Effect.provide(world)),
   );

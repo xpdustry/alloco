@@ -103,9 +103,8 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
           const { dir, driver, walk } = yield* setup(good);
           const readers = Effect.fnUntraced(function* (state: State) {
             seen.push(state._tag);
-            const before = yield* Effect.map(Before.read(dir), Option.getOrThrow);
             const now = yield* Effect.map(UpdateRecord.read(dir), Option.getOrThrow);
-            assert.deepStrictEqual([before.stage, now.stage], [stageOf(state), stageOf(state)]);
+            assert.strictEqual(now.stage, stageOf(state));
             assert.deepStrictEqual(
               {
                 candidate: BootGuard.refusal(now, candidate) === undefined,
@@ -115,6 +114,14 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
             );
             const isSettled = yield* UpdateRecord.isSettled(dir, now);
             assert.strictEqual(isSettled, settled(state));
+            if (state._tag === "Accepted") {
+              // It would roll back what it reads as `running`. This one it does not touch.
+              const unread = yield* Effect.flip(Before.read(dir));
+              assert.include(unread.message, "is unreadable");
+              return;
+            }
+            const before = yield* Effect.map(Before.read(dir), Option.getOrThrow);
+            assert.strictEqual(before.stage, stageOf(state));
             // The release before lets any node boot once an update has ended.
             if (Before.isFinal(before.stage)) return;
             assert.deepStrictEqual(
