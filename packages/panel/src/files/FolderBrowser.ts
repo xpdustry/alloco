@@ -514,8 +514,11 @@ export const FolderBrowser = Html.component({
           replace,
         }).pipe(
           Command.match({
-            onSuccess: () =>
-              FolderMessage.SucceededChange({ done: `Created ${name}`, closes: false }),
+            onSuccess: (late) =>
+              FolderMessage.SucceededChange({
+                done: late ? `${name} was already created` : `Created ${name}`,
+                closes: false,
+              }),
             onFailure: (problem) =>
               FolderMessage.FailedChange({
                 title: isCancelled(problem) ? `Cancelled ${name}` : `Could not create ${name}`,

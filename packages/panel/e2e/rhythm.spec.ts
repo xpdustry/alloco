@@ -78,6 +78,8 @@ for (const [area, screens] of Object.entries(AREAS)) {
       data.tokens = [
         tokenNamed("tok_dep10y", "deploy-bot"),
         tokenNamed("tok_n1ght1", "nightly-backup-of-every-server"),
+        { ...tokenNamed("tok_exp1rd", "laptop"), expiresAt: "2026-01-02T00:00:00Z" },
+        { ...tokenNamed("tok_rev0kd", "old-laptop"), revokedAt: "2026-01-02T00:00:00Z" },
       ];
     });
     // Nor an off-site bucket, which brings its section more buttons.

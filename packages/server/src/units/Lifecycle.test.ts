@@ -43,6 +43,7 @@ import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
+import { Volumes } from "#storage/VolumeService.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -53,6 +54,7 @@ import { NodeProbe } from "#system/NodeProbe.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import { DISK_LIMIT_CAUSE, HALTED_CAUSE, RECOVERING_CAUSE } from "./reconciler/Causes.ts";
+import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import { expectValue } from "./TestLifecycle.ts";
 import {
   awaitActivity,
@@ -155,7 +157,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* startNow(paper.id);
           yield* recorded;
           const container = yield* containerOf(paper.id);
-          return { id: paper.id, container, volume: data.id };
+          return { id: paper.id, container, volume: data.id, directory: data.directory };
         }).pipe(boot);
         // A move to a new engine: the files stay, the engine's records do not.
         yield* Effect.gen(function* () {
@@ -166,6 +168,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           const [found] = yield* engine.listVolumes({ [Label.volume]: paper.volume });
           if (found === undefined) return assert.fail("the volume has no engine volume");
           yield* engine.removeVolume(found.name);
+          yield* (yield* FakeHostControl).addFile(`${paper.directory}/world.dat`);
         }).pipe(Effect.provide(outside));
         yield* Effect.gen(function* () {
           const starts = yield* startsOf;
@@ -857,6 +860,23 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       );
       yield* expectRuntime(paper.id, { run: null, state: "stopped", wanted: "stopped" });
       yield* expectValue(startsOf, 1);
+    }),
+  );
+
+  it.effect("does not stop a new run for a stop asked for before it", () =>
+    onNode(function* (scene) {
+      const paper = yield* runningServer(scene, "paper");
+      const containerId = yield* containerOf(paper.id);
+      yield* stopNow(scene.admin, paper.id);
+      yield* TestStore.write(
+        ReconcileRows.recordStopIntent(paper.id, { containerId, reason: "Restarting.", at: 0 }),
+      );
+      yield* startNow(paper.id);
+      yield* (yield* UnitReconciler).reconcile(paper.id);
+      yield* expectValue(runsOf(paper.id), [
+        [1, "planned stop"],
+        [2, null],
+      ]);
     }),
   );
 
@@ -2346,6 +2366,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         }));
         const live = yield* (yield* EventBus.EventBus).subscribe({});
         yield* metrics.tickOnce;
+        yield* Effect.repeat(scene.logged, {
+          times: 200,
+          until: (actual) => actual.includes("unit.swap.rezeroed"),
+        });
         yield* check(control.calls, (actual) => assert.include(actual, "update container"));
         const limits = yield* control.limitsOf(container);
         assert.strictEqual(limits.swapBytes, 0);
@@ -2360,6 +2384,119 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         assert.deepStrictEqual(told, ["resource.changed"]);
         yield* check(scene.logged, (actual) => assert.include(actual, "unit.swap.rezeroed"));
       }),
+  );
+
+  it.effect("does not put older limits back when a swap repair overlaps a limits change", () =>
+    onNode(function* (scene) {
+      const control = yield* FakeEngineControl;
+      const containers = yield* UnitContainers;
+      const paper = yield* runningServer(scene, "paper");
+      const container = yield* containerOf(paper.id);
+      yield* (yield* FakeHostControl).setCgroup(Cgroups.containerPath(container), {
+        ...FakeHost.freshCgroup,
+        memory: { ...FakeHost.freshCgroup.memory, swapMax: "max" },
+      });
+      const repair = yield* control.pauseNext("update container");
+      const tick = yield* Effect.forkChild((yield* MetricsLoop).tickOnce);
+      yield* Deferred.await(repair.reached);
+      yield* write(
+        WriteSql.use(
+          (sql) => sql`
+            UPDATE unit SET limits_json = json_set(limits_json, '$.memoryMiB', 2048)
+            WHERE id = ${paper.id}
+          `,
+        ),
+      );
+      const change = yield* Effect.forkChild(containers.applyLimits(paper.id));
+      yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+      yield* Deferred.succeed(repair.release, undefined);
+      yield* Fiber.join(tick);
+      yield* Fiber.join(change);
+      const { memoryBytes } = yield* control.limitsOf(container);
+      assert.strictEqual(memoryBytes, 2048 * MiB);
+      yield* expectValue((yield* ReadDb).read(UnitConfig.limitsBehind(paper.id)), false);
+    }),
+  );
+
+  it.effect("keeps sampling while the engine is slow to repair a server's swap", () =>
+    onNode(function* (scene) {
+      const control = yield* FakeEngineControl;
+      const metrics = yield* MetricsLoop;
+      const paper = yield* runningServer(scene, "paper");
+      const container = yield* containerOf(paper.id);
+      yield* (yield* FakeHostControl).setCgroup(Cgroups.containerPath(container), {
+        ...FakeHost.freshCgroup,
+        memory: { ...FakeHost.freshCgroup.memory, swapMax: "max" },
+      });
+      const repair = yield* control.pauseNext("update container");
+      const tick = Effect.andThen(metrics.tickOnce, TestClock.adjust("2 seconds"));
+      yield* Effect.forkChild(Effect.repeat(tick, { times: 2 }));
+      yield* Deferred.await(repair.reached);
+      yield* Effect.repeat(Effect.yieldNow, { times: 200 });
+      const sampled = yield* metrics.readMetrics(scene.admin, paper.id);
+      assert.strictEqual(sampled.value.samples.length, 3);
+      const calls = yield* control.calls;
+      const repairs = Arr.filter(calls, (call) => call === "update container");
+      assert.strictEqual(repairs.length, 1);
+      yield* Deferred.succeed(repair.release, undefined);
+    }),
+  );
+
+  it.effect("stops a server over the cap of a volume whose mount was removed since", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const paper = yield* server(scene, "paper");
+      const data = yield* volume(scene, "data", 64 * MiB);
+      yield* mount(paper.id, data.id, "/data");
+      yield* startNow(paper.id);
+      yield* (yield* FakeHostControl).setUsage(data.directory, {
+        bytesUsed: 65 * MiB,
+        inodesUsed: 3,
+      });
+      yield* (yield* Host).invalidateDiskUsageCache(data.directory);
+      const over = yield* (yield* Volumes).overCapVolumes(paper.id);
+      yield* write(WriteSql.use((sql) => sql`DELETE FROM mount WHERE unit_id = ${paper.id}`));
+      const run = (yield* runtimeOf(paper.id)).run;
+      assert.isNotNull(run);
+      yield* supervisor.stopForDiskLimit(paper.id, run.runId, over);
+      assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
+    }),
+  );
+
+  it.effect("stops no server for a measurement its cap or its run has outlived", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const volumes = yield* Volumes;
+      const host = yield* FakeHostControl;
+      const paper = yield* server(scene, "paper");
+      const data = yield* volume(scene, "data", 64 * MiB);
+      yield* mount(paper.id, data.id, "/data");
+      yield* startNow(paper.id);
+      const runNow = Effect.map(supervisor.view(paper.id), (view) =>
+        Option.getOrThrow(Option.flatMapNullishOr(view, ({ run }) => run)),
+      );
+      const { runId } = yield* runNow;
+      yield* host.setUsage(data.directory, { bytesUsed: 65 * MiB, inodesUsed: 3 });
+      yield* (yield* Host).invalidateDiskUsageCache(data.directory);
+      const over = yield* volumes.overCapVolumes(paper.id);
+      assert.strictEqual(over.length, 1);
+
+      const setCap = (bytes: number) =>
+        write(
+          WriteSql.use((sql) => sql`UPDATE volume SET cap_bytes = ${bytes} WHERE id = ${data.id}`),
+        );
+      yield* setCap(96 * MiB);
+      yield* supervisor.stopForDiskLimit(paper.id, runId, over);
+      assert.strictEqual((yield* runtimeOf(paper.id)).state, "running", "its cap was raised");
+
+      yield* stopNow(scene.admin, paper.id);
+      yield* startNow(paper.id);
+      yield* setCap(64 * MiB);
+      yield* supervisor.stopForDiskLimit(paper.id, runId, over);
+      assert.strictEqual((yield* runtimeOf(paper.id)).state, "running", "another run was measured");
+      yield* supervisor.stopForDiskLimit(paper.id, (yield* runNow).runId, over);
+      assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
+    }),
   );
 
   it.effect("leaves no spans while it samples, and traces the stop a sample leads to", () =>

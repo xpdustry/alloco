@@ -14,6 +14,7 @@ import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { StepFailed } from "#ops/OperationErrors.ts";
 import { recipeOfSpec } from "#recipes/RecipeRevisions.ts";
@@ -33,6 +34,8 @@ const BACKUP_SAVE_MS = 60_000;
 
 /** How long a backup resumed as alloco starts waits for the server's console to be attached again. */
 const CONSOLE_WAIT_MS = 10_000;
+
+const ReadyRun = Schema.Struct({ generation: Schema.Int, first_seq: Schema.NullOr(Schema.Int) });
 
 interface StopPlan {
   readonly name: string;
@@ -84,13 +87,13 @@ export const make = Effect.gen(function* () {
     graceSeconds: number,
   ) {
     const attached = yield* broker.active(unitId);
-    if (!Option.exists(attached, (run) => run.containerId === containerId)) return false;
-    const asked = yield* RecipeRunner.saveAndStop(broker, unitId, lifecycle).pipe(
+    if (Option.isNone(attached) || attached.value.containerId !== containerId) return false;
+    const asked = yield* RecipeRunner.saveAndStop(broker, unitId, lifecycle, attached.value).pipe(
       Effect.as(true),
       Effect.catch((error) =>
         Effect.as(
           logger.emit("unit.stop.saveFailed", { unitId, reason: error.message }, "warn"),
-          false,
+          error._tag === "RecipeSaveFailed",
         ),
       ),
     );
@@ -116,14 +119,14 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
   });
 
-  const isReady = (unitId: Ids.UnitId, containerId: ContainerId) =>
+  const readyRun = (unitId: Ids.UnitId, containerId: ContainerId) =>
     readDb.read(
       ReadSql.use((sql) =>
         sql`
-          SELECT count(*) AS count FROM run
+          SELECT generation, first_seq FROM run
           WHERE unit_id = ${unitId} AND container_id = ${containerId}
             AND exited_at IS NULL AND ready_at IS NOT NULL
-        `.pipe(Rows.count),
+        `.pipe(Rows.oneOption(ReadyRun)),
       ),
     );
 
@@ -149,26 +152,37 @@ export const make = Effect.gen(function* () {
         `${name} was ${state} before it confirmed that it saved. This copy holds what was on disk.`,
       );
     }
-    if ((yield* isReady(unitId, container)) === 0) {
+    const ready = yield* readyRun(unitId, container);
+    if (Option.isNone(ready)) {
       return Option.some(
         `${name} was still starting, so it was not asked to save. This copy holds what was on disk.`,
       );
     }
     yield* broker.awaitAttached(unitId, CONSOLE_WAIT_MS);
     const attached = yield* broker.active(unitId);
-    if (!Option.exists(attached, (run) => run.containerId === container)) {
+    if (
+      Option.isNone(attached) ||
+      attached.value.containerId !== container ||
+      attached.value.generation !== ready.value.generation
+    ) {
       return Option.some(
         `The console of ${name} was not connected, so it was not asked to save. This copy holds what was on disk.`,
       );
     }
     const timeoutMs = Math.min(save.timeoutMs, BACKUP_SAVE_MS);
-    return yield* RecipeRunner.save(broker, unitId, { ...save, timeoutMs }).pipe(
+    return yield* RecipeRunner.save(
+      broker,
+      unitId,
+      { ...save, timeoutMs },
+      attached.value,
+      ready.value.first_seq ?? undefined,
+    ).pipe(
       Effect.as(Option.none<string>()),
       Effect.catch(({ reason }) =>
         Effect.as(
           logger.emit("unit.backup.saveFailed", { unitId, reason }, "warn"),
           Option.some(
-            `${name} did not confirm that it saved: ${reason}. This copy holds what was on disk.`,
+            `${name} did not confirm that it saved: ${reason}. This backup may not contain the latest changes.`,
           ),
         ),
       ),

@@ -362,6 +362,7 @@ describe("a removal that does not finish", () => {
       yield* TestClock.adjust(Duration.seconds(6));
       const afterRepair = yield* state;
       assert.deepStrictEqual(afterRepair.topology.removals, []);
+      assert.isUndefined(afterRepair.a1);
     }).pipe(Effect.provide(fakes)),
   );
 });

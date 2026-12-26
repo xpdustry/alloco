@@ -2339,7 +2339,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
                   id: createdId,
                   name: `alloco.test.${opId}.1`,
                   image: FakeBuildKit.FAKE_BUILDER_IMAGE,
-                  state: "created",
+                  state: "created" as const,
                   labels: { [Label.operation]: opId, [Label.step]: "1", [Label.kind]: "builder" },
                 },
               ]),

@@ -24,10 +24,10 @@ const askedOf = (dir: string, imageDigest: string) =>
       ({ dispose }) => Effect.promise(dispose),
     ),
     ({ handler }) =>
-      (etag = "") =>
+      (etag = "", path = "/settings") =>
         Effect.promise(() =>
           handler(
-            new Request("http://node.test/settings", {
+            new Request(`http://node.test${path}`, {
               headers: { accept: "text/html", "if-none-match": etag },
             }),
           ),
@@ -50,5 +50,19 @@ it.effect("serves a kept page again only while the same build serves it", () =>
     assert.strictEqual(updated.status, 200);
     const html = yield* Effect.promise(() => updated.text());
     assert.include(html, 'content="sha256:new"');
+  }).pipe(Effect.scoped, Effect.provide(BunHttpServer.layerHttpServices)),
+);
+
+it.effect("names the build in the page under its file name too", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    yield* fs.writeFileString(`${dir}/index.html`, "<head></head><body></body>");
+    const asked = yield* askedOf(dir, "sha256:new");
+    for (const path of ["/index.html", "/index%2Ehtml", "//index.html"]) {
+      const page = yield* asked("", path);
+      const html = yield* Effect.promise(() => page.text());
+      assert.include(html, 'content="sha256:new"', path);
+    }
   }).pipe(Effect.scoped, Effect.provide(BunHttpServer.layerHttpServices)),
 );

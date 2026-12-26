@@ -43,7 +43,7 @@ interface Shape {
   /** Changes a record behind alloco's back, as a person editing it at Cloudflare would. */
   readonly edit: (
     id: string,
-    changes: Partial<Pick<FakeRecord, "name" | "content" | "proxied">>,
+    changes: Partial<Pick<FakeRecord, "name" | "content" | "proxied" | "comment">>,
   ) => Effect.Effect<void>;
   /** Removes a record behind alloco's back. */
   readonly drop: (id: string) => Effect.Effect<void>;
@@ -147,8 +147,8 @@ const make = (options: FakeCloudflareDnsOptions) =>
         if (current === undefined || current.zoneId !== zoneId) {
           return refused("readRecord", 404, "Record does not exist. (81044)");
         }
-        const { type, name, content, proxied } = current;
-        return Effect.succeed({ type, name, content, proxied });
+        const { type, name, content, proxied, comment } = current;
+        return Effect.succeed({ type, name, content, proxied, comment });
       });
 
     const insert = (zoneId: string, record: Omit<FakeRecord, "id" | "zoneId">) => {

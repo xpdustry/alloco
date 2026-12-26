@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { Mount } from "effect/ui";
 
+import { keepInView } from "../browser/reveal.ts";
 import { Navigation, Place } from "../navigation/Navigation.ts";
 import { pathOf, searchOf } from "../navigation/routes.ts";
 import { isElsewhere, isHeld, screenIn, tabIn } from "../navigation/screenMove.ts";
@@ -50,9 +51,11 @@ const SCREEN = "[data-screen]";
 /** Without tabs to go on with, the whole screen. */
 const SECTION = `${SCREEN}:not(:has([data-section-nav])), [data-page-content]`;
 
-const attach = (
+const sectionOf = ({ search }: Place) => new URLSearchParams(search).get("section");
+
+export const attach = (
   view: HTMLElement,
-  { onLeave, onMove, location }: (typeof Navigation)["Service"],
+  { onLeave, onMove, setArriving, location }: (typeof Navigation)["Service"],
 ) => {
   const scrolled = new Map<string, number>();
   let shown: Place | undefined;
@@ -69,9 +72,11 @@ const attach = (
     if (left !== null) left.inert = false;
     left = null;
   };
+  const headed = () => ({ path: pathOf(location()), search: searchOf(location()) });
   const release = onMove(() => {
     free();
-    const to = { path: pathOf(location()), search: searchOf(location()) };
+    const to = headed();
+    setArriving(shown !== undefined && isElsewhere(shown, to));
     if (shown === undefined || !isHeld(shown, to, readShell())) return;
     stopFocus();
     left = view.querySelector(screenIn(to) === screenIn(shown) ? SECTION : SCREEN);
@@ -84,11 +89,18 @@ const attach = (
     const from = shown;
     shown = to;
     free();
-    if (from === undefined || !isElsewhere(from, to)) return;
-    if (from.path !== to.path || tabIn(from) !== tabIn(to)) {
+    setArriving(isElsewhere(to, headed()));
+    const kept = to.kind === "pop" ? scrolled.get(to.entry) : undefined;
+    if (from !== undefined && (from.path !== to.path || tabIn(from) !== tabIn(to))) {
       stopScroll();
-      stopScroll = restoreScroll(view, to.kind === "pop" ? (scrolled.get(to.entry) ?? 0) : 0);
+      stopScroll = restoreScroll(view, kept ?? 0);
     }
+    const section = sectionOf(to);
+    if (section !== null && kept === undefined) {
+      stopScroll();
+      stopScroll = keepInView(view, section);
+    }
+    if (from === undefined || !isElsewhere(from, to)) return;
     if (screenIn(from) !== screenIn(to)) {
       stopFocus();
       stopFocus = focusHeading(view, focused);
@@ -97,6 +109,7 @@ const attach = (
   const detach = () => {
     forget();
     release();
+    setArriving(false);
     stopScroll();
     stopFocus();
   };

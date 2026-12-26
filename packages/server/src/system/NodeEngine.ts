@@ -5,29 +5,37 @@ import * as Layer from "effect/Layer";
 
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
 
+import { NodeStopped } from "./NodeStopped.ts";
+
 /** Files servers mount, rendered again at each start. */
 export const managedDirOf = (stateDir: string) => `${stateDir}/managed`;
 /** Short: a socket's path has at most 107 bytes. */
 export const gatewaySocketDirOf = (stateDir: string) => `${stateDir}/gateway`;
 
-interface Overrides {
-  readonly socketPath?: string;
-  readonly onlyRemoves?: boolean;
-  readonly gatewayPorts?: GatewayPorts.GatewayPorts;
-}
-
-export const layer = (
+const engine = (
   installation: string,
-  { socketPath, onlyRemoves = false, gatewayPorts = GatewayPorts.DEFAULT }: Overrides = {},
+  gatewayPorts: GatewayPorts.GatewayPorts,
+  overrides: { readonly socketPath?: string; readonly onlyRemoves?: boolean } = {},
 ) =>
   Layer.unwrap(
     Effect.map(Settings, (settings) =>
       Live.layer({
         installation,
         ...settings,
-        onlyRemoves,
-        ...(socketPath === undefined ? {} : { socketPath }),
+        ...overrides,
         hostPorts: GatewayPorts.listenersOf(gatewayPorts),
       }),
     ),
   ).pipe(Layer.orDie);
+
+export const layer = (installation: string, gatewayPorts: GatewayPorts.GatewayPorts) =>
+  engine(installation, gatewayPorts);
+
+/** Starting an engine already removes interfaces it does not know, which a running node may use. */
+export const removing = (installation: string, socketPath: string) =>
+  Layer.unwrap(
+    Effect.as(
+      NodeStopped,
+      engine(installation, GatewayPorts.DEFAULT, { socketPath, onlyRemoves: true }),
+    ),
+  );

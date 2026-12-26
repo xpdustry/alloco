@@ -192,6 +192,12 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
 
         yield* client.say({ type: "command", line: "two\nlines" });
         yield* expectNext(client, { type: "error", code: "invalid_frame" });
+        yield* client.say({ type: "command", line: "x".repeat(4096) });
+        yield* expectNext(client, {
+          type: "error",
+          code: "write_failed",
+          message: Console.COMMAND_TOO_LONG,
+        });
         yield* client.say("not json");
         yield* expectNext(client, { type: "error", code: "invalid_frame" });
         yield* expectStdin(scene, "say hello\n");
@@ -827,6 +833,14 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         Effect.gen(function* () {
           const scene = yield* attached(world, ["booted"]);
           const base = `/v1/units/${scene.unit.id}/console`;
+          const refused = yield* scene.send.post(`${base}/commands`, scene.cookie, {
+            command: "é".repeat(2048),
+          });
+          assert.strictEqual(refused.status, 409);
+          assert.deepInclude(refused.json, {
+            code: "console_command_too_long",
+            detail: Console.COMMAND_TOO_LONG,
+          });
           const sent = yield* scene.send.post(`${base}/commands`, scene.cookie, {
             command: "list",
           });

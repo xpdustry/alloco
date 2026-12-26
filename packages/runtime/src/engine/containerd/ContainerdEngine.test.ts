@@ -21,6 +21,7 @@ import * as ContainerdEngine from "./ContainerdEngine.ts";
 import { Containers, Tasks, TaskStatus } from "./ContainerdMessages.ts";
 import * as Records from "./ContainerExtensionCodecs.ts";
 import type * as Grpc from "./Grpc.ts";
+import * as Networks from "./Networks.ts";
 import * as TestConnection from "./TestConnection.ts";
 
 const INSTALLATION = "test";
@@ -42,7 +43,20 @@ const platform = Layer.mergeAll(
 );
 
 layer(platform, { buildPerTest: true })("containers an earlier alloco left running", (it) => {
-  it.effect("checks the health of one whose console cannot be opened", () =>
+  it.effect("leaves no bridge when its ownership record cannot be saved", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const runtime = yield* NetworkRuntime.NetworkRuntime;
+      const networks = Networks.make({ fs, dir, installation: INSTALLATION, runtime });
+      yield* fs.makeDirectory(`${dir}/red.json.next`);
+      const spec = { name: "red", kind: "project-network", subnet: "10.42.1.0/24" } as const;
+      yield* Effect.flip(networks.createNetwork(spec));
+      yield* networks.createNetwork({ ...spec, name: "blue" });
+    }),
+  );
+
+  it.effect("keeps checking health and refuses to infer an exit from an unreadable task", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped();
@@ -96,13 +110,14 @@ layer(platform, { buildPerTest: true })("containers an earlier alloco left runni
         labels: { [Label.installation]: INSTALLATION, [Label.kind]: "server" },
         extensions: { [Records.CREATED]: created },
       };
-      const process = { id: ID, pid: 999_999_999, status: TaskStatus.running };
+      let status: number = TaskStatus.running;
       const { connection } = TestConnection.make([
         TestConnection.on(Containers.ListStream, () => Effect.succeed({ container })),
         TestConnection.on(Containers.Get, () => Effect.succeed({ container })),
         TestConnection.on(Containers.Update, () => Effect.succeed({ container })),
-        TestConnection.on(Tasks.Get, () => Effect.succeed({ process })),
-        TestConnection.on(Tasks.List, () => Effect.succeed({ tasks: [process] })),
+        TestConnection.on(Tasks.Get, () =>
+          Effect.succeed({ process: { id: ID, pid: 999_999_999, status } }),
+        ),
       ]);
       const engine = yield* ContainerdEngine.make(
         {
@@ -118,10 +133,30 @@ layer(platform, { buildPerTest: true })("containers an earlier alloco left runni
             Stream.fromEffect(connection.call(method, request, ask)),
         }),
       );
-      yield* TestClock.adjust("10 seconds");
-      const { state } = yield* engine.inspectContainer(ID);
+      const live = yield* engine.listLiveMounters;
+      assert.strictEqual(live[0]?.id, ID);
+      // Adoption and the probe open real files. Advance only once the watcher has armed its check.
+      yield* TestClock.testClockWith((clock) =>
+        Effect.yieldNow.pipe(
+          Effect.repeat({ until: () => clock.stateUnsafe().sleeps.some(([at]) => at === 1_000) }),
+        ),
+      );
+      yield* TestClock.adjust("1 second");
+      const { state } = yield* engine
+        .inspectContainer(ID)
+        .pipe(Effect.repeat({ until: (found) => found.state.health !== "starting" }));
       // Its check cannot run here either, which only a check that was made can say.
       assert.strictEqual(state.health, "unhealthy");
+      for (const unknown of [0, 99]) {
+        status = unknown;
+        const inspect = yield* Effect.flip(engine.inspectContainer(ID));
+        const mounters = yield* engine.listLiveMounters;
+        const listed = yield* engine.listContainers();
+        assert.strictEqual(inspect._tag, "EngineOffline");
+        assert.include(inspect.message, ID);
+        assert.strictEqual(mounters[0]?.state, "unknown");
+        assert.strictEqual(listed[0]?.state, "unknown");
+      }
     }),
   );
 });

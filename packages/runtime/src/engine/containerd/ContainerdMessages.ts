@@ -219,7 +219,6 @@ const Process = Pb.message("containerd.v1.types.Process", {
   exit_status: Pb.uint32(9),
   exited_at: Pb.embedded(10, Timestamp),
 });
-export type Process = typeof Process.schema.Type;
 const ProcessKey = Pb.message(`${TASKS}.ProcessRequest`, {
   container_id: Pb.string(1),
   exec_id: Pb.string(2),
@@ -253,11 +252,6 @@ export const Tasks = {
     "Get",
     ProcessKey,
     Pb.message(`${TASKS}.GetResponse`, { process: Pb.embedded(1, Process) }),
-  ),
-  List: tasks(
-    "List",
-    Pb.message(`${TASKS}.ListTasksRequest`, { filter: Pb.string(1) }),
-    Pb.message(`${TASKS}.ListTasksResponse`, { tasks: Pb.list(1, Process) }),
   ),
   Kill: tasks(
     "Kill",

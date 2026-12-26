@@ -234,7 +234,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("domains/AccessLog", (it) => 
         live: linesFrom(0, [
           { unit: "unit_a", at: 0, uri: "/old" },
           { unit: "unit_a", at: 11, uri: "/a1" },
-          { unit: "unit_a", at: 9.9, uri: "/b" },
+          { unit: "unit_a", at: 1, uri: "/b" },
           { unit: "unit_a", at: 10.5, uri: "/a2" },
           { unit: "unit_a", at: 10.5, uri: "/a2-twin" },
           { unit: "unit_a", at: 12, uri: "/a3" },

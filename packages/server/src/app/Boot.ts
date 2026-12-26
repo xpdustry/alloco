@@ -190,7 +190,7 @@ const ServerEngine = Layer.unwrap(
     const readDb = yield* ReadDb.ReadDb;
     const claimed = yield* readDb.read(GatewayClaims.claimOn(gatewayPorts));
     if (Option.isSome(claimed)) return yield* claimed.value;
-    return NodeEngine.layer(installation, { gatewayPorts });
+    return NodeEngine.layer(installation, gatewayPorts);
   }),
 ).pipe(Layer.provide(ServerSecrets.layer), Layer.provide(Store));
 

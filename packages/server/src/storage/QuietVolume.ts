@@ -67,7 +67,7 @@ const overlaps = (source: string, directory: string) => {
 const NODE_CONTAINER = Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER"));
 
 const describe = (mounter: Mounter) =>
-  `container ${mounter.name} (${mounter.containerId.slice(0, 12)})`;
+  `container ${mounter.name} (${mounter.containerId.slice(0, 12)})${mounter.state === "unknown" ? " with unreadable state" : ""}`;
 
 /**
  * Lists live containers mounting any target by engine volume name or overlapping host bind.

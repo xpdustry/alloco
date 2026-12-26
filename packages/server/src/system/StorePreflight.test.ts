@@ -21,7 +21,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as BootGuard from "./BootGuard.ts";
 import * as Doctor from "./Doctor.ts";
 import * as Recovery from "./Recovery.ts";
-import { seeded } from "./TestRecovery.ts";
+import { seeded, USERNAME } from "./TestRecovery.ts";
 import { sha256Of } from "./UpdateParts.ts";
 
 const platform = Layer.mergeAll(HostLayer.layer(), TestStore.platform);
@@ -46,6 +46,21 @@ const withSqlite = (file: string, statement: string) => {
   }
 };
 
+const leaveWal = (file: string, statement: string) => {
+  const main = NodeFS.readFileSync(file);
+  const db = new BunSqlite.Database(file);
+  let wal: Buffer;
+  try {
+    db.exec("PRAGMA wal_autocheckpoint = 0");
+    db.exec(statement);
+    wal = NodeFS.readFileSync(`${file}-wal`);
+  } finally {
+    db.close();
+  }
+  NodeFS.writeFileSync(file, main);
+  NodeFS.writeFileSync(`${file}-wal`, wal, { mode: 0o600 });
+};
+
 /** Each way a database file goes bad, and the problem every caller must name for it. */
 const damages: ReadonlyArray<
   readonly [name: string, damage: (file: string) => void, code: Preflight.ProblemCode]
@@ -58,6 +73,11 @@ const damages: ReadonlyArray<
   [
     "cut short",
     (file) => NodeFS.truncateSync(file, NodeFS.statSync(file).size - PAGE),
+    "database-torn",
+  ],
+  [
+    "cut in the middle of the second page",
+    (file) => NodeFS.truncateSync(file, PAGE + 123),
     "database-torn",
   ],
   [
@@ -138,6 +158,110 @@ describe("store preflight", () => {
         assert.include(refused.message, "fix: ");
         assert.include(refused.message, "alloco recover doctor");
       }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect.each(["absent", "empty", "another page"])(
+    "refuses a partial last page when its WAL is %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const { dataDir } = yield* seeded;
+        const file = TestStore.databaseFile(dataDir);
+        withSqlite(file, "CREATE TABLE payload AS SELECT randomblob(65536) AS data");
+        const size = NodeFS.statSync(file).size;
+        if (kind === "another page") leaveWal(file, "PRAGMA user_version = 1");
+        if (kind === "empty") NodeFS.writeFileSync(`${file}-wal`, "");
+        NodeFS.truncateSync(file, size - 1);
+        for (const depth of ["quick", "full"] as const) {
+          const report = yield* Preflight.check({ dataDir, depth });
+          assert.deepStrictEqual(codesOf(report.problems), ["database-torn"]);
+        }
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("reports an inaccessible WAL without recommending a restore", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* seeded;
+      const file = TestStore.databaseFile(dataDir);
+      NodeFS.truncateSync(file, NodeFS.statSync(file).size - PAGE);
+      NodeFS.mkdirSync(`${file}-wal`);
+      const report = yield* Preflight.check({ dataDir, depth: "quick" });
+      assert.deepStrictEqual(codesOf(report.problems), ["database-unreadable"]);
+      assert.include(report.problems[0]?.fix ?? "", "free space");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("never replays a previous restore's WAL onto a verified backup", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const staged = `${dataDir}/${Preflight.STAGED}`;
+      NodeFS.copyFileSync(`${backupsDir}/${backupId}.db`, staged);
+      leaveWal(staged, "UPDATE person SET username = 'leftover'");
+      NodeFS.unlinkSync(staged);
+      yield* Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
+      const rows = yield* TestStore.boot(TestStore.layer(dataDir))(
+        ReadDb.use((db) => db.read(ReadSql.use((sql) => sql`SELECT username FROM person`))),
+      );
+      assert.deepStrictEqual(rows, [{ username: USERNAME }]);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("restores the commits in a before-restore file's WAL", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const file = TestStore.databaseFile(dataDir);
+      leaveWal(file, "UPDATE person SET username = 'in-wal'");
+      const restore = (backup: string) =>
+        Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup });
+      const { previous } = yield* restore(backupId);
+      assert.isNotNull(previous);
+      yield* restore(previous ?? "");
+      const rows = yield* TestStore.boot(TestStore.layer(dataDir))(
+        ReadDb.use((db) => db.read(ReadSql.use((sql) => sql`SELECT username FROM person`))),
+      );
+      assert.deepStrictEqual(rows, [{ username: "in-wal" }]);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("asks to check a broken copy again while the node holds the store", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir } = yield* seeded;
+      const host = yield* Host;
+      yield* host.acquireStoreLock(`${dataDir}/store.lock`);
+      overwrite(TestStore.databaseFile(dataDir), PAGE * 5, Buffer.alloc(PAGE));
+      const report = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.deepStrictEqual(codesOf(report.problems), ["database-unreadable"]);
+      assert.include(report.problems[0]?.fix ?? "", "stopped");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect.each([0, 100])("boots with a checkpoint interrupted %i bytes into a page", (bytes) =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir } = yield* seeded;
+      const file = TestStore.databaseFile(dataDir);
+      const before = NodeFS.statSync(file).size;
+      const db = new BunSqlite.Database(file);
+      const wal = yield* Effect.sync(() => {
+        db.exec("PRAGMA wal_autocheckpoint = 0");
+        db.exec("CREATE TABLE payload AS SELECT zeroblob(65536) AS data");
+        return NodeFS.readFileSync(`${file}-wal`);
+      }).pipe(Effect.ensuring(Effect.sync(() => db.close())));
+      // The last close checkpointed every page. Leave the new header but the tail only in the WAL.
+      NodeFS.truncateSync(file, before + bytes);
+      NodeFS.writeFileSync(`${file}-wal`, wal, { mode: 0o600 });
+      const doctor = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.deepStrictEqual(doctor.problems, []);
+      const rows = yield* TestStore.boot(TestStore.layer(dataDir))(
+        ReadDb.use((db) =>
+          db.read(ReadSql.use((sql) => sql`SELECT length(data) AS n FROM payload`)),
+        ),
+      );
+      assert.deepStrictEqual(rows, [{ n: 65536 }]);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
   it.effect("finds a sound directory sound, at boot and in doctor", () =>
@@ -241,6 +365,33 @@ describe("store preflight", () => {
       yield* Layer.build(fresh).pipe(Effect.scoped);
       const doctor = yield* Doctor.examine({ dataDir, backupsDir });
       assert.deepStrictEqual(codesOf(doctor.problems), ["database-missing"]);
+      assert.include(doctor.problems[0]?.what, "not mounted");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("refuses a new installation beside backups it cannot read, and doctor names them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { backupsDir, backupId } = yield* seeded;
+      yield* fs.writeFileString(`${backupsDir}/${backupId}.json`, "{");
+      const dataDir = `${yield* TestStore.dataDir}/unmounted`;
+      const refusalOver = (systemBackupsDir: string) =>
+        BootGuard.layer({ dataDir, updateId: undefined, systemBackupsDir }).pipe(
+          Layer.build,
+          Effect.scoped,
+          Effect.flip,
+        );
+      const damaged = yield* refusalOver(backupsDir);
+      assert.strictEqual(damaged._tag, "BootRefused");
+      assert.include(damaged.message, `${backupId}.json`);
+      const unlistable = yield* refusalOver(`${backupsDir}/${backupId}.db`);
+      assert.strictEqual(unlistable._tag, "BootRefused");
+      yield* fs.makeDirectory(dataDir, { mode: 0o700 });
+      const doctor = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.deepStrictEqual(codesOf(doctor.problems), [
+        "database-missing",
+        "backup-manifest-unreadable",
+      ]);
       assert.include(doctor.problems[0]?.what, "not mounted");
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
