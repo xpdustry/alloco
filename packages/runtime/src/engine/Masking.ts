@@ -111,11 +111,12 @@ const maskerOf = (matcherNow: () => Matcher): Masker => {
     const before = spans.filter(({ start }) => start < open);
     const hidden = Math.max(before.at(-1)?.end ?? -1, isMarked ? shown : -1);
     const isCut = isLate && rest > 0 && (rest >= TELLING || hidden >= open);
-    const out = cover(text, isCut ? [...before, { start: open, end: text.length }] : before, {
-      from: shown,
-      to: isLate ? text.length : wait,
-      isMarked,
-    });
+    const to = isLate ? text.length : wait;
+    // What is shown after `open` can have whole secrets too.
+    const covered = isCut
+      ? [...before, { start: open, end: text.length }]
+      : spans.filter(({ start }) => start < to);
+    const out = cover(text, covered, { from: shown, to, isMarked });
     held = text.slice(open);
     taken += bytes.length;
     telling = rest;
