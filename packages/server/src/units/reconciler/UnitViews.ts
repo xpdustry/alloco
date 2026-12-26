@@ -41,7 +41,6 @@ export type Activity =
   | { readonly _tag: "restarted"; readonly unitId: Ids.UnitId; readonly outcome: string }
   | { readonly _tag: "restartFailed"; readonly unitId: Ids.UnitId; readonly reason: string }
   | { readonly _tag: "driftStopped"; readonly unitId: Ids.UnitId; readonly containerId: string }
-  | { readonly _tag: "oomEvidence"; readonly unitId: Ids.UnitId; readonly source: string }
   | { readonly _tag: "eventsEnded"; readonly reason: string };
 
 const runOf = (row: ReconcileRows.ViewRow): UnitRun | null =>

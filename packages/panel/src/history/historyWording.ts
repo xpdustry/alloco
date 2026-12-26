@@ -272,8 +272,6 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: detail["reason"] === "Stopped." ? null : text(detail["reason"]),
   }),
-  "unit.stopped.outside": () => said("Stopped", "outside alloco", "stop", "self"),
-  "unit.restarted.outside": () => said("Restarted", "outside alloco", "start", "self"),
   "unit.restarted.applied": () =>
     said("Restarted", "after a crash, with saved changes", "recover", "self"),
   "unit.stopped.drift": () => said("Stopped", "(started outside alloco)", "stop", "self"),
