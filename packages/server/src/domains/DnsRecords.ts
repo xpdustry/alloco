@@ -429,10 +429,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     const ours = new Set(
       Arr.flatMap(snapshot.tracked, (row) => (row.record_id === null ? [] : [row.record_id])),
     );
-    const settling = Arr.filter(
-      snapshot.owners,
-      (owner) => !owner.waiting && (verify || owner.state !== "conflict"),
-    );
+    const settling = Arr.filter(snapshot.owners, (owner) => !owner.waiting);
     const wanted = Arr.flatMap(settling, (owner) => owner.wanted);
     const wantedKeys = new Set(
       Arr.map(
@@ -522,7 +519,11 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       record: Wanted,
     ) {
       const stored = row.content === record.content && (row.proxied === 1) === record.proxied;
-      if (!verify && stored) return "synced" as const;
+      if (!verify && stored) {
+        const held = refusals.get(keyOf(record))?.refused;
+        if (held?.state === "conflict") return yield* held;
+        return "synced" as const;
+      }
       const live = yield* read(token, row.zone_id, recordId);
       if (live !== null && !owned(row, live))
         return yield* RecordRefused.make({
@@ -593,18 +594,18 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     });
 
     const retire = Effect.fn("DnsRecords.retire")(function* (row: TrackedRow) {
-      if (row.record_id === null) {
-        const now = yield* Clock.currentTimeMillis;
-        if (now - row.created_at >= KEEP_UNANSWERED_MS)
-          return yield* Effect.asVoid(forgetRow(row.id));
-        if (!verify && !wanted.some((record) => record.name === row.name)) return;
-      }
+      if (row.record_id === null && !verify && !wanted.some((record) => record.name === row.name))
+        return;
       const token = yield* tokenFor(row.integration_id);
       let recordId = row.record_id;
       if (recordId === null) {
         const found = yield* list(token, row.zone_id, row.name);
         const mine = madeFor(installation, found, row);
-        if (mine === undefined) return;
+        if (mine === undefined) {
+          const now = yield* Clock.currentTimeMillis;
+          if (now - row.created_at >= KEEP_UNANSWERED_MS) yield* forgetRow(row.id);
+          return;
+        }
         recordId = mine.id;
         if (!(yield* adopt(row.id, recordId))) return;
       }

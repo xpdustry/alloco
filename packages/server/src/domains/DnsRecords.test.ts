@@ -957,6 +957,52 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
+      "syncs the other project's claim on release without a full check",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const integration = yield* cloudflare(scene);
+        const first = yield* TestCatalog.httpUnit(scene.admin, scene.org);
+        const second = yield* TestCatalog.httpUnit(scene.admin, scene.org, "second");
+        const claim = yield* provision(scene, first, integration.id);
+        yield* reconcile;
+        yield* provision(scene, second, integration.id);
+        yield* reconcile;
+        const [blocked] = yield* listOf(scene, second.unit.id);
+        assert.include(blocked?.dns?.detail, "Another domain on this node already holds");
+        yield* TestClock.adjust("1 minute");
+        yield* domains.release(scene.admin, first.unit.id, claim.id);
+        yield* TestClock.adjust("3 seconds");
+        const [released] = yield* listOf(scene, second.unit.id);
+        assert.strictEqual(released?.dns?.state, "synced");
+      }),
+    );
+
+    it.effect(
+      "finds a late create retried a day after reserving the row",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const fake = yield* control;
+        const integration = yield* cloudflare(scene);
+        const game = yield* gameUnit(scene);
+        yield* fake.failNext("createRecord");
+        const claim = yield* direct(scene, game, "play.example.com", integration.id);
+        yield* reconcile;
+        yield* fake.down(true);
+        yield* TestClock.adjust("1 day");
+        yield* fake.down(false);
+        yield* fake.failNext("createRecord", { applied: true });
+        yield* reconcile;
+        yield* expectLines([`A play.example.com ${NODE_IP}`]);
+        const rows = yield* tracked;
+        assert.isNull(rows[0]?.[1]);
+        yield* domains.release(scene.admin, game.unit.id, claim.id);
+        yield* reconcile;
+        yield* expectLines([]);
+        yield* expectUntracked;
+      }),
+    );
+
+    it.effect(
       "reports edited comments without duplicating matching content or deleting it on release",
       onNode(function* (scene) {
         const domains = yield* Domains;
