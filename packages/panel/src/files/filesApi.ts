@@ -157,6 +157,7 @@ export class WriteFile extends Command.Service<WriteFile>()("panel/WriteFile", {
     ),
   );
   static readonly layerLasting = lasting(WriteFile, ({ path }) => ({
+    receipt: path,
     done: `${nameOf(path)} saved`,
     refused: `Could not save ${nameOf(path)}`,
   })).pipe(Layer.provide(WriteFile.layer));

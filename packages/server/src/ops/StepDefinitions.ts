@@ -75,6 +75,8 @@ export interface Committed<A, S = never> {
   readonly events?: ReadonlyArray<Events.EventDraft> | undefined;
   /** Durable step progress written in the same SQLite transaction as the domain commit. */
   readonly checkpoint?: S | undefined;
+  /** Lets go of every lock of the operation in the same commit, and wakes the servers it held. */
+  readonly releasesLocks?: boolean | undefined;
 }
 
 export type StepBody<A, S, E> = Effect.Effect<Committed<A, S>, E, Tx>;
@@ -133,7 +135,7 @@ export interface StepContext {
 }
 
 /**
- * Cleanup trigger controlling what may be discarded (quiesced writers are always restored):
+ * Cleanup restores paused writers immediately. Stopped servers wait for worker exit.
  * - `attention`: step moved to `needs_attention`; worker may still be running.
  * - `resume`: boot found a `needs_attention` operation; restore writers only.
  * - `abandon`: operation is terminating and all workers are confirmed gone; safe to discard scratch/staged artifacts.
@@ -361,7 +363,7 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
   const runWorker: StepContext["runWorker"] = Effect.fn("Steps.runWorker")(function* (request) {
     const hooks: WorkerHooks<RunWorkerFailure, never> = {
       onCreated: (containerId) => recordWorker({ phase: "created", containerId }),
-      onStarted: (containerId, deadlineAt) =>
+      beforeStart: (containerId, deadlineAt) =>
         recordWorker({ phase: "started", containerId, deadlineAt }),
       onExited: (result) =>
         recordWorker({

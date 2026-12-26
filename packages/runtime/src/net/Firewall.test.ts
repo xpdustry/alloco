@@ -53,11 +53,14 @@ const OWN = `"${Names.bridgePrefixOf(INSTALLATION)}*"`;
 const MARK = "meta mark set meta mark | 0x10000000";
 const veths = new Set([A1, A2, B1]);
 const render = (from: Topology.Topology, live: ReadonlySet<string> = veths) =>
-  Firewall.replace(from, {
-    installation: INSTALLATION,
-    hostPorts: [{ protocol: "tcp", port: 443 }],
-    veths: live,
-  });
+  Firewall.render({
+    topology: from,
+    options: {
+      installation: INSTALLATION,
+      hostPorts: [{ protocol: "tcp", port: 443 }],
+      veths: live,
+    },
+  }).text;
 const script = render(topology);
 
 const body = (header: string, from = script) => {
@@ -94,7 +97,7 @@ describe("the script", () => {
         each.container === "a1" ? { ...each, ports: [] } : each,
       ),
     };
-    const updated = Firewall.update({ topology, options }, { topology: next, options });
+    const updated = Firewall.render({ topology: next, options }, { topology, options }).text;
     assert.notInclude(updated, "delete");
     assert.notInclude(updated, "netdev");
     assert.include(updated, `flush table inet ${TABLE}\n`);
@@ -115,7 +118,7 @@ describe("the script", () => {
       topology,
       options: { installation: INSTALLATION, hostPorts: [], veths: live },
     });
-    const updated = Firewall.update(of(new Set([A1])), of(new Set([A1, B1])));
+    const updated = Firewall.render(of(new Set([A1, B1])), of(new Set([A1]))).text;
     assert.include(updated, `delete table netdev ${TABLE}`);
     assert.include(updated, `device "${B1}"`);
   });

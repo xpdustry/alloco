@@ -28,6 +28,7 @@ export type Known =
   | AccessErrors.InvalidBootstrapToken
   | AccessErrors.InviteInvalid
   | ConsoleErrors.ConsoleNotAttached
+  | ConsoleErrors.ConsoleCommandTooLong
   | ConsoleErrors.ConsoleWriteFailed
   | ConsoleErrors.ConsoleRingError
   | StorageErrors.VolumeBudgetExceeded
@@ -100,7 +101,6 @@ const forbidden = (
 const defect = () => undefined;
 const unauthenticated = () => Errors.Unauthenticated.make({});
 
-const engineOffline = () => Errors.EngineOffline.make({});
 const notFound = (id: string) => Errors.NotFound.make({ id });
 
 type Outage =
@@ -188,6 +188,7 @@ const handlers = {
       "console_not_attached",
       "The console is disconnected. Start the server or wait for it to reconnect.",
     ),
+  ConsoleCommandTooLong: (error) => conflict("console_command_too_long", error.message),
   ConsoleWriteFailed: () =>
     conflict("console_write_failed", "The console did not accept the command."),
   FilesOverDiskLimit: filesProblem,
@@ -201,7 +202,10 @@ const handlers = {
   KeyPatchError: (bad) => invalid("key_patch_error", bad.message),
   FilesPathRefused: filesProblem,
   FilesHelperFailed: filesProblem,
-  EngineOffline: engineOffline,
+  EngineOffline: (error) =>
+    error.containerId === undefined
+      ? Errors.EngineOffline.make({})
+      : Errors.Unavailable.make({ service: "container", detail: error.message }),
   EngineRecovering: (recovering) =>
     Errors.Unavailable.make({ service: "engine", detail: recovering.message }),
   BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),

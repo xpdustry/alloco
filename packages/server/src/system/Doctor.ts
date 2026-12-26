@@ -28,6 +28,7 @@ export interface Problem {
     | "update-record-unreadable"
     | "updater-lock-held"
     | "backup-archive-missing"
+    | "backup-manifest-unreadable"
     | "volume-directory-missing"
     | "disk-full"
     | DoctorNode.Problem["code"];
@@ -79,10 +80,14 @@ const lockState = Effect.fn("Doctor.lockState")(function* (file: string) {
 const backupsOf = Effect.fn("Doctor.backupsOf")(function* (backupsDir: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const manifests = yield* BackupManifests.readLocal(backupsDir).pipe(
-    Effect.orElseSucceed((): ReadonlyArray<BackupManifests.Manifest> => []),
+  const { manifests, unreadable } = yield* BackupManifests.readLocal(backupsDir).pipe(
+    Effect.map((read) => ({
+      ...read,
+      unreadable: Arr.map(read.unreadable, (name) => path.join(backupsDir, name)),
+    })),
+    Effect.orElseSucceed(() => ({ manifests: [], unreadable: [backupsDir] })),
   );
-  return yield* Effect.forEach(
+  const backups = yield* Effect.forEach(
     manifests,
     (manifest) =>
       fs.stat(path.join(backupsDir, manifest.object)).pipe(
@@ -94,6 +99,7 @@ const backupsOf = Effect.fn("Doctor.backupsOf")(function* (backupsDir: string) {
       ),
     { concurrency: 4 },
   );
+  return { backups, unreadable };
 });
 
 const decodeDirectories = Schema.decodeUnknownEffect(
@@ -227,6 +233,12 @@ const databaseMissing = (
       };
 };
 
+const unreadableBackup = (file: string): Problem => ({
+  code: "backup-manifest-unreadable",
+  what: `${file} cannot be read, so alloco cannot list what it holds`,
+  fix: `make it readable; if it is a damaged manifest, move it aside and restore its copy with \`alloco recover restore-db --backup <path of the .db file>\``,
+});
+
 const backupProblems = (
   backups: ReadonlyArray<Backup>,
   backupsDir: string,
@@ -272,7 +284,7 @@ export const examine = Effect.fn("Doctor.examine")(function* (options: {
       const lock = yield* lockState(path.join(dataDir, "store.lock"));
       const updaterLock = yield* lockState(path.join(dataDir, "updater.lock"));
       const update = yield* updateState(dataDir);
-      const backups = yield* backupsOf(backupsDir);
+      const { backups, unreadable } = yield* backupsOf(backupsDir);
       const inspection = preflight.inspection;
       const volumes = yield* volumeState(
         path.join(snapshotDir, Preflight.DATABASE),
@@ -287,10 +299,32 @@ export const examine = Effect.fn("Doctor.examine")(function* (options: {
         ...(updaterLock === "held" ? [updaterLockHeld(dataDir)] : []),
         ...(preflight.database === "present"
           ? []
-          : [databaseMissing(preflight.database, dataDir, backupsDir, backups.length > 0)]),
-        ...preflight.problems,
+          : [
+              databaseMissing(
+                preflight.database,
+                dataDir,
+                backupsDir,
+                backups.length + unreadable.length > 0,
+              ),
+            ]),
+        ...preflight.problems.map((problem): Problem =>
+          lock === "held" &&
+          [
+            "database-torn",
+            "database-corrupt",
+            "database-not-sqlite",
+            "database-not-alloco",
+          ].includes(problem.code)
+            ? {
+                code: "database-unreadable",
+                what: "the node is running and the database may have changed during the check",
+                fix: "run `alloco recover doctor` again with the node stopped",
+              }
+            : problem,
+        ),
         ...volumes.problems,
         ...backupProblems(backups, backupsDir, path.join),
+        ...Arr.map(unreadable, unreadableBackup),
       ];
       const report: Report = {
         dataDir,

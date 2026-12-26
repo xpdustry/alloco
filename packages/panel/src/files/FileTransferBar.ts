@@ -26,7 +26,7 @@ type PickedUploads = typeof PickedUploads.Type;
 export const TransferMessage = UiSchema.TaggedEnum({
   ChangedTransfer: { transfer: Schema.NullOr(Transfer) },
   PickedFiles: { folder: Schema.String, files: Schema.Array(HeldFile) },
-  SucceededUpload: { files: Schema.Array(HeldFile) },
+  SucceededUpload: { files: Schema.Array(HeldFile), late: Schema.Boolean },
   FailedUpload: { problem: UploadProblem },
   ConfirmedReplace: { file: HeldFile },
   SkippedReplace: { file: HeldFile },
@@ -38,10 +38,18 @@ export const TransferEvents = UiSchema.TaggedEnum({ Uploaded: { files: Schema.Ar
 const upload = (unitId: Ids.UnitId, folder: string, files: ReadonlyArray<HeldFile>) =>
   UploadFiles.make({ unitId, folder, files }).pipe(
     Command.match({
-      onSuccess: () => TransferMessage.SucceededUpload({ files }),
+      onSuccess: (late) => TransferMessage.SucceededUpload({ files, late }),
       onFailure: (problem) => TransferMessage.FailedUpload({ problem }),
     }),
   );
+
+const uploaded = (files: ReadonlyArray<HeldFile>, late: boolean) => {
+  const [only, ...others] = files;
+  if (!late) return `${plural(files.length, "file")} uploaded`;
+  return only !== undefined && others.length === 0
+    ? `${nameOf(only.path)} was already uploaded`
+    : `${files.length} files were already uploaded`;
+};
 
 const describeReplace = ({ path, size, over }: HeldFile) => {
   const there =
@@ -71,13 +79,17 @@ export const FileTransferBar = Html.component({
     ChangedTransfer: ($, { transfer }) => $.evolve({ transfer }),
     PickedFiles: ($, { folder, files }) =>
       files.length === 0 ? $.model : $.run(upload($.props.unitId, folder, files)),
-    SucceededUpload: ($, { files }) =>
+    SucceededUpload: ($, { files, late }) =>
       $.emit(TransferEvents.Uploaded({ files })).send(
         ToastProvider,
-        notice("success", `${plural(files.length, "file")} uploaded`),
+        notice("success", uploaded(files, late)),
       ),
     FailedUpload: ($, { problem }) => {
-      if (isCancelled(problem)) return $.send(ToastProvider, notice("info", "Upload cancelled"));
+      if (isCancelled(problem))
+        return $.send(
+          ToastProvider,
+          notice("info", "Upload cancelled", problem.detail ?? undefined),
+        );
       const { conflicts, failed } = problem;
       const next = $.evolve({
         asking: (asking) => [...asking, ...conflicts],
@@ -150,14 +162,15 @@ export const FileTransferBar = Html.component({
                             ),
                           ),
                   ),
-                  transfer.cancellable
-                    ? Button(h, {
+                  transfer.cancel === "none"
+                    ? null
+                    : Button(h, {
                         variant: "ghost",
                         size: "toolbar",
+                        disabled: transfer.cancel === "asked",
                         onPress: TransferMessage.ClickedCancel(),
-                        children: ["Cancel"],
-                      })
-                    : null,
+                        children: [transfer.cancel === "asked" ? "Cancelling…" : "Cancel"],
+                      }),
                 ),
           }),
       lastAsked === null
