@@ -70,7 +70,7 @@ const leavesOf = (
       ? Object.entries(value).flatMap(([key, item]) => leavesOf(item, [...path, key]))
       : [path];
 
-describe("every recipe alloco ships", () => {
+describe("every recipe Alloco ships", () => {
   it.each(files)("%s opens without warnings and survives a form edit", (file) => {
     const draft = draftOf(read(file));
     const { root } = draft;

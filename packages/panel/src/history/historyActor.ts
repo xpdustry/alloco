@@ -13,7 +13,7 @@ export const actorDisplay = (
   entry: Pick<History.HistoryEntry, "actor" | "actorName">,
 ): ActorView => {
   if (entry.actor === "system") {
-    return { kind: "system", name: "alloco", owner: null, removed: false };
+    return { kind: "system", name: "Alloco", owner: null, removed: false };
   }
   if (entry.actor === "other-organisation") {
     return { kind: "organisation", name: "The other organisation", owner: null, removed: false };

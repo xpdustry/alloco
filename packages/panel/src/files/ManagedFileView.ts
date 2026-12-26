@@ -151,7 +151,7 @@ const AboutManaged = (h: H, volume: Parameters<typeof factsOf>[0]) =>
           })
           .children(
             Icon(h, "filePen", "mr-0.5 size-3.5 @max-sm:hidden"),
-            h.span.children("Managed", h.span.class("@max-md:sr-only").children(" by alloco")),
+            h.span.children("Managed", h.span.class("@max-md:sr-only").children(" by Alloco")),
             Icon(h, "chevronDown", "size-3 text-muted-foreground"),
           ),
         popover

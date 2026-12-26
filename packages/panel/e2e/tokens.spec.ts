@@ -111,7 +111,7 @@ test("says that permissions could not be checked, and checks them again", async 
   );
   await open.click();
   const dialog = page.getByRole("dialog", { name: "New token" });
-  await expect(dialog.getByText("alloco couldn’t check your permissions.")).toBeVisible();
+  await expect(dialog.getByText("Alloco couldn’t check your permissions.")).toBeVisible();
   await page.unroute(checks);
   await dialog.getByRole("button", { name: "Try again" }).click();
   await expect(dialog.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Viewer");

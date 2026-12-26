@@ -133,7 +133,7 @@ const refusedOnceLarge = Effect.fn("refusedOnceLarge")(function* (
   );
   const refused = yield* backup;
   assert.strictEqual(refused.state, "failed");
-  assert.include(refused.error ?? "", "the server would freeze");
+  assert.include(refused.error ?? "", "The server would freeze");
   assert.lengthOf(pauses, 0);
   yield* reconciler.stop(signed.admin, unit);
   const copied = yield* backup;

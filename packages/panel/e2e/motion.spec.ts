@@ -1034,8 +1034,8 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       const held = seen.filter((look) => look.held);
       expect(new Set(held.map(({ tab }) => tab))).toEqual(new Set([before]));
       expect(new Set(held.map(({ crumb }) => crumb)).size).toBe(1);
-      expect(seen.map(({ tab }) => tab)).not.toContain("Projects - alloco");
-      expect(seen.map(({ tab }) => tab)).not.toContain("Servers - alloco");
+      expect(seen.map(({ tab }) => tab)).not.toContain("Projects - Alloco");
+      expect(seen.map(({ tab }) => tab)).not.toContain("Servers - Alloco");
       await page.unrouteAll({ behavior: "wait" });
     }
   });

@@ -96,7 +96,7 @@ export const titleOf = (
 ) => {
   const label = crumbs.at(-1)?.label ?? LABELS[route._tag];
   const place = settingsPlace(route, me);
-  return `${place === null ? label : `${label} - ${SCOPES[place.scope].label}`} - alloco`;
+  return `${place === null ? label : `${label} - ${SCOPES[place.scope].label}`} - Alloco`;
 };
 
 export const labelOf = (route: Route) => LABELS[route._tag];

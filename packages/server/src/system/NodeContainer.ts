@@ -94,7 +94,7 @@ export const restartPolicyCheck = (
         ...RESTART,
         status: "pass",
         found: `Container ${container.name} uses restart policy always`,
-        effect: "alloco restarts automatically after a crash or a reboot.",
+        effect: "Alloco restarts automatically after a crash or a reboot.",
         fix: null,
       }),
       onSome: (problem): Check => ({
@@ -102,7 +102,7 @@ export const restartPolicyCheck = (
         status: "degraded",
         title: "Alloco may not restart by itself",
         found: problem.what,
-        effect: "alloco may not restart after a crash or a reboot.",
+        effect: "Alloco may not restart after a crash or a reboot.",
         fix: `Run this on the host:\n\`${problem.fix}\``,
       }),
     }),
@@ -169,7 +169,7 @@ const restartCheck = (restart: LastUpdate): Check => {
         ...UPDATE,
         status: "pass",
         found: `Restarted at ${iso(restart.at)}`,
-        effect: "alloco runs with its saved settings.",
+        effect: "Alloco runs with its saved settings.",
         fix: null,
       };
     case "rolled_back":
@@ -178,7 +178,7 @@ const restartCheck = (restart: LastUpdate): Check => {
         status: "report",
         title: "The last restart was rolled back",
         found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
-        effect: "alloco runs as it did before the restart; saved settings still wait for one.",
+        effect: "Alloco runs as it did before the restart; saved settings still wait for one.",
         fix: "Fix the reported problem in Node › System, then restart again.\nSee the details on the host:\n`alloco update status`",
       };
     case "running":

@@ -954,7 +954,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const own = Arr.findFirst(report.checks, (check) => check.id === "gateway-ports");
       assert.deepInclude(Option.getOrUndefined(own), {
         status: "pass",
-        found: "80 and 443 bound by alloco's gateway",
+        found: "80 and 443 bound by Alloco's gateway",
       });
       const taken = { portsFree: { http: false, https: true } };
       assert.deepInclude(gatewayPorts(taken, GatewayPorts.DEFAULT, false), {

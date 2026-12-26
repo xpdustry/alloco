@@ -59,7 +59,7 @@ export const gatewayPorts = (
           ? "Another gateway may be running on this host"
           : "Another gateway runs on this host",
       found: `${free ? `${both} are free, but` : `${taken} in use, and`} ${first.seen}`,
-      effect: `Another gateway may be serving ports ${both}. alloco cannot configure or remove it.`,
+      effect: `Another gateway may be serving ports ${both}. Alloco cannot configure or remove it.`,
       fix:
         named.length > 0
           ? `It belongs to another installation. If nobody needs it, stop it with that installation's own command, or remove container ${Arr.join(named, ", ")} from containerd.`
@@ -71,7 +71,7 @@ export const gatewayPorts = (
       id: "gateway-ports",
       status: "pass",
       title,
-      found: free ? `${both} are free` : `${taken} bound by alloco's gateway`,
+      found: free ? `${both} are free` : `${taken} bound by Alloco's gateway`,
       effect: "The gateway can serve domains.",
       fix: null,
     };
@@ -80,7 +80,7 @@ export const gatewayPorts = (
     id: "gateway-ports",
     status: "degraded",
     title: "Another program uses the gateway's ports",
-    found: `${taken} in use, and alloco's gateway is not serving`,
+    found: `${taken} in use, and Alloco's gateway is not serving`,
     effect: "No domain can be reached.",
     fix: "Stop the program that uses the port, then sync the gateway. Find it on the host:\n`ss -ltnp`",
   };
@@ -96,7 +96,7 @@ export const gatewayOverlay = (overlay: OverlayStatus): Check => {
         title: "Gateway overlay is not applied",
         found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
         effect: "Custom overlay handlers are not running on any domain.",
-        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default). Then sync the gateway to apply it at once.`,
+        fix: `Fix or remove ${OVERLAY_FILE} in Alloco's data directory (/srv/alloco/data by default). Then sync the gateway to apply it at once.`,
       };
     case "applied":
       return {
@@ -119,7 +119,7 @@ export const gatewayOverlay = (overlay: OverlayStatus): Check => {
         ...base,
         status: "pass",
         found: `No ${OVERLAY_FILE}`,
-        effect: "The gateway is serving alloco's default configuration.",
+        effect: "The gateway is serving Alloco's default configuration.",
         fix: null,
       };
   }

@@ -83,3 +83,21 @@ export const sentenceOf = (problem: Problem) => {
   const explanation = explanationOf(problem);
   return explanation === null ? problem.title : `${ended(problem.title)} ${explanation}`;
 };
+
+const READS = /^Could not (?:load|refresh|read) (.+)$/u;
+const CHANGES = /^Could not (.+)$/u;
+
+/**
+ * A problem under the name of what failed, as "Could not load the volumes". What the whole node has
+ * keeps its own name, and a refusal says what the person may not do, since no retry helps.
+ */
+export const problemUnder = (title: string, problem: Problem): Problem => {
+  if (problem.wholeNode === true) return problem;
+  if (problem.status !== 403) return { ...problem, title, detail: sentenceOf(problem), points: [] };
+  return {
+    ...problem,
+    title: title.replace(READS, "You may not see $1").replace(CHANGES, "You may not $1"),
+    detail: explanationOf(problem) ?? problem.title,
+    points: [],
+  };
+};

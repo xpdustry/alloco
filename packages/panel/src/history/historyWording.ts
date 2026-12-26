@@ -458,17 +458,17 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "person.signedOut": () => said("Signed an account out of all sessions", "", "person", "plain"),
   "person.view.started": (d) => access(`Started viewing as ${member(d)}`),
   "person.view.ended": (d) => access(`Stopped viewing as ${member(d)}`),
-  "system.backup.created": () => said("Backed up the alloco database", "", "backup", "plain"),
+  "system.backup.created": () => said("Backed up the Alloco database", "", "backup", "plain"),
   "system.buildCache.cleared": () => said("Cleared the build cache", "", "delete", "plain"),
-  "system.backup.deleted": () => said("Deleted an alloco database backup", "", "delete", "plain"),
+  "system.backup.deleted": () => said("Deleted an Alloco database backup", "", "delete", "plain"),
   "system.update.started": (detail) =>
     said(
-      `Started an update to alloco ${text(detail["version"]) ?? ""}`.trim(),
+      `Started an update to Alloco ${text(detail["version"]) ?? ""}`.trim(),
       "",
       "recover",
       "plain",
     ),
-  "system.restart.started": () => said("Restarted alloco", "", "restart", "plain"),
+  "system.restart.started": () => said("Restarted Alloco", "", "restart", "plain"),
   "system.settings.changed": (detail) => {
     const names = (text(detail["settings"]) ?? "")
       .split(",")

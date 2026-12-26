@@ -51,7 +51,7 @@ class VolumeNotQuiet extends Schema.TaggedError<VolumeNotQuiet>()("VolumeNotQuie
   containers: Schema.Array(Schema.String),
 }) {
   override get message() {
-    return `the volume is in use by ${Arr.join(this.containers, ", ")}. Stop ${this.containers.length === 1 ? "it" : "them"}, then retry.`;
+    return `The volume is in use by ${Arr.join(this.containers, ", ")}\nStop ${this.containers.length === 1 ? "it" : "them"}, then retry.`;
   }
 }
 

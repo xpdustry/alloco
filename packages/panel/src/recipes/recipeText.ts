@@ -371,9 +371,9 @@ const tooManyTokens = (text: string, max: number) => {
 };
 const oversizeOf = (text: string) =>
   new TextEncoder().encode(text).length > RecipeLimits.MAX_BYTES
-    ? "Written out by the form, the recipe would be larger than 256 KiB, the most alloco reads."
+    ? "Written out by the form, the recipe would be larger than 256 KiB, the most Alloco reads."
     : tooManyTokens(text, RecipeLimits.MAX_TOKENS)
-      ? `Written out by the form, the recipe would hold more than ${RecipeLimits.MAX_TOKENS.toLocaleString("en")} YAML tokens, the most alloco reads.`
+      ? `Written out by the form, the recipe would hold more than ${RecipeLimits.MAX_TOKENS.toLocaleString("en")} YAML tokens, the most Alloco reads.`
       : null;
 export interface Refusal {
   readonly refused: string;

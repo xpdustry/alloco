@@ -99,7 +99,7 @@ layer(PanelTest, { buildPerTest: true })("Try again", (it) => {
     asksAgain(
       `GET /v1/builds/${buildId}/log`,
       (h) => [BuildOutput(h, { key: "build", props: { buildId, live: false } })],
-      { status: 403 },
+      { status: 422 },
     ),
   );
 });

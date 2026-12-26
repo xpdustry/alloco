@@ -41,7 +41,7 @@ describe("ActiveSessionsSection", () => {
       const scene = yield* sections;
       scene
         .expect(HtmlLocator.role("list"))
-        .toHaveText(/Firefox on Linux.*Current.*alloco CLI/u)
+        .toHaveText(/Firefox on Linux.*Current.*Alloco CLI/u)
         .expect(HtmlLocator.role("listitem"))
         .toHaveCount(2);
     }),
@@ -51,7 +51,7 @@ describe("ActiveSessionsSection", () => {
     Effect.gen(function* () {
       const scene = yield* sections;
       scene
-        .click(HtmlLocator.role("button", { name: "Sign out alloco CLI" }))
+        .click(HtmlLocator.role("button", { name: "Sign out Alloco CLI" }))
         .expectExact(RevokeSession)
         .resolve(RevokeSession, undefined)
         .sent(ToastProvider, notice("success", "Session signed out"))

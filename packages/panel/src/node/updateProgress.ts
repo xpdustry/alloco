@@ -42,9 +42,9 @@ const STAGES: Readonly<Record<FollowedUpdate["kind"], Readonly<Record<Stage, str
     rolled_back: "Rolled back",
   },
   restart: {
-    running: "Restarting alloco and checking it stays ready",
+    running: "Restarting Alloco and checking it stays ready",
     rolling_back: "The restarted node failed; rolling back",
-    awaiting_previous: "Bringing alloco back as it ran before",
+    awaiting_previous: "Bringing Alloco back as it ran before",
     done: "Restarted",
     rolled_back: "Rolled back",
   },
@@ -62,10 +62,10 @@ export const progressOf = (
   const idle = status !== null && !status.inProgress && !status.needsRecovery;
   if (ours === null && idle && waitedMs > STALL_MS) return UpdateProgress.Stalled();
   if (waitedMs > UPDATE_WAIT_MS) return UpdateProgress.TimedOut();
-  if (answering === null) return UpdateProgress.Working({ label: "Restarting alloco" });
+  if (answering === null) return UpdateProgress.Working({ label: "Restarting Alloco" });
   if (answering === followed.targetVersion && answering !== followed.fromVersion)
     return UpdateProgress.Working({
-      label: `alloco ${answering} is up; checking it stays ready`,
+      label: `Alloco ${answering} is up; checking it stays ready`,
     });
   return UpdateProgress.Working({
     label: ours === null ? "Starting the updater" : STAGES[followed.kind][ours.stage],

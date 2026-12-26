@@ -68,7 +68,7 @@ export const orphanedObjects = (
       ...base,
       status: "report",
       title: "Containers and volumes could not be listed",
-      found: "the engine did not list alloco's containers and volumes",
+      found: "the engine did not list Alloco's containers and volumes",
       effect: "Containers and volumes the database no longer knows cannot be found.",
       fix: "Check again once the engine answers.",
     };
@@ -77,8 +77,8 @@ export const orphanedObjects = (
     return {
       ...base,
       status: "pass",
-      found: "every alloco container and volume belongs to something in the database",
-      effect: "Nothing alloco made runs or holds disk without the panel showing it.",
+      found: "every Alloco container and volume belongs to something in the database",
+      effect: "Nothing Alloco made runs or holds disk without the panel showing it.",
       fix: null,
     };
   }
@@ -109,7 +109,7 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummar
       ...base,
       status: "report",
       title: "Server containers could not be listed",
-      found: "the engine did not list alloco's server containers",
+      found: "the engine did not list Alloco's server containers",
       effect: "A copy of a server running beside it cannot be found.",
       fix: "Check again once the engine answers.",
     };
@@ -118,21 +118,21 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummar
     return {
       ...base,
       status: "pass",
-      found: "every server container is the one alloco runs for its server",
+      found: "every server container is the one Alloco runs for its server",
       effect: "No copy of a server writes to its volumes beside it.",
       fix: null,
     };
   }
   const named = Arr.map(
     Arr.take(strays.value, ORPHANS_NAMED),
-    (container) => `${container.name} (${container.state})`,
+    (container) => `${container.name}, which is ${container.state}`,
   );
   const more = strays.value.length - named.length;
   return {
     ...base,
     status: "report",
     title: "Someone started a second copy of a server",
-    found: `${plural(strays.value.length, "container")} alloco did not start: ${Arr.join(named, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
+    found: `Alloco did not start ${Arr.join(named, "; ")}${more > 0 ? `, and ${more} more` : ""}.`,
     effect: "Backups, restores and file changes are refused on the volumes they use.",
     fix: `Keep the container that is the server.\n${BY_HAND}`,
   };

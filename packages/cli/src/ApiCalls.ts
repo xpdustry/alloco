@@ -431,6 +431,14 @@ export const operationEnd = (
     },
   );
 
+/** The node breaks its lines. Those after the first are indented further, so none reads as a field. */
+const errorLines = (error: string | null) =>
+  error === null
+    ? []
+    : Arr.map(error.trimEnd().split("\n"), (line, index) =>
+        index === 0 ? `  detail: ${line}` : `    ${line}`,
+      );
+
 /**
  * Exits as an operation that ended outside `accepted` says, with `hint` as a line of advice;
  * returns one inside it.
@@ -480,7 +488,7 @@ export const ended = Effect.fn("Calls.ended")(function* (
     },
     lines: [
       `error: operation ${operationId} ${stuck ? "needs attention" : operation.state}`,
-      ...(operation.error === null ? [] : [`  detail: ${operation.error}`]),
+      ...errorLines(operation.error),
       ...handleLines(handles),
       ...(stuck ? [`  next: alloco operation recover ${operationId} retry|abandon`] : []),
       ...hintLines,

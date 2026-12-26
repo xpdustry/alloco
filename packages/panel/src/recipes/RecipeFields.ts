@@ -599,7 +599,7 @@ const ContainerFields = (h: H, editor: EditorView) => {
         optional: true,
         number: true,
         placeholder: "10",
-        hint: "After this time, alloco forces the server to stop.",
+        hint: "After this time, Alloco forces the server to stop.",
       }),
     ]),
   ]);
@@ -751,7 +751,7 @@ const ReadyFields = (h: H, editor: EditorView) => {
           path: readinessTimeoutPath(root),
           label: "Give up after, in seconds",
           number: true,
-          hint: "After this timeout, dependent servers start anyway and alloco raises an alert.",
+          hint: "After this timeout, dependent servers start anyway and Alloco raises an alert.",
           placeholder: "300",
           className: "sm:max-w-1/2",
           shown: readinessTimeoutOf(root),
@@ -1163,7 +1163,7 @@ const StepFields = (h: H, editor: EditorView, index: number) => {
           key: "image",
           path: at("shell", "image"),
           label: "Runs in",
-          hint: runtime ? undefined : "alloco's installer has curl, jq, unzip and SteamCMD.",
+          hint: runtime ? undefined : "Alloco's installer has curl, jq, unzip and SteamCMD.",
           value: runtime ? "runtime" : "installer",
           options: [
             { value: "installer", label: "The installer" },

@@ -127,7 +127,7 @@ const growthOf = (walkedBytes: number, spare: number, parts: 1 | 2) =>
 const tookTooLong = Effect.fail(
   StepRefused.make({
     reason:
-      "The copy took too long, so the server runs again without a backup. Stop the server and back it up then, or delete files it does not need.",
+      "The copy took too long\nThe server runs again, without a backup. Stop it and back it up then, or delete files it does not need.",
   }),
 );
 
@@ -210,9 +210,9 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
     const snapshots = clones && spareBeside >= 0;
     if (pauses && !snapshots && walkedBytes > PAUSED_ARCHIVE_BYTES && spare >= 0) {
       const why = clones
-        ? `the node needs ${Bytes.format(packedBytes(walkedBytes, heldNow))} free. Free up space, or stop the server and try again.`
-        : `the server would freeze while ${Bytes.format(walkedBytes)} is copied. Stop the server and try again.`;
-      return yield* StepRefused.make({ reason: `Could not make ${copy.what}: ${why}` });
+        ? `The node needs ${Bytes.format(packedBytes(walkedBytes, heldNow))} free. Free up space, or stop the server and try again.`
+        : `The server would freeze while ${Bytes.format(walkedBytes)} is copied. Stop the server and try again.`;
+      return yield* StepRefused.make({ reason: `Could not make ${copy.what}\n${why}` });
     }
     const growth = copy.safety
       ? 0

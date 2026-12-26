@@ -85,7 +85,7 @@ export const organisationBudgets = (
       status: "report",
       title: "The host's size is unknown",
       found: "the engine and host did not report physical CPU, memory or disk capacity",
-      effect: "alloco cannot tell whether organisation budgets exceed physical host capacity.",
+      effect: "Alloco cannot tell whether organisation budgets exceed physical host capacity.",
       fix: "Check that containerd answers and that the volumes directory exists.",
     };
   }

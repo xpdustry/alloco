@@ -221,7 +221,7 @@ interface FormView {
 const Unchecked = (h: H) =>
   InlineCallout(h, {
     tone: "danger",
-    text: "alloco couldn’t check your permissions.",
+    text: "Alloco couldn’t check your permissions.",
     actions: [Button(h, { size: "sm", onPress: Message.ClickedRetry(), children: ["Try again"] })],
   });
 

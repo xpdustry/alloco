@@ -33,11 +33,18 @@ describe("alloco/no-copy-marks", () => {
     EM_DASH,
   ]);
 
+  rule.invalid("reports the product's name in lowercase", `h.p("Restart alloco to apply it.");`, [
+    /capital A/u,
+  ]);
+  rule.valid(
+    "leaves identifiers and commands alone",
+    `const run = ["alloco", "alloco update resume", "@alloco/panel ui"];`,
+  );
   rule.invalid("reports a middle dot in shown text", `h.span.children("2 cores · 4 GiB");`, [
     MIDDLE_DOT,
   ]);
 
-  rule.invalid("reports a middle dot in a string literal", `const label = "alloco · 18:34";`, [
+  rule.invalid("reports a middle dot in a string literal", `const label = "Alloco · 18:34";`, [
     MIDDLE_DOT,
   ]);
 

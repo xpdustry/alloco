@@ -184,11 +184,11 @@ const MemoryNotice = (h: H, unit: Catalog.Unit, orgId: Ids.OrgId | null, mayResi
     ],
   }).key("memory");
 
-const HaltedNotice = (h: H, unit: Catalog.Unit, { gates, starting, locked }: Starting) =>
+const HaltedNotice = (h: H, { gates, starting, locked }: Starting) =>
   Callout(h, {
     tone: "danger",
-    title: unit.runtime.cause ?? "Halted after repeated crashes",
-    children: ["It crashed 3 times within 10 minutes, so alloco no longer restarts it."],
+    title: "Halted after repeated crashes",
+    children: ["It crashed 3 times within 10 minutes, so Alloco no longer restarts it."],
     actions: [
       gates.start.allowed
         ? Button(h, {
@@ -332,7 +332,7 @@ export const ServerAlerts = Html.component({
           }),
         ),
         !outOfMemory(runs) ? null : MemoryNotice(h, unit, orgId, gates.resize.allowed),
-        unit.observedState !== "halted" ? null : HaltedNotice(h, unit, h.props),
+        unit.observedState !== "halted" ? null : HaltedNotice(h, h.props),
         !stopped || h.props.blocked.length > 0 ? null : StoppedNotice(h, unit.runtime),
         unit.observedState !== "waiting"
           ? null

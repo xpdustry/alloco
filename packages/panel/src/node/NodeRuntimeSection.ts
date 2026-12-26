@@ -70,7 +70,7 @@ export const NodeRuntimeSection = Html.component({
               key: "uptime",
               label: "Uptime",
               description: [
-                "alloco started ",
+                "Alloco started ",
                 RelativeTime(h, { key: "started", props: { at: startedAt } }),
               ],
               children: [h.span.class("text-sm tabular-nums").children(uptimeText(uptimeSeconds))],

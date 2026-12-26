@@ -52,24 +52,21 @@ export const spell = (right: MissingRight): string =>
  */
 export const describe = (right: MissingRight): string => describeAt(right, placeOf);
 
-const missing = (named: ReadonlyArray<string>): string => {
-  const last = named.at(-1);
-  if (last === undefined) return "";
-  return `Missing ${named.length === 1 ? last : `${named.slice(0, -1).join(", ")} and ${last}`}.`;
-};
+const listed = (named: ReadonlyArray<string>): string =>
+  named.length < 2 ? named.join("") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
 
 /** Every right as one sentence: `Missing A, B and C.`; empty for none. */
 export const sentence = (rights: ReadonlyArray<MissingRight>): string =>
-  missing(rights.map(describe));
+  rights.length === 0 ? "" : `Missing ${listed(rights.map(describe))}.`;
 
 const kindPlaceOf = (scope: Scope): string => {
   const kind = kindOfScope(scope);
   return `the ${kind === "node" ? "node" : PLACES[kind]}`;
 };
 
-/** `sentence` for the panel, where the place is on the screen: its kind once, and no ID. */
-export const plain = (rights: ReadonlyArray<MissingRight>): string =>
-  missing(
+/** Every right without an ID, for the panel, where the place is on the screen: its kind is said once. */
+const plainly = (rights: ReadonlyArray<MissingRight>): string =>
+  listed(
     rights.map((right, index) => {
       const next = rights[index + 1];
       const isShared =
@@ -79,6 +76,14 @@ export const plain = (rights: ReadonlyArray<MissingRight>): string =>
         : describeAt(right, kindPlaceOf);
     }),
   );
+
+/** `sentence` for the panel. */
+export const plain = (rights: ReadonlyArray<MissingRight>): string =>
+  rights.length === 0 ? "" : `Missing ${plainly(rights)}.`;
+
+/** What a person in the panel does about `rights`: `Ask an admin for “A” and “B” on the project.` */
+export const request = (rights: ReadonlyArray<MissingRight>): string =>
+  rights.length === 0 ? "" : `Ask an admin for ${plainly(rights)}.`;
 
 const holderOf = (permission: PermissionId): string =>
   `someone who holds “${permissionOf(permission).label}”`;

@@ -240,8 +240,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
         const verdict = yield* quotaGuard.firstVerdict;
         if (Option.isNone(verdict)) {
           return yield* StepFailed.make({
-            reason:
-              "the seccomp guard probe has not answered, so whether this volume gets a hard quota is not known yet: retry once Node › Health has run",
+            reason: "The disk limit could not be set yet\nRetry once Node › Health has run.",
           });
         }
         const quota =
@@ -302,7 +301,7 @@ const make = Effect.fn("VolumeProvisioner.make")(function* () {
 
   const leftBehind = (path: string) =>
     StepFailed.make({
-      reason: `an earlier seed left part of the image's files in the volume, and its image no longer has ${path} to seed it again from: delete the volume and create it again`,
+      reason: `The volume holds only a part of the image's files\nThe image no longer has ${path}. Delete the volume and create it again.`,
     });
 
   /**
