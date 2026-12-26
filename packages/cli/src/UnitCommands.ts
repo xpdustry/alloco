@@ -1,5 +1,6 @@
 import {
   Backups,
+  Builds,
   Bytes,
   Catalog,
   Console,
@@ -7,6 +8,7 @@ import {
   Ids,
   RecipeFormat,
   Runtime,
+  Sources,
 } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
@@ -459,92 +461,173 @@ const recipeRun = (phase: RecipeFormat.Phase, description: string) =>
     ),
   );
 
-const redeployLines = (
-  result: Runtime.RedeployResult,
-  ended: Runtime.Operation | null,
-  ready: boolean,
-) =>
-  result.operationId === null
-    ? [
-        `${result.unitId} already runs ${result.imageDigest}; nothing restarted (pass --force to restart anyway)`,
-      ]
-    : ended === null
-      ? [
-          `${result.unitId}: redeploying ${result.image} as ${result.imageDigest}; ${Calls.startedLine(result.operationId)}`,
-        ]
-      : [
-          `${result.unitId}: redeployed ${result.image} as ${result.imageDigest} (${result.operationId})${ready ? ", ready" : ""}`,
-        ];
+const deployed = Effect.fn("Units.deployed")(function* (
+  unit: Ids.UnitId,
+  payload: Sources.DeployRequest,
+) {
+  const api = yield* Client.connect;
+  const waiting = yield* Calls.waiting;
+  const limit = yield* Settings.Timeout;
+  const started = yield* Clock.currentTimeMillis;
+  const left = Effect.map(Clock.currentTimeMillis, (now) =>
+    Option.map(limit, (duration) => Duration.subtract(duration, Duration.millis(now - started))),
+  );
+  const timedOut = Calls.refuseWith({
+    code: EXIT.waitTimedOut,
+    wire: { title: "wait timed out", unitId: unit },
+    lines: [
+      `error: stopped waiting; the deploy of ${unit} may still be in progress`,
+      `  check with: alloco unit get ${unit}`,
+    ],
+  });
+  const bounded = <B, E, R>(effect: Effect.Effect<B, E, R>) =>
+    Effect.flatMap(left, (remaining) =>
+      Option.match(remaining, {
+        onNone: () => effect,
+        onSome: (duration) =>
+          Effect.flatMap(Effect.timeoutOption(effect, duration), (got) =>
+            Option.isSome(got) ? Effect.succeed(got.value) : timedOut,
+          ),
+      }),
+    );
+  // The run to see replaced. A server wanted stopped only takes the image at its next start.
+  const before = waiting
+    ? yield* bounded(Calls.call(Power.restartable(api, unit)))
+    : Option.none<Ids.RunId | null>();
+  const answer = yield* bounded(
+    Calls.call(api.runtime.deployUnit({ params: { unitId: unit }, payload })),
+  );
+  const outcome = yield* Calls.followed(api, answer).pipe(
+    Effect.provideServiceEffect(Settings.Timeout, left),
+  );
+  if (Option.isNone(before) || outcome.operation === null) {
+    return { outcome, ended: "deployed" } as const;
+  }
+  const after = yield* bounded(Calls.call(Power.restartable(api, unit)));
+  if (before.value !== null && Option.getOrNull(after) === before.value) {
+    return { outcome, ended: "unchanged" } as const;
+  }
+  yield* Power.readyAfter(api, unit, before.value).pipe(
+    Effect.provideServiceEffect(Settings.Timeout, left),
+  );
+  return { outcome, ended: "ready" } as const;
+});
 
-const showRedeploy = (ready: boolean) =>
-  Calls.outcome(Runtime.RedeployResult, (result, ended) => redeployLines(result, ended, ready));
+const releaseLine = (release: Sources.UnitRelease | null) => {
+  if (release === null) return "-";
+  const { image, buildId, ref, commit, deployedAt } = release;
+  const version = commit === null ? image : `${ref ?? ""}@${commit.slice(0, 7)} (${buildId})`;
+  return `${version}, since ${Render.when(deployedAt)}`;
+};
 
-const unitRedeploy = Command.make(
-  "redeploy",
+const sourceLine = (source: Sources.UnitSource | null) => {
+  switch (source?.kind) {
+    case undefined:
+      return "-";
+    case "image":
+      return `image ${source.image}`;
+    case "recipe":
+      return `recipe ${source.recipeRevisionId}`;
+    case "git":
+      return `${source.repository} at ${source.ref}, ${source.context}/${source.dockerfile}`;
+  }
+};
+
+const showSource = Render.answer(Sources.UnitSourceSnapshot, ({ source: view }) =>
+  Render.fields([
+    ["source", sourceLine(view.source)],
+    ["runs", releaseLine(view.running ?? view.current)],
+    ["next start", view.running === null ? "-" : releaseLine(view.current)],
+    ["before", releaseLine(view.previous)],
+    [
+      "last deploy",
+      view.deploy === null ? "-" : `${view.deploy.state} (${view.deploy.operationId})`,
+    ],
+    ["build", Render.orDash(view.deploy?.buildId ?? null)],
+    ["error", Render.orDash(view.deploy?.error ?? null)],
+  ]),
+);
+
+const unitSource = Command.make("source", { unit: Args.unit }, ({ unit }) =>
+  Calls.read((api) => api.runtime.getUnitSource({ params: { unitId: unit } }), showSource),
+).pipe(
+  Command.withDescription(
+    "Show where a server's image comes from, what it runs, what an undo goes back to, and its last deploy",
+  ),
+);
+
+const showDeploy = (how: "deployed" | "unchanged" | "ready") =>
+  Calls.outcome(Sources.DeployResult, ({ unitId, operationId, buildId }, ended) => {
+    if (ended === null) return [`${unitId}: deploying; ${Calls.startedLine(operationId)}`];
+    if (how === "unchanged") return [`${unitId} already runs the latest image; nothing restarted`];
+    return [
+      `${unitId}: deployed${buildId === null ? "" : ` ${buildId}`} (${operationId})${how === "ready" ? ", ready" : ""}`,
+    ];
+  });
+
+const gitFlags = {
+  repository: Args.flag("repository", Builds.Repository, "Follow this HTTPS clone URL").pipe(
+    Flag.optional,
+  ),
+  ref: Args.flag("ref", Builds.BuildRef, "Follow this branch, tag, or full commit SHA").pipe(
+    Flag.optional,
+  ),
+  context: Args.flag(
+    "context",
+    Builds.BuildCreate.fields.context.schema,
+    "Build context directory inside the repository",
+  ).pipe(Flag.optional),
+  dockerfile: Args.flag(
+    "dockerfile",
+    Builds.BuildCreate.fields.dockerfile.schema,
+    "Dockerfile path relative to the context",
+  ).pipe(Flag.optional),
+  integrationId: Args.flag(
+    "integration",
+    Ids.IntegrationId,
+    "Git integration ID (int_...) for a private repository",
+  ).pipe(Flag.optional),
+};
+
+const unitDeploy = Command.make(
+  "deploy",
   {
     unit: Args.unit,
-    force: Flag.Boolean("force").pipe(
-      Flag.withDescription("Restart even when the registry still names the digest the unit runs"),
+    undo: Flag.Boolean("undo").pipe(
+      Flag.withDescription("Go back one step, to the image the server had before"),
       Flag.withDefault(false),
     ),
+    image: Args.flag("image", Catalog.ImageName, "Switch to this registry image").pipe(
+      Flag.optional,
+    ),
+    ...gitFlags,
   },
-  ({ unit, force }) =>
+  ({ unit, undo, image, repository, ref, context, dockerfile, integrationId }) =>
     Effect.gen(function* () {
-      const api = yield* Client.connect;
-      const waiting = yield* Calls.waiting;
-      // One deadline for the initial read, the redeploy call, the operation and the readiness wait.
-      const limit = yield* Settings.Timeout;
-      const started = yield* Clock.currentTimeMillis;
-      const left = Effect.map(Clock.currentTimeMillis, (now) =>
-        Option.map(limit, (duration) =>
-          Duration.subtract(duration, Duration.millis(now - started)),
-        ),
-      );
-      const timedOut = Calls.refuseWith({
-        code: EXIT.waitTimedOut,
-        wire: { title: "wait timed out", unitId: unit },
-        lines: [
-          `error: stopped waiting; the redeploy of ${unit} may still be in progress`,
-          `  check with: alloco unit get ${unit}`,
-        ],
-      });
-      const bounded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.flatMap(left, (remaining) =>
-          Option.match(remaining, {
-            onNone: () => effect,
-            onSome: (duration) =>
-              Effect.flatMap(Effect.timeoutOption(effect, duration), (got) =>
-                Option.isSome(got) ? Effect.succeed(got.value) : timedOut,
-              ),
-          }),
-        );
-      // The run to see replaced. A server wanted stopped only takes the digest at its next start.
-      const before = waiting
-        ? yield* bounded(Calls.call(Power.restartable(api, unit)))
-        : Option.none<Ids.RunId | null>();
-      const answer = yield* bounded(
-        Calls.call(
-          api.runtime.redeployUnit({
-            params: { unitId: unit },
-            payload: force ? { force: true } : {},
-          }),
-        ),
-      );
-      const outcome = yield* Calls.followed(api, answer).pipe(
-        Effect.provideServiceEffect(Settings.Timeout, left),
-      );
-      const restarted =
-        Option.isSome(before) && outcome.answer.operationId !== null && outcome.operation !== null;
-      if (restarted) {
-        yield* Power.readyAfter(api, unit, before.value).pipe(
-          Effect.provideServiceEffect(Settings.Timeout, left),
-        );
+      const git = {
+        ...Args.some("repository", repository),
+        ...Args.some("ref", ref),
+        ...Args.some("context", context),
+        ...Args.some("dockerfile", dockerfile),
+        ...Args.some("integrationId", integrationId),
+      };
+      const changesGit = Object.keys(git).length > 0;
+      if (Arr.filter([undo, Option.isSome(image), changesGit], (each) => each).length > 1) {
+        return yield* usage("Give only one of --undo, --image, or a Git source.");
       }
-      yield* showRedeploy(restarted)(outcome);
+      const payload: Sources.DeployRequest = undo
+        ? { undo: true }
+        : Option.isSome(image)
+          ? { source: { kind: "image", image: image.value } }
+          : changesGit
+            ? { source: { kind: "git", ...git } }
+            : {};
+      const { outcome, ended } = yield* deployed(unit, payload);
+      yield* showDeploy(ended)(outcome);
     }),
 ).pipe(
   Command.withDescription(
-    "Check the image tag again. If the digest changed, save it and restart a running server, then wait for the new run to be ready",
+    "Deploy the latest version of the server's source: build its Git ref or check its image tag, then restart on the result. Flags change the source; --undo goes back one step",
   ),
 );
 
@@ -786,7 +869,8 @@ export const unit = Command.make("unit").pipe(
       "reinstall",
       "Back up writable volumes, delete the paths listed in the recipe's wipe section and reinstall",
     ),
-    unitRedeploy,
+    unitSource,
+    unitDeploy,
     Power.command("start", "Start a server and wait for it to become ready or fail", "start"),
     Power.command("stop", "Stop a server and wait for shutdown", "stop"),
     Power.command(

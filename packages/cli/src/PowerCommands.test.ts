@@ -326,27 +326,19 @@ describe("cli/api unit power waits", () => {
   );
 });
 
-const DIGEST = `ghcr.io/acme/app@sha256:${"a".repeat(64)}`;
-
-/** A node that redeploys `UNIT` (or finds nothing to do), then shows it as each of `reads` in turn. */
-const redeploy = Effect.fn("redeploy")(function* (
+/** A node that deploys `UNIT`, then shows it as each of `reads` in turn. */
+const deploy = Effect.fn("deploy")(function* (
   argv: ReadonlyArray<string>,
   reads: ReadonlyArray<object>,
-  { changed = true, delay }: { readonly changed?: boolean; readonly delay?: Duration.Input } = {},
+  { delay }: { readonly delay?: Duration.Input } = {},
 ) {
   let read = 0;
   const fake = node(({ method, path }) => {
-    if (method === "POST" && path === `/v1/units/${UNIT}/actions/redeploy`) {
+    if (method === "POST" && path === `/v1/units/${UNIT}/actions/deploy`) {
       return {
         status: 200,
         ...(delay === undefined ? {} : { delay }),
-        json: {
-          unitId: UNIT,
-          image: "ghcr.io/acme/app:master",
-          imageDigest: DIGEST,
-          changed,
-          operationId: changed ? OPERATION : null,
-        },
+        json: { unitId: UNIT, operationId: OPERATION, buildId: null },
       };
     }
     if (path === `/v1/operations/${OPERATION}`) return operationAt(OPERATION, "done");
@@ -358,14 +350,12 @@ const redeploy = Effect.fn("redeploy")(function* (
   return { ...ran, requests: Arr.map(fake.sent, ({ method, path }) => `${method} ${path}`) };
 });
 
-describe("cli/api unit redeploy waits", () => {
-  it.live("follows a redeploy until a later run than the one it replaced is ready", () =>
+describe("cli/api unit deploy waits", () => {
+  it.live("follows a deploy until a later run than the one it replaced is ready", () =>
     Effect.gen(function* () {
-      const ran = yield* redeploy(
-        ["unit", "redeploy", UNIT],
+      const ran = yield* deploy(
+        ["unit", "deploy", UNIT],
         [
-          READY,
-          // The restart is asked, not yet done: the old run is still the one that is ready.
           READY,
           unitAt({ observedState: "stopped", cause: "Restarting.", runId: null }),
           unitAt({ observedState: "running", runId: NEW_RUN }),
@@ -374,17 +364,15 @@ describe("cli/api unit redeploy waits", () => {
       );
       assert.deepStrictEqual(ran.err, []);
       assert.strictEqual(ran.code, EXIT.ok);
-      assert.deepStrictEqual(ran.out, [
-        `${UNIT}: redeployed ghcr.io/acme/app:master as ${DIGEST} (${OPERATION}), ready`,
-      ]);
-      assert.strictEqual(Arr.filter(ran.requests, (one) => one === READ).length, 5);
+      assert.deepStrictEqual(ran.out, [`${UNIT}: deployed (${OPERATION}), ready`]);
+      assert.strictEqual(Arr.filter(ran.requests, (one) => one === READ).length, 4);
     }),
   );
 
-  it.live("waits for a starting server too, which the redeploy may restart", () =>
+  it.live("waits for a starting server too, which the deploy may restart", () =>
     Effect.gen(function* () {
-      const ran = yield* redeploy(
-        ["unit", "redeploy", UNIT, "--timeout", "5s"],
+      const ran = yield* deploy(
+        ["unit", "deploy", UNIT, "--timeout", "5s"],
         [STARTING, UNREADY, READY],
       );
       assert.strictEqual(ran.code, EXIT.ok);
@@ -393,11 +381,11 @@ describe("cli/api unit redeploy waits", () => {
     }),
   );
 
-  it.live("exits 7 when the redeployed server halts", () =>
+  it.live("exits 7 when the deployed server halts", () =>
     Effect.gen(function* () {
       const cause = "The process exited with code 1.";
-      const ran = yield* redeploy(
-        ["unit", "redeploy", UNIT],
+      const ran = yield* deploy(
+        ["unit", "deploy", UNIT],
         [READY, unitAt({ observedState: "halted", runId: null, cause })],
       );
       assert.strictEqual(ran.code, EXIT.operationFailed);
@@ -410,35 +398,53 @@ describe("cli/api unit redeploy waits", () => {
 
   it.live("waits for no run on a stopped server, nor when nothing changed", () =>
     Effect.gen(function* () {
-      const stopped = yield* redeploy(["unit", "redeploy", UNIT], [STOPPED]);
+      const stopped = yield* deploy(["unit", "deploy", UNIT], [STOPPED]);
       assert.strictEqual(stopped.code, EXIT.ok);
       assert.strictEqual(Arr.filter(stopped.requests, (one) => one === READ).length, 1);
-      assert.deepStrictEqual(stopped.out, [
-        `${UNIT}: redeployed ghcr.io/acme/app:master as ${DIGEST} (${OPERATION})`,
-      ]);
-      const same = yield* redeploy(["unit", "redeploy", UNIT], [READY], { changed: false });
+      assert.deepStrictEqual(stopped.out, [`${UNIT}: deployed (${OPERATION})`]);
+      const same = yield* deploy(["unit", "deploy", UNIT], [READY]);
       assert.strictEqual(same.code, EXIT.ok);
-      assert.strictEqual(Arr.filter(same.requests, (one) => one === READ).length, 1);
+      assert.deepStrictEqual(same.out, [
+        `${UNIT} already runs the latest image; nothing restarted`,
+      ]);
+    }),
+  );
+
+  it.live("does not wait for a server that waits for its dependencies", () =>
+    Effect.gen(function* () {
+      const waits = unitAt({ observedState: "waiting", runId: null });
+      const ran = yield* deploy(["unit", "deploy", UNIT, "--timeout", "5s"], [waits]);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(ran.out, [`${UNIT}: deployed (${OPERATION})`]);
+    }),
+  );
+
+  it.live("says when the node is too old to deploy", () =>
+    Effect.gen(function* () {
+      const missing = { status: 404, title: "Route not found", type: "about:blank" };
+      const fake = node(() => ({ status: 404, json: missing }));
+      const ran = yield* alloco(["unit", "deploy", UNIT, "--no-wait"], fake);
+      assert.strictEqual(ran.code, EXIT.notFound);
+      assert.include(ran.err.join("\n"), "This node does not know this command yet.");
     }),
   );
 
   it.live("reads nothing with --no-wait", () =>
     Effect.gen(function* () {
-      const ran = yield* redeploy(["unit", "redeploy", UNIT, "--no-wait"], [READY]);
+      const ran = yield* deploy(["unit", "deploy", UNIT, "--no-wait"], [READY]);
       assert.strictEqual(ran.code, EXIT.ok);
-      assert.deepStrictEqual(ran.requests, [`POST /v1/units/${UNIT}/actions/redeploy`]);
+      assert.deepStrictEqual(ran.requests, [`POST /v1/units/${UNIT}/actions/deploy`]);
     }),
   );
 
-  it.live("bounds the redeploy HTTP call itself by --timeout", () =>
+  it.live("bounds the deploy HTTP call itself by --timeout", () =>
     Effect.gen(function* () {
-      const ran = yield* redeploy(["unit", "redeploy", UNIT, "--timeout", "1s"], [READY], {
-        changed: false,
+      const ran = yield* deploy(["unit", "deploy", UNIT, "--timeout", "1s"], [READY], {
         delay: "5 seconds",
       });
       assert.strictEqual(ran.code, EXIT.waitTimedOut);
       assert.deepStrictEqual(ran.err, [
-        `error: stopped waiting; the redeploy of ${UNIT} may still be in progress`,
+        `error: stopped waiting; the deploy of ${UNIT} may still be in progress`,
         `  check with: alloco unit get ${UNIT}`,
       ]);
     }),

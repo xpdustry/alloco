@@ -210,16 +210,19 @@ const standingAfter = (
 };
 
 /**
- * Whether an operation such as a redeploy may restart `unitId`, and the run it would replace:
- * `null` when it is not running yet, as when it is starting.
+ * Whether an operation such as a deploy may restart `unitId`, and the run it would replace:
+ * `null` when it is not running yet, as when it is starting. One that waits for its dependencies
+ * goes on waiting.
  */
 export const restartable = (api: Client.V1, unitId: Ids.UnitId) =>
   Effect.map(readUnit(api, unitId), (unit) =>
-    unit.wantedState === "running" ? Option.some(runOf(unit)) : Option.none(),
+    unit.wantedState === "running" && unit.observedState !== "waiting"
+      ? Option.some(runOf(unit))
+      : Option.none(),
   );
 
 /**
- * Waits for a run after `previous` to be ready, once an operation such as a redeploy asked for the
+ * Waits for a run after `previous` to be ready, once an operation such as a deploy asked for the
  * restart that ends `previous`.
  */
 export const readyAfter = Effect.fn("Power.readyAfter")(function* (

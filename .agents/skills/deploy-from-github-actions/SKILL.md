@@ -17,7 +17,7 @@ Prefer the least-privileged mode that fits how the repository ships:
 
 | Mode                                                | Action inputs                                                | What it runs                                                                                                                                                                     | Token grants needed                                                                                    |
 | --------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Moving registry tag (e.g. `ghcr.io/org/app:master`) | `unit` only                                                  | `alloco unit redeploy` (pulls tag again; restarts and waits for readiness if digest moved)                                                                                       | `power.update:<unit>`                                                                                  |
+| Moving registry tag (e.g. `ghcr.io/org/app:master`) | `unit` only                                                  | `alloco unit deploy` (pulls tag again; restarts and waits for readiness if digest moved)                                                                                         | `power.update:<unit>`                                                                                  |
 | Immutable image tag (e.g. `ghcr.io/org/app:<sha>`)  | `unit`, `image`                                              | `alloco unit edit --image`, then `alloco unit restart`                                                                                                                           | `power.control:<unit>`, `settings.write:<unit>`, `servers.custom:<project>`                            |
 | Git build on the node                               | `unit`, `build: true` (optional `ref`, default `github.sha`) | `alloco build create` at `ref` (reusing repo, context, Dockerfile, integration and on-node build args, secrets included), `alloco unit edit --build`, then `alloco unit restart` | `power.control:<unit>`, `settings.write:<unit>`, `settings.read:<project>`, `servers.custom:<project>` |
 | CLI only                                            | omit `unit`                                                  | Installs `alloco` on `PATH` and exports `ALLOCO_URL` for later steps (pass `ALLOCO_TOKEN` per step)                                                                              | Whatever those commands need                                                                           |
@@ -31,7 +31,7 @@ Rules:
 
 ## 3. Pin the action to a release commit SHA
 
-Pin `uses: xpdustry/alloco@<commit-sha> # vYYYY.M.N` to a published release commit SHA (or its release tag). The action installs that release's `alloco` CLI binary and verifies its SHA-256 checksum.
+Pin `uses: xpdustry/alloco@<commit-sha> # vYYYY.M.N` to a published release commit SHA (or its release tag). The action installs that release's `alloco` CLI binary and verifies its SHA-256 checksum. Update the action and the node together, because one release may not work with another.
 
 Look up the latest release tag and its commit SHA:
 

@@ -2,7 +2,7 @@
 # Deploys one server and waits until its new run is ready; any failure fails the step.
 #   image set   switch to that image, then restart
 #   build true  build the server's Git build again at INPUT_REF, switch to it, then restart
-#   neither     check the server's image tag again; restart when its digest moved (redeploy)
+#   neither     check the server's image tag again; restart when its digest moved
 set -euo pipefail
 export LC_ALL=C
 die() { printf '::error title=alloco::%s\n' "$*"; exit 1; }
@@ -65,8 +65,8 @@ elif [[ -n $image ]]; then
   restart
   summary "Deployed \`$image\` to \`$unit\`."
 else
-  alloco unit redeploy "$unit" --timeout "$timeout"
-  summary "Redeployed \`$unit\`."
+  alloco unit deploy "$unit" --timeout "$timeout"
+  summary "Deployed \`$unit\`."
 fi
 
 # The server as it runs now; a token that may not read its process gets no image to show.

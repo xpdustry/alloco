@@ -92,7 +92,11 @@ const fromProblem = Effect.fn("Calls.fromProblem")(function* (
       : undefined;
   const missing = ClientProblems.missingOf(problem);
   const advice = link === undefined ? yield* Credentials.adviceOn(missing) : "";
-  const given = Arr.filter([advice, hints[problem.status] ?? ""], (hint) => hint !== "");
+  const unknown =
+    problem.title === "Route not found"
+      ? "This node does not know this command yet. Update the node, or use the CLI of its version."
+      : "";
+  const given = Arr.filter([advice, unknown, hints[problem.status] ?? ""], (hint) => hint !== "");
   const refusal: Refusal = {
     code: ofStatus(problem.status),
     wire: { ...problem, ...onWire(given) },

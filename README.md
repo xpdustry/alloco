@@ -234,7 +234,7 @@ Use the [`xpdustry/alloco` action](action.yml) on Linux x64 or arm64 runners to 
 | Tag per commit (`app:<sha>`)     | `unit`, `image`       | `power.control:<unit>`, `settings.write:<unit>`, `servers.custom:<project>`                            |
 | Git build on the node            | `unit`, `build: true` | `power.control:<unit>`, `settings.write:<unit>`, `settings.read:<project>`, `servers.custom:<project>` |
 
-A moving tag needs the least privilege (`power.update` permits redeploying, updating and reinstalling that server, without stopping it or editing settings). `image` and `build: true` need `servers.custom` on the project (custom images and Git builds run arbitrary code inside the server's runtime environment); direct access to stored secrets still requires `secrets.manage`. For `build: true`, deploy the server from Git once in the panel first so the action can reuse its repository, Dockerfile, integration and build arguments on the node.
+Update the action and the node together, because one release may not work with another. A moving tag needs the least privilege (`power.update` permits deploying, updating and reinstalling that server, without stopping it or editing settings). `image` and `build: true` need `servers.custom` on the project (custom images and Git builds run arbitrary code inside the server's runtime environment); direct access to stored secrets still requires `secrets.manage`. For `build: true`, deploy the server from Git once in the panel first so the action can reuse its repository, Dockerfile, integration and build arguments on the node.
 
 1. Mint a token with only the grants above:
 
