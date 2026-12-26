@@ -6,7 +6,13 @@ import * as Option from "effect/Option";
 import { EngineConflict, type EngineFailure, EngineNotFound } from "./EngineErrors.ts";
 import { ContainerId } from "./EngineTypes.ts";
 import { SelfContainers } from "./SelfContainerSpecs.ts";
-import type { ImageFound, SelfContainer, SelfContainersShape, SelfSpec } from "./SelfObjects.ts";
+import {
+  type ImageFound,
+  REPLACES_LABEL,
+  type SelfContainer,
+  type SelfContainersShape,
+  type SelfSpec,
+} from "./SelfObjects.ts";
 
 interface FakeSelfContainer extends SelfContainer {
   readonly cmd?: ReadonlyArray<string> | undefined;
@@ -264,7 +270,11 @@ const make = Effect.sync(() => {
             : change(
                 "rename",
                 id,
-                (container) => ({ ...container, name }),
+                ({ labels: { [REPLACES_LABEL]: _replaced, ...labels }, ...container }) => ({
+                  ...container,
+                  name,
+                  labels,
+                }),
                 (container) => `rename:${container.name}->${name}`,
               );
         }),

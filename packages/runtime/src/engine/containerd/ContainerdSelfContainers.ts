@@ -13,6 +13,7 @@ import { EngineConflict, EngineError, EngineNotFound } from "../EngineErrors.ts"
 import { ContainerId } from "../EngineTypes.ts";
 import { Label } from "../Labels.ts";
 import {
+  REPLACES_LABEL,
   ImageId,
   type SelfContainer,
   type SelfContainersShape,
@@ -325,7 +326,7 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
           detail: `The name ${name} is in use by another container.`,
         });
       }
-      yield* relabel(operation, id, { [NAME_LABEL]: name });
+      yield* relabel(operation, id, { [NAME_LABEL]: name, [REPLACES_LABEL]: Restarts.DROPPED });
     },
   );
 

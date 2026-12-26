@@ -177,7 +177,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     inspect,
     checkedAt,
   });
-  const { checkDirect, updateDirect, retryDirect } = yield* makeDirectDomains({
+  const { checkDirect, checkMove, updateDirect, retryDirect } = yield* makeDirectDomains({
     makePrimary,
     fetchDomain,
     checkSoon,
@@ -189,6 +189,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     fetchDomain,
     checkSoon,
     checkDirect,
+    checkMove,
     updateDirect,
     makePrimary,
     checkedAt,

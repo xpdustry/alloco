@@ -217,6 +217,23 @@ const txtSentence = (check: Check) => {
 
 const UNHELD = "this domain does not reserve its hostname and alloco will not write DNS records";
 
+/** What to do at Cloudflare about a zone that is not seen active; none when it did not answer. */
+const zoneAdvice = (check: Check) =>
+  check.status === "wrong_value"
+    ? "Finish setting up the zone in Cloudflare"
+    : "Update the integration with a token that can read this zone";
+
+/** Why a domain that holds its hostname cannot move to an integration of `zone`, if it cannot. */
+export const moveRefusal = (zone: string, seen: CloudflareSeen): string | null => {
+  const check = cloudflareCheck(zone, seen);
+  if (check.status === "ok") return null;
+  const advice =
+    check.status === "lookup_failed" ? "Try again" : `${zoneAdvice(check)}, then move the domain`;
+  return Printable.escape(
+    `${cloudflareSentence(check)} The domain stays on its current integration. ${advice}.`,
+  );
+};
+
 export const zoneWait = (zone: string, seen: CloudflareSeen): string | null => {
   const check = cloudflareCheck(zone, seen);
   if (check.status === "ok") return null;
@@ -224,11 +241,7 @@ export const zoneWait = (zone: string, seen: CloudflareSeen): string | null => {
   const wait =
     check.status === "lookup_failed"
       ? `${said} Until Cloudflare marks the zone active, ${UNHELD}.`
-      : `${said} ${
-          check.status === "wrong_value"
-            ? "Finish setting up the zone in Cloudflare"
-            : "Update the integration with a token that can read this zone"
-        }: until the zone is active, ${UNHELD}.`;
+      : `${said} ${zoneAdvice(check)}: until the zone is active, ${UNHELD}.`;
   return Printable.escape(`${wait} alloco checks again every minute.`);
 };
 

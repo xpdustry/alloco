@@ -11,7 +11,7 @@ const LOG_URI = "containerd.io/restart.loguri";
 const COUNT = "containerd.io/restart.count";
 
 /** containerd drops a label whose value is empty. */
-const DROPPED = "";
+export const DROPPED = "";
 
 export const WATCHED = { [STATUS]: "running", [COUNT]: DROPPED };
 export const UNWATCHED = { [STATUS]: DROPPED };

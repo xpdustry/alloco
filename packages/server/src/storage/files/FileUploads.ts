@@ -8,6 +8,7 @@
  */
 import { Access, FileMode, Ids, OperationSteps } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
@@ -199,14 +200,48 @@ const assembly = Effect.fn("Files.uploadAssembly")(function* (
       : Effect.fail(UploadRejected.make({ uploadId: row.id, offset: row.offset_bytes, reason }));
   };
 
-  const assemble = Effect.fn("Files.assemble")(function* (row: UploadRow, located: Located) {
+  /** Whether the destination has exactly the staged bytes. */
+  const hasStaged = Effect.fn("Files.hasStaged")(function* (row: UploadRow, located: Located) {
+    const digestOf = <E>(content: Stream.Stream<Uint8Array, E>) =>
+      Effect.suspend(() => {
+        const hash = Crypto.sha256Stream();
+        return content.pipe(
+          Bounded.each((chunk) => Effect.sync(() => hash.update(chunk))),
+          Effect.map(() => hash.digestHex()),
+        );
+      });
+    const found = yield* digestOf(
+      host.streamFile(located.directory, located.relPath, { size: row.total_bytes }),
+    ).pipe(Effect.asSome, Effect.catchTags({ FileUnreadable: () => Effect.succeedNone }));
+    return Option.isSome(found) && found.value === (yield* digestOf(partsOf(row)));
+  });
+
+  /**
+   * `begun` once an earlier attempt passed the check of what the upload replaces, and may have
+   * written the file before alloco died; `begin` records that this one did.
+   */
+  const assemble = Effect.fn("Files.assemble")(function* <E>(
+    row: UploadRow,
+    located: Located,
+    begun: boolean,
+    begin: Effect.Effect<void, E>,
+  ) {
     yield* whole(row);
     yield* writes.direct(
       located.volume.id,
       (locked) =>
         Effect.gen(function* () {
           yield* checkParent(located);
-          yield* checkBase(locked, located, baseOf(row));
+          const hasLanded = yield* checkBase(locked, located, baseOf(row)).pipe(
+            Effect.as(false),
+            Effect.catchTags({
+              Conflict: Effect.fnUntraced(function* (conflict) {
+                return begun && (yield* hasStaged(row, located)) ? true : yield* conflict;
+              }),
+            }),
+          );
+          if (hasLanded) return;
+          yield* begin;
           const replaced = yield* replacedOf(located);
           const staged = yield* stagedFor(located.volume.id, row.id);
           yield* checkRoom(
@@ -277,7 +312,7 @@ const UploadInput = Schema.Struct({
 export const upload = StepDefinitions.spec(
   OperationSteps.FILES.upload,
   UploadInput,
-  Schema.Literal("landed"),
+  Schema.Literals(["landing", "landed"]),
 );
 type UploadInput = typeof UploadInput.Type;
 
@@ -331,7 +366,7 @@ export const steps = Effect.gen(function* () {
           const access = yield* makePathAccess(Managed.guard);
           const { assemble, forget } = yield* assembly(access, input.uploadsRoot, input.chunkBytes);
           const done = yield* checkpoint.read;
-          if (Option.isNone(done)) {
+          if (Option.getOrNull(done) !== "landed") {
             // Expiry cannot take an upload while this runs: pruning skips it.
             const row = yield* readDb.read(findUpload(input.uploadId, null)).pipe(
               Effect.catchTags({
@@ -344,7 +379,9 @@ export const steps = Effect.gen(function* () {
               }),
             );
             const located = yield* landingOf(readDb, row);
-            if (row.completed_at === null) yield* assemble(row, located);
+            if (row.completed_at === null) {
+              yield* assemble(row, located, Option.isSome(done), checkpoint.write("landing"));
+            }
             yield* checkpoint.write("landed");
           }
           yield* forget(input.uploadId);

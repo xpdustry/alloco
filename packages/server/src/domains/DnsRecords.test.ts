@@ -542,6 +542,120 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
+      "refuses to move a direct domain to an integration whose zone is not active",
+      onNode(
+        function* (scene) {
+          const domains = yield* Domains;
+          const fake = yield* control;
+          const first = yield* cloudflare(scene);
+          const second = yield* alternate(scene);
+          const game = yield* gameUnit(scene);
+          const name = yield* direct(scene, game, "play.example.com", first.id);
+          yield* reconcile;
+          const before = yield* zone;
+          const [listed] = yield* listOf(scene, game.unit.id);
+          const move = domains.update(scene.admin, game.unit.id, name.id, {
+            dnsIntegrationId: second.id,
+          });
+
+          yield* fake.zone("example.com", "pending");
+          const refused = yield* Effect.flip(move);
+          assert.strictEqual(refused._tag, "Invalid");
+          assert.include(refused.message, "Cloudflare holds example.com as pending, not active.");
+          yield* reconcile;
+          const kept = yield* zone;
+          assert.deepStrictEqual(kept, before);
+          const [still] = yield* listOf(scene, game.unit.id);
+          assert.deepStrictEqual(still, listed);
+          const rival = yield* TestCatalog.httpUnit(scene.admin, scene.org, "rival");
+          const claimed = yield* refusal(TestCatalog.claim(scene, rival, "play.example.com"));
+          assert.strictEqual(claimed, "Conflict", "it still holds its hostname");
+          const panel = yield* refusal(
+            domains.setPanelHostname(scene.admin, { hostname: "play.example.com" }),
+          );
+          assert.strictEqual(panel, "Conflict");
+
+          yield* fake.zone("example.com", "active");
+          // The integration is saved with another token while Cloudflare answers for this one.
+          const integrations = yield* Integrations;
+          yield* fake.before(
+            "findZone",
+            Effect.orDie(
+              integrations.update(scene.admin, scene.org, second.id, {
+                revision: second.revision,
+                name: "Changed meanwhile",
+              }),
+            ),
+          );
+          const raced = yield* Effect.flip(move);
+          assert.strictEqual(raced._tag, "Conflict");
+          const moved = yield* move;
+          assert.strictEqual(moved.dnsIntegrationId, second.id);
+        },
+        {
+          zones: [{ name: "example.com", tokens: [TOKEN, OTHER_TOKEN] }],
+        },
+      ),
+    );
+
+    it.effect(
+      "moves a direct domain that still waits for its zone to one that is not active either",
+      onNode(
+        function* (scene) {
+          const domains = yield* Domains;
+          const first = yield* cloudflare(scene);
+          const second = yield* alternate(scene);
+          const game = yield* gameUnit(scene);
+          const name = yield* direct(scene, game, "play.example.com", first.id);
+          assert.strictEqual(name.dns.state, "failed");
+          const moved = yield* domains.update(scene.admin, game.unit.id, name.id, {
+            dnsIntegrationId: second.id,
+          });
+          assert.strictEqual(moved.dnsIntegrationId, second.id);
+        },
+        {
+          zones: [{ name: "example.com", tokens: [TOKEN, OTHER_TOKEN], status: "pending" }],
+        },
+      ),
+    );
+
+    it.effect(
+      "says what to do before deleting an integration, and which records only wait for their deletion",
+      onNode(
+        function* (scene) {
+          const domains = yield* Domains;
+          const integrations = yield* Integrations;
+          const fake = yield* control;
+          const first = yield* cloudflare(scene);
+          const second = yield* alternate(scene);
+          const game = yield* gameUnit(scene);
+          const name = yield* direct(scene, game, "play.example.com", first.id);
+          yield* reconcile;
+          const remove = Effect.flip(integrations.delete(scene.admin, scene.org, first.id));
+          const live = yield* remove;
+          assert.strictEqual(
+            live.message,
+            "Still in use: play.example.com is kept through it (move it to another integration, or release it).",
+          );
+
+          yield* domains.update(scene.admin, game.unit.id, name.id, {
+            dnsIntegrationId: second.id,
+          });
+          yield* fake.failNext("deleteRecord", { status: 403 });
+          yield* reconcile;
+          const left = yield* remove;
+          assert.strictEqual(
+            left.message,
+            "Still in use: 1 DNS record alloco created is still to be deleted through it (alloco retries every 10 minutes, and needs the integration to have a token with DNS:Edit on the zone).",
+          );
+        },
+        {
+          zones: [{ name: "example.com", tokens: [TOKEN, OTHER_TOKEN] }],
+        },
+      ),
+    );
+
+    it.effect(
       "reports nothing from a pass that wrote at the integration a domain left",
       onNode(
         function* (scene) {

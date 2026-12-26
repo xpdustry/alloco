@@ -56,6 +56,8 @@ interface Shape {
   /** Pauses `load` replies after applying the config until `release`. */
   readonly hold: Effect.Effect<void>;
   readonly release: Effect.Effect<void>;
+  /** Runs `effect` once, after the next read took the config and before alloco hears of it. */
+  readonly duringRead: (effect: Effect.Effect<void>) => Effect.Effect<void>;
   readonly issue: (identifier: string, notAfter: number) => Effect.Effect<void>;
   readonly failIssuance: (identifier: string, reason: string) => Effect.Effect<void>;
 }
@@ -94,6 +96,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
   const applied = yield* Ref.make<ReadonlyArray<unknown>>([]);
   const attempts = yield* Ref.make(0);
   const reads = yield* Ref.make(0);
+  const readHook = yield* Ref.make<Effect.Effect<void>>(Effect.void);
   const restarts = yield* Ref.make(0);
   const offline = yield* Ref.make(options.offline === true);
   const unresponsive = yield* Ref.make(false);
@@ -217,6 +220,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     }
     yield* Ref.update(reads, (n) => n + 1);
     const config = yield* Ref.get(running);
+    yield* Effect.flatten(Ref.getAndSet(readHook, Effect.void));
     return Option.map(Option.fromNullishOr(config), Redacted.make);
   });
 
@@ -266,6 +270,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     loseReplyWhen: (value) => Ref.set(losing, value),
     hold: Effect.andThen(gate.close, Queue.clear(started)),
     release: Effect.asVoid(gate.open),
+    duringRead: (effect) => Ref.set(readHook, effect),
     issue: (identifier, notAfter) =>
       Ref.update(issued, (all) =>
         new Map(all).set(identifier, { state: "active", notAfter, issuer: FAKE_ISSUER }),

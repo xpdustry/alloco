@@ -5,7 +5,10 @@
 import { Ids } from "@alloco/contract";
 import { assert, describe, it as plain, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { select } from "#access/TestAccess.ts";
@@ -13,6 +16,7 @@ import { Projects } from "#catalog/ProjectService.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { TestProjectNetworks } from "#catalog/TestProjectNetworks.ts";
 import { Units } from "#catalog/UnitService.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -210,6 +214,64 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
           kind: "app",
         });
         assert.strictEqual(next.bridgeIp, old.unit.bridgeIp);
+      }),
+    );
+
+    it.effect(
+      "keeps an address fenced when the gateway restarts during a read that left it out",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const old = yield* httpUnit(scene.admin, scene.org, "old");
+        yield* served(scene, old, "old.example.com");
+        yield* refuseDropping("old.example.com");
+        yield* TestCatalog.retire(old.unit.id);
+        // The gateway stops routing the address, and its restart resumes the config that does.
+        yield* control.tamper("{}");
+        yield* control.duringRead(Effect.andThen(control.resume, caddySync.forget));
+        const status = yield* caddySync.reconcileNow;
+        assert.deepStrictEqual(status.fenced, { addresses: 1, hostnames: 1 });
+        const next = yield* httpUnit(scene.admin, scene.org, "next", old.unit.projectId);
+        assert.notStrictEqual(next.unit.bridgeIp, old.unit.bridgeIp);
+
+        const synced = yield* accepting;
+        assert.deepStrictEqual(synced.fenced, { addresses: 0, hostnames: 0 });
+      }),
+    );
+
+    it.effect(
+      "keeps an address fenced when the gateway restarts while its release waits to be saved",
+      onGateway(function* (scene) {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const commits = yield* CommitCoordinator;
+        const old = yield* httpUnit(scene.admin, scene.org, "old");
+        yield* served(scene, old, "old.example.com");
+        yield* refuseDropping("old.example.com");
+        yield* TestCatalog.retire(old.unit.id);
+        const holding = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const holder = yield* Effect.forkChild(
+          commits.commit(
+            Deferred.succeed(holding, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as({ result: undefined }),
+            ),
+          ),
+        );
+        yield* Deferred.await(holding);
+        yield* control.tamper("{}");
+        const passing = yield* Effect.forkChild(caddySync.reconcileNow);
+        // The pass read what the gateway runs, and now waits for its turn to write.
+        yield* TestClock.adjust("1 millis");
+        yield* control.resume;
+        yield* caddySync.forget;
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holder);
+        const status = yield* Fiber.join(passing);
+        assert.deepStrictEqual(status.fenced, { addresses: 1, hostnames: 1 });
+        const fences = yield* select`SELECT value FROM gateway_fence WHERE kind = 'address'`;
+        assert.deepStrictEqual(fences, [[old.unit.bridgeIp]]);
       }),
     );
 

@@ -66,7 +66,7 @@ interface Shape {
   /**
    * Voids what Caddy was last seen running, as the gateway it was read from is gone or restarted:
    * no config counts as applied until a read of the one that took its place, and retries start over
-   * from the shortest wait. A read already in flight when this runs is dropped.
+   * from the shortest wait. A read already in flight when this runs is made again.
    */
   readonly forget: Effect.Effect<void>;
   /** Hostnames served over HTTPS by the last rendered config (panel first). */
@@ -111,9 +111,9 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const cloudflare = yield* Cloudflare;
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
-  const { lastRead, state, observe, rendered, recordError, recordSynced, forget } =
+  const { gateways, lastRead, state, observe, rendered, recordError, recordSynced, forget } =
     yield* makeGatewayStatus;
-  const { liftFences } = yield* makeGatewayFences({ lastRead, state });
+  const { liftFences } = yield* makeGatewayFences({ gateways, lastRead, state });
   const installation = yield* installationId;
   const proxyToken = options.proxyToken ?? Redacted.make(Crypto.randomBase64Url(32));
   const { readSnapshot, desiredOf } = yield* makeGatewaySnapshots({

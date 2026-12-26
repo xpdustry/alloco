@@ -23,6 +23,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -376,7 +377,11 @@ describe("alloco install", () => {
           assert.include(refused.err, refusal, argv.join(" "));
         }
         yield* untouched(w);
-        assert.deepStrictEqual(w.operations, ["inspect"], "looked for a node to take its image");
+        assert.deepStrictEqual(
+          w.operations,
+          ["inspect", "inspect"],
+          "looked for a node to take its image",
+        );
       }),
     ),
   );
@@ -752,12 +757,13 @@ describe("alloco install", () => {
         assert.strictEqual(launch.env["ALLOCO_ORIGINS"], "https://panel.example");
         assert.strictEqual(launch.env["ALLOCO_ADDRESS_POOL"], "172.20.0.0/16");
         const remade = w.control.byName("alloco");
-        assert.deepInclude(remade, { imageId: newer, running: true });
+        assert.deepInclude(remade, { imageId: newer, running: true, labels: ALLOCO_LABELS });
         assert.strictEqual(remade?.env["ALLOCO_ORIGINS"], "https://panel.example");
         assert.strictEqual(remade?.env["ALLOCO_IMAGE_DIGEST"], "sha256:newer");
-        assert.deepStrictEqual(w.control.calls().slice(-3), [
+        assert.deepStrictEqual(w.control.calls().slice(-4), [
+          "create:alloco-next",
           "remove:alloco",
-          "create:alloco",
+          "rename:alloco-next->alloco",
           "start:alloco",
         ]);
         assert.deepStrictEqual((yield* fs.readDirectory(`${w.root}/data`)).toSorted(), [
@@ -765,6 +771,77 @@ describe("alloco install", () => {
           "launch.json.previous",
           "updater.lock",
         ]);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { dies: "create", given: ["--image", IMAGE] },
+    { dies: "remove", given: ["--image", IMAGE] },
+    { dies: "rename", given: ["--image", IMAGE] },
+    { dies: "rename", given: [] },
+    { dies: "start", given: ["--image", IMAGE] },
+  ] as const)(
+    "keeps an updated node's release when a reconfiguration dies at its $dies, then gets $given",
+    ({ dies, given }) =>
+      run(
+        Effect.fn(function* (w) {
+          const installed = yield* w.alloco(["--image", IMAGE]);
+          expect(installed, 0);
+          const node = w.control.byName("alloco");
+          if (node === undefined) return assert.fail("the node was made");
+          const newer = ImageId.make(`sha256:${"c".repeat(64)}`);
+          w.ships(newer);
+          w.control.addImage(newer, { id: newer, repoDigests: [], labels: ALLOCO_LABELS });
+          w.control.seed({
+            ...node,
+            imageId: newer,
+            image: newer,
+            env: { ...node.env, ALLOCO_IMAGE: newer, ALLOCO_IMAGE_DIGEST: "sha256:newer" },
+          });
+          const reconfigure = w.alloco(["--image", IMAGE, "--reconfigure"]);
+          const reached = yield* Deferred.make<void>();
+          w.control.onCall((operation) =>
+            operation === dies
+              ? Effect.andThen(Deferred.succeed(reached, undefined), Effect.never)
+              : Effect.void,
+          );
+          yield* Effect.raceFirst(reconfigure, Deferred.await(reached));
+          const hasDied = yield* Deferred.isDone(reached);
+          assert.isTrue(hasDied);
+          w.control.onCall(() => Effect.void);
+
+          const again = yield* w.alloco([...given, "--reconfigure"]);
+          expect(again, 0);
+          const [only, ...others] = w.control.all();
+          assert.deepStrictEqual(others, []);
+          assert.deepInclude(only, { name: "alloco", imageId: newer, running: true });
+          assert.strictEqual(only?.env["ALLOCO_IMAGE_DIGEST"], "sha256:newer");
+        }),
+      ),
+  );
+
+  it.effect("leaves another node alone whose name is that of a replacement", () =>
+    run(
+      Effect.fn(function* (w) {
+        const installed = yield* w.alloco(["--image", IMAGE]);
+        expect(installed, 0);
+        const node = w.control.byName("alloco");
+        if (node === undefined) return assert.fail("the node was made");
+        w.control.seed({ ...node, id: "other", name: "alloco-next" });
+        const before = yield* w.launch;
+        const refused = yield* w.alloco(["--reconfigure", "--node-addresses", "203.0.113.8"]);
+        expect(refused, 1);
+        assert.include(refused.err, "alloco-next is the name");
+        const after = yield* w.launch;
+        assert.deepStrictEqual(after, before, "the settings of a refused reconfiguration");
+        assert.deepStrictEqual(
+          w.control.all().map(({ id, running }) => [id, running]),
+          [
+            [node.id, true],
+            ["other", true],
+          ],
+        );
       }),
     ),
   );

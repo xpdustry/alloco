@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Redacted from "effect/Redacted";
@@ -10,7 +11,7 @@ import * as Str from "effect/String";
 import { Caddy } from "./Caddy.ts";
 import * as GatewayConfig from "./CaddyConfig.ts";
 import type { CaddySync } from "./CaddySync.ts";
-import { CaddyError } from "./DomainErrors.ts";
+import { CaddyError, type CaddyFailure } from "./DomainErrors.ts";
 
 /**
  * The operator's `gateway-overlay.json`: `none` without one, `applied`, `refused` (unreadable,
@@ -116,32 +117,34 @@ export const makeGatewayStatus = Effect.gen(function* () {
   /** Bumped by `forget`: a read begun under an older gateway says nothing of this one. */
   const gateways = yield* Ref.make(0);
 
-  const recordSeen = Effect.fn("CaddySync.recordSeen")(function* (
-    running: string | null,
-    gateway: number,
-  ) {
-    const now = yield* Clock.currentTimeMillis;
-    const revisions = yield* Ref.get(rendered);
-    if ((yield* Ref.get(gateways)) !== gateway) return;
-    yield* Ref.update(state, (current) => ({
+  /** Whether what `gateway` ran was stored; not once another took its place. One step with the check. */
+  const recordSeen = (config: string | null, hash: string | null | undefined, gateway: number) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      Effect.sync(() => {
+        if (Ref.getUnsafe(gateways) !== gateway) return false;
+        MutableRef.set(lastRead.ref, Option.some(config));
+        if (hash === undefined) return true;
+        MutableRef.update(state.ref, (current) => ({
+          ...current,
+          appliedHash: hash,
+          appliedRevision: hash === null ? null : (Ref.getUnsafe(rendered).get(hash) ?? null),
+          checkedAt: now,
+        }));
+        return true;
+      }),
+    );
+
+  const forget: Shape["forget"] = Effect.sync(() => {
+    MutableRef.update(gateways.ref, (gateway) => gateway + 1);
+    MutableRef.set(lastRead.ref, Option.none());
+    MutableRef.update(state.ref, (current) => ({
       ...current,
-      appliedHash: running,
-      appliedRevision: running === null ? null : (revisions.get(running) ?? null),
-      checkedAt: now,
+      appliedHash: null,
+      appliedRevision: null,
+      checkedAt: null,
+      failures: 0,
     }));
   });
-
-  const forget: Shape["forget"] = Ref.update(gateways, (gateway) => gateway + 1).pipe(
-    Effect.andThen(
-      Ref.update(state, (current) => ({
-        ...current,
-        appliedHash: null,
-        appliedRevision: null,
-        checkedAt: null,
-        failures: 0,
-      })),
-    ),
-  );
 
   const recordSynced = (pushed: boolean) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -172,23 +175,20 @@ export const makeGatewayStatus = Effect.gen(function* () {
       })),
     );
 
-  const observe = Effect.flatMap(Ref.get(gateways), (gateway) =>
-    caddy.running.pipe(
-      Effect.tap((running) =>
-        Ref.set(lastRead, Option.some(running.pipe(Option.map(Redacted.value), Option.getOrNull))),
-      ),
-      Effect.flatMap((running) => {
-        if (Option.isNone(running)) return Effect.succeed(null);
-        const hash = running.value.pipe(Redacted.value, GatewayConfig.hashOf);
-        return hash === undefined
-          ? CaddyError.make({ operation: "read", detail: "Caddy's config is not JSON" })
-          : Effect.succeed(hash);
-      }),
-      Effect.tap((running) => recordSeen(running, gateway)),
-    ),
-  );
+  const observe: Effect.Effect<string | null, CaddyFailure> = Effect.gen(function* () {
+    const gateway = yield* Ref.get(gateways);
+    const sealed = yield* caddy.running;
+    const config = Option.getOrNull(Option.map(sealed, Redacted.value));
+    const running = config === null ? null : GatewayConfig.hashOf(config);
+    if (!(yield* recordSeen(config, running, gateway))) return yield* observe;
+    if (running === undefined) {
+      return yield* CaddyError.make({ operation: "read", detail: "Caddy's config is not JSON" });
+    }
+    return running;
+  });
 
   return {
+    gateways,
     lastRead,
     state,
     observe,

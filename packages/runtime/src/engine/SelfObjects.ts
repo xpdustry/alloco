@@ -22,6 +22,9 @@ export const ImageId = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64
 );
 export type ImageId = typeof ImageId.Type;
 
+/** On a container made to replace the one it names. A rename ends that. */
+export const REPLACES_LABEL = "alloco.replaces";
+
 export interface SelfContainer {
   readonly id: ContainerId;
   readonly name: string;

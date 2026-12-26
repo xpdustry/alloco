@@ -3,7 +3,7 @@
  * aborts the upload it started, if it learned of one, and makes its whole sequence again against
  * a fresh boot on the same store and disk, and nothing is left staged, reserved or half-written.
  */
-import type { Ids } from "@alloco/contract";
+import { Ids } from "@alloco/contract";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
@@ -27,6 +27,7 @@ import * as KeyRing from "#store/KeyRing.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import { versionOf } from "./files/PathAccess.ts";
 import * as TestFiles from "./TestFiles.ts";
 
 const { MiB, VOLUMES } = TestFiles;
@@ -328,5 +329,124 @@ layer(TestStore.platform, { buildPerTest: true })("Uploads crash sweep", (it) =>
         const total = yield* sweep(flow);
         assert.isAbove(total, 10);
       }),
+  );
+
+  const TARGETS = [
+    { name: "a new file", target: "world.zip", ifMatch: null },
+    { name: "a replaced file", target: "server.properties", ifMatch: versionOf(KEPT) },
+  ];
+
+  /**
+   * Uploads `target`, alloco dying at each call from its completion on. `between` runs before the
+   * next boot, and `check` once that boot ended the landing, if the crash left one.
+   */
+  const sweepLanding = Effect.fn("sweepLanding")(function* (
+    { target, ifMatch }: (typeof TARGETS)[number],
+    between: (path: string) => Effect.Effect<void, never, FakeHostControl>,
+    check: (state: string, content: Uint8Array, label: string) => void,
+  ) {
+    const from = yield* template;
+    const base = ifMatch === null ? { createOnly: true as const } : { ifMatch };
+    const uploaded = Effect.fn("uploaded")(function* (scene: Scene, arm: () => void) {
+      const { admin, unit, directory } = scene;
+      const files = yield* TestFiles.settling;
+      yield* headroom(directory, TOTAL);
+      const { id } = yield* files.createUpload(admin, unit, `/data/${target}`, TOTAL, base);
+      yield* files.appendChunk(admin, id, 0, FIRST);
+      yield* files.appendChunk(admin, id, FIRST.length, SECOND);
+      arm();
+      yield* files.completeUpload(admin, id);
+    });
+    const resumed = Effect.fn("resumed")(function* (path: string, call: number | undefined) {
+      yield* between(path);
+      const runner = yield* OperationRunner;
+      yield* runner.resumeAll;
+      const rows = yield* TestAccess.select`SELECT id FROM operation WHERE kind = 'files.upload'`;
+      for (const [id] of rows) {
+        const ended = yield* runner.awaitOperation(Ids.OperationId.make(String(id)));
+        const landed = yield* contentOf(path);
+        check(ended.state, Option.getOrThrow(landed), `call ${call}: ${ended.error}`);
+      }
+    });
+    const dying = (call: number | undefined) =>
+      world(
+        onNode(from, (scene, run) =>
+          Effect.gen(function* () {
+            const crash = TestCrash.make();
+            const upload = uploaded(scene, () => crash.arm(call));
+            yield* run(crash, crash.attempt(upload));
+            yield* run(TestCrash.make(), resumed(`${scene.directory}/${target}`, call));
+            return crash.calls();
+          }),
+        ),
+      );
+    const total = yield* dying(undefined);
+    assert.isAbove(total, 5);
+    yield* Effect.forEach(Arr.range(1, total), dying, { concurrency: 8, discard: true });
+  });
+
+  it.effect.each(TARGETS)("lands $name that a crash interrupted, and says so", (of) =>
+    sweepLanding(
+      of,
+      () => Effect.void,
+      (state, content, label) => {
+        assert.strictEqual(state, "done", label);
+        assert.isTrue(Buffer.from(content).equals(UPLOADED), label);
+      },
+    ),
+  );
+
+  it.effect.each(
+    TARGETS.flatMap((of) => [
+      { ...of, other: "a smaller file", saved: FILL },
+      { ...of, other: "a file of the same size", saved: new Uint8Array(TOTAL).fill(1) },
+    ]),
+  )("says $name did not land when a crash left $other there", ({ saved, ...of }) =>
+    Effect.gen(function* () {
+      let refused = 0;
+      yield* sweepLanding(
+        of,
+        (path) =>
+          Effect.gen(function* () {
+            const host = yield* FakeHostControl;
+            const found = yield* host.entry(path);
+            const hasLanded = found?.type === "file" && Buffer.from(found.content).equals(UPLOADED);
+            if (!hasLanded) yield* host.addFile(path, saved);
+          }),
+        (state, content, label) => {
+          const hasLanded = Buffer.from(content).equals(UPLOADED);
+          if (!hasLanded) refused += 1;
+          assert.strictEqual(state, hasLanded ? "done" : "failed", label);
+          if (!hasLanded) assert.deepStrictEqual(content, saved, label);
+        },
+      );
+      assert.isAbove(refused, 1);
+    }),
+  );
+
+  it.effect("refuses to land over a file of the same size that was there first", () =>
+    Effect.gen(function* () {
+      const from = yield* template;
+      yield* onNode(from, (scene, run) =>
+        run(
+          TestCrash.make(),
+          Effect.gen(function* () {
+            const { admin, unit, directory } = scene;
+            const files = yield* TestFiles.settling;
+            const host = yield* FakeHostControl;
+            const { id } = yield* files.createUpload(admin, unit, PATH, FIRST.length, {
+              createOnly: true,
+            });
+            yield* files.appendChunk(admin, id, 0, FIRST);
+            const other = new Uint8Array(FIRST.length).fill(1);
+            yield* host.addFile(`${directory}/world.zip`, other);
+            const refused = yield* Effect.flip(files.completeUpload(admin, id));
+            assert.strictEqual(TestFiles.endedWith(refused), "already_exists");
+            const kept = yield* contentOf(`${directory}/world.zip`);
+            assert.deepStrictEqual(Option.getOrUndefined(kept), other);
+          }),
+        ),
+      );
+    }),
   );
 });

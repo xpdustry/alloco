@@ -472,7 +472,7 @@ export const DomainUpdate = Schema.Struct({
 }).annotate({
   identifier: "DomainUpdate",
   description:
-    "Updates domain settings; omitted fields stay unchanged. For `http` domains, disabling `provisionDns` removes only records created by alloco, `redirect: null` restores proxying, and `routes` replaces all path routes (`redirect` and `routes` are mutually exclusive). For `direct` domains, only switching to another matching Cloudflare `dnsIntegrationId` and setting `primary: true` are allowed.",
+    "Updates domain settings; omitted fields stay unchanged. For `http` domains, disabling `provisionDns` removes only records created by alloco, `redirect: null` restores proxying, and `routes` replaces all path routes (`redirect` and `routes` are mutually exclusive). For `direct` domains, only switching to another matching Cloudflare `dnsIntegrationId` and setting `primary: true` are allowed. A domain that reserved its hostname moves only once Cloudflare marks the zone of the new integration `active`.",
 });
 export type DomainUpdate = typeof DomainUpdate.Type;
 

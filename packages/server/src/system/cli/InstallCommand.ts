@@ -157,8 +157,7 @@ const manifestOf = Effect.fn("InstallCommand.manifestOf")(function* (file: Optio
 
 /** The image of the node called `name`, which a reconfiguration without an image keeps. */
 const runningImage = Effect.fn("InstallCommand.runningImage")(function* (name: string) {
-  const containers = yield* SelfContainers.SelfContainers;
-  const node = yield* containers.inspect(name);
+  const node = yield* Installer.findNode(name);
   return Option.getOrUndefined(Option.map(node, ({ imageId }) => imageId));
 });
 

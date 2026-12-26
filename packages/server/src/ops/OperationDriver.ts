@@ -135,8 +135,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
   });
 
   const drive = Effect.fn("OperationRunner.drive")(function* (operationId: Ids.OperationId) {
-    // Re-verify done steps once per drive. A fresh submit has none; every retry, resume and
-    // re-drive starts a new drive.
+    // False again after a step that did not finish: a retry may have landed during its cleanup.
     let verified = false;
     // oxlint-disable-next-line alloco/no-span-around-loop -- a pass per step of one operation, which ends: this span is that operation's trace.
     while (true) {
@@ -169,8 +168,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
         yield* transition(operationId, (now) => stateDone(operationId, now));
         return;
       }
-      // Loop on `false` too: recovery may have retried the operation while cleanup was running.
-      yield* runStep(operationId, step.value);
+      verified = yield* runStep(operationId, step.value);
     }
   });
 

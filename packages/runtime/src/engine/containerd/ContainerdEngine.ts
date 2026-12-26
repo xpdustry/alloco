@@ -1251,11 +1251,11 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   const adopt = Effect.fnUntraced(function* (operation: string, id: string) {
     const { found, process } = yield* lookLocked(operation, id);
     if (process === null || !isLive(process)) return;
+    yield* watchHealth(found, process.pid, { onlyIfMissing: true });
+    yield* watchEnd(found);
     if (!Restarts.isWatched(found.container.labels)) yield* keepRunning(operation, found);
     const settings = settingsOf(found.created);
     if (settings !== null) yield* consoles.adopt(id, settings);
-    yield* watchHealth(found, process.pid, { onlyIfMissing: true });
-    yield* watchEnd(found);
   });
 
   const targetOf = ({ id, container, created }: Found) =>

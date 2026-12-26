@@ -10,6 +10,7 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
+import { CaddyError } from "./DomainErrors.ts";
 import type { Snapshot } from "./GatewaySnapshot.ts";
 import type { GatewayStatusStore } from "./GatewayStatus.ts";
 
@@ -48,18 +49,23 @@ const countOf = (fences: ReadonlyArray<FenceRow>) => ({
 });
 
 interface GatewayFencesDependencies {
+  readonly gateways: GatewayStatusStore["gateways"];
   readonly lastRead: GatewayStatusStore["lastRead"];
   readonly state: GatewayStatusStore["state"];
 }
 
 export const makeGatewayFences = Effect.fnUntraced(function* ({
+  gateways,
   lastRead,
   state,
 }: GatewayFencesDependencies) {
   const commits = yield* CommitCoordinator;
 
-  /** Deletes fences matching the exact revision read, preserving any fence bumped by a newer drop. */
-  const unfence = (fences: ReadonlyArray<FenceRow>) =>
+  /**
+   * Deletes fences matching the exact revision read, preserving any fence bumped by a newer drop,
+   * and all of them once `gateway` restarted: what it ran says nothing of what runs now.
+   */
+  const unfence = (fences: ReadonlyArray<FenceRow>, gateway: number) =>
     commits
       .commit(
         WriteSql.use((sql) =>
@@ -71,7 +77,14 @@ export const makeGatewayFences = Effect.fnUntraced(function* ({
             `,
             { concurrency: 1, discard: true },
           ),
-        ).pipe(Effect.as({ result: true })),
+        ).pipe(
+          Effect.andThen(Ref.get(gateways)),
+          Effect.filterOrFail(
+            (now) => now === gateway,
+            () => CaddyError.make({ operation: "read", detail: "the gateway restarted since" }),
+          ),
+          Effect.as({ result: true }),
+        ),
       )
       .pipe(
         Effect.catch((error) =>
@@ -80,12 +93,13 @@ export const makeGatewayFences = Effect.fnUntraced(function* ({
       );
 
   const liftFences = Effect.fn("CaddySync.liftFences")(function* (snapshot: Snapshot) {
+    const gateway = yield* Ref.get(gateways);
     const read = yield* Ref.getAndSet(lastRead, Option.none());
     const lifting = Option.match(read, {
       onNone: (): ReadonlyArray<FenceRow> => [],
       onSome: (running) => lifted(snapshot.fences, snapshot.revision, running),
     });
-    const done = lifting.length > 0 && (yield* unfence(lifting));
+    const done = lifting.length > 0 && (yield* unfence(lifting, gateway));
     const left = done
       ? Arr.filter(snapshot.fences, (fence) => !lifting.includes(fence))
       : snapshot.fences;

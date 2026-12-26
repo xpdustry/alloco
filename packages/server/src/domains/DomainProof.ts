@@ -177,7 +177,7 @@ export const revokeZone = (org: Ids.OrgId, zone: string) =>
   );
 
 /** The status of a zone delegated to Cloudflare, in Cloudflare's own word. */
-const ACTIVE = "active";
+export const ACTIVE = "active";
 /** Recorded when an integration's token cannot read a zone with its name. */
 export const UNSEEN = "unseen";
 /** How long Cloudflare's `active` stands before a check asks again. */
