@@ -90,8 +90,8 @@ export interface SelfContainersShape {
   readonly start: (id: ContainerId) => Call<void>;
   /** Stays stopped, whatever its restart policy is. */
   readonly stop: (id: ContainerId, options: { readonly timeoutSeconds: number }) => Call<void>;
-  /** Removes the container and its log, whether it runs or not. */
-  readonly remove: (id: ContainerId) => Call<void>;
+  /** Removes the container and, unless `keepLog`, its log, whether it runs or not. */
+  readonly remove: (id: ContainerId, options?: { readonly keepLog?: boolean }) => Call<void>;
   readonly rename: (id: ContainerId, name: string) => Call<void>;
   readonly setRestartPolicy: (id: ContainerId, policy: RestartPolicy) => Call<void>;
   /** Shortens every log that has grown past its limit. */
