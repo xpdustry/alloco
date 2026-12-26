@@ -819,4 +819,77 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* Lab.noLockOrderViolations;
       }),
   );
+
+  it.effect.each([
+    { cut: "Clearing", to: 2, ends: "done" },
+    { cut: "RolledBack", to: 3, ends: "rolled_back" },
+  ] as const)(
+    "ends $ends after v2026.12.14 cleared an unconfirmed $cut and the power went",
+    ({ cut, to, ends }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const containers = yield* SelfContainers.SelfContainers;
+        const host = yield* Host.Host;
+        const before = yield* releasedBefore;
+        const [v1, target] = yield* Effect.all([buildNode(1), buildNode(to)], {
+          concurrency: "unbounded",
+        });
+        const { launch, data, settingsFile, layout } = yield* launchOf(NAME, PORT, "updater");
+        yield* HostBinary.place(layout.binDir, v1);
+        // The host has the released `alloco`, which the rollback puts back.
+        yield* fs.copyFile(before, layout.binary);
+        const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
+        yield* containers.start(first);
+        yield* answering(versionOf(1));
+
+        const file = `${data}/update.json`;
+        let synced = "";
+        const cutting = Host.Host.of({
+          ...host,
+          writeFileAt: Effect.fnUntraced(function* (root, relPath, content, options) {
+            const old =
+              relPath === "update.json"
+                ? yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
+                : "";
+            yield* host.writeFileAt(root, relPath, content, options);
+            if (relPath !== "update.json") return;
+            if (!new TextDecoder().decode(content).includes(`"_tag":"${cut}"`)) return;
+            synced = old;
+            return yield* Effect.interrupt;
+          }),
+        });
+        const machine = TestUpdater.runBy("the machine");
+        const exit = yield* machine({
+          dataDir: data,
+          updateId: "lab-unconfirmed",
+          target: { image: target, version: versionOf(to), digest: target },
+          settingsFile,
+          deadlineSeconds: 30,
+          settleSeconds: SETTLE_SECONDS,
+          container: NAME,
+        }).pipe(Effect.provideService(Host.Host, cutting), Effect.exit);
+        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause), String(exit));
+
+        const cli = ends === "done" ? before : layout.binary;
+        const cleared = yield* Lab.hostRun(cli, ["update", "resume", "--data-dir", data]);
+        assert.strictEqual(cleared.code, ends === "done" ? 0 : 1, cleared.output);
+        const isKept = yield* fs.exists(`${layout.binDir}/alloco.before-update`);
+        assert.isFalse(isKept, "the released alloco removed the copy");
+        const database = `${data}/alloco.db`;
+        const store = new BunSqlite.Database(database);
+        store.run("CREATE TABLE lab_change (note TEXT)");
+        store.close();
+
+        // The power goes: the end was never on disk.
+        yield* fs.writeFileString(file, synced);
+        const record = yield* machine({ dataDir: data, settingsFile, container: NAME });
+        assert.deepStrictEqual([record.updateId, record.stage], ["lab-unconfirmed", ends]);
+        yield* answering(versionOf(ends === "done" ? to : 1));
+        const left = new BunSqlite.Database(database, { readonly: true });
+        const kept = left.query("SELECT name FROM sqlite_master WHERE name = 'lab_change'").all();
+        left.close();
+        assert.lengthOf(kept, 1, "what changed after the end is still there");
+        yield* Lab.noLockOrderViolations;
+      }),
+  );
 });
