@@ -1,69 +1,133 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Driver from "./Driver.ts";
-import type * as Machine from "./Machine.ts";
+import * as Machine from "./Machine.ts";
 import { Latch } from "./TestMachines.ts";
 
 type Answer = { readonly _tag: "Open" } | { readonly _tag: "Shut"; readonly by: string };
 
 const ID = "front";
 
+/** Counts what it is sent. One `Crash` must count once. */
+const Counter = Machine.define({
+  id: "Counter",
+  initial: "Active",
+  signals: { Crash: {}, Ping: {} },
+  states: { Active: { about: "it runs", waits: "a signal", data: { n: Schema.Int } } },
+  on: {
+    Active: {
+      Crash: { to: "Active", data: (state) => ({ n: state.n + 1 }) },
+      Ping: { to: "Active", data: (state) => state },
+    },
+  },
+});
+
+const waitHere = { stay: "not yet" } as const;
+
+/** A start that takes long, and a stop that must not wait for it. */
+const Starter = Machine.define({
+  id: "Starter",
+  initial: "Starting",
+  signals: { Stop: {} },
+  states: {
+    Starting: {
+      about: "it starts",
+      data: {},
+      asks: Machine.question("start", { Yes: {} }, { within: "10 seconds", again: "1 minute" }),
+    },
+    Stopping: { about: "it stops", data: {}, asks: Machine.question("stop", { Stopped: {} }) },
+    Done: { about: "it has stopped", data: {}, final: true },
+  },
+  on: {
+    Starting: { Stop: { to: "Stopping" }, Yes: waitHere, Unknown: waitHere },
+    Stopping: { Stop: waitHere, Stopped: { to: "Done" }, Unknown: waitHere },
+    Done: { Stop: waitHere },
+  },
+});
+
+type Failing = "read" | "apply" | "landed" | "lost";
+
 /**
- * A store in memory. `fail` names the next calls that do not answer. `landed` writes first, and
- * leaves the write visible only: its sync failed.
+ * A store in memory. `fail` names how the next calls go wrong: `read` and `apply` do nothing and
+ * do not answer, `landed` writes and fails its sync, `lost` writes for good and loses the answer.
  */
 const memory = () => {
   const rows = new Map<string, Driver.Stored>();
   const unsynced = new Set<string>();
-  const fail: Array<"read" | "write" | "landed"> = [];
+  const fail: Array<Failing> = [];
   /** What another writer stores in place of the next write, which then does not answer. */
   const steal: Array<Driver.Stored> = [];
-  const next = (call: "read" | "write") => {
-    const at = fail.findIndex((each) => each === call || (call === "write" && each === "landed"));
+  /** What runs once the next write is stored, before it answers. */
+  const after: Array<Effect.Effect<unknown, Driver.Stopped>> = [];
+  /** What runs once the next read has seen the record, before it answers. */
+  const seen: Array<Effect.Effect<unknown, Driver.Stopped>> = [];
+  /** What every proposal that was applied said had made it. */
+  const causes: Array<string> = [];
+  const next = (call: "read" | "apply") => {
+    const at = fail.findIndex((each) => (each === "read") === (call === "read"));
     return at === -1 ? undefined : fail.splice(at, 1)[0];
   };
-  const store = Driver.store({
-    read: (id) =>
-      Effect.suspend(() =>
-        next("read") === undefined
-          ? Effect.succeed(
-              Option.map(Option.fromNullishOr(rows.get(id)), (row) => ({
-                ...row,
-                durable: !unsynced.has(id),
-              })),
-            )
-          : Effect.fail("the disk does not answer"),
-      ),
-    write: (id, expected, row) =>
-      Effect.suspend(() => {
-        const stolen = steal.shift();
-        if (stolen !== undefined) {
-          rows.set(id, stolen);
-          return Effect.fail("the answer was lost");
-        }
-        const failing = next("write");
-        if (failing === "write") return Effect.fail("the disk does not answer");
-        const matches = (rows.get(id)?.revision ?? null) === expected;
-        if (matches) rows.set(id, row);
-        if (matches && failing === undefined) unsynced.delete(id);
-        if (failing === undefined) return Effect.succeed(matches);
+  const write = (id: string, expected: string | null, row: Driver.Stored, cause?: string) =>
+    Effect.suspend(() => {
+      const stolen = steal.shift();
+      if (stolen !== undefined) {
+        rows.set(id, stolen);
+        return Effect.fail("the answer was lost");
+      }
+      const failing = next("apply");
+      if (failing === "apply") return Effect.fail("the disk does not answer");
+      if ((rows.get(id)?.write ?? null) !== expected) return Effect.succeed(false);
+      rows.set(id, row);
+      if (cause !== undefined) causes.push(cause);
+      if (failing === "landed") {
         unsynced.add(id);
         return Effect.fail("the sync failed");
+      }
+      unsynced.delete(id);
+      return Effect.ignore(after.shift() ?? Effect.void).pipe(
+        Effect.andThen(
+          failing === "lost" ? Effect.fail("the answer was lost") : Effect.succeed(true),
+        ),
+      );
+    });
+  const store = Driver.store({
+    read: (id) =>
+      Effect.suspend(() => {
+        if (next("read") !== undefined) return Effect.fail("the disk does not answer");
+        const found = Option.map(Option.fromNullishOr(rows.get(id)), (row) => ({
+          ...row,
+          durable: !unsynced.has(id),
+        }));
+        return Effect.as(Effect.ignore(seen.shift() ?? Effect.void), found);
       }),
+    apply: ({ id, expected, next: row, cause }) => write(id, expected, row, cause._tag),
+    confirm: (id, record) => write(id, record.write, record),
   });
-  return { rows, fail, steal, unsynced, store };
+  const row = (id = ID) => {
+    const found = rows.get(id);
+    assert.isDefined(found);
+    return found;
+  };
+  return { rows, row, fail, steal, after, seen, causes, unsynced, store };
 };
 
-const setup = (answer: (ticket: Driver.Ticket) => Effect.Effect<Answer, string>, holder = 1) => {
-  const disk = memory();
+type Disk = ReturnType<typeof memory>;
+
+const latch = Effect.fnUntraced(function* (
+  answer: (ticket: Driver.Ticket) => Effect.Effect<Answer, string>,
+  holder = 1,
+  disk: Disk = memory(),
+) {
   const tickets: Array<Driver.Ticket> = [];
-  const driver = Driver.make(Latch, {
+  const driver = yield* Driver.make(Latch, {
     store: disk.store,
     holder,
     work: {
@@ -73,216 +137,483 @@ const setup = (answer: (ticket: Driver.Ticket) => Effect.Effect<Answer, string>,
       },
     },
   });
-  return { ...disk, tickets, driver };
-};
+  return { disk, tickets, driver };
+});
+
+const counter = Effect.fnUntraced(function* (disk: Disk = memory()) {
+  const driver = yield* Driver.make(Counter, { store: disk.store, holder: 1, work: {} });
+  return { disk, driver };
+});
 
 const open = () => Effect.succeed<Answer>({ _tag: "Open" });
+const shut = () => Effect.succeed<Answer>({ _tag: "Shut", by: "the wind" });
 const first = { tries: 0, until: 3_600_000 };
 const trying: Machine.State<typeof Latch> = { _tag: "Trying", ...first };
 const opened: Machine.State<typeof Latch> = { _tag: "Opened", tries: 1 };
+/** A record another writer stored. */
+const foreign = (revision: number, state: unknown, holder = 1): Driver.Stored => ({
+  revision,
+  write: `someone.${revision}`,
+  holder,
+  owner: "someone",
+  moves: revision,
+  state,
+});
 
-const stoppedBy = <A>(effect: Effect.Effect<A, Driver.Stopped>) =>
+const stoppedBy = <A, R>(effect: Effect.Effect<A, Driver.Stopped, R>) =>
   Effect.map(Effect.exit(effect), (exit) =>
     Exit.isFailure(exit)
       ? Option.getOrUndefined(Option.map(Cause.findErrorOption(exit.cause), ({ reason }) => reason))
       : undefined,
   );
 
+/** Asserts that `effect` stops for `reason`. */
+const stops = <A, R>(effect: Effect.Effect<A, Driver.Stopped, R>, reason: string) =>
+  Effect.map(stoppedBy(effect), (found) => assert.strictEqual(found, reason));
+
+const rested = TestClock.adjust("1 second");
+
 describe("Driver", () => {
   it.effect("starts once, and moves on an answer with the ticket it asked under", () =>
     Effect.gen(function* () {
-      const { driver, rows, tickets } = setup(open);
+      const { driver, disk, tickets } = yield* latch(open);
       yield* driver.start(ID, first);
       const again = yield* driver.start(ID, { tries: 9, until: 1 });
       assert.deepStrictEqual(again, trying);
       const moved = yield* driver.step(ID);
-      assert.deepStrictEqual(moved, { _tag: "Moved", from: trying, state: opened, event: "Open" });
-      assert.deepStrictEqual(tickets, [{ machine: "Latch", id: ID, holder: 1, revision: 0 }]);
-      assert.deepStrictEqual(rows.get(ID), { revision: 1, holder: 1, state: opened });
+      assert.deepStrictEqual(moved, {
+        _tag: "Moved",
+        from: trying,
+        state: opened,
+        event: "Open",
+        branch: "Trying/door.Open/0",
+      });
+      assert.deepStrictEqual(tickets, [
+        { machine: "Latch", id: ID, act: 0, holder: 1, revision: 0 },
+      ]);
+      const { revision, holder, moves, state } = disk.row();
+      assert.deepStrictEqual(
+        { revision, holder, moves, state },
+        { revision: 1, holder: 1, moves: 1, state: opened },
+      );
       const ended = yield* driver.step(ID);
       assert.strictEqual(ended._tag, "Final");
     }),
   );
 
   it.effect(
-    "takes a failure, a defect and no answer in time for Unknown, never for an answer",
+    "takes a failure, a defect, a throw and no answer in time for Unknown, never for an answer",
     () =>
       Effect.gen(function* () {
-        const asks: ReadonlyArray<Effect.Effect<Answer, string>> = [
-          Effect.fail("connection refused"),
-          Effect.die("a bug in the handler"),
-          Effect.never,
+        const asks: Array<() => Effect.Effect<Answer, string>> = [
+          () => Effect.fail("connection refused"),
+          () => Effect.die("a bug in the handler"),
+          () => {
+            throw new Error("thrown before any effect");
+          },
+          () => Effect.interrupt,
+          () => Effect.never,
         ];
-        for (const answer of asks) {
-          const { driver, rows } = setup(() => answer);
-          yield* driver.start(ID, first);
-          const stepping = yield* Effect.forkChild(driver.step(ID));
-          yield* TestClock.adjust("30 seconds");
-          const stayed = yield* Fiber.join(stepping);
-          assert.strictEqual(stayed._tag, "Stayed");
-          assert.strictEqual(stayed._tag === "Stayed" && stayed.event, "Unknown");
-          assert.strictEqual(rows.get(ID)?.revision, 0);
+        const { driver, disk } = yield* latch(() => (asks.shift() ?? open)());
+        yield* driver.start(ID, first);
+        for (const _ of [0, 1, 2, 3]) {
+          const stayed = yield* driver.step(ID);
+          assert.deepStrictEqual(
+            [stayed._tag, "event" in stayed && stayed.event],
+            ["Stayed", "Unknown"],
+          );
+          yield* rested;
         }
+        const silent = yield* Effect.forkChild(driver.step(ID));
+        yield* TestClock.adjust("30 seconds");
+        const stayed = yield* Fiber.join(silent);
+        assert.strictEqual(stayed._tag, "Stayed");
+        assert.strictEqual(disk.row().revision, 0);
       }),
   );
 
-  it.effect("gives Deadline instead of asking once the state's time has passed", () =>
+  it.effect("gives Deadline from the state's time on, whatever is answered after it", () =>
     Effect.gen(function* () {
-      const { driver, tickets } = setup(open);
+      // The driver is made at a time of its own: its clock goes on from there.
+      yield* TestClock.adjust(200);
+      let asked = 0;
+      const { driver } = yield* latch(() => {
+        asked += 1;
+        return Effect.as(Effect.sleep("5 seconds"), { _tag: "Open" });
+      });
       yield* driver.start(ID, { tries: 0, until: 1000 });
-      yield* TestClock.adjust("1 second");
-      const moved = yield* driver.step(ID);
-      assert.deepStrictEqual(moved._tag === "Moved" && moved.state, {
-        _tag: "Waiting",
-        why: "nobody answered in time",
-      });
-      assert.lengthOf(tickets, 0);
+      const slow = yield* Effect.forkChild(driver.step(ID));
+      yield* TestClock.adjust(700);
+      assert.isUndefined(slow.pollUnsafe());
+      yield* TestClock.adjust(100);
+      assert.isDefined(slow.pollUnsafe());
+      const moved = yield* Fiber.join(slow);
+      assert.deepStrictEqual(
+        [moved._tag, "event" in moved && moved.event, "state" in moved && moved.state._tag],
+        ["Moved", "Deadline", "Waiting"],
+      );
+
+      const passed = yield* latch(open);
+      yield* passed.driver.start(ID, { tries: 0, until: 500 });
+      const over = yield* passed.driver.step(ID);
+      assert.strictEqual("event" in over && over.event, "Deadline");
+      assert.deepStrictEqual([asked, passed.tickets.length], [1, 0]);
     }),
   );
 
-  it.effect("drops an answer when the state changed while it was asked", () =>
+  it.effect("drops what it found out when another writer changed the record meanwhile", () =>
     Effect.gen(function* () {
-      const disk = memory();
-      const other = Driver.make(Latch, { store: disk.store, holder: 1, work: { Trying: open } });
-      const driver = Driver.make(Latch, {
-        store: disk.store,
-        holder: 1,
-        work: {
-          Trying: () => Effect.as(other.step(ID), { _tag: "Shut", by: "wind" } as const),
-        },
-      });
+      const answers: Array<Effect.Effect<Answer, string>> = [];
+      const { driver, disk } = yield* latch(() => answers.shift() ?? open());
+      const waiting = { _tag: "Waiting", why: "someone else" };
+      answers.push(
+        Effect.sync(() => void disk.rows.set(ID, foreign(1, waiting))).pipe(Effect.andThen(open())),
+      );
       yield* driver.start(ID, first);
-      const seen1 = yield* driver.step(ID);
-      assert.deepStrictEqual(seen1, { _tag: "Late", event: "Shut" });
-      assert.deepStrictEqual(disk.rows.get(ID)?.state, opened);
-    }),
-  );
+      const moving = yield* driver.step(ID);
+      assert.deepStrictEqual(moving, { _tag: "Late", event: "Open" });
 
-  it.effect("reads again after a write that did not answer, and acts on what it finds", () =>
-    Effect.gen(function* () {
-      const landed = setup(open);
-      yield* landed.driver.start(ID, first);
-      landed.fail.push("landed");
-      const moved = yield* landed.driver.step(ID);
-      assert.strictEqual(moved._tag, "Moved");
-
-      const lost = setup(open);
-      yield* lost.driver.start(ID, first);
-      lost.fail.push("write");
-      const seen2 = yield* stoppedBy(lost.driver.step(ID));
-      assert.strictEqual(seen2, "store");
-      assert.strictEqual(lost.rows.get(ID)?.revision, 0);
-      const retried = yield* lost.driver.step(ID);
-      assert.strictEqual(retried._tag, "Moved");
-
-      const unborn = setup(open);
-      unborn.fail.push("write");
-      const refused = yield* stoppedBy(unborn.driver.start(ID, first));
-      assert.strictEqual(refused, "store");
-      assert.isFalse(unborn.rows.has(ID));
-
-      const blind = setup(open);
-      yield* blind.driver.start(ID, first);
-      blind.fail.push("landed", "read");
-      const seen3 = yield* stoppedBy(blind.driver.step(ID));
-      assert.strictEqual(seen3, "store");
+      // A stay writes nothing, so nothing has compared the record: the step looks again.
+      const busy = yield* latch(() =>
+        Effect.suspend(() => {
+          busy.disk.rows.set(ID, foreign(1, waiting));
+          return Effect.fail("busy");
+        }),
+      );
+      yield* busy.driver.start(ID, first);
+      const staying = yield* busy.driver.step(ID);
+      assert.deepStrictEqual(staying, { _tag: "Late", event: "Unknown" });
     }),
   );
 
   it.effect(
-    "writes a state that is only visible again before it acts, and refuses it to a reader",
+    "settles a write that did not answer by its name, and stops when that cannot tell",
     () =>
       Effect.gen(function* () {
-        const { driver, rows, unsynced, tickets } = setup(() =>
-          Effect.sync(() => {
-            assert.isFalse(unsynced.has(ID));
-            return { _tag: "Open" } as const;
-          }),
-        );
-        rows.set(ID, { revision: 0, holder: 1, state: trying });
-        unsynced.add(ID);
-        const seen4 = yield* stoppedBy(driver.read(ID));
-        assert.strictEqual(seen4, "unconfirmed");
-        assert.isTrue(unsynced.has(ID));
-        yield* driver.step(ID);
-        assert.lengthOf(tickets, 1);
-        const seen5 = yield* driver.read(ID);
-        assert.deepStrictEqual(seen5, opened);
+        const landed = yield* latch(open);
+        yield* landed.driver.start(ID, first);
+        landed.disk.fail.push("lost");
+        const moved = yield* landed.driver.step(ID);
+        assert.strictEqual(moved._tag, "Moved");
+
+        const dropped = yield* latch(open);
+        yield* dropped.driver.start(ID, first);
+        dropped.disk.fail.push("apply");
+        yield* stops(dropped.driver.step(ID), "store");
+        assert.strictEqual(dropped.disk.row().revision, 0);
+
+        // Another writer stored the revision this write would have been: it is not this write.
+        const taken = yield* latch(open);
+        yield* taken.driver.start(ID, first);
+        taken.disk.steal.push(foreign(1, { _tag: "Waiting", why: "someone else" }));
+        const late = yield* taken.driver.step(ID);
+        assert.deepStrictEqual(late, { _tag: "Late", event: "Open" });
+        assert.strictEqual(taken.disk.row().write, "someone.1");
       }),
   );
 
-  it.effect("takes a write whose sync failed for unknown, and writes it again from the start", () =>
+  it.effect(
+    "applies a signal once when its write lands, its answer is lost and another follows",
+    () =>
+      Effect.gen(function* () {
+        const { driver, disk } = yield* counter();
+        yield* driver.start(ID, { n: 0 });
+        disk.fail.push("lost");
+        disk.after.push(driver.send(ID, { _tag: "Ping" }));
+        yield* stops(driver.send(ID, { _tag: "Crash" }), "store");
+        assert.deepStrictEqual(disk.row().state, { _tag: "Active", n: 1 });
+        assert.strictEqual(disk.row().revision, 2);
+      }),
+  );
+
+  it.effect("plans a signal again only when another write surely took the place of its own", () =>
     Effect.gen(function* () {
-      const { driver, rows, unsynced, fail } = setup(open);
+      const { driver, disk } = yield* counter();
+      yield* driver.start(ID, { n: 0 });
+      disk.steal.push({ ...foreign(1, { _tag: "Active", n: 5 }), owner: disk.row().owner });
+      const counted = yield* driver.send(ID, { _tag: "Crash" });
+      assert.deepStrictEqual(counted, { _tag: "Active", n: 6 });
+      assert.strictEqual(disk.row().revision, 2);
+    }),
+  );
+
+  it.effect("writes a record whose sync failed again in full, and changes nothing else twice", () =>
+    Effect.gen(function* () {
+      const { driver, disk } = yield* latch(open);
       yield* driver.start(ID, first);
-      fail.push("landed");
+      disk.fail.push("landed");
       const moved = yield* driver.step(ID);
       assert.strictEqual(moved._tag, "Moved");
-      assert.isFalse(unsynced.has(ID));
-      assert.deepStrictEqual(rows.get(ID), { revision: 1, holder: 1, state: opened });
+      assert.isFalse(disk.unsynced.has(ID));
+      assert.deepStrictEqual(disk.causes, ["Started", "Moved"]);
+
+      disk.unsynced.add(ID);
+      yield* stops(driver.read(ID), "unconfirmed");
+      const ended = yield* driver.step(ID);
+      assert.strictEqual(ended._tag, "Final");
+      const read = yield* driver.read(ID);
+      assert.deepStrictEqual(read, opened);
     }),
   );
 
-  it.effect("does not take another writer's state at its revision for its own write", () =>
+  it.effect("confirms the exact write it read, not whatever has its revision by then", () =>
     Effect.gen(function* () {
-      const { driver, rows, steal } = setup(open);
-      yield* driver.start(ID, first);
-      const theirs = { revision: 1, holder: 1, state: { _tag: "Waiting", why: "shut" } };
-      steal.push(theirs);
-      const late = yield* driver.step(ID);
-      assert.deepStrictEqual(late, { _tag: "Late", event: "Open" });
-      assert.deepStrictEqual(rows.get(ID), theirs);
+      const { driver, disk } = yield* latch(open);
+      // A visible write is lost, and a newer holder stores another record with the same revision.
+      disk.rows.set(ID, foreign(1, trying));
+      disk.unsynced.add(ID);
+      const theirs = { ...foreign(1, opened, 2), write: "newer.1" };
+      disk.seen.push(
+        Effect.sync(() => {
+          disk.rows.set(ID, theirs);
+          disk.unsynced.delete(ID);
+        }),
+      );
+      yield* stops(driver.step(ID), "superseded");
+      assert.deepStrictEqual(disk.row(), theirs);
     }),
   );
 
-  it.effect("stops for a state it does not have or a newer holder wrote, before asking", () =>
+  it.effect("stops for a record it does not have or a newer holder owns, before asking", () =>
     Effect.gen(function* () {
-      const { driver, rows, tickets } = setup(open);
-      const seen6 = yield* stoppedBy(driver.step(ID));
-      assert.strictEqual(seen6, "absent");
-      rows.set(ID, { revision: 4, holder: 2, state: trying });
-      const seen7 = yield* stoppedBy(driver.step(ID));
-      assert.strictEqual(seen7, "superseded");
-      const seen8 = yield* stoppedBy(driver.read(ID));
-      assert.strictEqual(seen8, "superseded");
-      assert.lengthOf(tickets, 0);
-      const newer = setup(open, 3);
-      newer.rows.set(ID, { revision: 4, holder: 2, state: trying });
+      const { driver, disk, tickets } = yield* latch(open);
+      yield* stops(driver.step(ID), "absent");
+      disk.rows.set(ID, foreign(4, trying, 2));
+      yield* stops(driver.step(ID), "superseded");
+      yield* stops(driver.send(ID, { _tag: "Knock", times: 3 }), "superseded");
+      disk.fail.push("read");
+      yield* stops(driver.step(ID), "store");
+      assert.deepStrictEqual(tickets, []);
+    }),
+  );
+
+  it.effect("stores that it owns the record before it asks, so the driver before it stops", () =>
+    Effect.gen(function* () {
+      const disk = memory();
+      const old = yield* latch(open, 1, disk);
+      yield* old.driver.start(ID, first);
+      const during: Array<unknown> = [];
+      const newer = yield* latch(
+        () =>
+          Effect.gen(function* () {
+            const older = yield* stoppedBy(old.driver.step(ID));
+            during.push(disk.row().holder, older);
+            return yield* Effect.fail("busy");
+          }),
+        2,
+        disk,
+      );
       yield* newer.driver.step(ID);
-      assert.deepStrictEqual(newer.rows.get(ID), { revision: 5, holder: 3, state: opened });
+      assert.deepStrictEqual(during, [2, "superseded"]);
+      assert.deepStrictEqual(old.tickets, []);
+      assert.deepStrictEqual(newer.tickets, [
+        { machine: "Latch", id: ID, act: 0, holder: 2, revision: 1 },
+      ]);
+    }),
+  );
+
+  it.effect("asks nothing when another driver takes the record first", () =>
+    Effect.gen(function* () {
+      const { driver, disk, tickets } = yield* latch(open);
+      disk.rows.set(ID, foreign(0, trying));
+      disk.steal.push({ ...foreign(1, trying), owner: "another" });
+      const late = yield* driver.step(ID);
+      assert.deepStrictEqual(late, { _tag: "Late", event: "claim" });
+      assert.deepStrictEqual([tickets, disk.row().owner], [[], "another"]);
+    }),
+  );
+
+  it.effect("gives two drivers of one epoch different tickets, and stops the one that lost", () =>
+    Effect.gen(function* () {
+      const disk = memory();
+      const other = yield* latch(shut, 1, disk);
+      const one = yield* latch(
+        () => Effect.andThen(Effect.orDie(other.driver.step(ID)), open()),
+        1,
+        disk,
+      );
+      yield* one.driver.start(ID, first);
+      const late = yield* one.driver.step(ID);
+      assert.deepStrictEqual(late, { _tag: "Late", event: "Open" });
+      assert.deepStrictEqual(
+        [...one.tickets, ...other.tickets].map(({ holder, revision }) => [holder, revision]),
+        [
+          [1, 0],
+          [1, 1],
+        ],
+      );
+      yield* stops(one.driver.step(ID), "superseded");
+      assert.deepStrictEqual(disk.row().state, { _tag: "Trying", tries: 1, until: first.until });
+    }),
+  );
+
+  it.effect("names an act the same when a new driver asks it again, under a higher ticket", () =>
+    Effect.gen(function* () {
+      const disk = memory();
+      const answers = [shut(), Effect.fail("busy")];
+      const before = yield* latch(() => answers.shift() ?? open(), 1, disk);
+      yield* before.driver.start(ID, first);
+      yield* before.driver.step(ID);
+      yield* rested;
+      yield* before.driver.step(ID);
+      const after = yield* latch(open, 2, disk);
+      yield* after.driver.step(ID);
+      assert.deepStrictEqual(
+        [...before.tickets, ...after.tickets].map(({ act, holder, revision }) => [
+          act,
+          holder,
+          revision,
+        ]),
+        [
+          [0, 1, 0],
+          [1, 1, 1],
+          [1, 2, 2],
+        ],
+      );
     }),
   );
 
   it.effect("plans a signal on the state it finds, and dies on one that is impossible", () =>
     Effect.gen(function* () {
-      const { driver, rows } = setup(open);
-      rows.set(ID, { revision: 0, holder: 1, state: { _tag: "Waiting", why: "shut" } });
-      const waiting = yield* driver.step(ID);
-      assert.strictEqual(waiting._tag, "Waiting");
+      const { driver, disk } = yield* latch(open);
+      disk.rows.set(ID, foreign(0, { _tag: "Waiting", why: "shut by the wind" }));
       const soft = yield* driver.send(ID, { _tag: "Knock", times: 1 });
       assert.strictEqual(soft._tag, "Waiting");
-      const tried = yield* driver.send(ID, { _tag: "Knock", times: 3 });
-      assert.deepStrictEqual(tried, { _tag: "Trying", tries: 1, until: 10 });
-      yield* driver.run(ID);
+      const hard = yield* driver.send(ID, { _tag: "Knock", times: 3 });
+      assert.deepStrictEqual(hard, { _tag: "Trying", tries: 1, until: 10 });
+      yield* driver.step(ID);
       const knocked = yield* Effect.exit(driver.send(ID, { _tag: "Knock", times: 1 }));
-      assert.include(String(Exit.isFailure(knocked) && knocked.cause), "open door");
+      assert.isTrue(Exit.isFailure(knocked) && Cause.hasDies(knocked.cause));
     }),
   );
 
-  it.effect("runs until the machine is final, waiting between asks that changed nothing", () =>
+  it.effect("acts on a signal at once, while a question is out and its next look is far", () =>
     Effect.gen(function* () {
-      let asked = 0;
-      const { driver } = setup(() =>
-        Effect.suspend(() => (++asked < 3 ? Effect.fail("not yet") : open())),
+      const disk = memory();
+      const stops: Array<number> = [];
+      const driver = yield* Driver.make(Starter, {
+        store: disk.store,
+        holder: 1,
+        work: {
+          Starting: () => Effect.never,
+          Stopping: () =>
+            Effect.map(Clock.currentTimeMillis, (at) => {
+              stops.push(at);
+              return { _tag: "Stopped" as const };
+            }),
+        },
+      });
+      yield* driver.start(ID, {});
+      const running = yield* Effect.forkChild(driver.run(ID));
+      yield* TestClock.adjust("1 second");
+      yield* driver.send(ID, { _tag: "Stop" });
+      const ended = yield* Fiber.join(running);
+      assert.deepStrictEqual([ended._tag, stops], ["Done", [1000]]);
+
+      // The same while it rests between two looks.
+      yield* driver.start("back", {});
+      const resting = yield* Effect.forkChild(driver.run("back"));
+      yield* TestClock.adjust("15 seconds");
+      yield* driver.send("back", { _tag: "Stop" });
+      yield* Fiber.join(resting);
+      assert.deepStrictEqual(stops, [1000, 16_000]);
+    }),
+  );
+
+  it.effect("waits for a signal without ending, and paces every look at one question", () =>
+    Effect.gen(function* () {
+      const looks: Array<number> = [];
+      const answers = [shut(), shut(), shut()];
+      const { driver } = yield* latch(() =>
+        Effect.flatMap(Clock.currentTimeMillis, (at) => {
+          looks.push(at);
+          return answers.shift() ?? open();
+        }),
       );
       yield* driver.start(ID, first);
+      const moved = yield* driver.step(ID);
+      assert.strictEqual(moved._tag, "Moved");
+      // The move led back to the state that asks the same question: it is not asked at once.
+      const early = yield* driver.step(ID);
+      assert.deepStrictEqual([early._tag, "until" in early && early.until], ["Early", 1000]);
+
       const running = yield* Effect.forkChild(driver.run(ID));
-      yield* TestClock.adjust("999 millis");
-      assert.strictEqual(asked, 1);
-      yield* TestClock.adjust("1001 millis");
-      const seen9 = yield* Fiber.join(running);
-      assert.deepStrictEqual(seen9, opened);
-      assert.strictEqual(asked, 3);
+      yield* TestClock.adjust("1 minute");
+      assert.deepStrictEqual(looks, [0, 1000, 2000]);
+      assert.isUndefined(running.pollUnsafe());
+      yield* driver.send(ID, { _tag: "Knock", times: 3 });
+      const ended = yield* Fiber.join(running);
+      assert.deepStrictEqual(ended, { _tag: "Opened", tries: 2 });
+    }),
+  );
+
+  it.effect("does not lose a signal that lands just as it finds the machine waiting", () =>
+    Effect.gen(function* () {
+      const { driver, disk } = yield* latch(open);
+      disk.rows.set(ID, foreign(0, { _tag: "Waiting", why: "shut by the wind" }));
+      // The step reads `Waiting`, and the knock is stored before that read comes back.
+      disk.seen.push(driver.send(ID, { _tag: "Knock", times: 3 }));
+      const running = yield* Effect.forkChild(driver.run(ID));
+      const ended = yield* Fiber.join(running);
+      assert.deepStrictEqual(ended, { _tag: "Opened", tries: 2 });
+    }),
+  );
+
+  it.effect("does not go on while a handler it gave up on is still running", () =>
+    Effect.gen(function* () {
+      let applied = false;
+      const { driver } = yield* latch(() =>
+        Effect.uninterruptible(
+          Effect.andThen(
+            Effect.sleep("1 minute"),
+            Effect.sync(() => {
+              applied = true;
+              return { _tag: "Open" as const };
+            }),
+          ),
+        ),
+      );
+      yield* driver.start(ID, first);
+      const stepping = yield* Effect.forkChild(driver.step(ID));
+      yield* TestClock.adjust("30 seconds");
+      assert.isUndefined(stepping.pollUnsafe());
+      yield* TestClock.adjust("30 seconds");
+      const stayed = yield* Fiber.join(stepping);
+      assert.deepStrictEqual([stayed._tag, applied], ["Stayed", true]);
+    }),
+  );
+
+  it.effect("ends interrupted and writes nothing when the cleanup of its handler dies too", () =>
+    Effect.gen(function* () {
+      let cleaned = false;
+      const { driver, disk } = yield* latch(() =>
+        Effect.ensuring(
+          Effect.never,
+          Effect.suspend(() => {
+            cleaned = true;
+            return Effect.die("the cleanup broke");
+          }),
+        ),
+      );
+      yield* driver.start(ID, first);
+      const stepping = yield* Effect.forkChild(driver.step(ID));
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.interrupt(stepping);
+      const exit = yield* Fiber.await(stepping);
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+      assert.deepStrictEqual([cleaned, disk.row().revision], [true, 0]);
+    }),
+  );
+
+  it.effect("dies when one record is stepped twice at once", () =>
+    Effect.gen(function* () {
+      const { driver } = yield* latch(() => Effect.never);
+      yield* driver.start(ID, first);
+      const stepping = yield* Effect.forkChild(driver.step(ID));
+      yield* Effect.yieldNow;
+      const second = yield* Effect.exit(driver.step(ID));
+      assert.isTrue(Exit.isFailure(second) && Cause.hasDies(second.cause));
+      yield* Fiber.interrupt(stepping);
     }),
   );
 });

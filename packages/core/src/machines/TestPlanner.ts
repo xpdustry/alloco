@@ -64,22 +64,15 @@ const samples = Effect.fnUntraced(function* (machine: Machine.Untyped, options: 
   return byName;
 });
 
-/** Each branch that can be taken, as `taken` names it, with the text for one that was not. */
-const branchesOf = (machine: Machine.Untyped) => {
-  const counted = new Map<string, number>();
-  return Machine.describe(machine).transitions.flatMap((branch) => {
-    const cell = `${branch.from} ${branch.event}`;
-    const index = counted.get(cell) ?? 0;
-    counted.set(cell, index + 1);
+/** Each branch that can be taken, with the text for one that was not. */
+const branchesOf = (machine: Machine.Untyped) =>
+  Machine.describe(machine).transitions.flatMap((branch) => {
     if (branch.kind === "impossible") return [];
     const how =
       branch.to === null ? `stayed on ${branch.event}` : `took ${branch.event} to ${branch.to}`;
     const which = branch.if === null ? "" : `, if ${branch.if}`;
-    return [
-      { from: branch.from, key: `${cell} ${index}`, missed: `${branch.from} never ${how}${which}` },
-    ];
+    return [{ from: branch.from, id: branch.id, missed: `${branch.from} never ${how}${which}` }];
   });
-};
 
 interface Node {
   readonly state: Machine.Tagged;
@@ -127,10 +120,21 @@ const search = Effect.fnUntraced(function* (
   const taken = new Set<string>();
   /** Each defect once, with the first way to it. */
   const defects = new Map<string, string>();
+  const facts = Object.entries(machine.table.facts ?? {});
+  /** Per state, the facts that held in every value of it so far. */
+  const holds = new Map<string, ReadonlyArray<string>>();
+  const visit = (state: Machine.Tagged) => {
+    const before = holds.get(state._tag) ?? facts.map(([name]) => name);
+    const still = facts.filter(([name, fact]) => before.includes(name) && fact(state));
+    holds.set(
+      state._tag,
+      still.map(([name]) => name),
+    );
+  };
+  visit(first);
 
   for (const node of queue) {
-    const from = node.state._tag;
-    for (const { name, event } of offers(machine, events, from)) {
+    for (const { name, event } of offers(machine, events, node.state._tag)) {
       const via = [...node.via, name];
       const planned = yield* attempt(machine, node.state, event);
       if (planned === undefined) continue;
@@ -138,16 +142,17 @@ const search = Effect.fnUntraced(function* (
         if (!defects.has(planned)) defects.set(planned, `${planned}, after ${via.join(", ")}`);
         continue;
       }
-      taken.add(`${from} ${name} ${planned.branch}`);
+      taken.add(planned.branch);
       if (planned._tag !== "Moved") continue;
       const key = yield* keyOf(planned.next);
       if (seen.has(key) || seen.size >= MAX_STATES) continue;
       seen.add(key);
       reached.add(planned.next._tag);
+      visit(planned.next);
       queue.push({ state: planned.next, via });
     }
   }
-  return { states: seen.size, reached, taken, defects: [...defects.values()] };
+  return { states: seen.size, reached, taken, holds, defects: [...defects.values()] };
 });
 
 /** What is wrong with the table, and how much of it was explored. */
@@ -161,7 +166,7 @@ export const check = Effect.fn("TestPlanner.check")(function* (
   const [drawn] = options.initial === undefined ? yield* draw(start?.data ?? {}, 1, 0) : [];
   const stored = yield* machine.encode({ ...drawn, ...options.initial, _tag: table.initial });
   const first = yield* machine.decode(stored);
-  const { states, reached, taken, defects } = yield* search(machine, events, first);
+  const { states, reached, taken, holds, defects } = yield* search(machine, events, first);
 
   const branches = branchesOf(machine);
   return {
@@ -172,11 +177,13 @@ export const check = Effect.fn("TestPlanner.check")(function* (
         .filter((name) => !reached.has(name))
         .map((name) => `${name} is never reached`),
       ...branches
-        .filter(({ from, key }) => reached.has(from) && !taken.has(key))
+        .filter(({ from, id }) => reached.has(from) && !taken.has(id))
         .map(({ missed }) => missed),
       ...traps(machine).map((state) => `${state} never reaches a final or a waiting state`),
     ],
     states,
     branches: branches.length,
+    /** Per state that was reached, the facts that held in every value of it. */
+    holds: Object.fromEntries(holds),
   };
 }, Effect.orDie);
