@@ -46,6 +46,10 @@ export const viewOf = (unit: Unit): UnitView => {
 
 export const isRunning = (unit: Unit) => unit.setup === null && unit.observedState === "running";
 
+/** Whether it has a container: a server that waits or crashed runs no image. */
+export const hasContainer = ({ observedState }: Unit) =>
+  observedState === "starting" || observedState === "running" || observedState === "stopping";
+
 export const isActive = ({ observedState }: Unit) =>
   observedState !== null &&
   observedState !== "stopped" &&

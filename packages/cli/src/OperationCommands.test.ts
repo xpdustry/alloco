@@ -118,18 +118,12 @@ const COMMANDS: Readonly<Record<string, ReadonlyArray<Run>>> = {
     },
   ],
   "catalog.deleteUnit": [{ argv: ["unit", "delete", UNIT], answer: always(ACCEPTED) }],
-  "runtime.redeployUnit": [
+  "runtime.deployUnit": [
     {
-      argv: ["unit", "redeploy", UNIT],
+      argv: ["unit", "deploy", UNIT],
       answer: always({
         status: 200,
-        json: {
-          unitId: UNIT,
-          image: "nginx:1.27",
-          imageDigest: `sha256:${"a".repeat(64)}`,
-          changed: true,
-          operationId: OPERATION,
-        },
+        json: { unitId: UNIT, operationId: OPERATION, buildId: null },
       }),
     },
   ],

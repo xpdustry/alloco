@@ -92,7 +92,6 @@ export type ActionTargets = ExactActionTargets<{
   readonly "power.start": Unit;
   readonly "power.stop": Unit;
   readonly "power.restart": Unit;
-  readonly "power.redeploy": Unit;
   readonly "power.update": Unit;
   readonly "power.startNew": Project;
   readonly "alert.update": InTenant & Row<Ids.AlertId>;

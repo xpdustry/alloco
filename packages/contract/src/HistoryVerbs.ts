@@ -21,7 +21,7 @@ export type Verb =
   | "unit.console.sent"
   | "unit.exec"
   | "unit.forward"
-  | "unit.redeploy"
+  | "unit.deploy"
   | "project.created"
   | "project.renamed"
   | "project.deleted"
@@ -98,7 +98,7 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "unit.halted",
     "unit.exited.unknown",
     "unit.stopped.diskLimit",
-    "unit.redeploy",
+    "unit.deploy",
   ],
   failures: [
     "unit.start.waitTimedOut",

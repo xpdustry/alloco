@@ -1,6 +1,8 @@
-import { Ids } from "@alloco/contract";
+import { Ids, Sources } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -22,8 +24,18 @@ import { FileTransfers } from "../files/fileTransfers.ts";
 import { GoTo, LeavePlace } from "../navigation/Navigation.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { Toaster } from "../ui/toasts.ts";
+import { SOURCE_FORM, UnsavedForms } from "../ui/UnsavedForms.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { allowEverything } from "../unit-sections/TestUnitSections.ts";
+import {
+  allowEverything,
+  configuredUnit,
+  replyWith,
+  serveSource,
+  serveUnit,
+  testSource,
+  unitPath,
+} from "../unit-sections/TestUnitSections.ts";
+import { DeployUnit, GetUnitSource } from "../unit-sections/unitSourceApi.ts";
 import { ServerPageNoDeps } from "./ServerPage.ts";
 
 const ServerPageTest = ServerPageNoDeps.pipe(
@@ -33,6 +45,8 @@ const ServerPageTest = ServerPageNoDeps.pipe(
     DeleteUnit.layerLasting,
     LeavePlace.layer,
     GoTo.layer,
+    GetUnitSource.layerLive,
+    DeployUnit.layerLasting,
   ]),
 );
 
@@ -209,6 +223,60 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const finished = yield* sent;
       assert.isTrue(finished, "the request is not cut off");
       for (const words of says) yield* play.expect(toast(words)).toHaveCount(1);
+    }),
+  );
+
+  it.effect("deploys in one press, says that it runs and how it ended", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* serveUnit(configuredUnit());
+      const operationId = Ids.OperationId.make("op_3rjwbb");
+      const deploy: Sources.UnitDeploy = {
+        operationId,
+        state: "deploying",
+        undo: false,
+        upToDate: false,
+        buildId: null,
+        commit: null,
+        error: null,
+        startedAt: DateTime.makeUnsafe("2026-12-01T13:00:00Z"),
+        finishedAt: null,
+      };
+      yield* node.answer(
+        `POST ${unitPath("/actions/deploy")}`,
+        replyWith(Sources.DeployResult, { unitId, operationId, buildId: null }),
+      );
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      const named = (name: string) => HtmlLocator.role("button", { name });
+      yield* pass(200);
+
+      const edits = yield* Effect.flatMap(UnsavedForms, ({ hold }) =>
+        Stream.runDrain(hold(SOURCE_FORM)),
+      ).pipe(Effect.forkChild);
+      yield* pass(10);
+      yield* play
+        .expect(Locator.text("Deploy or discard the changes to the source first."))
+        .toHaveCount(2);
+      yield* Fiber.interrupt(edits);
+      yield* pass(10);
+
+      yield* serveSource(testSource({ deploy }));
+      yield* play.click(named("Update"));
+      yield* pass(400);
+      const actions = HtmlLocator.role("group", { name: "Server actions" });
+      yield* play.expect(actions).toHaveText(/^Deploying…/u);
+      const asked = yield* node.bodiesOf(`POST ${unitPath("/actions/deploy")}`);
+      assert.deepStrictEqual(asked, ["{}"]);
+
+      yield* serveSource(
+        testSource({
+          deploy: { ...deploy, state: "done", upToDate: true, finishedAt: deploy.startedAt },
+        }),
+      );
+      yield* node.rename("survival");
+      yield* pass(400);
+      yield* play.expect(toast("survival already has the newest image")).toHaveCount(1);
+      yield* play.expect(named("Update")).toHaveCount(1);
     }),
   );
 });

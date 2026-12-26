@@ -65,7 +65,7 @@ const CATALOG = [
   },
   { id: "status.read", group: "power", label: "View status, usage and addresses", floor: true },
   { id: "power.control", group: "power", label: "Start, stop, restart and resolve alerts" },
-  { id: "power.update", group: "power", label: "Redeploy, update and reinstall" },
+  { id: "power.update", group: "power", label: "Deploy, update and reinstall" },
   // A backup holds the files, so whoever reads or writes them reads or makes it. Undoing or
   // deleting backups is apart: they are what is left when files are lost.
   { id: "files.read", group: "files", label: "View and download files and backups" },

@@ -122,7 +122,6 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "power.start": ["target = power.control"],
   "power.stop": ["target = power.control"],
   "power.restart": ["target = power.control"],
-  "power.redeploy": ["target = power.update"],
   "power.update": ["target = power.update"],
   "power.startNew": ["project = power.control"],
   "alert.update": ["target = power.control"],

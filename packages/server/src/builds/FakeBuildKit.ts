@@ -98,6 +98,9 @@ export const succeeded = (
 export const isBuildKit = (resolved: Resolved) =>
   Option.isSome(buildOf(resolved)) && runsBuildKit(resolved);
 
+export const dockerfileOf = (resolved: Resolved) =>
+  isBuildKit(resolved) ? envOf(resolved, "ALLOCO_DOCKERFILE") : Option.none();
+
 interface Shape {
   readonly setProbe: (probe: Probe) => Effect.Effect<void>;
   readonly probes: Effect.Effect<number>;

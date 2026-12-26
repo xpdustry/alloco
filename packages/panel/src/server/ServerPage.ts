@@ -1,12 +1,14 @@
-import { type Access, Catalog, Ids } from "@alloco/contract";
+import { type Access, Catalog, Ids, type Sources } from "@alloco/contract";
 import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { type Gate, gateOf } from "../account/shared/accessGates.ts";
+import { bothOf, deniedBecause, type Gate, gateOf } from "../account/shared/accessGates.ts";
+import { thenRefetched } from "../account/shared/settingsForm.ts";
 import { GetUnit, ListRecipes } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
@@ -40,18 +42,20 @@ import { RelativeTime } from "../ui/RelativeTime.ts";
 import { SectionNav } from "../ui/SectionNav.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import { StateBadge, StatePill } from "../ui/UnitState.ts";
+import { followUnsaved, SOURCE_FORM } from "../ui/UnsavedForms.ts";
 import { type ShellKind, Viewport } from "../ui/Viewport.ts";
+import { DeployNews } from "../unit-sections/DeployNews.ts";
+import { DeployUnit, GetUnitSource } from "../unit-sections/unitSourceApi.ts";
+import { deployActionOf } from "../unit-sections/unitSourceView.ts";
 import { deleteWords } from "./consequences.ts";
 import { consoleOf } from "./consoleLink.ts";
 import { FreedBudget } from "./FreedBudget.ts";
-import { imageActionOf } from "./imageAction.ts";
 import { Maintenance } from "./Maintenance.ts";
 import { Range, RANGES } from "./metrics.ts";
 import { Overview } from "./Overview.ts";
 import { POWER } from "./power.ts";
-import { PowerSheet } from "./PowerSheet.ts";
+import { type ImageAction, PowerSheet } from "./PowerSheet.ts";
 import { RecipeRunDialog } from "./RecipeRunDialog.ts";
-import { RedeployDialog } from "./RedeployDialog.ts";
 import { restartLabel, RestartNotice, restartReasons, restartWords } from "./restart.ts";
 import { RecipeVerb } from "./runRecipe.ts";
 import { ServerSection } from "./ServerSection.ts";
@@ -66,7 +70,7 @@ const Asking = Schema.Literals([
   "install",
   "update",
   "reinstall",
-  "redeploy",
+  "log",
 ]);
 
 const isRange = Schema.is(Range);
@@ -94,6 +98,11 @@ export const ServerMessage = UiSchema.TaggedEnum({
   ClosedDialog: {},
   SubmittedName: { name: Schema.String, unit: Shown },
   ConfirmedDelete: { unit: Shown },
+  ClickedDeploy: { undo: Schema.Boolean, unit: Shown },
+  SettledDeploy: {},
+  FailedDeploy: { name: Schema.String, problem: Problem },
+  ClickedLog: { buildId: Ids.BuildId },
+  SawUnsaved: { edited: Schema.Boolean },
   SettledPower: {},
   FailedPower: { verb: Verb, problem: Problem },
   SucceededRename: {},
@@ -155,7 +164,6 @@ const checkOf = (unitId: Ids.UnitId) =>
     stop: { action: "power.stop", targets: { unit: unitId } },
     restart: { action: "power.restart", targets: { unit: unitId } },
     update: { action: "power.update", targets: { unit: unitId } },
-    redeploy: { action: "power.redeploy", targets: { unit: unitId } },
     recipe: { action: "recipe.write", targets: {} },
   }) as const satisfies Record<string, Access.Check>;
 
@@ -183,6 +191,10 @@ const ServerModel = Schema.Struct({
   asking: Schema.NullOr(Asking),
   power: Schema.NullOr(Verb),
   edit: Schema.NullOr(Edit),
+  deploying: Schema.Boolean,
+  log: Schema.NullOr(Ids.BuildId),
+  /** Whether the source has edits that a deploy would leave out. */
+  edited: Schema.Boolean,
   problem: Schema.NullOr(Problem),
   range: Range,
   /** What this browser keeps about the console on the overview. */
@@ -202,6 +214,7 @@ interface Place {
   readonly model: ServerModel;
   readonly reasons: Reasons;
   readonly gate: (check: Checked) => Gate;
+  readonly source: Sources.UnitSourceView | null;
 }
 
 const reviewing = (phone: boolean) =>
@@ -300,21 +313,57 @@ const PowerButtons = (h: H, { unit, shown, phone, model, reasons, gate }: Place)
     });
   });
 
-const ImageButton = (h: H, { unit, gate }: Place) => {
-  const image = imageActionOf(unit);
-  return image === null
-    ? null
-    : GatedButton(h, {
-        key: "image",
-        props: {
-          label: image === "update" ? "Update" : "Redeploy",
-          icon: "refresh",
-          size: "toolbar",
-          gate: gate(image),
-          opensDialog: true,
-        },
-        onEmit: { Pressed: () => ServerMessage.AskedFor({ asking: image }) },
-      });
+const DeployLogSheet = Component.lazy("DeployLogSheet", () =>
+  import("../unit-sections/DeployLogSheet.ts").then((module) => module.DeployLogSheet),
+);
+
+const UNSAVED = deniedBecause("Deploy or discard the changes to the source first.");
+
+const imageActionOf = ({ unit, shown, model, gate, source }: Place) => {
+  const deploy = source?.deploy ?? null;
+  const { recipeId, config } = unit;
+  if (recipeId !== null && (config?.process ?? null) !== null) {
+    const action: ImageAction = {
+      label: "Update",
+      icon: "refresh",
+      gate: gate("update"),
+      runs: false,
+      loading: false,
+      opensDialog: true,
+    };
+    return { action, message: ServerMessage.AskedFor({ asking: "update" }) };
+  }
+  const offered = deployActionOf(unit, deploy);
+  if (offered === null) return null;
+  const buildId = offered.runs ? (deploy?.buildId ?? null) : null;
+  const action: ImageAction = {
+    ...offered,
+    gate: !offered.runs && model.edited ? bothOf(gate("update"), UNSAVED) : gate("update"),
+    loading: model.deploying || (offered.runs && buildId === null),
+    opensDialog: buildId !== null,
+  };
+  return {
+    action,
+    message:
+      buildId === null
+        ? ServerMessage.ClickedDeploy({ undo: false, unit: shown })
+        : ServerMessage.ClickedLog({ buildId }),
+  };
+};
+
+const ImageButton = (h: H, place: Place) => {
+  const image = imageActionOf(place);
+  if (image === null) return null;
+  const { runs, ...props } = image.action;
+  return GatedButton(h, {
+    key: "image",
+    props: {
+      ...props,
+      size: "toolbar",
+      ...(runs ? { iconClass: "motion-safe:animate-pulse" } : {}),
+    },
+    onEmit: { Pressed: () => image.message },
+  });
 };
 
 const RangePicker = (h: H, range: Range) =>
@@ -349,8 +398,9 @@ const RangePicker = (h: H, range: Range) =>
 const restartNote = ({ allowed, reason }: Gate) =>
   allowed ? "Restarting interrupts active connections." : (reason ?? "Permission denied.");
 
-const Dialogs = (h: H, { unit, shown, orgId, model, reasons, gate }: Place) => {
-  const image = imageActionOf(unit);
+const Dialogs = (h: H, place: Place) => {
+  const { unit, shown, orgId, model, reasons, gate, source } = place;
+  const image = imageActionOf(place);
   const locked = model.power !== null;
   const words = reasons === null ? null : restartWords(reasons);
   const mayRestart = gate("restart");
@@ -383,13 +433,12 @@ const Dialogs = (h: H, { unit, shown, orgId, model, reasons, gate }: Place) => {
           start: gate("start"),
           stop: gate("stop"),
           restart: mayRestart,
-          update: gate("update"),
-          redeploy: gate("redeploy"),
         },
+        image: image?.action ?? null,
       },
       onEmit: {
         Chosen: ({ verb }) => ServerMessage.ClickedPower({ verb, unit: shown }),
-        AskedImage: () => (image === null ? undefined : ServerMessage.AskedFor({ asking: image })),
+        AskedImage: () => image?.message,
         Closed: () => ServerMessage.ClosedDialog(),
       },
     }),
@@ -439,11 +488,23 @@ const Dialogs = (h: H, { unit, shown, orgId, model, reasons, gate }: Place) => {
         onEmit: closed,
       }),
     ),
-    RedeployDialog(h, {
-      key: "redeploy",
-      props: { open: model.asking === "redeploy", unit },
-      onEmit: closed,
-    }),
+    model.log === null || orgId === null
+      ? null
+      : DeployLogSheet(h, {
+          key: "log",
+          props: {
+            projectId: unit.projectId,
+            orgId,
+            buildId: model.log,
+            open: model.asking === "log",
+            deployOf: unit.id,
+          },
+          fallback: () => h.div.attr("hidden", ""),
+          onEmit: { ...closed, Rebuilt: () => undefined },
+        }),
+    source === null
+      ? null
+      : DeployNews(h, { key: "deploy-news", props: { name: unit.name, view: source } }),
   ];
 };
 
@@ -523,6 +584,15 @@ export const ServerPageNoDeps = Html.component({
       query: CheckAccess,
       args: ({ props }) => ({ checks: Object.values(checkOf(props.unitId)) }),
     },
+    source: {
+      query: GetUnitSource,
+      args: ({ props, queries }) => {
+        const unit = unitOf(queries.unit);
+        return (unit?.config?.process ?? null) === null || unit?.recipeId !== null
+          ? undefined
+          : { params: { unitId: props.unitId } };
+      },
+    },
     recipes: { query: ListRecipes, args: () => ({ query: {} }) },
     volumes: {
       query: ListVolumes,
@@ -537,7 +607,17 @@ export const ServerPageNoDeps = Html.component({
     },
   },
 }).make({
-  init: () => ({ asking: null, power: null, edit: null, problem: null, range: "1h", pin: null }),
+  init: () => ({
+    asking: null,
+    power: null,
+    edit: null,
+    deploying: false,
+    log: null,
+    edited: false,
+    problem: null,
+    range: "1h",
+    pin: null,
+  }),
   update: ($, message) => {
     const power = (verb: Verb, { id: unitId, projectId, name }: Shown) =>
       $.model.power === null
@@ -591,6 +671,35 @@ export const ServerPageNoDeps = Html.component({
               ),
             )
           : $.model,
+      ClickedDeploy: ({ undo, unit: { id: unitId, projectId, name } }) =>
+        $.model.deploying
+          ? $.model
+          : $.evolve({
+              deploying: true,
+              asking: (asking) => (asking === "power" ? null : asking),
+            }).run(
+              DeployUnit.make({
+                unitId,
+                projectId,
+                name,
+                request: Redacted.make(undo ? { undo } : {}),
+              }).pipe(
+                thenRefetched,
+                Command.match({
+                  onSuccess: () => ServerMessage.SettledDeploy(),
+                  onFailure: (error) =>
+                    ServerMessage.FailedDeploy({ name, problem: problemOf(error) }),
+                }),
+              ),
+            ),
+      SettledDeploy: () => $.evolve({ deploying: false }),
+      FailedDeploy: ({ name, problem }) =>
+        $.evolve({ deploying: false }).send(
+          ToastProvider,
+          failureNotice(`Could not deploy ${name}`, problem),
+        ),
+      ClickedLog: ({ buildId }) => $.evolve({ asking: "log", log: buildId }),
+      SawUnsaved: ({ edited }) => $.evolve({ edited }),
       SucceededRename: () =>
         $.evolve({ edit: null, asking: (asking) => (asking === "rename" ? null : asking) }),
       SucceededDelete: ({ name }) =>
@@ -613,6 +722,7 @@ export const ServerPageNoDeps = Html.component({
   },
   subscriptions: ({ props }) => [
     followChoice(pinKey(props.unitId), (value) => ServerMessage.ReadPin({ value })),
+    followUnsaved(SOURCE_FORM, (edited) => ServerMessage.SawUnsaved({ edited })),
   ],
   view: (h, model) => {
     const { queries } = h;
@@ -630,7 +740,16 @@ export const ServerPageNoDeps = Html.component({
     const gate = (check: Checked) => gateOf(queries.access, checks[check]);
     const shown = { id, projectId, name, revision };
     const orgId = project?.organisationId ?? null;
-    const place: Place = { unit, shown, orgId, phone, model, gate, reasons: restartReasons(unit) };
+    const place: Place = {
+      unit,
+      shown,
+      orgId,
+      phone,
+      model,
+      gate,
+      source: retainedQueryValue(queries.source)?.source ?? null,
+      reasons: restartReasons(unit),
+    };
     const { reasons } = place;
     const recipe = retainedQueryValue(queries.recipes)?.recipes.find(
       (each) => each.id === unit.recipeId,
@@ -675,7 +794,10 @@ export const ServerPageNoDeps = Html.component({
           },
           readsBackups: gate("files"),
           onPickRange: (value) => ServerMessage.PickedRange({ value }),
+          deploying: model.deploying,
           onStart: ServerMessage.ClickedPower({ verb: "start", unit: shown }),
+          onUndo: ServerMessage.ClickedDeploy({ undo: true, unit: shown }),
+          onLog: (buildId) => ServerMessage.ClickedLog({ buildId }),
           onAsk: (asking) => ServerMessage.AskedFor({ asking }),
         });
       if (tab === "console") return ConsolePanel(h, { key: "console", props: { unit, search } });
@@ -765,6 +887,8 @@ export const ServerPage = ServerPageNoDeps.pipe(
       DeleteUnit.layerLasting,
       LeavePlace.layer,
       ListVolumes.layerLive,
+      GetUnitSource.layerLive,
+      DeployUnit.layerLasting,
       FileTransfers.layer,
     ).pipe(Layer.provide(ServerClient.layer)),
   ),

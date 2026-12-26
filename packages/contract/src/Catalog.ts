@@ -563,6 +563,9 @@ export const ProcessTmpfs = Schema.Struct({
 });
 export type ProcessTmpfs = typeof ProcessTmpfs.Type;
 
+/** A registry image as asked for: never an image ID or build this node holds. */
+export const ImageName = Text.check(Schema.makeFilter((image: string) => imageClash({ image })));
+
 const imageClash = (process: {
   readonly image?: string | undefined;
   readonly buildId?: Ids.BuildId | null | undefined;

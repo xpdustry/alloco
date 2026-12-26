@@ -22,9 +22,9 @@ import * as MovedValues from "./MovedValues.ts";
 import { makeUnitChangeCommits } from "./UnitChangeCommits.ts";
 import { checkOnly, prepareAll, when, type Ready } from "./UnitChangePlans.ts";
 import { makeUnitCreation } from "./UnitCreation.ts";
+import { makeUnitDeploys } from "./UnitDeploys.ts";
 import * as UnitEdits from "./UnitEdits.ts";
 import { makeUnitRecipeRuns } from "./UnitRecipeRuns.ts";
-import { makeUnitRedeploys } from "./UnitRedeploys.ts";
 import { sealAll, type StoredVariable } from "./UnitSpecs.ts";
 import { UNIT_STEPS } from "./UnitSteps.ts";
 
@@ -61,7 +61,10 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     answer,
   });
   const { runRecipe } = yield* makeUnitRecipeRuns({ workerImage, commitOperation });
-  const { redeploy } = yield* makeUnitRedeploys({ commitOperation });
+  const { deploy, source, cancelDeploy } = yield* makeUnitDeploys({
+    workerImage,
+    commitOperation,
+  });
 
   const applyFresh = Effect.fn("UnitChanges.applyFresh")(function* (
     principal: PrincipalLoader.Principal,
@@ -298,7 +301,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     );
   });
 
-  return { create, update, remove, runRecipe, redeploy };
+  return { create, update, remove, runRecipe, deploy, source, cancelDeploy };
 });
 
 export const layer = (options: Options) => Layer.effect(UnitChanges, make(options));

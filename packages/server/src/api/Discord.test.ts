@@ -733,7 +733,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
       "are sent only once asked for, from then on",
       withSeed(function* ({ send, cookie, first }, { org }) {
         const integration = yield* connect(send, cookie, org);
-        const filed = (verb: "unit.start" | "unit.stop" | "unit.redeploy", at: number) =>
+        const filed = (verb: "unit.start" | "unit.stop" | "unit.deploy", at: number) =>
           TestStore.write(
             appendHistory({ unitId: first.id, actor: "system", verb, detail: {}, at }),
           );
@@ -751,7 +751,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         yield* pass;
         assert.deepStrictEqual(yield* seen, []);
         yield* filed("unit.stop", 2);
-        yield* filed("unit.redeploy", 3);
+        yield* filed("unit.deploy", 3);
         yield* filed("unit.start", 4);
         yield* pass;
         yield* pass;
@@ -761,7 +761,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         // History holds what was asked: the words say so, not that it happened.
         assert.include(textOf(activity), "stopping");
         assert.include(textOf(activity), "starting");
-        assert.notInclude(textOf(activity), "redeploy requested");
+        assert.notInclude(textOf(activity), "deployed");
       }),
     );
 
@@ -772,24 +772,24 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
           discord: { startsAndStops: true },
         });
         const fake = yield* FakeDiscord;
-        const filed = (verb: "unit.start" | "unit.redeploy") =>
+        const filed = (verb: "unit.start" | "unit.deploy") =>
           TestStore.write(
             appendHistory({ unitId: first.id, actor: "system", verb, detail: {}, at: 1 }),
           );
-        // The start cannot go out yet: the cursor stays before the redeploy.
+        // The start cannot go out yet: the cursor stays before the deploy.
         yield* fake.script({ status: 503 });
         yield* filed("unit.start");
-        yield* filed("unit.redeploy");
+        yield* filed("unit.deploy");
         yield* pass;
         yield* change(send, cookie, org, integration.id, { discord: { deploys: true } });
         yield* TestClock.adjust("1 minute");
         yield* pass;
         assert.strictEqual((yield* seen).length, 1);
-        yield* filed("unit.redeploy");
+        yield* filed("unit.deploy");
         yield* pass;
         const last = (yield* seen).at(-1);
         assert.strictEqual((yield* seen).length, 2);
-        assert.include(textOf(last), "redeploy requested");
+        assert.include(textOf(last), "deployed");
         assert.notInclude(textOf(last), "starting");
       }),
     );
@@ -801,7 +801,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
           discord: { startsAndStops: true },
         });
         const fake = yield* FakeDiscord;
-        const filed = (verb: "unit.start" | "unit.redeploy") =>
+        const filed = (verb: "unit.start" | "unit.deploy") =>
           TestStore.write(
             appendHistory({ unitId: first.id, actor: "system", verb, detail: {}, at: 1 }),
           );
@@ -810,7 +810,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/discord/Delivery", (it
         yield* filed("unit.start");
         const sending = yield* Effect.forkChild(pass);
         yield* sentCount(1);
-        yield* filed("unit.redeploy");
+        yield* filed("unit.deploy");
         yield* change(send, cookie, org, integration.id, { discord: { deploys: true } });
         held.resolve();
         yield* Fiber.join(sending);

@@ -9,18 +9,27 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Command, Subscription } from "effect/ui";
 
+/** The form for a server's source, whose unsaved changes a deploy would leave out. */
+export const SOURCE_FORM = "Source";
+
 export const FormOrder = Schema.Literals(["freeze", "save", "discard"]);
 export type FormOrder = typeof FormOrder.Type;
 
 export const UnsavedState = Schema.Struct({
   /** In the order they became dirty. */
-  forms: Schema.Array(Schema.Struct({ name: Schema.String, blocked: Schema.Boolean })),
+  forms: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      verb: Schema.NullOr(Schema.String),
+      blocked: Schema.Boolean,
+    }),
+  ),
   saving: Schema.Boolean,
 });
 export type UnsavedState = typeof UnsavedState.Type;
 
 interface State {
-  readonly dirty: ReadonlyArray<string>;
+  readonly dirty: ReadonlyArray<{ readonly name: string; readonly verb: string | null }>;
   readonly blocked: ReadonlyArray<string>;
   readonly turns: ReadonlyArray<string>;
 }
@@ -29,7 +38,7 @@ const without = (names: ReadonlyArray<string>, name: string) =>
   names.filter((each) => each !== name);
 
 const stateOf = ({ dirty, blocked, turns }: State): UnsavedState => ({
-  forms: dirty.map((name) => ({ name, blocked: blocked.includes(name) })),
+  forms: dirty.map((form) => ({ ...form, blocked: blocked.includes(form.name) })),
   saving: turns.length > 0,
 });
 
@@ -42,7 +51,7 @@ export class UnsavedForms extends Context.Service<
   {
     readonly changes: Stream.Stream<UnsavedState>;
     /** While subscribed, the form has unsaved changes and follows what the pill asks. */
-    readonly hold: (name: string) => Stream.Stream<FormOrder>;
+    readonly hold: (name: string, verb?: string | null) => Stream.Stream<FormOrder>;
     /** While subscribed, the form cannot be saved. */
     readonly block: (name: string) => Stream.Stream<never>;
     readonly save: (names: ReadonlyArray<string> | null) => Effect.Effect<void>;
@@ -93,19 +102,21 @@ export class UnsavedForms extends Context.Service<
       return UnsavedForms.of({
         changes: Stream.map(SubscriptionRef.changes(state), stateOf),
         settle,
-        hold: (name) =>
+        hold: (name, verb = null) =>
           Stream.callback<FormOrder>((queue) =>
             Effect.acquireRelease(
               Effect.suspend(() => {
                 orders.set(name, queue);
-                return patch(({ dirty }) => ({ dirty: [...without(dirty, name), name] }));
+                return patch(({ dirty }) => ({
+                  dirty: [...dirty.filter((form) => form.name !== name), { name, verb }],
+                }));
               }),
               () =>
                 Effect.suspend(() => {
                   orders.delete(name);
-                  return patch(({ dirty }) => ({ dirty: without(dirty, name) })).pipe(
-                    Effect.andThen(settle(name)),
-                  );
+                  return patch(({ dirty }) => ({
+                    dirty: dirty.filter((form) => form.name !== name),
+                  })).pipe(Effect.andThen(settle(name)));
                 }),
             ),
           ),
@@ -119,7 +130,9 @@ export class UnsavedForms extends Context.Service<
         save: Effect.fn("UnsavedForms.save")(function* (names) {
           const first = yield* SubscriptionRef.modifyEffect(state, (current) => {
             const { dirty, turns } = current;
-            const added = (names ?? dirty).filter((name) => !turns.includes(name));
+            const added = (names ?? dirty.map(({ name }) => name)).filter(
+              (name) => !turns.includes(name),
+            );
             return Effect.forEach(added, (name) => give(name, "freeze"), {
               concurrency: 1,
               discard: true,
@@ -146,16 +159,19 @@ export class UnsavedForms extends Context.Service<
 /** Hands a form's unsaved changes to the pill while it has some. */
 export const holdUnsaved = <M>(options: {
   readonly name: string;
+  readonly verb?: string;
   readonly dirty: boolean;
   readonly blocked: boolean;
   readonly onOrder: (order: FormOrder) => M;
 }) => {
-  const { name, dirty, blocked, onOrder } = options;
+  const { name, verb, dirty, blocked, onOrder } = options;
   return [
     dirty &&
       Subscription.make(
         "unsaved",
-        Stream.unwrap(Effect.map(UnsavedForms, ({ hold }) => hold(name))).pipe(Stream.map(onOrder)),
+        Stream.unwrap(Effect.map(UnsavedForms, ({ hold }) => hold(name, verb))).pipe(
+          Stream.map(onOrder),
+        ),
       ),
     dirty &&
       blocked &&
@@ -165,6 +181,16 @@ export const holdUnsaved = <M>(options: {
       ),
   ];
 };
+
+export const followUnsaved = <M>(name: string, message: (edited: boolean) => M) =>
+  Subscription.make(
+    `unsaved-${name}`,
+    Stream.unwrap(Effect.map(UnsavedForms, ({ changes }) => changes)).pipe(
+      Stream.map(({ forms }) => forms.some((form) => form.name === name)),
+      Stream.changes,
+      Stream.map(message),
+    ),
+  );
 
 /** Saves the named forms after any already on their way, or every form without names. */
 export class SaveUnsaved extends Command.Service<SaveUnsaved>()("panel/SaveUnsaved", {

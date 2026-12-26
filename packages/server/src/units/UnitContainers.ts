@@ -10,7 +10,7 @@ import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
 import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { EngineConflict, type EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
-import type { RegistryAuth } from "@alloco/runtime/engine/EngineTypes.ts";
+import type { ImageInspect, RegistryAuth } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { holdingOf } from "@alloco/runtime/engine/UnitContainer.ts";
 import type { HostFsError, SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
@@ -22,6 +22,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import * as BuildRows from "#builds/BuildRows.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Registries } from "#catalog/Registries.ts";
 import type { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
@@ -36,6 +37,7 @@ import * as ContainerSpec from "./ContainerSpec.ts";
 import * as ImageUser from "./ImageUser.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import { ImageUnresolved } from "./UnitErrors.ts";
+import * as UnitSources from "./UnitSources.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
 const IMAGE_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
@@ -48,6 +50,8 @@ export const writeDesired = Effect.fn("UnitContainers.writeDesired")(function* (
   readonly imageDigest: string;
   readonly spec: ContainerSpec.UnitSpec;
   readonly specId: Ids.SpecId;
+  readonly followsBuild?: boolean;
+  readonly deploy?: Ids.OperationId;
   readonly now: number;
 }) {
   const sql = yield* WriteSql;
@@ -66,6 +70,15 @@ export const writeDesired = Effect.fn("UnitContainers.writeDesired")(function* (
     SELECT id FROM effective_spec WHERE unit_id = ${input.unitId} AND hash = ${hash}
   `.pipe(Rows.one(IdRow));
   yield* sql`UPDATE unit SET desired_spec_id = ${row.id} WHERE id = ${input.unitId}`;
+  yield* UnitSources.record({
+    unitId: input.unitId,
+    recipeRevisionId: input.recipeRevisionId,
+    image: input.spec.image,
+    imageDigest: input.imageDigest,
+    followsBuild: input.followsBuild === true,
+    deploy: input.deploy ?? null,
+    now: input.now,
+  });
 });
 
 interface Shape {
@@ -79,6 +92,11 @@ interface Shape {
     project: Ids.ProjectId,
     image: string,
   ) => Effect.Effect<string, EngineFailure | ImageUnresolved | StoreFailure>;
+  /** Pulls the image `pin` answered if this node no longer has it. A built image cannot be pulled. */
+  readonly ensure: (
+    project: Ids.ProjectId,
+    imageDigest: string,
+  ) => Effect.Effect<ImageInspect, EngineFailure | ImageUnresolved | StoreFailure>;
   /** Resolves the pinned image's non-root `USER`, using a contained worker for named users/groups. */
   readonly userOf: (
     context: StepDefinitions.StepContext,
@@ -150,6 +168,12 @@ const make = Effect.gen(function* () {
     return pinned;
   });
 
+  const ensure: Shape["ensure"] = Effect.fn("UnitContainers.ensure")(function* (project, digest) {
+    if (BuildRows.isBuiltDigest(digest)) return yield* engine.inspectImage(digest);
+    const auth = yield* registries.authFor(project, digest);
+    return yield* atRegistry(digest, present(digest, auth));
+  });
+
   const applyLimits: Shape["applyLimits"] = Effect.fn("UnitContainers.applyLimits")(
     function* (unitId) {
       const runtime = yield* runtimeOf(unitId);
@@ -191,7 +215,7 @@ const make = Effect.gen(function* () {
       ImageUser.resolveImageUser(context, engine, image, workerImage, auth),
     );
 
-  return UnitContainers.of({ pin, userOf, applyLimits, discard });
+  return UnitContainers.of({ pin, ensure, userOf, applyLimits, discard });
 });
 
 export const layer = Layer.effect(UnitContainers, make);

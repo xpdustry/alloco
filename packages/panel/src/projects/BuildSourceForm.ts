@@ -1,4 +1,4 @@
-import { Builds, Ids } from "@alloco/contract";
+import { Builds, type Gateway, Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -21,11 +21,13 @@ import {
   buildCreateOf,
   BuildSourceDraft,
   buildSourceProblems,
+  dockerfileLabel,
   EMPTY_BUILD_SOURCE,
   isBuildable,
   isBuildSourceEdited,
   recentRepositories,
   repositoryLabel,
+  SavedBuildSource,
 } from "./buildSourceView.ts";
 
 const TextFieldName = Schema.Literals(["repository", "ref", "context", "dockerfile"]);
@@ -46,9 +48,12 @@ export const BuildSourceMessage = UiSchema.TaggedEnum({
   ReceivedProblem: {},
 });
 
+const BuildCreate = Schema.Redacted(Schema.toType(Builds.BuildCreate));
+
 export const BuildSourceEvents = UiSchema.TaggedEnum({
-  Edited: { edited: Schema.Boolean, ready: Schema.Boolean },
-  Submitted: { build: Schema.Redacted(Schema.toType(Builds.BuildCreate)) },
+  /** Without a build while something in the form stops it. */
+  Edited: { edited: Schema.Boolean, build: Schema.NullOr(BuildCreate) },
+  Submitted: { build: BuildCreate },
 });
 
 const ProblemNotice = Html.ref("BuildSourceProblem", "div");
@@ -58,6 +63,90 @@ const REFUSED: ReadonlySet<number | null> = new Set([401, 403, 404]);
 const isRefused = (cause: unknown) => REFUSED.has(problemOf(cause).status);
 const isIntegrationId = Schema.is(Ids.IntegrationId);
 
+const argsSummary = ({ args }: BuildSourceDraft) => {
+  const named = args.filter(({ name }) => name.trim() !== "").length;
+  return named === 0 ? "Build arguments" : `${named} build argument${named === 1 ? "" : "s"}`;
+};
+
+const RecentMenu = (
+  h: Html.H<typeof BuildSourceMessage.Type>,
+  recent: ReadonlyArray<Builds.Build>,
+  current: string,
+) => {
+  const repositories = recentRepositories(recent);
+  return repositories.length === 0
+    ? null
+    : h.div
+        .key("recent")
+        .class("justify-self-start sm:col-span-2")
+        .children(
+          Menu(h, {
+            key: "recent",
+            props: {
+              label: "Recent repositories",
+              look: buttonLook({ variant: "outline", size: "toolbar" }),
+              align: "start",
+              entries: repositories.map(({ repository }) => ({
+                value: repository,
+                label: repositoryLabel(repository),
+                ...(repository === current ? { current: true } : {}),
+              })),
+            },
+            onEmit: {
+              Picked: ({ value }) => {
+                const build = repositories.find(({ repository }) => repository === value);
+                return build === undefined
+                  ? undefined
+                  : BuildSourceMessage.PickedRecent({
+                      repository: build.repository,
+                      ref: build.ref,
+                      context: build.context,
+                      dockerfile: build.dockerfile,
+                      integrationId: build.integrationId,
+                    });
+              },
+            },
+            slots: { trigger: ["Recent repositories", Icon(h, "chevronDown", "size-4")] },
+          }),
+        );
+};
+
+const AccessField = (
+  h: Html.H<typeof BuildSourceMessage.Type>,
+  options: {
+    readonly accounts: ReadonlyArray<Pick<Gateway.Integration, "id" | "name" | "address">>;
+    readonly picked: Ids.IntegrationId | null;
+    readonly missing: boolean;
+    readonly disabled: boolean;
+  },
+) => {
+  const { accounts, picked, missing, disabled } = options;
+  return SelectField(h, {
+    key: "integration",
+    props: {
+      labelLook: "plain",
+      label: "Access",
+      value: missing ? null : (picked ?? NO_INTEGRATION),
+      placeholder: "Choose access",
+      disabled,
+      ...(missing ? { hint: "Choose an available Git integration." } : {}),
+      options: [
+        { value: NO_INTEGRATION, label: "Public repository" },
+        ...accounts.map(({ id, name, address }) => ({
+          value: id,
+          label: `${name} (${address})`,
+        })),
+      ],
+    },
+    onEmit: {
+      Picked: ({ value }) =>
+        BuildSourceMessage.PickedIntegration({
+          integrationId: isIntegrationId(value) ? value : null,
+        }),
+    },
+  });
+};
+
 export const BuildSourceForm = Html.component({
   name: "BuildSourceForm",
   props: Schema.Struct({
@@ -66,9 +155,13 @@ export const BuildSourceForm = Html.component({
     recent: Schema.Array(Schema.toType(Builds.Build)),
     pending: Schema.Boolean,
     problem: Schema.NullOr(Problem),
+    /** The source to start from. The caller then has the form around the fields and submits it. */
+    saved: Schema.optionalKey(SavedBuildSource),
   }),
   model: Schema.Struct({
     draft: BuildSourceDraft,
+    /** What the draft started from. A saved source that arrives later is another one to start from. */
+    saved: Schema.NullOr(SavedBuildSource),
     advanced: Schema.Boolean,
   }),
   message: BuildSourceMessage,
@@ -80,16 +173,24 @@ export const BuildSourceForm = Html.component({
     },
   },
 }).make({
-  init: () => ({ draft: EMPTY_BUILD_SOURCE, advanced: false }),
+  init: ({ props: { saved = null } }) => ({
+    draft: saved?.draft ?? EMPTY_BUILD_SOURCE,
+    saved,
+    advanced: false,
+  }),
   onPropsChange: ({ problem }, previous) =>
     problem !== null && previous.problem === null
       ? BuildSourceMessage.ReceivedProblem()
       : undefined,
   update: ($, message) => {
     const edit = (fields: Partial<BuildSourceDraft>) => {
+      const { saved } = $.model;
       const draft = { ...$.model.draft, ...fields };
       return $.evolve({ draft }).emit(
-        BuildSourceEvents.Edited({ edited: isBuildSourceEdited(draft), ready: isBuildable(draft) }),
+        BuildSourceEvents.Edited({
+          edited: isBuildSourceEdited(draft, saved?.draft),
+          build: isBuildable(draft) ? Redacted.make(buildCreateOf(draft, saved)) : null,
+        }),
       );
     };
     return BuildSourceMessage.match(message, {
@@ -114,7 +215,7 @@ export const BuildSourceForm = Html.component({
       },
     });
   },
-  view: (h, { draft, advanced }) => {
+  view: (h, { draft, advanced, saved }) => {
     const { formId, recent, pending, problem } = h.props;
     const problems = buildSourceProblems(draft);
     const integrations = h.queries.integrations;
@@ -123,56 +224,23 @@ export const BuildSourceForm = Html.component({
     const missing =
       draft.integrationId !== null && !accounts.some(({ id }) => id === draft.integrationId);
     const showAccess = accounts.length > 0 || missing;
-    const repositories = recentRepositories(recent);
     const text = (field: typeof TextFieldName.Type) => ({
       mono: true,
       value: draft[field],
       disabled: pending,
       onUpdate: (value: string) => BuildSourceMessage.UpdatedText({ field, value }),
     });
-    const path = `${draft.context.trim().replace(/\/$/u, "") || "."}/${draft.dockerfile.trim() || "Dockerfile"}`;
-    const named = draft.args.filter(({ name }) => name.trim() !== "").length;
-    return h.form
-      .id(formId)
+    const frame =
+      saved === null
+        ? h.form
+            .id(formId)
+            .on("submit", BuildSourceMessage.SubmittedForm(), { preventDefault: true })
+        : h.div.id(formId);
+    return frame
       .class("grid min-w-0 gap-4 sm:grid-cols-2")
       .attrs({ autocapitalize: "none", autocorrect: "off" })
-      .on("submit", BuildSourceMessage.SubmittedForm(), { preventDefault: true })
       .children(
-        repositories.length === 0
-          ? null
-          : h.div
-              .key("recent")
-              .class("justify-self-start sm:col-span-2")
-              .children(
-                Menu(h, {
-                  key: "recent",
-                  props: {
-                    label: "Recent repositories",
-                    look: buttonLook({ variant: "outline", size: "toolbar" }),
-                    align: "start",
-                    entries: repositories.map(({ repository }) => ({
-                      value: repository,
-                      label: repositoryLabel(repository),
-                      ...(repository === draft.repository ? { current: true } : {}),
-                    })),
-                  },
-                  onEmit: {
-                    Picked: ({ value }) => {
-                      const build = repositories.find(({ repository }) => repository === value);
-                      return build === undefined
-                        ? undefined
-                        : BuildSourceMessage.PickedRecent({
-                            repository: build.repository,
-                            ref: build.ref,
-                            context: build.context,
-                            dockerfile: build.dockerfile,
-                            integrationId: build.integrationId,
-                          });
-                    },
-                  },
-                  slots: { trigger: ["Recent repositories", Icon(h, "chevronDown", "size-4")] },
-                }),
-              ),
+        RecentMenu(h, recent, draft.repository),
         UnitTextField(h, {
           key: "repository",
           className: "sm:col-span-2",
@@ -191,30 +259,7 @@ export const BuildSourceForm = Html.component({
           ...text("ref"),
         }),
         showAccess
-          ? SelectField(h, {
-              key: "integration",
-              props: {
-                labelLook: "plain",
-                label: "Access",
-                value: missing ? null : (draft.integrationId ?? NO_INTEGRATION),
-                placeholder: "Choose access",
-                disabled: pending,
-                ...(missing ? { hint: "Choose an available Git integration." } : {}),
-                options: [
-                  { value: NO_INTEGRATION, label: "Public repository" },
-                  ...accounts.map(({ id, name, address }) => ({
-                    value: id,
-                    label: `${name} (${address})`,
-                  })),
-                ],
-              },
-              onEmit: {
-                Picked: ({ value }) =>
-                  BuildSourceMessage.PickedIntegration({
-                    integrationId: isIntegrationId(value) ? value : null,
-                  }),
-              },
-            })
+          ? AccessField(h, { accounts, picked: draft.integrationId, missing, disabled: pending })
           : null,
         AsyncResult.isFailure(integrations) &&
           retainedQueryValue(integrations) === null &&
@@ -229,42 +274,42 @@ export const BuildSourceForm = Html.component({
                 }),
               )
           : null,
-        Advanced(h, {
-          key: "advanced",
-          className: "sm:col-span-2",
-          summary: named === 0 ? path : `${path}, ${named} argument${named === 1 ? "" : "s"}`,
-          open: advanced,
-          invalid:
-            problems.context !== null ||
-            problems.dockerfile !== null ||
-            problems.args.some((each) => each !== null),
-          onToggle: (open) => BuildSourceMessage.ToggledAdvanced({ open }),
-          children: [
-            UnitTextField(h, {
-              key: "context",
-              className: "sm:col-span-3",
-              label: "Context",
-              placeholder: ".",
-              hint: "Use the repository root (.) to include Git history and tags.",
-              error: problems.context,
-              ...text("context"),
-            }),
-            UnitTextField(h, {
-              key: "dockerfile",
-              className: "sm:col-span-3",
-              label: "Dockerfile",
-              placeholder: "Dockerfile",
-              hint: "Relative to the context directory.",
-              error: problems.dockerfile,
-              ...text("dockerfile"),
-            }),
-            BuildArgsEditor(h, {
-              key: "args",
-              props: { args: draft.args, disabled: pending },
-              onEmit: { Changed: ({ args }) => BuildSourceMessage.ChangedArgs({ args }) },
-            }),
-          ],
+        UnitTextField(h, {
+          key: "context",
+          label: "Build folder",
+          placeholder: "Whole repository",
+          hint: "The part of the repository that Docker gets, its build context. Leave it empty for the whole repository.",
+          error: problems.context,
+          ...text("context"),
         }),
+        UnitTextField(h, {
+          key: "dockerfile",
+          label: "Dockerfile",
+          placeholder: "Dockerfile",
+          hint: `Builds ${dockerfileLabel(draft)}. The path starts in the build folder.`,
+          error: problems.dockerfile,
+          ...text("dockerfile"),
+        }),
+        saved?.knowsArgs === false
+          ? h.p
+              .key("args-unread")
+              .class("text-xs text-muted-foreground sm:col-span-2")
+              .children("The build arguments could not be read. A deploy keeps them as they are.")
+          : Advanced(h, {
+              key: "advanced",
+              className: "sm:col-span-2",
+              summary: argsSummary(draft),
+              open: advanced,
+              invalid: problems.args.some((each) => each !== null),
+              onToggle: (open) => BuildSourceMessage.ToggledAdvanced({ open }),
+              children: [
+                BuildArgsEditor(h, {
+                  key: "args",
+                  props: { args: draft.args, disabled: pending },
+                  onEmit: { Changed: ({ args }) => BuildSourceMessage.ChangedArgs({ args }) },
+                }),
+              ],
+            }),
         problem === null
           ? null
           : h.div

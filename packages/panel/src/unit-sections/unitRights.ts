@@ -30,11 +30,6 @@ export const onUnitScope = <const Action extends Access.Action>(
   actions: ReadonlyArray<Action>,
 ) => actions.map((action) => ({ action, targets: { scope: `unit:${unit}` as const } }));
 
-export const onProject = <const Action extends Access.Action>(
-  project: Ids.ProjectId,
-  actions: ReadonlyArray<Action>,
-) => actions.map((action) => ({ action, targets: { project } }));
-
 const rightIn = (decision: Access.CapabilityDecision | undefined): Right => {
   if (decision === undefined) return { allowed: false, missing: null };
   if (decision.status === "allow") return { allowed: true, missing: null };

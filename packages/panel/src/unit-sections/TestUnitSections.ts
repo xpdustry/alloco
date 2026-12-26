@@ -1,4 +1,4 @@
-import { Access, Catalog, Gateway, Ids, Runtime } from "@alloco/contract";
+import { Access, Catalog, Gateway, Ids, Runtime, Sources } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -88,6 +88,30 @@ export const allowEverything = replyJson({
   })),
 });
 
+export const testSource = (rest: Partial<Sources.UnitSourceView> = {}): Sources.UnitSourceView => ({
+  source: { kind: "image", image: testProcess.image },
+  current: {
+    image: testProcess.image,
+    imageDigest: testProcess.imageDigest,
+    buildId: null,
+    ref: null,
+    commit: null,
+    deployedAt: AT,
+  },
+  running: null,
+  previous: null,
+  deploy: null,
+  ...rest,
+});
+
+export const serveSource = Effect.fn("serveSource")(function* (source: Sources.UnitSourceView) {
+  const { answer } = yield* TestNode;
+  yield* answer(
+    `GET ${UNIT}/source`,
+    replyWith(Sources.UnitSourceSnapshot, { cursor: "boot:1", source }),
+  );
+});
+
 export const serveUnit = Effect.fn("serveUnit")(function* (unit: Catalog.Unit) {
   const { answer } = yield* TestNode;
   yield* answer(`GET ${UNIT}`, replyWith(Catalog.UnitSnapshot, { cursor: "boot:1", unit }));
@@ -100,6 +124,7 @@ export const serveUnit = Effect.fn("serveUnit")(function* (unit: Catalog.Unit) {
     replyWith(Catalog.ProjectSnapshot, { cursor: "boot:1", project: testProject }),
   );
   yield* answer("POST /v1/checks", allowEverything);
+  yield* serveSource(testSource());
 });
 
 export const testPort = (rest: Partial<Catalog.UnitPort> = {}): Catalog.UnitPort => ({

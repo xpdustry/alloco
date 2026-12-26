@@ -7,9 +7,12 @@ export const UNIT = {
   limits: "lifecycle.unit.limits",
   repin: "lifecycle.unit.repin",
   repinned: "lifecycle.unit.repinned",
+  deploy: "lifecycle.unit.deploy",
   delete: "lifecycle.unit.delete",
   restart: "lifecycle.unit.restart",
 } as const;
+
+export const DEPLOY_KIND = "unit.deploy";
 
 export const RECIPE = {
   check: "lifecycle.recipe.check",
@@ -42,6 +45,7 @@ export const FILES = {
 } as const;
 
 export const BUILD = {
+  turn: "build.turn",
   prepare: "build.prepare",
   fetch: "build.fetch",
   build: "build.buildkit",

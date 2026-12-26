@@ -239,7 +239,7 @@ export const edges = ReadSql.use((sql) =>
   ),
 );
 
-const CONTAINED: ReadonlySet<string> = new Set(["starting", "running", "stopping"]);
+export const CONTAINED: ReadonlySet<string> = new Set(["starting", "running", "stopping"]);
 
 const IN_SYNC: UnitConfig.Difference = { reasons: [], notes: [] };
 

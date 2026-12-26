@@ -50,6 +50,9 @@ export const BuildArgsEditor = Html.component({
           args: args.map((arg) => (arg.id === id ? { ...arg, ...fields } : arg)),
         }),
       );
+    /** A secret kept by the node goes with its name, so a renamed one needs its value again. */
+    const redefine = (id: number, fields: Partial<BuildArgDraft>) =>
+      change(id, { ...fields, kept: false });
     return BuildArgsMessage.match(message, {
       ClickedAdd: () => {
         if (isFull(args)) return $.model;
@@ -64,9 +67,9 @@ export const BuildArgsEditor = Html.component({
           focus(next === undefined ? AddArg : RemoveArg.at(`${next.id}`)),
         );
       },
-      UpdatedName: ({ id, name }) => change(id, { name }),
+      UpdatedName: ({ id, name }) => redefine(id, { name }),
       UpdatedValue: ({ id, value }) => change(id, { value }),
-      ToggledSecret: ({ id, secret }) => change(id, { secret }),
+      ToggledSecret: ({ id, secret }) => redefine(id, { secret }),
     });
   },
   view: (h) => {
@@ -112,6 +115,7 @@ export const BuildArgsEditor = Html.component({
                         subject: Str.isEmpty(name) ? "secret" : name,
                         autocomplete: "new-password",
                         value: Redacted.value(arg.value),
+                        placeholder: arg.kept ? "Unchanged" : undefined,
                         disabled,
                       },
                       onEmit: { Updated: ({ value }) => setValue(value) },

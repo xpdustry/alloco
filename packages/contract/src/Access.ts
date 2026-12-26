@@ -171,7 +171,6 @@ export const Action = Schema.Literals([
   "power.start",
   "power.stop",
   "power.restart",
-  "power.redeploy",
   "power.update",
   "power.startNew",
   "alert.update",

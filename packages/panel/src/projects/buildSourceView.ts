@@ -1,4 +1,5 @@
-import { Builds, Ids } from "@alloco/contract";
+import { Builds, Ids, type Sources } from "@alloco/contract";
+import * as Equal from "effect/Equal";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
@@ -31,8 +32,11 @@ export const shortCommit = (commit: string) => commit.slice(0, 7);
 export const buildLabel = ({ repository, ref, commit }: Build) =>
   `${repositoryLabel(repository)} @ ${ref}${commit === null ? "" : ` (${shortCommit(commit)})`}`;
 
-export const dockerfileLabel = ({ context, dockerfile }: Pick<Build, "context" | "dockerfile">) =>
-  context === "." || context === "" ? dockerfile : `${context.replace(/\/$/u, "")}/${dockerfile}`;
+export const dockerfileLabel = ({ context, dockerfile }: Pick<Build, "context" | "dockerfile">) => {
+  const folder = context.trim().replace(/^\.\/|\/$/gu, "");
+  const file = dockerfile.trim() || "Dockerfile";
+  return folder === "." || folder === "" ? file : `${folder}/${file}`;
+};
 
 const REASON = /^(?:#\d+ (?:\d+(?:\.\d+)? )?)?ERROR: (.+)/iu;
 
@@ -73,6 +77,8 @@ export const BuildArgDraft = Schema.Struct({
   name: Schema.String,
   value: Schema.Redacted(Schema.String),
   secret: Schema.Boolean,
+  /** The node keeps this secret's value, which it never tells. */
+  kept: Schema.Boolean,
 });
 export type BuildArgDraft = typeof BuildArgDraft.Type;
 
@@ -95,6 +101,35 @@ export const EMPTY_BUILD_SOURCE: BuildSourceDraft = {
   args: [],
 };
 
+/** The source a server follows, as the form starts from it. */
+export const SavedBuildSource = Schema.Struct({
+  draft: BuildSourceDraft,
+  /** False when the arguments could not be read. They then stay as they are. */
+  knowsArgs: Schema.Boolean,
+});
+export type SavedBuildSource = typeof SavedBuildSource.Type;
+
+export const savedBuildSource = (
+  source: Sources.GitSource,
+  args: Build["args"] | null,
+): SavedBuildSource => ({
+  draft: {
+    repository: source.repository,
+    ref: source.ref,
+    context: source.context === "." ? "" : source.context,
+    dockerfile: source.dockerfile === "Dockerfile" ? "" : source.dockerfile,
+    integrationId: source.integrationId,
+    args: Object.entries(args ?? {}).map(([name, { value, secret }], index) => ({
+      id: index + 1,
+      name,
+      value: Redacted.make(value ?? ""),
+      secret,
+      kept: secret,
+    })),
+  },
+  knowsArgs: args !== null,
+});
+
 export const addBuildArg = (args: ReadonlyArray<BuildArgDraft>): ReadonlyArray<BuildArgDraft> => [
   ...args,
   {
@@ -102,6 +137,7 @@ export const addBuildArg = (args: ReadonlyArray<BuildArgDraft>): ReadonlyArray<B
     name: "",
     value: Redacted.make(""),
     secret: false,
+    kept: false,
   },
 ];
 
@@ -134,7 +170,7 @@ const argProblem = (
     };
   if (earlier.some((other) => other.name.trim() === name))
     return { field: "name", message: "An argument with this name already exists." };
-  if (arg.secret && value === "")
+  if (arg.secret && !arg.kept && value === "")
     return { field: "value", message: "Enter a value for this secret." };
   return isArgValue(value)
     ? null
@@ -186,34 +222,45 @@ export const isBuildable = (draft: BuildSourceDraft) => {
   );
 };
 
-export const isBuildSourceEdited = (draft: BuildSourceDraft) =>
-  draft.repository !== EMPTY_BUILD_SOURCE.repository ||
-  draft.ref !== EMPTY_BUILD_SOURCE.ref ||
-  draft.context !== "" ||
-  draft.dockerfile !== "" ||
-  draft.integrationId !== null ||
-  !draft.args.every(isBlankArg);
+const withoutBlankArgs = (draft: BuildSourceDraft) => ({
+  ...draft,
+  args: draft.args.filter((arg) => !isBlankArg(arg)),
+});
 
-export const buildCreateOf = (draft: BuildSourceDraft): Builds.BuildCreate => {
-  const context = draft.context.trim();
-  const dockerfile = draft.dockerfile.trim();
-  const args = draft.args.filter((arg) => !isBlankArg(arg));
+export const isBuildSourceEdited = (draft: BuildSourceDraft, saved = EMPTY_BUILD_SOURCE) =>
+  !Equal.equals(withoutBlankArgs(draft), withoutBlankArgs(saved));
+
+/** The arguments to send: what differs from the ones kept, with `null` for each one removed. */
+const changedArgs = (
+  args: ReadonlyArray<BuildArgDraft>,
+  kept: ReadonlyArray<BuildArgDraft>,
+): Builds.BuildCreate["args"] => {
+  const names = new Set(args.map(({ name }) => name.trim()));
+  const changed = args.filter((arg) => !kept.some((each) => Equal.equals(each, arg)));
+  const removed = kept.filter(({ name }) => !names.has(name));
+  return changed.length + removed.length === 0
+    ? undefined
+    : Object.fromEntries([
+        ...removed.map(({ name }) => [name, null] as const),
+        ...changed.map(
+          ({ name, value, secret }) =>
+            [name.trim(), { value: Redacted.value(value), ...(secret ? { secret } : {}) }] as const,
+        ),
+      ]);
+};
+
+export const buildCreateOf = (
+  draft: BuildSourceDraft,
+  saved: SavedBuildSource | null = null,
+): Builds.BuildCreate => {
+  const args = changedArgs(withoutBlankArgs(draft).args, saved?.draft.args ?? []);
   return {
     repository: draft.repository.trim(),
     ref: draft.ref.trim(),
-    ...(context === "" ? {} : { context }),
-    ...(dockerfile === "" ? {} : { dockerfile }),
+    context: draft.context.trim() || ".",
+    dockerfile: draft.dockerfile.trim() || "Dockerfile",
     ...(draft.integrationId === null ? {} : { integrationId: draft.integrationId }),
-    ...(args.length === 0
-      ? {}
-      : {
-          args: Object.fromEntries(
-            args.map(({ name, value, secret }) => [
-              name.trim(),
-              { value: Redacted.value(value), ...(secret ? { secret } : {}) },
-            ]),
-          ),
-        }),
+    ...(args === undefined ? {} : { args }),
   };
 };
 

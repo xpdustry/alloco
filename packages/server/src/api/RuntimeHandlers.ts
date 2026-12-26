@@ -19,6 +19,7 @@ import * as EngineGate from "./EngineGate.ts";
 import { asCaller, call, snapshot } from "./HandlerContext.ts";
 import { DEFAULT_PAGE_LIMIT } from "./OperationsHandlers.ts";
 import { type Known, concealed, problems } from "./ProblemMap.ts";
+import { extractResourceReferences } from "./RequestResourceReferences.ts";
 
 const RUN_LOG_LIMIT = 1000;
 
@@ -115,13 +116,17 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("restartUnit", powered("restart", reconciler.restart))
-      .handle("redeployUnit", ({ params, payload }) =>
+      .handle("getUnitSource", ({ params }) =>
+        snapshot("source", changes.source, params.unitId).pipe(concealed(params.unitId)),
+      )
+      .handle("deployUnit", ({ params, payload }) =>
         asCaller((principal) =>
           engine
             .gated(
               principal,
-              [{ action: "power.redeploy", targets: { unit: params.unitId } }],
-              changes.redeploy(principal, params.unitId, payload),
+              [{ action: "power.update", targets: { unit: params.unitId } }],
+              changes.deploy(principal, params.unitId, payload),
+              extractResourceReferences("runtime.deployUnit", { body: payload }),
             )
             .pipe(concealed(params.unitId)),
         ),

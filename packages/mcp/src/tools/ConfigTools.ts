@@ -6,6 +6,7 @@ import {
   Printable,
   type RecipeFormat,
   Runtime,
+  Sources,
 } from "@alloco/contract";
 import { Tool, Toolkit } from "effect/ai";
 import * as Arr from "effect/Array";
@@ -166,10 +167,16 @@ export const definitions = [
     }),
     success: started(Backups.OperationAccepted),
   }),
-  tool("alloco_unit_redeploy", CHANGES, {
-    description: `Check the image tag using the organisation's registry credentials. If the digest changed, save it and restart a running server. A stopped server uses the saved digest on its next start. An unchanged digest returns a null \`operationId\` unless \`force\` is set. ${WAITS}`,
-    parameters: awaitable({ ...UnitParams, ...Runtime.RedeployRequest.fields }),
-    success: started(Runtime.RedeployResult),
+  tool("alloco_unit_source", READS, {
+    description:
+      "Read where a server's image comes from (registry image, Git repository or recipe), the image and commit it runs, the image an undo goes back to, and its latest deploy with the state, `buildId` and error. `running` is the image it still runs when it waits for a restart. Read a build's output with alloco_build_log.",
+    parameters: Schema.Struct(UnitParams),
+    success: Schema.Struct({ source: Sources.UnitSourceView }),
+  }),
+  tool("alloco_unit_deploy", CHANGES, {
+    description: `Deploy an existing server from its source. Without \`source\` or \`undo\`, build the latest commit of its Git ref, or check its image tag. The server keeps running during the build, then only its image changes and it restarts if it should be running. A failed build changes nothing. Pass \`undo: true\` to go back one step. Pass \`source\` to change the image, or any part of the Git source. What is left out stays as it is. Needs \`power.update\`. Changing \`source\` also needs \`settings.write\` and \`servers.custom\`. A newer deploy replaces one that waits for the build slot. If the image tag did not move, nothing restarts and \`upToDate\` in alloco_unit_source is true. Stop a deploy with alloco_operation_cancel. ${WAITS}`,
+    parameters: awaitable({ ...UnitParams, ...Sources.DeployRequest.fields }),
+    success: started(Sources.DeployResult),
   }),
   tool("alloco_variables_list", READS, {
     description: `List environment variables with their \`revision\`. ${SCOPE} Secret values are always null.`,
@@ -487,8 +494,12 @@ export const handlers = (api: V1) =>
       awaited(api, waitMs, api.catalog.deleteUnit({ params: { unitId } })),
     alloco_unit_recipe: ({ unitId, phase, waitMs }) =>
       awaited(api, waitMs, recipeOf(api, phase)({ params: { unitId } })),
-    alloco_unit_redeploy: ({ unitId, waitMs, ...payload }) =>
-      awaited(api, waitMs, api.runtime.redeployUnit({ params: { unitId }, payload })),
+    alloco_unit_source: ({ unitId }) =>
+      call(
+        Effect.map(api.runtime.getUnitSource({ params: { unitId } }), ({ source }) => ({ source })),
+      ),
+    alloco_unit_deploy: ({ unitId, waitMs, ...payload }) =>
+      awaited(api, waitMs, api.runtime.deployUnit({ params: { unitId }, payload })),
     alloco_variables_list: (scope) =>
       Effect.flatMap(scopeOf(scope), (resolved) =>
         call(

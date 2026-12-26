@@ -2,8 +2,24 @@ import { expect, type Page } from "@playwright/test";
 
 import type { FleetNode } from "./harness.ts";
 
+/** A server whose latest build failed, so its source shows the reason and the log. */
+const failedDeploy = async (node: FleetNode) => {
+  const server = await node.createFromGit(`git-${Date.now().toString(36)}`);
+  const { operationId } = await node.call<{ operationId: string }>(
+    "POST",
+    `/v1/units/${server.id}/actions/deploy`,
+    { source: { kind: "git", dockerfile: "web.broken.Dockerfile" } },
+  );
+  expect(await node.ended(operationId)).toBe("failed");
+  return server;
+};
+
 export const screensOf = async (node: FleetNode) => {
-  const [running, stopped] = await Promise.all([node.unit("survival"), node.unit("sandbox")]);
+  const [running, stopped, built] = await Promise.all([
+    node.unit("survival"),
+    node.unit("sandbox"),
+    failedDeploy(node),
+  ]);
   return [
     ["fleet", "/"] as const,
     ["settings", "/settings"] as const,
@@ -12,6 +28,8 @@ export const screensOf = async (node: FleetNode) => {
     ...["console", "files", "backups", "variables", "volumes", "settings", "network"].map(
       (tab) => [`server ${tab}`, `${running.path}/${tab}`] as const,
     ),
+    ["git server", built.path] as const,
+    ["git server settings", `${built.path}/settings`] as const,
     ["stopped server", stopped.path] as const,
     ["stopped console", `${stopped.path}/console`] as const,
     ["missing server", "/servers/000000"] as const,

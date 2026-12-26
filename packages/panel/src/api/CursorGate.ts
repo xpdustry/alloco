@@ -13,6 +13,8 @@ export interface Reads {
   readonly shape: "list" | "partition" | "one";
   readonly group: string;
   readonly topics: ReadonlyArray<Topic>;
+  /** Reads again only for events that name one of its ids. */
+  readonly exact?: true;
   /** What the request names, which is all a refused read is known to be about. */
   readonly asked: ReadonlyArray<string>;
 }
@@ -138,6 +140,7 @@ export const start = (gate: CursorGate, key: string, reads: Reads): [number, Cur
     group: reads.group,
     topics: reads.topics,
     asked: reads.asked,
+    ...(reads.exact === true ? { exact: reads.exact } : {}),
     ids: known?.ids ?? null,
     landed: known?.landed ?? null,
     floor: known?.floor ?? null,
@@ -215,7 +218,9 @@ const concerned = (gate: CursorGate, { topic, ids }: Change): ReadonlyArray<stri
   const following = Arr.filter(entries, ([, entry]) => entry.topics.includes(topic));
   const names = ([, entry]: Keyed) => entry.ids?.some((id) => ids.includes(id)) === true;
   const named = Arr.filter(following, names);
-  if (named.length === 0) return Arr.map(following, ([key]) => key);
+  if (named.length === 0) {
+    return following.flatMap(([key, { exact }]) => (exact === true ? [] : [key]));
+  }
   const parted = named.flatMap(([, { shape, group }]) => (shape === "partition" ? [group] : []));
   const mayGain = ([, { shape, group, ids: known }]: Keyed) =>
     known === null || shape === "list" || (shape === "partition" && !parted.includes(group));

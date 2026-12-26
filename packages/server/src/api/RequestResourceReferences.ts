@@ -1,4 +1,13 @@
-import type { Backups, Builds, Catalog, Errors, Gateway, Ids, Runtime } from "@alloco/contract";
+import type {
+  Backups,
+  Builds,
+  Catalog,
+  Errors,
+  Gateway,
+  Ids,
+  Runtime,
+  Sources,
+} from "@alloco/contract";
 import * as Arr from "effect/Array";
 
 import type { Reference } from "#access/ResourceVisibility.ts";
@@ -68,6 +77,9 @@ export const REQUEST_ID_POLICIES = {
   "catalog.listRecipes": { "query.organisationId": "target" },
   "catalog.listRecipeRevisions": { "query.before": "cursor" },
   "storage.setVolumeBackupPolicy": { "body.backupPolicyId": POLICY },
+  "runtime.deployUnit": {
+    "body.source.integrationId": BUILD_SOURCE,
+  },
   "runtime.listUnitRuns": { "query.before": "cursor" },
   "builds.listBuilds": { "query.before": "cursor" },
   "operations.listOperations": { "query.scope": "filter", "query.before": "cursor" },
@@ -121,6 +133,7 @@ export interface RequestInputs {
     readonly query: { readonly replacement?: Ids.BackupPolicyId | undefined };
   };
   readonly "builds.createBuild": { readonly body: Builds.BuildCreate };
+  readonly "runtime.deployUnit": { readonly body: Sources.DeployRequest };
 }
 
 const optionalReference = (
@@ -167,6 +180,10 @@ const EXTRACTORS: {
     ...optionalReference(body.integrationId, BUILD_SOURCE.seen),
     ...optionalReference(body.argsFrom, BUILD_ARGS.seen),
   ],
+  "runtime.deployUnit": ({ body: { source } }) =>
+    source?.kind === "git"
+      ? optionalReference(source.integrationId ?? undefined, BUILD_SOURCE.seen)
+      : [],
 };
 
 export const extractResourceReferences = <Op extends ReferenceCheckedOperation>(

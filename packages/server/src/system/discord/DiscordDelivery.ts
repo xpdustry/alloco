@@ -85,7 +85,7 @@ const VERBS = {
   "unit.stop": ["runs", "stopping"],
   "unit.stopped.outside": ["runs", "stopped"],
   "unit.stopped.diskLimit": ["runs", "stopped"],
-  "unit.redeploy": ["deploys", "redeploy requested"],
+  "unit.deploy": ["deploys", "deployed"],
 } as const satisfies Partial<
   Readonly<Record<HistoryVerbs.Verb, readonly ["runs" | "deploys", Messages.Activity["verb"]]>>
 >;

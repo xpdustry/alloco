@@ -101,7 +101,8 @@ export const NewBuildDialog = Html.component({
               problem: model.problem,
             },
             onEmit: {
-              Edited: ({ edited, ready }) => NewBuildMessage.EditedSource({ edited, ready }),
+              Edited: ({ edited, build }) =>
+                NewBuildMessage.EditedSource({ edited, ready: build !== null }),
               Submitted: ({ build }) => NewBuildMessage.SubmittedSource({ build }),
             },
           }),

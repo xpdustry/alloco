@@ -13,7 +13,6 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetOrganisationUsage, GetProject, ListShares } from "../api/sharedQueries.ts";
 import { jsonText } from "../browser/jsonText.ts";
 import { paths } from "../navigation/routes.ts";
-import { shortDigest } from "../server/imageAction.ts";
 import { RestartNotes } from "../server/RestartNotes.ts";
 import { Badge } from "../ui/Badge.ts";
 import { buttonLook } from "../ui/Button.ts";
@@ -28,6 +27,7 @@ import { Icon, type IconName } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { sharedServers } from "./serverPicks.ts";
+import { SourceSection } from "./SourceSection.ts";
 import { type KnownServer, StartOrderNames } from "./StartOrderNames.ts";
 import { LimitsDialog, ProcessDialog, StartOrderDialog } from "./unitEditDialogs.ts";
 import { QuietValue } from "./unitFormFields.ts";
@@ -128,17 +128,6 @@ const ProcessRows = (h: H, process: Catalog.UnitProcess) => {
             },
           });
   return [
-    Row(h, "Image", [copy(process.image, "Image")]),
-    Row(h, "Pinned digest", [
-      CopyValue(h, {
-        key: "digest",
-        props: {
-          text: process.imageDigest,
-          shown: shortDigest(process.imageDigest),
-          what: "Image digest",
-        },
-      }),
-    ]),
     Row(h, "Command", [args("Command", process.cmd)]),
     Row(h, "Entrypoint", [args("Entrypoint", process.entrypoint)]),
     Row(h, "Workdir", [
@@ -497,6 +486,9 @@ const UnitSettingsPanelNoDeps = Html.component({
           const mayRestart = unit.wantedState === "running" && gate("restart").allowed;
           return [
             h.div.class("flex flex-col gap-3 empty:hidden").children(RestartNotes(h, unit)),
+            (unit.config?.process ?? null) === null
+              ? null
+              : SourceSection(h, { key: "source", props: { unit, orgId: org ?? null } }),
             h.div.class("grid min-w-0 items-start gap-7 @min-[56rem]/page:grid-cols-2").children(
               h.div.class("flex min-w-0 flex-col gap-7").children(
                 ResourcesGroup(h, unit.limits, gate("resize")),

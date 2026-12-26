@@ -86,7 +86,7 @@ export const INTEGRATION_COPY: Readonly<Record<Gateway.IntegrationKind, Integrat
     missing: "Missing token. Private images from this registry cannot be pulled.",
     addSecret: "Add token",
     removed:
-      "The stored token will be permanently deleted. Servers keep running what they pulled, but new deploys and redeploys of private images from this registry will be refused.",
+      "The stored token will be permanently deleted. Servers keep running what they pulled, but new deploys of private images from this registry will be refused.",
     inUse: "Remove what uses it first.",
   },
   discord: {

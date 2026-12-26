@@ -24,7 +24,7 @@ inputs:
     required: false
     default: ""
   image:
-    description: Run this registry image, then restart. Without image or build, the server's image tag is checked again (redeploy).
+    description: Run this registry image, then restart. Without image or build, the server deploys the latest version of its source.
     required: false
     default: ""
   build:

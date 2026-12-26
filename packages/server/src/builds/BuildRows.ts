@@ -1,4 +1,4 @@
-import { Access, type Builds as Wire, Ids } from "@alloco/contract";
+import { Access, type Builds as Wire, Ids, OperationSteps } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -36,6 +36,8 @@ const Row = Schema.Struct({
   created_at: Schema.DateTimeUtcFromMillis,
   finished_at: Schema.NullOr(Schema.DateTimeUtcFromMillis),
   operation_state: Schema.NullOr(Schema.String),
+  /** The server whose deploy this build belongs to. */
+  deploy_scope: Schema.NullOr(Access.TenantScope),
 });
 export type Row = typeof Row.Type;
 
@@ -118,7 +120,8 @@ export const selectRows = (of: Of) =>
           FROM build_arg a WHERE a.build_id = b.id) AS args,
         b.operation_id, b.actor, b.commit_sha, b.image_id, b.image_bytes, b.outcome, b.error,
         b.cancel_requested_at, b.image_removed_at, b.created_at, b.finished_at,
-        o.state AS operation_state
+        o.state AS operation_state,
+        CASE WHEN o.kind = ${OperationSteps.DEPLOY_KIND} THEN o.scope END AS deploy_scope
       FROM build b LEFT JOIN operation o ON o.id = b.operation_id
       WHERE ${whereOf(sql, of)}
       ORDER BY b.created_at DESC, b.id DESC
@@ -259,10 +262,19 @@ export const markRemoved = Effect.fn("BuildRows.markRemoved")(function* (
   return { result: undefined, events: Arr.map(builds, (build) => changed(build, now)) };
 });
 
-const pinnedByUnit = (sql: Query) => sql`EXISTS (
-  SELECT 1 FROM unit u JOIN effective_spec s
-    ON s.id = u.desired_spec_id OR s.id = u.applied_spec_id
-  WHERE u.deleted_at IS NULL AND s.image_digest = b.image_id
+/** Run by a live server, kept for its undo, or on its way to one. */
+const pinnedByUnit = (sql: Query) => sql`(
+  EXISTS (
+    SELECT 1 FROM unit u JOIN effective_spec s
+      ON s.id = u.desired_spec_id OR s.id = u.applied_spec_id
+    WHERE u.deleted_at IS NULL AND s.image_digest = b.image_id
+  ) OR EXISTS (
+    SELECT 1 FROM unit u JOIN unit_source s ON s.unit_id = u.id
+    WHERE u.deleted_at IS NULL AND s.image_digest = b.image_id
+  ) OR EXISTS (
+    SELECT 1 FROM operation d
+    WHERE d.id = b.operation_id AND d.finished_at IS NULL AND d.kind = 'unit.deploy'
+  )
 )`;
 
 const IdRow = Schema.Struct({ id: Ids.BuildId });
@@ -307,7 +319,7 @@ export const markPruned = Effect.fn("BuildRows.markPruned")(function* (
   `.pipe(Rows.all(PrunedRow));
   const pinned = yield* sql`
     SELECT b.id, b.image_id FROM build b
-    WHERE b.project_id = ${project} AND ${pinnedByUnit(sql)}
+    WHERE b.project_id = ${project} AND b.image_id IS NOT NULL AND ${pinnedByUnit(sql)}
   `.pipe(Rows.all(PrunedRow));
   const keep = new Set(Arr.map(pinned, (row) => row.id));
   const pruned = Arr.filter(Arr.drop(kept, KEEP_PER_PROJECT), (row) => !keep.has(row.id));

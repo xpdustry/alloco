@@ -56,7 +56,8 @@ function selection(file, exists) {
   if (/^packages\/labs\/src\/containerd\/[\w-]+\.containerd\.test\.ts$/u.test(file)) {
     return exists(file) ? { labs: [file] } : full;
   }
-  if (file === labDir + "BuildGit.ts") return { labs: ["BuildDisks", "Builds"].map(lab) };
+  if (file === labDir + "BuildGit.ts")
+    return { labs: ["BuildDisks", "Builds", "Deploys"].map(lab) };
   if (file === labDir + "VolumeTrees.ts")
     return { labs: ["RestoreTree", "Snapshots", "VolumeTransfer"].map(lab) };
   if (/\.(containerd|recipes)\.test\.ts$/u.test(file)) return full;

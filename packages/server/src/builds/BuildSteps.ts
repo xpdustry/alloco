@@ -28,7 +28,9 @@ import * as Str from "effect/String";
 
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as Journal from "#ops/Journal.ts";
-import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
+import * as Locks from "#ops/Locks.ts";
+import { StepCancelled, StepFailed, StepRefused } from "#ops/OperationErrors.ts";
+import * as Repeats from "#ops/OperationRepeats.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -71,6 +73,7 @@ const BuildState = Schema.Struct({
 });
 
 export const specs = {
+  turn: StepDefinitions.spec(BUILD_STEPS.turn, Build, Schema.Never),
   prepare: StepDefinitions.spec(BUILD_STEPS.prepare, Limited, Schema.Never),
   fetch: StepDefinitions.spec(BUILD_STEPS.fetch, Limited, Schema.Never),
   build: StepDefinitions.spec(BUILD_STEPS.build, Limited, BuildState),
@@ -86,7 +89,7 @@ export interface Options {
 export const stepsOf = (
   buildId: Ids.BuildId,
   limits: System.BuildSettings,
-): ReadonlyArray<StepDefinitions.StepDefinition> => [
+): Arr.NonEmptyReadonlyArray<StepDefinitions.StepDefinition> => [
   { tag: BUILD_STEPS.prepare, input: { buildId, limits } },
   { tag: BUILD_STEPS.fetch, input: { buildId, limits } },
   { tag: BUILD_STEPS.build, input: { buildId, limits } },
@@ -383,7 +386,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           BuildRows.finish(
             row,
             row.cancel_requested_at !== null
-              ? { outcome: "cancelled", error: "Cancelled while waiting for recovery." }
+              ? { outcome: "cancelled", error: "Cancelled before it finished." }
               : failure !== undefined
                 ? { outcome: "failed", error: failure }
                 : { outcome: "cancelled", error: "Abandoned while waiting for recovery." },
@@ -428,6 +431,23 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
             ),
           ),
         );
+
+  /** Waits for the node's build slot, unless the build is called off before it has one. */
+  const turn = StepDefinitions.define(specs.turn, {
+    run: Effect.fn("BuildSteps.turn")(function* (context, { buildId }) {
+      const wanted = Effect.flatMap(BuildRows.rowOf(buildId), (row) =>
+        row.outcome === null && row.cancel_requested_at === null
+          ? Effect.void
+          : Effect.fail(
+              StepCancelled.make({ reason: row.error ?? "Cancelled before it started." }),
+            ),
+      );
+      yield* Locks.waitFor(context, Locks.nodeBuildsLock, wanted, cancelPoll).pipe(
+        Effect.provideService(ReadDb, readDb),
+      );
+    }),
+    cleanupContext: discardOnAbandon,
+  });
 
   const prepare = StepDefinitions.define(specs.prepare, {
     run: Effect.fn("BuildSteps.prepare")(function* (context, input) {
@@ -493,9 +513,11 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       }
       yield* context.commitStepData(
         WriteSql.use((sql) =>
-          Effect.as(sql`UPDATE build SET commit_sha = ${commit.value} WHERE id = ${row.id}`, {
-            result: undefined,
-          }),
+          sql`UPDATE build SET commit_sha = ${commit.value} WHERE id = ${row.id}`.pipe(
+            // The same request asks for a commit pushed since, so it is no repeat of this one.
+            Effect.andThen(Repeats.forget(context.operationId)),
+            Effect.as({ result: undefined }),
+          ),
         ),
       );
     }),
@@ -815,6 +837,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
 
   return BuildSteps.of({
     steps: {
+      [BUILD_STEPS.turn]: turn,
       [BUILD_STEPS.prepare]: prepare,
       [BUILD_STEPS.fetch]: fetch,
       [BUILD_STEPS.build]: build,

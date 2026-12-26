@@ -12,7 +12,7 @@ import * as Framing from "./StdioFraming.ts";
 
 const INSTRUCTIONS = [
   "Start with alloco_overview to find organisation, project and server IDs. The API calls a server a unit. Page through lists and poll logs and metrics for more results.",
-  "For a recipe, pass orgId to alloco_recipes_list and use latestRevision.id as recipeRevisionId. For a Git build, wait for imageAvailable, then pass process.buildId to alloco_unit_create or alloco_unit_edit.",
+  "For a recipe, pass orgId to alloco_recipes_list and use latestRevision.id as recipeRevisionId. For a Git build, wait for imageAvailable, then pass process.buildId to alloco_unit_create. To put a new commit or image on an existing server, use alloco_unit_deploy.",
   "On stale_revision, read the resource again and review your change before retrying. Unknown arguments are rejected by name.",
   "If an operation is still running after waitMs, follow its operationId with alloco_operation_get. Do not resubmit the change.",
   "Check unit.runtime.ready with alloco_unit_get. A server waits for the dependencies in its startsAfter list. After a start or node reboot, check alloco_alerts_list for timeouts, crash loops, failed backups, certificate errors and nearly full volumes.",

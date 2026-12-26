@@ -9,8 +9,8 @@ import { cn } from "../ui/cn.ts";
 import { Group } from "../ui/Group.ts";
 import { GroupLink } from "../ui/GroupLink.ts";
 import { SelectField } from "../ui/SelectField.ts";
+import { SourceCard } from "../unit-sections/SourceCard.ts";
 import { consoleOf } from "./consoleLink.ts";
-import { ImageCard } from "./ImageCard.ts";
 import { type Range, RANGES } from "./metrics.ts";
 import { QuickSections } from "./QuickSections.ts";
 import { RecentActivity } from "./RecentActivity.ts";
@@ -38,7 +38,10 @@ export const Overview = <M, const S extends View.Children<M>>(
     >;
     readonly readsBackups: Gate;
     readonly onPickRange: (value: string) => M;
+    readonly deploying: boolean;
     readonly onStart: M;
+    readonly onUndo: M;
+    readonly onLog: (buildId: Ids.BuildId) => M;
     readonly onAsk: (asking: "install" | "delete") => M;
   },
 ) => {
@@ -56,10 +59,17 @@ export const Overview = <M, const S extends View.Children<M>>(
     key: "usage",
     props: { unit, range, flat: phone, readsMounts: options.readsMounts },
   });
-  const image =
+  const source =
     (unit.config?.process ?? null) === null
       ? null
-      : ImageCard(h, { key: "image", props: { unit, orgId } });
+      : SourceCard(h, {
+          key: "source",
+          props: { unit, orgId, deploys: gates.update, undoing: options.deploying },
+          onEmit: {
+            ClickedUndo: () => options.onUndo,
+            ClickedLog: ({ buildId }) => options.onLog(buildId),
+          },
+        });
   if (phone) {
     const { label } = consoleOf(unit);
     const { state } = gates.console;
@@ -118,7 +128,7 @@ export const Overview = <M, const S extends View.Children<M>>(
               showsSettings: unit.config !== null,
             },
           }),
-          image,
+          source,
         ),
       );
   }
@@ -132,13 +142,15 @@ export const Overview = <M, const S extends View.Children<M>>(
       previews ? ConsolePreview(h, { key: "console", props: { unit, orgId } }) : null,
       h.div
         .key("cards")
-        .class(cn("grid min-w-0 items-start gap-x-6 gap-y-7", image !== null && "@2xl:grid-cols-2"))
+        .class(
+          cn("grid min-w-0 items-start gap-x-6 gap-y-7", source !== null && "@2xl:grid-cols-2"),
+        )
         .children(
           RecentActivity(h, {
             key: "activity",
             props: { unitId: unit.id, orgId, limit: previews ? 3 : 5 },
           }),
-          image,
+          source,
         ),
     );
 };

@@ -310,6 +310,18 @@ export class StartBuild extends Command.Service<StartBuild>()("panel/StartBuild"
   })).pipe(Layer.provide(StartBuild.layer));
 }
 
+/** Stops the build of a server's deploy, which its operators may do without a right to its builds. */
+export class CancelDeploy extends UiHttpApi.CommandService<CancelDeploy>()("panel/CancelDeploy", {
+  ...contract,
+  group: "operations",
+  endpoint: "cancelOperation",
+}) {
+  static readonly layerLasting = lasting(CancelDeploy, () => ({
+    done: "Cancellation requested",
+    refused: "Could not cancel the deploy",
+  })).pipe(Layer.provide(CancelDeploy.layer));
+}
+
 export class CancelBuild extends UiHttpApi.CommandService<CancelBuild>()("panel/CancelBuild", {
   ...contract,
   group: "builds",
@@ -449,6 +461,7 @@ const Commands = Layer.mergeAll(
   CreateServer.layerLasting,
   StartBuild.layerLasting,
   CancelBuild.layerLasting,
+  CancelDeploy.layerLasting,
   CreateRecipe.layerLasting,
   UpdateRecipe.layerLasting,
   DeleteRecipe.layerLasting,

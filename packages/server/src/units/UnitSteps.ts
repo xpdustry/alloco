@@ -4,6 +4,7 @@
  * - edit: pin the process and claim volumes, then save the whole edit in one commit;
  * - apply limits to the running container;
  * - ask the registry for the image again when a recipe run asks for it;
+ * - put a deploy's image on the server;
  * - start or restart;
  * - delete.
  * Each step is idempotent and checks the current state when it runs, not what the request saw.
@@ -49,8 +50,10 @@ import type { Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
+import * as DeployStep from "./DeployStep.ts";
 import * as ImagePins from "./ImagePins.ts";
 import * as MovedValues from "./MovedValues.ts";
+import { readUnit, waiting } from "./reconciler/ReconcileRows.ts";
 import { UnitContainers, writeDesired } from "./UnitContainers.ts";
 import * as UnitEdits from "./UnitEdits.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
@@ -76,15 +79,6 @@ const askedBy = (operation: Ids.OperationId) =>
     Rows.one(AskedByRow),
     Effect.map(({ actor }) => actor),
   );
-
-const RepinInput = Schema.Struct({
-  unitId: Ids.UnitId,
-  /**
-   * What a redeploy resolved when it was asked: the step saves that digest, already pulled, and asks
-   * no registry again. Without it, the step resolves the recorded image afresh.
-   */
-  resolved: Schema.optionalKey(Schema.Struct({ image: Schema.String, imageDigest: Schema.String })),
-});
 
 const ResolveInput = Schema.Struct({
   unitId: Ids.UnitId,
@@ -124,9 +118,10 @@ const RestartInput = Schema.Struct({
   unitId: Ids.UnitId,
   /**
    * `start` starts a stopped unit; `restart` restarts a running unit and leaves a stopped one
-   * alone.
+   * alone; `resume` starts any unit that should be running, a crashed one too, and restarts it
+   * unless it runs its saved spec already. One that waits for its dependencies goes on waiting.
    */
-  mode: Schema.Literals(["start", "restart"]),
+  mode: Schema.Literals(["start", "restart", "resume"]),
 });
 
 const RestartCheckpoint = Schema.Struct({ running: Schema.Boolean });
@@ -135,11 +130,12 @@ export const specs = {
   process: StepDefinitions.spec(UNIT_STEPS.process, ProcessInput, ImagePins.PinnedImage),
   resolve: StepDefinitions.spec(UNIT_STEPS.resolve, ResolveInput, Resolved),
   commitEdit: StepDefinitions.spec(UNIT_STEPS.commitEdit, CommitEditInput, CommitEditCheckpoint),
-  repin: StepDefinitions.spec(UNIT_STEPS.repin, RepinInput, ImagePins.PinnedImage),
+  repin: StepDefinitions.spec(UNIT_STEPS.repin, UnitInput, ImagePins.PinnedImage),
   repinned: StepDefinitions.spec(UNIT_STEPS.repinned, UnitInput, Schema.Never),
   limits: StepDefinitions.spec(UNIT_STEPS.limits, UnitInput, Schema.Never),
   delete: StepDefinitions.spec(UNIT_STEPS.delete, UnitInput, Schema.Never),
   restart: StepDefinitions.spec(UNIT_STEPS.restart, RestartInput, RestartCheckpoint),
+  deploy: DeployStep.spec,
 };
 
 const isRefused = Schema.is(StepRefused);
@@ -174,6 +170,7 @@ const make = Effect.gen(function* () {
   const volumes = yield* Volumes;
   const { runtimeOf } = yield* VolumeMounters.make;
   const { pinOnce, digestIn, concrete } = yield* ImagePins.make;
+  const deploy = yield* DeployStep.make;
 
   /**
    * Records the pinned process as the unit's desired spec and claims every mounted volume for the
@@ -450,9 +447,8 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Resolves the image the unit's process names afresh (before a recipe run changes anything), or
-   * takes the digest a redeploy resolved for that same image. Its checkpoint holds the digest for
-   * `repinned`.
+   * Resolves the image the unit's process names afresh, before a recipe run changes anything. Its
+   * checkpoint holds the digest for `repinned`.
    */
   const repin = StepDefinitions.define(specs.repin, {
     run: Effect.fn("UnitSteps.repin")(function* (_context, input, checkpoint) {
@@ -460,21 +456,7 @@ const make = Effect.gen(function* () {
       const { before } = yield* readDb.read(recordedProcess(input.unitId));
       if (before === null) return;
       const saved = yield* checkpoint.read;
-      const resolved = input.resolved;
-      if (resolved !== undefined && resolved.image !== before.image) {
-        const detail = `${input.unitId}'s image changed since the redeploy was asked.`;
-        return yield* StepRefused.make({
-          reason: detail,
-          problem: Errors.Conflict.make({ code: "stale_revision", detail }),
-        });
-      }
-      yield* pinOnce(
-        saved,
-        checkpoint.write,
-        located.unit.projectId,
-        before.image,
-        Option.fromNullishOr(resolved?.imageDigest),
-      );
+      yield* pinOnce(saved, checkpoint.write, located.unit.projectId, before.image);
     }),
   });
 
@@ -650,6 +632,22 @@ const make = Effect.gen(function* () {
     }),
   });
 
+  const isWanted = (unitId: Ids.UnitId) =>
+    readDb.read(fetchUnit(unitId)).pipe(
+      Effect.map((located) => located.unit.wantedState === "running"),
+      Effect.catchTags({ NotFound: () => Effect.succeed(false) }),
+    );
+
+  /** Whether it runs its saved spec, or waits for its dependencies and starts on that spec then. */
+  const takesSavedSpec = Effect.fn("UnitSteps.takesSavedSpec")(function* (unitId: Ids.UnitId) {
+    if (yield* readDb.read(waiting(unitId))) return true;
+    const saved = yield* readDb.read(readUnit(unitId));
+    return (
+      (yield* runtimeOf(unitId)).state === "running" &&
+      Option.exists(saved, ({ facts }) => facts.appliedSpecId === facts.desiredSpecId)
+    );
+  });
+
   /** Whether the step must leave the unit running; decided on the first attempt, before acting. */
   const owesRunning = Effect.fn("UnitSteps.owesRunning")(function* (
     input: typeof RestartInput.Type,
@@ -657,7 +655,10 @@ const make = Effect.gen(function* () {
   ) {
     const saved = yield* checkpoint.read;
     if (Option.isSome(saved)) return saved.value.running;
-    const running = input.mode === "start" || (yield* runtimeOf(input.unitId)).state === "running";
+    const running =
+      input.mode === "resume"
+        ? (yield* isWanted(input.unitId)) && !(yield* takesSavedSpec(input.unitId))
+        : input.mode === "start" || (yield* runtimeOf(input.unitId)).state === "running";
     yield* checkpoint.write({ running });
     return running;
   });
@@ -667,7 +668,7 @@ const make = Effect.gen(function* () {
       if (!(yield* owesRunning(input, checkpoint))) return;
       const by = { operationId: context.operationId };
       const runtime = yield* runtimeOf(input.unitId);
-      if (input.mode === "restart" && runtime.state === "running") {
+      if (input.mode !== "start" && runtime.state === "running") {
         const hold = yield* context.holdUnit(input.unitId);
         yield* reconciler.restartFor(hold);
       } else {
@@ -679,11 +680,7 @@ const make = Effect.gen(function* () {
     // is the supervisor's job, not a reason to fail this step.
     postcondition: Effect.fn("UnitSteps.restartHolds")(function* (_context, input, checkpoint) {
       if (!(yield* owesRunning(input, checkpoint))) return;
-      const wanted = yield* readDb.read(fetchUnit(input.unitId)).pipe(
-        Effect.map((located) => located.unit.wantedState === "running"),
-        Effect.catchTags({ NotFound: () => Effect.succeed(false) }),
-      );
-      if (!wanted) {
+      if (!(yield* isWanted(input.unitId))) {
         return yield* StepFailed.make({ reason: `${input.unitId} is not wanted running` });
       }
     }),
@@ -699,6 +696,7 @@ const make = Effect.gen(function* () {
       [UNIT_STEPS.repinned]: repinned,
       [UNIT_STEPS.delete]: remove,
       [UNIT_STEPS.restart]: restart,
+      [UNIT_STEPS.deploy]: deploy,
     },
   });
 });

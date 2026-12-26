@@ -496,7 +496,7 @@ describe("mcp/Handlers", () => {
       }),
     );
 
-    it.effect("deploys a build only through a unit naming its buildId", () =>
+    it.effect("puts a build on a unit through its buildId or a deploy", () =>
       Effect.gen(function* () {
         const names = Object.keys(tools.tools);
         assert.includeMembers(names, [
@@ -506,10 +506,9 @@ describe("mcp/Handlers", () => {
           "alloco_unit_create",
           "alloco_unit_edit",
         ]);
-        // A redeploy re-resolves a registry tag and refuses a unit running a build.
         assert.deepStrictEqual(
           Arr.filter(names, (name) => name.includes("deploy") || name.includes("plan")),
-          ["alloco_unit_redeploy"],
+          ["alloco_unit_deploy"],
         );
         const node = over({});
         const process = { buildId: BUILD, user: { uid: 1000, gid: 1000 } };

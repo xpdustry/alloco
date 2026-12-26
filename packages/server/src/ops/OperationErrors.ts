@@ -53,6 +53,15 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
   }
 }
 
+/** The step was called off: the operation ends as `cancelled`, with its cleanup run. */
+export class StepCancelled extends Schema.TaggedError<StepCancelled>()("StepCancelled", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason;
+  }
+}
+
 /**
  * Non-recoverable step refusal (e.g., invalid input rejected before mutating state). Always runs
  * abandon cleanup and ends the operation as `failed` with locks released, even after a destructive

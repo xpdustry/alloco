@@ -35,17 +35,6 @@ export const undoNotice = (title: string, description: string, key: string, valu
 
 export const UNDO_TASK = "undo-task:";
 
-export const LINKED = "linked:";
-
-/** Offers to open `path`. */
-export const linkedNotice = (
-  title: string,
-  link: { readonly label: string; readonly path: string },
-) => ({
-  ...notice("success", title),
-  toast: { ...notice("success", title).toast, id: `${LINKED}${link.label}=${link.path}` },
-});
-
 /** Offers the undo registered with `Undos` under `id`. */
 export const undoTaskNotice = (title: string, id: string) => ({
   ...notice("success", title),
