@@ -13,7 +13,7 @@ import { Navigation } from "../navigation/Navigation.ts";
 import { Notices } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { lasting, Mutations } from "./Mutations.ts";
-import { expecting, Receipts } from "./Receipts.ts";
+import { expecting, withReceipts } from "./Receipts.ts";
 import { TestNavigation } from "./TestPanel.ts";
 
 class Read extends Query.Service<Read>()("test/Read", {
@@ -50,12 +50,13 @@ const EditorMessage = UiSchema.TaggedEnum({ Settled: {} });
 
 const Editor = Html.component({
   name: "Editor",
-  props: Schema.Struct({ refetches: Schema.Boolean }),
+  props: Schema.Struct({ saves: Schema.Boolean, refetches: Schema.Boolean }),
   model: Schema.Struct({ saving: Schema.Boolean }),
   message: EditorMessage,
 })
   .make({
     init: ($) => {
+      if (!$.props.saves) return { saving: false };
       const settled = Command.match({
         onSuccess: () => EditorMessage.Settled(),
         onFailure: () => EditorMessage.Settled(),
@@ -70,14 +71,18 @@ const Editor = Html.component({
     subscriptions: ({ model }) => expecting([model.saving], () => model.saving),
     view: (h) => h.p.children(SlowToEnd(h, { key: "slow" })),
   })
-  .pipe(Component.provide(Receipts.layer));
+  .pipe(withReceipts);
 
-const StageMessage = UiSchema.TaggedEnum({ Closed: {} });
+const Editors = Schema.Array(Schema.Literals(["saving", "idle"]));
+
+const StageMessage = UiSchema.TaggedEnum({ Showed: { editors: Editors } });
 
 const editing = Effect.fn("editing")(function* ({
   refetches = false,
+  beside = false,
 }: {
   readonly refetches?: boolean | undefined;
+  readonly beside?: boolean | undefined;
 }) {
   const answer = yield* Deferred.make<string, Problem>();
   const told: Array<string> = [];
@@ -86,15 +91,19 @@ const editing = Effect.fn("editing")(function* ({
   const live = Save.toLayer(() => Deferred.await(answer));
   const Stage = Html.component({
     name: "Stage",
-    model: Schema.Struct({ open: Schema.Boolean }),
+    model: Schema.Struct({ editors: Editors }),
     message: StageMessage,
     queries: { read: { query: Read, args: () => ({}) } },
   })
     .make({
-      init: () => ({ open: true }),
-      update: { Closed: () => ({ open: false }) },
-      view: (h, { open }) =>
-        h.div.children(open ? Editor(h, { key: "editor", props: { refetches } }) : null),
+      init: () => ({ editors: beside ? ["idle", "saving"] : ["saving"] }),
+      update: { Showed: (_, { editors }) => ({ editors }) },
+      view: (h, { editors }) =>
+        h.div.children(
+          ...editors.map((key) =>
+            Editor(h, { key, props: { saves: key === "saving", refetches } }),
+          ),
+        ),
     })
     .pipe(
       Component.provide(
@@ -115,13 +124,15 @@ const editing = Effect.fn("editing")(function* ({
     );
   const root = yield* TestHost.mount(Stage, {});
   yield* TestHost.settle;
-  const close = () => root.send(StageMessage.Closed());
+  const show = (...editors: typeof Editors.Type) => root.send(StageMessage.Showed({ editors }));
+  const close = () => show();
   yield* Effect.addFinalizer(() =>
     Effect.andThen(Effect.sync(close), Effect.ignore(TestHost.settle)),
   );
   return {
     setArriving,
     answer: (exit: Exit.Exit<string, Problem>) => Deferred.doneUnsafe(answer, exit),
+    show,
     close,
     /** What the notices told, then how often the editor took an answer. */
     outcome: Effect.map(TestHost.settle, () => [
@@ -139,6 +150,8 @@ const REFUSAL = { exit: Exit.fail(problemOf(new Error("The disk is full."))), no
 const WAYS: ReadonlyArray<{
   readonly name: string;
   readonly refetches?: boolean;
+  /** Another editor is open next to it. */
+  readonly beside?: boolean;
   readonly ends: "told" | "taken";
   readonly steps: (editor: Editing, answer: () => void) => ReadonlyArray<() => void>;
 }> = [
@@ -179,6 +192,24 @@ const WAYS: ReadonlyArray<{
     ends: "taken",
     steps: ({ setArriving }, answer) => [() => setArriving(true), answer, () => setArriving(false)],
   },
+  {
+    name: "tells what came to an editor that another one replaces",
+    ends: "told",
+    steps: ({ show, setArriving }, answer) => [
+      () => setArriving(true),
+      answer,
+      () => {
+        show("idle");
+        setArriving(false);
+      },
+    ],
+  },
+  {
+    name: "gives what comes to an editor after the one next to it closed",
+    beside: true,
+    ends: "taken",
+    steps: ({ show }, answer) => [() => show("saving"), answer],
+  },
 ];
 
 const CASES = [
@@ -190,6 +221,7 @@ const CASES = [
     ...SUCCESS,
     name: "tells a success that waited for its refetch when the form closed",
     refetches: true,
+    beside: false,
     ends: "told",
     steps: ({ close }: Editing, answer: () => void) => [answer, close],
   },
@@ -199,9 +231,9 @@ describe.each(["queued", "first", "last"] as const)("renders %s", (flush) => {
   layer(Layer.merge(TestHost.layer({ flush }), TestNavigation), { buildPerTest: true })(
     "a lasting command",
     (it) => {
-      it.effect.each(CASES)("$name", ({ refetches, ends, exit, notice, steps }) =>
+      it.effect.each(CASES)("$name", ({ refetches, beside, ends, exit, notice, steps }) =>
         Effect.gen(function* () {
-          const editor = yield* editing({ refetches });
+          const editor = yield* editing({ refetches, beside });
           for (const step of steps(editor, () => editor.answer(exit))) {
             step();
             yield* TestHost.settle;

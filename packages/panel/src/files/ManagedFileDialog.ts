@@ -8,7 +8,7 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { expecting, Receipts } from "../api/Receipts.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { AskToLeave } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
@@ -407,4 +407,4 @@ const ManagedFileDialogNoDeps = Html.component({
   },
 });
 
-export const ManagedFileDialog = ManagedFileDialogNoDeps.pipe(Component.provide(Receipts.layer));
+export const ManagedFileDialog = ManagedFileDialogNoDeps.pipe(withReceipts);

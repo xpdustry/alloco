@@ -1,10 +1,10 @@
 import { Ids, Runtime } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { Component, Command, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { expecting, Receipts } from "../api/Receipts.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { Button } from "../ui/Button.ts";
 import { InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
@@ -214,4 +214,4 @@ const KeyPatchDialogNoDeps = Html.component({
   },
 });
 
-export const KeyPatchDialog = KeyPatchDialogNoDeps.pipe(Component.provide(Receipts.layer));
+export const KeyPatchDialog = KeyPatchDialogNoDeps.pipe(withReceipts);

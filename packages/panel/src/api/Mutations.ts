@@ -76,7 +76,7 @@ export class Mutations extends Context.Service<
                 const settle = (took: boolean) =>
                   Effect.suspend(() => (held ? Effect.void : Deferred.succeed(taken, took)));
                 return yield* restore(Fiber.await(running)).pipe(
-                  Effect.tap(restore(arrived).pipe(Effect.flatMap((waited) => settle(!waited)))),
+                  Effect.tap(restore(arrived).pipe(Effect.andThen(settle(true)))),
                   Effect.onInterrupt(() => settle(false)),
                   Effect.flatten,
                 );

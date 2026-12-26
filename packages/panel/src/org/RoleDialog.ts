@@ -29,7 +29,7 @@ import { quoted } from "../account/shared/permissionCatalogTree.ts";
 import { PermissionOutline } from "../account/shared/PermissionOutline.ts";
 import { roleOutlineProps } from "../account/shared/RolePreview.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
-import { expecting, Receipts } from "../api/Receipts.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
@@ -560,8 +560,9 @@ const RoleDialogNoDeps = Html.component({
 });
 
 export const RoleDialog = RoleDialogNoDeps.pipe(
+  withReceipts,
   Component.provide(
-    Layer.mergeAll(CheckAccess.layerLive, UpdateRole.layerLasting, Receipts.layer).pipe(
+    Layer.mergeAll(CheckAccess.layerLive, UpdateRole.layerLasting).pipe(
       Layer.provide(AccountOrgNodeClient.layer),
     ),
   ),

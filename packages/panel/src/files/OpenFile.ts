@@ -7,7 +7,7 @@ import { Command, Component, Subscription } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { expecting, Receipts } from "../api/Receipts.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { listen } from "../browser/listen.ts";
 import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { Badge } from "../ui/Badge.ts";
@@ -774,4 +774,4 @@ const OpenFileNoDeps = Html.component({
   },
 });
 
-export const OpenFile = OpenFileNoDeps.pipe(Component.provide(Receipts.layer));
+export const OpenFile = OpenFileNoDeps.pipe(withReceipts);

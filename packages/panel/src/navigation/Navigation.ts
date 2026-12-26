@@ -72,8 +72,8 @@ export class Navigation extends Context.Service<
     readonly onLeave: (listener: (entry: string) => void) => () => void;
     /** Tells of a step at once, before anything has rendered it. */
     readonly onMove: (listener: () => void) => () => void;
-    /** Waits while a place that someone left is still on show, and says whether it was. */
-    readonly arrived: Effect.Effect<boolean>;
+    /** Waits while a place that someone left is still on show. */
+    readonly arrived: Effect.Effect<void>;
     readonly setArriving: (arriving: boolean) => void;
     /** Where the address points, which may be ahead of the screen. */
     readonly location: () => string;
@@ -105,10 +105,8 @@ export class Navigation extends Context.Service<
     let isGone = (_location: string) => false;
     const arrival = Latch.makeUnsafe(true);
     let arriving = false;
-    const arrived: Effect.Effect<boolean> = Effect.suspend(() =>
-      arriving
-        ? arrival.await.pipe(Effect.andThen(arrived), Effect.as(true))
-        : Effect.succeed(false),
+    const arrived: Effect.Effect<void> = Effect.suspend(() =>
+      arriving ? arrival.await.pipe(Effect.andThen(arrived)) : Effect.void,
     );
     return Navigation.of({
       places: listen<Place>((emit) =>

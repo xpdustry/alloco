@@ -21,7 +21,7 @@ import { unitWith } from "../api/TestUnits.ts";
 import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
 import { LocalChoices } from "../browser/localChoices.ts";
 import { FileTransfers } from "../files/fileTransfers.ts";
-import { GoTo } from "../navigation/Navigation.ts";
+import { GoTo, Navigation } from "../navigation/Navigation.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { SOURCE_FORM, UnsavedForms } from "../ui/UnsavedForms.ts";
@@ -224,6 +224,28 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const finished = yield* sent;
       assert.isTrue(finished, "the request is not cut off");
       for (const words of says) yield* play.expect(toast(words)).toHaveCount(1);
+    }),
+  );
+
+  it.effect("says once that a stop was refused when someone leaves and comes straight back", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      const { setArriving } = yield* Navigation;
+      const { reply, sent } = yield* slowly("300 millis", refusal(409, "The server is busy"));
+      yield* node.answer(`POST /v1/units/${unitId}/actions/stop`, reply);
+      yield* node.answer("POST /v1/checks", allowEverything);
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      const toasts = Locator.className("toast-root");
+      yield* pass(100);
+      yield* play.click(HtmlLocator.role("button", { name: "Stop" }));
+      setArriving(true);
+      yield* pass(100);
+      const answered = yield* sent;
+      assert.isTrue(answered);
+      yield* play.expect(toasts).toBeAbsent();
+      setArriving(false);
+      yield* pass(20);
+      yield* play.expect(toasts).toHaveCount(1);
     }),
   );
 

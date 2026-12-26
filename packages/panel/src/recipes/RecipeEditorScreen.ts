@@ -1,11 +1,11 @@
 import { Catalog } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Component, Command, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { expecting, Receipts } from "../api/Receipts.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, GetRecipe } from "../api/sharedQueries.ts";
@@ -269,4 +269,4 @@ const RecipeEditorScreenNoDeps = Html.component({
   },
 });
 
-export const RecipeEditorScreen = RecipeEditorScreenNoDeps.pipe(Component.provide(Receipts.layer));
+export const RecipeEditorScreen = RecipeEditorScreenNoDeps.pipe(withReceipts);

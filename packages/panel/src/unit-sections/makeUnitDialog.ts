@@ -1,10 +1,10 @@
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { expecting, Receipts } from "../api/Receipts.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { Button } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
@@ -282,5 +282,5 @@ export const makeUnitDialog = <
       });
     },
   });
-  return { definition: definition.pipe(Component.provide(Receipts.layer)), Message };
+  return { definition: definition.pipe(withReceipts), Message };
 };

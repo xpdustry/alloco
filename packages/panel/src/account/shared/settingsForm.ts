@@ -5,7 +5,7 @@ import { Command, Component, Mount, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
-import { expecting, Receipts } from "../../api/Receipts.ts";
+import { expecting, withReceipts } from "../../api/Receipts.ts";
 import { returnFocusToForm } from "../../browser/focusReturn.ts";
 import { Announce } from "../../ui/Announcer.ts";
 import { Button, PlainButton } from "../../ui/Button.ts";
@@ -227,5 +227,5 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
       });
     },
   });
-  return Form.pipe(Component.provide(Receipts.layer));
+  return Form.pipe(withReceipts);
 };
