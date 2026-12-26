@@ -245,7 +245,10 @@ layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
     onNode(function* (scene, backups) {
       yield* retainOne(scene);
       const container = yield* saving(scene);
-      const scheduled = Effect.fn("scheduled")(function* (saves: boolean, confirmed = saves) {
+      const scheduled = Effect.fn("scheduled")(function* (
+        saves: boolean,
+        trusted: boolean = saves,
+      ) {
         yield* TestClock.adjust("1 hour");
         const from = (yield* TestLifecycle.stdinOf(container)).length;
         const backing = yield* Effect.forkChild(ran(backups.scheduled(scene.volume.id)));
@@ -259,7 +262,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
         const operation = yield* Fiber.join(backing);
         assert.strictEqual(operation.state, "done", operation.error ?? "");
         const [newest] = yield* recordsOf(scene);
-        assert.strictEqual(newest?.saveUnconfirmed, !confirmed);
+        assert.strictEqual(newest?.saveUnconfirmed, !trusted);
         return yield* Effect.map(
           recordsOf(scene),
           Arr.map((record) => record.id),
