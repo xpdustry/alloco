@@ -1,6 +1,7 @@
 /** Hands `master.key` to a node admin to save elsewhere, and records that a saved copy exists. */
 import { type System as Wire } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -125,13 +126,9 @@ const make = Effect.gen(function* () {
           result: yield* read,
           events: [
             appended,
-            resourceChanged({
-              scope: "node",
-              resourceId: null,
-              revision: null,
-              kind: "node_health",
-              now,
-            }),
+            ...Arr.map(["master_key", "node_health"] as const, (kind) =>
+              resourceChanged({ scope: "node", resourceId: null, revision: null, kind, now }),
+            ),
           ],
         };
       }),

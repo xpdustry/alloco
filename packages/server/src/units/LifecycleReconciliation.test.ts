@@ -57,7 +57,7 @@ import { organisationBudgets } from "#system/BudgetChecks.ts";
 import { gatewayPorts } from "#system/GatewayChecks.ts";
 import { lsm, managedFiles, storageHeadroom, projectQuotas } from "#system/HostChecks.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
-import { asOf, NodeHealth, STALE_AFTER_MS } from "#system/NodeHealth.ts";
+import { asOf, NodeHealth, PROBE_EVERY_MS, STALE_AFTER_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { parseSeccompGuardOutput, seccomp, SECCOMP_GUARD_OK_LINE } from "#system/SeccompGuard.ts";
 
@@ -493,6 +493,44 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         status: "degraded",
         found: "10.42.0.0/16 overlaps 10.42.255.0/24 on br-0123456789ab",
       });
+    }),
+  );
+
+  it.effect("announces Node › Health when a reader would see a change, or once per probe", () =>
+    onNode(function* () {
+      const host = yield* FakeHostControl;
+      const probe = yield* NodeProbe;
+      const live = yield* (yield* EventBus.EventBus).subscribe({});
+      const announced = Effect.map(
+        Queue.clear(live),
+        (signals) =>
+          Arr.filter(
+            signals,
+            (signal) =>
+              signal._tag === "event" &&
+              signal.event.type === "resource.changed" &&
+              signal.event.data.kind === "node_health",
+          ).length,
+      );
+      const vpn = { device: "wg0", destination: "10.0.0.0/8" };
+      yield* host.setProbe({ routes: [vpn] });
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 1);
+      yield* TestClock.adjust("1 minute");
+      const ranAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 0);
+      const stored = yield* cell(TestAccess.select`SELECT health_checks_json FROM installation`);
+      assert.include(String(stored), ranAt);
+      yield* host.setProbe({ routes: [] });
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 1);
+      yield* TestClock.adjust(PROBE_EVERY_MS - 1);
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 0);
+      yield* TestClock.adjust(1);
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 1);
     }),
   );
 

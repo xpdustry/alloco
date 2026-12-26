@@ -32,6 +32,7 @@ import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { Volumes } from "#storage/VolumeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { PROBE_EVERY_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 
 import * as LostVolumes from "./LostVolumes.ts";
@@ -68,8 +69,6 @@ const RECONCILE_EVERY = Duration.seconds(30);
 const EVENTS_BACKOFF_MS = { base: 1000, max: 60_000 } as const;
 /** How long the events stream stays open before its backoff resets. */
 const EVENTS_HEALTHY_MS = 60_000;
-/** Node probe cadence while the engine is online (must stay below `STALE_AFTER_MS`). */
-const HEALTH_EVERY_MS = 15 * 60_000;
 /**
  * Cadence while the last report has a degraded check. A boot during an update or restart finds
  * the gateway not yet serving and the restart not yet done: that should not stand for 15 minutes.
@@ -91,7 +90,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
   const status = yield* Ref.make<EngineStatus>("offline");
   const passes = yield* Ref.make(0);
   const healthAt = yield* Ref.make<number | null>(null);
-  const healthEvery = yield* Ref.make(HEALTH_EVERY_MS);
+  const healthEvery = yield* Ref.make(PROBE_EVERY_MS);
   const healthMarkedDown = yield* Ref.make(false);
 
   const step = <A, E extends { readonly _tag: string }>(
@@ -134,7 +133,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       healthEvery,
       report.checks.some((check) => check.status === "degraded")
         ? HEALTH_DEGRADED_EVERY_MS
-        : HEALTH_EVERY_MS,
+        : PROBE_EVERY_MS,
     ),
   );
 

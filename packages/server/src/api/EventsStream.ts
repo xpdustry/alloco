@@ -185,6 +185,7 @@ const CHANGED_FAMILIES: Readonly<Record<Events.ResourceKind, Family | null>> = {
   variables: "variables",
   recipe: null,
   node_health: null,
+  master_key: null,
   volume: "volumes",
   integration: "network",
   backup_policy: null,

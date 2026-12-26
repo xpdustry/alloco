@@ -20,6 +20,8 @@ import { ConfirmMasterKey, ExportMasterKey } from "./nodeCommands.ts";
 
 export const MASTER_KEY_CHECK: Access.Check = { action: "masterKey.manage", targets: {} };
 
+export const FINGERPRINT_HINT = "Identifies the key without revealing it. It is not the key.";
+
 const Closed = UiSchema.TaggedEnum({ Closed: {} });
 
 const MasterKeyMessage = UiSchema.TaggedEnum({
@@ -39,7 +41,12 @@ const EMPTY = { password: "", exported: null, saving: false, problem: null };
 
 const Value = (
   h: Html.H<Message>,
-  options: { readonly label: string; readonly text: string; readonly what: string },
+  options: {
+    readonly label: string;
+    readonly text: string;
+    readonly what: string;
+    readonly hint?: string;
+  },
 ) =>
   h.div.class("flex min-w-0 flex-col gap-1.5").children(
     h.span.class("text-xs font-medium text-muted-foreground").children(options.label),
@@ -47,6 +54,9 @@ const Value = (
       key: options.what,
       props: { text: options.text, what: options.what, long: "frame" },
     }),
+    options.hint === undefined
+      ? null
+      : h.span.class("text-xs text-muted-foreground").children(options.hint),
   );
 
 /** Asks for the password, then shows the key until it is said to be saved. */
@@ -142,7 +152,12 @@ export const MasterKeyDialog = Html.component({
             ]
           : [
               Value(h, { label: "master.key", text: exported.key, what: "Master key" }),
-              Value(h, { label: "Fingerprint", text: exported.fingerprint, what: "Fingerprint" }),
+              Value(h, {
+                label: "Fingerprint",
+                text: exported.fingerprint,
+                what: "Fingerprint",
+                hint: FINGERPRINT_HINT,
+              }),
               Value(h, {
                 label: "Installation ID",
                 text: exported.installationId,
