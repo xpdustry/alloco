@@ -3,11 +3,11 @@
  * node was configured with (never one a request names), over HTTPS, bounded in size and time, and
  * accepted only when every image in it is pinned by digest.
  */
-import { KiB, readText } from "@alloco/core/http/BoundedBody.ts";
+import { KiB } from "@alloco/core/http/BoundedBody.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
 
+import * as HttpsFetch from "./HttpsFetch.ts";
 import * as Manifest from "./Manifest.ts";
 import { parseVersion } from "./ReleaseVersion.ts";
 import { UpdaterUnavailable } from "./SystemErrors.ts";
@@ -17,8 +17,6 @@ export const DEFAULT_MANIFEST_URL =
 
 const MAX_BYTES = 64 * KiB;
 const TIMEOUT = Duration.seconds(10);
-/** GitHub's `releases/latest/download` answers with two redirects before the asset itself. */
-const MAX_REDIRECTS = 5;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const PINNED = /^[\w./:-]+@(sha256:[0-9a-f]{64})$/u;
 
@@ -35,42 +33,22 @@ export const urlProblem = (url: URL): string | undefined => {
 /** The digest an image reference is pinned by, or `undefined` when it is not. */
 const digestOf = (image: string) => PINNED.exec(image)?.[1];
 
-const fetchText = Effect.fn("Releases.fetchText")(function* (url: URL) {
-  const http = yield* HttpClient.HttpClient;
-  let at = url;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const problem = urlProblem(at);
-    if (problem !== undefined) return yield* unavailable(problem);
-    const response = yield* http
-      .execute(HttpClientRequest.get(at.href).pipe(HttpClientRequest.acceptJson))
-      .pipe(Effect.mapError(() => unavailable(`the release feed at ${at.host} does not answer`)));
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers["location"];
-      if (location === undefined || !URL.canParse(location, at.href)) {
-        return yield* unavailable(`the release feed at ${at.host} redirects nowhere`);
-      }
-      at = new URL(location, at);
-      continue;
-    }
-    if (response.status !== 200) {
-      return yield* unavailable(`the release feed at ${at.host} answered ${response.status}`);
-    }
-    const length = Number(response.headers["content-length"] ?? "0");
-    if (length > MAX_BYTES) {
-      return yield* unavailable(`the release manifest is over ${MAX_BYTES / KiB} KiB`);
-    }
-    return yield* readText(response, MAX_BYTES).pipe(
-      Effect.mapError((error) =>
-        unavailable(
-          error._tag === "BodyTooLarge"
-            ? `the release manifest is over ${MAX_BYTES / KiB} KiB`
-            : "the release feed dropped the connection",
-        ),
-      ),
-    );
-  }
-  return yield* unavailable(`the release feed redirected more than ${MAX_REDIRECTS} times`);
-});
+const fetchText = (url: string) =>
+  HttpsFetch.fetchBounded(url, {
+    urlProblem,
+    maxBytes: MAX_BYTES,
+    timeout: TIMEOUT,
+    headers: { accept: "application/json" },
+  }).pipe(
+    Effect.mapError((error) =>
+      unavailable(error.reason === "refused" ? error.detail : `the release feed: ${error.detail}`),
+    ),
+    Effect.flatMap((fetched) =>
+      fetched._tag === "missing"
+        ? Effect.fail(unavailable("the release feed answered 404"))
+        : Effect.succeed(new TextDecoder().decode(HttpsFetch.joined(fetched.chunks, fetched.size))),
+    ),
+  );
 
 /** Refuses a manifest with an odd version or any image not pinned by `@sha256:` digest. */
 const pinnedProblem = (manifest: Manifest.Manifest): string | undefined => {
@@ -97,32 +75,19 @@ export interface Release {
 }
 
 /** Fetches and validates the manifest at `url`, the node's configured release feed. */
-export const fetchLatest = Effect.fn("Releases.fetchLatest")(
-  function* (url: string) {
-    if (!URL.canParse(url)) return yield* unavailable("the release feed URL is not a URL");
-    const text = yield* fetchText(new URL(url));
-    const manifest = yield* Manifest.parse(text).pipe(
-      Effect.mapError(() =>
-        unavailable('the release feed did not answer a manifest with a "version" and "images"'),
-      ),
-    );
-    const problem = pinnedProblem(manifest);
-    if (problem !== undefined)
-      return yield* unavailable(`the latest release is refused: ${problem}`);
-    const digest = digestOf(manifest.images.alloco) ?? "";
-    const release: Release = { manifest, digest };
-    return release;
-  },
-  Effect.scoped,
-  (effect) =>
-    Effect.timeoutOrElse(effect, {
-      duration: TIMEOUT,
-      orElse: () =>
-        Effect.fail(
-          unavailable(`the release feed did not answer within ${Duration.format(TIMEOUT)}`),
-        ),
-    }),
-);
+export const fetchLatest = Effect.fn("Releases.fetchLatest")(function* (url: string) {
+  const text = yield* fetchText(url);
+  const manifest = yield* Manifest.parse(text).pipe(
+    Effect.mapError(() =>
+      unavailable('the release feed did not answer a manifest with a "version" and "images"'),
+    ),
+  );
+  const problem = pinnedProblem(manifest);
+  if (problem !== undefined) return yield* unavailable(`the latest release is refused: ${problem}`);
+  const digest = digestOf(manifest.images.alloco) ?? "";
+  const release: Release = { manifest, digest };
+  return release;
+});
 
 /** A development build precedes the corresponding release. */
 export const compareVersions = (left: string, right: string): number | undefined => {
