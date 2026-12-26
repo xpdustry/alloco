@@ -1,4 +1,4 @@
-import { Access, Bytes, Errors, MissingRights } from "@alloco/contract";
+import { Access, Bytes, Console, Errors, MissingRights } from "@alloco/contract";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -17,6 +17,7 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   built_in_role: "Built-in roles cannot be edited. Duplicate the role to customise it.",
   cap_below_usage: "The new disk limit is smaller than the volume's current usage.",
   console_not_attached: "The server is not running and cannot accept console commands.",
+  console_command_too_long: Console.COMMAND_TOO_LONG,
   console_write_failed: "Failed to send the command to the server console.",
   disk_limit_exceeded: "A volume has exceeded its disk limit.",
   hostname_taken: "This hostname is already in use on this node.",

@@ -443,6 +443,13 @@ export interface Opening {
 
 const millisOf = (nanos: bigint) => Number(nanos / 1_000_000n);
 
+const endStopIntents = (unitId: Ids.UnitId, at: number) =>
+  WriteSql.use((sql) =>
+    sql`UPDATE stop_intent SET ended_at = ${at} WHERE unit_id = ${unitId} AND ended_at IS NULL`.pipe(
+      Effect.asVoid,
+    ),
+  );
+
 /**
  * Opens a run row keyed by `(container, StartedAt)`, closing any other open run as unseen.
  * Idempotent if a row for the same start is already open.
@@ -465,6 +472,8 @@ export const openRun = Effect.fn("ReconcileRows.openRun")(function* (run: Openin
       ${run.ready ? null : run.readyBy})
     ON CONFLICT (container_id, engine_started_at) DO NOTHING
   `;
+  // A stop asked for before this run, whose pass never came, is not for it.
+  yield* endStopIntents(run.unitId, at);
 });
 
 const unitChanged = (unitId: Ids.UnitId, at: number) =>
@@ -573,13 +582,6 @@ export const recordStopIntent = (
       INSERT INTO stop_intent (unit_id, container_id, reason, recorded_at)
       VALUES (${unitId}, ${intent.containerId}, ${intent.reason}, ${intent.at})
     `.pipe(Effect.asVoid),
-  );
-
-const endStopIntents = (unitId: Ids.UnitId, at: number) =>
-  WriteSql.use((sql) =>
-    sql`UPDATE stop_intent SET ended_at = ${at} WHERE unit_id = ${unitId} AND ended_at IS NULL`.pipe(
-      Effect.asVoid,
-    ),
   );
 
 /**

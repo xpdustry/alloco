@@ -290,9 +290,12 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
     const { snapshot } = volume;
     if (snapshot === undefined) return yield* whole;
     const packing = pack(context, input, snapshot, checkpoint);
-    // The node's own disk reserves room by the archive's final size. A retried step may find an
-    // earlier attempt's archive, which its worker will truncate. A restart resumes the same worker.
-    if (input.destination.kind === "local" || context.attempt > 1) {
+    // A replacement worker truncates an earlier archive, even on the same attempt after reboot.
+    const waitForPack =
+      input.destination.kind === "local" ||
+      context.attempt > 1 ||
+      (yield* Effect.map(store.head(scratch, archiveKey), Option.isSome));
+    if (waitForPack) {
       return yield* Effect.andThen(packing, whole);
     }
     const packed = yield* Deferred.make<void>();

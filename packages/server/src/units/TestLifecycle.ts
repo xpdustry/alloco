@@ -632,8 +632,7 @@ const answer = Effect.fn("TestLifecycle.answer")(function* (
   options: { readonly saves: boolean; readonly exits: boolean },
 ) {
   yield* toldOnStdin(container, "save alloco\n", from);
-  if (!options.saves) return;
-  yield* print(container, "Saved to world\n");
+  if (options.saves) yield* print(container, "Saved to world\n");
   yield* toldOnStdin(container, "exit\n", from);
   if (options.exits) yield* exits(container, { exitCode: 0 });
 });
