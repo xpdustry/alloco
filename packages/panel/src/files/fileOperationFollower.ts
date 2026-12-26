@@ -53,6 +53,7 @@ export const followOperation = Effect.fn("followOperation")(function* (
   if (ended.state !== "done") return yield* Effect.fail(failureOf(ended));
 });
 
+/** Asks until the node takes it: it refuses until the worker that packs the archive has started. */
 export const stopOperation = (
   { operations }: FilesClient["Service"],
   operationId: Ids.OperationId,
@@ -60,8 +61,8 @@ export const stopOperation = (
   operations.cancelOperation({ params: { operationId } }).pipe(
     Effect.mapError(fileProblemOf),
     Effect.retry({
-      schedule: Schedule.max([Schedule.spaced(POLL), Schedule.during("10 seconds")]),
-      while: ({ code }) => code === "operation_not_stoppable",
+      schedule: Schedule.spaced(POLL),
+      while: (problem) => problem.code === "operation_not_stoppable" || isTransient(problem),
     }),
     Effect.ignore,
   );

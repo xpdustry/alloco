@@ -3,7 +3,10 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 import { Command } from "effect/ui";
 import { HtmlFiles } from "effect/ui/html";
 
@@ -11,10 +14,17 @@ import { lasting } from "../api/Mutations.ts";
 import { isSameEntry } from "./fileListing.ts";
 import { followOperation } from "./fileOperationFollower.ts";
 import { joinPath, nameOf } from "./filePaths.ts";
-import { explain, FileProblem, fileProblem, fileProblemOf } from "./fileProblem.ts";
+import {
+  CANCELLED,
+  explain,
+  FileProblem,
+  fileProblem,
+  fileProblemOf,
+  LOOK_FIRST,
+} from "./fileProblem.ts";
 import { ListFiles } from "./filesApi.ts";
 import { FilesClient } from "./filesHttpClient.ts";
-import { FileTransfers, type Report } from "./fileTransfers.ts";
+import { type Cancel, FileTransfers, type Report } from "./fileTransfers.ts";
 
 export const HeldFile = Schema.Struct({
   id: Schema.Finite,
@@ -108,12 +118,23 @@ const TAKEN = fileProblem(
   { status: 409 },
 );
 
+const STOPPED = fileProblem("Cancelled", null, { code: CANCELLED });
+
+const LEFT = "What was sent may take up space on the node for up to 24 hours.";
+
+const UNSURE: UploadProblem = {
+  ...fileProblem("Could not confirm how the upload ended", LOOK_FIRST, { unconfirmed: true }),
+  conflicts: [],
+  failed: 1,
+};
+
 const sendFile = Effect.fn("sendFile")(function* (
   client: FilesClient["Service"],
   unitId: Ids.UnitId,
   { path, over }: HeldFile,
   file: File,
   onProgress: (fraction: number) => Effect.Effect<void>,
+  { asked }: Cancel,
 ) {
   const { id: uploadId, ...upload } = yield* client.files
     .createUpload({
@@ -122,28 +143,73 @@ const sendFile = Effect.fn("sendFile")(function* (
     })
     .pipe(Effect.mapError(fileProblemOf));
   const params = { uploadId };
-  const abort = Effect.ignore(client.files.abortUpload({ params }));
-  const operationId = yield* Effect.gen(function* () {
+  /** Whether the node let go of what was sent. */
+  const abort = client.files.abortUpload({ params }).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.mapError(fileProblemOf),
+    Effect.retry({
+      times: 3,
+      schedule: Schedule.spaced("1 second"),
+      while: ({ status }) => status === null || status >= 500,
+    }),
+    Effect.match({ onSuccess: () => true, onFailure: ({ status }) => status === 404 }),
+  );
+  const send = Effect.gen(function* () {
     for (let offset = upload.offset; offset < file.size; offset += upload.chunkBytes) {
       const chunk = file.slice(offset, offset + upload.chunkBytes);
       const payload = yield* HtmlFiles.readAsBytes(chunk);
       yield* client.files.appendUploadChunk({ params, query: { offset }, payload });
       yield* onProgress(Math.min(1, (offset + chunk.size) / file.size));
     }
-    const accepted = yield* client.files.completeUpload({ params });
-    return accepted.operationId;
-  }).pipe(
+  }).pipe(Effect.mapError(fileProblemOf));
+  // The node lands a file it has whole, so only the sending can be called off.
+  const { operationId } = yield* send.pipe(
+    Effect.raceFirst(Effect.andThen(asked, Effect.fail(STOPPED))),
+    Effect.andThen(client.files.completeUpload({ params })),
     Effect.mapError(fileProblemOf),
-    Effect.onError(() => abort),
+    Effect.onInterrupt(() => abort),
+    Effect.catch((problem) =>
+      Effect.flatMap(abort, (freed) =>
+        Effect.fail(freed || problem.code !== CANCELLED ? problem : { ...problem, detail: LEFT }),
+      ),
+    ),
   );
   yield* followOperation(client, operationId).pipe(
     Effect.tapError(({ unconfirmed }) => (unconfirmed === true ? Effect.void : abort)),
   );
 });
 
+interface Failure {
+  readonly name: string;
+  readonly problem: FileProblem;
+}
+
+const reasonOf = ({ name, problem }: Failure) => `${name}: ${explain(problem)}`;
+
+const summary = (
+  conflicts: ReadonlyArray<HeldFile>,
+  failures: ReadonlyArray<Failure>,
+): UploadProblem => {
+  const [first] = failures;
+  const kept = conflicts.map(({ path }) => `${nameOf(path)}: already exists.`);
+  const reasons = failures.map(reasonOf);
+  const title =
+    first?.problem.unconfirmed === true
+      ? `Could not confirm ${first.name} was uploaded`
+      : first !== undefined && failures.length === 1
+        ? `Could not upload ${first.name}`
+        : "Some files were not uploaded";
+  return {
+    ...fileProblem(title, [...reasons, ...kept].join(" ")),
+    conflicts,
+    failed: failures.length,
+  };
+};
+
 export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFiles", {
   args: { unitId: Ids.UnitId, folder: Schema.String, files: Schema.Array(HeldFile) },
-  success: Schema.Void,
+  /** Whether it was asked to stop, and had every file in place first. */
+  success: Schema.Boolean,
   error: UploadProblem,
   mode: "queue",
   invalidates: () => [ListFiles],
@@ -164,6 +230,7 @@ export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFil
         folder: string,
         item: HeldFile,
         report: (fraction: number) => Effect.Effect<void>,
+        cancel: Cancel,
       ) {
         const there = Effect.map(
           entriesOf(unitId, folder),
@@ -176,7 +243,7 @@ export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFil
         const now = yield* there;
         if (now !== null && !isSameEntry(item.over, now)) return yield* conflictWith(now);
         const file = yield* held.find(item.id);
-        return yield* sendFile(client, unitId, { ...item, over: now }, file, report).pipe(
+        return yield* sendFile(client, unitId, { ...item, over: now }, file, report, cancel).pipe(
           Effect.as(null),
           Effect.catchIf(
             ({ code }) => code === "already_exists" || code === "stale_revision",
@@ -190,71 +257,65 @@ export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFil
         folder: string,
         files: ReadonlyArray<HeldFile>,
         report: Report,
+        cancel: Cancel,
       ) {
         const conflicts: Array<HeldFile> = [];
-        const failures: Array<{ readonly name: string; readonly problem: FileProblem }> = [];
+        const failures: Array<Failure> = [];
+        let landed = 0;
+        let stopped: FileProblem | null = null;
         for (const [index, item] of files.entries()) {
+          if (yield* cancel.isAsked) stopped = STOPPED;
+          if (stopped !== null) break;
           const name = nameOf(item.path);
           const label =
             files.length === 1
               ? `Uploading ${name}`
               : `Uploading ${name} (${index + 1} of ${files.length})`;
           yield* report(label, 0);
-          const conflict = yield* uploadOne(unitId, folder, item, (fraction) =>
-            report(label, fraction),
-          ).pipe(
-            Effect.catch((problem) =>
-              Effect.sync(() => {
-                failures.push({ name, problem });
-                return null;
-              }),
-            ),
-          );
-          if (conflict === null) yield* held.release(item.id);
-          else conflicts.push(conflict);
+          const sent = yield* uploadOne(
+            unitId,
+            folder,
+            item,
+            (fraction) => report(label, fraction),
+            cancel,
+          ).pipe(Effect.result);
+          if (Result.isSuccess(sent) && sent.success !== null) {
+            conflicts.push(sent.success);
+            continue;
+          }
+          if (Result.isFailure(sent) && sent.failure.code === CANCELLED) {
+            stopped = sent.failure;
+            break;
+          }
+          if (Result.isSuccess(sent)) landed += 1;
+          else failures.push({ name, problem: sent.failure });
+          yield* held.release(item.id);
         }
-        return { conflicts, failures };
+        if (landed === files.length) return yield* cancel.isAsked;
+        if (stopped === null) return yield* Effect.fail(summary(conflicts, failures));
+        yield* Effect.forEach(files, ({ id }) => held.release(id), {
+          concurrency: 1,
+          discard: true,
+        });
+        const kept = `${landed} of ${files.length} files ${landed === 1 ? "was" : "were"} already uploaded.`;
+        const reasons = [
+          ...(landed === 0 ? [] : [kept]),
+          ...failures.map(reasonOf),
+          stopped.detail ?? "",
+        ].filter(Str.isNonEmpty);
+        const told = reasons.length === 0 ? null : reasons.join(" ");
+        return yield* Effect.fail<UploadProblem>({
+          ...STOPPED,
+          detail: told,
+          conflicts: [],
+          failed: failures.length,
+        });
       });
 
-      const summary = (
-        conflicts: ReadonlyArray<HeldFile>,
-        failures: ReadonlyArray<{ readonly name: string; readonly problem: FileProblem }>,
-      ): UploadProblem => {
-        const [first] = failures;
-        const kept = conflicts.map(({ path }) => `${nameOf(path)}: already exists.`);
-        const reasons = failures.map(({ name, problem }) => `${name}: ${explain(problem)}`);
-        const title =
-          first?.problem.unconfirmed === true
-            ? `Could not confirm ${first.name} was uploaded`
-            : first !== undefined && failures.length === 1
-              ? `Could not upload ${first.name}`
-              : "Some files were not uploaded";
-        return {
-          ...fileProblem(title, [...reasons, ...kept].join(" ")),
-          conflicts,
-          failed: failures.length,
-        };
-      };
-
       return ({ unitId, folder, files }) =>
-        transfers
-          .run({ unitId, label: "Uploading", cancellable: true }, (report) =>
-            uploadAll(unitId, folder, files, report),
-          )
-          .pipe(
-            Effect.tapError(() =>
-              Effect.forEach(files, ({ id }) => held.release(id), {
-                concurrency: 1,
-                discard: true,
-              }),
-            ),
-            Effect.mapError((problem): UploadProblem => ({ ...problem, conflicts: [], failed: 1 })),
-            Effect.flatMap(({ conflicts, failures }) =>
-              conflicts.length + failures.length === 0
-                ? Effect.void
-                : Effect.fail(summary(conflicts, failures)),
-            ),
-          );
+        transfers.run({ unitId, label: "Uploading", unsure: UNSURE }, (report, cancel) =>
+          uploadAll(unitId, folder, files, report, cancel),
+        );
     }),
   );
   static readonly layerLasting = lasting(UploadFiles, ({ files: [first, ...others] }) => ({
