@@ -41,7 +41,7 @@ export const VolumeLinks = <M>(h: Html.H<M>, volume: Volume, note = volume.note)
     Link(h, volumePath(volume))
       .class(
         LINK,
-        "self-start font-mono text-sm font-medium wrap-anywhere text-foreground pointer-coarse:z-1 pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center",
+        "self-start font-mono text-sm font-medium wrap-anywhere text-foreground pointer-coarse:z-1 pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-end",
       )
       .children(name),
     h.span.class("wrap-anywhere").children(
