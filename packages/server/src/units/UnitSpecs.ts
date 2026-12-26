@@ -510,6 +510,15 @@ export const checkRecipeEdits = Effect.fn("UnitSpecs.checkRecipeEdits")(function
   yield* refuseMisfit(unit, recipe, { own: layerOf(edits), touchedOnly: true });
 });
 
+/** The length the unit's recipe gives a secret it generates itself, if it has one named `key`. */
+export const generatedLength = Effect.fn("UnitSpecs.generatedLength")(function* (
+  unit: Ids.UnitId,
+  key: string,
+) {
+  const { from } = yield* recordedProcess(unit);
+  return from === null ? undefined : (yield* recipeOf(from)).variables[key]?.generate?.length;
+});
+
 const RecipeUnitRow = Schema.Struct({
   id: Ids.UnitId,
   name: Schema.String,

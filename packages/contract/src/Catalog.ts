@@ -437,7 +437,6 @@ export const Variable = Schema.Struct({
 });
 export type Variable = typeof Variable.Type;
 
-/** How many letters and digits a secret the node makes up may have. */
 export const GENERATED_LENGTH = { minimum: 16, maximum: 256 } as const;
 export const GENERATED_LENGTH_DEFAULT = 32;
 
@@ -455,7 +454,7 @@ export const VariableEdit = Schema.Union([
     key: VariableKey,
     length: Schema.optionalKey(
       Schema.Int.check(Schema.isBetween(GENERATED_LENGTH)).annotate({
-        description: `Number of letters and digits. ${GENERATED_LENGTH_DEFAULT} by default.`,
+        description: `Number of letters and digits. By default what the server's recipe generates for this variable, or ${GENERATED_LENGTH_DEFAULT}.`,
       }),
     ),
     revision: Schema.NullOr(Revision),

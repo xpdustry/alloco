@@ -567,7 +567,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.nestedPropertyVal(
           again.json,
           "detail",
-          "RCON already exists. To replace it, send its current revision.",
+          `RCON already exists at revision ${variable.revision}. To replace it, send that revision.`,
         );
         const kept = yield* reveal();
         assert.strictEqual(kept, first);
