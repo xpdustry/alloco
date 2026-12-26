@@ -9,6 +9,7 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import { gateOf } from "../account/shared/accessGates.ts";
 import { AccountOrgNodeClient } from "../account/shared/accountOrgNodeApi.ts";
 import { ListProjects, ListRecipes, ListUnits } from "../api/queries.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
@@ -862,6 +863,7 @@ export const CreateServerScreenNoDeps = Html.component({
       ClickedOtherSource: () => $.evolve({ step: "source" }).run(blank),
     });
   },
+  subscriptions: ({ model }) => expecting([model.pending], () => model.pending),
   view: (h, model) => {
     const { projectId, origin } = h.props;
     const { queries } = h;
@@ -942,6 +944,7 @@ export const CreateServerScreenNoDeps = Html.component({
 });
 
 export const CreateServerScreen = CreateServerScreenNoDeps.pipe(
+  withReceipts,
   Component.provide([
     operationsLayer,
     ListShares.layerLive,

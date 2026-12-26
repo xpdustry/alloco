@@ -503,7 +503,11 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
           }),
         ),
       );
+      const fs = yield* FileSystem.FileSystem;
       const sha256 = yield* copyDurably(file, dataDir, STAGED);
+      if (Option.isNone(manifest) && (yield* fs.exists(`${file}-wal`))) {
+        yield* copyDurably(`${file}-wal`, dataDir, `${STAGED}-wal`);
+      }
       const inspection = yield* vet(
         staged,
         path.join(dataDir, KEY_FILE),
@@ -516,7 +520,6 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
         { dataDir, volumesDir: options.volumesDir, backupsDir: options.backupsDir },
         options.revokeCredentials === true,
       );
-      const fs = yield* FileSystem.FileSystem;
       const before = yield* Preflight.check({
         dataDir,
         depth: "quick",

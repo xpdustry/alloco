@@ -8,6 +8,7 @@ import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { AskToLeave } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
@@ -96,7 +97,7 @@ const rebasedOnto = (
   };
 };
 
-export const ManagedFileDialog = Html.component({
+const ManagedFileDialogNoDeps = Html.component({
   name: "ManagedFileDialog",
   props: Schema.Struct({
     open: Schema.Boolean,
@@ -210,6 +211,7 @@ export const ManagedFileDialog = Html.component({
         : $.emit(ManagedFileDialogEvents.Closed()),
     AnsweredClose: ($, { leave }) => (leave ? $.emit(ManagedFileDialogEvents.Closed()) : $.model),
   },
+  subscriptions: ({ model }) => expecting([model.saving], () => model.saving),
   view: (h, model) => {
     const { base, draft, previewed, rebased, saving, picking } = model;
     const { file, files, open, unitId, projectId } = h.props;
@@ -404,3 +406,5 @@ export const ManagedFileDialog = Html.component({
     );
   },
 });
+
+export const ManagedFileDialog = ManagedFileDialogNoDeps.pipe(withReceipts);

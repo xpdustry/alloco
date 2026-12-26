@@ -42,6 +42,7 @@ export class DeployUnit extends UiHttpApi.CommandService<DeployUnit>()("panel/De
 }) {
   static readonly layerLasting = lasting(DeployUnit, ({ name }) => ({
     refused: `Could not deploy ${name}`,
+    receipt: "deploy",
   })).pipe(Layer.provide(DeployUnit.layer));
 }
 

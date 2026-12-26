@@ -53,15 +53,18 @@ const scripted = (replies: ReadonlyArray<{ readonly status: number; readonly bod
 
 const ok = (result: unknown) => ({
   status: 200,
-  body: { success: true, errors: [], messages: [], result },
+  body: { success: true, errors: [], messages: [], result, result_info: null },
 });
 
 describe("domains/CloudflareDns", () => {
   it.effect("speaks Cloudflare's v4 zones and dns_records shapes", () =>
     Effect.gen(function* () {
+      const first = { id: "rec-a", type: "A", name: "play.example.com", comment: "alloco dnr_x" };
+      const last = { ...first, id: "rec-b" };
       const cloudflare = scripted([
         ok([{ id: "zone-1", name: "example.com", status: "active" }]),
-        ok([{ id: "rec-a", type: "A", name: "play.example.com", comment: "alloco dnr_x" }]),
+        { status: 200, body: { ...ok([first]).body, result_info: { total_pages: 2 } } },
+        ok([last]),
         ok({ id: "rec-txt", type: "TXT", name: "_alloco-verify.play.example.com" }),
         ok({
           id: "rec-txt",
@@ -79,9 +82,7 @@ describe("domains/CloudflareDns", () => {
         const zone = yield* dns.findZone(TOKEN, "example.com");
         assert.strictEqual(zone, "zone-1");
         const found = yield* dns.listRecords(TOKEN, zone, "play.example.com");
-        assert.deepStrictEqual(found, [
-          { id: "rec-a", type: "A", name: "play.example.com", comment: "alloco dnr_x" },
-        ]);
+        assert.deepStrictEqual(found, [first, last]);
         const txt = {
           type: "TXT" as const,
           name: "_alloco-verify.play.example.com",
@@ -93,6 +94,7 @@ describe("domains/CloudflareDns", () => {
         assert.strictEqual(id, "rec-txt");
         const live = yield* dns.readRecord(TOKEN, zone, id);
         assert.deepStrictEqual(live, {
+          comment: null,
           type: "TXT",
           name: "_alloco-verify.play.example.com",
           content: '"alloco-verify=abc"',
@@ -100,6 +102,7 @@ describe("domains/CloudflareDns", () => {
         });
         const address = yield* dns.readRecord(TOKEN, zone, "rec-a");
         assert.deepStrictEqual(address, {
+          comment: null,
           type: "A",
           name: "play.example.com",
           content: "203.0.113.7",
@@ -113,7 +116,8 @@ describe("domains/CloudflareDns", () => {
         cloudflare.seen.map(({ method, url }) => `${method} ${url}`),
         [
           `GET ${BASE}/zones?name=example.com&per_page=5`,
-          `GET ${BASE}/zones/zone-1/dns_records?name.exact=play.example.com&per_page=100`,
+          `GET ${BASE}/zones/zone-1/dns_records?name.exact=play.example.com&per_page=100&page=1`,
+          `GET ${BASE}/zones/zone-1/dns_records?name.exact=play.example.com&per_page=100&page=2`,
           `POST ${BASE}/zones/zone-1/dns_records`,
           `GET ${BASE}/zones/zone-1/dns_records/rec-txt`,
           `GET ${BASE}/zones/zone-1/dns_records/rec-a`,
@@ -122,7 +126,7 @@ describe("domains/CloudflareDns", () => {
         ],
       );
       assert.isTrue(cloudflare.seen.every((sent) => sent.authorization === "Bearer cf-token"));
-      assert.deepStrictEqual(cloudflare.seen[2]?.body, {
+      assert.deepStrictEqual(cloudflare.seen[3]?.body, {
         type: "TXT",
         name: "_alloco-verify.play.example.com",
         content: '"alloco-verify=abc"',

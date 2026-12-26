@@ -24,6 +24,7 @@ import { CommitCoordinator } from "#store/Commit.ts";
 import { FailpointsControl } from "#store/FailpointsControl.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
+import { EngineWatcher } from "#units/EngineWatcher.ts";
 import { expectValue } from "#units/TestLifecycle.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
@@ -58,6 +59,31 @@ layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
       yield* expectValue(statesOf([game]), ["running"]);
       yield* Deferred.succeed(logs.release, undefined);
       assert.strictEqual((yield* Fiber.join(backing)).state, "done");
+    }),
+  );
+
+  it.effect("starts a server again that crashed as its copy ended, while the upload goes on", () =>
+    onNode(function* (scene, backups) {
+      const game = yield* server(scene, "paper", "game");
+      yield* (yield* EngineWatcher).start;
+      const control = yield* FakeEngineControl;
+      const uploading = yield* Deferred.make<void>();
+      yield* Ref.set(
+        scene.script.beforePut,
+        Effect.andThen(Deferred.succeed(uploading, undefined), Effect.never),
+      );
+      const logs = yield* control.pauseNext("logs");
+      yield* Effect.forkChild(ran(backups.backup(scene.admin, scene.volume.id)));
+      yield* Deferred.await(logs.reached);
+      yield* control.exit(yield* TestLifecycle.containerOf(game), { exitCode: 1 });
+      yield* TestClock.adjust("3 seconds");
+      yield* settle;
+      yield* expectValue(statesOf([game]), ["exited"]);
+      yield* Deferred.succeed(logs.release, undefined);
+      yield* Deferred.await(uploading);
+      yield* TestClock.adjust("1 second");
+      yield* settle;
+      yield* expectValue(statesOf([game]), ["running"]);
     }),
   );
 
