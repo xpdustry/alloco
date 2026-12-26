@@ -20,11 +20,11 @@ describe("changeOf", () => {
     const portId = Ids.PortId.make("prt_3rjwbb");
     assert.deepStrictEqual(
       changeOf(event({ type: "resource.deleted", resourceId: portId, data: {} })),
-      { topic: "port", ids: [portId, unitId] },
+      { topic: "port", ids: [portId, unitId], resource: portId },
     );
     assert.deepStrictEqual(
       changeOf(event({ type: "backup.changed", resourceId: null, data: backup })),
-      { topic: "backup", ids: [unitId] },
+      { topic: "backup", ids: [unitId], resource: null },
     );
   });
 

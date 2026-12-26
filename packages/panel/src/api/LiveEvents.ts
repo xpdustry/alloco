@@ -17,6 +17,7 @@ import { Query } from "effect/ui";
 import { problemOf } from "../ui/problem.ts";
 import { changeOf } from "./changes.ts";
 import { CursorSync } from "./CursorSync.ts";
+import { jittered } from "./jittered.ts";
 import { eyesOf, GetMe } from "./session.ts";
 import { SessionClient } from "./SessionApi.ts";
 
@@ -185,18 +186,21 @@ export class LiveEvents extends Context.Service<
         tell: (state: Liveness) => Effect.Effect<unknown>,
       ) {
         let attempt = 0;
-        let again = false;
+        let first = true;
+        let resets = 0;
         while (true) {
           const opened = yield* Clock.currentTimeMillis;
-          const error = yield* connection(tell, again).pipe(
+          // A reset has just asked who the stream is for.
+          const error = yield* connection(tell, !first && resets === 0).pipe(
             Effect.raceFirst(Effect.andThen(mayBeDead, StreamEnded.make())),
             Effect.flip,
           );
-          again = true;
           const lasted = (yield* Clock.currentTimeMillis) - opened;
           attempt = lasted >= Duration.toMillis(STEADY) ? 1 : attempt + 1;
           // The node answers a cursor it cannot replay with a reset, then ends the stream.
-          if (error._tag === "StreamReset" && attempt === 1) continue;
+          first = false;
+          resets = error._tag === "StreamReset" ? resets + 1 : 0;
+          if (resets === 1 || (resets > 1 && attempt === 1)) continue;
           const now = yield* cut;
           yield* tell(now);
           const { status } = problemOf(error);
@@ -210,7 +214,7 @@ export class LiveEvents extends Context.Service<
                   ? LONGEST_WAIT
                   : now.state === "updating"
                     ? UPDATE_WAIT
-                    : waitBefore(attempt),
+                    : yield* jittered(waitBefore(attempt)),
               ),
               backOnline,
             );

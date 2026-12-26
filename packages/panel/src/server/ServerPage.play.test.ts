@@ -111,7 +111,11 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const play = yield* HtmlPlay.make(Stage, { unitId });
       yield* pass(100);
       yield* play.expect(title).toHaveText(/^survivalRunning/u);
-      const { reads } = yield* node.served;
+      const reads = Effect.map(
+        node.asked,
+        (asked) => asked.filter((each) => each === `GET /v1/units/${unitId}`).length,
+      );
+      const before = yield* reads;
 
       for (let index = 0; index < 200; index += 1) {
         yield* node.rename(`survival-${index}`);
@@ -120,9 +124,10 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       yield* pass(200);
 
       yield* play.expect(title).toHaveText(/^survival-199Running/u);
-      const after = yield* node.served;
-      assert.strictEqual(after.cut, 0);
-      assert.isAtMost(after.reads - reads, 7);
+      const { cut } = yield* node.served;
+      const after = yield* reads;
+      assert.strictEqual(cut, 0);
+      assert.isAtMost(after - before, 7);
     }),
   );
 

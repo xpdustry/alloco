@@ -75,12 +75,13 @@ const rechecks = Stream.merge(Stream.drop(Stream.tick(RECHECK), 1), returns).pip
   Stream.filter(() => document.visibilityState === "visible"),
 );
 
-const checkDisk = ({ unitId, path }: OpenFileProps) =>
+const checkDisk = ({ unitId, path }: OpenFileProps, { writes }: OpenFileModel) =>
   ReadFileOnDisk.make({ unitId, path }).pipe(
     Command.match({
-      onSuccess: (disk) => OpenFileMessage.CheckedDisk({ found: Conflict.Changed({ disk }) }),
+      onSuccess: (disk) =>
+        OpenFileMessage.CheckedDisk({ found: Conflict.Changed({ disk }), writes }),
       onFailure: ({ status }) =>
-        OpenFileMessage.CheckedDisk({ found: status === 404 ? Conflict.Gone() : null }),
+        OpenFileMessage.CheckedDisk({ found: status === 404 ? Conflict.Gone() : null, writes }),
     }),
   );
 
@@ -341,7 +342,7 @@ export const OpenFile = Html.component({
       args: ({ props, model }) =>
         !props.readable || model.base !== null || kindOf(model, props.path) !== "text"
           ? undefined
-          : { unitId: props.unitId, path: props.path },
+          : { unitId: props.unitId, path: props.path, round: model.writes },
       dropPrevious: true,
       onChange: (result) =>
         AsyncResult.isSuccess(result) && !result.waiting
@@ -359,6 +360,8 @@ export const OpenFile = Html.component({
       base: null,
       draft: "",
       saving: null,
+      writes: 0,
+      recheck: false,
       restarts: false,
       problem: null,
       conflict: null,
@@ -397,7 +400,7 @@ export const OpenFile = Html.component({
       const { base } = $.model;
       if (draft === null || isUnsaved($.model)) return $.model;
       if (base === null)
-        return $.evolve({ base: draft.base, draft: draft.text }).run(checkDisk($.props));
+        return $.evolve({ base: draft.base, draft: draft.text }).run(checkDisk($.props, $.model));
       return base.version === draft.base.version
         ? $.evolve({ draft: draft.text })
         : $.evolve({
@@ -424,18 +427,22 @@ export const OpenFile = Html.component({
         : $.evolve({ saving: $.model.draft, problem: null }).run(saved(write, $.model.draft));
     },
     SucceededSave: ($, { text, version }) => {
-      const { base, restarts, size } = $.model;
+      const { base, recheck, restarts, size } = $.model;
       if (base?.content.kind !== "text") return $.model;
       const change = {
         saving: null,
+        writes: $.model.writes + 1,
+        recheck: false,
         restarts: false,
         conflict: null,
         size: sizeOf($.model, text) ?? size,
         base: { ...base, version, content: { ...base.content, text } },
       };
-      const next = $.evolve(change)
-        .run(keepDraft($.props, editedTo($.model, change)))
+      const written = editedTo($.model, change);
+      const settled = $.evolve(change)
+        .run(keepDraft($.props, written))
         .send(ToastProvider, notice("success", `${nameOf($.props.path)} saved`));
+      const next = recheck ? settled.run(checkDisk($.props, written)) : settled;
       return restarts
         ? next.run(
             RestartServer.make({ unitId: $.props.unitId }).pipe(
@@ -447,15 +454,25 @@ export const OpenFile = Html.component({
           )
         : next;
     },
-    FailedSave: ($, { problem }) =>
-      isConflict(problem)
-        ? $.evolve({ saving: null, restarts: false }).run(checkDisk($.props))
-        : $.evolve({ saving: null, restarts: false, problem }),
+    FailedSave: ($, { problem }) => {
+      const conflict = isConflict(problem);
+      const settled = $.evolve({
+        saving: null,
+        recheck: false,
+        restarts: false,
+        ...(conflict ? {} : { problem }),
+      });
+      return conflict || $.model.recheck ? settled.run(checkDisk($.props, $.model)) : settled;
+    },
     Rechecked: ($) =>
-      $.model.base === null || $.model.saving !== null ? $.model : $.run(checkDisk($.props)),
-    CheckedDisk: ($, { found }) => {
+      $.model.base === null || $.model.saving !== null
+        ? $.model
+        : $.run(checkDisk($.props, $.model)),
+    CheckedDisk: ($, { found, writes }) => {
       const { base, saving } = $.model;
-      if (found === null || base === null || saving !== null) return $.model;
+      if (saving !== null) return $.evolve({ recheck: true });
+      if (found === null || base === null) return $.model;
+      if (writes !== $.model.writes) return $.run(checkDisk($.props, $.model));
       if (found._tag === "Gone") return $.evolve({ conflict: found, problem: null });
       if (found.disk.version === base.version) return $.evolve({ conflict: null });
       return isUnsaved($.model)
@@ -601,10 +618,20 @@ export const OpenFile = Html.component({
       files.length === 0
         ? $.model
         : $.emit(OpenFileEvents.PickedFiles({ files, as: nameOf($.props.path) })),
-    Uploaded: ($, { size }) =>
-      isUnsaved($.model) || $.model.saving !== null
-        ? $.run(checkDisk($.props))
-        : $.evolve({ base: null, draft: "", conflict: null, problem: null, size, binary: false }),
+    Uploaded: ($, { size }) => {
+      const written = editedTo($.model, { writes: $.model.writes + 1 });
+      return isUnsaved(written) || written.saving !== null
+        ? $.set(written).run(checkDisk($.props, written))
+        : $.set({
+            ...written,
+            base: null,
+            draft: "",
+            conflict: null,
+            problem: null,
+            size,
+            binary: false,
+          });
+    },
     FoundBinary: ($) => $.evolve({ binary: true }),
   },
   subscriptions: ({ model }) => [

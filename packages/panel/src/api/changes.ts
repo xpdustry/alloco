@@ -12,7 +12,9 @@ export type Topic =
 
 export interface Change {
   readonly topic: Topic | "everything";
+  /** The resource and what it belongs to. */
   readonly ids: ReadonlyArray<string>;
+  readonly resource: string | null;
 }
 
 const TOPIC_OF_PREFIX: Readonly<Record<Ids.Prefix, Topic>> = {
@@ -89,4 +91,5 @@ const topicOf = (event: Events.CommittedEvent): Change["topic"] => {
 export const changeOf = (event: Events.CommittedEvent): Change => ({
   topic: topicOf(event),
   ids: idsOf(event),
+  resource: event.resourceId,
 });
