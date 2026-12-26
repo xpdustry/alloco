@@ -7,11 +7,11 @@ import { type Check } from "./HostChecks.ts";
 export const builderCheck = (builder: Probe): Check => ({
   id: "builder",
   status: builder.usable ? "pass" : "degraded",
-  title: "Rootless BuildKit",
+  title: builder.usable ? "Git builds" : "Git builds are off",
   found: builder.detail,
   effect: builder.usable
     ? "Git builds can run in rootless BuildKit."
-    : "Git builds are switched off.",
+    : "Servers that run an image are not affected.",
   fix: builder.usable
     ? null
     : `Set ALLOCO_BUILDER_IMAGE to a rootless BuildKit image (${BUILDER_IMAGE}), and let unprivileged processes create user namespaces on the host.`,

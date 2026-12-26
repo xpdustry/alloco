@@ -10,20 +10,29 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import { SetVolumeBackupPolicy } from "./backupsApi.ts";
 
 const NO_SCHEDULE = "";
-const NOT_NEEDED = "not-needed";
 
-const PolicyChoice = Schema.Union([
-  Ids.BackupPolicyId,
-  Schema.Literal(NO_SCHEDULE),
-  Schema.Literal(NOT_NEEDED),
-]);
+export const BackupChoice = Schema.Union([Ids.BackupPolicyId, Runtime.BackupsSkipped]);
+export type BackupChoice = typeof BackupChoice.Type;
+const PolicyChoice = Schema.Union([BackupChoice, Schema.Literal(NO_SCHEDULE)]);
 type PolicyChoice = typeof PolicyChoice.Type;
 
+const isSkipped = Schema.is(Runtime.BackupsSkipped);
+
+export const SKIPPED_CHOICES = [
+  { value: "not_needed", label: "Backups not needed" },
+  { value: "elsewhere", label: "Backed up elsewhere" },
+] as const;
+
 const choiceOf = (volume: Runtime.Volume): PolicyChoice =>
-  volume.backupPolicyId ?? (volume.backupsNotNeeded ? NOT_NEEDED : NO_SCHEDULE);
+  volume.backupPolicyId ?? volume.backupsSkipped ?? NO_SCHEDULE;
 
 const policyIn = (choice: PolicyChoice) =>
-  choice === NO_SCHEDULE || choice === NOT_NEEDED ? null : choice;
+  choice === NO_SCHEDULE || isSkipped(choice) ? null : choice;
+
+export const backupSettingOf = (choice: PolicyChoice) => ({
+  backupPolicyId: policyIn(choice),
+  backupsSkipped: isSkipped(choice) ? choice : null,
+});
 
 const VolumePolicyMessage = UiSchema.TaggedEnum({
   Picked: { choice: PolicyChoice },
@@ -51,9 +60,7 @@ export const VolumePolicyPicker = Html.component({
             SetVolumeBackupPolicy.make({
               params: { volumeId: $.props.volume.id },
               payload: {
-                backupPolicyId: policyIn(choice),
-                backupsNotNeeded: choice === NOT_NEEDED,
-                includeManagedFiles: $.props.volume.includeManagedFiles,
+                ...backupSettingOf(choice),
                 revision: $.props.volume.revision,
               },
             }).pipe(
@@ -83,7 +90,7 @@ export const VolumePolicyPicker = Html.component({
       value: choice,
       choices: [
         { value: NO_SCHEDULE, label: "No schedule" },
-        { value: NOT_NEEDED, label: "Backups not needed" },
+        ...SKIPPED_CHOICES,
         ...(policies ?? []).map(({ id, name }) => ({ value: id, label: name })),
         ...(current === null || known
           ? []

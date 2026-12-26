@@ -34,7 +34,7 @@ export const definitions = [
     success: NodeStatusSnapshot,
   }),
   bare("alloco_node_health", READS, {
-    description: `Get the full node health report: each check's status, findings, and fixes. ${needsNode("node.read")} A caller refused it can still read alloco_node_status.`,
+    description: `Get the full node health report: each check's status, findings, and fixes. A check can include the IDs of its volumes and organisations, and sizes in bytes. ${needsNode("node.read")} A caller refused it can still read alloco_node_status.`,
     success: Catalog.NodeHealthSnapshot,
   }),
   bare("alloco_system_builds_get", READS, {

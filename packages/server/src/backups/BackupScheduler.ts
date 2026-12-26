@@ -25,12 +25,16 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as Struct from "effect/Struct";
 
+import * as HealthVolumes from "#storage/HealthVolumes.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
@@ -70,7 +74,6 @@ const REFRESH_EVERY = 15 * 60 * 1000;
 const Candidate = Schema.Struct({
   volume_id: Ids.VolumeId,
   volume_name: Schema.String,
-  policy_name: Schema.String,
   tiers_json: Schema.fromJsonString(Wire.BackupTiers),
   last_id: Schema.NullOr(Ids.BackupId),
   last_at: Schema.NullOr(Schema.Int),
@@ -80,10 +83,7 @@ const Candidate = Schema.Struct({
 });
 type Candidate = typeof Candidate.Type;
 
-const Unprotected = Schema.Struct({
-  name: Schema.String,
-  servers: Schema.fromJsonString(Schema.Array(Schema.String)),
-});
+const Unprotected = Schema.Struct({ id: Ids.VolumeId });
 
 const encodeCheck = Schema.encodeEffect(Schema.fromJsonString(Catalog.NodeHealthCheck));
 
@@ -96,6 +96,11 @@ const intervalOf = (tiers: Wire.BackupTiers): Option.Option<number> =>
         Option.match(shortest, { onNone: () => every, onSome: (at) => Math.min(at, every) }),
       ),
   );
+
+const agoOf = (millis: number) =>
+  millis < 2 * INTERVALS.daily
+    ? `${Math.floor(millis / HOUR)} hours ago`
+    : `${Math.floor(millis / INTERVALS.daily)} days ago`;
 
 interface Now {
   /** Epoch ms; used only for timestamps written before this process started or across VM sleep. */
@@ -157,7 +162,10 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   let checkedAt: number | undefined;
   /** When a pass first found the boot's starts pending. */
   let startsSeenAt: number | undefined;
-  const reported = new Map<string, { readonly said: string; readonly at: number }>();
+  const reported = new Map<
+    string,
+    { readonly said: Omit<Catalog.NodeHealthCheck, "ranAt">; readonly at: number }
+  >();
 
   const ofVolume = (sql: Query, column: string, where: string) =>
     sql`(
@@ -169,8 +177,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   const candidates = readDb.read(
     ReadSql.use((sql) =>
       sql`
-      SELECT v.id AS volume_id, v.name AS volume_name, p.name AS policy_name,
-        p.tiers_json,
+      SELECT v.id AS volume_id, v.name AS volume_name, p.tiers_json,
         ${ofVolume(sql, "b.id", "b.state IN ('running', 'done')")} AS last_id,
         ${ofVolume(sql, "b.created_at", "b.state IN ('running', 'done')")} AS last_at,
         ${ofVolume(sql, "b.id", "b.state = 'done'")} AS done_id,
@@ -196,7 +203,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   const unprotected = readDb.read(
     ReadSql.use((sql) =>
       sql`
-      SELECT v.name, json_group_array(DISTINCT u.name ORDER BY u.name) AS servers
+      SELECT v.id
       FROM volume v
       JOIN project j ON j.id = v.project_id AND j.deleted_at IS NULL
       JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
@@ -221,22 +228,19 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     return sinceLast >= every && sinceFailure >= Math.min(every, RETRY_AFTER);
   };
 
-  const intervalsWithout = (row: Candidate, every: number, current: Now) => {
-    const since =
-      row.done_id === null || row.done_at === null
-        ? age(`done ${row.volume_id}`, "none", current.wall, current)
-        : age(`done ${row.volume_id}`, row.done_id, row.done_at, current);
-    return Math.floor(since / every);
-  };
+  const timeWithout = (row: Candidate, current: Now) =>
+    row.done_id === null || row.done_at === null
+      ? age(`done ${row.volume_id}`, "none", current.wall, current)
+      : age(`done ${row.volume_id}`, row.done_id, row.done_at, current);
 
   /** Persists the Node Health finding on change (announcing) or quietly every `REFRESH_EVERY`. */
   const report = Effect.fn("BackupScheduler.report")(function* (
     finding: Catalog.NodeHealthCheck,
     current: Now,
   ) {
-    const said = Arr.join([finding.status, finding.found, finding.effect, finding.fix ?? ""], "\n");
+    const said = Struct.omit(finding, ["ranAt"]);
     const before = reported.get(finding.id);
-    const changed = said !== before?.said;
+    const changed = before === undefined || !Equal.equals(said, before.said);
     if (!changed && current.mono - before.at < REFRESH_EVERY) return;
     const json = yield* Effect.orDie(encodeCheck(finding));
     yield* commits.commit(
@@ -305,22 +309,39 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       }),
     );
     const overdue = Arr.flatMap(paced, ({ row, every }) => {
-      const intervals = intervalsWithout(row, every, current);
-      return intervals >= OVERDUE_INTERVALS ? [{ name: row.volume_name, intervals }] : [];
+      const without = timeWithout(row, current);
+      const note =
+        row.done_at === null
+          ? "No scheduled backup has succeeded yet"
+          : `Last scheduled backup ${agoOf(without)}`;
+      return without < OVERDUE_INTERVALS * every
+        ? []
+        : [{ id: row.volume_id, note, action: "check_backups" as const, why: "late" as const }];
     });
+    const choosing = [
+      ...Arr.map(
+        Arr.filter(rows, (row) => !Wire.schedules(row.tiers_json)),
+        ({ volume_id: id }) => ({ id, note: "Its policy has no schedule", why: "never" as const }),
+      ),
+      ...Arr.map(uncovered, ({ id }) => ({ id, why: "undecided" as const })),
+    ];
+    const listed = [
+      ...overdue,
+      ...Arr.map(choosing, (each) => ({ ...each, action: "choose_backup_policy" as const })),
+    ];
+    const named = listed.length === 0 ? [] : yield* readDb.read(HealthVolumes.describe(listed));
+    const those = (reason: "late" | "never" | "undecided") =>
+      Arr.filterMap(named, ({ why, ...volume }) =>
+        why === reason ? Result.succeed(volume) : Result.failVoid,
+      );
     const scheduled = {
       paced: paced.length,
       waiting: Arr.flatMap(paced, ({ row }) => (row.done_id === null ? [row.volume_name] : [])),
-      overdue,
-      unscheduled: Arr.flatMap(rows, (row) =>
-        Wire.schedules(row.tiers_json) ? [] : [{ name: row.volume_name, policy: row.policy_name }],
-      ),
+      overdue: those("late"),
+      unscheduled: those("never"),
     };
-    yield* report(
-      BackupHealth.scheduledBackups(scheduled, OVERDUE_INTERVALS, current.wall),
-      current,
-    );
-    yield* report(BackupHealth.unprotectedVolumes(uncovered, current.wall), current);
+    yield* report(BackupHealth.scheduledBackups(scheduled, current.wall), current);
+    yield* report(BackupHealth.unprotectedVolumes(those("undecided"), current.wall), current);
     if (options.held !== undefined && (yield* options.held)) {
       yield* Effect.logInfo("scheduled backups held: an update is still settling");
       return [];

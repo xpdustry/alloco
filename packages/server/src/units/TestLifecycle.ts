@@ -110,6 +110,7 @@ const zone = (directory: string, options: Options) => {
   const lifecycle = {
     managedDir: MANAGED,
     volumesDir: VOLUMES,
+    backupsDir: backupsDirOf(directory),
     ...(options.probes === true ? { workerImage: WORKER } : {}),
     probe: options.readiness ?? UnitProbes.accepting,
   };
@@ -153,8 +154,8 @@ const zone = (directory: string, options: Options) => {
     ),
     Layer.provideMerge(UnitSteps.layer),
     Layer.provideMerge(UnitContainers.layer),
-    Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(UnitsLayer.core(lifecycle)),
+    Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
     Layer.provideMerge(QuotaGuard.layer),

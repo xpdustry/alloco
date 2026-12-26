@@ -395,6 +395,7 @@ export const make = (dependencies: {
           id,
           repoTags: tagsOf(images),
           repoDigests: repoDigestsOf(images),
+          layers: Arr.map(layers, ({ digest, size }) => [digest, size] as const),
           sizeBytes: Arr.reduce(layers, 0, (total, { size }) => total + size),
         };
       }),

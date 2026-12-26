@@ -23,6 +23,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Num from "effect/Number";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -171,6 +172,8 @@ interface Shape {
     project: Ids.ProjectId,
     diskBytes: number,
   ) => Effect.Effect<void, DiskFailure>;
+  /** What the kernel counts in every project's cache, `None` where it does not count them. */
+  readonly cacheBytes: Effect.Effect<Option.Option<number>, StoreFailure>;
   /** Removes scratch no open build uses and caches of deleted projects, releasing their ids. */
   readonly sweep: Effect.Effect<void, DiskFailure>;
 }
@@ -185,6 +188,8 @@ export interface Options {
 
 const QuotaRow = Schema.Struct({ owner_id: Schema.String, quota_project_id: Schema.Int });
 const IdRow = Schema.Struct({ id: Schema.String });
+
+const isProject = Schema.is(Ids.ProjectId);
 
 const quotaOf = (owner: string) =>
   ReadSql.use((sql) =>
@@ -432,6 +437,19 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     },
   );
 
+  const cacheBytes: Shape["cacheBytes"] = Effect.gen(function* () {
+    const verdict = yield* guard.verdict;
+    if (!Option.getOrElse(verdict, () => false)) return Option.none();
+    const rows = yield* readDb.read(ownedRows);
+    const owners = Arr.filter(rows, ({ owner_id }) => isProject(owner_id));
+    const used = yield* Effect.forEach(
+      owners,
+      (row) => usageOf(`${volumesDir}/${CACHE}/${row.owner_id}`, row.quota_project_id),
+      { concurrency: 1 },
+    );
+    return Option.some(Num.sumAll(Arr.map(Arr.getSomes(used), ({ bytesUsed }) => bytesUsed)));
+  }).pipe(Effect.withSpan("BuildDisks.cacheBytes"));
+
   const listed = (relPath: string) =>
     Effect.map(host.listDir(volumesDir, relPath, { limit: options.listed ?? LISTED }), (listing) =>
       listing._tag === "listed"
@@ -487,6 +505,7 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     removeScratch,
     dropCache,
     trimCache,
+    cacheBytes,
     sweep,
   });
 });

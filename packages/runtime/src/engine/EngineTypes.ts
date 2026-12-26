@@ -128,6 +128,7 @@ export interface ImageSummary {
   readonly repoTags: ReadonlyArray<string>;
   readonly repoDigests: ReadonlyArray<string>;
   readonly sizeBytes: number;
+  readonly layers: ReadonlyArray<readonly [digest: string, bytes: number]>;
 }
 
 export interface OutputChunk {

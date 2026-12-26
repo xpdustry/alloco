@@ -42,7 +42,9 @@ const volumeLines = (volume: Runtime.Volume) =>
     ["quota", Render.orDash(volume.allocation?.quota)],
     [
       "backup policy",
-      volume.backupsNotNeeded ? "not needed" : Render.orDash(volume.backupPolicyId),
+      volume.backupsSkipped === null
+        ? Render.orDash(volume.backupPolicyId)
+        : { not_needed: "not needed", elsewhere: "backed up elsewhere" }[volume.backupsSkipped],
     ],
     ["managed files", volume.includeManagedFiles ? "included in backups" : "excluded from backups"],
     [
@@ -158,16 +160,16 @@ const policyId = Args.orNone(Ids.BackupPolicyId, "<policy>");
 
 const policyChoice = Argument.String("policy").pipe(
   Argument.withDescription(
-    "Backup policy ID (bpl_...), 'none' to detach, or 'not-needed' to detach and stop Node Health from warning about it",
+    "Backup policy ID (bpl_...), 'none' to detach, or 'not-needed' or 'elsewhere' to detach and say why. Node Health does not warn about the last two",
   ),
-  Argument.mapEffect((given) =>
-    given === "not-needed"
-      ? Effect.succeed({ backupPolicyId: null, backupsNotNeeded: true })
-      : Effect.map(policyId(given), (backupPolicyId) => ({
-          backupPolicyId,
-          backupsNotNeeded: false,
-        })),
-  ),
+  Argument.mapEffect((given) => {
+    const backupsSkipped: Runtime.BackupsSkipped | null =
+      given === "not-needed" ? "not_needed" : given === "elsewhere" ? "elsewhere" : null;
+    return Effect.map(
+      backupsSkipped === null ? policyId(given) : Effect.succeed(null),
+      (backupPolicyId) => ({ backupPolicyId, backupsSkipped }),
+    );
+  }),
 );
 
 const managedFiles = Flag.ChoiceWithValue("managed-files", [

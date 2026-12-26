@@ -1,4 +1,4 @@
-import { Bytes } from "@alloco/contract";
+import { Bytes, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -13,6 +13,7 @@ export interface OrganisationBudgets {
   readonly memoryBytes: number;
   readonly diskBytes: number;
   readonly unlimited: { readonly cpu: number; readonly memory: number; readonly disk: number };
+  readonly capped?: Check["organisations"];
 }
 
 interface HostCapacity {
@@ -82,6 +83,7 @@ export const organisationBudgets = (
     return {
       ...base,
       status: "report",
+      title: "The host's size is unknown",
       found: "the engine and host did not report physical CPU, memory or disk capacity",
       effect: "alloco cannot tell whether organisation budgets exceed physical host capacity.",
       fix: "Check that containerd answers and that the volumes directory exists.",
@@ -92,12 +94,14 @@ export const organisationBudgets = (
     return {
       ...base,
       status: "report",
+      title: "Budgets add up to more than the host has",
       found: Arr.join(
         Arr.map(over, (dimension) => dimension.overText),
         ". ",
       ),
       effect:
         "Servers across organisations can start past what the host physically has, risking CPU contention, OOM kills, or a full disk.",
+      organisations: budgets.capped ?? [],
       fix: "Lower organisation budgets so their total fits within the host, or leave them overcommitted if you rely on workloads not peaking together.",
     };
   }
@@ -123,6 +127,9 @@ const BudgetTotalRow = Schema.Struct({
   unlimited_cpu: Schema.Int,
   unlimited_memory: Schema.Int,
   unlimited_disk: Schema.Int,
+  capped: Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ id: Ids.OrgId, name: Schema.String })),
+  ),
 });
 
 export const readBudgets = ReadSql.use(
@@ -133,7 +140,10 @@ export const readBudgets = ReadSql.use(
       total(budget_disk_bytes) AS disk_bytes,
       count(*) - count(budget_cpu_millis) AS unlimited_cpu,
       count(*) - count(budget_memory_bytes) AS unlimited_memory,
-      count(*) - count(budget_disk_bytes) AS unlimited_disk
+      count(*) - count(budget_disk_bytes) AS unlimited_disk,
+      json_group_array(json_object('id', id, 'name', name) ORDER BY name, id) FILTER (
+        WHERE coalesce(budget_cpu_millis, budget_memory_bytes, budget_disk_bytes) IS NOT NULL
+      ) AS capped
     FROM organisation
     WHERE deleted_at IS NULL
   `,
@@ -148,5 +158,6 @@ export const readBudgets = ReadSql.use(
       memory: totals.unlimited_memory,
       disk: totals.unlimited_disk,
     },
+    capped: totals.capped,
   })),
 );

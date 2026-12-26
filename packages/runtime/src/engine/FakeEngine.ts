@@ -811,6 +811,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         }
         return Array.from(byId.values(), ({ tags, image: each }) => ({
           id: each.id,
+          layers: [[each.id, imageSizes.get(each.id) ?? 0] as const],
           repoTags: Arr.filter(tags, (tag) => !tag.startsWith("sha256:")),
           repoDigests: each.repoDigests,
           sizeBytes: imageSizes.get(each.id) ?? 0,

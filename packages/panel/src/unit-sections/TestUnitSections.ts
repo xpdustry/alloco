@@ -227,7 +227,7 @@ export const testVolume = (rest: Partial<Runtime.Volume> = {}): Runtime.Volume =
   ownerGid: null,
   shareGroupGid: null,
   backupPolicyId: null,
-  backupsNotNeeded: false,
+  backupsSkipped: null,
   includeManagedFiles: false,
   allocation: null,
   mounters: [],
@@ -470,7 +470,7 @@ export const textbox = (name: string) => HtmlLocator.role("textbox", { name });
 export const dialog = HtmlLocator.role("dialog");
 export const discard = HtmlLocator.role("alertdialog");
 export const words = (text: string) => Locator.text(text);
-export const toast = (text: string) =>
+export const toast = (text: string | RegExp) =>
   Locator.text(text).pipe(Locator.inside(Locator.className("toast-root")));
 
 export const staleRevision = {

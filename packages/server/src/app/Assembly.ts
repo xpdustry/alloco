@@ -143,6 +143,7 @@ export const buildDomain = <
 ) => {
   const lifecycle = {
     volumesDir: node.volumesDir,
+    backupsDir: node.backupsDir,
     gatewayPorts: node.gatewayPorts,
     managedDir: node.managedDir,
     workerImage: node.workerImage,

@@ -2,7 +2,9 @@ import { Bytes, Catalog } from "@alloco/contract";
 import type { EngineInfo } from "@alloco/runtime/engine/EngineTypes.ts";
 import { type NodeProbe as HostProbe } from "@alloco/runtime/host/HostResults.ts";
 import * as Arr from "effect/Array";
+import * as Num from "effect/Number";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
@@ -27,32 +29,33 @@ const cgroupFound = (version: string, missing: ReadonlyArray<string>) => {
     : `cgroup v2, missing ${Arr.join(missing, ", ")}`;
 };
 
-export const cgroupV2 = ({ cgroup }: HostProbe): Check => {
+const CGROUP_FIX =
+  "Take cgroup_disable off the host's kernel command line, and boot it with only cgroup v2 (systemd.unified_cgroup_hierarchy=1 with systemd).";
+
+export const cgroupV2 = ({ cgroup }: Pick<HostProbe, "cgroup">): Check => {
   const missing = Arr.filter(CGROUP_CONTROLLERS, (controller) => !cgroup[controller]);
   const pass = cgroup.version === "2" && missing.length === 0;
   return {
     id: "cgroup-v2",
     status: pass ? "pass" : "degraded",
-    title: "cgroup v2 controllers",
+    title: pass ? "Server limits" : "The host cannot limit servers",
     found: cgroupFound(cgroup.version, missing),
     effect: pass
       ? "Every server runs with its CPU, memory and process limits enforced."
       : "Servers needing a missing controller's limit are refused, so none runs unenforced; its graphs are off, and without memory OOM counting is off too.",
-    fix: pass
-      ? null
-      : "Boot with cgroup v2 (systemd.unified_cgroup_hierarchy=1) and delegate cpu, memory and pids.",
+    fix: pass ? null : CGROUP_FIX,
   };
 };
 
-export const cgroupIo = (probe: HostProbe): Check => ({
+export const cgroupIo = (probe: Pick<HostProbe, "cgroup">): Check => ({
   id: "cgroup-io",
   status: probe.cgroup.io ? "pass" : "degraded",
-  title: "cgroup v2 io controller",
+  title: probe.cgroup.io ? "Disk activity graphs" : "Disk activity graphs are off",
   found: probe.cgroup.io ? "io controller enabled" : "no io controller",
   effect: probe.cgroup.io
     ? "Disk read and write graphs work."
-    : "Disk read and write graphs are off.",
-  fix: probe.cgroup.io ? null : "Enable the io controller in the root cgroup's subtree_control.",
+    : "Servers run normally, without disk read and write graphs.",
+  fix: probe.cgroup.io ? null : CGROUP_FIX,
 });
 
 export const lsm = (probe: HostProbe, info: EngineInfo): Check => {
@@ -63,14 +66,19 @@ export const lsm = (probe: HostProbe, info: EngineInfo): Check => {
   return {
     id: "lsm",
     status,
-    title: "Linux security module",
+    title:
+      status === "pass"
+        ? "Container hardening"
+        : status === "report"
+          ? "Alloco is not tested with SELinux"
+          : "Container hardening is reduced",
     found: `${probe.lsm.detail}; the engine applies ${engine === "none" ? "no LSM" : engine}`,
     effect:
       status === "pass"
         ? "Containers run confined by alloco's AppArmor profile."
         : status === "report"
-          ? "SELinux default labels apply; alloco has not been qualified on SELinux."
-          : "Hardening is reduced: no LSM confines containers.",
+          ? "SELinux default labels apply to containers."
+          : "No Linux security module confines containers.",
     fix:
       status === "pass"
         ? null
@@ -95,9 +103,10 @@ export const hostFirewall = ({ forwardingRefused }: EngineInfo): Check => {
   return {
     ...base,
     status: "degraded",
+    title: "The host's firewall blocks servers",
     found: `A rule in the iptables FORWARD chain refuses all ${families} traffic before alloco's rules`,
     effect: `Servers cannot reach the network over ${families}, and nobody can reach their published ports over ${families}.`,
-    fix: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain. To keep refusing other traffic, set the chain's policy to DROP instead (iptables -P FORWARD DROP, or ip6tables for IPv6). With ufw, run: ufw default deny routed`,
+    fix: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain. To keep refusing other traffic, set the chain's policy to DROP instead. With ufw, run \`ufw default deny routed\`.`,
   };
 };
 
@@ -111,7 +120,7 @@ export const projectQuotas = (
   return {
     id: "project-quotas",
     status: active ? "pass" : "degraded",
-    title: "Project quotas",
+    title: active ? "Disk limits" : "Disk limits are not enforced",
     found:
       supported && !active
         ? `${probe.projectQuota.detail} (${pending ? "waiting on the seccomp guard" : "disabled: seccomp guard degraded"})`
@@ -152,7 +161,7 @@ export const addressPool = (
       !isOwn(route) &&
       AddressPool.overlaps(cidr, route.destination),
   );
-  const base = { id: "address-pool", title: "Address pool" };
+  const base = { id: "address-pool", title: "Project networks" };
   if (clashing.length === 0) {
     return {
       ...base,
@@ -162,19 +171,30 @@ export const addressPool = (
       fix: null,
     };
   }
+  const others = Arr.filter(routes, ({ destination }) => !Str.endsWith("/0")(destination));
+  const free = AddressPool.firstFree([
+    cidr,
+    ...own.projectSubnets,
+    ...Arr.map(others, ({ destination }) => destination),
+  ]);
   return {
     ...base,
     status: "degraded",
+    title: "Project networks overlap another network",
     found: `${cidr} overlaps ${Arr.join(
       Arr.map(clashing, (route) => `${route.destination} on ${route.device}`),
       ", ",
     )}`,
     effect: "A project whose subnet falls in the overlap cannot reach those addresses.",
-    fix: "Set ALLOCO_ADDRESS_POOL (install.sh --reconfigure --address-pool) to a private /16 nothing on this host uses; existing projects keep their subnets.",
+    fix: Option.match(free, {
+      onNone: () => "Free a private /16 on this host, then give it to new projects.",
+      onSome: (found) =>
+        `Run \`alloco install --reconfigure --address-pool ${AddressPool.format(found)}\` on the host, with the --root, --name and --socket this node was installed with, if any. It gives new projects a free range and restarts Alloco. Existing projects keep their networks.`,
+    }),
   };
 };
 
-const MANAGED = { id: "managed-files-memory", title: "Managed files in memory" } as const;
+const MANAGED = { id: "managed-files-memory", title: "Secret files in memory" } as const;
 
 /** Whether the files rendered outside volumes, a server's secrets in them, stay off every disk. */
 export const managedFiles = (
@@ -185,6 +205,7 @@ export const managedFiles = (
     return {
       ...MANAGED,
       status: "report",
+      title: "Secret files could not be checked",
       found: `${directory} could not be read: ${inMemory.failure.message}`,
       effect: "Where managed files outside volumes are kept could not be checked.",
       fix: "Check that the node binds this directory.",
@@ -201,24 +222,83 @@ export const managedFiles = (
     : {
         ...MANAGED,
         status: "degraded",
+        title: "Secret files would be written to a disk",
         found: `${directory} is on a disk`,
         effect: "Servers cannot start if a managed file outside a volume contains a secret.",
         fix: "Use a tmpfs mount for the managed directory on the host. Recreate the node container after changing its mounts.",
       };
 };
 
-export const storageHeadroom = (probe: Pick<HostProbe, "storageHeadroom">): Check => {
+export type StorageUses = Omit<
+  Catalog.HealthStorage,
+  "availableBytes" | "totalBytes" | "neededBytes" | "otherBytes"
+>;
+
+const otherBytes = (usedBytes: number, uses: StorageUses) => {
+  const sizes = [uses.volumeBytes, uses.buildCacheBytes, uses.imageBytes, uses.backupBytes];
+  const known = Arr.filter(sizes, Predicate.isNotNull);
+  return known.length < sizes.length ? null : Math.max(0, usedBytes - Num.sumAll(known));
+};
+
+export const bytesToFree = ({ availableBytes, totalBytes }: HostProbe["storageHeadroom"]) => {
+  const wanted = Math.max(reserveOf(totalBytes), Math.ceil(totalBytes * HEADROOM_SHARE));
+  return Math.max(0, wanted - availableBytes);
+};
+
+const atLeast = (bytes: number) => {
+  const step = bytes >= GiB ? GiB / 10 : Bytes.MiB;
+  return Bytes.format(Math.ceil(bytes / step) * step);
+};
+
+export const storageHeadroom = (
+  probe: Pick<HostProbe, "storageHeadroom">,
+  uses?: StorageUses,
+): Check => {
   const { availableBytes, totalBytes } = probe.storageHeadroom;
+  const base = { id: "storage-headroom", title: "Disk space" };
+  if (totalBytes === 0) {
+    return {
+      ...base,
+      status: "degraded",
+      title: "Disk space is unknown",
+      found: "The filesystem of the volumes directory reports no size.",
+      effect: "Alloco cannot tell when the disk is full.",
+      fix: "Check that the volumes directory exists and can be read.",
+    };
+  }
+  const reserve = reserveOf(totalBytes);
+  const neededBytes = bytesToFree(probe.storageHeadroom);
+  if (neededBytes === 0) {
+    return {
+      ...base,
+      status: "pass",
+      found: `${Bytes.format(availableBytes)} free of ${Bytes.format(totalBytes)}`,
+      effect: "Images, builds, logs and temporary backup files have room beside the volumes.",
+      fix: null,
+    };
+  }
   const low = belowReserve(probe.storageHeadroom);
-  const roomy = !low && totalBytes > 0 && availableBytes >= totalBytes * HEADROOM_SHARE;
+  const target =
+    totalBytes * HEADROOM_SHARE > reserve ? `${HEADROOM_SHARE * 100}%` : Bytes.format(reserve);
   return {
-    id: "storage-headroom",
-    status: roomy ? "pass" : low ? "degraded" : "report",
-    title: "Storage headroom",
-    found: `${(availableBytes / GiB).toFixed(1)} GiB free of ${(totalBytes / GiB).toFixed(1)} GiB`,
+    ...base,
+    status: low ? "degraded" : "report",
+    title: low ? "Disk is almost full" : "Disk is getting full",
+    found: `Free ${atLeast(neededBytes)} to get back to ${target}`,
     effect: low
-      ? `Less than the ${Bytes.format(reserveOf(totalBytes))} kept for the host is free. alloco refuses backups and uploads on this filesystem; image downloads, builds, logs and certificates may fail.`
-      : "Volume quotas do not cover images, build cache, logs, temporary backup files or certificates.",
-    fix: roomy ? null : "Free space or grow the filesystem holding the volumes directory.",
+      ? `Less than ${Bytes.format(reserve)} is free, so alloco refuses backups and uploads. Image downloads, builds, logs and certificates may fail.`
+      : "Images, build cache, logs and temporary backup files need room too. Volume limits do not cover them.",
+    fix: "Delete what nobody needs from the largest volumes, or grow the disk.",
+    ...(uses === undefined
+      ? {}
+      : {
+          storage: {
+            availableBytes,
+            totalBytes,
+            neededBytes,
+            ...uses,
+            otherBytes: otherBytes(totalBytes - availableBytes, uses),
+          },
+        }),
   };
 };

@@ -122,7 +122,7 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
         const keyRing = yield* KeyRing;
         const before = yield* check(world);
         assert.strictEqual(before.status, "report");
-        assert.include(before.found, "only stored on this node");
+        assert.include(before.found, "loses the database and every backup");
 
         const saved = yield* saveSettings({ systemBackupS3: bucketOf(stub, "/nodes/eu/") });
         const shown = yield* textOf(saved);

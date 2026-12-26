@@ -1,4 +1,3 @@
-import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { LiveMounter } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
@@ -45,12 +44,12 @@ export const gatewayPorts = (
     return {
       id: "gateway-ports",
       status: "degraded",
-      title,
+      title: "Another gateway runs on this host",
       found: `${free ? `${both} are free, but` : `${taken} in use, and`} ${first.seen}`,
       effect: `Another gateway may be serving ports ${both}. alloco cannot configure or remove it.`,
       fix:
         named.length > 0
-          ? `This gateway belongs to another installation. If it is no longer needed, remove it: ${ByHand.removal(named)}`
+          ? `It belongs to another installation. If nobody needs it, stop it with that installation's own command, or remove container ${Arr.join(named, ", ")} from containerd.`
           : "Stop the other gateway before starting this node's gateway.",
     };
   }
@@ -67,10 +66,10 @@ export const gatewayPorts = (
   return {
     id: "gateway-ports",
     status: "degraded",
-    title,
+    title: "Another program uses the gateway's ports",
     found: `${taken} in use, and alloco's gateway is not serving`,
-    effect: "The gateway is switched off.",
-    fix: `Stop the process listening on ports ${both}, or start alloco's gateway.`,
+    effect: "No domain can be reached.",
+    fix: `Find the program with \`ss -ltnp\` on the host and stop it, then sync the gateway.`,
   };
 };
 
@@ -81,9 +80,10 @@ export const gatewayOverlay = (overlay: OverlayStatus): Check => {
       return {
         ...base,
         status: "degraded",
+        title: "Gateway overlay is not applied",
         found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
         effect: "Custom overlay handlers are not running on any domain.",
-        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default). Alloco re-reads the file within 30 seconds, retries rejected overlays every 5 minutes, and re-applies immediately on Sync gateway in Node › Health.`,
+        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default). Then sync the gateway to apply it at once.`,
       };
     case "applied":
       return {

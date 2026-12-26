@@ -48,8 +48,12 @@ export type VolumeAllocation = typeof VolumeAllocation.Type;
 const INCLUDE_MANAGED_FILES =
   "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups.";
 
-const BACKUPS_NOT_NEEDED =
-  "Marks the volume as not needing backups, so Node Health does not report that it has no backup policy.";
+export const BackupsSkipped = Schema.Literals(["not_needed", "elsewhere"]).annotate({
+  identifier: "BackupsSkipped",
+  description:
+    "Why a volume has no backup policy on purpose. `not_needed`: nobody needs its data back. `elsewhere`: something other than Alloco copies its data. Node Health does not report such a volume.",
+});
+export type BackupsSkipped = typeof BackupsSkipped.Type;
 
 export const Volume = Schema.Struct({
   id: Ids.VolumeId,
@@ -60,7 +64,7 @@ export const Volume = Schema.Struct({
   ownerGid: Schema.NullOr(ContainerGid),
   shareGroupGid: Schema.NullOr(ContainerIdNumber),
   backupPolicyId: Schema.NullOr(Ids.BackupPolicyId),
-  backupsNotNeeded: Schema.Boolean.annotate({ description: BACKUPS_NOT_NEEDED }),
+  backupsSkipped: Schema.NullOr(BackupsSkipped),
   includeManagedFiles: Schema.Boolean.annotate({ description: INCLUDE_MANAGED_FILES }),
   allocation: Schema.NullOr(VolumeAllocation),
   mounters: Schema.Array(VolumeMounter),
@@ -115,9 +119,10 @@ export type VolumeCapUpdate = typeof VolumeCapUpdate.Type;
 
 export const VolumeBackupPolicyUpdate = Schema.Struct({
   backupPolicyId: Schema.NullOr(Ids.BackupPolicyId),
-  backupsNotNeeded: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description: `${BACKUPS_NOT_NEEDED} \`true\` requires a \`null\` \`backupPolicyId\`. Omit to leave unchanged. Attaching a policy clears it.`,
+  backupsSkipped: Schema.optionalKey(
+    Schema.NullOr(BackupsSkipped).annotate({
+      description:
+        "Why the volume has no backup policy on purpose. Requires a `null` `backupPolicyId`. Omit to leave unchanged. Attaching a policy clears it.",
     }),
   ),
   includeManagedFiles: Schema.optionalKey(
@@ -129,10 +134,10 @@ export const VolumeBackupPolicyUpdate = Schema.Struct({
 })
   .check(
     Schema.makeFilter((update) =>
-      update.backupsNotNeeded === true && update.backupPolicyId !== null
+      (update.backupsSkipped ?? null) !== null && update.backupPolicyId !== null
         ? {
-            path: ["backupsNotNeeded"],
-            issue: "a volume with a backup policy cannot be marked as not needing backups",
+            path: ["backupsSkipped"],
+            issue: "a volume with a backup policy cannot skip backups",
           }
         : undefined,
     ),
@@ -140,7 +145,7 @@ export const VolumeBackupPolicyUpdate = Schema.Struct({
   .annotate({
     identifier: "VolumeBackupPolicyUpdate",
     description:
-      "Attaches an organisation backup policy to the volume, or pass `null` to detach. With `null`, `backupsNotNeeded` records that the volume needs no backups.",
+      "Attaches an organisation backup policy to the volume, or pass `null` to detach. With `null`, `backupsSkipped` records why the volume needs none from Alloco.",
   });
 export type VolumeBackupPolicyUpdate = typeof VolumeBackupPolicyUpdate.Type;
 

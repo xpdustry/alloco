@@ -21,15 +21,17 @@ export const offsiteBackup = (
     return {
       ...base,
       status: "report",
-      found: "Database backups are only stored on this node.",
-      effect: "Losing this node's disk loses the database and every backup of it.",
-      fix: "Add an S3 bucket under Node → System → Off-site copies, or run `alloco system backups offsite set`.",
+      title: "Database backups are only on this node",
+      found: "Losing this node's disk loses the database and every backup of it.",
+      effect: "Alloco copies each new database backup to the bucket.",
+      fix: "Add an S3 bucket under Node → System → Off-site copies.",
     };
   }
   if (state === null) {
     return {
       ...base,
       status: "report",
+      title: "The first off-site copy is on its way",
       found: "The first off-site copy has not been uploaded yet.",
       effect: "Until then, database backups are only stored on this node.",
       fix: "Wait a few minutes. The upload starts on its own.",
@@ -42,6 +44,7 @@ export const offsiteBackup = (
     return {
       ...base,
       status: "degraded",
+      title: "Off-site database backups fail",
       found: `The last off-site upload failed: ${problem.detail}. ${last}`.replace("..", "."),
       effect: "Local database backups continue. New ones are not copied off this node.",
       fix: "Test the bucket under Node → System → Off-site copies, or run `alloco system backups offsite test`. Check its address, credentials and permissions. Alloco retries every hour.",
@@ -51,6 +54,7 @@ export const offsiteBackup = (
     return {
       ...base,
       status: "degraded",
+      title: "The off-site database backup is old",
       found: `No off-site copy is newer than 2 days. ${last}`,
       effect: "Restoring from the bucket would bring back an old database.",
       fix: "Check that local database backups still run under Node → System → Database backups.",
@@ -78,10 +82,10 @@ export const masterKeyBackup = (
     ? {
         ...base,
         status: "report",
-        found: "Nobody has confirmed a saved copy of master.key.",
-        effect:
-          "Database backups never include the key. Without it, a restored database cannot decrypt its secrets.",
-        fix: "Save the key in your password manager under Node → System → Master key, or run `alloco system master-key export`. It never changes, so once is enough.",
+        title: "No saved copy of the master key was confirmed",
+        found: "Without it, a restored database cannot decrypt its secrets.",
+        effect: "Database backups never include the key.",
+        fix: "Save the key in your password manager and confirm it under Node → System → Master key. It never changes, so once is enough.",
       }
     : {
         ...base,

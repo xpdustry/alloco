@@ -82,10 +82,10 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
     );
 
     it.effect(
-      "marks a volume as not needing backups until a policy is attached",
+      "records why a volume has no policy until one is attached",
       withSeed(function* ({ send, cookie, project }, { org }) {
         const volume = yield* makeVolume(send, cookie, project.id, "cache");
-        assert.isFalse(volume.backupsNotNeeded);
+        assert.isNull(volume.backupsSkipped);
         const nightly = yield* policyIn(send, cookie, org, "nightly");
         const save = (json: Partial<Runtime.VolumeBackupPolicyUpdate>) =>
           send.put(`/v1/volumes/${volume.id}/backup-policy`, cookie, json);
@@ -93,21 +93,31 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
           save(json).pipe(bodyAs(Runtime.Volume));
 
         yield* answersProblem(
-          save({ backupPolicyId: nightly.id, backupsNotNeeded: true, revision: volume.revision }),
+          save({
+            backupPolicyId: nightly.id,
+            backupsSkipped: "elsewhere",
+            revision: volume.revision,
+          }),
           400,
         );
         const marked = yield* saved({
           backupPolicyId: null,
-          backupsNotNeeded: true,
+          backupsSkipped: "not_needed",
           revision: volume.revision,
         });
-        assert.isTrue(marked.backupsNotNeeded);
-        const untouched = yield* saved({ backupPolicyId: null, revision: marked.revision });
-        assert.deepStrictEqual(untouched, marked);
-        const attached = yield* saved({ backupPolicyId: nightly.id, revision: marked.revision });
-        assert.isFalse(attached.backupsNotNeeded);
+        assert.strictEqual(marked.backupsSkipped, "not_needed");
+        const copied = yield* saved({
+          backupPolicyId: null,
+          backupsSkipped: "elsewhere",
+          revision: marked.revision,
+        });
+        assert.strictEqual(copied.backupsSkipped, "elsewhere");
+        const untouched = yield* saved({ backupPolicyId: null, revision: copied.revision });
+        assert.deepStrictEqual(untouched, copied);
+        const attached = yield* saved({ backupPolicyId: nightly.id, revision: copied.revision });
+        assert.isNull(attached.backupsSkipped);
         const detached = yield* saved({ backupPolicyId: null, revision: attached.revision });
-        assert.isFalse(detached.backupsNotNeeded);
+        assert.isNull(detached.backupsSkipped);
       }),
     );
 

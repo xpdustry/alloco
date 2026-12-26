@@ -335,6 +335,7 @@ export const volumeCapsCheck = (escaped: ReadonlyArray<Escaped>): Check => {
   return {
     ...base,
     status: "degraded",
+    title: "Volumes can grow past their disk limit",
     found: `${escaped.length} volume${escaped.length === 1 ? " does" : "s do"} not have a verified disk limit: ${listed(
       Arr.map(escaped, ({ name, id, reason }) => `${name} (${id}): ${reason}`),
       " ",
@@ -346,11 +347,12 @@ export const volumeCapsCheck = (escaped: ReadonlyArray<Escaped>): Check => {
 };
 
 export const lostVolumesCheck = (lost: Option.Option<ReadonlyArray<Recorded>>): Check => {
-  const base = { id: "lost-volumes", title: "Lost engine volumes" };
+  const base = { id: "lost-volumes", title: "Engine volumes" };
   if (Option.isNone(lost)) {
     return {
       ...base,
       status: "report",
+      title: "Volumes could not be checked",
       found: "alloco could not compare its volumes with the engine's",
       effect: "A volume the engine lost cannot be found.",
       fix: "Check again once containerd answers and alloco has recorded its volumes again.",
@@ -373,6 +375,7 @@ export const lostVolumesCheck = (lost: Option.Option<ReadonlyArray<Recorded>>): 
   return {
     ...base,
     status: "degraded",
+    title: "Volumes are missing on this host",
     found: `${lost.value.length} prepared volume${lost.value.length === 1 ? "'s" : "s'"} engine volume is gone: ${listed(named, ", ")}`,
     effect:
       "Their servers do not start and their backups and restores are refused: alloco never makes a lost engine volume again empty.",
