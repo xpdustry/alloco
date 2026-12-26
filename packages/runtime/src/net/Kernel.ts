@@ -1,5 +1,4 @@
 import { FileMode } from "@alloco/contract";
-import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -294,54 +293,56 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
     if (changes.length > 0) yield* applyScript(`${Arr.join(changes, "\n")}\n`);
   });
 
-  let applied: Firewall.Applied | undefined;
-
-  const applyRuleset = Effect.fn("Kernel.applyRuleset")(function* (topology: Topology.Topology) {
-    const veths = yield* links;
-    const next = {
-      topology,
-      options: { installation: options.installation, hostPorts: options.hostPorts, veths },
-    };
-    const previous = applied;
-    applied = undefined;
-    yield* applyScript(
-      previous === undefined
-        ? Firewall.replace(topology, next.options)
-        : Firewall.update(previous, next),
-    );
-    applied = next;
-  });
-
-  const fingerprint = Effect.forEach(
+  const listings = Effect.forEach(
     Firewall.tablesOf(options.installation),
-    (table) =>
-      Effect.map(
-        runner.finish("nft", ["--stateless", "list", "table", ...table.split(" ")]),
-        ({ stdout }) => stdout,
-      ),
+    (table) => runner.run("nft", ["--stateless", "list", "table", ...table.split(" ")]),
     { concurrency: 1 },
-  ).pipe(Effect.map((listed) => Crypto.sha256Hex(Arr.join(listed, "\n"))));
-  let enforced: string | undefined;
+  );
+  let baseline:
+    | { applied: Firewall.Applied; markers: ReadonlyArray<string>; fingerprint: string }
+    | undefined;
 
   const enforce = Effect.fn("Kernel.enforce")(function* (topology: Topology.Topology) {
+    let previous = baseline?.applied;
+    baseline = undefined;
     yield* writeSysctl(REVERSE_PATH_MARK, "1");
-    // Something other than alloco may change the rules between the listing and the batch.
     yield* Bounded.retry(routeThroughGates(topology), { times: 2 });
-    // A container that exits between the listing and the transaction takes its veth with it. After
-    // a failure, the next try replaces the tables whole.
-    yield* Bounded.retry(applyRuleset(topology), { times: 2 });
-    yield* Bounded.retry(applyHostRules, { times: 2 });
-    enforced = yield* fingerprint;
+    const apply = Effect.gen(function* () {
+      const veths = yield* links;
+      const applied = {
+        topology,
+        options: { installation: options.installation, hostPorts: options.hostPorts, veths },
+      };
+      const { text, markers } = Firewall.render(applied, previous);
+      previous = undefined;
+      yield* applyScript(text);
+      yield* applyHostRules;
+      const listed = yield* listings;
+      const fingerprint = Firewall.verified(markers, listed);
+      if (fingerprint === undefined)
+        return yield* NetworkStateFailed.make({
+          path: "nft",
+          detail: "The firewall changed while it was being applied. Try again.",
+        });
+      return { applied, markers, fingerprint };
+    });
+    baseline = yield* Bounded.retry(apply, { times: 2 });
   });
 
   const intact = Effect.fn("Kernel.intact")(function* (topology: Topology.Topology) {
+    if (baseline === undefined) return false;
+    const listed = yield* Effect.option(listings);
+    if (
+      Option.isNone(listed) ||
+      Firewall.verified(baseline.markers, listed.value) !== baseline.fingerprint
+    ) {
+      baseline = undefined;
+      return false;
+    }
     const plans = yield* routingPlan(topology);
     const hostRules = yield* hostRuleChanges;
-    const now = yield* fingerprint;
     const reversePathMark = yield* readSysctl(REVERSE_PATH_MARK);
-    if (now !== enforced) applied = undefined;
     return (
-      now === enforced &&
       reversePathMark === "1" &&
       hostRules.length === 0 &&
       plans.every(({ lines }) => lines.length === 0)
