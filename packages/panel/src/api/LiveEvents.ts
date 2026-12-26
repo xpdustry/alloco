@@ -117,7 +117,7 @@ export class LiveEvents extends Context.Service<
         const before = yield* Ref.getAndSet(eyes, eyesOf(me));
         if (before !== null && before !== eyesOf(me)) {
           yield* cache.invalidate(GetMe);
-          return yield* Effect.never;
+          return yield* StreamReset.make();
         }
         yield* sync.reopen(me.cursor);
         yield* Ref.set(cursor, me.cursor);
