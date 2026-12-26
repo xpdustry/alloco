@@ -282,6 +282,31 @@ describe("a step undone while others are queued", () => {
     expect(router.getSnapshot()).toBe(FILES);
   });
 
+  it("asks about a draft begun after the browser dropped a step that was let go", () => {
+    const { fake, router, settle } = openFiles();
+    router.up(LOBBY);
+    fake.dropPops();
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    fake.host.history.go(-1);
+    settle();
+    expect(blocker.current()).not.toBeNull();
+    expect(router.getSnapshot()).toBe(FILES);
+  });
+
+  it("asks about a draft begun while leaving a deleted server, and still never lands on it", () => {
+    const { router, settle } = open(LOBBY);
+    router.navigate(`${LOBBY}/files`);
+    router.leave((place) => place.startsWith(LOBBY), FLEET, { unguarded: true });
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    settle();
+    expect(blocker.current()).not.toBeNull();
+    blocker.run();
+    settle();
+    expect(router.getSnapshot()).toBe(FLEET);
+  });
+
   /** The browser drops every attempt to return to the page. */
   const never = (fake: ReturnType<typeof makeFakeHost>) => {
     for (let turn = 0; turn < 5; turn += 1) {
@@ -351,6 +376,15 @@ describe("a step undone while others are queued", () => {
     settle();
     expect(router.getSnapshot()).toBe(FLEET);
     expect(fake.beneath()).toBe(0);
+  });
+
+  it("still leaves for home when the browser takes a second to step back", () => {
+    const { fake, router } = open(LOBBY);
+    router.navigate(`${LOBBY}/files`);
+    router.leave((place) => place.startsWith(LOBBY), FLEET, { unguarded: true });
+    vi.advanceTimersByTime(1_100);
+    fake.flushPops();
+    expect(router.getSnapshot()).toBe(FLEET);
   });
 
   it("asks about the draft beneath once the one over it is discarded", () => {
