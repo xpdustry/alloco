@@ -1,30 +1,54 @@
-# Alloco Agent Guidelines
+# Alloco
 
-Alloco is a single-node PaaS for web apps and game servers built on TypeScript, Bun 1.5, and Effect.
+Single-node PaaS for web apps and game servers, built for the owner, friends and small communities on TypeScript, Bun 1.5 and Effect.
 
-## Stack & Workspace
+## Direction
 
-- **Runtime:** Bun 1.5, Effect, SQLite (`@effect/sql-sqlite-bun`), `containerd >= 2.0` + `runc`, Alloco Linux networking (`nftables`, policy routing, bridges, embedded DNS), ext4/XFS project quotas, and an `effect/ui` web panel.
-- **Packages:** `@alloco/contract` (API endpoints, schemas, IDs, permissions, recipe format; `bun run gen:api` updates `recipe.schema.json`), `@alloco/core` (locks/leases, fibers, events, crypto, telemetry), `@alloco/worker` (contained file/archive jobs), `@alloco/runtime` (`containerd` engine, `net/`, host FFI/quotas, consoles), `@alloco/server` (node API, SQLite store, reconciler, domains/Caddy, backups, builds, `Main.ts`/`Cli.ts`/`Boot.ts`), `@alloco/cli`, `@alloco/mcp`, `@alloco/panel`, and `@alloco/labs` (fake node and containerd labs).
-- **Checks:** `bun run check:static` (format, recipe schema, oxlint, typecheck, fallow), `bun run test`, `bun run check`, `bun run build`, `bun run build:binary`, and `bun run check:bundle`.
+- One node only (no clustering). Everything, Alloco included, runs in `containerd >= 2.0` + `runc` containers; the Docker engine is gone.
+- Ships live consoles, file manager, YAML recipes, invites, automatic HTTPS and DNS (Caddy + Cloudflare), isolated networks, per-org budgets and roles, encrypted secrets, Git Dockerfile builds, local and S3 backups, and shareable file access.
+- Everything the panel does should also be possible through HTTP, CLI and MCP.
+- Pre-alpha: breaking changes are fine and compatibility shims are not wanted.
+- Known gap: nested volumes are not supported yet.
 
-## Core Engineering Rules
+## Map
 
-- **Use Effect, never raw platform escapes:** Prefer `@effect/platform-bun` (`BunHttpServer`, `BunHttpClient`, `BunFileSystem`, `BunPath`, `BunChildProcessSpawner`, `BunRuntime`) and `@effect/sql-sqlite-bun` over raw globals or Node APIs. When an Effect Bun module lacks a kernel or network capability, wrap the Bun or `node:*` API in one small module.
-- **Make bugs unrepresentable:** Whenever you feel the urge to write `"callers must..."`, `"only call after..."`, `"never call inside..."`, or `"do not remove"`, stop. Encode the invariant in the type system (branded proofs, rank-2 lifetime leases like `packages/core/src/locks/Lease.ts`, distinct service tags, typed descriptors) or an `oxlint` rule, then delete the comment.
-- **No unnecessary compatibility shims:** Alloco is pre-alpha. Do not preserve legacy wire shapes, error strings, or migration fallbacks unless explicitly requested.
-- **Verify realistically:** Unit tests and fakes are necessary but not sufficient for runtime, filesystem, quota, networking, or UI changes. Verify real behavior (Boat VMs for Linux/containerd/quotas/networking, Playwright + screenshots for UI).
+- `packages/contract` (`@alloco/contract`): API endpoints, schemas, IDs, permissions, recipe format (`src/Api.ts`, `src/api/`, `src/RecipeFormat.ts`).
+- `packages/core` (`@alloco/core`): locks/leases, fibers, events, crypto, HTTP, telemetry (`src/locks/Lease.ts`, `src/events/`, `src/fibers/`).
+- `packages/worker` (`@alloco/worker`): contained archive and file mutation jobs (`src/Main.ts`, `src/WorkerJobs.ts`, `src/FileMutations.ts`).
+- `packages/runtime` (`@alloco/runtime`): `containerd` engine, Linux networking, host FFI/quotas, consoles (`src/engine/LiveEngine.ts`, `src/net/NetworkRuntime.ts`, `src/host/LiveHost.ts`).
+- `packages/server` (`@alloco/server`): node API, SQLite store, reconciler, domains/Caddy, backups, builds (`src/app/Main.ts`, `src/app/Assembly.ts`, `src/units/UnitReconciler.ts`).
+- `packages/cli` (`@alloco/cli`): `alloco` CLI commands, credentials, port forwarding (`src/Commands.ts`, `src/ApiClient.ts`).
+- `packages/mcp` (`@alloco/mcp`): MCP server, tools and bundled skills (`src/McpServer.ts`, `src/McpToolkit.ts`, `src/SkillFiles.ts`).
+- `packages/panel` (`@alloco/panel`): `effect/ui` web panel and Playwright E2E suite (`src/App.ts`, `src/shell/screens.ts`, `e2e/`).
+- `packages/labs` (`@alloco/labs`): fake node for dev/tests and live containerd labs (`src/ServeFake.ts`, `src/FakeNode.ts`, `src/containerd/`).
+- Other roots: `recipes/` (built-in YAML recipes), `oxlint/` (custom rules in `plugin.ts`, wired in `.oxlintrc.json`), `scripts/` (`Build.ts`, `PrintVersion.ts`), `docker/` (`alloco.Dockerfile`, `gateway.Dockerfile`), `marketing/` (`screenshots.ts`), `.github/` (`workflows/ci.yaml`, `workflows/recipes.yaml`, `scripts/plan-ci.mjs`).
 
-## Prose & Comment Rules
+## Checks
 
-Comments are a last resort, not a default. Follow [docs/agents/no-comments.md](docs/agents/no-comments.md) on every diff.
+| You changed                           | Run                                                                  | Covers & CI notes                                                                                                                                 |
+| ------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Docs or any TS file                   | `bun run check:static`                                               | Format, recipe schema, oxlint, typecheck, fallow. CI `Static checks` (docs-only PRs run `format:check`).                                          |
+| Any package code                      | `bun run check`                                                      | `check:static` + `bun run test` (unit tests + formal model checks `Decisions.formal.test.ts`, `RestoreDecision.formal.test.ts`). CI `Unit tests`. |
+| Recipe schema (`@alloco/contract`)    | `bun run gen:api`                                                    | Regenerates `recipe.schema.json` (checked by `gen:api:check`).                                                                                    |
+| Reconciler, races, archives           | `bun run test:deep`                                                  | Crash sweeps, property tests, reconciler schedules, archive fuzz. CI `Deep tests`.                                                                |
+| Host quotas, firewall, permissions    | `sudo bun run test:root`                                             | Loop-mounted XFS quotas, firewall, ownership. Needs Linux root on a disposable VM. CI `Root`.                                                     |
+| Engine, networking, installs, backups | `bun run test:containerd`                                            | Live containerd labs. Needs Linux root + containerd (`packages/labs/src/containerd/provision.sh`). CI `Labs`.                                     |
+| Built-in recipes (`recipes/`)         | `bun run test:recipes`                                               | Live upstream recipe checks. Needs Linux root + containerd. CI `recipes.yaml` runs weekly and on release, not on PRs.                             |
+| Panel UI (`packages/panel`)           | `bun run test:e2e` and `bun run build:panel && bun run check:bundle` | Playwright suite and bundle budgets. CI `Browser`.                                                                                                |
+| Shell scripts (`*.sh`)                | `bun run lint:shell`                                                 | ShellCheck on tracked scripts. CI `Static checks`.                                                                                                |
+| Test strength on a branch             | `bun run mutate --since origin/master`                               | `ox-mutator` on changed lines (or `-m <file>`). Local only; not run in CI.                                                                        |
 
-1. **Delete narration and alibis:** Never describe what the next line or type signature already says. Never write file-header essays (only keep a short header when the file owns a non-obvious external protocol or crash-recovery invariant).
-2. **Keep only proven external constraints:** Comments survive only for (a) license headers, (b) non-obvious behavior forced by the Linux kernel, SQLite, an upstream runtime, or a protocol we cannot reshape, (c) public API contract docs (OpenAPI/CLI), or (d) issue/RFC links for constraints code cannot express.
-3. **Plain, direct English everywhere:** Write `"does not have"`, `"cannot"`, `"returns null"`. Never use literary negation or stylized compression (`"holds no"`, `"takes none"`, `"names no"`, `"answers no"`, `"holds no such"`, stacked-colon riddles).
-4. **Clear operator & agent copy:** Error messages, error `_tag`s / `code`s, OpenAPI descriptions, and CLI help should state one clear idea per sentence so both humans and agents know what failed and what to do next.
-5. **Audit suppressions:** Every `oxlint-disable` requires a concrete reason (`alloco/require-suppression-reason`). Never suppress a correctness or safety rule—fix the code instead.
+## Rules
 
-## Panel Guidelines
+- Use Effect (`@effect/platform-bun`, `@effect/sql-sqlite-bun`) instead of raw platform APIs; wrap missing kernel or network calls in one small module.
+- Make bugs unrepresentable (branded types, rank-2 leases like `packages/core/src/locks/Lease.ts`, distinct service tags, or an `oxlint` rule) instead of writing "callers must..." comments.
+- Do not add compatibility shims unless asked.
+- Verify runtime, networking, quota and UI changes for real (Boat VMs for Linux/containerd/quotas/networking, Playwright and screenshots for UI).
+- Keep comments only for license headers, proven outside constraints (kernel, SQLite, upstream runtime or protocol), public API docs, or issue/RFC links; delete narration and alibis.
+- Use plain, direct English in copy, errors and docs (write "does not have" or "cannot", not "holds no" or "takes none").
 
-For UI work, also read [packages/panel/AGENTS.md](packages/panel/AGENTS.md). Keep shipped user-facing MCP skills strictly in `.agents/skills/` (bundled into the CLI/node image by `SkillFiles.ts`); keep repo-internal agent docs under `docs/agents/`.
+## Read more
+
+- Panel UI: [packages/panel/AGENTS.md](packages/panel/AGENTS.md)
+- Reconciler formal checks: [docs/agents/reconciler-verification.md](docs/agents/reconciler-verification.md)
+- Skills vs repo notes: `.agents/skills/` ships to users via `packages/mcp/src/SkillFiles.ts`; keep repo-internal notes in `docs/agents/`.
