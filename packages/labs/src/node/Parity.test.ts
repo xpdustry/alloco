@@ -235,6 +235,12 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "gateway.setPanelHostname": { cli: "gateway panel-hostname", mcp: NODE },
   "gateway.reconcileGateway": { cli: "gateway reconcile", mcp: NODE },
 
+  "mods.listMods": { cli: "mod list", mcp: "alloco_mods_list" },
+  "mods.searchMods": { cli: "mod search", mcp: "alloco_mods_search" },
+  "mods.checkModUpdates": { cli: "mod check", mcp: "alloco_mods_check_updates" },
+  "mods.changeMods": { cli: "mod install", mcp: "alloco_mods_change" },
+  "mods.modIcon": { cli: not("Icons are for the panel."), mcp: not("Icons are for the panel.") },
+
   "files.listFileRoots": { cli: "file roots", mcp: not("alloco_unit_get lists the mounts.") },
   "files.listFiles": { cli: "file list", mcp: "alloco_files_list" },
   "files.readFile": { cli: "file read", mcp: "alloco_files_read" },

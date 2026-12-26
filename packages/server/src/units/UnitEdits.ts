@@ -488,6 +488,7 @@ const changesOf = Effect.fn("UnitEdits.changesOf")(function* (
     detail["startOrder"] = true;
   }
   if (plan.mounts !== null) detail["mounts"] = true;
+  if (input.mods !== undefined) detail["mods"] = input.mods !== null;
   return detail;
 });
 
@@ -504,6 +505,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
     revision: input.revision,
     limits: input.limits,
     startsAfter: input.startsAfter,
+    mods: input.mods,
   };
   const touched = Option.isSome(plan.spec) || plan.mounts !== null;
   const changed = yield* updateRecord(applying.sees, located, record, touched);

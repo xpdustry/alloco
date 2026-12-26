@@ -28,6 +28,7 @@ import * as Assembly from "@alloco/server/app/Assembly.ts";
 import * as FakeBuildKit from "@alloco/server/builds/FakeBuildKit.ts";
 import * as TestCatalog from "@alloco/server/catalog/TestCatalog.ts";
 import * as FakeCloudflareDns from "@alloco/server/domains/FakeCloudflareDns.ts";
+import * as FakeModSources from "@alloco/server/mods/FakeModSources.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import * as TestOps from "@alloco/server/ops/TestOps.ts";
 import * as VolumeProvisioner from "@alloco/server/storage/VolumeProvisioner.ts";
@@ -196,6 +197,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),
+      modSources: FakeModSources.client,
       discord: FakeDiscord.client,
       probe: UnitProbes.accepting,
     },
@@ -204,6 +206,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
     Layer.provideMerge(domain),
     Layer.provideMerge(NodeSettings.defaults),
     Layer.provideMerge(FakeDiscord.layer),
+    Layer.provideMerge(FakeModSources.layer),
     Layer.provideMerge(storeOf(directory, options?.onEvents)),
     Layer.provideMerge(options?.logger ?? silent),
   );

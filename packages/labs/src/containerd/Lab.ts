@@ -33,6 +33,7 @@ import * as DomainsLayer from "@alloco/server/domains/DomainsLayer.ts";
 import * as FakeCloudflareDns from "@alloco/server/domains/FakeCloudflareDns.ts";
 import * as GatewayPorts from "@alloco/server/domains/GatewayPorts.ts";
 import * as NodeIdentity from "@alloco/server/domains/NodeIdentity.ts";
+import * as FakeModSources from "@alloco/server/mods/FakeModSources.ts";
 import * as VolumeQuota from "@alloco/server/storage/VolumeQuota.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";
 import { CommitCoordinator } from "@alloco/server/store/Commit.ts";
@@ -716,6 +717,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
       }),
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),
+      modSources: FakeModSources.client.pipe(Layer.provide(FakeModSources.layer)),
       discord: FakeDiscord.client.pipe(Layer.provide(FakeDiscord.layer)),
     },
   );

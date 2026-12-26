@@ -32,6 +32,7 @@ import * as FakeCaddy from "@alloco/server/domains/FakeCaddy.ts";
 import * as FakeCloudflareDns from "@alloco/server/domains/FakeCloudflareDns.ts";
 import * as NodeIdentity from "@alloco/server/domains/NodeIdentity.ts";
 import * as TestCloudflare from "@alloco/server/domains/TestCloudflare.ts";
+import * as FakeModSources from "@alloco/server/mods/FakeModSources.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import * as Parser from "@alloco/server/recipes/format/Parser.ts";
 import { Recipes } from "@alloco/server/recipes/RecipeService.ts";
@@ -354,6 +355,7 @@ const domainOf = (options: Options) =>
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeUpdates.selfContainers(options.dataDir, slowOf(options)),
       releases: FakeUpdates.releases,
+      modSources: FakeModSources.client.pipe(Layer.provide(FakeModSources.layer)),
       discord: FakeDiscord.client.pipe(Layer.provide(FakeDiscord.layer)),
       probe: UnitProbes.accepting,
     },

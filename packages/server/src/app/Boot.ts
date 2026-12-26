@@ -360,6 +360,7 @@ const Domain = Layer.unwrap(
         selfContainers: SelfContainers.layer({ socketPath: node.engine.socketPath }),
         releases: PublicHttp,
         discord: DiscordWebhook.layer().pipe(Layer.provide(PublicHttp)),
+        modSources: PublicHttp,
       },
     );
   }),

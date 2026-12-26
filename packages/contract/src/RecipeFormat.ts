@@ -612,6 +612,13 @@ export const Recipe = Schema.Struct({
     .annotate({ title: "Key patches" })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   readiness: Readiness.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
+  mods: Schema.optionalKey(
+    Catalog.UnitMods.annotate({
+      title: "Mods",
+      description:
+        "Turns on the mod manager. `directory` is the mods folder inside a declared volume, such as `{ game: mindustry, directory: /srv/config/mods }`.",
+    }),
+  ),
   lifecycle: Lifecycle.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   wipe: Schema.Array(WipeEntry)
     .annotate({
@@ -799,6 +806,12 @@ const volumeIssues = (recipe: Recipe) => [
       : Result.failVoid;
   }),
   ...stepsWithoutVolume(recipe),
+  ...issueWhen(
+    recipe.mods !== undefined &&
+      (volumeOf(recipe.volumes, recipe.mods.directory)?.relative ?? "") === "",
+    ["mods", "directory"],
+    "must be a folder inside a declared volume",
+  ),
 ];
 
 const portIssues = (recipe: Recipe) => [

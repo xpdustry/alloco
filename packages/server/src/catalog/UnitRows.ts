@@ -1,4 +1,5 @@
 import { Access, Builds, Catalog, Events, FileMode, Ids, Runtime } from "@alloco/contract";
+import type { Recipe } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -6,7 +7,8 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { checkedBy } from "#recipes/RecipeRevisions.ts";
+import { readinessOfRecipe } from "#recipes/format/RecipeReadiness.ts";
+import { recipeAt } from "#recipes/RecipeRevisions.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { NotFound } from "#store/StoreErrors.ts";
@@ -63,6 +65,7 @@ const UnitRow = Schema.Struct({
   setup_state: Schema.NullOr(Events.OperationState),
   setup_error: Schema.NullOr(Schema.String),
   setup_at: Schema.NullOr(Schema.Int),
+  mods_json: Schema.NullOr(Schema.fromJsonString(Catalog.UnitMods)),
   revision: Schema.Int,
   created_at: Schema.Int,
 });
@@ -196,23 +199,39 @@ const processOf = (
   return { ...view, user, imageDigest: row.image_digest, runsAs: row.spec_json.user, readiness };
 };
 
-/** What each unit's runs are checked by, a recipe revision read once however many units pin it. */
-const checksOf = Effect.fn("UnitRows.checksOf")(function* (
+interface Pinned {
+  readonly readiness: Catalog.UnitReadiness;
+  readonly mods: Catalog.UnitMods | null;
+}
+
+/**
+ * What each unit's runs are checked by and where its mods live: a recipe revision is read once
+ * however many units pin it. A recipe that no longer parses names neither.
+ */
+const pinnedOf = Effect.fn("UnitRows.pinnedOf")(function* (
   rows: ReadonlyArray<typeof UnitRow.Type>,
 ) {
-  const pinned = new Map<Ids.RecipeRevisionId, Catalog.UnitReadiness>();
-  const found = new Map<Ids.UnitId, Catalog.UnitReadiness>();
+  const recipes = new Map<Ids.RecipeRevisionId, Recipe | null>();
+  const found = new Map<Ids.UnitId, Pinned>();
   for (const row of rows) {
-    const saved = row.spec_json?.readiness;
     const revision = row.recipe_revision_id;
-    if (saved !== undefined || revision === null) {
-      found.set(row.id, saved ?? RUNNING);
+    if (revision === null) {
+      found.set(row.id, { readiness: row.spec_json?.readiness ?? RUNNING, mods: row.mods_json });
       continue;
     }
-    const check =
-      pinned.get(revision) ?? (yield* checkedBy({ readiness: null, recipeRevisionId: revision }));
-    pinned.set(revision, check);
-    found.set(row.id, check);
+    const recipe =
+      recipes.get(revision) ??
+      (yield* recipeAt(revision).pipe(
+        Effect.catchTags({ RecipeInvalid: () => Effect.succeed(null) }),
+      ));
+    recipes.set(revision, recipe);
+    found.set(row.id, {
+      readiness:
+        row.spec_json?.readiness ??
+        (recipe === null ? undefined : readinessOfRecipe(recipe).readiness) ??
+        RUNNING,
+      mods: recipe?.mods ?? null,
+    });
   }
   return found;
 });
@@ -291,7 +310,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
         AND u.observed_unconfirmed = 0 AND applied.id IS NOT NULL
         THEN coalesce(json_extract(applied.spec_json, '$.console'), 0) END AS applied_console,
       c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
-      coalesce(c.finished_at, c.created_at) AS setup_at, u.revision, u.created_at
+      coalesce(c.finished_at, c.created_at) AS setup_at, u.mods_json, u.revision, u.created_at
     FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
     LEFT JOIN effective_spec s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id)
     LEFT JOIN effective_spec applied ON applied.id = u.applied_spec_id
@@ -308,7 +327,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   const all = yield* edges;
   const mounts = yield* mountsOf(Arr.map(rows, (row) => row.id));
   const found = yield* differences(rows);
-  const checks = yield* checksOf(rows);
+  const pinned = yield* pinnedOf(rows);
   return Arr.map(rows, (row): Located => ({
     organisationId: row.organisation_id,
     unconfirmed: row.observed_unconfirmed === 1,
@@ -332,7 +351,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
         ...readinessOf(row),
       },
       config: {
-        process: processOf(row, checks.get(row.id) ?? RUNNING),
+        process: processOf(row, pinned.get(row.id)?.readiness ?? RUNNING),
         pinnedRecipeRevisionId: row.recipe_revision_id,
         mounts: Arr.map(
           Arr.filter(mounts, (mount) => mount.unit_id === row.id),
@@ -349,6 +368,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
         Arr.filter(all, ([unit]) => unit === row.id),
         ([, after]) => after,
       ),
+      mods: pinned.get(row.id)?.mods ?? null,
       revision: row.revision,
       createdAt: DateTime.makeUnsafe(row.created_at),
     },

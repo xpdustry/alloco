@@ -118,6 +118,7 @@ export const unitJson = (revision: number) => ({
   setup: null,
   config: null,
   startsAfter: [],
+  mods: null,
   revision,
   createdAt: "2026-12-06T12:00:00.000Z",
 });

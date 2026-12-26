@@ -27,6 +27,7 @@ export * as IdPrefixes from "./IdPrefixes.ts";
 export * as Ids from "./Ids.ts";
 export * as IdSuffix from "./IdSuffix.ts";
 export * as Media from "./Media.ts";
+export * as Mods from "./Mods.ts";
 export * as MissingRights from "./MissingRights.ts";
 export * as NodeSettings from "./NodeSettings.ts";
 export * as OperationSteps from "./OperationSteps.ts";
@@ -69,6 +70,7 @@ export {
   CurrentPrincipal,
   FilesGroup,
   GatewayGroup,
+  ModsGroup,
   HealthGroup,
   Liveness,
   type NodeStatus,

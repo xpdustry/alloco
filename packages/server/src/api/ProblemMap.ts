@@ -13,6 +13,7 @@ import type * as OpsErrors from "#ops/OperationErrors.ts";
 import { overCap, problemOf as filesProblem } from "#storage/files/FileProblems.ts";
 import type * as StorageErrors from "#storage/StorageErrors.ts";
 import type * as StoreErrors from "#store/StoreErrors.ts";
+import type * as HttpsFetch from "#system/HttpsFetch.ts";
 import type * as SystemErrors from "#system/SystemErrors.ts";
 import type * as UnitErrors from "#units/UnitErrors.ts";
 
@@ -62,6 +63,7 @@ export type Known =
   | SystemErrors.PairingsFull
   | SystemErrors.SystemBackupFailed
   | SystemErrors.UpdaterUnavailable
+  | HttpsFetch.FetchFailed
   | StoreErrors.StoreError
   | StoreErrors.StoreBusy
   | StoreErrors.StoreFull
@@ -134,6 +136,8 @@ const handlers = {
     Errors.Unavailable.make({ service: "backup_store", detail: failed.detail }),
   UpdaterUnavailable: (failed) =>
     Errors.Unavailable.make({ service: "updater", detail: failed.detail }),
+  FetchFailed: (failed) =>
+    Errors.Unavailable.make({ service: "mod_source", detail: failed.detail }),
   FilesNotFound: filesProblem,
   FilesExist: filesProblem,
   VolumeHasBackups: (kept) =>
