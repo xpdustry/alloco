@@ -24,6 +24,7 @@ const done = bodyOf(System.SystemUpdateStatus, {
   version: "1.0.0",
   supported: true,
   unsupportedReason: null,
+  hostCommands: null,
   inProgress: false,
   needsRecovery: false,
   record: {

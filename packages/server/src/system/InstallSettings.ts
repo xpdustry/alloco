@@ -348,9 +348,13 @@ export const commandEnvOf = ({ name, env }: UpdateRecord.LaunchSettings) => ({
   ...Record.filter(env, (_, key) => COMMAND_ENV.has(key)),
 });
 
+const layoutAround = (dataDir: string) => layoutOf(dataDir.slice(0, dataDir.lastIndexOf("/")));
+
 /** The directory of the host's `alloco`, beside the node's data directory. */
-export const binDirOf = (dataDir: string) =>
-  layoutOf(dataDir.slice(0, dataDir.lastIndexOf("/"))).binDir;
+export const binDirOf = (dataDir: string) => layoutAround(dataDir).binDir;
+
+/** The host's `alloco`, which knows its node without flags and may not be on the PATH. */
+export const binaryOf = (dataDir: string) => layoutAround(dataDir).binary;
 
 /** Formats copy-pasteable operator commands for accessing, updating, and recovering the node. */
 export const closingWords = (

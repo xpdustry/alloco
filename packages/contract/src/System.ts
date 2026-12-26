@@ -446,6 +446,16 @@ export const SystemRelease = Schema.Struct({
 });
 export type SystemRelease = typeof SystemRelease.Type;
 
+export const HostCommands = Schema.Struct({
+  resume: Schema.String.annotate({ description: "Resumes an interrupted update or restart." }),
+  updaterLog: Schema.String.annotate({ description: "Prints what the last updater wrote." }),
+}).annotate({
+  identifier: "HostCommands",
+  description:
+    "Commands to run as root on the node's host. They also work while the node is down. Each names the `alloco` command by its path.",
+});
+export type HostCommands = typeof HostCommands.Type;
+
 export const SystemUpdateStatus = Schema.Struct({
   version: Schema.String,
   supported: Schema.Boolean,
@@ -454,10 +464,11 @@ export const SystemUpdateStatus = Schema.Struct({
   needsRecovery: Schema.Boolean,
   record: Schema.NullOr(SystemUpdateRecord),
   available: Schema.NullOr(SystemRelease),
+  hostCommands: Schema.NullOr(HostCommands),
 }).annotate({
   identifier: "SystemUpdateStatus",
   description:
-    "Self-update status for this node: whether self-updates are supported (`unsupportedReason` explains why not), whether an updater is running (`inProgress`), whether an interrupted update needs host recovery (`needsRecovery`), the latest update record, and the latest checked release (`null` until checked since boot).",
+    "Self-update status for this node: whether self-updates are supported (`unsupportedReason` explains why not), whether an updater is running (`inProgress`), whether an interrupted update needs host recovery (`needsRecovery`), the latest update record, the latest checked release (`null` until checked since boot), and the commands for its host (`null` when self-updates need an `install.sh` installation).",
 });
 export type SystemUpdateStatus = typeof SystemUpdateStatus.Type;
 
