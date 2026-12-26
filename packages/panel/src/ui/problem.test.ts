@@ -49,12 +49,12 @@ describe("problemOf", () => {
       return [shown.title, shown.detail];
     };
     assert.deepStrictEqual(refused("Could not load the volumes", { missing }), [
-      "You may not see the volumes",
+      "You cannot see the volumes",
       "Ask an admin for “Manage node settings, alerts, updates and backups” on the node.",
     ]);
     const detail = "This organisation only runs recipes.";
     assert.deepStrictEqual(refused("Could not create the server", { missing: [], detail }), [
-      "You may not create the server",
+      "You cannot create the server",
       detail,
     ]);
     const proxy = problemOf({ title: "Access denied", status: 403 });

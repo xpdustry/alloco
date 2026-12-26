@@ -260,7 +260,7 @@ const asHealthCheck = (
       ? null
       : [
           {
-            text: "Read Alloco's log under Node › Logs and fix the failing service. This check updates on its own.",
+            text: "Read Alloco's log and fix the failing service. This check updates on its own.",
           },
         ],
     ranAt: DateTime.makeUnsafe(observedAt),

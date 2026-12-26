@@ -201,7 +201,7 @@ const restartCheck = (restart: LastUpdate, alloco: string): Check => {
         found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
         effect: "Alloco runs as it did before the restart; saved settings still wait for one.",
         fix: [
-          { text: "Fix the reported problem in Node › System, then restart again." },
+          { text: "Fix the reported problem, then restart again." },
           { text: "See the details on the host:" },
           { command: `${alloco} update status` },
         ],

@@ -89,6 +89,13 @@ const printableVolume = (volume: Catalog.HealthVolume): Catalog.HealthVolume => 
 
 const printableStep = (step: Catalog.HealthStep): Catalog.HealthStep => {
   if ("text" in step) return { text: Printable.escape(step.text) };
+  if ("heading" in step) return { heading: Printable.escape(step.heading) };
+  if ("choices" in step) return { choices: Arr.map(step.choices, Printable.escape) };
+  if ("path" in step) {
+    const name = Printable.escape(step.name);
+    const path = Printable.escape(step.path);
+    return path === step.path ? { name, path } : { text: `${name}: ${path}` };
+  }
   const shown = Printable.escape(step.command);
   return shown === step.command ? step : { text: shown };
 };

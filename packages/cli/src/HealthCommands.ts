@@ -31,6 +31,13 @@ const volumeRow = (volume: Catalog.HealthVolume, said: string | undefined) => [
   Render.orDash(said),
 ];
 
+const linesOf = (step: Catalog.HealthStep): ReadonlyArray<string> => {
+  if ("command" in step) return [`    $ ${step.command}`];
+  if ("heading" in step) return [`    ${step.heading}:`];
+  if ("path" in step) return [`    ${step.name}: ${step.path}`];
+  return Arr.map("choices" in step ? step.choices : [step.text], (text) => `    - ${text}`);
+};
+
 const detailsOf = (check: Catalog.NodeHealthCheck): ReadonlyArray<string> => {
   const { volumes = [], organisations = [], storage } = check;
   const rows = [
@@ -49,14 +56,7 @@ const detailsOf = (check: Catalog.NodeHealthCheck): ReadonlyArray<string> => {
         "",
         `${check.id}: ${check.title}`,
         `  found: ${check.found}`,
-        ...(check.fix === null
-          ? []
-          : [
-              "  fix:",
-              ...Arr.map(check.fix, (step) =>
-                "command" in step ? `    $ ${step.command}` : `    - ${step.text}`,
-              ),
-            ]),
+        ...(check.fix === null ? [] : ["  fix:", ...Arr.flatMap(check.fix, linesOf)]),
         ...Render.fields(sizes),
         ...(rows.length === 0 ? [] : Render.table(["  NAME", "ID", "SERVERS", "NOTE"], rows)),
       ];
@@ -69,7 +69,7 @@ const showNodeHealth = Render.answer(Catalog.NodeHealthSnapshot, ({ report }) =>
 
 /** What whoever is refused the full report, or a new one, may read in its place. */
 const REPORT_HINTS: Calls.Hints = {
-  403: "`alloco health status` shows what any member may read (engine, gateway, headroom)",
+  403: "`alloco health status` shows what any member can read (engine, gateway, headroom)",
 };
 
 const healthNode = Command.make("node", {}, () =>

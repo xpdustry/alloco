@@ -206,7 +206,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const found = report.checks.find((check) => check.id === "lost-volumes");
       assert.strictEqual(found?.status, "degraded");
       assert.strictEqual(found?.found, "Alloco cannot find the files of lost.");
-      assert.deepInclude(found?.fix ?? [], { text: `lost: ${lost.directory}` });
+      assert.deepInclude(found?.fix ?? [], { name: "lost", path: lost.directory });
       const again = yield* Effect.flip(
         engine.inspectVolume(objectName(engine.installation, lost.id)),
       );
@@ -2632,7 +2632,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       const stray = Option.getOrThrow(
         Arr.findFirst(report.checks, (found) => found.id === "stray-servers"),
       );
-      assert.strictEqual(stray.status, "report");
+      assert.strictEqual(stray.status, "degraded");
       assert.include(stray.found, "paper-copy");
       const orphans = Arr.findFirst(report.checks, (found) => found.id === "orphaned-objects");
       assert.strictEqual(Option.getOrThrow(orphans).status, "pass");

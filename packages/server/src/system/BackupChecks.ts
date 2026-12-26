@@ -24,7 +24,7 @@ export const offsiteBackup = (
       title: "Database backups are only on this node",
       found: "Losing this node's disk loses the database and every backup of it.",
       effect: "Alloco copies each new database backup to the bucket.",
-      fix: [{ text: "Add an S3 bucket under Node → System → Off-site copies." }],
+      fix: [{ text: "Add an S3 bucket." }],
     };
   }
   if (state === null) {
@@ -49,7 +49,7 @@ export const offsiteBackup = (
       effect: "Local database backups continue. Alloco retries the copy every hour.",
       fix: [
         { text: "Check the bucket's address, credentials and permissions." },
-        { text: "Then test it under Node → System → Off-site copies, or with:" },
+        { text: "Then test it in the panel, or with:" },
         { command: "alloco system backups offsite test" },
       ],
     };
@@ -95,7 +95,7 @@ export const masterKeyBackup = (
         effect: "Database backups never include the key.",
         fix: [
           {
-            text: "Save the key in your password manager and confirm it under Node → System → Master key. It never changes, so once is enough.",
+            text: "Save the key in your password manager and confirm it. It never changes, so once is enough.",
           },
         ],
       }

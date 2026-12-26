@@ -2,7 +2,7 @@ import { Printable } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { ContainerSummary } from "@alloco/runtime/engine/EngineTypes.ts";
 import { type Kind, Label, type Labels } from "@alloco/runtime/engine/Labels.ts";
-import { straysOf } from "@alloco/runtime/engine/UnitContainer.ts";
+import { holdingOf } from "@alloco/runtime/engine/UnitContainer.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -111,11 +111,26 @@ export const orphanedObjects = (
   };
 };
 
+/** A container that is not its server's, beside the one that is, if Alloco knows it. */
+export interface Stray {
+  readonly copy: ContainerSummary;
+  readonly server: ContainerSummary | null;
+}
+
 const serverOf = ({ labels }: ContainerSummary) =>
   labels[Label.unitName] ?? labels[Label.unit] ?? "a server";
 
+const whichToStop = ({ copy, server }: Stray) => {
+  const verb = copy.state === "exited" || copy.state === "created" ? "Remove" : "Stop";
+  const which = `${Printable.escape(copy.name)} (container ${copy.id})`;
+  const unit = Printable.escape(serverOf(copy));
+  return server === null
+    ? `${verb} ${which}, unless it is the one you want to keep: Alloco does not know which container is the server ${unit}.`
+    : `${verb} ${which} and keep container ${server.id}, which is the server ${unit}.`;
+};
+
 /** Reports unit-labeled containers that are not the unit's server (`UnitContainer.holdingOf`; advisory only). */
-export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummary>>): Check => {
+export const strayServers = (strays: Option.Option<ReadonlyArray<Stray>>): Check => {
   const base = { id: "stray-servers", title: "Copies of servers" };
   if (Option.isNone(strays)) {
     return {
@@ -139,23 +154,21 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummar
   const shown = Arr.take(strays.value, ORPHANS_NAMED);
   const named = Arr.map(
     shown,
-    (container) =>
-      `${container.name}, a copy of ${serverOf(container)}, which is ${container.state}`,
+    ({ copy }) => `${copy.name}, a copy of ${serverOf(copy)} (${copy.state})`,
   );
   const more = strays.value.length - named.length;
   return {
     ...base,
-    status: "report",
+    status: "degraded",
     title: "Someone started a second copy of a server",
     found: `A second copy can damage the server's files. Alloco did not start ${Arr.join(named, "; ")}${more > 0 ? `, and ${more} more` : ""}.`,
     effect: "Backups, restores and file changes are refused on the volumes they use.",
     fix: [
-      { text: "Stop the copy first, and keep the container that is the server." },
-      ...Arr.map(shown, ({ id, name }) => ({
-        text: `${Printable.escape(name)} is container ${id}.`,
-      })),
+      ...Arr.map(shown, (stray) => ({ text: whichToStop(stray) })),
       ...(more > 0 ? [{ text: `And ${more} more.` }] : []),
-      REMOVE,
+      {
+        text: "To remove a container, take off its containerd.io/restart.status label first, or containerd starts it again. This lists them:",
+      },
       LIST,
     ],
   };
@@ -169,7 +182,11 @@ export const makeOwnedObjects = Effect.gen(function* () {
     const containers = yield* engine.listContainers();
     const volumes = yield* engine.listVolumes();
     const recorded = yield* readDb.read(AppliedContainers.all);
-    const strays = straysOf(engine.installation, containers, recorded);
+    const holding = holdingOf(engine.installation, containers, recorded);
+    const strays = Arr.map(holding.strays, (copy): Stray => ({
+      copy,
+      server: holding.holders.get(copy.labels[Label.unit] ?? "") ?? null,
+    }));
     const claimed = Arr.getSomes([
       ...Arr.map(containers, (container) =>
         claimOf("container", `${container.name} (${container.id})`, container.labels),

@@ -173,7 +173,8 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           if (Option.isSome(lost)) {
             assert.strictEqual(lost.value.status, "degraded");
             assert.deepInclude(lost.value.fix ?? [], {
-              text: `${scene.volume.name}: ${directory}`,
+              name: scene.volume.name,
+              path: directory,
             });
           }
 

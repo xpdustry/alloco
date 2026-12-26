@@ -178,13 +178,11 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       const waiting = { ...restore, state: "needs_attention", finishedAt: null } as const;
       const play = yield* opened({}, waiting);
       yield* play
-        .expect(
-          words("Retry to finish the restore, as the server survival stays stopped until then."),
-        )
+        .expect(words("The server survival stays stopped until you finish the restore."))
         .toHaveCount(1);
       yield* play.expect(RESTORE).toBeAbsent();
       yield* play.expect(KEEP).toBeAbsent();
-      yield* play.click(button("Resolve"));
+      yield* play.click(button("Finish the restore"));
       yield* pass(100);
       yield* play.expect(button("Abandon")).toHaveCount(1);
     }),
@@ -219,7 +217,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* play
         .expect(
           words(
-            "The files from before the restore are safe: ask someone who may restore this volume.",
+            "The files from before the restore are safe. Ask someone who can restore this volume.",
           ),
         )
         .toHaveCount(1);
@@ -321,13 +319,13 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* denyAll;
       const play = yield* shown;
       yield* play
-        .expect(words("Ask someone who may restore this volume to finish the restore."))
+        .expect(words("Ask someone who can restore this volume to finish the restore."))
         .toHaveCount(1);
-      yield* play.expect(button("Resolve")).toBeAbsent();
+      yield* play.expect(button("Finish the restore")).toBeAbsent();
       yield* play.click(button("View steps"));
       yield* pass(100);
       yield* play
-        .expect(words("Ask someone who may restore this volume to retry or abandon this."))
+        .expect(words("Ask someone who can restore this volume to retry or abandon this."))
         .toHaveCount(1);
       yield* play.expect(button("Retry")).toBeAbsent();
       yield* play.expect(button("Abandon")).toBeAbsent();

@@ -2,11 +2,7 @@ import { Catalog } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { EngineError, EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
-import type {
-  ContainerSummary,
-  EngineInfo,
-  EngineShape,
-} from "@alloco/runtime/engine/EngineTypes.ts";
+import type { EngineInfo, EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { hasPublicIpv6, type NodeProbe as HostProbe } from "@alloco/runtime/host/HostResults.ts";
 import { QuotaGuard } from "@alloco/runtime/host/QuotaGuard.ts";
@@ -71,7 +67,13 @@ import {
 } from "./HostChecks.ts";
 import { HostCommand, lastUpdateCheck, NodeSelf, restartPolicyCheck } from "./NodeContainer.ts";
 import { PROBE_EVERY_MS, unknownBecause } from "./NodeHealth.ts";
-import { type Claimed, orphanedObjects, strayServers, makeOwnedObjects } from "./OwnedObjects.ts";
+import {
+  type Claimed,
+  orphanedObjects,
+  type Stray,
+  strayServers,
+  makeOwnedObjects,
+} from "./OwnedObjects.ts";
 import { type SeccompGuardVerdict, seccomp, makeSeccompGuard } from "./SeccompGuard.ts";
 import * as StorageUses from "./StorageUses.ts";
 
@@ -153,7 +155,7 @@ interface Found {
   readonly budgets: OrganisationBudgets;
   readonly orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>;
   readonly imageSpace: ImageSpace;
-  readonly strays: Option.Option<ReadonlyArray<ContainerSummary>>;
+  readonly strays: Option.Option<ReadonlyArray<Stray>>;
   readonly lostVolumes: Effect.Success<ReturnType<typeof findLostOrNone>>;
   readonly escaped: Option.Option<ReadonlyArray<Escaped>>;
   readonly uses: Uses | undefined;

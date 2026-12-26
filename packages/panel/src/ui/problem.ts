@@ -44,7 +44,7 @@ const unread = (title: string, status: number | null = null): Problem => ({
 export const LOST_ANSWER = 599;
 
 export const UNCONFIRMED: Problem = {
-  title: "The node did not say how this ended.",
+  title: "Alloco did not answer",
   detail: "The change may have been made. Check before you try again.",
   requestId: null,
   status: null,
@@ -91,7 +91,7 @@ const CHANGES = /^Could not (.+)$/u;
 
 /**
  * A problem under the name of what failed, as "Could not load the volumes". What the whole node has
- * keeps its own name, and a refusal says what the person may not do, since no retry helps.
+ * keeps its own name, and a refusal says what the person cannot do, since no retry helps.
  */
 export const problemUnder = (title: string, problem: Problem): Problem => {
   if (problem.wholeNode === true) return problem;
@@ -99,7 +99,7 @@ export const problemUnder = (title: string, problem: Problem): Problem => {
     return { ...problem, title, detail: sentenceOf(problem), points: [] };
   return {
     ...problem,
-    title: title.replace(READS, "You may not see $1").replace(CHANGES, "You may not $1"),
+    title: title.replace(READS, "You cannot see $1").replace(CHANGES, "You cannot $1"),
     detail: explanationOf(problem) ?? problem.title,
     points: [],
   };

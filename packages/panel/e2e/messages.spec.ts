@@ -163,7 +163,7 @@ test("reads at a glance: a refusal", TAGS, async ({ page, node, refusals }) => {
     }),
   );
   await page.goto(`${node.projectPath}/volumes`);
-  await expect(page.getByText("You may not see the volumes")).toBeVisible();
+  await expect(page.getByText("You cannot see the volumes")).toBeVisible();
   await expect(page.getByText("Ask an admin for", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await waitUntilSettled(page);

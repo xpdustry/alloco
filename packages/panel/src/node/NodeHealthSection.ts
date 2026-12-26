@@ -118,20 +118,39 @@ const withMoments = (h: Html.H<Message>, text: string) =>
         ),
   );
 
-const Steps = (h: Html.H<Message>, steps: ReadonlyArray<Catalog.HealthStep>) =>
-  h.div.class("copy-room flex flex-col items-start gap-1.5 text-sm").children(
-    steps.map((step, index) =>
-      "command" in step
-        ? CopyValue(h, {
-            key: `${index}`,
-            props: { text: step.command, what: "Command", long: "wrap" },
-          })
-        : h.p.key(`${index}`).children(step.text),
-    ),
-  );
+const Step = (h: Html.H<Message>, step: Catalog.HealthStep, key: string) => {
+  if ("command" in step)
+    return CopyValue(h, { key, props: { text: step.command, what: "Command", long: "wrap" } });
+  if ("heading" in step)
+    return h.h4.key(key).class("font-medium not-first:mt-3").children(step.heading);
+  if ("choices" in step)
+    return h.ul
+      .key(key)
+      .class("flex list-disc flex-col gap-1 pl-4 marker:text-muted-foreground")
+      .children(step.choices.map((text) => h.li.key(text).children(text)));
+  if ("path" in step)
+    return h.div
+      .key(key)
+      .class("flex max-w-full min-w-0 flex-wrap items-baseline gap-x-2")
+      .children(
+        h.span.children(step.name),
+        CopyValue(h, {
+          key: "path",
+          props: {
+            text: step.path,
+            what: "Directory",
+            label: `Copy the directory of ${step.name}`,
+            long: "wrap",
+          },
+        }),
+      );
+  return h.p.key(key).children(step.text);
+};
 
-/** What two lines of a phone hold. A longer finding stands whole below, where it can be selected. */
-const PREVIEW_CHARS = 100;
+const Steps = (h: Html.H<Message>, steps: ReadonlyArray<Catalog.HealthStep>) =>
+  h.div
+    .class("copy-room flex flex-col items-start gap-1.5 text-sm")
+    .children(steps.map((step, index) => Step(h, step, `${index}`)));
 
 const ProblemRow = (
   h: Html.H<Message>,
@@ -153,7 +172,7 @@ const ProblemRow = (
         .children(
           h.span.class("font-medium wrap-anywhere").children(title),
           h.span
-            .class("line-clamp-2 text-xs wrap-anywhere text-muted-foreground")
+            .class("text-xs wrap-anywhere text-muted-foreground", !open && "line-clamp-2")
             .children(withMoments(h, found)),
         ),
       storage === undefined
@@ -166,7 +185,6 @@ const ProblemRow = (
     ],
     children: [
       h.div.class("flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 wrap-anywhere sm:pl-11").children(
-        found.length > PREVIEW_CHARS ? h.p.class("text-sm").children(withMoments(h, found)) : null,
         fix === null ? null : Steps(h, fix),
         SYNCED.has(id)
           ? h.div.children(SyncGatewayButton(h, { key: "sync", props: { size: "sm" } }))

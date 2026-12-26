@@ -333,7 +333,7 @@ const Recovery = (
       : [
           h.p
             .class("text-sm text-muted-foreground")
-            .children("Ask someone who may restore this volume to retry or abandon this."),
+            .children("Ask someone who can restore this volume to retry or abandon this."),
         ];
   return [
     Button(h, {

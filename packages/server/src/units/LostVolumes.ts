@@ -442,18 +442,14 @@ export const volumeCapsCheck = (escaped: ReadonlyArray<Escaped>): Check => {
 };
 
 const directoriesOf = (volumes: ReadonlyArray<Recorded>) =>
-  stepsOfEach(volumes, ({ directory }, name) => [
-    { text: `${name}: ${Printable.escape(directory)}` },
-  ]);
+  stepsOfEach(volumes, ({ directory }, name) => [{ name, path: directory }]);
 
 const mountAgain = (unread: ReadonlyArray<Recorded>) =>
   unread.length === 0
     ? []
     : [
-        {
-          text: "Check that the disk holding each directory is mounted and responding, then check again:",
-        },
         ...directoriesOf(unread),
+        { text: "Check that the disk is mounted and responds. Then run the checks again." },
       ];
 
 export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
@@ -499,14 +495,16 @@ export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
     found: `Alloco cannot find the files of ${listed(lost)}.${unreadable === "" ? "" : ` ${unreadable}`}`,
     effect: "Their servers do not start, and they cannot be backed up or restored.",
     fix: [
-      {
-        text: "Put the files back in each directory, or mount its disk. Then restart Alloco:",
-      },
+      ...(unread.length === 0 ? [] : [{ heading: "Missing" }]),
       ...directoriesOf(lost),
-      { text: "If the files are gone, upload a backup to a new volume." },
       {
-        text: "To start empty, create any file in the directory, then restart Alloco.",
+        choices: [
+          "Put the files back or mount their disk, then restart Alloco.",
+          "If the files are gone, upload a backup to a new volume.",
+          "To start empty, create any file in the directory, then restart Alloco.",
+        ],
       },
+      ...(unread.length === 0 ? [] : [{ heading: "Could not check" }]),
       ...mountAgain(unread),
     ],
   };

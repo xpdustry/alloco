@@ -15,7 +15,7 @@ export const RestoreProblem = <M>(h: Html.H<M>, problem: Problem, projectId: Ids
           tone: "warning",
           raised: true,
           title: problem.title,
-          children: ["It may be running already. Look under Operations before you start another."],
+          children: ["It may be running already. Look in Activity before you start another."],
           actions: [
             Link(h, paths.project(projectId, "history"))
               .class(buttonLook({ size: "sm" }))

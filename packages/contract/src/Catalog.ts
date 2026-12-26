@@ -540,10 +540,13 @@ export type HealthStorage = typeof HealthStorage.Type;
 export const HealthStep = Schema.Union([
   Schema.Struct({ text: Schema.String }),
   Schema.Struct({ command: Schema.String }),
+  Schema.Struct({ heading: Schema.String }),
+  Schema.Struct({ name: Schema.String, path: Schema.String }),
+  Schema.Struct({ choices: Schema.Array(Schema.String) }),
 ]).annotate({
   identifier: "HealthStep",
   description:
-    "`text` is a sentence to read, and may quote names from servers and files. `command` is written by Alloco, to run as it is.",
+    "`text` is a sentence to read, and may quote names from servers and files. `command` is written by Alloco, to run as it is. `heading` starts a group: the steps up to the next heading belong to it. `path` is the directory on the host of what `name` names. `choices` are separate ways out, of which one is enough.",
 });
 export type HealthStep = typeof HealthStep.Type;
 

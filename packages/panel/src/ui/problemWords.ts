@@ -211,7 +211,7 @@ const nodeWords = (title: string, point: string): Words => ({
 });
 
 const denial = (point: string): Words => ({
-  ...words("You may not do this", [point]),
+  ...words("You cannot do this", [point]),
   detail: null,
   denied: true,
 });
