@@ -131,7 +131,7 @@ export class UnsavedForms extends Context.Service<
             );
           });
           if (first !== undefined) yield* Effect.forkIn(saveInTurn(first), scope);
-        }),
+        }, Effect.uninterruptible),
         discard: Effect.suspend(() =>
           Effect.forEach([...orders.keys()], (name) => give(name, "discard"), {
             concurrency: 1,

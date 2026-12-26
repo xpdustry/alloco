@@ -75,6 +75,7 @@ const locationOf = ({ location: { pathname, search }, history: { state } }: Rout
 export const createHistoryRouter = (host: RouterHost) => {
   const listeners = new Set<() => void>();
   const leaving = new Set<(id: string) => void>();
+  const dropping = new Set<() => void>();
   const dismissers: Array<Proceed> = [];
   let blocker: Blocker | null = null;
   let passed: ((location: string) => boolean) | null = null;
@@ -293,6 +294,12 @@ export const createHistoryRouter = (host: RouterHost) => {
     host.addEventListener("popstate", onPopState);
   };
 
+  const dropHeld = () => {
+    voided += 1;
+    returning?.splice(0);
+    for (const listener of dropping) listener();
+  };
+
   const guarded = (proceed: Proceed) => (blocker === null ? proceed() : hold(blocker, proceed));
 
   return {
@@ -316,8 +323,7 @@ export const createHistoryRouter = (host: RouterHost) => {
             if (!twice || !popTo((place) => place === to)) goNow(to, options);
           }),
         );
-      voided += 1;
-      returning?.splice(0);
+      dropHeld();
       go(to, options);
     },
     isBeneath: (place: string) => currentTrail.includes(place),
@@ -342,8 +348,7 @@ export const createHistoryRouter = (host: RouterHost) => {
           else goNow(home, { replace: true, kind: "pop" });
         });
       if (!unguarded) return guarded(go);
-      voided += 1;
-      returning?.splice(0);
+      dropHeld();
       go();
     },
     /** Completes a pasted short link, only while the browser is still on that address. */
@@ -369,6 +374,9 @@ export const createHistoryRouter = (host: RouterHost) => {
       return () => {
         leaving.delete(listener);
       };
+    },
+    onDrop: (listener: () => void) => {
+      dropping.add(listener);
     },
     holdBack: (dismiss: Proceed) => {
       ensureInitialized();

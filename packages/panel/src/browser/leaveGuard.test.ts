@@ -118,15 +118,13 @@ describe("leaveGuard", () => {
   });
 
   it("goes on holding for a form that outlives leaving a deleted server", () => {
-    const { router, guard, asked, hold, settle } = open();
+    const { router, asked, hold } = open();
     hold("name");
     router.navigate("/settings");
     router.leave((place) => place.startsWith("/units"), "/", { unguarded: true });
-    guard.stay();
     router.navigate("/people");
     assert.deepStrictEqual(asked, ["name", "name"]);
     assert.notStrictEqual(router.getSnapshot(), "/people");
-    settle();
   });
 
   it("goes on waiting for what was just typed after leaving a deleted server", () => {
@@ -140,6 +138,16 @@ describe("leaveGuard", () => {
     assert.strictEqual(router.getSnapshot(), "/");
     hold("name");
     settle();
+    assert.deepStrictEqual(asked, ["name"]);
+  });
+
+  it("asks no other form about a step that leaving a deleted server dropped", () => {
+    const { router, asked, hold } = open();
+    const first = hold("name");
+    hold("limits");
+    router.navigate("/settings");
+    router.leave((place) => place.startsWith("/units"), "/", { unguarded: true });
+    first();
     assert.deepStrictEqual(asked, ["name"]);
   });
 });

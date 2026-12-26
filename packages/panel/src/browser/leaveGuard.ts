@@ -1,6 +1,6 @@
 import type { createHistoryRouter } from "./historyRouter.ts";
 
-type Router = Pick<ReturnType<typeof createHistoryRouter>, "guarded" | "setBlocker">;
+type Router = Pick<ReturnType<typeof createHistoryRouter>, "guarded" | "setBlocker" | "onDrop">;
 
 type Ask = () => void;
 
@@ -26,6 +26,7 @@ export const createLeaveGuard = (router: Router, settle: (action: () => void) =>
     step = null;
     held?.drop();
   };
+  router.onDrop(stay);
 
   const proceed = (held: Step) => {
     const next = [...holders].find((ask) => !held.waived.has(ask));
