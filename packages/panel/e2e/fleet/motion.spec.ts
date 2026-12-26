@@ -1,9 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { motionOf } from "../motion.ts";
+import { stepsAnimations } from "../steps.ts";
 import { waitUntilSettled } from "../visualHelpers.ts";
 import { test } from "./harness.ts";
 import { DIALOGS, openMenu } from "./screens.ts";
+
+test.beforeEach(({ page }) => stepsAnimations(page));
 
 const shown = async (dialog: Locator) => {
   await expect(dialog).toBeVisible();
