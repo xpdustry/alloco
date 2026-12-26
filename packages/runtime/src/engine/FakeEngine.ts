@@ -9,6 +9,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -41,6 +42,7 @@ import {
   type EngineShape,
   type ExecSpec,
   type ExecState,
+  type Freezer,
   type ImageInspect,
   type Mount,
   NetworkId,
@@ -430,7 +432,8 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
 
   const failing = new Map<string, Array<"offline" | "server" | "registry-timeout">>();
 
-  const reach = (operation: string) =>
+  /** `needsEngine` is `false` for what the kernel does while the engine is offline. */
+  const reach = (operation: string, needsEngine = true) =>
     Effect.flatMap(
       TxScope.assertOutsideWriteTx(`Engine.${operation}`).pipe(
         Effect.andThen(Effect.sync(() => calls.push(operation))),
@@ -447,7 +450,8 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       ),
       () =>
         Effect.flatMap(Ref.get(online), (up): Effect.Effect<void, EngineOffline | EngineError> => {
-          if (!up) return Effect.fail(EngineOffline.make({ operation, cause: "disconnected" }));
+          if (!up && needsEngine)
+            return Effect.fail(EngineOffline.make({ operation, cause: "disconnected" }));
           const due = failing.get(operation)?.shift();
           if (due === "server") {
             return Effect.fail(EngineError.make({ operation, detail: "HTTP 500" }));
@@ -490,6 +494,17 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     }
     return container;
   });
+
+  const freezerOf = ({ id, startedAt }: FakeContainer): Freezer => ({
+    id,
+    cgroup: `/alloco/${id}`,
+    inode: startedAt ?? "",
+  });
+  /** The container whose current run `freezer` is of. */
+  const frozenBy = (freezer: Freezer) =>
+    Array.from(containers.values()).find(
+      (container) => isUp(container.status) && Equal.equals(freezerOf(container), freezer),
+    );
 
   const containerEvent = (container: FakeContainer, action: string, extra: Labels = {}) =>
     publish({
@@ -951,6 +966,30 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         return;
       }
       yield* endRun(container, KILL_EXIT_CODE, false);
+    }),
+    freezerOf: Effect.fn("FakeEngine.freezerOf")(function* (id) {
+      const container = yield* owned("find freezer", id);
+      yield* requireState("find freezer", container, ["running", "paused"]);
+      return freezerOf(container);
+    }),
+    freeze: Effect.fn("FakeEngine.freeze")(function* (freezer) {
+      yield* reach("pause container", false);
+      const container = frozenBy(freezer);
+      if (container === undefined) {
+        return yield* EngineConflict.make({
+          operation: "pause container",
+          detail: "The container is not running.",
+        });
+      }
+      container.status = "paused";
+      yield* containerEvent(container, "pause");
+    }),
+    thaw: Effect.fn("FakeEngine.thaw")(function* (freezer) {
+      yield* reach("unpause container", false);
+      const container = frozenBy(freezer);
+      if (container === undefined) return;
+      container.status = "running";
+      yield* containerEvent(container, "unpause");
     }),
     pauseContainer: Effect.fn("FakeEngine.pauseContainer")(function* (id) {
       const container = yield* owned("pause container", id);
