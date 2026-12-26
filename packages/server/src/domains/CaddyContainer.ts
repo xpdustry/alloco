@@ -442,7 +442,10 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     unreachableSince: number,
   ) {
     yield* lease.value;
+    if ((yield* describe(id)).state !== "running") return;
     const now = yield* Clock.currentTimeMillis;
+    if (!(yield* caddySync.claimRestart(unreachableSince))) return;
+    yield* Ref.set(instance, null);
     const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
     yield* Ref.set(lastRestart, {
       at: DateTime.makeUnsafe(now),
@@ -453,7 +456,6 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       { inRow: current.inRow + 1, heldSince: null },
     ]);
     yield* logger.emit("gateway.admin.unresponsive", { since, restart }, "warn");
-    yield* forgetGateway;
     yield* engine.stopContainer(id, { timeoutSeconds: STOP_SECONDS });
     yield* ensureDirectories;
     yield* engine.startContainer(id);

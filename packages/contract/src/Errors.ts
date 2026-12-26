@@ -49,6 +49,7 @@ export const ConflictCode = Schema.Literals([
   "compression_stopped",
   "compression_unconfirmed",
   "console_not_attached",
+  "console_command_too_long",
   "console_write_failed",
   "disk_limit_exceeded",
   "exec_limit",

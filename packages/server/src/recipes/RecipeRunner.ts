@@ -6,7 +6,8 @@ import {
   type Save,
   type WipeEntry,
 } from "@alloco/contract/recipe-format";
-import type { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
+import type { ActiveRun, ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
+import { ConsoleNotAttached } from "@alloco/runtime/console/ConsoleErrors.ts";
 import type { ConsoleLine } from "@alloco/runtime/console/ConsoleRingBuffer.ts";
 import type { Host } from "@alloco/runtime/host/Host.ts";
 import type {
@@ -21,6 +22,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import {
@@ -103,9 +105,25 @@ export const save = Effect.fn("RecipeRunner.save")(function* (
   broker: Broker,
   unitId: string,
   { command, doneLine, timeoutMs }: Save,
+  run: ActiveRun,
+  firstSeq = broker.runLines(unitId, run.containerId, run.generation)?.firstSeq,
 ) {
   const failed = (reason: string) => RecipeSaveFailed.make({ unitId, reason });
-  const saving = Effect.flatMap(broker.write(unitId, command), (sent) =>
+  let uncertain: string | undefined;
+  const before = Effect.gen(function* () {
+    if (firstSeq !== undefined) {
+      const previous = yield* Effect.result(
+        broker.lastMatching(unitId, firstSeq, (line) =>
+          line.stream === "stdin" ? line.text === command : line.text.includes(doneLine),
+        ),
+      );
+      if (Result.isFailure(previous)) uncertain = "could not read earlier saves from the console";
+      else if (previous.success?.stream === "stdin")
+        uncertain = "the confirmation could be for an earlier save";
+    }
+    return () => Effect.void;
+  });
+  const saving = Effect.flatMap(broker.write(unitId, command, before, run), (sent) =>
     broker.waitForLine(unitId, doneLine, { timeoutMs, afterSeq: sent }),
   );
   yield* saving.pipe(
@@ -120,16 +138,32 @@ export const save = Effect.fn("RecipeRunner.save")(function* (
         ),
     }),
   );
+  const active = yield* broker.active(unitId);
+  if (
+    Option.isNone(active) ||
+    active.value.containerId !== run.containerId ||
+    active.value.generation !== run.generation
+  )
+    return yield* failed("the server changed runs while saving");
+  if (uncertain !== undefined) return yield* failed(uncertain);
 });
 
-/** Saves, then sends the stop commands; fails before stopping if the save is unconfirmed. */
+/** Reports a failed save once the server has received its stop commands. */
 export const saveAndStop = Effect.fn("RecipeRunner.saveAndStop")(function* (
   broker: Broker,
   unitId: string,
   lifecycle: Lifecycle,
+  expected?: ActiveRun,
 ) {
-  if (lifecycle.save !== undefined) yield* save(broker, unitId, lifecycle.save);
-  for (const command of lifecycle.stop) yield* broker.write(unitId, command);
+  const active = yield* broker.active(unitId);
+  const run = expected ?? Option.getOrUndefined(active);
+  if (run === undefined) return yield* ConsoleNotAttached.make({ unitId });
+  const result =
+    lifecycle.save === undefined
+      ? undefined
+      : yield* Effect.result(save(broker, unitId, lifecycle.save, run));
+  for (const command of lifecycle.stop) yield* broker.write(unitId, command, undefined, run);
+  if (result !== undefined && Result.isFailure(result)) return yield* result.failure;
   return { saved: lifecycle.save !== undefined };
 });
 

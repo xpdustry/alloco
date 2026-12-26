@@ -69,6 +69,8 @@ interface Shape {
    * from the shortest wait. A read already in flight when this runs is made again.
    */
   readonly forget: Effect.Effect<void>;
+  /** Forgets the gateway only if its socket has stayed silent since the observation. */
+  readonly claimRestart: (since: number) => Effect.Effect<boolean>;
   /** Hostnames served over HTTPS by the last rendered config (panel first). */
   readonly served: Effect.Effect<ReadonlyArray<string>>;
   /** Constant-time check that a loopback request's `X-Alloco-Proxy` header came from our Caddy. */
@@ -111,8 +113,17 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const cloudflare = yield* Cloudflare;
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
-  const { gateways, lastRead, state, observe, rendered, recordError, recordSynced, forget } =
-    yield* makeGatewayStatus;
+  const {
+    gateways,
+    lastRead,
+    state,
+    observe,
+    rendered,
+    recordError,
+    recordSynced,
+    forget,
+    claimRestart,
+  } = yield* makeGatewayStatus;
   const { liftFences } = yield* makeGatewayFences({ gateways, lastRead, state });
   const installation = yield* installationId;
   const proxyToken = options.proxyToken ?? Redacted.make(Crypto.randomBase64Url(32));
@@ -376,6 +387,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     reconcileNow: reconcile.pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
     resync: reconcileWith(true).pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
     status,
+    claimRestart,
     forget,
     served: Ref.get(served),
     verifyProxy,

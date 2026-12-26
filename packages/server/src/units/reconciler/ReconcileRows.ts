@@ -514,6 +514,18 @@ export const extendReadiness = Effect.fn("ReconcileRows.extendReadiness")(functi
   return [];
 });
 
+/** Whether `runId` is still the unfinished run of `containerId`. */
+export const isOpenRun = (runId: Ids.RunId, containerId: string | null) =>
+  ReadSql.use((sql) =>
+    Effect.map(
+      sql`
+        SELECT 1 FROM run
+        WHERE id = ${runId} AND container_id = ${containerId} AND exited_at IS NULL
+      `.values,
+      (rows) => rows.length > 0,
+    ),
+  );
+
 const closeRun = (close: Decisions.Closing, span: RunSpan | null) =>
   WriteSql.use((sql) =>
     sql`

@@ -29,7 +29,6 @@ import * as Schema from "effect/Schema";
 
 import { refuseCustomProcess } from "#access/OrganisationService.ts";
 import { backupsHolding, claimDeletion } from "#backups/BackupRecords.ts";
-import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
 import { refuseDependants, retireUnit, seesNone } from "#catalog/UnitService.ts";
 import { RouteSignal } from "#domains/RouteSignal.ts";
@@ -509,15 +508,7 @@ const make = Effect.gen(function* () {
    * Until the engine confirms, the server shows as needing a restart.
    */
   const limits = StepDefinitions.define(specs.limits, {
-    run: Effect.fn("UnitSteps.limits")(function* (context, input) {
-      yield* containers.applyLimits(input.unitId);
-      yield* context.commitStepData(
-        Effect.gen(function* () {
-          yield* UnitConfig.recordAppliedLimits(input.unitId);
-          return { result: undefined };
-        }),
-      );
-    }),
+    run: (_context, input) => containers.applyLimits(input.unitId),
   });
 
   /**
