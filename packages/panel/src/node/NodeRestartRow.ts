@@ -16,7 +16,7 @@ import { Problem, problemOf } from "../ui/problem.ts";
 import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts";
 import { RestartNode } from "./nodeCommands.ts";
 import { listed, recreatesGateway, RESTART_LABELS } from "./nodeSettingsDraft.ts";
-import { FollowedUpdate, isSettled, type UpdateProgress } from "./updateProgress.ts";
+import { FollowedUpdate, isEnded, isUnderWay, type UpdateProgress } from "./updateProgress.ts";
 
 const NodeRestartMessage = UiSchema.TaggedEnum({
   SavedSettings: {},
@@ -93,7 +93,7 @@ export const NodeRestartRow = Html.component({
       query: FollowSystemUpdate,
       args: ({ model }) => model.followed ?? undefined,
       onChange: (result) =>
-        isSettled(retainedQueryValue(result)) ? Message.SettledRestart() : undefined,
+        isEnded(retainedQueryValue(result)) ? Message.SettledRestart() : undefined,
     },
   },
 }).make({
@@ -102,7 +102,7 @@ export const NodeRestartRow = Html.component({
     settings.revision === previous.settings.revision ? undefined : Message.SavedSettings(),
   update: {
     SavedSettings: ($) =>
-      $.model.followed !== null && isSettled(retainedQueryValue($.queries.progress))
+      $.model.followed !== null && !isUnderWay(retainedQueryValue($.queries.progress))
         ? $.evolve({ followed: null })
         : $.model,
     ClickedRestart: ($) => $.evolve({ confirming: true, problem: null }),
@@ -137,7 +137,7 @@ export const NodeRestartRow = Html.component({
     const progress = retainedQueryValue(h.queries.progress);
     const status = retainedQueryValue(h.queries.update);
     const pending = listed(pendingRestart.map((setting) => RESTART_LABELS[setting]));
-    const running = followed !== null && !isSettled(progress);
+    const running = followed !== null && isUnderWay(progress);
     const waits = pendingRestart.length > 0 && !running;
     return WideRow(h, {
       children: [

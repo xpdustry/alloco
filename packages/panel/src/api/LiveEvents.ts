@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Query } from "effect/ui";
 
+import { PageBuild } from "../browser/pageBuild.ts";
 import { problemOf } from "../ui/problem.ts";
 import { changeOf } from "./changes.ts";
 import { CursorSync } from "./CursorSync.ts";
@@ -94,7 +95,7 @@ export class LiveEvents extends Context.Service<
       const cache = yield* Query.Cache;
       const sync = yield* CursorSync;
       const readings = yield* PubSub.sliding<Reading>(1024);
-      const build = yield* Ref.make<string | null>(null);
+      const build = yield* Effect.flatMap(PageBuild, Ref.make);
       const cursor = yield* Ref.make<string | null>(null);
       const announced = yield* Ref.make<number | null>(null);
       const cutAt = yield* Ref.make<number | null>(null);

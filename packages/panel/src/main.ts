@@ -7,6 +7,7 @@ import { layerFetch } from "./api/viewAs.ts";
 import { App } from "./App.ts";
 import { keepExtensionsUsable } from "./browser/extensionLayers.ts";
 import { InstallApp, watchInstall } from "./browser/installApp.ts";
+import { PageBuild, readPageBuild } from "./browser/pageBuild.ts";
 import { watchReveals } from "./browser/reveal.ts";
 import { browserRouter, Navigation } from "./navigation/Navigation.ts";
 import { SidebarKeys } from "./shell/SidebarKeys.ts";
@@ -33,6 +34,7 @@ const BrowserLive = Layer.mergeAll(
   SidebarKeys.layer,
   unsavedLayer,
   Layer.succeed(InstallApp, watchInstall()),
+  Layer.succeed(PageBuild, readPageBuild()),
 );
 
 BrowserHost.mount(
