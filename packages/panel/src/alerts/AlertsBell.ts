@@ -13,7 +13,7 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
-import { INFO_POSITIONER } from "../ui/InfoPopover.ts";
+import { INFO_POPUP, INFO_POSITIONER } from "../ui/InfoPopover.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { FaultList } from "./FaultList.ts";
 import { faultSummaryOf } from "./faultSummary.ts";
@@ -167,11 +167,7 @@ export const AlertsBell = Html.component({
           popover.portal(h.div)?.children(
             popover.positioner(h.div.class(INFO_POSITIONER)).children(
               popover
-                .popup(
-                  h.div.class(
-                    "z-50 flex max-h-(--available-height) w-100 max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-lg bg-popover text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden transition-none duration-(--duration-pop) motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:fill-mode-forwards",
-                  ),
-                )
+                .popup(h.div.class(INFO_POPUP.inbox))
                 .attr("data-slot", "popover-content")
                 .children(
                   h.div

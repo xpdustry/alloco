@@ -6,7 +6,7 @@ import { Button as KitButton, Tooltip } from "effect/ui/kit";
 import { ButtonShape } from "./Button.ts";
 import { cn } from "./cn.ts";
 import { Icon, IconName } from "./Icons.ts";
-import { TOOLTIP } from "./tooltipLook.ts";
+import { TOOLTIP } from "./popupLook.ts";
 
 const Message = UiSchema.TaggedEnum({
   Pressed: { clickCount: Schema.Finite },

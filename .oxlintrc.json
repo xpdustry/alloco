@@ -475,6 +475,7 @@
         "alloco/panel-raw-button": "error",
         "alloco/panel-raw-select": "error",
         "alloco/panel-remove": "error",
+        "alloco/panel-popup-look": "error",
         "alloco/panel-surface": "error",
         "alloco/panel-tone": "error"
       }

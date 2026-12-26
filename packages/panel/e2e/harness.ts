@@ -172,8 +172,10 @@ const watchProblems = (page: Page, refusals: ReadonlyArray<Refusal>, problems: A
   page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
   page.on("requestfailed", (request) => {
     const reason = request.failure()?.errorText ?? "";
-    // Navigating away aborts open streams: Chromium says ERR_ABORTED, WebKit "Load request cancelled".
-    if (reason.includes("ERR_ABORTED") || reason.includes("Load request cancelled")) return;
+    // Navigating away aborts open streams: Chromium says ERR_ABORTED, Firefox NS_BINDING_ABORTED,
+    // WebKit "Load request cancelled".
+    const aborted = ["ERR_ABORTED", "NS_BINDING_ABORTED", "Load request cancelled"];
+    if (aborted.some((each) => reason.includes(each))) return;
     if (reason.includes("ERR_FAILED") && meant(request.method(), request.url(), 0)) return;
     problems.push(`request: ${request.url()} ${reason}`);
   });

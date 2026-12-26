@@ -8,7 +8,7 @@ Run these from the repo root. `bun run dev` inside `packages/panel` starts Vite 
 
 - Dev server: `bun run dev` (panel on `:5173` + fake node on `:4180`, auto-signed in). Keep product CSS in `src/styles.css` and `src/styles/`.
 - Static & unit: `bun run check` (format, recipe schema check, oxlint, typecheck, fallow, vitest).
-- Browser E2E: `bun run test:e2e`. Tags: untagged = desktop, `@phone` = phones, `@mobile` = desktop + phone, `@touch` = Pixel, iPhone, `@idle` = desktop + Firefox.
+- Browser E2E: `bun run test:e2e`. Tags: untagged = desktop, `@phone` = phones, `@mobile` = desktop + phone, `@touch` = Pixel, iPhone, `@idle` and `@firefox` = desktop + Firefox.
 - Bundle: `bun run build:panel && bun run check:bundle`. Budgets live in `scripts/bundleBudget.ts`.
 
 ## Architecture
@@ -71,8 +71,9 @@ Reuse or extend `src/ui/` wrappers instead of writing screen-local variants. Com
 
 Don't duplicate linted details here — CI enforces them directly:
 
-- **Oxlint (`oxlint/`, `.oxlintrc.json`):** `no-restricted-imports` (outside `ui/`, only the `effect/ui/kit` parts on the allowlist may be imported, except in the few files `.oxlintrc.json` exempts by name), `no-direct-fetch-in-ui`, `no-width-keyed-target-size`, `no-unscoped-has`, `no-copy-marks`, `no-raw-bytes-units`, `no-raw-resize-observer`, `no-native-title-tooltip`, `panel-button`, `panel-raw-button`, `panel-raw-select`, `panel-file-input`, `panel-tone`, `panel-surface`, `panel-dialog`, `panel-copy-value`, `panel-remove`, `panel-motion`, `panel-viewport`.
+- **Oxlint (`oxlint/`, `.oxlintrc.json`):** `no-restricted-imports` (outside `ui/`, only the `effect/ui/kit` parts on the allowlist may be imported, except in the few files `.oxlintrc.json` exempts by name), `no-direct-fetch-in-ui`, `no-width-keyed-target-size`, `no-unscoped-has`, `no-copy-marks`, `no-raw-bytes-units`, `no-raw-resize-observer`, `no-native-title-tooltip`, `panel-button`, `panel-raw-button`, `panel-raw-select`, `panel-file-input`, `panel-tone`, `panel-surface`, `panel-dialog`, `panel-copy-value`, `panel-popup-look`, `panel-remove`, `panel-motion`, `panel-viewport`.
 - **Playwright probes (`e2e/`):** when adding a screen, fold, or state, register it in:
   - `e2e/rhythm.spec.ts` — alignment, heading scale, gaps, table head heights, truncation, filter/toggle stability
   - `e2e/motion.spec.ts` — frame-by-frame fold and dialog stability (normal + reduced motion)
   - `e2e/touch.spec.ts` — 44px touch targets and non-overlapping hitboxes on phones
+  - `e2e/fleet/popups.spec.ts` — every kind of tooltip and popover, at both edges and the middle, on desktop, phone and Firefox: no needless wrapping, overlapping or cut-off text, and nothing past the viewport

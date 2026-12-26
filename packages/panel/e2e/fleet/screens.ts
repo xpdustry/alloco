@@ -5,17 +5,17 @@ import type { FleetNode } from "./harness.ts";
 export const screensOf = async (node: FleetNode) => {
   const [running, stopped] = await Promise.all([node.unit("survival"), node.unit("sandbox")]);
   return [
-    ["fleet", "/"],
-    ["settings", "/settings"],
-    ["project", running.projectPath],
-    ["server", running.path],
+    ["fleet", "/"] as const,
+    ["settings", "/settings"] as const,
+    ["project", running.projectPath] as const,
+    ["server", running.path] as const,
     ...["console", "files", "backups", "variables", "volumes", "settings", "network"].map(
       (tab) => [`server ${tab}`, `${running.path}/${tab}`] as const,
     ),
-    ["stopped server", stopped.path],
-    ["stopped console", `${stopped.path}/console`],
-    ["missing server", "/servers/000000"],
-    ["missing page", "/nowhere"],
+    ["stopped server", stopped.path] as const,
+    ["stopped console", `${stopped.path}/console`] as const,
+    ["missing server", "/servers/000000"] as const,
+    ["missing page", "/nowhere"] as const,
   ];
 };
 

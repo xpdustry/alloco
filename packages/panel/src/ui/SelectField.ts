@@ -6,6 +6,7 @@ import { Select } from "effect/ui/kit";
 import { BackHolder } from "./BackHolder.ts";
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.ts";
+import { POSITIONER } from "./popupLook.ts";
 import { RoleGlyph } from "./RoleGlyph.ts";
 import { FIELD_LABEL } from "./TextField.ts";
 
@@ -45,8 +46,6 @@ const LOOKS = {
   quiet:
     "h-8 w-auto shrink-0 border-0 bg-transparent px-1.5 pointer-coarse:h-8 text-xs text-muted-foreground shadow-none hover:text-foreground dark:bg-transparent",
 } as const;
-
-const POSITIONER = "isolate z-50 m-0 overflow-visible border-0 bg-transparent p-0 outline-none";
 
 const POPUP =
   "relative z-50 flex max-h-(--available-height) w-max max-w-(--available-width) min-w-(--anchor-width) origin-(--transform-origin) flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 transition-none duration-(--duration-pop) outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:fill-mode-forwards";

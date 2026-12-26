@@ -3,7 +3,7 @@ import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Tooltip } from "effect/ui/kit";
 
-import { TOOLTIP } from "./tooltipLook.ts";
+import { TOOLTIP } from "./popupLook.ts";
 
 const HintMessage = UiSchema.TaggedEnum({
   Pressed: {},

@@ -7,7 +7,7 @@ import { Button as KitButton, Tooltip } from "effect/ui/kit";
 import { Gate } from "../account/shared/accessGates.ts";
 import { buttonLook, PlainButton } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
-import { TOOLTIP } from "../ui/tooltipLook.ts";
+import { TOOLTIP } from "../ui/popupLook.ts";
 import { BrandIcon } from "./BrandIcon.ts";
 import { INTEGRATION_PROVIDERS } from "./integrationCopy.ts";
 

@@ -6,17 +6,17 @@ import { Html } from "effect/ui/html";
 import { Popover } from "effect/ui/kit";
 
 import { Navigation } from "../navigation/Navigation.ts";
+import { POSITIONER } from "./popupLook.ts";
 
 const InfoPopoverMessage = UiSchema.TaggedEnum({ RequestedOpen: { open: Schema.Boolean } });
 
-const POSITIONER = "isolate z-50 m-0 overflow-visible border-0 bg-transparent p-0 outline-none";
-
 const POPUP =
-  "z-50 flex max-h-(--available-height) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-lg bg-popover text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden transition-none duration-(--duration-pop) motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:fill-mode-forwards";
+  "z-50 flex max-h-(--available-height) max-w-(--available-width) origin-(--transform-origin) flex-col overflow-hidden rounded-lg bg-popover text-sm wrap-break-word text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden transition-none duration-(--duration-pop) motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:fill-mode-forwards";
 
 export const INFO_POPUP = {
-  note: `${POPUP} w-fit max-w-[min(20rem,var(--available-width))] gap-1 px-3 py-2 text-xs`,
+  note: `${POPUP} max-w-[min(20rem,var(--available-width))] gap-1 px-3 py-2 text-xs`,
   panel: `${POPUP} w-72 overflow-y-auto p-3 text-xs`,
+  inbox: `${POPUP} w-100`,
 } as const;
 
 export const INFO_POSITIONER = POSITIONER;

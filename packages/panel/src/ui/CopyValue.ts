@@ -12,7 +12,7 @@ import { cn } from "./cn.ts";
 import { FileName } from "./FileName.ts";
 import { Icon, IconName } from "./Icons.ts";
 import { notice } from "./notices.ts";
-import { TOOLTIP } from "./tooltipLook.ts";
+import { TOOLTIP } from "./popupLook.ts";
 
 const CopyMessage = UiSchema.TaggedEnum({
   ClickedCopy: { textId: Schema.String },
