@@ -38,6 +38,11 @@ export default defineConfig({
       use: { ...devices["Desktop Firefox"], viewport: { width: 1440, height: 900 } },
       grep: /@(?:idle|firefox)/u,
     },
+    {
+      name: "firefox-phone",
+      use: { ...devices["Desktop Firefox"], viewport: { width: 412, height: 860 }, hasTouch: true },
+      grep: /(?=.*@mobile)(?=.*@firefox)/u,
+    },
   ],
   webServer: [...SMALL, ...SHOWCASE].map((node, index) => ({
     command:
