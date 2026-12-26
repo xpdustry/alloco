@@ -6,6 +6,7 @@ import {
   NetworkId,
 } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Label, type Labels, objectName } from "@alloco/runtime/engine/Labels.ts";
+import { bridgeOf } from "@alloco/runtime/net/NetworkInterfaceNames.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,9 @@ import { IMAGE_REPOSITORY, imageTag } from "./BuildKit.ts";
 import * as BuildRows from "./BuildRows.ts";
 
 export const networkName = (installation: string) => objectName(installation, "builds");
+
+export const bridgeName = (installation: string) =>
+  bridgeOf(installation, networkName(installation));
 
 /**
  * Ensures the dedicated builds bridge exists (isolated from project bridges). A create conflict

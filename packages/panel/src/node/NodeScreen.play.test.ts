@@ -235,6 +235,35 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
     }),
   );
 
+  it.effect("reads the master key status again after a confirm, not after a health check", () =>
+    Effect.gen(function* () {
+      const node = yield* answerNode;
+      const status = "GET /v1/system/master-key";
+      const confirmed = masterKey(at("02"));
+      yield* node.answer("POST /v1/system/master-key/confirm", confirmed);
+      const reads = Effect.map(node.asked, (asked) => asked.filter((ask) => ask === status).length);
+      const play = yield* HtmlPlay.make(screen("system"), {});
+      yield* pass(100);
+      yield* node.changedOnNode("node_health");
+      yield* pass(50, "100 millis");
+      yield* play.click(button("Check a saved key"));
+      yield* pass(20);
+      yield* play.type(HtmlLocator.label("Saved master key"), KEY);
+      yield* node.answer(status, confirmed);
+      yield* play.click(button("Check key"));
+      yield* pass(50, "100 millis");
+      const read = yield* reads;
+      yield* node.changedOnNode("node_health");
+      yield* pass(50, "100 millis");
+      const afterHealth = yield* reads;
+      assert.strictEqual(afterHealth, read);
+      yield* node.changedOnNode("master_key");
+      yield* pass(50, "100 millis");
+      const afterConfirm = yield* reads;
+      assert.strictEqual(afterConfirm, read + 1);
+    }),
+  );
+
   it.effect("adds an off-site bucket, and says why its last upload failed", () =>
     Effect.gen(function* () {
       const node = yield* answerNode;

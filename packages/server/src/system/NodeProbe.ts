@@ -15,15 +15,18 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
+import * as BuildObjects from "#builds/BuildObjects.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
@@ -64,7 +67,7 @@ import {
   storageHeadroom,
 } from "./HostChecks.ts";
 import { lastUpdateCheck, NodeSelf, restartPolicyCheck } from "./NodeContainer.ts";
-import { unknownBecause } from "./NodeHealth.ts";
+import { PROBE_EVERY_MS, unknownBecause } from "./NodeHealth.ts";
 import { type Claimed, orphanedObjects, strayServers, makeOwnedObjects } from "./OwnedObjects.ts";
 import { type SeccompGuardVerdict, seccomp, makeSeccompGuard } from "./SeccompGuard.ts";
 
@@ -124,6 +127,7 @@ interface Found {
   readonly overlay: OverlayStatus;
   readonly pool: AddressPool.Pool;
   readonly projectSubnets: ReadonlyArray<string>;
+  readonly buildsBridge: string;
   readonly budgets: OrganisationBudgets;
   readonly orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>;
   readonly imageSpace: ImageSpace;
@@ -146,6 +150,7 @@ const checksOf = (
     overlay,
     pool,
     projectSubnets,
+    buildsBridge,
     budgets,
     orphans,
     imageSpace,
@@ -166,7 +171,7 @@ const checksOf = (
     gatewayPorts(probe, ports, serving, foreignGateways),
     gatewayOverlay(overlay),
     hostFirewall(info),
-    addressPool(pool, probe.routes, projectSubnets),
+    addressPool(pool, probe.routes, { projectSubnets, buildsBridge }),
     storageHeadroom(probe),
     organisationBudgets(budgets, {
       cpuMillis: info.ncpu * 1000,
@@ -269,6 +274,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         overlay,
         pool,
         projectSubnets,
+        buildsBridge: BuildObjects.bridgeName(engine.installation),
         budgets,
         orphans,
         imageSpace,
@@ -297,26 +303,58 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     return { report, now };
   });
 
-  const save = (report: Catalog.NodeHealthReport, now: number) =>
+  const save = (report: Catalog.NodeHealthReport, now: number, announce: boolean) =>
     Effect.flatMap(Effect.orDie(encodeChecks(report.checks)), (json) =>
       WriteSql.use((sql) =>
         Effect.as(sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`, {
           result: report,
-          events: [
-            resourceChanged({
-              scope: "node",
-              resourceId: null,
-              revision: null,
-              kind: "node_health",
-              now,
-            }),
-          ],
+          events: announce
+            ? [
+                resourceChanged({
+                  scope: "node",
+                  resourceId: null,
+                  revision: null,
+                  kind: "node_health",
+                  now,
+                }),
+              ]
+            : [],
         }),
       ),
     );
 
-  const store = (report: Catalog.NodeHealthReport, now: number) =>
-    authorizer.runSystem("node health checks", "node.settings.update", {}, () => save(report, now));
+  const seenOf = (report: Catalog.NodeHealthReport): ReadonlyArray<Check> =>
+    Arr.map(report.checks, (check) => Struct.omit(check, ["ranAt"]));
+
+  const announced = yield* Ref.make(
+    Option.none<{ readonly seen: ReadonlyArray<Check>; readonly at: number }>(),
+  );
+
+  const remember = (report: Catalog.NodeHealthReport, now: number) =>
+    Ref.set(announced, Option.some({ seen: seenOf(report), at: now }));
+
+  /**
+   * Announces a report only when a reader would see a change, or once per regular probe so the
+   * time each check last ran stays close.
+   */
+  const store = Effect.fn("NodeProbe.store")(function* (
+    report: Catalog.NodeHealthReport,
+    now: number,
+  ) {
+    const last = yield* Ref.get(announced);
+    const announce = !Option.exists(
+      last,
+      ({ seen, at }) => Equal.equals(seen, seenOf(report)) && now - at < PROBE_EVERY_MS,
+    );
+    const saved = yield* authorizer.runSystem(
+      "node health checks",
+      "node.settings.update",
+      {},
+      () => save(report, now, announce),
+    );
+    if (announce) yield* remember(report, now);
+    return saved;
+  });
 
   const runSystem: Shape["runSystem"] = Effect.flatMap(probe, ({ report, now }) =>
     store(report, now),
@@ -345,7 +383,9 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
       .pipe(
         Effect.flatMap((proof) =>
           Effect.flatMap(probe, ({ report, now }) =>
-            authorizer.record(proof, () => save(report, now)),
+            authorizer
+              .record(proof, () => save(report, now, true))
+              .pipe(Effect.tap(() => remember(report, now))),
           ),
         ),
       );

@@ -49,6 +49,7 @@ export class TestNode extends Context.Service<
     readonly rename: (name: string) => Effect.Effect<void>;
     readonly answer: (request: string, reply: Answer) => Effect.Effect<void>;
     readonly cutEvents: Effect.Effect<void>;
+    readonly changedOnNode: (kind: Events.ResourceKind) => Effect.Effect<void>;
     readonly asked: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("panel/TestNode") {
@@ -77,6 +78,22 @@ export class TestNode extends Context.Service<
         });
         yield* PubSub.publish(events, `data: ${event}\n\n`);
         return unit;
+      });
+
+      const changedOnNode = Effect.fn("TestNode.changedOnNode")(function* (
+        kind: Events.ResourceKind,
+      ) {
+        const { seq } = yield* Ref.updateAndGet(node, (held) => ({ ...held, seq: held.seq + 1 }));
+        const event = yield* encodeEvent({
+          type: "resource.changed",
+          id: cursorOf(seq),
+          at: yield* DateTime.now,
+          scope: "node",
+          resourceId: null,
+          revision: null,
+          data: { kind },
+        });
+        yield* PubSub.publish(events, `data: ${event}\n\n`);
       });
 
       const readUnit = Effect.gen(function* () {
@@ -146,6 +163,7 @@ export class TestNode extends Context.Service<
           answer: (request, reply) =>
             Ref.update(replies, (before) => ({ ...before, [request]: reply })),
           cutEvents: Effect.asVoid(PubSub.publish(events, null)),
+          changedOnNode: (kind) => Effect.orDie(changedOnNode(kind)),
           asked: Ref.get(asked),
         }),
       );

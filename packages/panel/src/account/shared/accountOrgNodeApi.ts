@@ -298,9 +298,10 @@ export class GetMasterKey extends UiHttpApi.QueryService<GetMasterKey>()("panel/
   endpoint: "getMasterKey",
   ...live,
 }) {
-  static readonly layerLive = tracked(GetMasterKey, NODE_TOPICS).pipe(
-    Layer.provide(GetMasterKey.layer),
-  );
+  static readonly layerLive = tracked(GetMasterKey, {
+    ...NODE_TOPICS,
+    topics: ["master_key"],
+  }).pipe(Layer.provide(GetMasterKey.layer));
 }
 
 const UPDATING = "2 seconds";
