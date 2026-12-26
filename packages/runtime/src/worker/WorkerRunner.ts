@@ -263,7 +263,7 @@ const make = Effect.gen(function* () {
   });
 
   const start: Shape["start"] = (containerId) =>
-    engine.startContainer(containerId).pipe(
+    engine.startContainer(containerId, "worker").pipe(
       Effect.catchTags({
         EngineNotFound: vanished(containerId),
       }),

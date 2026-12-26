@@ -32,7 +32,12 @@ it.effect("counts a probe that cannot run, and probes again", () =>
   Effect.gen(function* () {
     const { probes, changes } = yield* probing;
     let runs = 0;
-    const passing = { output: Stream.empty, exitCode: Effect.succeed(0), kill: Effect.void };
+    const passing = {
+      output: Stream.empty,
+      exitCode: Effect.succeed(0),
+      exited: Effect.succeed(0),
+      kill: Effect.void,
+    };
     const run = Effect.gen(function* () {
       runs += 1;
       if (runs === 1) return yield* offline;
@@ -55,6 +60,7 @@ it.effect("reads what a probe prints while it waits", () =>
     const run = Effect.succeed({
       output: Stream.fromEffectDrain(Deferred.succeed(printed, 0)),
       exitCode: Deferred.await(printed),
+      exited: Effect.succeed(null),
       kill: Effect.void,
     });
     yield* probes.watch({ id: "c", pid: 1, plan: PLAN, run });
@@ -78,6 +84,7 @@ it.effect("replaces an ending watcher when adopting a new task pid", () =>
     const passing = Effect.succeed({
       output: Stream.empty,
       exitCode: Effect.succeed(0),
+      exited: Effect.succeed(0),
       kill: Effect.void,
     });
     yield* probes.watch({ id: "c", pid: 101, plan: PLAN, run: passing });
@@ -86,5 +93,30 @@ it.effect("replaces an ending watcher when adopting a new task pid", () =>
     yield* Deferred.succeed(oldCheck, "ended");
     yield* TestClock.adjust("10 seconds");
     assert.deepStrictEqual(changes, ["healthy"]);
+  }),
+);
+
+it.effect("does not launch a second check until the timed-out one exits", () =>
+  Effect.gen(function* () {
+    const { probes } = yield* probing;
+    const exit = yield* Deferred.make<number>();
+    let runs = 0;
+    const run = Effect.sync(() => {
+      runs += 1;
+      return {
+        output: Stream.empty,
+        exitCode: Deferred.await(exit),
+        exited: Effect.map(Deferred.isDone(exit), (done) => (done ? 0 : null)),
+        kill: Effect.fail(offline),
+      };
+    });
+    yield* probes.watch({ id: "c", pid: 1, plan: PLAN, run });
+    yield* TestClock.adjust("41 seconds");
+    assert.strictEqual(runs, 1);
+    assert.strictEqual(probes.healthOf("c"), "unhealthy");
+    yield* Deferred.succeed(exit, 0);
+    yield* TestClock.adjust("21 seconds");
+    assert.isAbove(runs, 1);
+    assert.strictEqual(probes.healthOf("c"), "healthy");
   }),
 );
