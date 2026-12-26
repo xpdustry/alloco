@@ -111,12 +111,14 @@ const VERDICT_KEPT = (verdict: Option.Option<boolean>) =>
     onSome: (allowed) => `kept the last verdict: hard quotas ${allowed ? "on" : "off"}`,
   });
 
+const UNTESTED = "The system call filter could not be tested";
+
 export const seccomp = (
   guard: SeccompGuardVerdict,
   verdict: Option.Option<boolean>,
   quotasSupported: boolean,
 ): Check => {
-  const base = { id: "seccomp", title: "Seccomp", found: guard.found };
+  const base = { id: "seccomp", title: "System call filter", found: guard.found };
   if (guard.outcome === "passed") {
     return {
       ...base,
@@ -129,6 +131,7 @@ export const seccomp = (
     return {
       ...base,
       status: "degraded",
+      title: "The system call filter does not work",
       effect:
         "The seccomp guard cannot apply: hard project quotas stay off even on a quota filesystem.",
       fix: "Install a runc built with libseccomp, on a kernel with seccomp enabled.",
@@ -140,6 +143,7 @@ export const seccomp = (
     return {
       ...base,
       status: "degraded",
+      title: UNTESTED,
       found: `${guard.found}; hard quotas are off: the volumes filesystem has no project quotas`,
       effect: "Hard project quotas stay off whatever the probe answers.",
       fix,
@@ -148,6 +152,7 @@ export const seccomp = (
   return {
     ...base,
     status: "degraded",
+    title: UNTESTED,
     found: `${guard.found}; ${VERDICT_KEPT(verdict)}`,
     effect: Option.isNone(verdict)
       ? "Preparing a new volume or a Git build's disk fails until the probe answers."

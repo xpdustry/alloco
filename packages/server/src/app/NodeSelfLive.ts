@@ -43,6 +43,7 @@ export const layer = (options: {
               }),
             ),
         }),
+        storageDir: containers.storageDir.pipe(Effect.option),
         lastUpdate: UpdateRecord.read(options.dataDir).pipe(
           Effect.mapBoth({
             onSuccess: Option.map((record) => ({

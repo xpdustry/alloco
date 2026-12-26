@@ -15,7 +15,7 @@ export const volumeWith = (rest: Partial<Runtime.Volume> = {}): Runtime.Volume =
   ownerGid: null,
   shareGroupGid: null,
   backupPolicyId: null,
-  backupsNotNeeded: false,
+  backupsSkipped: null,
   includeManagedFiles: false,
   allocation: null,
   mounters: [],

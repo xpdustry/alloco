@@ -43,7 +43,7 @@ export const MasterKeySection = Html.component({
     const gate = gateOf(h.queries.gates, MASTER_KEY_CHECK);
     return h.div.class("contents").children(
       TitledGroup(h, {
-        id: h.id("master-key"),
+        id: "master-key",
         icon: "key",
         title: "Master key",
         description:

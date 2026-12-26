@@ -108,7 +108,7 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
             assert.strictEqual(first?.id, "store-integrity");
             assert.strictEqual(first?.status, "degraded");
             assert.include(first?.found, "integrity check");
-            assert.include(first?.fix, "alloco recover restore-db");
+            assert.include(first?.fix, "`alloco recover doctor`");
           }),
         1,
       ),

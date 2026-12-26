@@ -123,7 +123,7 @@ export const BuildAndStartSettings = Html.component({
     const starting = gateOf(gates, STARTS);
     return h.div.class("contents").children(
       TitledGroup(h, {
-        id: h.id("builds"),
+        id: "builds",
         icon: "hammer",
         title: "Builds",
         description: "Resource limits per Git build.",

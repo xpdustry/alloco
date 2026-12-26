@@ -1,6 +1,7 @@
-import { Catalog, Liveness, NodeStatusSnapshot, Readiness } from "@alloco/contract";
+import { Bytes, Catalog, Liveness, NodeStatusSnapshot, Readiness } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Command } from "effect/cli";
+import * as Effect from "effect/Effect";
 
 import * as Calls from "./ApiCalls.ts";
 import * as Render from "./CliRender.ts";
@@ -11,20 +12,53 @@ const showLiveness = Render.answer(Liveness, (health) => [
 
 const checkRows = (report: Catalog.NodeHealthReport) =>
   Render.table(
-    ["CHECK", "STATUS", "RAN", "FOUND", "FIX"],
+    ["CHECK", "STATUS", "TITLE", "RAN", "FOUND", "FIX"],
     Arr.map(report.checks, (check) => [
       check.id,
       check.status,
+      check.title,
       Render.when(check.ranAt),
       check.found,
       Render.orDash(check.fix),
     ]),
   );
 
-const showNodeHealth = Render.answer(Catalog.NodeHealthSnapshot, (snapshot) =>
-  checkRows(snapshot.report),
-);
-const showReport = Render.answer(Catalog.NodeHealthReport, checkRows);
+const volumeRow = (volume: Catalog.HealthVolume, said: string | undefined) => [
+  `  ${volume.name}`,
+  volume.id,
+  Arr.join(
+    Arr.map(volume.servers, ({ id, name }) => `${name} (${id})`),
+    ", ",
+  ) || "-",
+  Render.orDash(said),
+];
+
+const detailsOf = (check: Catalog.NodeHealthCheck): ReadonlyArray<string> => {
+  const { volumes = [], organisations = [], storage } = check;
+  const rows = [
+    ...Arr.map(volumes, (volume) => volumeRow(volume, volume.note)),
+    ...Arr.map(storage?.largestVolumes ?? [], ({ volume, bytes }) =>
+      volumeRow(volume, Bytes.format(bytes)),
+    ),
+    ...Arr.map(organisations, ({ id, name }) => [`  ${name}`, id, "", ""]),
+  ];
+  const sizes = Arr.flatMap(Object.entries(storage ?? {}), ([key, bytes]) =>
+    typeof bytes === "number" ? [[`  ${key}`, Bytes.format(bytes)] as const] : [],
+  );
+  return rows.length + sizes.length === 0
+    ? []
+    : [
+        "",
+        `${check.id}: ${check.title}`,
+        ...Render.fields(sizes),
+        ...(rows.length === 0 ? [] : Render.table(["  NAME", "ID", "SERVERS", "NOTE"], rows)),
+      ];
+};
+
+const showNodeHealth = Render.answer(Catalog.NodeHealthSnapshot, ({ report }) => [
+  ...checkRows(report),
+  ...Arr.flatMap(report.checks, detailsOf),
+]);
 
 /** What whoever is refused the full report, or a new one, may read in its place. */
 const REPORT_HINTS: Calls.Hints = {
@@ -40,7 +74,11 @@ const healthNode = Command.make("node", {}, () =>
 );
 
 const healthRecheck = Command.make("recheck", {}, () =>
-  Calls.read((api) => api.runtime.recheckNodeHealth(), showReport, REPORT_HINTS),
+  Calls.read(
+    (api) => Effect.andThen(api.runtime.recheckNodeHealth(), api.catalog.getNodeHealth()),
+    showNodeHealth,
+    REPORT_HINTS,
+  ),
 ).pipe(Command.withDescription("Re-run all node health checks now (node.settings)"));
 
 const showReady = Render.answer(Readiness, (ready: Readiness) => [

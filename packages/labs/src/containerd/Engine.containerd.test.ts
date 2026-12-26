@@ -138,8 +138,11 @@ layer(Live, { excludeTestServices: true, timeout: "3 minutes" })("containerd eng
       const listed = yield* engine.listImages;
       assert.isTrue(
         listed.some(
-          ({ id, repoTags, sizeBytes }) =>
-            id === alpine.id && repoTags.includes("alpine:3.22") && sizeBytes > MiB,
+          ({ id, repoTags, sizeBytes, layers }) =>
+            id === alpine.id &&
+            repoTags.includes("alpine:3.22") &&
+            sizeBytes > MiB &&
+            layers.length > 0,
         ),
       );
       const tags = yield* engine.listImageTags("alpine");

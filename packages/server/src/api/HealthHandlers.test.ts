@@ -411,6 +411,6 @@ describe("gateway readiness", () => {
         "The gateway's admin socket has answered nothing since 1970-01-01T00:00:00.000Z. alloco " +
         "restarted the gateway 3 times in a row, then stopped at 1970-01-01T00:14:00.000Z.",
     });
-    assert.include(check?.fix ?? "", "Sync gateway");
+    assert.include(check?.fix ?? "", "sync the gateway");
   });
 });

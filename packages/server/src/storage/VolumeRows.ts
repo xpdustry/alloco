@@ -1,4 +1,4 @@
-import { Access, type Events, FileMode, Ids } from "@alloco/contract";
+import { Access, type Events, FileMode, Ids, Runtime } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { Preparation as MountPreparation } from "@alloco/runtime/engine/VolumePresence.ts";
@@ -107,8 +107,8 @@ export interface VolumeRecord {
   readonly owner: VolumeOwner | null;
   readonly shareGroupGid: ContainerGid | null;
   readonly backupPolicyId: Ids.BackupPolicyId | null;
-  /** An operator said its data needs no backups. Always `false` while it has a policy. */
-  readonly backupsNotNeeded: boolean;
+  /** Why it has no policy on purpose. Always `null` while it has one. */
+  readonly backupsSkipped: Runtime.BackupsSkipped | null;
   /** Whether volume backups include managed files (including rendered secrets). */
   readonly includeManagedFiles: boolean;
   readonly revision: number;
@@ -127,7 +127,7 @@ const VolumeRow = Schema.Struct({
   owner_gid: Schema.NullOr(Schema.Int),
   share_group_gid: Schema.NullOr(Schema.Int),
   backup_policy_id: Schema.NullOr(Ids.BackupPolicyId),
-  backups_not_needed: Schema.Literals([0, 1]),
+  backups_skipped: Schema.NullOr(Runtime.BackupsSkipped),
   backup_managed_files: Schema.Literals([0, 1]),
   revision: Schema.Int,
   created_at: Schema.Int,
@@ -257,7 +257,9 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
   const sql = yield* ReadSql;
   const rows = yield* sql`
     SELECT v.id, v.project_id, p.organisation_id, v.name, v.cap_bytes, v.owner_uid, v.owner_gid,
-      v.share_group_gid, v.backup_policy_id, v.backups_not_needed, v.backup_managed_files,
+      v.share_group_gid, v.backup_policy_id, CASE
+        WHEN v.backups_elsewhere THEN 'elsewhere' WHEN v.backups_not_needed THEN 'not_needed'
+      END AS backups_skipped, v.backup_managed_files,
       v.revision, v.created_at
     FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
     WHERE v.deleted_at IS NULL AND ${where} ORDER BY v.name
@@ -279,7 +281,7 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
               : { uid: containerUid(row.owner_uid), gid: containerGid(row.owner_gid) },
           shareGroupGid: row.share_group_gid === null ? null : containerGid(row.share_group_gid),
           backupPolicyId: row.backup_policy_id,
-          backupsNotNeeded: row.backups_not_needed === 1,
+          backupsSkipped: row.backups_skipped,
           includeManagedFiles: row.backup_managed_files === 1,
           revision: row.revision,
           createdAt: DateTime.makeUnsafe(row.created_at),

@@ -45,6 +45,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
               restartPolicy: "no",
               watched: true,
             }),
+            storageDir: Effect.succeedNone,
             lastUpdate: Effect.succeedSome({
               stage: "rolled_back",
               version: "0.0.90",
@@ -54,7 +55,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
           });
           assert.deepInclude(restart, {
             status: "degraded",
-            fix: "alloco node start edge",
+            fix: "Run `alloco node start edge` on the host.",
           });
           assert.include(restart?.found, "uses restart policy `no`");
           assert.deepInclude(update, { status: "report" });
@@ -74,9 +75,13 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
             restartPolicy: "always",
             watched: false,
           }),
+          storageDir: Effect.succeedNone,
           lastUpdate: Effect.succeedNone,
         });
-        assert.deepInclude(restart, { status: "degraded", fix: "alloco node start blue" });
+        assert.deepInclude(restart, {
+          status: "degraded",
+          fix: "Run `alloco node start blue` on the host.",
+        });
         assert.include(restart?.found, "containerd does not watch container blue");
       }),
     );
@@ -90,6 +95,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
             restartPolicy: "always",
             watched: true,
           }),
+          storageDir: Effect.succeedNone,
           lastUpdate: Effect.succeedSome({ stage: "done", version: "0.0.1", failure: null, at }),
         });
         assert.deepInclude(restart, { status: "pass", fix: null });
@@ -106,6 +112,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
             restartPolicy: "always",
             watched: true,
           }),
+          storageDir: Effect.succeedNone,
           lastUpdate: Effect.succeedSome({
             kind: "restart",
             stage: "rolled_back",
@@ -115,7 +122,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
           }),
         });
         assert.deepInclude(rolled.update, {
-          title: "Last update or restart",
+          title: "The last restart was rolled back",
           status: "report",
           found:
             "The restart rolled back at 2026-12-04T05:00:00.000Z: check: The restarted node failed to start",
@@ -129,6 +136,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
             restartPolicy: "always",
             watched: true,
           }),
+          storageDir: Effect.succeedNone,
           lastUpdate: Effect.succeedSome({
             kind: "restart",
             stage: "running",
@@ -145,6 +153,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
       Effect.gen(function* () {
         const unknown = yield* checked({
           container: Effect.fail("the engine is offline"),
+          storageDir: Effect.succeedNone,
           lastUpdate: Effect.succeedNone,
         });
         assert.deepInclude(unknown.restart, { status: "report" });

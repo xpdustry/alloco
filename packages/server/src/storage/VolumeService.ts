@@ -1,4 +1,4 @@
-import { Access, Ids, Ownership, Retention } from "@alloco/contract";
+import { Access, Ids, Ownership, Retention, type Runtime } from "@alloco/contract";
 import { resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
 import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
@@ -128,7 +128,7 @@ interface Shape {
   readonly reconcileQuota: (volume: Ids.VolumeId) => Effect.Effect<void, VolumeQuota.QuotaFailure>;
   /**
    * Attaches or detaches (`null`) a backup policy and toggles `includeManagedFiles`. Without a
-   * policy, `backupsNotNeeded` says that is on purpose; attaching a policy clears it. Enabling
+   * policy, `backupsSkipped` says why that is on purpose; attaching a policy clears it. Enabling
    * managed files also requires project secret-reveal access because rendered secrets may land in
    * the volume. Idempotent when the requested settings already match.
    */
@@ -137,7 +137,7 @@ interface Shape {
     volume: Ids.VolumeId,
     input: {
       readonly backupPolicyId: Ids.BackupPolicyId | null;
-      readonly backupsNotNeeded?: boolean | undefined;
+      readonly backupsSkipped?: Runtime.BackupsSkipped | null | undefined;
       readonly includeManagedFiles?: boolean | undefined;
       readonly revision: number;
     },
@@ -172,6 +172,8 @@ interface Shape {
   >;
   /** Retries host/engine cleanup for tombstoned volumes with remaining active allocations. */
   readonly finishDeletes: Effect.Effect<ReadonlyArray<Ids.VolumeId>, StoreFailure>;
+  /** The size of each volume when `measureUsage` last counted all of it. Measures nothing itself. */
+  readonly lastSizes: Effect.Effect<ReadonlyMap<Ids.VolumeId, number>>;
   /** Measures usage via kernel project quota when hard quotas are active, else via cached walk. */
   readonly measureUsage: (volume: Ids.VolumeId) => Effect.Effect<Usage, MeasureFailure>;
   /**
@@ -419,8 +421,17 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     return { usage, enforced: !hard || Option.isSome(verdict) };
   });
 
+  const sizes = new Map<Ids.VolumeId, number>();
+
   const measureUsage: Shape["measureUsage"] = (id) =>
-    Effect.map(measured(id), ({ usage }) => usage);
+    measured(id).pipe(
+      Effect.map(({ usage }) => usage),
+      Effect.tap((usage) =>
+        Effect.sync(() =>
+          usage.unmeasured === undefined ? sizes.set(id, usage.bytesUsed) : sizes.delete(id),
+        ),
+      ),
+    );
 
   const measureArchive: Shape["measureArchive"] = Effect.fn("Volumes.measureArchive")(
     function* (id) {
@@ -518,10 +529,11 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           const policy = input.backupPolicyId;
           const found = yield* fetchVolume(proof.targets.volume);
           const include = includes ?? found.includeManagedFiles;
-          const notNeeded = policy === null && (input.backupsNotNeeded ?? found.backupsNotNeeded);
+          const { backupsSkipped = found.backupsSkipped } = input;
+          const skipped = policy === null ? backupsSkipped : null;
           if (
             policy === found.backupPolicyId &&
-            notNeeded === found.backupsNotNeeded &&
+            skipped === found.backupsSkipped &&
             include === found.includeManagedFiles
           ) {
             return { result: found };
@@ -538,7 +550,8 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           }
           return yield* bumpVolume(
             current,
-            sql`backup_policy_id = ${policy}, backups_not_needed = ${notNeeded ? 1 : 0},
+            sql`backup_policy_id = ${policy}, backups_not_needed = ${skipped === null ? 0 : 1},
+              backups_elsewhere = ${skipped === "elsewhere" ? 1 : 0},
               backup_managed_files = ${include ? 1 : 0}`,
           );
         }),
@@ -706,6 +719,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     reapplyQuota,
     delete: remove,
     finishDeletes,
+    lastSizes: Effect.sync(() => new Map(sizes)),
     measureUsage,
     measureArchive,
     isOverCap,

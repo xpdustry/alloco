@@ -23,7 +23,7 @@ const volumeOf = (volume: VolumeRecord): Runtime.Volume => ({
   ownerGid: volume.owner?.gid ?? null,
   shareGroupGid: volume.shareGroupGid,
   backupPolicyId: volume.backupPolicyId,
-  backupsNotNeeded: volume.backupsNotNeeded,
+  backupsSkipped: volume.backupsSkipped,
   includeManagedFiles: volume.includeManagedFiles,
   allocation:
     volume.allocation === null

@@ -1,4 +1,3 @@
-import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { ContainerSummary } from "@alloco/runtime/engine/EngineTypes.ts";
 import { type Kind, Label, type Labels } from "@alloco/runtime/engine/Labels.ts";
@@ -54,17 +53,21 @@ const KnownRow = Schema.Struct({ owner: Schema.String, id: Schema.String });
 
 const ORPHANS_NAMED = 10;
 
+const BY_HAND =
+  "Look at each container in containerd's `alloco` namespace. Remove those that nobody needs, after you take off their `containerd.io/restart.status` label, or containerd starts them again.";
+
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 /** Reports installation-labeled containers/volumes missing from SQLite (advisory only; never auto-removed). */
 export const orphanedObjects = (
   orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>,
 ): Check => {
-  const base = { id: "orphaned-objects", title: "Unknown engine objects" };
+  const base = { id: "orphaned-objects", title: "Unknown containers and volumes" };
   if (Option.isNone(orphans)) {
     return {
       ...base,
       status: "report",
+      title: "Containers and volumes could not be listed",
       found: "the engine did not list alloco's containers and volumes",
       effect: "Containers and volumes the database no longer knows cannot be found.",
       fix: "Check again once the engine answers.",
@@ -95,17 +98,18 @@ export const orphanedObjects = (
     )} the database does not know: ${Arr.join(names, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
     effect:
       "alloco neither shows, runs nor removes them: they keep their disk, and a running one its memory and ports.",
-    fix: `They are usually left from after the backup a restore-db put back, or from an update that was rolled back. Look at a container with \`ctr -n alloco container info ID\`. Remove one nobody needs with \`${ByHand.removal(["ID"])}\`.`,
+    fix: `They are usually left over from a restored database backup or a rolled back update. ${BY_HAND}`,
   };
 };
 
 /** Reports unit-labeled containers that are not the unit's server (`UnitContainer.holdingOf`; advisory only). */
 export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummary>>): Check => {
-  const base = { id: "stray-servers", title: "Servers alloco did not start" };
+  const base = { id: "stray-servers", title: "Copies of servers" };
   if (Option.isNone(strays)) {
     return {
       ...base,
       status: "report",
+      title: "Server containers could not be listed",
       found: "the engine did not list alloco's server containers",
       effect: "A copy of a server running beside it cannot be found.",
       fix: "Check again once the engine answers.",
@@ -129,10 +133,11 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummar
   return {
     ...base,
     status: "report",
+    title: "Someone started a second copy of a server",
     found: `${plural(strays.value.length, "container")} carry a server's labels but are not the container alloco runs for it: ${Arr.join(named, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
     effect:
       "alloco neither runs, stops nor removes them, and refuses backups, restores and file jobs on the volumes they mount: a running one may write to them beside the server.",
-    fix: `Someone ran a second copy of the server. Look at it with \`ctr -n alloco container info ID\`, then remove it with \`${ByHand.removal(["ID"])}\`. Two listed for one server mean alloco recorded neither as it and acts on neither: remove the one that is not the server.`,
+    fix: `If two are listed for one server, keep the one that is the server. ${BY_HAND}`,
   };
 };
 

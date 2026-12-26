@@ -489,6 +489,47 @@ export const HealthStatus = Schema.Literals(["pass", "degraded", "report", "unkn
 });
 export type HealthStatus = typeof HealthStatus.Type;
 
+export const HealthVolume = Schema.Struct({
+  id: Ids.VolumeId,
+  name: Schema.String,
+  projectId: Ids.ProjectId,
+  projectName: Schema.String,
+  organisationId: Ids.OrgId,
+  servers: Schema.Array(Schema.Struct({ id: Ids.UnitId, name: Schema.String })),
+  action: Schema.optionalKey(
+    Schema.Literals(["choose_backup_policy", "check_backups"]).annotate({
+      description:
+        "What to do about this volume. `choose_backup_policy`: attach a policy that schedules backups, or record why it needs none. `check_backups`: find out why its backups fail, or restore one.",
+    }),
+  ),
+  note: Schema.optionalKey(
+    Schema.String.annotate({ description: "What the check found on this volume." }),
+  ),
+}).annotate({
+  identifier: "HealthVolume",
+  description: "A volume a health check is about, and the servers that mount it.",
+});
+export type HealthVolume = typeof HealthVolume.Type;
+
+const MeasuredBytes = Schema.NullOr(Schema.Finite);
+
+export const HealthStorage = Schema.Struct({
+  availableBytes: Schema.Finite,
+  totalBytes: Schema.Finite,
+  neededBytes: Schema.Finite,
+  volumeBytes: MeasuredBytes,
+  largestVolumes: Schema.Array(Schema.Struct({ volume: HealthVolume, bytes: Schema.Finite })),
+  buildCacheBytes: MeasuredBytes,
+  imageBytes: MeasuredBytes,
+  backupBytes: MeasuredBytes,
+  otherBytes: MeasuredBytes,
+}).annotate({
+  identifier: "HealthStorage",
+  description:
+    "What uses the filesystem that holds the volumes. `neededBytes` is how much more must be free for the check to pass. `imageBytes` counts images as downloaded, so their unpacked files are in `otherBytes`. A size is `null` when it is not known, and 0 when its files are on another disk.",
+});
+export type HealthStorage = typeof HealthStorage.Type;
+
 export const NodeHealthCheck = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/u)),
   status: HealthStatus,
@@ -497,10 +538,15 @@ export const NodeHealthCheck = Schema.Struct({
   effect: Schema.String,
   fix: Schema.NullOr(Schema.String),
   ranAt: Schema.DateTimeUtcFromString,
+  volumes: Schema.optionalKey(Schema.Array(HealthVolume)),
+  organisations: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Ids.OrgId, name: Schema.String })),
+  ),
+  storage: Schema.optionalKey(HealthStorage),
 }).annotate({
   identifier: "NodeHealthCheck",
   description:
-    "Single node health check result, its operational impact, and a remediation step if applicable. `ranAt` is when the check last ran.",
+    "Single node health check result, its operational impact, and a remediation step if applicable. `volumes`, `organisations` and `storage` name what the check is about. `ranAt` is when the check last ran.",
 });
 export type NodeHealthCheck = typeof NodeHealthCheck.Type;
 

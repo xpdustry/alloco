@@ -2114,6 +2114,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       const probe = yield* NodeProbe;
       yield* probe.runSystem.pipe(
         Effect.provideService(NodeSelf, {
+          storageDir: Effect.succeedNone,
           container: Effect.succeedSome({
             id: "node",
             name: "alloco",
@@ -2142,6 +2143,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       yield* tick;
       yield* probe.runSystem.pipe(
         Effect.provideService(NodeSelf, {
+          storageDir: Effect.succeedNone,
           container: Effect.fail("containerd timed out"),
           lastUpdate: Effect.succeedNone,
         }),

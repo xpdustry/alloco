@@ -112,6 +112,16 @@ export const projectSubnets = ReadSql.use((sql) =>
   sql`SELECT DISTINCT subnet FROM project ORDER BY subnet`.pipe(Rows.all(SubnetRow)),
 ).pipe(Effect.map(Arr.map((row) => row.subnet)));
 
+const CANDIDATES: ReadonlyArray<Pool> = [
+  ...Arr.map(Arr.range(DEFAULT.b, 255), (b) => ({ a: 10, b })),
+  ...Arr.map(Arr.range(16, 31), (b) => ({ a: 172, b })),
+  { a: 192, b: 168 },
+];
+
+/** The first private `/16` that shares no address with `used`. */
+export const firstFree = (used: ReadonlyArray<string>) =>
+  Arr.findFirst(CANDIDATES, (pool) => !Arr.some(used, (cidr) => overlaps(format(pool), cidr)));
+
 interface Ipv4Range {
   readonly base: number;
   readonly prefix: number;

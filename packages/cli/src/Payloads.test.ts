@@ -295,9 +295,10 @@ describe("cli/api payloads", () => {
         { name: "nightly", tiers: { last: 3, daily: 7 }, destination: { kind: "local" } },
       );
       for (const [policy, sent] of [
-        ["not-needed", { backupPolicyId: null, backupsNotNeeded: true }],
-        ["none", { backupPolicyId: null, backupsNotNeeded: false }],
-        [POLICY, { backupPolicyId: POLICY, backupsNotNeeded: false }],
+        ["not-needed", { backupPolicyId: null, backupsSkipped: "not_needed" }],
+        ["elsewhere", { backupPolicyId: null, backupsSkipped: "elsewhere" }],
+        ["none", { backupPolicyId: null, backupsSkipped: null }],
+        [POLICY, { backupPolicyId: POLICY, backupsSkipped: null }],
       ] as const) {
         yield* expectWrite(
           `volume backup-policy ${VOLUME} ${policy} --revision 2`,

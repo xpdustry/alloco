@@ -1,4 +1,5 @@
 import { Access, Ids } from "@alloco/contract";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
@@ -25,6 +26,7 @@ import {
   ListSystemBackups,
   ReadSystemLogs,
 } from "../account/shared/accountOrgNodeApi.ts";
+import { queryStream } from "../account/shared/pageAddress.ts";
 import { ScopedPage } from "../account/shared/ScopedPage.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import {
@@ -33,7 +35,8 @@ import {
   ListIntegrations,
   ListMemberships,
 } from "../api/sharedQueries.ts";
-import { OpenPath } from "../navigation/Navigation.ts";
+import { appeared } from "../browser/appeared.ts";
+import { OpenPath, ReplaceView } from "../navigation/Navigation.ts";
 import { NODE_TAB_LABELS, NodeTab, nodeTabsOf, paths } from "../navigation/routes.ts";
 import { InvitesSection } from "../org/InvitesSection.ts";
 import { ROLES_NOTE, RolesSection } from "../org/RolesSection.ts";
@@ -63,8 +66,24 @@ const AuditHistory = Component.lazy("NodeHistory", () =>
   import("../history/AuditHistoryScreen.ts").then((module) => module.AuditHistory),
 );
 
-const NodeScreenMessage = UiSchema.TaggedEnum({ LeftRole: {} });
+const NodeScreenMessage = UiSchema.TaggedEnum({
+  LeftRole: {},
+  LearnedAddress: { search: Schema.String },
+});
 const Message = NodeScreenMessage;
+
+const LOADING = "main [data-slot=spinner], main [data-slot=skeleton]";
+
+const ShowSection = Command.make("ShowSection", { args: { id: Schema.String } }, ({ id }) =>
+  Effect.map(
+    // A section that still loads would push the target down after the jump.
+    appeared(
+      () => (document.querySelector(LOADING) === null ? document.getElementById(id) : null),
+      600,
+    ),
+    (title) => title?.closest("section")?.scrollIntoView({ block: "nearest" }),
+  ),
+);
 
 const NodeScreenNoDeps = Html.component({
   name: "NodeScreen",
@@ -73,7 +92,7 @@ const NodeScreenNoDeps = Html.component({
     roleId: Schema.NullOr(Ids.RoleId),
     me: Access.Me,
   }),
-  model: Schema.Struct({}),
+  model: Schema.Struct({ shown: Schema.NullOr(Schema.String) }),
   message: Message,
   reads: { viewport: Viewport },
   queries: {
@@ -84,8 +103,14 @@ const NodeScreenNoDeps = Html.component({
     },
   },
 }).make({
-  init: () => ({}),
+  init: () => ({ shown: null }),
+  subscriptions: () => [queryStream(({ search }) => Message.LearnedAddress({ search }))],
   update: {
+    LearnedAddress: ($, { search }) => {
+      const shown = new URLSearchParams(search).get("section");
+      if (shown === null || shown === $.model.shown) return $.set({ shown });
+      return $.set({ shown }).run(ShowSection.make({ id: shown }).pipe(Command.asNoop));
+    },
     LeftRole: ($) =>
       $.run(OpenPath.make({ to: paths.node("roles"), replace: true }).pipe(Command.asNoop)),
   },
@@ -211,5 +236,6 @@ export const NodeScreen = NodeScreenNoDeps.pipe(
     FollowSystemUpdateLive,
     SaveLogWrapping.layer,
     OpenPath.layer,
+    ReplaceView.layer,
   ]),
 );

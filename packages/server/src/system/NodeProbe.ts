@@ -58,6 +58,8 @@ import {
 } from "./GatewayChecks.ts";
 import {
   type Check,
+  type StorageUses as Uses,
+  bytesToFree,
   cgroupV2,
   cgroupIo,
   hostFirewall,
@@ -71,6 +73,7 @@ import { lastUpdateCheck, NodeSelf, restartPolicyCheck } from "./NodeContainer.t
 import { PROBE_EVERY_MS, unknownBecause } from "./NodeHealth.ts";
 import { type Claimed, orphanedObjects, strayServers, makeOwnedObjects } from "./OwnedObjects.ts";
 import { type SeccompGuardVerdict, seccomp, makeSeccompGuard } from "./SeccompGuard.ts";
+import * as StorageUses from "./StorageUses.ts";
 
 interface Capabilities {
   readonly cgroup: {
@@ -114,7 +117,7 @@ export class NodeProbe extends Context.Service<NodeProbe, Shape>()("alloco/syste
 
 const recoveryCheck = (reason: string): Check => ({
   id: "engine-recovery",
-  title: "Engine recovery",
+  title: "Servers wait for the container engine",
   status: "degraded",
   found: `alloco could not record its volumes again after the engine came back: ${reason}`,
   effect: "Servers do not start, and changes that need the engine are refused, until it does.",
@@ -149,6 +152,7 @@ interface Found {
   readonly strays: Option.Option<ReadonlyArray<ContainerSummary>>;
   readonly lostVolumes: Effect.Success<ReturnType<typeof findLostOrNone>>;
   readonly escaped: Option.Option<ReadonlyArray<Escaped>>;
+  readonly uses: Uses | undefined;
   readonly self: ReadonlyArray<Check>;
 }
 
@@ -172,6 +176,7 @@ const checksOf = (
     strays,
     lostVolumes,
     escaped,
+    uses,
     self,
   }: Found,
   ranAt: DateTime.Utc,
@@ -187,7 +192,7 @@ const checksOf = (
     gatewayOverlay(overlay),
     hostFirewall(info),
     addressPool(pool, probe.routes, { projectSubnets, buildsBridge }),
-    storageHeadroom(probe),
+    storageHeadroom(probe, uses),
     organisationBudgets(budgets, {
       cpuMillis: info.ncpu * 1000,
       memoryBytes: info.memTotalBytes,
@@ -219,6 +224,7 @@ export interface Options {
   readonly managedDir?: string;
   readonly workerImage?: string | undefined;
   readonly gatewayPorts?: GatewayPorts.GatewayPorts | undefined;
+  readonly backupsDir?: string | undefined;
 }
 
 const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
@@ -241,6 +247,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const managedDir = options.managedDir ?? DEFAULT_MANAGED_DIR;
   const workerImage = options.workerImage;
   const ports = options.gatewayPorts ?? GatewayPorts.DEFAULT;
+  const usesOn = yield* StorageUses.make(options.backupsDir);
   const { runWorkerProbe } = yield* makeSeccompGuard({ workerImage });
 
   const probe = Effect.gen(function* () {
@@ -265,6 +272,8 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
       onNone: () => Effect.succeedNone,
       onSome: (found) => Effect.asSome(stillRecorded(found, readDb)),
     });
+    const { storageHeadroom: room } = found;
+    const uses = bytesToFree(room) === 0 ? undefined : yield* usesOn(room.device);
     const seccompGuard = yield* runWorkerProbe(now);
     // Only an answer moves the verdict: a probe that could not run keeps the last one.
     if (!found.projectQuota.supported) yield* quotaGuard.settle(false);
@@ -302,6 +311,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         strays,
         lostVolumes,
         escaped,
+        uses,
         self,
       },
       DateTime.makeUnsafe(now),
@@ -345,7 +355,8 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     );
 
   const seenOf = (report: Catalog.NodeHealthReport): ReadonlyArray<Check> =>
-    Arr.map(report.checks, (check) => Struct.omit(check, ["ranAt"]));
+    // Sizes move with every write: only what the text rounds them to counts as a change.
+    Arr.map(report.checks, (check) => Struct.omit(check, ["ranAt", "storage"]));
 
   const announced = yield* Ref.make(
     Option.none<{ readonly seen: ReadonlyArray<Check>; readonly at: number }>(),

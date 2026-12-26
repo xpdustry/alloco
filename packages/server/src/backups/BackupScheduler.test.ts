@@ -1,5 +1,6 @@
 import { Catalog, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -298,6 +299,20 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
     ),
   );
 
+  it.effect("says how long ago the last scheduled backup of a late volume was", () =>
+    onNode(({ volume, script, scheduler }) =>
+      Effect.gen(function* () {
+        yield* Ref.set(script.behaviour, "fail");
+        yield* backedUp(volume);
+        yield* TestClock.adjust("23 hours");
+        const running = yield* scheduler();
+        yield* running.tickOnce;
+        const late = yield* finding;
+        assert.strictEqual(late.volumes?.[0]?.note, "Last scheduled backup 23 hours ago");
+      }),
+    ),
+  );
+
   it.effect("says on Node Health which volume went intervals without a successful backup", () =>
     onNode(({ volume, script, scheduler }) =>
       Effect.gen(function* () {
@@ -312,7 +327,14 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
         yield* running.tickOnce;
         const overdue = yield* finding;
         assert.strictEqual(overdue.status, "degraded");
-        assert.include(overdue.found, "world (2 intervals)");
+        assert.strictEqual(overdue.found, "No recent scheduled backup of world.");
+        const [late] = overdue.volumes ?? [];
+        assert.deepInclude(late, {
+          id: volume,
+          name: "world",
+          action: "check_backups",
+          note: "No scheduled backup has succeeded yet",
+        });
         yield* Ref.set(script.behaviour, "succeed");
         yield* TestClock.adjust("15 minutes");
         yield* ticks(running, [volume]);
@@ -346,7 +368,11 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
             yield* counted(script.submitted, 0);
             const found = yield* finding;
             assert.strictEqual(found.status, "degraded");
-            assert.include(found.found, "world");
+            assert.deepStrictEqual(
+              Arr.map(found.volumes ?? [], ({ name, action }) => [name, action]),
+              [["world", "choose_backup_policy"]],
+            );
+            assert.strictEqual(found.title, "Backups never run");
             assert.notInclude(found.effect, "can be restored");
             assert.isNotNull(found.fix);
           }),
@@ -388,16 +414,25 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
         const unprotected = findingAt(BackupHealth.UNPROTECTED_VOLUMES);
         const found = yield* unprotected;
         assert.strictEqual(found.status, "report");
-        assert.include(found.found, "terraria-data (terraria)");
-        for (const absent of ["world", "unmounted", "never-started"]) {
-          assert.notInclude(found.found, absent);
-        }
+        assert.strictEqual(found.title, "1 volume has no automatic backups");
+        assert.deepStrictEqual(found.volumes, [
+          {
+            id: data,
+            name: "terraria-data",
+            projectId: project,
+            projectName: found.volumes?.[0]?.projectName ?? "missing",
+            organisationId: found.volumes?.[0]?.organisationId ?? Ids.OrgId.make("org_missing"),
+            servers: [{ id: terraria, name: "terraria" }],
+            action: "choose_backup_policy",
+          },
+        ]);
         yield* write(
           WriteSql.use((sql) => sql`UPDATE volume SET backups_not_needed = 1 WHERE id = ${data}`),
         );
         yield* running.tickOnce;
         const settled = yield* unprotected;
         assert.strictEqual(settled.status, "pass");
+        assert.isUndefined(settled.volumes);
       }),
     ),
   );

@@ -46,14 +46,14 @@ export interface Integrity {
 export const healthCheckOf = (integrity: Integrity): Catalog.NodeHealthCheck => ({
   id: "store-integrity",
   status: integrity.sound ? "pass" : "degraded",
-  title: "Database integrity",
+  title: integrity.sound ? "Database integrity" : "The database is damaged",
   found: integrity.detail,
   effect: integrity.sound
     ? "The database passed its integrity check."
-    : "The database is damaged. Reads may fail or return incorrect data. New system backups are blocked. Existing backups are preserved.",
+    : "Reads may fail or return incorrect data. New system backups are blocked. Existing backups are preserved.",
   fix: integrity.sound
     ? null
-    : "Stop alloco and run `alloco recover doctor`. Restore the newest valid backup with `alloco recover restore-db --backup <id>`, then start alloco.",
+    : "On the host, run `alloco node stop`, then `alloco recover doctor`. It prints the command that restores the newest valid backup. Copy this first: the panel is gone while alloco is stopped.",
   ranAt: DateTime.makeUnsafe(integrity.checkedAt),
 });
 

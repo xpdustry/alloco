@@ -37,6 +37,8 @@ export interface LastUpdate {
 interface Shape {
   /** The node's own container, or `None` when running outside an installed container. */
   readonly container: Effect.Effect<Option.Option<Container>, string>;
+  /** The host directory with containerd's images and root filesystems. */
+  readonly storageDir: Effect.Effect<Option.Option<string>>;
   /** Contents of `update.json`, or `None` before the first update. */
   readonly lastUpdate: Effect.Effect<Option.Option<LastUpdate>, string>;
 }
@@ -45,6 +47,7 @@ interface Shape {
 export const NodeSelf = Context.Reference<Shape>("alloco/system/NodeSelf", {
   defaultValue: () => ({
     container: Effect.succeedNone,
+    storageDir: Effect.succeedNone,
     lastUpdate: Effect.succeedNone,
   }),
 });
@@ -70,7 +73,7 @@ export const restartPolicyProblem = ({
       });
 };
 
-const RESTART = { id: "node-restart-policy", title: "Node restart policy" } as const;
+const RESTART = { id: "node-restart-policy", title: "Automatic restart" } as const;
 
 export const restartPolicyCheck = (
   read: Result.Result<Option.Option<Container>, string>,
@@ -79,6 +82,7 @@ export const restartPolicyCheck = (
     return Option.some({
       ...RESTART,
       status: "report",
+      title: "Automatic restart could not be checked",
       found: `Could not read the node's restart policy: ${read.failure}`,
       effect: "Automatic recovery after a crash or reboot could not be checked.",
       fix: "Try again when containerd is available.",
@@ -96,9 +100,10 @@ export const restartPolicyCheck = (
       onSome: (problem): Check => ({
         ...RESTART,
         status: "degraded",
+        title: "Alloco may not restart by itself",
         found: problem.what,
         effect: "alloco may not restart after a crash or a reboot.",
-        fix: problem.fix,
+        fix: `Run \`${problem.fix}\` on the host.`,
       }),
     }),
   );
@@ -115,6 +120,7 @@ export const lastUpdateCheck = (
     return Option.some({
       ...UPDATE,
       status: "report",
+      title: "The update record cannot be read",
       found: `update.json is unreadable: ${read.failure}`,
       effect: "Updates and recovery are blocked until the update record can be read.",
       fix: "Run `alloco update status` for recovery steps.",
@@ -135,6 +141,7 @@ export const lastUpdateCheck = (
         return {
           ...UPDATE,
           status: "report",
+          title: "The last update was rolled back",
           found: `The update to ${update.version} rolled back at ${iso(update.at)}: ${update.failure ?? "no reason recorded"}`,
           effect: "The previous release is running.",
           fix: "Fix the reported problem, then retry the update. Run `alloco update status` for details.",
@@ -145,6 +152,7 @@ export const lastUpdateCheck = (
         return {
           ...UPDATE,
           status: "report",
+          title: "An update is not finished",
           found: `Update to ${update.version}: ${update.stage.replace("_", " ")} since ${iso(update.at)}`,
           effect: "Scheduled backups are paused until the update finishes or rolls back.",
           fix: "Run `alloco update status` for next steps.",
@@ -168,6 +176,7 @@ const restartCheck = (restart: LastUpdate): Check => {
       return {
         ...UPDATE,
         status: "report",
+        title: "The last restart was rolled back",
         found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
         effect: "alloco runs as it did before the restart; saved settings still wait for one.",
         fix: "Fix the reported problem in Node › System, then restart again. Run `alloco update status` for details.",
@@ -178,6 +187,7 @@ const restartCheck = (restart: LastUpdate): Check => {
       return {
         ...UPDATE,
         status: "report",
+        title: "A restart is not finished",
         found: `Restart: ${restart.stage.replace("_", " ")} since ${iso(restart.at)}`,
         effect: "Scheduled backups are paused until the restart finishes or rolls back.",
         fix: "Run `alloco update status` for next steps.",

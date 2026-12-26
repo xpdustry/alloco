@@ -180,7 +180,7 @@ export const OffsiteBackupsSection = Html.component({
     const set = settings !== null && settings.systemBackupS3 !== null;
     return h.div.class("contents").children(
       TitledGroup(h, {
-        id: h.id("offsite"),
+        id: "off-site-copies",
         icon: "cloud",
         title: "Off-site copies",
         description:

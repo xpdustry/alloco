@@ -1,4 +1,3 @@
-import { removal } from "@alloco/runtime/engine/ByHand.ts";
 /**
  * Node › Health's `gateway-ports` passes only on this installation's gateway: another
  * installation's, left on the host a restore replaced, is named with what to do, even while this
@@ -52,7 +51,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway ports", (it) => {
               status: "degraded",
               found:
                 "80 and 443 in use, and installation ins_other's gateway runs here as alloco.ins_other.gateway",
-              fix: `This gateway belongs to another installation. If it is no longer needed, remove it: ${removal([foreign])}`,
+              fix: `It belongs to another installation. If nobody needs it, stop it with that installation's own command, or remove container ${foreign} from containerd.`,
             });
             const live = yield* (yield* Engine).listLiveMounters;
             assert.isTrue(

@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Str from "effect/String";
 
 import type { Tone } from "../ui/Badge.ts";
+import { plural } from "../ui/format.ts";
 import { type IconName } from "../ui/Icons.ts";
 
 type Check = Catalog.NodeHealthCheck;
@@ -34,7 +35,7 @@ const RESTARTED: Readonly<Record<System.SystemUpdateStage, string>> = {
   done: "Restarted alloco",
 };
 
-export const updateLabel = (
+const updateLabel = (
   { needsRecovery }: Pick<Update, "needsRecovery">,
   { kind, stage, targetVersion }: System.SystemUpdateRecord,
 ) => {
@@ -42,51 +43,42 @@ export const updateLabel = (
   return `${needsRecovery ? "Interrupted update to" : UPDATED[stage]} ${targetVersion}`;
 };
 
-export const LAST_UPDATE = "last-update";
-
 const withLatestUpdate = (checks: ReadonlyArray<Check>, update: Update | null) => {
   const record = update?.record ?? null;
   if (update === null || record === null) return checks;
-  if (record.stage !== "done" || update.needsRecovery) return checks;
-  return checks.map((check): Check =>
-    check.id === LAST_UPDATE
-      ? { ...check, status: "pass", found: updateLabel(update, record) }
-      : check,
-  );
+  const recovers = update.needsRecovery;
+  return checks.map((check): Check => {
+    if (check.id !== "last-update") return check;
+    if (recovers) return { ...check, status: "degraded", title: updateLabel(update, record) };
+    return record.stage === "done"
+      ? { ...check, status: "pass", title: updateLabel(update, record), found: "" }
+      : check;
+  });
 };
 
 export const countChecks = (count: number) => (count === 1 ? "1 check" : `${count} checks`);
 
-const verdictOf = (problems: number, unknown: number, passed: number) => {
-  if (problems > 0)
-    return {
-      tone: "warn",
-      icon: "alert",
-      words: `${countChecks(problems)} ${problems === 1 ? "needs" : "need"} a look`,
-    } as const;
-  if (unknown > 0)
-    return {
-      tone: "idle",
-      icon: "history",
-      words: `${countChecks(unknown)} ${unknown === 1 ? "is" : "are"} out of date`,
-    } as const;
-  return passed === 0
-    ? ({ tone: "idle", icon: "history", words: "Not checked yet" } as const)
-    : ({ tone: "ok", icon: "check", words: "Everything is fine" } as const);
+const verdictOf = (broken: number, notes: number, unknown: number, passed: number) => {
+  if (broken > 0) return `${plural(broken, "thing")} to fix`;
+  if (unknown > 0) return `${countChecks(unknown)} ${unknown === 1 ? "is" : "are"} out of date`;
+  if (notes > 0) return "Nothing is broken";
+  return passed === 0 ? "Not checked yet" : "Everything is fine";
 };
 
 export const healthSummaryOf = (listed: ReadonlyArray<Check>, update: Update | null) => {
   const checks = withLatestUpdate(listed, update);
-  const problems = checks.filter(({ status }) => status === "report" || status === "degraded");
+  const broken = checks.filter(({ status }) => status === "degraded");
+  const notes = checks.filter(({ status }) => status === "report");
   const unknown = checks.filter(({ status }) => status === "unknown");
   const passed = checks.filter(({ status }) => status === "pass");
   const [first, ...rest] = listed.map(({ ranAt }) => ranAt);
   return {
-    problems,
+    broken,
+    notes,
     unknown,
     passed,
     total: checks.length,
-    verdict: verdictOf(problems.length, unknown.length, passed.length),
+    verdict: verdictOf(broken.length, notes.length, unknown.length, passed.length),
     oldest: first === undefined ? null : rest.reduce(DateTime.min, first),
   };
 };
