@@ -565,7 +565,14 @@ export const Bootstrapped = Schema.Struct({
 
 const LoginName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64));
 
-export const Login = Schema.Struct({ username: LoginName, password: Secret }).annotate({
+export const Login = Schema.Struct({
+  username: LoginName,
+  password: Secret,
+  remember: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "If `false`, the session ends after 12 hours and its cookie is a browser-session cookie. If `true` or omitted, the session lasts 30 days.",
+  }),
+}).annotate({
   identifier: "Login",
 });
 

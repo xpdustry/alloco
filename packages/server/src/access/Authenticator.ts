@@ -68,6 +68,7 @@ interface Shape {
     username: string,
     password: Redacted.Redacted<string>,
     client?: ClientInfo,
+    remember?: boolean,
   ) => Effect.Effect<Session, InvalidCredentials | CommitFailure>;
   /** Checks the password of the person signed in on `principal`, before something that asks again. */
   readonly confirmPassword: (
@@ -113,6 +114,8 @@ const IdRow = Schema.Struct({ id: Schema.String });
 
 /** Lifetime of a person's session, counted from its sign-in. */
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Browsers restore session cookies on restart, so an unremembered sign-in also expires here. */
+const UNREMEMBERED_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 /** Lifetime of a bootstrap token; a running node rotates it before expiry. */
 export const BOOTSTRAP_TTL_MS = 24 * 60 * 60 * 1000;
 /** How stale a credential's last use may get, so a busy one costs one commit a minute, not one a request. */
@@ -252,6 +255,7 @@ const make = Effect.gen(function* () {
     username,
     password,
     client = {},
+    remember = true,
   ) {
     const account = yield* readDb.read(
       ReadSql.use(
@@ -269,7 +273,7 @@ const make = Effect.gen(function* () {
     const id = yield* Ids.make("ses");
     const minted = yield* credentials.mint("session", id);
     const now = yield* Clock.currentTimeMillis;
-    const expiresAt = now + SESSION_TTL_MS;
+    const expiresAt = now + (remember ? SESSION_TTL_MS : UNREMEMBERED_SESSION_TTL_MS);
     const userAgent = bounded(client.userAgent, USER_AGENT_MAX);
     const ip = bounded(client.ip, IP_MAX);
     yield* authorizer.runSystem(

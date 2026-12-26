@@ -119,16 +119,22 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
         )
         .handle("login", ({ payload }) =>
           Effect.gen(function* () {
+            const { remember = true } = payload;
             const request = yield* HttpServerRequest.HttpServerRequest;
             const address = clientAddress(request, gateway.verifyProxy);
             const session = yield* problems(
               throttle.guard(
                 address,
                 payload.username,
-                authenticator.login(payload.username, Redacted.make(payload.password), {
-                  userAgent: request.headers["user-agent"] ?? null,
-                  ip: address === "unknown" ? null : address,
-                }),
+                authenticator.login(
+                  payload.username,
+                  Redacted.make(payload.password),
+                  {
+                    userAgent: request.headers["user-agent"] ?? null,
+                    ip: address === "unknown" ? null : address,
+                  },
+                  remember,
+                ),
                 (error) => error._tag === "InvalidCredentials",
               ),
             ).pipe(sayingWhen);
@@ -142,7 +148,7 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
                   Redacted.value(session.secret),
                   {
                     ...cookie,
-                    expires,
+                    ...(remember ? { expires } : {}),
                   },
                 ),
               ),

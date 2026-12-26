@@ -1,6 +1,7 @@
 import { Access } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -138,6 +139,45 @@ layer(TestStore.platform, { buildPerTest: true })("session routes", (it) => {
           Arr.map(others, (session) => session.userAgent),
           "x".repeat(512),
         );
+      }),
+    );
+  });
+
+  describe("POST /v1/auth/login", () => {
+    it.effect(
+      "keeps a session for 30 days unless asked not to remember it",
+      withApi(function* ({ send }) {
+        const signInWith = Effect.fn(function* (remember?: boolean) {
+          const before = yield* Clock.currentTimeMillis;
+          const sent = yield* send("/v1/auth/login", {
+            method: "POST",
+            json: {
+              username: ADMIN.username,
+              password: PASSWORD,
+              ...(remember === undefined ? {} : { remember }),
+            },
+          });
+          const { expiresAt } = yield* as(Access.SignedIn)(sent.json);
+          const cookie = sessionOf(sent);
+          const { sessions } = yield* send
+            .get("/v1/me/sessions", cookie.value)
+            .pipe(bodyAs(Access.SessionList));
+          return {
+            hours: Math.round((expiresAt.epochMilliseconds - before) / 3_600_000),
+            listed: sessions.find(({ current }) => current)?.expiresAt.epochMilliseconds,
+            answered: expiresAt.epochMilliseconds,
+            lasting: cookie.options?.expires !== undefined,
+          };
+        });
+        const [omitted, kept, brief] = [
+          yield* signInWith(),
+          yield* signInWith(true),
+          yield* signInWith(false),
+        ];
+        assert.deepStrictEqual([omitted.hours, omitted.lasting], [720, true]);
+        assert.deepStrictEqual([kept.hours, kept.lasting], [720, true]);
+        assert.deepStrictEqual([brief.hours, brief.lasting], [12, false]);
+        assert.strictEqual(brief.listed, brief.answered);
       }),
     );
   });
