@@ -54,7 +54,7 @@ const KnownRow = Schema.Struct({ owner: Schema.String, id: Schema.String });
 const ORPHANS_NAMED = 10;
 
 const BY_HAND =
-  "Look at each container in containerd's `alloco` namespace. Remove those that nobody needs, after you take off their `containerd.io/restart.status` label, or containerd starts them again.";
+  "Look at each one on the host, and remove those that nobody needs. Take off the containerd.io/restart.status label first, or containerd starts them again.\n`ctr -n alloco containers ls`";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -96,9 +96,8 @@ export const orphanedObjects = (
       ],
       " and ",
     )} the database does not know: ${Arr.join(names, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
-    effect:
-      "alloco neither shows, runs nor removes them: they keep their disk, and a running one its memory and ports.",
-    fix: `They are usually left over from a restored database backup or a rolled back update. ${BY_HAND}`,
+    effect: "They keep their disk, memory and ports. Alloco does not touch them.",
+    fix: `They are usually left over from a restored backup or a rolled back update.\n${BY_HAND}`,
   };
 };
 
@@ -126,18 +125,16 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummar
   }
   const named = Arr.map(
     Arr.take(strays.value, ORPHANS_NAMED),
-    (container) =>
-      `${container.name} (${container.id}, ${container.state}, labelled for ${container.labels[Label.unit] ?? "?"})`,
+    (container) => `${container.name} (${container.state})`,
   );
   const more = strays.value.length - named.length;
   return {
     ...base,
     status: "report",
     title: "Someone started a second copy of a server",
-    found: `${plural(strays.value.length, "container")} carry a server's labels but are not the container alloco runs for it: ${Arr.join(named, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
-    effect:
-      "alloco neither runs, stops nor removes them, and refuses backups, restores and file jobs on the volumes they mount: a running one may write to them beside the server.",
-    fix: `If two are listed for one server, keep the one that is the server. ${BY_HAND}`,
+    found: `${plural(strays.value.length, "container")} alloco did not start: ${Arr.join(named, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
+    effect: "Backups, restores and file changes are refused on the volumes they use.",
+    fix: `Keep the container that is the server.\n${BY_HAND}`,
   };
 };
 

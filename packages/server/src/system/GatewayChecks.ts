@@ -82,7 +82,7 @@ export const gatewayPorts = (
     title: "Another program uses the gateway's ports",
     found: `${taken} in use, and alloco's gateway is not serving`,
     effect: "No domain can be reached.",
-    fix: `Find the program with \`ss -ltnp\` on the host and stop it, then sync the gateway.`,
+    fix: "Stop the program that uses the port, then sync the gateway. Find it on the host:\n`ss -ltnp`",
   };
 };
 

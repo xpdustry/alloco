@@ -46,8 +46,8 @@ export const offsiteBackup = (
       status: "degraded",
       title: "Off-site database backups fail",
       found: `The last off-site upload failed: ${problem.detail}. ${last}`.replace("..", "."),
-      effect: "Local database backups continue. New ones are not copied off this node.",
-      fix: "Test the bucket under Node → System → Off-site copies, or run `alloco system backups offsite test`. Check its address, credentials and permissions. Alloco retries every hour.",
+      effect: "Local database backups continue. Alloco retries the copy every hour.",
+      fix: "Check the bucket's address, credentials and permissions.\nThen test it under Node → System → Off-site copies, or with:\n`alloco system backups offsite test`",
     };
   }
   if (newest === null || now - newest.createdAt > STALE_AFTER) {
