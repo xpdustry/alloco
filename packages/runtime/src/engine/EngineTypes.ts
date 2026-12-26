@@ -365,6 +365,7 @@ export interface EngineShape {
   readonly listNetworks: (labels?: Labels) => Call<ReadonlyArray<NetworkInspect>>;
   readonly removeNetwork: (id: NetworkId) => Call<void>;
 
+  /** Never looks at `device`: `inspectVolume` answers `EngineNotFound` for as long as it is missing. */
   readonly createVolume: (spec: VolumeCreateSpec) => Call<VolumeInspect>;
   readonly inspectVolume: (name: string) => Call<VolumeInspect>;
   readonly listVolumes: (labels?: Labels) => Call<ReadonlyArray<VolumeInspect>>;

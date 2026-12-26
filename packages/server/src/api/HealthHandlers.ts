@@ -1,8 +1,10 @@
 import { Api, Bytes, type NodeStatus, NotReady, VERSION } from "@alloco/contract";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { HttpEffect, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import * as Option from "effect/Option";
 
@@ -36,6 +38,9 @@ const FIRST_STEP = { cpuMillis: 250, memoryMiB: 256, diskMiB: 1024 };
 export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
   Effect.gen(function* () {
     const { buildId } = yield* NodeBuild;
+    const readyId = yield* Config.option(Config.NonEmptyString("ALLOCO_READY_ID")).pipe(
+      Effect.orDie,
+    );
     const context = yield* Spans.services<Effect.Services<typeof Readiness.check>>();
     const health = yield* NodeHealth;
     const diskRoom = yield* DiskRoom;
@@ -45,6 +50,13 @@ export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
       .handle("live", () => Effect.succeed({ status: "ok" as const, version: VERSION, buildId }))
       .handle("ready", () =>
         Effect.gen(function* () {
+          if (Option.isSome(readyId)) {
+            yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+              Effect.succeed(
+                HttpServerResponse.setHeader(response, "x-alloco-ready", readyId.value),
+              ),
+            );
+          }
           const checks = yield* readiness;
           const now = yield* Clock.currentTimeMillis;
           const observedAt = DateTime.makeUnsafe(now);
