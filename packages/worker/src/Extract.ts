@@ -26,6 +26,7 @@ import {
   type Rename,
   setAside,
   sweep,
+  UNRESTORED_PREFIX,
 } from "./Leftovers.ts";
 import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
 import { type Contents, fdPath, join, openRegular, Root, Writer } from "./SafeDirectoryTree.ts";
@@ -368,14 +369,16 @@ const release = ({ root, staging, merging, rename }: Merge) => {
 /** Moves every done move back, last first. Returns those that failed. */
 const undo = ({ merging, into, rename }: Merge, done: ReadonlyArray<Move>) => {
   const stuck: Array<string> = [];
+  let keepsOriginals = false;
   for (const move of done.toReversed()) {
     try {
       rename(join(into, move.child), join(merging, move.child), flagsOf(move));
     } catch (error) {
       stuck.push(`${move.child} (${reasonOf(error)})`);
+      keepsOriginals ||= move.swap;
     }
   }
-  return stuck;
+  return { stuck, keepsOriginals };
 };
 
 const stoppedAt = (
@@ -385,7 +388,7 @@ const stoppedAt = (
   error: unknown,
 ): Stopped => {
   const { root, staging, merging, into, rename } = merge;
-  const stuck = undo(merge, done);
+  const { stuck, keepsOriginals } = undo(merge, done);
   const why = `${move.child}: ${reasonOf(error)}`;
   if (stuck.length === 0) {
     release(merge);
@@ -400,15 +403,16 @@ const stoppedAt = (
       ),
     };
   }
-  if (merging === staging) {
+  if (!keepsOriginals) {
+    release(merge);
     return {
       kept: false,
       error: new Error(
-        `${why}: extraction failed and could not take back ${stuck.join(", ")}. Nothing was replaced`,
+        `${why}: extraction failed and could not take back ${stuck.join(", ")}. Existing items are as they were`,
       ),
     };
   }
-  let where = `${merging}. The next file change on this volume moves them to a folder you can open`;
+  let where = `${merging}. The next file change on this volume moves them to a folder whose name starts with ${UNRESTORED_PREFIX}`;
   try {
     where = setAside(merging, rename);
   } catch {

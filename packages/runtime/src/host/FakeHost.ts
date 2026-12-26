@@ -166,7 +166,7 @@ interface Shape {
   readonly failWrites: (root: string, errno: string | undefined) => Effect.Effect<void>;
   /**
    * Injects `errno` on `removePath`, `removeTree` and `removeTreeAt` under `root` until cleared with `undefined`;
-   * `ENOTEMPTY` makes `removeTreeAt` keep an existing tree, as a concurrent writer would.
+   * `removeTreeAt` also fails for `root` itself. `ENOTEMPTY` makes it keep an existing tree, as a concurrent writer would.
    */
   readonly failRemovals: (root: string, errno: string | undefined) => Effect.Effect<void>;
 }
@@ -778,7 +778,7 @@ const make = Effect.gen(function* () {
           : lookup(root, relPath),
       ).pipe(
         Effect.flatMap(({ path, found }) => {
-          const errno = failingRemovals.get(root);
+          const errno = failingRemovals.get(root) ?? failingRemovals.get(path);
           if (errno === "ENOTEMPTY" && Option.isSome(found)) return Effect.succeed<Removal>("kept");
           if (errno !== undefined) {
             return Effect.fail(HostFsError.make({ operation: "remove", path, detail: errno }));

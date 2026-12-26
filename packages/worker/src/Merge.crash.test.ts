@@ -123,6 +123,7 @@ describe.concurrent("A merge killed half-way", () => {
         assert.deepStrictEqual(reserved(root), []);
         const left = tree(root);
         assert.strictEqual(left["out/dir/kept"], "old kept");
+        // Once every item is replaced the merge is done, so its originals may go.
         const finished = kill === RENAMES;
         for (const name of ["f0", "f1", "f2", "f3"]) {
           const found = [left[`out/${name}`], left[`${VISIBLE}/${name}`]];

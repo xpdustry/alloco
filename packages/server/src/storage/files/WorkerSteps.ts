@@ -264,8 +264,8 @@ const runContained = (context: StepDefinitions.StepContext, spec: Contained) =>
 /** What an extraction whose worker was killed leaves, for the person who reads why it failed. */
 const interruptedExtract = (operationId: Ids.OperationId, replaces: boolean) =>
   replaces
-    ? `The folder may be only partly unpacked. If files were being replaced, their originals are in a folder named ${UNRESTORED_PREFIX}${operationId} at the top of the volume. It appears there with the next file change on the volume, and can also hold new files that were not moved yet. Move back what you need, then extract the archive again.`
-    : "The folder may be only partly unpacked. No existing file was replaced. Extract the archive again, with replace on.";
+    ? `The archive may be only partly unpacked. The next file change on the volume can make a folder whose name starts with ${UNRESTORED_PREFIX}${operationId} appear at the top of the volume. It can hold originals that were replaced and new files that were not moved yet. Move back what you need, then extract the archive again. If no such folder appears, either nothing or everything was replaced.`
+    : "The archive may be only partly unpacked. No existing file was replaced. Extract the archive again, with replace on.";
 
 const workerJobOf = (
   input: ArchiveInput,

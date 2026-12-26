@@ -9,7 +9,7 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 
 import { extract, mergeInto } from "./Extract.ts";
-import { RENAME_EXCHANGE } from "./Libc.ts";
+import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
 import { Root } from "./SafeDirectoryTree.ts";
 import { modeOf, put, scratch, tarOf, tree } from "./TestTrees.ts";
 import { DiskFull, Refused } from "./WorkerRefusals.ts";
@@ -114,6 +114,25 @@ describe("Extract's merge", () => {
     assert.isFalse(NodeFS.existsSync(NodePath.join(root, STAGING)));
     const kept = tree(NodePath.join(root, "alloco-unrestored-op"));
     assert.strictEqual(kept["f"], "old f");
+  });
+
+  it("claims no kept originals when only an added item cannot be moved back", () => {
+    const root = volume();
+    staged(root);
+    const before = tree(NodePath.join(root, "out"));
+    const stopped = mergeWith(root, (call, flags) =>
+      call === 5
+        ? enospc("EDQUOT")
+        : call > 5 && flags === RENAME_NOREPLACE
+          ? enospc("EPERM")
+          : undefined,
+    );
+    assert.isFalse(stopped?.kept);
+    assert.include(String(stopped?.error), "could not take back");
+    assert.include(String(stopped?.error), "Existing items are as they were");
+    assert.notInclude(String(stopped?.error), "original");
+    assert.deepInclude(tree(NodePath.join(root, "out")), before);
+    assert.isEmpty(NodeFS.readdirSync(root).filter((name) => name.includes("unrestored")));
   });
 
   it("refuses, before anything moves, a staged file where a directory is", async () => {

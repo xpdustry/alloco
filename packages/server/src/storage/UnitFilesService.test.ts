@@ -1065,7 +1065,10 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   );
 
   it.effect.each([
-    { replace: true, says: /originals are in a folder named alloco-unrestored-op_\w+ at the top/u },
+    {
+      replace: true,
+      says: /a folder whose name starts with alloco-unrestored-op_\w+ .* If no such folder appears, either nothing or everything was replaced/u,
+    },
     { replace: false, says: /No existing file was replaced/u },
   ])("says what a killed extraction left (replace: $replace)", ({ replace, says }) =>
     onNode(({ admin, unit, behaviour }) =>
