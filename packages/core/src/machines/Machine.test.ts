@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 
 import * as Machine from "./Machine.ts";
 import { Latch, restore } from "./TestMachines.ts";
@@ -17,21 +18,19 @@ describe("Machine", () => {
       assert.deepStrictEqual(once, {
         _tag: "Moved",
         next: { _tag: "Trying", tries: 1, until: 100 },
-        branch: 1,
-        if: null,
+        branch: "Trying/door.Shut/1",
       });
       const third = yield* Latch.plan({ ...trying, tries: 2 }, shut);
       assert.deepStrictEqual(third, {
         _tag: "Moved",
         next: { _tag: "Waiting", why: "shut by wind" },
-        branch: 0,
-        if: "tried three times",
+        branch: "Trying/door.Shut/0",
       });
       const unknown = yield* Latch.plan(trying, { _tag: "Unknown", why: "timeout", at: 1 });
       assert.deepStrictEqual(unknown, {
         _tag: "Stayed",
         reason: "one look that went unanswered says nothing about the door",
-        branch: 0,
+        branch: "Trying/door.Unknown/0",
       });
     }),
   );
@@ -97,6 +96,7 @@ describe("Machine", () => {
       ],
     );
     assert.deepInclude(described.transitions, {
+      id: "Trying/door.Unknown/0",
       from: "Trying",
       event: "door.Unknown",
       if: null,
@@ -105,6 +105,7 @@ describe("Machine", () => {
       reason: "one look that went unanswered says nothing about the door",
     });
     assert.deepInclude(described.transitions, {
+      id: "Trying/door.Shut/0",
       from: "Trying",
       event: "door.Shut",
       if: "tried three times",
@@ -113,6 +114,7 @@ describe("Machine", () => {
       reason: null,
     });
     assert.deepInclude(described.transitions, {
+      id: "Opened/Knock/0",
       from: "Opened",
       event: "Knock",
       if: null,
@@ -137,36 +139,98 @@ const { Deadline: _deadline, ...noDeadline } = row;
 const { Shut: _answer, ...noAnswer } = row;
 const { Knock: _signal, ...noSignal } = row;
 
+/** What the types refuse is refused again when the table is defined, for one that got past them. */
+const refused = (define: () => unknown, why: string) => {
+  assert.throws(define, `The table of A is wrong. ${why}`);
+};
+
 describe("a table that forgets something does not compile", () => {
   it("an answer of the question, Unknown, Deadline or a signal", () => {
     const on = { Opened: opened };
     Machine.define({ ...table, on: { ...on, Trying: row } });
     // @ts-expect-error Trying does not say what Unknown does
-    Machine.define({ ...table, on: { ...on, Trying: noUnknown } });
+    const unknown = () => Machine.define({ ...table, on: { ...on, Trying: noUnknown } });
+    refused(unknown, "Trying on Unknown has no cell.");
     // @ts-expect-error Trying has a deadline and does not say what it does
-    Machine.define({ ...table, on: { ...on, Trying: noDeadline } });
+    const deadline = () => Machine.define({ ...table, on: { ...on, Trying: noDeadline } });
+    refused(deadline, "Trying on Deadline has no cell.");
     // @ts-expect-error Trying does not say what Shut does
-    Machine.define({ ...table, on: { ...on, Trying: noAnswer } });
+    const answer = () => Machine.define({ ...table, on: { ...on, Trying: noAnswer } });
+    refused(answer, "Trying on Shut has no cell.");
     // @ts-expect-error Trying does not say what Knock does
-    Machine.define({ ...table, on: { ...on, Trying: noSignal } });
+    const signal = () => Machine.define({ ...table, on: { ...on, Trying: noSignal } });
+    refused(signal, "Trying on Knock has no cell.");
     // @ts-expect-error Opened has no row
-    Machine.define({ ...table, on: { Trying: row } });
+    const state = () => Machine.define({ ...table, on: { Trying: row } });
+    refused(state, "Opened on Knock has no cell.");
   });
 
   it("a move out of a final state, or a move without the data of its state", () => {
     const leaves = { Knock: { to: "Trying", data: () => ({ until: 0 }) } } as const;
     // @ts-expect-error a final state does not move
-    Machine.define({ ...table, on: { Trying: row, Opened: leaves } });
+    const final = () => Machine.define({ ...table, on: { Trying: row, Opened: leaves } });
+    refused(final, "Opened on Knock moves out of a final state.");
     const bare = { ...row, Shut: { to: "Trying" } } as const;
-    // @ts-expect-error Trying needs its data
-    Machine.define({ ...table, on: { Trying: bare, Opened: opened } });
     const wrong = { ...row, Shut: { to: "Trying", data: () => ({ until: "soon" }) } } as const;
-    // @ts-expect-error until is a number
-    Machine.define({ ...table, on: { Trying: wrong, Opened: opened } });
+    const typed = () => {
+      // @ts-expect-error Trying needs its data
+      Machine.define({ ...table, on: { Trying: bare, Opened: opened } });
+      // @ts-expect-error until is a number
+      Machine.define({ ...table, on: { Trying: wrong, Opened: opened } });
+    };
+    assert.isFunction(typed);
   });
 
-  it("an answer named Unknown: every question has it already", () => {
+  it("no answer taken for a verdict, or a last branch that may not apply", () => {
+    const verdict = { ...row, Unknown: { to: "Opened" } } as const;
+    // @ts-expect-error Unknown does not move to a final state
+    const settled = () => Machine.define({ ...table, on: { Trying: verdict, Opened: opened } });
+    refused(
+      settled,
+      "Trying on Unknown takes no answer for a verdict: it moves to the final Opened.",
+    );
+    const astray = { ...row, Shut: { to: "Ajar" } } as const;
+    // @ts-expect-error Ajar is not a state
+    const nowhere = () => Machine.define({ ...table, on: { Trying: astray, Opened: opened } });
+    refused(nowhere, "Trying on Shut moves to Ajar.");
+    const maybe = { if: "maybe", when: () => false, ...stay } as const;
+    const open = { ...row, Knock: [maybe, maybe] } as const;
+    // @ts-expect-error the last branch has no guard
+    const guarded = () => Machine.define({ ...table, on: { Trying: open, Opened: opened } });
+    refused(guarded, "Trying on Knock needs guards on all but its last branch.");
+  });
+
+  it("a state of two kinds, or a deadline in a field that holds no time", () => {
+    const on = { Trying: row, Opened: opened };
+    const both = { ...states, Trying: { ...states.Trying, waits: "a person" } } as const;
+    // @ts-expect-error a state asks or waits, not both
+    const kinds = () => Machine.define({ ...table, states: both, on });
+    refused(kinds, "Trying asks, waits or is final: exactly one of them.");
+    const typo = { ...states, Trying: { ...states.Trying, until: "untill" } } as const;
+    // @ts-expect-error untill is not a field of Trying
+    const missing = () => Machine.define({ ...table, states: typo, on });
+    refused(missing, "Trying has no field untill for its deadline.");
+    const text = { data: { until: Schema.String }, about: "tried", asks: door, until: "until" };
+    const typed = () => {
+      // @ts-expect-error until holds a text, not a time
+      Machine.define({ ...table, states: { ...states, Trying: text }, on });
+    };
+    assert.isFunction(typed);
+  });
+
+  it("a name taken twice: by a signal and an answer, or from the driver", () => {
+    const on = { Trying: { ...row, Unknown: stay }, Opened: { ...opened, Open: stay } };
+    // @ts-expect-error Open is an answer of the question Trying asks
+    const twice = () => Machine.define({ ...table, signals: { Knock: {}, Open: {} }, on });
+    refused(twice, "Trying has Open as a signal and as an answer.");
+    const named = { Trying: row, Opened: { ...opened, Unknown: stay } };
+    const taken = { Knock: {}, Unknown: {} };
+    // @ts-expect-error Unknown is what the driver gives
+    const driver = () => Machine.define({ ...table, signals: taken, on: named });
+    refused(driver, "Unknown is a name of the driver.");
     // @ts-expect-error Unknown cannot be declared
     Machine.question("door", { Unknown: {} });
+    // @ts-expect-error Deadline cannot be declared
+    Machine.question("door", { Deadline: {} });
   });
 });

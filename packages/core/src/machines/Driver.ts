@@ -1,27 +1,38 @@
 /**
- * The only writer of a machine's state. One step reads the stored state, asks its question, plans
- * the move and stores it, compared against the revision it was planned from. Nothing is kept in
- * memory between steps, so a step after a crash is a step like any other.
+ * The only writer of a machine's state. One step reads the stored record, takes it for this
+ * driver, asks the state's question, plans the move and stores it over exactly the record it was
+ * planned from. Nothing but pacing is kept in memory between steps, so a step after a crash is a
+ * step like any other.
  */
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 
+import * as Attached from "../fibers/Attached.ts";
 import type * as Machine from "./Machine.ts";
 
-/** What a stored state looks like. `holder` is the epoch of the process that wrote it. */
+/** A machine's record as storage keeps it. */
 export interface Stored {
+  /** One more with every write. */
   readonly revision: number;
+  /** The name of this write, unlike any other: what the next write replaces. */
+  readonly write: string;
+  /** The epoch of the process that owns the record, and the name of its driver. Only it asks. */
   readonly holder: number;
+  readonly owner: string;
+  /** How many moves led here: the name of what this state asks, the same when it asks again. */
+  readonly moves: number;
   readonly state: unknown;
 }
 
-/** A state as a reader finds it. A write can be visible before it survives a power cut. */
+/** A record as a reader finds it. A write can be visible before it survives a power cut. */
 export interface Found extends Stored {
   /**
    * `true` only for a fact the writer made after its own sync succeeded. A sync by anyone else
@@ -30,18 +41,39 @@ export interface Found extends Stored {
   readonly durable: boolean;
 }
 
+/** One write: all of it or nothing. */
+export interface Proposal {
+  readonly id: string;
+  /** The `write` of the record it replaces, `null` when there is none yet. */
+  readonly expected: string | null;
+  readonly next: Stored;
+  /**
+   * What made it. Storage that keeps other rows in step with the state changes them in the same
+   * transaction, by this. `Claimed`: the state is the same, another driver owns it.
+   */
+  readonly cause:
+    | { readonly _tag: "Started" }
+    /** `branch` names the state it left, the event and the answer of the cell that applied. */
+    | { readonly _tag: "Moved"; readonly from: unknown; readonly branch: string }
+    | { readonly _tag: "Claimed" };
+}
+
 /**
- * Where states are kept. A failure of any call means "cannot tell": the driver reads again and
+ * Where records are kept. A failure of any call means "cannot tell": the driver reads again and
  * never takes it for stored or for refused.
  */
 export interface Storage<E> {
   readonly read: (id: string) => Effect.Effect<Option.Option<Found>, E>;
   /**
-   * Writes `next` in full, only over revision `expected`, `null` for no state yet, and answers
-   * once it survives a power cut. `false`: the revision was another. `next` may be the state
-   * that is there, written again to make it durable.
+   * Applies the proposal when the record is still the write it expects, and answers once it
+   * survives a power cut. `false`: the record is another, and nothing was written.
    */
-  readonly write: (id: string, expected: number | null, next: Stored) => Effect.Effect<boolean, E>;
+  readonly apply: (proposal: Proposal) => Effect.Effect<boolean, E>;
+  /**
+   * Writes `record` again in full when it is still the record, and answers once it survives a
+   * power cut. Nothing else changes: what its proposal did to other rows is not done again.
+   */
+  readonly confirm: (id: string, record: Stored) => Effect.Effect<boolean, E>;
 }
 
 class Unanswered extends Schema.TaggedError<Unanswered>()("StorageUnanswered", {
@@ -69,16 +101,21 @@ class Store {
 export const store = <E>(storage: Storage<E>) =>
   new Store({
     read: (id) => unanswered(storage.read(id)),
-    write: (id, expected, next) => unanswered(storage.write(id, expected, next)),
+    apply: (proposal) => unanswered(storage.apply(proposal)),
+    confirm: (id, record) => unanswered(storage.confirm(id, record)),
   });
 
 /**
- * What an ask or an act carries to the outside: which machine, at which revision, written by
- * which holder. Whatever can compare refuses an older one than it has seen.
+ * What an ask carries to the outside. `act` names what the state asks: it is the same when the
+ * state asks again, after a crash too, so the outside can tell a repeat from a new act. `holder`
+ * and `revision` order the asks of a record: a driver stores that it owns the record before it
+ * asks, so no two drivers ask with the same pair, and whatever can compare refuses a lower pair
+ * than it has seen.
  */
 export interface Ticket {
   readonly machine: string;
   readonly id: string;
+  readonly act: number;
   readonly holder: number;
   readonly revision: number;
 }
@@ -87,9 +124,10 @@ export class Stopped extends Schema.TaggedError<Stopped>()("MachineStopped", {
   machine: Schema.String,
   id: Schema.String,
   /**
-   * `absent`: no state is stored, which says nothing about whether one should be. `store`: the
-   * storage cannot tell what it has. `superseded`: a newer holder wrote the state. `unconfirmed`:
-   * the state may not survive a power cut yet, so a reader must not act on it.
+   * `absent`: no record is stored, which says nothing about whether one should be. `store`: the
+   * storage cannot tell what it has, and a write that was under way may or may not have landed.
+   * `superseded`: another driver owns the record. `unconfirmed`: the record may not survive a
+   * power cut yet, so a reader must not act on it.
    */
   reason: Schema.Literals(["absent", "store", "superseded", "unconfirmed"]),
   detail: Schema.String,
@@ -100,16 +138,24 @@ export class Stopped extends Schema.TaggedError<Stopped>()("MachineStopped", {
 }
 
 export type Step<State> =
-  | { readonly _tag: "Moved"; readonly from: State; readonly state: State; readonly event: string }
+  | {
+      readonly _tag: "Moved";
+      readonly from: State;
+      readonly state: State;
+      readonly event: string;
+      readonly branch: string;
+    }
   | {
       readonly _tag: "Stayed";
       readonly state: State;
       readonly event: string;
       readonly reason: string;
-      readonly again: Duration.Duration;
+      readonly branch: string;
     }
-  /** The state changed while the question was out: its answer was about an earlier one. */
+  /** The record changed while the step was under way: what it found out was about an earlier one. */
   | { readonly _tag: "Late"; readonly event: string }
+  /** The question was asked less than its `again` ago: `until` is the time of the next look. */
+  | { readonly _tag: "Early"; readonly state: State; readonly until: number }
   | { readonly _tag: "Waiting"; readonly state: State }
   | { readonly _tag: "Final"; readonly state: State };
 
@@ -123,7 +169,9 @@ type Asking<M extends Machine.Untyped> = {
 
 /**
  * How each asking state gets its answer. A failure, a defect or no answer in time becomes
- * `Unknown` in the driver, so a handler has nothing to catch.
+ * `Unknown` in the driver, so a handler has nothing to catch. The driver interrupts a handler
+ * whose time is over and waits until it has ended. What a handler leaves running behind it is
+ * still unknown then: the state that `Unknown` moves to has to find out.
  */
 export type Work<M extends Machine.Untyped, E, R> = {
   readonly [K in Asking<M>]: (
@@ -146,18 +194,30 @@ type Outside<W> = W[keyof W] extends (
 
 interface Options<M extends Machine.Untyped, W extends Work<M, unknown, unknown>> {
   readonly store: Store;
-  /** The epoch of this process. A state written by a higher one stops this driver. */
+  /**
+   * The epoch of this process, higher at every start. A driver with a lower one stops when it
+   * meets a record of this one.
+   */
   readonly holder: number;
   readonly work: W;
 }
 
 interface Driving<State, Initial, Signal, R> {
-  /** Stores the first state, unless one is stored already: then that one is the state. */
+  /** Stores the first state, unless a record is stored already: then that one is the state. */
   readonly start: (id: string, initial: Initial) => Effect.Effect<State, Stopped>;
+  /** One step. Two at once on one record are a defect. */
   readonly step: (id: string) => Effect.Effect<Step<State>, Stopped, R>;
-  /** A signal is about now: when the state changes under it, it is planned again on the new one. */
+  /**
+   * A signal is about now: when another write takes the place of its move, it is planned again on
+   * the new state. When the storage cannot tell whether its move landed, it fails with `store`
+   * and is not planned again: it may have been applied. A signal that must count once says so in
+   * its own data, and the table refuses the repeat.
+   */
   readonly send: (id: string, signal: Signal) => Effect.Effect<State, Stopped>;
-  /** Steps until the machine is final or waits for a signal. */
+  /**
+   * Steps until the machine is final. While it waits for a signal or for the time of its next
+   * look, a signal sent through this driver makes it look again at once.
+   */
   readonly run: (id: string) => Effect.Effect<State, Stopped, R>;
   /** The state, if it survives a power cut: what anyone else who acts on it must read. */
   readonly read: (id: string) => Effect.Effect<State, Stopped>;
@@ -173,53 +233,100 @@ export type Driver<M extends Machine.Untyped, R> = Driving<
 type State = Machine.Tagged;
 export type Handler<E, R> = (state: State, ticket: Ticket) => Effect.Effect<State, E, R>;
 
-/** How often a signal or a confirmation starts over on a state that changed under it. */
+/** How often a signal or a confirmation starts over on a record that changed under it. */
 const TRIES = 8;
+
+type Answer =
+  | { readonly _tag: "Answered"; readonly answer: State }
+  | { readonly _tag: "Silent" }
+  | { readonly _tag: "Failed"; readonly why: string }
+  | { readonly _tag: "Changed" };
+
+const CHANGED: Answer = { _tag: "Changed" };
+
+const millis = (input: Duration.Input) => Duration.toMillis(Duration.fromInputUnsafe(input));
 
 /**
  * The driver of a machine whose types are gone, with its handlers by the name of their state.
  * The test world steps with it. Everything else uses `make`, which checks the handlers.
  */
-export const untyped = <E, R>(
+export const untyped = Effect.fnUntraced(function* <E, R>(
   machine: Machine.Untyped,
   held: Store,
-  holder: number,
+  epoch: number,
   work: Readonly<Record<string, Handler<E, R>>>,
-): Driving<State, object, State, R> => {
+) {
   const storage = Store.open(held);
+  const nonce = yield* Random.nextIntBetween(0, Number.MAX_SAFE_INTEGER);
+  const self = `${epoch}.${nonce.toString(36)}`;
+  let writes = 0;
+  const named = () => `${self}.${(writes += 1)}`;
+
+  // The wall clock when the driver is made, and from then on a clock that never goes back.
+  const wall = yield* Clock.currentTimeMillis;
+  const since = yield* Clock.monotonicTimeNanos;
+  const now = Effect.map(
+    Clock.monotonicTimeNanos,
+    (nanos) => wall + Number((nanos - since) / 1_000_000n),
+  );
+
+  /** The records this driver took. One that another driver took since is not taken back. */
+  const mine = new Set<string>();
+  /** The records a step is under way on. */
+  const busy = new Set<string>();
+  /** Per record, when each question was last asked. */
+  const asked = new Map<string, Map<string, number>>();
+  /** Per record, what a write of this driver completes. */
+  const changes = new Map<string, Deferred.Deferred<void>>();
+  const changeOf = (id: string) => {
+    const waiting = changes.get(id) ?? Deferred.makeUnsafe<void>();
+    changes.set(id, waiting);
+    return waiting;
+  };
+  const wake = (id: string) =>
+    Effect.sync(() => {
+      const waiting = changes.get(id);
+      changes.delete(id);
+      if (waiting !== undefined) Deferred.doneUnsafe(waiting, Effect.void);
+    });
 
   const stopped = (id: string, reason: Stopped["reason"], detail: string) =>
     Stopped.make({ machine: machine.id, id, reason, detail });
 
-  const reading = (id: string) =>
-    Effect.catchTags(storage.read(id), {
-      StorageUnanswered: ({ detail }) => stopped(id, "store", detail),
-    });
+  const answered =
+    (id: string, what: string) =>
+    <A>(call: Effect.Effect<A, Unanswered>) =>
+      Effect.catchTags(call, {
+        StorageUnanswered: ({ detail }) => stopped(id, "store", `${what}: ${detail}`),
+      });
 
-  const writing = (id: string, expected: number | null, next: Stored) =>
-    Effect.catchTags(storage.write(id, expected, next), {
-      StorageUnanswered: ({ detail }) => stopped(id, "store", `the write did not land: ${detail}`),
-    });
+  const reading = (id: string) => storage.read(id).pipe(answered(id, "the read got no answer"));
 
   /**
-   * What is stored, once it survives a power cut. A state that is only visible is written again
+   * What is stored, once it survives a power cut. A record that is only visible is written again
    * in full: nothing else proves it, and nobody may act on one that can be taken back.
    */
   const confirmed = Effect.fnUntraced(function* (id: string) {
     for (let tries = 0; tries < TRIES; tries++) {
       const seen = yield* reading(id);
       if (Option.isNone(seen) || seen.value.durable) return seen;
-      const { revision, holder: writer, state } = seen.value;
-      if (yield* writing(id, revision, { revision, holder: writer, state })) return seen;
+      const { revision, write, holder, owner, moves, state } = seen.value;
+      const kept = yield* storage
+        .confirm(id, { revision, write, holder, owner, moves, state })
+        .pipe(answered(id, "the record could not be made to last"));
+      if (kept) return seen;
     }
-    return yield* stopped(id, "store", `the state changed ${TRIES} times while it was confirmed`);
+    return yield* stopped(id, "store", `the record changed ${TRIES} times while it was confirmed`);
   });
 
   const decoded = Effect.fnUntraced(function* (id: string, found: Option.Option<Stored>) {
-    if (Option.isNone(found)) return yield* stopped(id, "absent", "no state is stored");
+    if (Option.isNone(found)) return yield* stopped(id, "absent", "no record is stored");
     const row = found.value;
-    if (row.holder > holder) {
-      return yield* stopped(id, "superseded", `holder ${row.holder} wrote it, this is ${holder}`);
+    if (row.holder > epoch) {
+      return yield* stopped(id, "superseded", `holder ${row.holder} owns it, this is ${epoch}`);
+    }
+    if (row.owner !== self && mine.has(id)) {
+      return yield* stopped(id, "superseded", `${row.owner} took it from ${self}`);
     }
     const state = yield* Effect.orDie(machine.decode(row.state));
     return { row, state };
@@ -227,140 +334,264 @@ export const untyped = <E, R>(
 
   const current = (id: string) => Effect.flatMap(confirmed(id), (found) => decoded(id, found));
 
-  /** Stores `next` over `revision`. A write that cannot tell is settled by what a read finds. */
-  const put = Effect.fnUntraced(function* (id: string, revision: number | null, next: State) {
-    const written: Stored = {
-      revision: revision === null ? 0 : revision + 1,
-      holder,
-      state: yield* Effect.orDie(machine.encode(next)),
-    };
-    const answer = yield* Effect.result(storage.write(id, revision, written));
+  /**
+   * Applies `proposal`: `false` when another write took its place. A write without an answer is
+   * settled by its name alone, which no other write has. When that cannot tell, it stops.
+   */
+  const put = Effect.fnUntraced(function* (proposal: Proposal) {
+    const { id, expected, next } = proposal;
+    const answer = yield* Effect.result(storage.apply(proposal));
     if (answer._tag === "Success") return answer.success;
     const found = yield* confirmed(id);
     const now = Option.getOrUndefined(found);
-    if ((now?.revision ?? null) === revision) {
+    if (now?.write === next.write) return true;
+    if ((now?.write ?? null) === expected) {
       return yield* stopped(id, "store", `the write did not land: ${answer.failure.detail}`);
     }
-    // Another writer may have reached the same revision meanwhile: only the same state is ours.
-    return (
-      now?.revision === written.revision &&
-      now.holder === holder &&
-      Equal.equals(now.state, written.state)
+    // One write was stored since. It is not this one, so this one never will be.
+    if (now?.revision === next.revision) return false;
+    return yield* stopped(
+      id,
+      "store",
+      `a write got no answer and others followed: it may have been applied. ${answer.failure.detail}`,
     );
   });
 
   const commit = Effect.fnUntraced(function* (
     id: string,
-    revision: number,
+    row: Stored,
     state: State,
     event: Machine.Happened,
   ) {
     const planned = yield* machine.plan(state, event);
-    if (planned._tag === "Stayed") return { ...planned, state };
-    const landed = yield* put(id, revision, planned.next);
-    return landed ? { _tag: "Moved" as const, state: planned.next } : { _tag: "Late" as const };
-  });
-
-  /** Asks `state`'s question. Only an answer the handler gave is one: the rest is `Unknown`. */
-  const ask = Effect.fnUntraced(function* (state: State, asked: Machine.Question, ticket: Ticket) {
-    const handler = work[state._tag];
-    if (handler === undefined)
-      return yield* Effect.die(`${machine.id} cannot ask in ${state._tag}`);
-    const answer = yield* Effect.exit(
-      handler(state, ticket).pipe(Effect.timeoutOption(asked.within)),
-    );
-    const at = yield* Clock.currentTimeMillis;
-    const unknown = (why: string): Machine.Happened => ({ _tag: "Unknown", why, at });
-    if (Exit.isFailure(answer)) {
-      if (Cause.hasInterruptsOnly(answer.cause)) return yield* Effect.interrupt;
-      return unknown(Cause.pretty(answer.cause));
-    }
-    return Option.match(answer.value, {
-      onNone: () =>
-        unknown(`no answer within ${Duration.format(Duration.fromInputUnsafe(asked.within))}`),
-      onSome: (given): Machine.Happened => ({ ...given, at }),
+    if (planned._tag === "Stayed") return planned;
+    const landed = yield* put({
+      id,
+      expected: row.write,
+      next: {
+        revision: row.revision + 1,
+        write: named(),
+        holder: row.holder,
+        owner: row.owner,
+        moves: row.moves + 1,
+        state: yield* Effect.orDie(machine.encode(planned.next)),
+      },
+      cause: { _tag: "Moved", from: row.state, branch: planned.branch },
     });
+    return landed ? planned : ({ _tag: "Late" } as const);
   });
 
-  const step = Effect.fn("Machine.step")(function* (
+  /** Stores that this driver owns the record, before it asks anything for it. */
+  const claim = Effect.fnUntraced(function* (id: string, row: Stored) {
+    if (row.owner === self) return row;
+    const { moves, state } = row;
+    const next: Stored = {
+      revision: row.revision + 1,
+      write: named(),
+      holder: epoch,
+      owner: self,
+      moves,
+      state,
+    };
+    const landed = yield* put({ id, expected: row.write, next, cause: { _tag: "Claimed" } });
+    if (!landed) return undefined;
+    mine.add(id);
+    return next;
+  });
+
+  /**
+   * Asks until an answer, `within` or a change of the record, and returns once the handler has
+   * ended. Only an answer the handler gave is one. The handler runs in a fiber of its own: what
+   * ends it is never taken for an interruption of the driver, and the other way round.
+   */
+  const ask = Effect.fnUntraced(function* (
+    state: State,
+    ticket: Ticket,
+    within: number,
+    changed: Deferred.Deferred<void>,
+  ) {
+    const handler = work[state._tag];
+    if (handler === undefined) {
+      return yield* Effect.die(`${machine.id} cannot ask in ${state._tag}`);
+    }
+    return yield* Attached.during(
+      Effect.suspend(() => handler(state, ticket)),
+      (asking) =>
+        Fiber.await(asking).pipe(
+          Effect.timeoutOption(Duration.millis(within)),
+          Effect.map(
+            Option.match({
+              onNone: (): Answer => ({ _tag: "Silent" }),
+              onSome: (exit): Answer =>
+                Exit.isSuccess(exit)
+                  ? { _tag: "Answered", answer: exit.value }
+                  : { _tag: "Failed", why: Cause.pretty(exit.cause) },
+            }),
+          ),
+          Effect.raceFirst(Effect.as(Deferred.await(changed), CHANGED)),
+        ),
+    );
+  });
+
+  /** The event of this step: `Deadline` from its time on, whatever was answered meanwhile. */
+  const look = Effect.fnUntraced(function* (
+    id: string,
+    state: State,
+    ticket: Ticket,
+    question: Machine.Question,
+    times: { readonly began: number; readonly deadline: number },
+    changed: Deferred.Deferred<void>,
+  ) {
+    const { began, deadline } = times;
+    if (began >= deadline) return { _tag: "Deadline", at: began } satisfies Machine.Happened;
+    const within = millis(question.within);
+    const answer = yield* ask(state, ticket, Math.min(within, deadline - began), changed);
+    const at = yield* now;
+    asked.set(id, new Map(asked.get(id)).set(question.name, at));
+    if (answer._tag === "Changed") return undefined;
+    if (at >= deadline) return { _tag: "Deadline", at } satisfies Machine.Happened;
+    if (answer._tag === "Answered") return { ...answer.answer, at } satisfies Machine.Happened;
+    const why =
+      answer._tag === "Failed"
+        ? answer.why
+        : `no answer within ${Duration.format(Duration.millis(within))}`;
+    return { _tag: "Unknown", why, at } satisfies Machine.Happened;
+  });
+
+  const stepping = Effect.fnUntraced(function* (
     id: string,
   ): Effect.fn.Return<Step<State>, Stopped, R> {
+    // Taken before the read: a write that lands after it completes this.
+    const changed = changeOf(id);
     const { row, state } = yield* current(id);
     const spec = machine.table.states[state._tag];
     if (spec === undefined) return yield* Effect.die(`${machine.id} has no state ${state._tag}`);
-    if ("final" in spec) return { _tag: "Final", state };
-    if ("waits" in spec) return { _tag: "Waiting", state };
-    const until = spec.until === undefined ? null : state[spec.until];
-    const ticket: Ticket = { machine: machine.id, id, holder, revision: row.revision };
-    const now = yield* Clock.currentTimeMillis;
-    const event: Machine.Happened =
-      typeof until === "number" && until <= now
-        ? { _tag: "Deadline", at: now }
-        : yield* ask(state, spec.asks, ticket);
-    const done = yield* commit(id, row.revision, state, event);
+    if (spec.asks === undefined) {
+      if (spec.final !== true) return { _tag: "Waiting", state };
+      asked.delete(id);
+      if (changes.get(id) === changed) changes.delete(id);
+      return { _tag: "Final", state };
+    }
+    const until = spec.until === undefined ? undefined : state[spec.until];
+    const deadline = typeof until === "number" ? until : Number.POSITIVE_INFINITY;
+    const began = yield* now;
+    const last = asked.get(id)?.get(spec.asks.name);
+    const next = last === undefined ? began : Math.min(last + millis(spec.asks.again), deadline);
+    if (began < next) return { _tag: "Early", state, until: next };
+
+    const owned = yield* claim(id, row);
+    if (owned === undefined) return { _tag: "Late", event: "claim" };
+    const ticket: Ticket = {
+      machine: machine.id,
+      id,
+      act: owned.moves,
+      holder: epoch,
+      revision: owned.revision,
+    };
+    const event = yield* look(id, state, ticket, spec.asks, { began, deadline }, changed);
+    if (event === undefined) return { _tag: "Late", event: "ask" };
     yield* Effect.annotateCurrentSpan({
       machine: machine.id,
       state: state._tag,
       event: event._tag,
     });
-    switch (done._tag) {
-      case "Moved":
-        return { _tag: "Moved", from: state, state: done.state, event: event._tag };
-      case "Late":
-        return { _tag: "Late", event: event._tag };
-      case "Stayed":
-        return {
-          _tag: "Stayed",
-          state,
-          event: event._tag,
-          reason: done.reason,
-          again: Duration.fromInputUnsafe(spec.asks.again),
-        };
+    const done = yield* commit(id, owned, state, event);
+    if (done._tag === "Late") return { _tag: "Late", event: event._tag };
+    if (done._tag === "Moved") {
+      return {
+        _tag: "Moved",
+        from: state,
+        state: done.next,
+        event: event._tag,
+        branch: done.branch,
+      };
     }
+    // Nothing is written for a stay, so nothing has compared the record: it does so here.
+    const seen = yield* reading(id);
+    if (Option.getOrUndefined(seen)?.write !== owned.write) {
+      return { _tag: "Late", event: event._tag };
+    }
+    return {
+      _tag: "Stayed",
+      state,
+      event: event._tag,
+      reason: done.reason,
+      branch: done.branch,
+    };
+  });
+
+  const step = Effect.fn("Machine.step")(function* (id: string) {
+    if (busy.has(id)) return yield* Effect.die(`${machine.id} ${id} is stepped twice at once`);
+    busy.add(id);
+    return yield* Effect.ensuring(
+      stepping(id),
+      Effect.sync(() => busy.delete(id)),
+    );
   });
 
   const start = Effect.fn("Machine.start")(function* (id: string, initial: object) {
-    const first: State = { ...initial, _tag: machine.table.initial };
-    if (yield* put(id, null, first)) return first;
-    const { state } = yield* current(id);
-    return state;
+    const state = yield* Effect.orDie(machine.encode({ ...initial, _tag: machine.table.initial }));
+    const next: Stored = {
+      revision: 0,
+      write: named(),
+      holder: epoch,
+      owner: self,
+      moves: 0,
+      state,
+    };
+    const landed = yield* put({ id, expected: null, next, cause: { _tag: "Started" } });
+    if (landed) mine.add(id);
+    const stored = yield* current(id);
+    return stored.state;
   });
 
   const send = Effect.fn("Machine.send")(function* (id: string, signal: State) {
     for (let tries = 0; tries < TRIES; tries++) {
       const { row, state } = yield* current(id);
-      const at = yield* Clock.currentTimeMillis;
-      const done = yield* commit(id, row.revision, state, { ...signal, at });
-      if (done._tag !== "Late") return done.state;
+      const at = yield* now;
+      // A write that may have landed wakes who waits for the record, as one that did.
+      const done = yield* Effect.onError(commit(id, row, state, { ...signal, at }), () => wake(id));
+      if (done._tag === "Stayed") return state;
+      yield* wake(id);
+      if (done._tag === "Moved") return done.next;
     }
-    return yield* stopped(id, "store", `the state changed ${TRIES} times under a signal`);
+    return yield* stopped(id, "store", `the record changed ${TRIES} times under a signal`);
   });
 
   const run = Effect.fn("Machine.run")(function* (id: string) {
     // oxlint-disable-next-line alloco/no-span-around-loop -- one lifecycle, which ends: this span is its trace.
     while (true) {
+      const changed = changeOf(id);
       const done = yield* step(id);
-      if (done._tag === "Final" || done._tag === "Waiting") return done.state;
-      if (done._tag === "Stayed") yield* Effect.sleep(done.again);
+      if (done._tag === "Final") return done.state;
+      if (done._tag === "Waiting") yield* Deferred.await(changed);
+      if (done._tag === "Early") {
+        const from = yield* now;
+        yield* Effect.raceFirst(
+          Effect.sleep(Duration.millis(done.until - from)),
+          Deferred.await(changed),
+        );
+      }
     }
   });
 
   const read = Effect.fn("Machine.read")(function* (id: string) {
     const seen = yield* reading(id);
     if (Option.isSome(seen) && !seen.value.durable) {
-      return yield* stopped(id, "unconfirmed", "the state may not survive a power cut yet");
+      return yield* stopped(id, "unconfirmed", "the record may not survive a power cut yet");
     }
     const { state } = yield* decoded(id, seen);
     return state;
   });
 
-  return { start, step, send, run, read };
-};
+  const driving: Driving<State, object, State, R> = { start, step, send, run, read };
+  return driving;
+});
 
 export const make = <M extends Machine.Untyped, const W extends Work<M, unknown, unknown>>(
   machine: M,
   options: Options<M, W>,
-): Driver<M, Outside<W>["needs"]> =>
+): Effect.Effect<Driver<M, Outside<W>["needs"]>> =>
   // oxlint-disable-next-line typescript/consistent-type-assertions -- where the states get their types back: the driver moves them by name, and what it stores and returns was built by the machine's table, which `Machine.define` typed.
   untyped(
     machine,
@@ -370,4 +601,4 @@ export const make = <M extends Machine.Untyped, const W extends Work<M, unknown,
     options.work as unknown as Readonly<
       Record<string, Handler<Outside<W>["error"], Outside<W>["needs"]>>
     >,
-  ) as unknown as Driver<M, Outside<W>["needs"]>;
+  ) as unknown as Effect.Effect<Driver<M, Outside<W>["needs"]>>;

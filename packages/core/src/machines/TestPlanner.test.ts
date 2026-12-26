@@ -33,8 +33,16 @@ const Odd = Machine.define({
 describe("TestPlanner", () => {
   it.effect("takes every branch of a sound table", () =>
     Effect.gen(function* () {
-      const sound = yield* TestPlanner.check(restore(false, true));
+      const { holds, ...sound } = yield* TestPlanner.check(restore(false, true));
       assert.deepStrictEqual(sound, { problems: [], states: 6, branches: 15 });
+      assert.deepStrictEqual(holds, {
+        Fetching: [],
+        Writing: ["touched"],
+        Looking: ["touched"],
+        Broken: ["touched"],
+        Untouched: [],
+        Restored: ["touched"],
+      });
     }),
   );
 

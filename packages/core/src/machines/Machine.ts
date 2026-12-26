@@ -27,12 +27,15 @@ export interface Question<
   readonly again: Duration.Input;
 }
 
+/** The names the driver gives: no signal and no answer may take one. */
+type Reserved = "Unknown" | "Deadline";
+
 export const question = <
   const Name extends string,
   const Answers extends Readonly<Record<string, Fields>>,
 >(
   name: Name,
-  answers: Answers & { readonly Unknown?: never },
+  answers: Answers & { readonly [N in Reserved]?: never },
   options?: { readonly within?: Duration.Input; readonly again?: Duration.Input },
 ): Question<Name, Answers> => ({
   name,
@@ -53,12 +56,24 @@ type StateSpec = {
 } & (
   | {
       readonly asks: Question;
-      /** The field with the time, in epoch milliseconds, after which `Deadline` comes instead. */
+      /**
+       * The field with the time, in epoch milliseconds, from which `Deadline` comes instead of an
+       * answer. The driver compares it with a clock that follows the wall clock when the process
+       * starts and never goes back while it runs. After a restart a stored time is early or late
+       * by as much as the wall clock was changed.
+       */
       readonly until?: string;
+      readonly waits?: never;
+      readonly final?: never;
     }
   /** Nothing happens until a signal: the text says whose. */
-  | { readonly waits: string }
-  | { readonly final: true }
+  | {
+      readonly waits: string;
+      readonly asks?: never;
+      readonly until?: never;
+      readonly final?: never;
+    }
+  | { readonly final: true; readonly asks?: never; readonly until?: never; readonly waits?: never }
 );
 
 type States = Readonly<Record<string, StateSpec>>;
@@ -77,39 +92,68 @@ interface At {
   readonly at: number;
 }
 
-type Go<S extends States, From extends keyof S, E> = {
-  readonly [T in keyof S]: { readonly to: T } & (Record<never, never> extends Data<S[T]["data"]>
+type Go<S extends States, From extends keyof S, E, To extends keyof S> = {
+  readonly [T in To]: { readonly to: T } & (Record<never, never> extends Data<S[T]["data"]>
     ? { readonly data?: (state: StateOf<S, From>, event: E & At) => Data<S[T]["data"]> }
     : { readonly data: (state: StateOf<S, From>, event: E & At) => Data<S[T]["data"]> });
-}[keyof S];
+}[To];
 
-type Leaf<S extends States, From extends keyof S, E> =
+type Leaf<S extends States, From extends keyof S, E, To extends keyof S> =
   /** Nothing changes, for the reason given. */
   | { readonly stay: string }
   /** A defect when it happens, with the reason it should not. */
   | { readonly impossible: string }
-  | (S[From] extends { readonly final: true } ? never : Go<S, From, E>);
+  | (S[From] extends { readonly final: true } ? never : Go<S, From, E, To>);
 
-type Guarded<S extends States, From extends keyof S, E> = Leaf<S, From, E> & {
+type Guarded<S extends States, From extends keyof S, E, To extends keyof S> = Leaf<
+  S,
+  From,
+  E,
+  To
+> & {
   readonly if: string;
   readonly when: (state: StateOf<S, From>, event: E & At) => boolean;
 };
 
+type Unguarded = { readonly if?: never; readonly when?: never };
+
 /** One answer, or guarded ones tried in order with a last one that always applies. */
-type Cell<S extends States, From extends keyof S, E> =
-  | Leaf<S, From, E>
-  | readonly [...ReadonlyArray<Guarded<S, From, E>>, Leaf<S, From, E>];
+type Cell<S extends States, From extends keyof S, E, To extends keyof S = keyof S> =
+  | (Leaf<S, From, E, To> & Unguarded)
+  | readonly [...ReadonlyArray<Guarded<S, From, E, To>>, Leaf<S, From, E, To> & Unguarded];
+
+/** The states that are not final. No answer is not a verdict: `Unknown` only moves to these. */
+type Open<S extends States> = {
+  readonly [K in keyof S]: S[K] extends { readonly final: true } ? never : K;
+}[keyof S];
 
 type Row<S extends States, G extends Signals, From extends keyof S> = {
   readonly [N in keyof G]: Cell<S, From, Data<G[N]>>;
 } & (S[From] extends { readonly asks: Question<string, infer A> }
   ? { readonly [N in keyof A]: Cell<S, From, Data<A[N]>> } & {
-      readonly Unknown: Cell<S, From, { readonly why: string }>;
+      readonly Unknown: Cell<S, From, { readonly why: string }, Open<S>>;
+    } & {
+      readonly [N in keyof A & keyof G & string as `${N} is a signal and an answer`]: never;
     }
   : unknown) &
   (S[From] extends { readonly until: string }
     ? { readonly Deadline: Cell<S, From, unknown> }
     : unknown);
+
+/** The fields of a state that hold a time. */
+type Times<F extends Fields> = {
+  readonly [K in keyof F]: Data<F> extends { readonly [N in K]: number } ? K : never;
+}[keyof F];
+
+/** What the shape of `S` and `G` cannot say on its own: an error names the field to fix. */
+type Sound<S extends States, G extends Signals> = {
+  readonly states: {
+    readonly [K in keyof S]: S[K] extends { readonly until: string }
+      ? { readonly until: Times<S[K]["data"]> }
+      : unknown;
+  };
+  readonly signals: G & { readonly [N in Reserved]?: never };
+};
 
 export interface Spec<S extends States, G extends Signals, I extends keyof S & string> {
   readonly id: string;
@@ -146,15 +190,10 @@ export interface Happened extends Tagged {
   readonly at: number;
 }
 
-/** `branch`: which answer of the cell applied, counted from 0. */
+/** `branch`: which answer of the cell applied, as `describe` names it. */
 export type Planned =
-  | {
-      readonly _tag: "Moved";
-      readonly next: Tagged;
-      readonly branch: number;
-      readonly if: string | null;
-    }
-  | { readonly _tag: "Stayed"; readonly reason: string; readonly branch: number };
+  | { readonly _tag: "Moved"; readonly next: Tagged; readonly branch: string }
+  | { readonly _tag: "Stayed"; readonly reason: string; readonly branch: string };
 
 interface Branch {
   readonly if?: string;
@@ -212,7 +251,7 @@ const branchesOf = (cell: Branch | ReadonlyArray<Branch>) => (isList(cell) ? cel
 
 /** The answers of a question carry its name: two states may ask questions with a `Ready`. */
 export const eventName = (state: StateSpec | undefined, key: string, signals: Signals) =>
-  state !== undefined && "asks" in state && !(key in signals) && key !== "Deadline"
+  state?.asks !== undefined && !(key in signals) && key !== "Deadline"
     ? `${state.asks.name}.${key}`
     : key;
 
@@ -223,7 +262,7 @@ const eventsOf = (table: Table) => {
   const events: Record<string, Fields> = {};
   for (const [name, fields] of Object.entries(table.signals)) events[name] = { ...fields, at };
   for (const state of Object.values(table.states)) {
-    if (!("asks" in state)) continue;
+    if (state.asks === undefined) continue;
     if (state.until !== undefined) events["Deadline"] = { at };
     const answers = { ...state.asks.answers, Unknown: { why: Schema.String } };
     for (const [name, fields] of Object.entries(answers)) {
@@ -233,8 +272,69 @@ const eventsOf = (table: Table) => {
   return events;
 };
 
+/** The events the row of `state` must answer. */
+const keysOf = (state: StateSpec, signals: Signals) => [
+  ...Object.keys(signals),
+  ...(state.asks === undefined ? [] : [...Object.keys(state.asks.answers), "Unknown"]),
+  ...(state.until === undefined ? [] : ["Deadline"]),
+];
+
+const wrongCell = (table: Table, from: string, key: string) => {
+  const cell = table.on[from]?.[key];
+  if (cell === undefined) return ["has no cell"];
+  const branches = branchesOf(cell);
+  return branches.flatMap((branch, index) => {
+    const last = index === branches.length - 1;
+    const target = branch.to === undefined ? undefined : table.states[branch.to];
+    return [
+      ...((branch.when === undefined) === last ? [] : ["needs guards on all but its last branch"]),
+      ...(branch.to !== undefined && target === undefined ? [`moves to ${branch.to}`] : []),
+      ...(branch.to !== undefined && table.states[from]?.final === true
+        ? ["moves out of a final state"]
+        : []),
+      ...(key === "Unknown" && target?.final === true
+        ? [`takes no answer for a verdict: it moves to the final ${branch.to}`]
+        : []),
+    ];
+  });
+};
+
+/** What the types of `define` refuse, for a table that got past them. */
+const wrong = (table: Table) => {
+  const reserved = [
+    ...Object.keys(table.signals),
+    ...Object.values(table.states).flatMap((state) => Object.keys(state.asks?.answers ?? {})),
+  ].filter((name) => name === "Unknown" || name === "Deadline");
+  const states = Object.entries(table.states).flatMap(([name, state]) => {
+    const kinds = [state.asks, state.waits, state.final].filter((kind) => kind !== undefined);
+    const keys = keysOf(state, table.signals);
+    return [
+      ...(kinds.length === 1 ? [] : ["asks, waits or is final: exactly one of them"]),
+      ...(state.until === undefined || state.until in state.data
+        ? []
+        : [`has no field ${state.until} for its deadline`]),
+      ...keys
+        .filter((key, index) => keys.indexOf(key) !== index)
+        .map((key) => `has ${key} as a signal and as an answer`),
+      ...keys.flatMap((key) => wrongCell(table, name, key).map((why) => `on ${key} ${why}`)),
+    ].map((why) => `${name} ${why}`);
+  });
+  return [
+    ...reserved.map((name) => `${name} is a name of the driver`),
+    ...(table.initial in table.states ? [] : [`${table.initial} is not a state`]),
+    ...states,
+  ];
+};
+
+/** The name of one branch of a cell, the same for `plan` and `describe`. */
+const branchName = (from: string, event: string, index: number) => `${from}/${event}/${index}`;
+
 const build = (table: Table): Untyped => {
   const { id, states, on } = table;
+  const problems = wrong(table);
+  if (problems.length > 0) {
+    throw new Error(`The table of ${id} is wrong. ${problems.join(". ")}.`);
+  }
   const State = Schema.toCodecJson(
     Schema.Union(
       Object.entries(states).map(([name, state]) => Schema.TaggedStruct(name, state.data)),
@@ -249,14 +349,18 @@ const build = (table: Table): Untyped => {
     if (cell === undefined) return yield* defect("table", "the state has no cell for this event");
     const branches = branchesOf(cell);
     const index = branches.findIndex((each) => each.when?.(state, event) ?? true);
-    const branch = branches[index];
-    if (branch === undefined) return yield* defect("table", "no branch applies");
-    if (branch.impossible !== undefined) return yield* defect("impossible", branch.impossible);
-    const { to } = branch;
-    if (to === undefined)
-      return { _tag: "Stayed" as const, reason: branch.stay ?? "", branch: index };
+    const found = branches[index];
+    if (found === undefined) return yield* defect("table", "no branch applies");
+    if (found.impossible !== undefined) return yield* defect("impossible", found.impossible);
+    const branch = branchName(
+      state._tag,
+      eventName(states[state._tag], event._tag, table.signals),
+      index,
+    );
+    const { to } = found;
+    if (to === undefined) return { _tag: "Stayed" as const, reason: found.stay ?? "", branch };
     // What storage does to a state: the move must give what the state it enters holds.
-    const next = yield* encode({ ...branch.data?.(state, event), _tag: to }).pipe(
+    const next = yield* encode({ ...found.data?.(state, event), _tag: to }).pipe(
       Effect.flatMap(decode),
       Effect.catch((error) =>
         defect("table", `the move to ${to} builds data that state refuses: ${error.message}`),
@@ -267,26 +371,30 @@ const build = (table: Table): Untyped => {
         return yield* defect("table", `the move to ${to} loses the fact ${name}`);
       }
     }
-    return { _tag: "Moved" as const, next, branch: index, if: branch.if ?? null };
+    return { _tag: "Moved" as const, next, branch };
   });
   return { id, table, events: eventsOf(table), decode, encode, plan };
 };
 
+/** Throws when the table is wrong in a way its types did not catch. */
 export const define = <
   const S extends States,
   const G extends Signals,
   const I extends keyof S & string,
 >(
-  spec: Spec<S, G, I>,
+  spec: Spec<S, G, I> & Sound<S, G>,
 ): Machine<S, G, I> =>
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the one place a table typed by its states becomes one read by name: the types above hold for whoever wrote it, and nothing below needs them.
   build(spec as unknown as Table);
+
+const kindOf = (state: StateSpec) =>
+  state.asks !== undefined ? "asks" : state.waits !== undefined ? "waits" : "final";
 
 /** A machine as plain data, for a tool that draws it. */
 export const describe = ({ table }: Untyped) => {
   const questions = new Map<string, Question>();
   for (const state of Object.values(table.states)) {
-    if ("asks" in state) questions.set(state.asks.name, state.asks);
+    if (state.asks !== undefined) questions.set(state.asks.name, state.asks);
   }
   return {
     id: table.id,
@@ -301,23 +409,25 @@ export const describe = ({ table }: Untyped) => {
       name,
       about: state.about,
       data: Object.keys(state.data),
-      kind: "asks" in state ? "asks" : "waits" in state ? "waits" : "final",
-      asks: "asks" in state ? state.asks.name : null,
-      waits: "waits" in state ? state.waits : null,
-      until: "asks" in state ? (state.until ?? null) : null,
+      kind: kindOf(state),
+      asks: state.asks?.name ?? null,
+      waits: state.waits ?? null,
+      until: state.until ?? null,
     })),
     transitions: Object.entries(table.states).flatMap(([from, state]) =>
-      Object.entries(table.on[from] ?? {}).flatMap(([key, cell]) =>
-        branchesOf(cell).map((branch) => ({
+      Object.entries(table.on[from] ?? {}).flatMap(([key, cell]) => {
+        const event = eventName(state, key, table.signals);
+        return branchesOf(cell).map((branch, index) => ({
+          id: branchName(from, event, index),
           from,
-          event: eventName(state, key, table.signals),
+          event,
           if: branch.if ?? null,
           kind:
             branch.to !== undefined ? "move" : branch.stay !== undefined ? "stay" : "impossible",
           to: branch.to ?? null,
           reason: branch.stay ?? branch.impossible ?? null,
-        })),
-      ),
+        }));
+      }),
     ),
   };
 };

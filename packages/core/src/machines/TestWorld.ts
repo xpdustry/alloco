@@ -1,11 +1,12 @@
 /**
- * Runs a machine's real driver and handlers against an outside that misbehaves. Every call to the
- * outside, every ask and every write of the state is a point where the adversary may choose
- * something else than "ok". `explore` runs every schedule with at most `faults` such choices,
- * checks what must hold after each call and step, and that the machine settles once the
- * adversary has stopped.
+ * Runs a machine's real driver and handlers against an outside that misbehaves, from no record at
+ * all. Every call to the outside, every ask and every write of the record is a point where the
+ * adversary may choose something else than "ok". `explore` runs every schedule with at most
+ * `faults` such choices, checks what must hold after each call and step, and that the machine
+ * settles once the adversary has stopped.
  */
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -25,7 +26,8 @@ export class Lost extends Schema.TaggedError<Lost>()("Lost", { call: Schema.Stri
 export interface Adversary<M extends Machine.Untyped> {
   /**
    * A fake calls this around everything it does for a handler. The adversary may lose the call
-   * before or after it applies, end the process right after it, or let the outside move first.
+   * before or after it applies, apply it later, end the process right after it, or let the
+   * outside move first.
    */
   readonly call: <A, E, R>(
     name: string,
@@ -42,7 +44,12 @@ export interface World<M extends Machine.Untyped, E, R> {
   readonly work: Driver.Work<M, E, R>;
   /** What the outside does on its own, before any call or sync of the state. */
   readonly chaos?: Readonly<Record<string, Effect.Effect<void>>>;
-  /** What must hold while `state` is stored: a text when it does not. After every call and step. */
+  /** What a person or the outside may send at any time, also while a question is out. */
+  readonly signals?: ReadonlyArray<Machine.Signal<M>>;
+  /**
+   * What must hold while `state` is stored: a text when it does not. After every call and step.
+   * The first text ends the run, also when a handler repairs what it saw.
+   */
   readonly check: (state: Machine.State<M>) => string | undefined;
   /** What a crash of the process takes with it, such as its locks. */
   readonly crashed?: Effect.Effect<void>;
@@ -63,14 +70,18 @@ interface Options<M extends Machine.Untyped, E, R> {
   readonly world: (adversary: Adversary<M>) => Effect.Effect<World<M, E, R>>;
   /** How many times the adversary may choose something else than "ok" in one run. */
   readonly faults: number;
-  /** Why two drivers never step the same machine at once. Without it, a second one may step in. */
+  /**
+   * Why no second driver ever steps the machine. Without it, one of the same epoch or of a
+   * higher one may take the record while a question is out.
+   */
   readonly exclusive?: string;
   readonly maxSteps?: number;
 }
 
 const ID = "it";
-const CALL = ["ok", "lose-before", "lose-after", "crash", "power-cut"];
+const CALL = ["ok", "lose-before", "lose-after", "late", "crash", "power-cut"];
 const ASK = ["ok", "answer-lost", "crash", "twice"];
+const RIVALS = ["equal-holder", "higher-holder"];
 
 const tagOf = (state: unknown) =>
   typeof state === "object" && state !== null && "_tag" in state ? String(state._tag) : "nothing";
@@ -79,10 +90,7 @@ const tagOf = (state: unknown) =>
 const shown = (choices: ReadonlyArray<Choice>) =>
   `[${choices.map(({ at, pick }) => `{ at: ${at}, pick: "${pick}" }`).join(", ")}]`;
 
-const broke = (why: string, trace: ReadonlyArray<string>, choices: ReadonlyArray<Choice>) =>
-  Effect.die(
-    new Error(`${why}\nreplay: ${shown(choices)}\n${trace.map((line) => `  ${line}`).join("\n")}`),
-  );
+type Stepper<R> = Effect.Success<ReturnType<typeof Driver.untyped<unknown, R>>>;
 
 /** What one run has seen and chosen so far. */
 interface Run<M extends Machine.Untyped> {
@@ -94,6 +102,10 @@ interface Run<M extends Machine.Untyped> {
   visible: Driver.Stored | undefined;
   synced: Driver.Stored | undefined;
   state: Machine.State<M> | undefined;
+  /** The first thing that did not hold. It is kept here, where no handler can catch it. */
+  wrong: string | undefined;
+  /** Calls that did not answer and have not applied yet. */
+  late: Array<{ readonly name: string; readonly land: Effect.Effect<void> }>;
   /** The process has ended: nothing it still does reaches the outside. */
   dead: boolean;
   /** A second driver is stepping: it gets no third. */
@@ -118,8 +130,9 @@ const crash = (run: Run<Machine.Untyped>) =>
   });
 
 interface Outside {
-  readonly chaos: () => Readonly<Record<string, Effect.Effect<void>>>;
-  /** Dies when what must hold does not. */
+  /** What the outside may do on its own, signals among it. */
+  readonly moves: () => Readonly<Record<string, Effect.Effect<void>>>;
+  /** Notes what does not hold. */
   readonly verify: (after: string) => Effect.Effect<void>;
   /** Shows `row` to readers. */
   readonly show: (row: Driver.Stored | undefined) => Effect.Effect<void>;
@@ -128,13 +141,27 @@ interface Outside {
 
 /** The points of the outside: every call a fake makes, and what happens after the machine settled. */
 const adversary = <M extends Machine.Untyped>(run: Run<M>, outside: Outside) => {
-  const moves = () => Object.keys(outside.chaos());
-  const move = (name: string) =>
-    Effect.andThen(outside.chaos()[name] ?? Effect.void, outside.verify(name));
+  const landing = (name: string) => `land ${name}`;
+  const moves = () => [
+    ...Object.keys(outside.moves()),
+    ...run.late.map(({ name }) => landing(name)),
+  ];
+  const move = (chosen: string) =>
+    Effect.suspend(() => {
+      const at = run.late.findIndex(({ name }) => landing(name) === chosen);
+      const [late] = at === -1 ? [] : run.late.splice(at, 1);
+      return Effect.andThen(
+        late?.land ?? outside.moves()[chosen] ?? Effect.void,
+        outside.verify(chosen),
+      );
+    });
   /** Takes back what was written without a sync that succeeded, and ends everything that ran. */
-  const powerCut = Effect.suspend(() =>
-    outside.show(run.synced).pipe(Effect.andThen(outside.powerCut()), Effect.andThen(crash(run))),
-  );
+  const powerCut = Effect.suspend(() => {
+    run.late.length = 0;
+    return outside
+      .show(run.synced)
+      .pipe(Effect.andThen(outside.powerCut()), Effect.andThen(crash(run)));
+  });
   const call = <A, E, R>(
     name: string,
     apply: Effect.Effect<A, E, R>,
@@ -147,6 +174,11 @@ const adversary = <M extends Machine.Untyped>(run: Run<M>, outside: Outside) => 
       const picked: Readonly<Record<string, Effect.Effect<A, E | Lost, R>>> = {
         "lose-before": lost,
         "lose-after": Effect.andThen(applied, lost),
+        // The caller has given up on it by the time it applies.
+        late: Effect.flatMap(Effect.context<R>(), (context) => {
+          run.late.push({ name, land: Effect.ignore(Effect.provide(applied, context)) });
+          return lost;
+        }),
         crash: Effect.andThen(applied, crash(run)),
         "power-cut": Effect.andThen(applied, powerCut),
       };
@@ -171,60 +203,68 @@ const storageOf = (
   run: Run<Machine.Untyped>,
   show: Outside["show"],
   sync: Effect.Effect<void>,
-): Driver.Storage<Lost> => ({
-  read: () =>
-    Effect.suspend(() =>
-      pick(run, "store.read", ["ok", "lose"]) === "ok"
-        ? Effect.succeed(
-            Option.map(Option.fromNullishOr(run.visible), (row) => ({
-              ...row,
-              durable: run.quiet || row === run.synced,
-            })),
-          )
-        : Effect.fail(Lost.make({ call: "store.read" })),
-    ),
-  write: (_, expected, next) =>
+): Driver.Storage<Lost> => {
+  const write = (expected: string | null, next: Driver.Stored) =>
     Effect.suspend(() => {
+      if (run.dead) return Effect.interrupt;
       const lost = Effect.fail(Lost.make({ call: "store.write" }));
       const chosen = pick(run, "store.write", ["ok", "lose-before", "lose-after", "sync-failed"]);
       if (chosen === "lose-before") return lost;
-      if ((run.visible?.revision ?? null) !== expected) return Effect.succeed(false);
+      if ((run.visible?.write ?? null) !== expected) return Effect.succeed(false);
       // A sync that failed leaves the write visible. No later sync brings it back.
       if (chosen === "sync-failed") return Effect.andThen(show(next), lost);
       return show(next).pipe(
         Effect.andThen(sync),
         Effect.andThen(chosen === "ok" ? Effect.succeed(true) : lost),
       );
-    }),
-});
+    });
+  return {
+    read: () =>
+      Effect.suspend(() => {
+        // A handler that ended with its process is no answer to act on: the driver ends here.
+        if (run.dead) return Effect.interrupt;
+        return pick(run, "store.read", ["ok", "lose"]) === "ok"
+          ? Effect.succeed(
+              Option.map(Option.fromNullishOr(run.visible), (row) => ({
+                ...row,
+                durable: run.quiet || row === run.synced,
+              })),
+            )
+          : Effect.fail(Lost.make({ call: "store.read" }));
+      }),
+    apply: ({ expected, next }) => write(expected, next),
+    confirm: (_, record) => write(record.write, { ...record }),
+  };
+};
 
-/** A handler behind the adversary: its answer may be lost, it may run twice, or beside another driver. */
+/** A handler behind the adversary: its answer may be lost, it may run twice, or another driver may take the record first. */
 const asking =
   <E, R>(
     run: Run<Machine.Untyped>,
     name: string,
     handler: Driver.Handler<E, R>,
-    other: Effect.Effect<void, never, R> | undefined,
+    rival: ((which: string) => Effect.Effect<void, never, R>) | undefined,
   ): Driver.Handler<E | Lost, R> =>
   (state, ticket) =>
     Effect.suspend(() => {
       const once = handler(state, ticket);
-      const others = other === undefined || run.nested ? [] : ["other-driver"];
-      switch (pick(run, `ask ${name}`, [...ASK, ...others])) {
+      const rivals = rival === undefined || run.nested ? [] : RIVALS;
+      const chosen = pick(run, `ask ${name}`, [...ASK, ...rivals]);
+      switch (chosen) {
         case "answer-lost":
           return Effect.andThen(once, Effect.fail(Lost.make({ call: `ask ${name}` })));
         case "crash":
           return Effect.andThen(once, crash(run));
         case "twice":
           return Effect.andThen(once, handler(state, ticket));
-        case "other-driver":
+        case "ok":
+          return once;
+        default:
           run.nested = true;
-          return (other ?? Effect.void).pipe(
+          return (rival?.(chosen) ?? Effect.void).pipe(
             Effect.tap(() => Effect.sync(() => (run.nested = false))),
             Effect.andThen(once),
           );
-        default:
-          return once;
       }
     });
 
@@ -241,26 +281,38 @@ export const replay = Effect.fn("TestWorld.replay")(function* <M extends Machine
     visible: undefined,
     synced: undefined,
     state: undefined,
+    wrong: undefined,
+    late: [],
     dead: false,
     nested: false,
     quiet: false,
   };
-  const broken = (why: string) => broke(why, run.trace, choices);
+  const broken = (why: string) =>
+    Effect.die(
+      new Error(
+        `${why}\nreplay: ${shown(choices)}\n${run.trace.map((line) => `  ${line}`).join("\n")}`,
+      ),
+    );
   const show: Outside["show"] = Effect.fnUntraced(function* (row) {
     run.visible = row;
     run.quiet = true;
-    run.state = row === undefined ? undefined : yield* Effect.orDie(typed.read(ID));
+    run.state = row === undefined ? undefined : yield* Effect.orDie(reader.read(ID));
     run.quiet = false;
   });
   const verify = (after: string) =>
-    Effect.suspend(() => {
+    Effect.sync(() => {
       const wrong = run.state === undefined ? undefined : world.check(run.state);
-      return wrong === undefined
-        ? Effect.void
-        : broken(`${wrong}, after ${after} in ${tagOf(run.state)}`);
+      if (wrong !== undefined) run.wrong ??= `${wrong}, after ${after} in ${tagOf(run.state)}`;
     });
+  const sent = (signal: Machine.Tagged) =>
+    Effect.suspend(() => Effect.asVoid(Effect.exit(drivers.now.send(ID, signal))));
   const { call, sync, afterwards } = adversary(run, {
-    chaos: () => world.chaos ?? {},
+    moves: () => ({
+      ...world.chaos,
+      ...Object.fromEntries(
+        (world.signals ?? []).map((signal) => [`send ${signal._tag}`, sent(signal)]),
+      ),
+    }),
     verify,
     show,
     powerCut: () => world.powerCut ?? Effect.void,
@@ -274,70 +326,92 @@ export const replay = Effect.fn("TestWorld.replay")(function* <M extends Machine
     peek: () => run.state,
   });
   const held = Driver.store(storageOf(run, show, sync));
-  /** Reads and signals with their types. It never steps: the handlers below do. */
-  const typed: Driver.Driver<M, unknown> = Driver.make(machine, {
+  /** Decodes what is stored, for the checks. It reads whoever owns the record, and never steps. */
+  const reader: Driver.Driver<M, unknown> = yield* Driver.make(machine, {
     store: held,
-    holder: 1,
+    holder: Number.MAX_SAFE_INTEGER,
     work: world.work,
   });
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the handlers of the world by the name of their state, to put each behind the adversary: `World` has checked what they take and give.
   const handlers = world.work as unknown as Readonly<Record<string, Driver.Handler<E, R>>>;
-  const second = Effect.suspend(() => Effect.asVoid(Effect.exit(driver.step(ID))));
-  const driver: ReturnType<typeof Driver.untyped<E | Lost, R>> = Driver.untyped(
-    machine,
-    held,
-    1,
-    Object.fromEntries(
-      Object.entries(handlers).map(([name, handler]) => [
-        name,
-        asking(run, name, handler, options.exclusive === undefined ? second : undefined),
-      ]),
-    ),
-  );
-
-  const first = yield* Effect.orDie(
-    machine.encode({ ...world.initial, _tag: machine.table.initial }),
-  );
-  yield* show({ revision: 0, holder: 1, state: first });
-  run.synced = run.visible;
-  yield* verify("the start");
+  /** A driver as a process makes it when it starts: nothing of the one before is left in it. */
+  const drive = (epoch: number): Effect.Effect<Stepper<R>> =>
+    Driver.untyped(
+      machine,
+      held,
+      epoch,
+      Object.fromEntries(
+        Object.entries(handlers).map(([name, handler]) => [
+          name,
+          asking(run, name, handler, options.exclusive === undefined ? rival : undefined),
+        ]),
+      ),
+    );
+  /** Another driver takes the record and steps once. The one that was stepping finds out later. */
+  const rival = Effect.fnUntraced(function* (which: string) {
+    drivers.epoch += which === "higher-holder" ? 1 : 0;
+    drivers.next = yield* drive(drivers.epoch);
+    yield* Effect.exit(drivers.next.step(ID));
+  });
+  const drivers: { epoch: number; now: Stepper<R>; next: Stepper<R> | undefined } = {
+    epoch: 1,
+    now: yield* drive(1),
+    next: undefined,
+  };
 
   /** What a step leaves to do: `true` once the machine has settled. */
   const after = Effect.fnUntraced(function* (
     exit: Exit.Exit<Driver.Step<Machine.Tagged>, Driver.Stopped>,
   ) {
+    if (run.wrong !== undefined) return yield* broken(run.wrong);
     if (run.dead) {
       run.dead = false;
       run.trace.push("the process starts again");
+      drivers.now = yield* drive(drivers.epoch);
+      drivers.next = undefined;
       yield* world.crashed ?? Effect.void;
       yield* verify("the crash");
       return false;
     }
     if (Exit.isFailure(exit)) {
-      const stopped = Cause.findErrorOption(exit.cause);
-      if (Option.isSome(stopped) && stopped.value.reason === "store") return false;
-      return yield* broken(Cause.pretty(exit.cause));
+      const reason = Option.getOrUndefined(Cause.findErrorOption(exit.cause))?.reason;
+      if (reason === "superseded" && drivers.next !== undefined) {
+        run.trace.push("the driver that took the record goes on");
+        drivers.now = drivers.next;
+        drivers.next = undefined;
+        return false;
+      }
+      return reason === "store" ? false : yield* broken(Cause.pretty(exit.cause));
     }
     const done = exit.value;
     run.trace.push(done._tag === "Late" ? `late ${done.event}` : `${done._tag} ${done.state._tag}`);
     yield* verify("a step");
-    if (done._tag === "Stayed") yield* TestClock.adjust(done.again);
+    if (done._tag === "Early") {
+      const now = yield* Clock.currentTimeMillis;
+      yield* TestClock.adjust(done.until - now);
+    }
     if (done._tag !== "Final" && done._tag !== "Waiting") return false;
     const state = run.state;
     if (state === undefined) return yield* broken("the state is gone");
     const signal = done._tag === "Waiting" ? world.nudge?.(state) : undefined;
     if (signal !== undefined) {
       run.trace.push(`nudge ${tagOf(signal)}`);
-      yield* Effect.exit(typed.send(ID, signal));
+      yield* sent(signal);
       return false;
     }
     yield* afterwards;
-    const wrong = world.settled?.(state);
+    const wrong = run.wrong ?? (run.state === undefined ? undefined : world.settled?.(run.state));
     return wrong === undefined ? true : yield* broken(wrong);
   });
 
   for (let steps = 0; steps < (options.maxSteps ?? 200); steps++) {
-    const exit = yield* Effect.exit(driver.step(ID));
+    const driver = drivers.now;
+    // The record is made by the driver, through the same storage: a start can go wrong as a step can.
+    const exit = yield* Effect.exit(
+      run.visible === undefined
+        ? Effect.andThen(driver.start(ID, world.initial), driver.step(ID))
+        : driver.step(ID),
+    );
     if (yield* after(exit)) return run.points;
   }
   return yield* broken("the machine did not settle");
