@@ -68,6 +68,32 @@ test("gives Escape to a filter, then a dialog or menu, then Settings", async ({ 
   await expect(page).toHaveURL(/\/servers\//u);
 });
 
+test("gives Escape to a popover or a tooltip over Settings before Settings @firefox", async ({
+  page,
+  node,
+}) => {
+  await page.goto(`${node.orgPath}/budget`);
+  await expect(rail(page)).toBeVisible();
+  const opened = page.locator('[style*="--transform-origin"] > [data-open]');
+  await page.getByRole("button", { name: "View CPU allocations" }).click();
+  await expect(opened).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(opened).toHaveCount(0);
+  await expect(page).toHaveURL(/\/budget$/u);
+  await expect(rail(page)).toBeVisible();
+  await page
+    .getByRole("button", { name: /^Release port/u })
+    .first()
+    .hover();
+  await expect(opened).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(opened).toHaveCount(0);
+  await expect(page).toHaveURL(/\/budget$/u);
+  await expect(rail(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(rail(page)).toBeHidden();
+});
+
 test("asks before Escape drops unsaved settings", async ({ page, node }) => {
   await page.goto(node.paperPath);
   await entry(page).click();

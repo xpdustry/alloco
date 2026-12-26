@@ -532,3 +532,26 @@ test("restores the script box when a form edit is refused for size", async ({ pa
     await node.call("DELETE", `/v1/recipes/${made.id}`);
   }
 });
+
+test("gives Escape to a tooltip over a revision before the revision @mobile @firefox", async ({
+  page,
+  node,
+}) => {
+  const { recipe } = await node.call<{
+    recipe: { latestRevision: { id: string; number: number } };
+  }>("GET", `/v1/recipes/${node.recipe}`);
+  const { id, number } = recipe.latestRevision;
+  await page.goto(`/node/recipes/${node.recipe}?tab=revisions&revision=${id}`);
+  const revision = page.getByRole("region", { name: new RegExp(`^Revision #${number}`, "u") });
+  await expect(revision).toBeVisible();
+  const opened = page.locator('[style*="--transform-origin"] > [data-open]');
+  // A tooltip opens for keyboard focus.
+  await page.keyboard.press("Shift");
+  await revision.locator("[data-tooltip-trigger]").first().focus();
+  await expect(opened).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(opened).toHaveCount(0);
+  await expect(revision).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(revision).toBeHidden();
+});

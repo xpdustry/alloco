@@ -29,6 +29,7 @@ import {
   ResolveLink,
 } from "../api/sharedQueries.ts";
 import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
+import { EscapeLayers } from "../browser/escapeLayers.ts";
 import { KeepChoice, ReadChoice } from "../browser/localChoices.ts";
 import { ExpandAddress, GoTo, LeaveSettings, Place } from "../navigation/Navigation.ts";
 import {
@@ -336,6 +337,7 @@ const ShellNoDeps = Html.component({
                   "relative flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-background desk:peer-data-[variant=inset]:m-2 desk:peer-data-[variant=inset]:ml-0 desk:peer-data-[variant=inset]:rounded-xl desk:peer-data-[variant=inset]:shadow-sm desk:peer-data-[variant=inset]:ring-1 desk:peer-data-[variant=inset]:ring-foreground/6 desk:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2",
                 )
                 .attr("data-slot", "sidebar-inset")
+                .onMount(EscapeLayers({}))
                 .children(
                   me.viewing === null ? null : ViewAsBanner(h, { key: "view-as" }),
                   me.viewing === null && me.node.includes("node.settings")
