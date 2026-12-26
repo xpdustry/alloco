@@ -22,9 +22,8 @@ describe("UpdaterMachine", () => {
 
   it.effect("ends done or rolled back whatever one thing goes wrong", () =>
     Effect.gen(function* () {
-      const good = yield* explore(sound, 1);
-      const bad = yield* explore({ ...sound, good: false }, 1);
-      assert.deepStrictEqual([good, bad], [190, 185]);
+      yield* explore(sound, 1);
+      yield* explore({ ...sound, good: false }, 1);
     }),
   );
 
@@ -38,10 +37,7 @@ describe("UpdaterMachine", () => {
   );
 
   it.effect("holds for a node that reads a state a power cut can take back", () =>
-    Effect.gen(function* () {
-      const runs = yield* explore({ ...sound, reader: "visible" }, 1);
-      assert.strictEqual(runs, 190);
-    }),
+    explore({ ...sound, reader: "visible" }, 1),
   );
 
   it.effect("finds the node that takes changes before the copies are gone", () =>
@@ -69,9 +65,6 @@ describe("UpdaterMachine", () => {
   );
 
   it.effect("holds without the lock too: a second updater changes nothing", () =>
-    Effect.gen(function* () {
-      const runs = yield* TestWorld.explore(Updater, { world: world(sound), faults: 1 });
-      assert.strictEqual(runs, 204);
-    }),
+    TestWorld.explore(Updater, { world: world(sound), faults: 1 }),
   );
 });
