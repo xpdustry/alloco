@@ -123,7 +123,7 @@ export const GitBuildStep = Html.component({
                   problem,
                 },
                 onEmit: {
-                  Edited: (edited) => GitBuildMessage.EditedSource({ ready: edited.ready }),
+                  Edited: ({ build }) => GitBuildMessage.EditedSource({ ready: build !== null }),
                   Submitted: (submitted) =>
                     GitBuildMessage.SubmittedSource({ build: submitted.build }),
                 },

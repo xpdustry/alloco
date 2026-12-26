@@ -5,7 +5,7 @@ import { pluralOf, readVerb, times, type Plural, type Reading } from "./historyW
 
 type Entry = History.HistoryEntry;
 const ms = (at: DateTime.Utc) => DateTime.toEpochMillis(at);
-type Action = "restart" | "setup" | "redeploy" | "backup" | "restore" | "export";
+type Action = "restart" | "setup" | "deploy" | "backup" | "restore" | "export";
 export type EventRow = Entry & {
   readonly summary?: Action;
   readonly failure?: Entry;
@@ -42,7 +42,7 @@ const requested = (previous: EventRow, start: Entry): Action | undefined => {
     return "restart";
   if (start.actor !== "system" || start.operationId === null) return undefined;
   if (previous.verb === "unit.created") return "setup";
-  if (previous.verb === "unit.redeploy") return "redeploy";
+  if (previous.verb === "unit.deploy") return "deploy";
   if (previous.verb === "unit.stop") return resumedAfter(previous.detail["reason"]);
   return undefined;
 };
@@ -59,10 +59,7 @@ const mergeOlder = (older: Entry, newer: EventRow): EventRow | undefined => {
     return { ...older, failure: newer };
   }
   if (newer.verb !== "unit.start") return undefined;
-  if (
-    newer.summary !== undefined &&
-    !(newer.summary === "restart" && older.verb === "unit.redeploy")
-  )
+  if (newer.summary !== undefined && !(newer.summary === "restart" && older.verb === "unit.deploy"))
     return undefined;
   const summary = requested(older, newer);
   if (summary === undefined) return undefined;
@@ -118,7 +115,7 @@ const SUMMARY_PLURALS: Readonly<Record<Action, Plural | null>> = {
     after: "",
   })),
   setup: null,
-  redeploy: null,
+  deploy: null,
   backup: null,
   restore: null,
   export: null,
@@ -236,7 +233,7 @@ export const readingOf = (entry: EventRow): Reading => {
         beforeLocal: "Created,",
         after: "but startup failed",
       };
-    if (entry.summary === "redeploy") return { ...reading, after: "after redeploy" };
+    if (entry.summary === "deploy") return { ...reading, after: "after a deploy" };
     if (entry.summary === "restart") return { ...reading, before: "Failed to restart" };
     return reading;
   }
@@ -259,8 +256,8 @@ export const readingOf = (entry: EventRow): Reading => {
         tone: "up",
         note: null,
       };
-    case "redeploy":
-      return readVerb("unit.redeploy", entry.detail);
+    case "deploy":
+      return readVerb("unit.deploy", entry.detail);
     case "backup":
     case "restore":
     case "export":

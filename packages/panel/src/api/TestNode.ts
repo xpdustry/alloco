@@ -51,6 +51,8 @@ export class TestNode extends Context.Service<
     readonly cutEvents: Effect.Effect<void>;
     readonly changedOnNode: (kind: Events.ResourceKind) => Effect.Effect<void>;
     readonly asked: Effect.Effect<ReadonlyArray<string>>;
+    /** What was sent with each request of this name. */
+    readonly bodiesOf: (request: string) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("panel/TestNode") {
   static readonly layer = Layer.unwrap(
@@ -60,6 +62,7 @@ export class TestNode extends Context.Service<
       const events = yield* PubSub.unbounded<string | null>();
       const replies = yield* Ref.make<Readonly<Record<string, Answer>>>({});
       const asked = yield* Ref.make<ReadonlyArray<string>>([]);
+      const bodies = yield* Ref.make<ReadonlyArray<readonly [asks: string, body: string]>>([]);
 
       const rename = Effect.fn("TestNode.rename")(function* (name: string) {
         const { unit, seq } = yield* Ref.updateAndGet(node, (held) => ({
@@ -132,6 +135,11 @@ export class TestNode extends Context.Service<
       ) {
         const asks = `${request.method} ${path}`;
         yield* Ref.update(asked, (before) => [...before, asks]);
+        const { body: sent } = request;
+        if (sent._tag === "Uint8Array") {
+          const body = new TextDecoder().decode(sent.body);
+          yield* Ref.update(bodies, (before) => [...before, [asks, body] as const]);
+        }
         const reply = (yield* Ref.get(replies))[asks];
         if (reply !== undefined) {
           const { status, body } = yield* typeof reply === "function" ? reply(searchParams) : reply;
@@ -165,6 +173,10 @@ export class TestNode extends Context.Service<
           cutEvents: Effect.asVoid(PubSub.publish(events, null)),
           changedOnNode: (kind) => Effect.orDie(changedOnNode(kind)),
           asked: Ref.get(asked),
+          bodiesOf: (name) =>
+            Effect.map(Ref.get(bodies), (all) =>
+              all.flatMap(([asks, body]) => (asks === name ? [body] : [])),
+            ),
         }),
       );
     }),

@@ -1,8 +1,10 @@
 import { OperationSteps, type Runtime } from "@alloco/contract";
 
+const QUEUED = "Queued";
 const BUILDING = "Building";
 
 const STAGES: Readonly<Record<string, string>> = {
+  [OperationSteps.BUILD.turn]: QUEUED,
   [OperationSteps.BUILD.prepare]: "Preparing",
   [OperationSteps.BUILD.fetch]: "Fetching",
   [OperationSteps.BUILD.build]: BUILDING,
@@ -10,7 +12,7 @@ const STAGES: Readonly<Record<string, string>> = {
 };
 
 /** Every word a running build can show, so that the widest keeps its room while they change. */
-export const STAGE_WORDS: ReadonlyArray<string> = ["Queued", ...Object.values(STAGES)];
+export const STAGE_WORDS: ReadonlyArray<string> = Object.values(STAGES);
 
 const UNFINISHED: ReadonlySet<Runtime.OperationStep["state"]> = new Set([
   "waiting",
@@ -23,7 +25,7 @@ export const stageOf = (
 ) => {
   if (steps === undefined || steps.length === 0) return BUILDING;
   if (steps.some(({ state }) => state === "failed" || state === "cancelled")) return "Finishing";
-  if (steps.every(({ state }) => state === "waiting")) return "Queued";
+  if (steps.every(({ state }) => state === "waiting")) return QUEUED;
   const step = steps.find(({ state }) => UNFINISHED.has(state));
   return step === undefined ? "Finishing" : (STAGES[step.tag] ?? BUILDING);
 };

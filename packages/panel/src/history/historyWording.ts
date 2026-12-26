@@ -12,7 +12,7 @@ export type Glyph =
   | "domain"
   | "command"
   | "console"
-  | "redeploy"
+  | "deploy"
   | "restart"
   | "start"
   | "stop"
@@ -44,12 +44,6 @@ type Detail = Readonly<Record<string, string | number | boolean | null>>;
 
 const minutes = (ms: unknown) =>
   typeof ms === "number" ? ` (${Math.round(ms / 60_000)} min)` : "";
-
-const digestOf = (digest: string) => {
-  const bare = digest.slice(digest.lastIndexOf("@") + 1);
-  const hash = bare.slice(bare.indexOf(":") + 1);
-  return hash.slice(0, 12);
-};
 
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
 
@@ -334,21 +328,15 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
       note: "Through the node, with alloco unit forward",
     };
   },
-  "unit.redeploy": (detail) => {
-    const from = text(detail["from"]);
-    const to = text(detail["to"]);
+  "unit.deploy": (detail) => {
+    const undone = detail["undo"] === true;
     return {
-      before: "Requested redeploy of",
-      beforeLocal: "Requested redeploy",
-      after: detail["changed"] === true ? "on a new image digest" : "on the same image digest",
-      glyph: "redeploy",
+      before: undone ? "Undid the last deploy of" : "Deployed",
+      beforeLocal: undone ? "Undid the last deploy" : "Deployed",
+      after: "",
+      glyph: "deploy",
       tone: "cycle",
-      note:
-        to === null
-          ? null
-          : from === null || from === to
-            ? digestOf(to)
-            : `${digestOf(from)} → ${digestOf(to)}`,
+      note: text(detail["commit"])?.slice(0, 7) ?? null,
     };
   },
   "project.created": (detail) =>

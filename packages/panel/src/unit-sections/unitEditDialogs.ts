@@ -107,7 +107,6 @@ const READINESS_OPTIONS = [
 const isReadiness = Schema.is(ProcessDraft.fields.readiness);
 
 const NO_PROCESS: ProcessDraft = {
-  image: "",
   command: "",
   entrypoint: "",
   workingDir: "",
@@ -224,15 +223,6 @@ export const { definition: ProcessDialog } = makeUnitDialog({
   fields: (draft, unit) => {
     const problems = processProblems(draft, draftOfUnit(unit), unit.limits.memoryMiB);
     return [
-      {
-        kind: "text",
-        key: "image",
-        label: "Image",
-        mono: true,
-        value: draft.image,
-        error: problems.image,
-        set: (image) => ({ ...draft, image }),
-      },
       {
         kind: "area",
         key: "command",

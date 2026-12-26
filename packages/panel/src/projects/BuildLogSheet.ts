@@ -41,7 +41,7 @@ import {
 } from "./buildSourceView.ts";
 import { isActiveBuild, isDeployableBuild } from "./buildStates.ts";
 import { BuildDuration, BuildWord } from "./BuildWord.ts";
-import { CancelBuild, GetBuild, StartBuild } from "./projectsRecipesApi.ts";
+import { CancelBuild, CancelDeploy, GetBuild, StartBuild } from "./projectsRecipesApi.ts";
 
 const BuildLogMessage = UiSchema.TaggedEnum({
   ClickedClose: {},
@@ -64,10 +64,22 @@ const BuildLogEvents = UiSchema.TaggedEnum({
   Rebuilt: { buildId: Ids.BuildId },
 });
 
-const checksOf = (projectId: Ids.ProjectId, buildId: Ids.BuildId) =>
+const Props = Schema.Struct({
+  projectId: Ids.ProjectId,
+  orgId: Ids.OrgId,
+  buildId: Ids.BuildId,
+  open: Schema.Boolean,
+  /** For the build of a server's deploy, which is stopped as part of that deploy. */
+  deployOf: Schema.optionalKey(Ids.UnitId),
+});
+
+const checksOf = ({ projectId, buildId, deployOf }: typeof Props.Type) =>
   ({
     build: { action: "build.create", targets: { project: projectId } },
-    cancel: { action: "build.cancel", targets: { project: projectId, resource: buildId } },
+    cancel:
+      deployOf === undefined
+        ? ({ action: "build.cancel", targets: { project: projectId, resource: buildId } } as const)
+        : ({ action: "power.update", targets: { unit: deployOf } } as const),
     create: { action: "unit.create", targets: { project: projectId } },
     custom: { action: "unit.custom", targets: { project: projectId } },
   }) as const;
@@ -202,12 +214,7 @@ const ErrorDetail = (h: H, error: string, failed: boolean, open: boolean) => {
 
 export const BuildLogSheet = Html.component({
   name: "BuildLogSheet",
-  props: Schema.Struct({
-    projectId: Ids.ProjectId,
-    orgId: Ids.OrgId,
-    buildId: Ids.BuildId,
-    open: Schema.Boolean,
-  }),
+  props: Props,
   model: Schema.Struct({
     asking: Schema.Boolean,
     cancelling: Schema.Boolean,
@@ -223,7 +230,7 @@ export const BuildLogSheet = Html.component({
     build: { query: GetBuild, args: ({ props }) => ({ params: { buildId: props.buildId } }) },
     access: {
       query: CheckAccess,
-      args: ({ props }) => ({ checks: Object.values(checksOf(props.projectId, props.buildId)) }),
+      args: ({ props }) => ({ checks: Object.values(checksOf(props)) }),
     },
   },
 }).make({
@@ -240,17 +247,19 @@ export const BuildLogSheet = Html.component({
     ClickedClose: ($) => $.emit(BuildLogEvents.Closed()),
     ClickedCancelBuild: ($) => $.evolve({ asking: true, problem: null }),
     ClickedKeepBuild: ($) => $.evolve({ asking: false, problem: null }),
-    ConfirmedCancelBuild: ($) =>
-      $.model.cancelling
-        ? $.model
-        : $.evolve({ cancelling: true, problem: null }).run(
-            CancelBuild.make({ params: { buildId: $.props.buildId } }).pipe(
-              Command.match({
-                onSuccess: () => BuildLogMessage.SucceededCancel(),
-                onFailure: (error) => BuildLogMessage.FailedCancel({ problem: problemOf(error) }),
-              }),
-            ),
-          ),
+    ConfirmedCancelBuild: ($) => {
+      const operationId = retainedQueryValue($.queries.build)?.build.operationId;
+      if ($.model.cancelling || operationId === undefined) return $.model;
+      const settled = {
+        onSuccess: () => BuildLogMessage.SucceededCancel(),
+        onFailure: (error: unknown) => BuildLogMessage.FailedCancel({ problem: problemOf(error) }),
+      };
+      return $.evolve({ cancelling: true, problem: null }).run(
+        $.props.deployOf === undefined
+          ? CancelBuild.make({ params: { buildId: $.props.buildId } }).pipe(Command.match(settled))
+          : CancelDeploy.make({ params: { operationId } }).pipe(Command.match(settled)),
+      );
+    },
     SucceededCancel: ($) => $.evolve({ asking: false, cancelling: false, cancelled: true }),
     FailedCancel: ($, { problem }) => $.evolve({ cancelling: false, problem }),
     ClickedRebuild: ($, { build }) =>
@@ -290,14 +299,14 @@ export const BuildLogSheet = Html.component({
     ToggledError: ($, { open }) => $.evolve({ error: open }),
   },
   view: (h, model) => {
-    const { projectId, orgId, buildId, open } = h.props;
+    const { projectId, orgId, buildId, open, deployOf } = h.props;
     const read = h.queries.build;
     const build = AsyncResult.isSuccess(read)
       ? read.value.build
       : (retainedQueryValue(read)?.build ?? null);
     const status = AsyncResult.isFailure(read) ? problemOf(read.cause).status : null;
     const gone = status === 403 || status === 404;
-    const checks = checksOf(projectId, buildId);
+    const checks = checksOf(h.props);
     const gate = (check: (typeof checks)[keyof typeof checks]) => gateOf(h.queries.access, check);
 
     const about = (of: Builds.Build) =>
@@ -370,36 +379,38 @@ export const BuildLogSheet = Html.component({
               onEmit: { Pressed: () => BuildLogMessage.ClickedCancelBuild() },
             }),
           ]
-        : [
-            GatedButton(h, {
-              key: "rebuild",
-              props: {
-                label: "Rebuild",
-                icon: "refresh",
-                size: "sm",
-                tip:
-                  Object.keys(of.args).length === 0
-                    ? "Rebuilds from the same ref."
-                    : "Rebuilds from the same ref and build arguments, including secrets.",
-                gate: gate(checks.build),
-                loading: model.rebuilding,
-              },
-              onEmit: { Pressed: () => BuildLogMessage.ClickedRebuild({ build: of }) },
-            }),
-            isDeployableBuild(of)
-              ? GatedButton(h, {
-                  key: "new-server",
-                  props: {
-                    label: "New server",
-                    icon: "server",
-                    size: "sm",
-                    variant: "default",
-                    gate: bothOf(gate(checks.create), gate(checks.custom)),
-                  },
-                  onEmit: { Pressed: () => BuildLogMessage.ClickedNewServer() },
-                })
-              : null,
-          ];
+        : deployOf !== undefined
+          ? []
+          : [
+              GatedButton(h, {
+                key: "rebuild",
+                props: {
+                  label: "Rebuild",
+                  icon: "refresh",
+                  size: "sm",
+                  tip:
+                    Object.keys(of.args).length === 0
+                      ? "Rebuilds from the same ref."
+                      : "Rebuilds from the same ref and build arguments, including secrets.",
+                  gate: gate(checks.build),
+                  loading: model.rebuilding,
+                },
+                onEmit: { Pressed: () => BuildLogMessage.ClickedRebuild({ build: of }) },
+              }),
+              isDeployableBuild(of)
+                ? GatedButton(h, {
+                    key: "new-server",
+                    props: {
+                      label: "New server",
+                      icon: "server",
+                      size: "sm",
+                      variant: "default",
+                      gate: bothOf(gate(checks.create), gate(checks.custom)),
+                    },
+                    onEmit: { Pressed: () => BuildLogMessage.ClickedNewServer() },
+                  })
+                : null,
+            ];
 
     return h.div.class("contents").children(
       Dialog(h, {
@@ -456,7 +467,7 @@ export const BuildLogSheet = Html.component({
         props: {
           open: model.asking,
           title: "Cancel this build?",
-          description: `This stops the build of ${build === null ? "this image" : buildLabel(build)}. You’ll need to rebuild to try again.`,
+          description: `This stops the build of ${build === null ? "this image" : buildLabel(build)}. ${deployOf === undefined ? "You’ll need to rebuild to try again." : "The server keeps the image it has."}`,
           confirmLabel: "Cancel build",
           cancelLabel: "Keep build",
           confirmDisabled: !gate(checks.cancel).allowed,

@@ -53,6 +53,8 @@ const ReturnFocus = Mount.make("ReturnFocusFromPill", {}, (frame: HTMLElement) =
   ),
 );
 
+const saveVerb = (forms: UnsavedState["forms"]) => (forms.length === 1 && forms[0]?.verb) || "Save";
+
 const Names = (
   h: Html.H<typeof Message.Type>,
   options: {
@@ -198,7 +200,7 @@ const UnsavedPillNoDeps = Html.component({
                   loading: shown.saving,
                   disabled: shown.forms.some(({ blocked }) => blocked),
                   onPress: Message.ClickedSave(),
-                  children: ["Save"],
+                  children: [saveVerb(shown.forms)],
                 }),
               ),
         ConfirmDialog(h, {

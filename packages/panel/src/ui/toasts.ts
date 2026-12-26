@@ -5,11 +5,10 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { KeepChoice } from "../browser/localChoices.ts";
-import { Button, buttonLook } from "./Button.ts";
+import { Button } from "./Button.ts";
 import { cn } from "./cn.ts";
 import { Icon, type IconName } from "./Icons.ts";
-import { Link } from "./Link.ts";
-import { LINKED, notice, Notices, type Tone, UNDO, UNDO_TASK } from "./notices.ts";
+import { notice, Notices, type Tone, UNDO, UNDO_TASK } from "./notices.ts";
 import { RunUndo } from "./undo.ts";
 
 const TONES = {
@@ -24,13 +23,6 @@ const toneOf = (type: string | undefined) =>
 const undoOf = (id: string) => {
   const at = id.lastIndexOf("=");
   return id.startsWith(UNDO) ? { name: id.slice(UNDO.length, at), value: id.slice(at + 1) } : null;
-};
-
-const linkOf = (id: string) => {
-  const at = id.indexOf("=");
-  return id.startsWith(LINKED)
-    ? { label: id.slice(LINKED.length, at), path: id.slice(at + 1) }
-    : null;
 };
 
 const UndoMessage = UiSchema.TaggedEnum({
@@ -89,25 +81,6 @@ const UndoChoice = Html.component({
   view: (h) => Button(h, { size: "sm", onPress: UndoMessage.ClickedUndo(), children: ["Undo"] }),
 });
 
-const LinkMessage = UiSchema.TaggedEnum({ Followed: {} });
-
-const NoticeLink = Html.component({
-  name: "NoticeLink",
-  props: Schema.Struct({ id: Schema.String, label: Schema.String, path: Schema.String }),
-  model: Schema.Struct({}),
-  message: LinkMessage,
-}).make({
-  init: () => ({}),
-  update: {
-    Followed: ($) => $.send(ToastProvider, { _tag: "RequestedClose", id: $.props.id }),
-  },
-  view: (h) =>
-    Link(h, h.props.path)
-      .class(buttonLook({ size: "sm" }))
-      .on("click", LinkMessage.Followed())
-      .children(h.props.label),
-});
-
 const NoticeRelay = Html.component({
   name: "NoticeRelay",
   model: Schema.Null,
@@ -131,7 +104,6 @@ export const Toaster = <M, const C extends View.Children<M>>(h: Html.H<M>, child
         provider.viewport(h.div.class("toast-viewport")).children(
           provider.toasts.map((toast) => {
             const undo = undoOf(toast.id);
-            const link = linkOf(toast.id);
             return provider.root({ element: h.div.class("toast-root"), toast }).children(
               provider
                 .content({
@@ -171,9 +143,6 @@ export const Toaster = <M, const C extends View.Children<M>>(h: Html.H<M>, child
                   undo === null
                     ? null
                     : UndoChoice(h, { key: `undo-${toast.id}`, props: { id: toast.id, ...undo } }),
-                  link === null
-                    ? null
-                    : NoticeLink(h, { key: `link-${toast.id}`, props: { id: toast.id, ...link } }),
                   provider
                     .close({
                       element: h.button

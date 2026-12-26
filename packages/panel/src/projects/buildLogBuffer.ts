@@ -30,6 +30,9 @@ export const plainOutput = (text: string) => Terminal.keepStyles(text).replace(S
 
 export const appendBuildLog = (held: BuildLogBuffer, page: Builds.BuildLog): BuildLogBuffer => {
   const kept = page.reset ? EMPTY_BUILD_LOG : held;
+  if (kept === held && page.entries.length === 0 && !held.behind && held.done === page.done) {
+    return held.epoch === page.epoch ? held : { ...held, epoch: page.epoch };
+  }
   const fresh = page.entries.map(({ seq, text }) => ({ seq, text: Terminal.keepStyles(text) }));
   const lines = [...kept.lines, ...fresh];
   const dropped = Math.max(0, lines.length - LOG_KEPT_LINES);

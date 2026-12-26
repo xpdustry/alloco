@@ -9,14 +9,25 @@ import { BulletList } from "../ui/BulletList.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.ts";
-import { Icon, type IconName, Spinner } from "../ui/Icons.ts";
-import { imageActionOf } from "./imageAction.ts";
+import { Icon, IconName, Spinner } from "../ui/Icons.ts";
 import { POWER } from "./power.ts";
 import { restartReasons, restartWords } from "./restart.ts";
 import { verbsOf, viewOf } from "./unitView.ts";
 
 const Interrupting = Schema.Literals(["stop", "restart"]);
 type Interrupting = typeof Interrupting.Type;
+
+/** What gets the server another image: a deploy, or the update of a recipe. */
+const ImageAction = Schema.Struct({
+  label: Schema.String,
+  icon: IconName,
+  tip: Schema.optionalKey(Schema.String),
+  gate: Gate,
+  runs: Schema.Boolean,
+  loading: Schema.Boolean,
+  opensDialog: Schema.Boolean,
+});
+export type ImageAction = typeof ImageAction.Type;
 
 const PowerSheetMessage = UiSchema.TaggedEnum({
   Opened: {},
@@ -96,9 +107,8 @@ export const PowerSheet = Html.component({
       start: Gate,
       stop: Gate,
       restart: Gate,
-      update: Gate,
-      redeploy: Gate,
     }),
+    image: Schema.NullOr(ImageAction),
   }),
   model: Schema.Struct({ confirming: Schema.NullOr(Interrupting) }),
   message: PowerSheetMessage,
@@ -119,11 +129,10 @@ export const PowerSheet = Html.component({
     Closed: ($) => $.set($.model).emit(PowerSheetEvents.Closed()),
   },
   view: (h, model) => {
-    const { unit, busy, gates } = h.props;
+    const { unit, busy, gates, image } = h.props;
     const verbs = verbsOf(unit);
     const confirming =
       model.confirming !== null && verbs.includes(model.confirming) ? model.confirming : null;
-    const image = imageActionOf(unit);
     const reasons = restartReasons(unit);
     const words = reasons === null ? null : restartWords(reasons);
     const gate = (verb: Verb) => gates[verb === "skip-wait" ? "start" : verb];
@@ -193,13 +202,13 @@ export const PowerSheet = Html.component({
               ? null
               : ActionRow(h, {
                   key: "image",
-                  label: image === "update" ? "Update" : "Redeploy",
-                  icon: "refresh",
-                  note: gates[image].reason,
-                  busy: false,
-                  disabled: !gates[image].allowed,
+                  label: image.label,
+                  icon: image.icon,
+                  note: image.gate.reason ?? image.tip ?? null,
+                  busy: image.runs || image.loading,
+                  disabled: !image.gate.allowed || image.loading,
                   danger: false,
-                  leads: true,
+                  leads: image.opensDialog,
                   onPress: PowerSheetMessage.PressedImage(),
                 }),
           ),

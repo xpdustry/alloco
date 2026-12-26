@@ -42,27 +42,6 @@ describe("History lines about server edits", () => {
   });
 });
 
-describe("History lines about redeploys", () => {
-  it("say whether the digest moved, by its short hash, even behind a registry port", () => {
-    const moved = readVerb("unit.redeploy", {
-      image: "registry.example:5000/web:1",
-      from: `registry.example:5000/web@sha256:${"a".repeat(64)}`,
-      to: `registry.example:5000/web@sha256:${"b".repeat(64)}`,
-      changed: true,
-    });
-    expect([moved.after, moved.note]).toEqual([
-      "on a new image digest",
-      `${"a".repeat(12)} → ${"b".repeat(12)}`,
-    ]);
-    const forced = readVerb("unit.redeploy", {
-      from: `ghcr.io/web@sha256:${"c".repeat(64)}`,
-      to: `ghcr.io/web@sha256:${"c".repeat(64)}`,
-      changed: false,
-    });
-    expect([forced.after, forced.note]).toEqual(["on the same image digest", "c".repeat(12)]);
-  });
-});
-
 describe("a start that stopped waiting for its dependencies", () => {
   it("counts the dependencies that were late", () => {
     expect(readVerb("unit.start.waitTimedOut", { dependencies: 1 }).after).toBe(

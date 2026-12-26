@@ -27,7 +27,6 @@ const RunDraft = Schema.Struct({
 export type RunDraft = typeof RunDraft.Type;
 
 export const ProcessDraft = Schema.Struct({
-  image: Schema.String,
   command: Schema.String,
   ...RunDraft.fields,
   stopGrace: Schema.String,
@@ -78,7 +77,6 @@ export const advancedSummary = (draft: ProcessDraft) =>
 export const isCustomized = (draft: ProcessDraft) => advancedSummary(draft) !== DEFAULT_PROCESS;
 
 export const PROCESS_WORDS: { readonly [Field in keyof ProcessDraft]: string } = {
-  image: "image",
   command: "command",
   entrypoint: "entrypoint",
   workingDir: "working directory",
@@ -131,7 +129,6 @@ const amountText = (amount: number | null | undefined) =>
 export const processDraftOf = (process: UnitProcess): ProcessDraft => {
   const check = process.readiness;
   return {
-    image: process.image,
     command: (process.cmd ?? []).join("\n"),
     entrypoint: (process.entrypoint ?? []).join("\n"),
     workingDir: process.workingDir ?? "",
@@ -152,8 +149,6 @@ export const processDraftOf = (process: UnitProcess): ProcessDraft => {
   };
 };
 
-const isImage = Schema.is(Schema.String.check(Schema.isPattern(/^[^\s\0]{1,4096}$/u)));
-
 const optional = (text: string, problem: string | null) => (text.trim() === "" ? null : problem);
 
 export const processProblems = (draft: ProcessDraft, read: ProcessDraft, memoryMiB: number) => {
@@ -163,12 +158,6 @@ export const processProblems = (draft: ProcessDraft, read: ProcessDraft, memoryM
   const only = (field: keyof ProcessDraft, problem: string | null) =>
     draft[field] === read[field] ? null : problem;
   return {
-    image: only(
-      "image",
-      isImage(draft.image.trim())
-        ? null
-        : "Enter an image without spaces, such as ghcr.io/acme/web:2.",
-    ),
     user: only(
       "user",
       optional(
@@ -274,9 +263,7 @@ export const processPatchOf = (draft: ProcessDraft, process: UnitProcess): Catal
     fields.some((field) => !Equal.equals(draft[field], read[field]));
   const known = new Map(process.tmpfs.map((entry) => [entry.path, entry]));
   const workingDir = draft.workingDir.trim();
-  const image = draft.image.trim();
   return {
-    ...(image === process.image ? {} : { image }),
     ...(changed("command") ? { cmd: linesOrDefault(draft.command) } : {}),
     ...(changed("entrypoint") ? { entrypoint: linesOrDefault(draft.entrypoint) } : {}),
     ...(changed("workingDir") ? { workingDir: workingDir === "" ? null : workingDir } : {}),

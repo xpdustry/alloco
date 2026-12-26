@@ -29,7 +29,7 @@ export const ACTIVITY_ICONS: Readonly<Record<Glyph, IconName>> = {
   domain: "globe",
   command: "terminal",
   console: "console",
-  redeploy: "refresh",
+  deploy: "refresh",
   restart: "restart",
   start: "play",
   stop: "stop",

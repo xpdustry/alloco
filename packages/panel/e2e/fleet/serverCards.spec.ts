@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 
+import { isCompactViewport } from "../harness.ts";
 import { test } from "./harness.ts";
 
 test.use({ actionTimeout: 5_000, contextOptions: { reducedMotion: "reduce" } });
@@ -17,75 +18,69 @@ test("shows the budget that deleting a running server frees @mobile", async ({ p
   await page.screenshot({ path: `${outputDir}/delete.png` });
 });
 
-test("rebuilds the build a server runs and links to the builds @mobile", async ({ page, node }, {
-  outputDir,
-}) => {
-  const { id, path, projectId } = await node.unit("survival-eu");
-  const build = {
-    id: "bld_01j0qp00000000000000000001",
-    projectId,
-    repository: "https://github.com/acme/demo",
-    ref: "main",
-    context: ".",
-    dockerfile: "Dockerfile",
-    args: {},
-    commit: null,
-    integrationId: null,
-    imageId: null,
-    imageBytes: null,
-    imageAvailable: true,
-    state: "succeeded",
-    error: null,
-    operationId: "op_01j0qp00000000000000000001",
-    actor: "system",
-    createdAt: new Date().toISOString(),
-    finishedAt: new Date().toISOString(),
+test("deploys from the header, keeps a failed edit, and undoes a deploy @mobile", async ({
+  page,
+  node,
+}, { outputDir }) => {
+  const name = `web-${Date.now().toString(36)}`;
+  const { id, path } = await node.createFromGit(name);
+  const running = async () => {
+    const { source } = await node.call<{ source: { current: { commit: string } } }>(
+      "GET",
+      `/v1/units/${id}/source`,
+    );
+    return source.current.commit;
   };
-  await page.route(`**/v1/units/${id}`, async (route) => {
-    const response = await route.fetch();
-    const { unit, ...rest } = await response.json();
-    const { config } = unit;
-    await route.fulfill({
-      response,
-      json: {
-        ...rest,
-        unit: {
-          ...unit,
-          recipeId: null,
-          config: {
-            ...config,
-            pinnedRecipeRevisionId: null,
-            process: { ...config.process, buildId: build.id },
-          },
-        },
-      },
-    });
-  });
-  await page.route(`**/v1/builds/${build.id}`, (route) =>
-    route.fulfill({ json: { cursor: "1:1", build } }),
-  );
-  const started: Array<unknown> = [];
-  await page.route(`**/v1/projects/${projectId}/builds`, (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    started.push(route.request().postDataJSON());
-    return route.fulfill({
-      status: 202,
-      json: { buildId: build.id, operationId: build.operationId },
-    });
-  });
+  const shot = (step: string) => page.screenshot({ path: `${outputDir}/${step}.png` });
+  const power = page.getByRole("button", { name: `Power actions, ${name}` });
+  const inHeader = async (label: string | RegExp) => {
+    if (isCompactViewport(page)) await power.click();
+    return page.getByRole("button", { name: label });
+  };
+  const first = await running();
+  await page.goto(`${path}/settings`);
+  const dockerfile = page.getByLabel("Dockerfile", { exact: true });
+  const save = page.getByRole("button", { name: "Build and deploy" });
+  await expect(page.getByLabel("Build folder")).toBeVisible();
+
+  await dockerfile.fill("web.broken.Dockerfile");
+  await expect(save).toBeVisible();
+  await expect(await inHeader("Deploy latest")).toBeDisabled();
+  await shot("unsaved");
+  if (isCompactViewport(page)) await page.keyboard.press("Escape");
+  await save.click();
+  await expect(page.getByText(`Could not deploy ${name}`).first()).toBeVisible();
+  await expect(dockerfile).toHaveValue("web.broken.Dockerfile");
+  await page.getByRole("button", { name: "Discard" }).click();
   await page.goto(path);
-  const rebuild = page.getByRole("button", { name: "Rebuild" });
-  await rebuild.scrollIntoViewIfNeeded();
-  await rebuild.click();
-  const link = page.getByRole("link", { name: "View builds" });
-  await expect(link).toBeVisible();
-  expect(started).toEqual([
-    { repository: build.repository, ref: "main", context: ".", dockerfile: "Dockerfile" },
-  ]);
-  await page.screenshot({ path: `${outputDir}/rebuild.png` });
-  await link.click();
-  await expect(page).toHaveURL(/\/projects\/[^/]+\/builds/u);
-  await expect(link).toHaveCount(0);
+  await expect(page.getByText(`Nothing changed on ${name}.`)).toBeVisible();
+  await page.getByRole("button", { name: "Show log" }).click();
+  await expect(page.getByRole("dialog").getByText("npm error code ERESOLVE")).toBeVisible();
+  await shot("failed");
+  await page.keyboard.press("Escape");
+  expect(await running()).toBe(first);
+
+  await page.goto(`${path}/settings`);
+  await dockerfile.fill("web.slow.Dockerfile");
+  await save.click();
+  await expect(save).toHaveCount(0);
+  await expect.poll(running, { timeout: 15_000 }).not.toBe(first);
+  await expect(dockerfile).toHaveValue("web.slow.Dockerfile");
+  const second = await running();
+
+  await page.goto(path);
+  await (await inHeader("Deploy latest")).click();
+  await (await inHeader("Building…")).click();
+  await expect(page.getByRole("dialog").getByText("RUN npm ci")).toBeVisible();
+  await shot("building");
+  await page.keyboard.press("Escape");
+  await expect.poll(running, { timeout: 15_000 }).not.toBe(second);
+
+  await expect(page.getByText(`Previous: main (${second.slice(0, 7)})`)).toBeVisible();
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(running).toBe(second);
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
+  await shot("undone");
 });
 
 test("keeps a long copied value's tooltip, and the page, inside the screen @mobile @firefox", async ({
