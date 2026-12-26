@@ -5,11 +5,13 @@
  */
 import type { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import { Backups } from "@alloco/server/backups/BackupService.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";
 import { NodeProbe } from "@alloco/server/system/NodeProbe.ts";
+import { EngineWatcher } from "@alloco/server/units/EngineWatcher.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -172,6 +174,28 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
             assert.strictEqual(lost.value.status, "degraded");
             assert.include(lost.value.found, scene.volume.id);
           }
+
+          // A directory made for the files to go back to is not the volume, even to a new recovery.
+          const host = yield* Host;
+          const engineBack = Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack);
+          yield* Lab.host("mkdir", [directory]);
+          yield* Effect.flip(TestLifecycle.startNow(unit.id));
+          yield* engineBack;
+          const empty = yield* Effect.flip(TestLifecycle.startNow(unit.id));
+          assert.include(empty.message, "is lost; it is never recreated empty");
+          yield* Lab.host("rmdir", [directory]);
+          const { projectId } = yield* host.getVolumeProject(`${directory}.moved`);
+          yield* host.setVolumeQuota(`${directory}.moved`, {
+            projectId,
+            bytesCap: 0,
+            inodesCap: 0,
+          });
+          yield* Lab.host("mv", [`${directory}.moved`, directory]);
+          yield* Effect.flip(TestLifecycle.startNow(unit.id));
+          yield* engineBack;
+          const { bytesCap } = yield* host.getVolumeQuotaUsage(directory, projectId);
+          assert.isAbove(bytesCap, 0, "its disk limit is applied before its server starts");
+          yield* TestLifecycle.startNow(unit.id);
           yield* Lab.noLockOrderViolations;
         }),
       ),

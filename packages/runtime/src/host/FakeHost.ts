@@ -154,6 +154,7 @@ interface Shape {
       | "setVolumeQuota"
       | "readFile"
       | "statPath"
+      | "listDir"
       | "invalidateDiskUsageCache"
       | "removePath"
       | "removeTree"
@@ -690,10 +691,13 @@ const make = Effect.gen(function* () {
             );
       }),
     listDir: (root, relPath, { limit }) =>
-      Effect.map(lookup(root, relPath), ({ path, found }): DirListing => {
-        if (Option.isNone(found)) return { _tag: "missing" };
-        return found.value.type === "directory" ? listed(path, limit) : { _tag: "notDirectory" };
-      }),
+      Effect.map(
+        Effect.andThen(intercepted("listDir", joinVirtual(root, relPath)), lookup(root, relPath)),
+        ({ path, found }): DirListing => {
+          if (Option.isNone(found)) return { _tag: "missing" };
+          return found.value.type === "directory" ? listed(path, limit) : { _tag: "notDirectory" };
+        },
+      ),
     readFile: (root, relPath, { maxBytes }) =>
       Effect.flatMap(
         Effect.andThen(
