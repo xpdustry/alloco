@@ -12,6 +12,7 @@ import * as Cli from "@alloco/server/app/Cli.ts";
 import * as CliRelease from "@alloco/server/system/cli/CliRelease.ts";
 import * as Progress from "@alloco/server/system/cli/Progress.ts";
 import * as UpdateNotice from "@alloco/server/system/cli/UpdateNotice.ts";
+import * as HostBinary from "@alloco/server/system/HostBinary.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -19,7 +20,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Stdio from "effect/Stdio";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -97,14 +98,16 @@ const installed = Effect.fn("installed")(function* (release: Release) {
 
   const run = Effect.fn("run")(function* <A, E, R>(
     effect: Effect.Effect<A, E, R>,
-    options: { readonly standalone?: boolean; readonly env?: Record<string, string> } = {},
+    options: { readonly packaged?: string; readonly env?: Record<string, string> } = {},
   ) {
     const printed = capturing();
     const exit = yield* effect.pipe(
       Effect.provideService(Console.Console, printed.console),
       Effect.provideService(
         CliRelease.Running,
-        options.standalone === false ? Option.none() : Option.some({ path, asset: ASSET }),
+        options.packaged === undefined
+          ? Result.succeed({ path, asset: ASSET })
+          : Result.fail(options.packaged),
       ),
       Effect.provideService(UpdateNotice.Interactive, true),
       Effect.provideService(Progress.Terminal, false),
@@ -198,15 +201,54 @@ describe("alloco self-update", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   );
 
-  it.live("refuses when node runs the CLI, before asking anything", () =>
+  it.live("refuses a packaged alloco, before asking anything", () =>
     Effect.gen(function* () {
       const cli = yield* installed(good);
-      const ran = yield* cli.run(Cli.run(["self-update"]), { standalone: false });
+      const ran = yield* cli.run(Cli.run(["self-update"]), { packaged: "This is a Nix package" });
       assert.strictEqual(ran.code, 1);
-      assert.match(ran.err, /not a release download/u);
-      assert.match(ran.err, /nix profile upgrade/u);
+      assert.match(ran.err, /This is a Nix package/u);
       assert.deepStrictEqual(cli.asked, []);
       yield* cli.untouched;
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  );
+
+  it.live("refuses the alloco of a node, whatever its marker is, and nothing else does", () =>
+    Effect.gen(function* () {
+      const cli = yield* installed(good);
+      const root = cli.bin.slice(0, -"/bin".length);
+      const marker = `${cli.bin}/alloco.node`;
+      const data = yield* cli.fs.makeTempDirectoryScoped({ prefix: "alloco-data-" });
+      const markers = [
+        cli.fs.writeFileString(marker, "", { mode: 0o000 }),
+        cli.fs.symlink("/nowhere", marker),
+        cli.fs.makeDirectory(marker),
+      ];
+      for (const make of markers) {
+        yield* make;
+        const refused = yield* cli.run(Cli.run(["self-update"]));
+        assert.strictEqual(refused.code, 1);
+        assert.include(refused.err, `belongs to the node in ${root}`);
+        assert.include(refused.err, `If this is only a copy, remove ${marker}`);
+        const settings = ConfigProvider.layerAdd(HostBinary.settingsFor(cli.path));
+        const version = yield* cli.run(Cli.run(["--version"]).pipe(Effect.provide(settings)));
+        assert.strictEqual(version.code, 0, version.err);
+        const resume = yield* cli.run(
+          Cli.run(["update", "resume", "--data-dir", data]).pipe(Effect.provide(settings)),
+        );
+        assert.include(resume.err, `Nothing to resume: ${data} records no update`);
+        yield* cli.fs.remove(marker, { recursive: true });
+      }
+      assert.deepStrictEqual(cli.asked, []);
+      yield* cli.untouched;
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  );
+
+  it.live("replaces a standalone alloco beside an unrelated engine directory", () =>
+    Effect.gen(function* () {
+      const cli = yield* installed(good);
+      yield* cli.fs.makeDirectory(`${cli.bin}/../engine`);
+      const ran = yield* cli.run(Cli.run(["self-update"]));
+      assert.strictEqual(ran.code, 0, ran.err);
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   );
 
@@ -291,7 +333,7 @@ describe("the update notice", () => {
           cli.run(UpdateNotice.after(["unit", "list", "--json"])),
           cli.run(UpdateNotice.after(["mcp"])),
           cli.run(UpdateNotice.after(["--version"])),
-          cli.run(look, { standalone: false }),
+          cli.run(look, { packaged: "This is a Nix package" }),
           cli.run(look, { env: { CI: "true" } }),
           cli.run(look, { env: { ALLOCO_NO_UPDATE_CHECK: "1" } }),
           cli.run(look.pipe(Effect.provideService(UpdateNotice.Interactive, false))),

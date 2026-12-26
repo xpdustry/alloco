@@ -130,21 +130,26 @@ export const projectQuotas = (
 };
 
 /**
- * Checks that the address pool shares no address with a host route other than alloco's own project
- * bridges: other bridges, VPNs and LANs all have one.
+ * Checks that the address pool shares no address with a host route other than alloco's own:
+ * project bridges, and the builds subnet on the builds bridge. Other bridges, VPNs and LANs all
+ * have one.
  */
 export const addressPool = (
   pool: AddressPool.Pool,
   routes: HostProbe["routes"],
-  projectSubnets: ReadonlyArray<string>,
+  own: { readonly projectSubnets: ReadonlyArray<string>; readonly buildsBridge: string },
 ): Check => {
   const cidr = AddressPool.format(pool);
-  const own = new Set(projectSubnets);
+  const projects = new Set(own.projectSubnets);
+  const builds = AddressPool.buildsSubnet(pool);
+  const isOwn = (route: HostProbe["routes"][number]) =>
+    projects.has(route.destination) ||
+    (route.destination === builds && route.device === own.buildsBridge);
   const clashing = Arr.filter(
     routes,
     (route) =>
       !Str.endsWith("/0")(route.destination) &&
-      !own.has(route.destination) &&
+      !isOwn(route) &&
       AddressPool.overlaps(cidr, route.destination),
   );
   const base = { id: "address-pool", title: "Address pool" };

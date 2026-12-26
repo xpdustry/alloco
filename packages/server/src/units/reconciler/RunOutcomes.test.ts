@@ -63,14 +63,18 @@ const baseRows: Decisions.Rows = {
 
 /** What the events stream covered, as `Engine.watchedSince` says it. */
 const stream = {
-  whole: { bootedAt: DAEMON, watchedSince: DAEMON + SECOND },
-  midRun: { bootedAt: DAEMON, watchedSince: STARTED + 30n * SECOND },
-  afterEnd: { bootedAt: DAEMON, watchedSince: ENDED + 40n * SECOND },
-  down: { bootedAt: DAEMON, watchedSince: null },
+  whole: { bootedAt: DAEMON, watchedSince: DAEMON + SECOND, recovering: false },
+  midRun: { bootedAt: DAEMON, watchedSince: STARTED + 30n * SECOND, recovering: false },
+  afterEnd: { bootedAt: DAEMON, watchedSince: ENDED + 40n * SECOND, recovering: false },
+  down: { bootedAt: DAEMON, watchedSince: null, recovering: false },
 } satisfies Record<string, Decisions.Engine>;
 
 /** containerd restarted at `at`, and the stream opened again with it. */
-const restartedAt = (at: bigint): Decisions.Engine => ({ bootedAt: at, watchedSince: at });
+const restartedAt = (at: bigint): Decisions.Engine => ({
+  bootedAt: at,
+  watchedSince: at,
+  recovering: false,
+});
 
 /** An engine event, `at` seconds after the run started, parsed as the watcher parses it. */
 const event = (
@@ -322,7 +326,7 @@ const TABLE: ReadonlyArray<Situation> = [
     given: {
       inspect: exited(137),
       events: [die(137)],
-      engine: { bootedAt: DAEMON, watchedSince: STARTED },
+      engine: { bootedAt: DAEMON, watchedSince: STARTED, recovering: false },
     },
     expect: {
       evidence:

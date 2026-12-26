@@ -14,7 +14,7 @@ import { ValueRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
-import { MASTER_KEY_CHECK, VerifyMasterKeyDialog } from "./MasterKeyDialog.ts";
+import { FINGERPRINT_HINT, MASTER_KEY_CHECK, VerifyMasterKeyDialog } from "./MasterKeyDialog.ts";
 
 const Message = UiSchema.TaggedEnum({
   ClickedSave: {},
@@ -86,6 +86,7 @@ export const MasterKeySection = Html.component({
             ValueRow(h, {
               key: "fingerprint",
               label: "Fingerprint",
+              description: FINGERPRINT_HINT,
               children: [
                 h.span.class("inline-flex w-44 min-w-0 text-xs").children(
                   CopyValue(h, {

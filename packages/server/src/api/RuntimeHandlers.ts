@@ -85,6 +85,8 @@ export const layer = HttpApiBuilder.group(
               Effect.flatMap(run(principal, params.unitId), (runId) =>
                 resultOf(params.unitId, action, runId),
               ),
+              [],
+              action === "stop",
             )
             .pipe(concealed(params.unitId)),
         );
@@ -128,11 +130,17 @@ export const layer = HttpApiBuilder.group(
       .handle("runUpdate", recipeRun("update"))
       .handle("runReinstall", recipeRun("reinstall"))
       .handle("cancelUnitWait", ({ params }) =>
-        call((principal) =>
-          Effect.flatMap(reconciler.cancelWait(principal, params.unitId), () =>
-            resultOf(params.unitId, "cancel_wait"),
-          ),
-        ).pipe(concealed(params.unitId)),
+        asCaller((principal) =>
+          engine
+            .gated(
+              principal,
+              [{ action: "power.start", targets: { unit: params.unitId } }],
+              Effect.flatMap(reconciler.cancelWait(principal, params.unitId), () =>
+                resultOf(params.unitId, "cancel_wait"),
+              ),
+            )
+            .pipe(concealed(params.unitId)),
+        ),
       )
       .handle("getUnitMetrics", ({ params, query }) =>
         call(metrics.readMetrics, params.unitId, {

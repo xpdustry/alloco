@@ -55,7 +55,7 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime")
     HttpApiEndpoint.post("cancelUnitWait", "/units/:unitId/actions/cancel-wait", {
       params: UnitParams,
       success: Runtime.PowerActionResult,
-      error: SharedRefusals,
+      error: EngineRefusals,
     }),
     HttpApiEndpoint.get("getUnitMetrics", "/units/:unitId/metrics", {
       params: UnitParams,

@@ -186,18 +186,31 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
           const readiness = yield* Effect.flatMap(Installed.v1(), (api) => api.health.ready());
           const version = yield* command("--version");
           assert.strictEqual(Str.trim(version.output), `alloco v${readiness.version}`);
-          const nobody = yield* Lab.hostRun("setpriv", [
-            "--reuid=65534",
-            "--regid=65534",
-            "--clear-groups",
-            "alloco",
-            "--version",
-          ]);
+          const asNobody = (...args: ReadonlyArray<string>) =>
+            Lab.hostRun("setpriv", ["--reuid=65534", "--regid=65534", "--clear-groups", ...args]);
+          const nobody = yield* asNobody("alloco", "--version");
           assert.strictEqual(nobody.output, version.output, "any user may run it");
 
-          const refused = yield* command("self-update");
-          assert.notStrictEqual(refused.code, 0);
-          assert.include(refused.output, "A node replaces its own when it updates");
+          for (const refused of [
+            yield* command("self-update"),
+            yield* asNobody("alloco", "self-update"),
+          ]) {
+            assert.notStrictEqual(refused.code, 0);
+            assert.include(refused.output, `belongs to the node in ${node.root}`);
+          }
+
+          const fs = yield* FileSystem.FileSystem;
+          const elsewhere = yield* Lab.scratch("copy-");
+          const copy = `${elsewhere}/alloco`;
+          yield* fs.copyFile(node.layout.binary, copy);
+          const standalone = yield* Lab.hostRun("env", [
+            "ALLOCO_RELEASES_URL=http://127.0.0.1:1",
+            copy,
+            "self-update",
+          ]);
+          assert.include(standalone.output, "127.0.0.1:1 does not answer", "it may update itself");
+          const nodeless = yield* Lab.hostRun(copy, ["update", "status"]);
+          assert.include(nodeless.output, "--data-dir");
           const status = yield* command("update", "status");
           assert.include(status.output, "no update recorded");
           const doctor = yield* command("recover", "doctor");

@@ -2,6 +2,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./harness.ts";
+import { ADMIN } from "./nodes.ts";
 
 const rail = (page: Page) => page.getByRole("navigation", { name: "Settings" });
 /** Settings in the app's sidebar, not a server's own Settings tab. */
@@ -197,4 +198,46 @@ test("slides Settings away on Ctrl+B and brings the app's sidebar back as it was
   await page.keyboard.press("Escape");
   await expect(page).toHaveURL(/\/servers\//u);
   await expect.poll(async () => (await content.boundingBox())?.x).toBe(64);
+});
+
+/**
+ * Draws a menu as KeePassXC-Browser does, a manual popover in a closed shadow root added to
+ * `<body>`, whose entry fills the focused field. Returns where the entry is.
+ */
+const showManagerMenu = (page: Page, secret: string) =>
+  page.evaluate((value) => {
+    const field = document.activeElement;
+    if (!(field instanceof HTMLInputElement)) throw new Error("No field has focus.");
+    const { left, bottom, width } = field.getBoundingClientRect();
+    const wrapper = document.createElement("div");
+    const menu = document.createElement("div");
+    menu.popover = "manual";
+    menu.style.cssText = `position:fixed;inset:auto;margin:0;left:${left}px;top:${bottom}px;width:${width}px`;
+    const item = document.createElement("button");
+    item.textContent = "admin";
+    item.addEventListener("click", () => {
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      wrapper.remove();
+    });
+    menu.append(item);
+    wrapper.attachShadow({ mode: "closed" }).append(menu);
+    document.body.append(wrapper);
+    menu.showPopover();
+    const box = item.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  }, secret);
+
+test("lets a password manager's menu above a dialog fill the password", async ({ page }) => {
+  await page.goto("/node/system");
+  await page.getByRole("main").getByRole("button", { name: "Save key", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Save the master key" });
+  const password = dialog.getByLabel("Your password");
+  await expect(password).toBeFocused();
+  const item = await showManagerMenu(page, ADMIN.password);
+  await page.mouse.move(item.x, item.y);
+  await page.mouse.click(item.x, item.y);
+  await expect(password).toHaveValue(ADMIN.password);
+  await dialog.getByRole("button", { name: "Show key" }).click();
+  await expect(dialog.getByText("master.key", { exact: true })).toBeVisible();
 });

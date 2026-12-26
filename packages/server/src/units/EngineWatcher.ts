@@ -11,14 +11,16 @@ import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
@@ -32,17 +34,15 @@ import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { Volumes } from "#storage/VolumeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { PROBE_EVERY_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 
+import { EnginePhase, type Phase } from "./EnginePhase.ts";
 import * as LostVolumes from "./LostVolumes.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 
-type EngineStatus = "offline" | "ready";
-
 interface Shape {
-  readonly status: Effect.Effect<EngineStatus>;
-  /** Fails with `EngineOffline` unless the engine is currently reachable. */
-  readonly required: Effect.Effect<void, EngineOffline>;
+  readonly status: Effect.Effect<Phase>;
   /**
    * Runs a full engine-back pass. Serialized with `reconcile`; concurrent triggers coalesce into
    * one follow-up pass (promoted to full if any trigger requested it).
@@ -68,8 +68,6 @@ const RECONCILE_EVERY = Duration.seconds(30);
 const EVENTS_BACKOFF_MS = { base: 1000, max: 60_000 } as const;
 /** How long the events stream stays open before its backoff resets. */
 const EVENTS_HEALTHY_MS = 60_000;
-/** Node probe cadence while the engine is online (must stay below `STALE_AFTER_MS`). */
-const HEALTH_EVERY_MS = 15 * 60_000;
 /**
  * Cadence while the last report has a degraded check. A boot during an update or restart finds
  * the gateway not yet serving and the restart not yet done: that should not stand for 15 minutes.
@@ -88,10 +86,10 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
   const buildDisks = yield* BuildDisks;
   const commits = yield* CommitCoordinator;
   const logger = yield* Logger;
-  const status = yield* Ref.make<EngineStatus>("offline");
+  const phase = yield* EnginePhase;
   const passes = yield* Ref.make(0);
   const healthAt = yield* Ref.make<number | null>(null);
-  const healthEvery = yield* Ref.make(HEALTH_EVERY_MS);
+  const healthEvery = yield* Ref.make(PROBE_EVERY_MS);
   const healthMarkedDown = yield* Ref.make(false);
 
   const step = <A, E extends { readonly _tag: string }>(
@@ -123,10 +121,43 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
 
   const monoMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 
-  const verify = Effect.gen(function* () {
+  const verify = Effect.fnUntraced(function* (full: boolean) {
     const answers = yield* engine.ping.pipe(Effect.andThen(engine.info), Effect.isSuccess);
-    yield* Ref.set(status, answers ? "ready" : "offline");
+    if (!answers || full) yield* phase.tell(answers ? "answered" : "lost");
     return answers;
+  });
+
+  const reasonOf = (cause: Cause.Cause<{ readonly message: string }>) =>
+    Option.match(Cause.findErrorOption(cause), {
+      onNone: () => "an unexpected error",
+      onSome: (error) => error.message,
+    });
+
+  // Only a finished adoption makes the engine ready. Otherwise it is offline, and the tick retries.
+  const recover = Effect.gen(function* () {
+    const began = yield* monoMillis;
+    yield* LostVolumes.adopt(engine, host, readDb).pipe(
+      Effect.onExit((exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.gen(function* () {
+              yield* step("recoveryHealth", probe.recoveryFailure(Option.none()));
+              const before = yield* phase.current;
+              const now = yield* phase.tell("recovered");
+              if (before === now) return;
+              const ended = yield* monoMillis;
+              yield* logger.emit("engine.recovered", { durationMs: ended - began });
+            })
+          : phase.tell("lost"),
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.andThen(
+              Effect.logWarning("engine.recovery.failed", cause),
+              step("recoveryHealth", probe.recoveryFailure(Option.some(reasonOf(cause)))),
+            ),
+      ),
+    );
   });
 
   const nodeHealth = Effect.tap(probe.runSystem, (report) =>
@@ -134,7 +165,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       healthEvery,
       report.checks.some((check) => check.status === "degraded")
         ? HEALTH_DEGRADED_EVERY_MS
-        : HEALTH_EVERY_MS,
+        : PROBE_EVERY_MS,
     ),
   );
 
@@ -151,13 +182,15 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     if (escaped.length > 0 || hadUnapplied) yield* nodeHealth;
   });
 
-  const pass = Effect.fn("EngineWatcher.pass")(function* (full: boolean) {
-    if (!(yield* verify)) return;
+  const pass = Effect.fn("EngineWatcher.pass")(function* (asked: boolean) {
+    const full = asked || (yield* phase.current) !== "ready";
+    if (!(yield* verify(full))) return;
     if (full) {
       yield* Ref.update(passes, (n) => n + 1);
+      yield* recover;
+      if ((yield* phase.current) !== "ready") return;
     }
-    if (full) yield* step("volumes", LostVolumes.adopt(engine, host, readDb));
-    yield* step("boot", reconciler.boot);
+    yield* step("boot", full ? reconciler.engineBack : reconciler.boot);
     const monoNow = yield* monoMillis;
     const lastHealth = yield* Ref.get(healthAt);
     const ranHealth =
@@ -169,7 +202,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     }
     if (full) {
       yield* reconciler.reconcileAll;
-      yield* step("operations", operationRunner.resumeAll);
+      if ((yield* phase.current) === "ready") yield* step("operations", operationRunner.resumeAll);
     } else {
       yield* reconciler.sweep;
     }
@@ -211,18 +244,18 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       Effect.orElseSucceed(() => false),
     );
     if (!up) {
-      yield* Ref.set(status, "offline");
+      yield* phase.tell("lost");
       if (!(yield* Ref.getAndSet(healthMarkedDown, true))) {
         yield* step("nodeHealthDown", Effect.flatMap(Clock.currentTimeMillis, probe.engineDown));
       }
       return;
     }
-    if ((yield* Ref.get(status)) === "offline") {
+    if ((yield* phase.current) === "offline") {
       yield* Background.runOnly(recovering, { onlyIfMissing: true })(onEngineBack);
     }
   });
 
-  const eventsLost = Effect.andThen(Ref.set(status, "offline"), onEngineBack);
+  const eventsLost = Effect.andThen(phase.tell("lost"), onEngineBack);
 
   const start: Shape["start"] = Effect.gen(function* () {
     const activity = yield* reconciler.activity;
@@ -258,7 +291,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     );
     yield* Effect.sleep(RECONCILE_EVERY).pipe(
       Effect.andThen(
-        Effect.flatMap(Ref.get(status), (now) => (now === "ready" ? reconcile : Effect.void)),
+        Effect.flatMap(phase.current, (now) => (now === "ready" ? reconcile : Effect.void)),
       ),
       Loops.forever,
       Background.forkScoped,
@@ -266,12 +299,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
   });
 
   return EngineWatcher.of({
-    status: Ref.get(status),
-    required: Effect.flatMap(Ref.get(status), (now) =>
-      now === "ready"
-        ? Effect.void
-        : Effect.fail(EngineOffline.make({ operation: "an operation", cause: now })),
-    ),
+    status: phase.current,
     onEngineBack,
     reconcile,
     passes: Ref.get(passes),

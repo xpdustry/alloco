@@ -170,11 +170,10 @@ export const make = Effect.fn("StartUnit.make")(function* () {
       }),
     );
     yield* refuseHeldPorts(unitId);
-    const soft = Arr.filter(over, (usage) => usage.source === "walk");
-    if (soft.length > 0) {
+    if (over.length > 0) {
       return yield* DiskLimitExceeded.make({
         unitId,
-        volumes: Arr.map(soft, (usage) => ({
+        volumes: Arr.map(over, (usage) => ({
           volumeId: usage.volumeId,
           name: usage.name,
           bytesUsed: usage.bytesUsed,

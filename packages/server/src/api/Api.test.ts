@@ -30,6 +30,7 @@ import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
+import { EnginePhase } from "#units/EnginePhase.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
@@ -1040,6 +1041,65 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.isNotEmpty(report.checks);
         yield* answers(start(), 200);
       }),
+    );
+
+    it.effect(
+      "answers a retryable 503 for a start while the engine recovers, and still stops",
+      withSeed(function* ({ send, cookie, first }) {
+        yield* TestLifecycle.desire(first.id);
+        const act = (verb: string) => send.post(`/v1/units/${first.id}/actions/${verb}`, cookie);
+        yield* answers(act("start"), 200);
+        const phase = yield* EnginePhase;
+        yield* phase.tell("answered");
+        const refused = yield* act("start");
+        const recovering = yield* answersProblem(Effect.succeed(refused), 503);
+        assert.strictEqual(recovering.type, "https://alloco.dev/problems/unavailable");
+        assert.deepInclude(refused.json, {
+          service: "engine",
+          detail:
+            "The engine is back, and alloco is still recording its volumes again. Try again in a moment.",
+        });
+        yield* answers(act("stop"), 200);
+        yield* phase.tell("recovered");
+        yield* answers(act("start"), 200);
+      }),
+    );
+
+    it.effect(
+      "refuses a retry, a start anyway, a create and an edit while the engine recovers",
+      withSeed(
+        function* ({ send, cookie, project, first }, { admin }) {
+          const volume = yield* makeVolume(send, cookie, project.id, "world");
+          yield* TestLifecycle.prepare(admin, volume.id);
+          const [[operationId] = []] = yield* select`SELECT id FROM operation LIMIT 1`;
+          yield* (yield* EnginePhase).tell("answered");
+          const calls = [
+            send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
+              decision: "retry",
+            }),
+            send.post(`/v1/units/${first.id}/actions/cancel-wait`, cookie),
+            send.post(`/v1/projects/${project.id}/units`, cookie, {
+              name: "recovering",
+              kind: "app",
+              process: { image: "registry.example/paper@sha256:abc", user: { uid: 1, gid: 1 } },
+            }),
+            send.patch(`/v1/units/${first.id}`, cookie, {
+              revision: first.revision,
+              limits: { cpuMillis: 500, memoryMiB: 256, pidsLimit: 128 },
+            }),
+          ];
+          for (const call of calls) {
+            const refused = yield* answersProblem(call, 503);
+            assert.strictEqual(refused.type, "https://alloco.dev/problems/unavailable");
+          }
+          const abandon = send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
+            decision: "abandon",
+          });
+          const settled = yield* answersProblem(abandon, 409);
+          assert.strictEqual(settled.type, "https://alloco.dev/problems/conflict");
+        },
+        { helpers: () => Effect.succeed({ exitCode: 0, logs: "" }) },
+      ),
     );
 
     it.effect(

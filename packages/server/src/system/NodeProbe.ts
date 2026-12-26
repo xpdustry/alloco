@@ -15,15 +15,18 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
+import * as BuildObjects from "#builds/BuildObjects.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
@@ -35,6 +38,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
+import { EnginePhase } from "#units/EnginePhase.ts";
 import { ImageCollector, type ImageSpace, imageSpaceCheck } from "#units/ImageCollector.ts";
 import {
   type Escaped,
@@ -64,7 +68,7 @@ import {
   storageHeadroom,
 } from "./HostChecks.ts";
 import { lastUpdateCheck, NodeSelf, restartPolicyCheck } from "./NodeContainer.ts";
-import { unknownBecause } from "./NodeHealth.ts";
+import { PROBE_EVERY_MS, unknownBecause } from "./NodeHealth.ts";
 import { type Claimed, orphanedObjects, strayServers, makeOwnedObjects } from "./OwnedObjects.ts";
 import { type SeccompGuardVerdict, seccomp, makeSeccompGuard } from "./SeccompGuard.ts";
 
@@ -95,6 +99,11 @@ interface Shape {
   readonly recheck: (
     principal: Principal,
   ) => Effect.Effect<Catalog.NodeHealthReport, RunFailure | ProbeFailure>;
+  /**
+   * Records why the engine's recovery failed, or `None` once it finished. A new reason is stored at
+   * once, because a pass whose recovery failed runs no health checks.
+   */
+  readonly recoveryFailure: (reason: Option.Option<string>) => Effect.Effect<void, CommitFailure>;
   /** Takes the volumes whose files escape their disk limits, and reports them from now on. */
   readonly reportEscaped: (escaped: ReadonlyArray<Escaped>) => Effect.Effect<void>;
   /** Latest detected capabilities, or `None` before the first probe completes. */
@@ -102,6 +111,15 @@ interface Shape {
 }
 
 export class NodeProbe extends Context.Service<NodeProbe, Shape>()("alloco/system/NodeProbe") {}
+
+const recoveryCheck = (reason: string): Check => ({
+  id: "engine-recovery",
+  title: "Engine recovery",
+  status: "degraded",
+  found: `alloco could not record its volumes again after the engine came back: ${reason}`,
+  effect: "Servers do not start, and changes that need the engine are refused, until it does.",
+  fix: "alloco tries again every few seconds. If this stays, check that containerd answers and that the volumes directory is readable.",
+});
 
 const findLostOrNone = (engine: EngineShape, readDb: ReadDb["Service"]) =>
   findLost(engine, readDb).pipe(
@@ -124,6 +142,7 @@ interface Found {
   readonly overlay: OverlayStatus;
   readonly pool: AddressPool.Pool;
   readonly projectSubnets: ReadonlyArray<string>;
+  readonly buildsBridge: string;
   readonly budgets: OrganisationBudgets;
   readonly orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>;
   readonly imageSpace: ImageSpace;
@@ -146,6 +165,7 @@ const checksOf = (
     overlay,
     pool,
     projectSubnets,
+    buildsBridge,
     budgets,
     orphans,
     imageSpace,
@@ -166,7 +186,7 @@ const checksOf = (
     gatewayPorts(probe, ports, serving, foreignGateways),
     gatewayOverlay(overlay),
     hostFirewall(info),
-    addressPool(pool, probe.routes, projectSubnets),
+    addressPool(pool, probe.routes, { projectSubnets, buildsBridge }),
     storageHeadroom(probe),
     organisationBudgets(budgets, {
       cpuMillis: info.ncpu * 1000,
@@ -210,11 +230,13 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const buildKit = yield* BuildKit;
   const quotaGuard = yield* QuotaGuard;
   const images = yield* ImageCollector;
+  const phase = yield* EnginePhase;
   const pool = yield* AddressPool.AddressPool;
   const { findOrphans } = yield* makeOwnedObjects;
   const { findForeignGateways } = yield* makeGatewayChecks;
   const latest = yield* Ref.make(Option.none<Capabilities>());
   const lastEscaped = yield* Ref.make(Option.none<ReadonlyArray<Escaped>>());
+  const recovery = yield* Ref.make(Option.none<string>());
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
   const managedDir = options.managedDir ?? DEFAULT_MANAGED_DIR;
   const workerImage = options.workerImage;
@@ -235,7 +257,9 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const projectSubnets = yield* readDb.read(AddressPool.projectSubnets);
     const { orphans, strays } = yield* findOrphans;
     const imageSpace = yield* images.space;
-    const lostVolumes = yield* findLostOrNone(engine, readDb);
+    const ready = Effect.map(phase.current, (now) => now === "ready");
+    const inspected = (yield* ready) ? yield* findLostOrNone(engine, readDb) : Option.none();
+    const lostVolumes = (yield* ready) ? inspected : Option.none();
     const checked = yield* Ref.get(lastEscaped);
     const escaped = yield* Option.match(checked, {
       onNone: () => Effect.succeedNone,
@@ -252,9 +276,11 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const container = yield* Effect.result(nodeSelf.container);
     const lastUpdate = yield* Effect.result(nodeSelf.lastUpdate);
     const managedInMemory = yield* Effect.result(host.inMemory(managedDir));
+    const failedRecovery = yield* Ref.get(recovery);
     const self = [
       ...Arr.getSomes([restartPolicyCheck(container), lastUpdateCheck(lastUpdate)]),
       managedFiles(managedDir, managedInMemory),
+      ...Option.toArray(Option.map(failedRecovery, recoveryCheck)),
     ];
     const checks = checksOf(
       {
@@ -269,6 +295,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         overlay,
         pool,
         projectSubnets,
+        buildsBridge: BuildObjects.bridgeName(engine.installation),
         budgets,
         orphans,
         imageSpace,
@@ -297,45 +324,95 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     return { report, now };
   });
 
-  const save = (report: Catalog.NodeHealthReport, now: number) =>
+  const save = (report: Catalog.NodeHealthReport, now: number, announce: boolean) =>
     Effect.flatMap(Effect.orDie(encodeChecks(report.checks)), (json) =>
       WriteSql.use((sql) =>
         Effect.as(sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`, {
           result: report,
-          events: [
-            resourceChanged({
-              scope: "node",
-              resourceId: null,
-              revision: null,
-              kind: "node_health",
-              now,
-            }),
-          ],
+          events: announce
+            ? [
+                resourceChanged({
+                  scope: "node",
+                  resourceId: null,
+                  revision: null,
+                  kind: "node_health",
+                  now,
+                }),
+              ]
+            : [],
         }),
       ),
     );
 
-  const store = (report: Catalog.NodeHealthReport, now: number) =>
-    authorizer.runSystem("node health checks", "node.settings.update", {}, () => save(report, now));
+  const seenOf = (report: Catalog.NodeHealthReport): ReadonlyArray<Check> =>
+    Arr.map(report.checks, (check) => Struct.omit(check, ["ranAt"]));
+
+  const announced = yield* Ref.make(
+    Option.none<{ readonly seen: ReadonlyArray<Check>; readonly at: number }>(),
+  );
+
+  const remember = (report: Catalog.NodeHealthReport, now: number) =>
+    Ref.set(announced, Option.some({ seen: seenOf(report), at: now }));
+
+  /**
+   * Announces a report only when a reader would see a change, or once per regular probe so the
+   * time each check last ran stays close.
+   */
+  const store = Effect.fn("NodeProbe.store")(function* (
+    report: Catalog.NodeHealthReport,
+    now: number,
+  ) {
+    const last = yield* Ref.get(announced);
+    const announce = !Option.exists(
+      last,
+      ({ seen, at }) => Equal.equals(seen, seenOf(report)) && now - at < PROBE_EVERY_MS,
+    );
+    const saved = yield* authorizer.runSystem(
+      "node health checks",
+      "node.settings.update",
+      {},
+      () => save(report, now, announce),
+    );
+    if (announce) yield* remember(report, now);
+    return saved;
+  });
 
   const runSystem: Shape["runSystem"] = Effect.flatMap(probe, ({ report, now }) =>
     store(report, now),
   );
 
-  const engineDown: Shape["engineDown"] = Effect.fn("NodeProbe.engineDown")(function* (at) {
-    const stored = yield* readDb
-      .read(
-        ReadSql.use((sql) =>
-          sql`SELECT health_checks_json FROM installation WHERE singleton = 1`.pipe(
-            Rows.oneOption(StoredChecks),
-          ),
+  const stored = readDb
+    .read(
+      ReadSql.use((sql) =>
+        sql`SELECT health_checks_json FROM installation WHERE singleton = 1`.pipe(
+          Rows.oneOption(StoredChecks),
         ),
-      )
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    if (Option.isNone(stored)) return;
+      ),
+    )
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+
+  const recoveryFailure: Shape["recoveryFailure"] = Effect.fn("NodeProbe.recoveryFailure")(
+    function* (reason) {
+      const before = yield* Ref.getAndSet(recovery, reason);
+      if (Option.isNone(reason) || Option.getOrNull(before) === reason.value) return;
+      const now = yield* Clock.currentTimeMillis;
+      const last = yield* stored;
+      const kept = Option.match(last, {
+        onNone: () => [],
+        onSome: ({ health_checks_json }) =>
+          Arr.filter(health_checks_json, ({ id }) => id !== "engine-recovery"),
+      });
+      const failed = { ...recoveryCheck(reason.value), ranAt: DateTime.makeUnsafe(now) };
+      yield* store({ checks: [...kept, failed] }, now).pipe(Effect.asVoid);
+    },
+  );
+
+  const engineDown: Shape["engineDown"] = Effect.fn("NodeProbe.engineDown")(function* (at) {
+    const checks = yield* stored;
+    if (Option.isNone(checks)) return;
     const why = `The engine stopped answering at ${DateTime.formatIso(DateTime.makeUnsafe(at))}.`;
-    const checks = Arr.map(stored.value.health_checks_json, (check) => unknownBecause(check, why));
-    yield* store({ checks }, at).pipe(Effect.asVoid);
+    const unknown = Arr.map(checks.value.health_checks_json, (check) => unknownBecause(check, why));
+    yield* store({ checks: unknown }, at).pipe(Effect.asVoid);
   });
 
   /** Authorizes the caller before probing the engine and the disk. */
@@ -345,7 +422,9 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
       .pipe(
         Effect.flatMap((proof) =>
           Effect.flatMap(probe, ({ report, now }) =>
-            authorizer.record(proof, () => save(report, now)),
+            authorizer
+              .record(proof, () => save(report, now, true))
+              .pipe(Effect.tap(() => remember(report, now))),
           ),
         ),
       );
@@ -363,6 +442,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     runSystem,
     engineDown,
     recheck,
+    recoveryFailure,
     reportEscaped: (escaped) => Ref.set(lastEscaped, Option.some(escaped)),
     capabilities: Ref.get(latest),
   });

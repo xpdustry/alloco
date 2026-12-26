@@ -229,6 +229,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
         // The engine and the unready run stayed up: only alloco restarted.
         yield* Effect.gen(function* () {
           const reconciler = yield* UnitReconciler;
+          yield* TestLifecycle.recovered;
           yield* reconciler.boot;
           yield* recorded;
           yield* expectValue(statesOf([db, web]), ["running", `waiting: ${WAITING_CAUSE}`]);
@@ -334,6 +335,25 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
     );
   });
 
+  it.effect("starts a server at once after a sweep, while another server's pass hangs", () =>
+    onNode(function* (scene) {
+      const reconciler = yield* UnitReconciler;
+      const stuck = yield* server(scene, "stuck");
+      yield* startNow(stuck.id);
+      yield* recorded;
+      // Every later look at its container hangs.
+      yield* Ref.set(
+        scene.hooks.inspect,
+        Option.some({ id: yield* containerOf(stuck.id), result: Effect.never }),
+      );
+      yield* (yield* EngineWatcher).reconcile;
+      const paper = yield* server(scene, "paper");
+      yield* wantRunning([paper.id]);
+      yield* reconciler.wake(paper.id);
+      yield* unitIs(paper.id, (unit) => unit.run !== null);
+    }),
+  );
+
   it.effect("starts, at the next sweep, a server made since the last one that nothing woke", () =>
     onNode(function* (scene) {
       yield* automatic;
@@ -410,6 +430,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           yield* expectValue(reconciler.startsPending, true, "a pass that failed started nothing");
 
           yield* control.reconnect;
+          yield* TestLifecycle.recovered;
           yield* reconciler.boot;
           yield* recorded;
           yield* expectValue(statesOf([db.id, web.id]), ["running", "running"]);

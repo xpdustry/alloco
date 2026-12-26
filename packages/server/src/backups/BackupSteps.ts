@@ -43,7 +43,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   const backupsDir = options.backupsDir ?? DEFAULT_BACKUPS_DIR;
   const scratchRoot = scratchRootOf(options.volumesDir);
   const { prepared, unitsOf, discardAbandonedScratch } = yield* makeBackupScratch({ scratchRoot });
-  const { putBackUnreplaced, restoreQuiet, stop, start } = yield* makeRestoreMounters({
+  const { putBack, restoreQuiet, stop, start } = yield* makeRestoreMounters({
     unitsOf,
     prepared,
     writers,
@@ -55,7 +55,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     unitsOf,
     resumeAll,
     discardAbandonedScratch,
-    putBackUnreplaced,
+    putBack,
   });
   const { storeStep } = yield* makeStoreStep({
     scratchRoot,
@@ -63,7 +63,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     backupsDir,
     resolve,
     discardAbandonedScratch,
-    putBackUnreplaced,
+    putBack,
   });
   const { restoreJob, sourceOf, staged, fetch, finished, check } = yield* makeRestoreCheck({
     resolve,
@@ -83,7 +83,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     fetch,
     finished,
     discardAbandonedScratch,
-    putBackUnreplaced,
+    putBack,
   });
 
   return BackupSteps.of({

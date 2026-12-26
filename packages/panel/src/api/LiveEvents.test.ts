@@ -1,0 +1,71 @@
+import { Access } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
+
+import { bodyOf, testMe } from "../account/shared/TestAccount.ts";
+import { Notices } from "../ui/notices.ts";
+import { LiveEvents } from "./LiveEvents.ts";
+import { SessionLive } from "./SessionLive.ts";
+import { refusal, TestNode } from "./TestNode.ts";
+
+const RESET = `data: {"type":"reset","data":{"reason":"boot_epoch_mismatch","buildId":"build"}}\n\n`;
+
+const seconds = (count: number) =>
+  Effect.repeat(TestClock.adjust("100 millis"), { times: count * 10 - 1 });
+
+const following = Effect.gen(function* () {
+  const node = yield* TestNode;
+  yield* node.answer("GET /v1/me", bodyOf(Access.Me, testMe()));
+  const { follow } = yield* LiveEvents;
+  const states = yield* Ref.make<ReadonlyArray<string>>([]);
+  yield* follow.pipe(
+    Stream.runForEach(({ state }) => Ref.update(states, (before) => [...before, state])),
+    Effect.forkScoped,
+  );
+  const opened = yield* Ref.make<ReadonlyArray<number>>([]);
+  const serve = (reply: { readonly status: number; readonly body: string }) =>
+    node.answer("GET /v1/events", () =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        yield* Ref.update(opened, (before) => [...before, now]);
+        return reply;
+      }),
+    );
+  return { node, states, opened, serve };
+});
+
+layer(SessionLive.pipe(Layer.provideMerge(Layer.merge(TestNode.layer, Notices.layer))), {
+  buildPerTest: true,
+})("LiveEvents", (it) => {
+  it.effect("opens the stream again at once when a node back from an outage resets it", () =>
+    Effect.gen(function* () {
+      const { states, opened, serve } = yield* following;
+      yield* serve(refusal(503, "Down"));
+      yield* seconds(20);
+      const attempts = (yield* Ref.get(opened)).length;
+      assert.isAtLeast(attempts, 4);
+      yield* serve({ status: 200, body: RESET });
+      yield* seconds(16);
+      const [reset = 0, next = Infinity] = (yield* Ref.get(opened)).slice(attempts);
+      assert.isAtMost(next - reset, 1000);
+      const told = yield* Ref.get(states);
+      assert.include(told, "live");
+    }),
+  );
+
+  it.effect("slows down for a node that only ever resets", () =>
+    Effect.gen(function* () {
+      const { opened, serve } = yield* following;
+      yield* serve({ status: 200, body: RESET });
+      yield* seconds(120);
+      const attempts = yield* Ref.get(opened);
+      assert.isAtLeast(attempts.length, 6);
+      assert.isAtMost(attempts.length, 12);
+    }),
+  );
+});

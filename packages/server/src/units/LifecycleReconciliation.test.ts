@@ -3,7 +3,11 @@ import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as Cgroups from "@alloco/runtime/engine/Cgroups.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { EngineNotFound } from "@alloco/runtime/engine/EngineErrors.ts";
+import {
+  EngineConflict,
+  EngineError,
+  EngineNotFound,
+} from "@alloco/runtime/engine/EngineErrors.ts";
 import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
@@ -35,6 +39,7 @@ import { expectTypeOf } from "vitest";
 import { Authenticator } from "#access/Authenticator.ts";
 import { Organisations } from "#access/OrganisationService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import * as BuildObjects from "#builds/BuildObjects.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import { Units } from "#catalog/UnitService.ts";
 import { Variables } from "#catalog/VariableService.ts";
@@ -56,10 +61,11 @@ import { organisationBudgets } from "#system/BudgetChecks.ts";
 import { gatewayPorts } from "#system/GatewayChecks.ts";
 import { lsm, managedFiles, storageHeadroom, projectQuotas } from "#system/HostChecks.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
-import { asOf, NodeHealth, STALE_AFTER_MS } from "#system/NodeHealth.ts";
+import { asOf, NodeHealth, PROBE_EVERY_MS, STALE_AFTER_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { parseSeccompGuardOutput, seccomp, SECCOMP_GUARD_OK_LINE } from "#system/SeccompGuard.ts";
 
+import { EnginePhase } from "./EnginePhase.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import * as LostVolumes from "./LostVolumes.ts";
 import { NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
@@ -279,6 +285,158 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
+  it.effect("records every other volume again when one cannot be inspected or is not its own", () =>
+    onNode(function* (scene) {
+      const broken = yield* volume(scene, "broken");
+      const foreign = yield* volume(scene, "foreign");
+      const fine = yield* volume(scene, "fine");
+      const engine = yield* Engine;
+      const host = yield* Host;
+      const readDb = yield* ReadDb;
+      const engineVolume = ({ id }: { readonly id: string }) => objectName(engine.installation, id);
+      yield* Effect.forEach(
+        [broken, foreign, fine],
+        (each) => engine.removeVolume(engineVolume(each)),
+        {
+          concurrency: 1,
+          discard: true,
+        },
+      );
+      const stale: EngineShape = {
+        ...engine,
+        inspectVolume: (name) =>
+          name === engineVolume(broken)
+            ? EngineError.make({ operation: "inspect volume", detail: "unreadable record" })
+            : engine.inspectVolume(name),
+        createVolume: (spec) =>
+          spec.device === foreign.directory
+            ? EngineConflict.make({
+                operation: "create volume",
+                detail: `The volume ${spec.name} belongs to a different installation.`,
+              })
+            : engine.createVolume(spec),
+      };
+      yield* LostVolumes.adopt(stale, host, readDb);
+      const lost = yield* LostVolumes.findLost(engine, readDb);
+      assert.sameMembers(
+        Arr.map(lost, ({ id }) => id),
+        [broken.id, foreign.id],
+      );
+    }),
+  );
+
+  it.effect(
+    "gives up on a volume whose inspection or adoption hangs, and stops at an offline engine",
+    () =>
+      onNode(function* (scene) {
+        const hung = yield* volume(scene, "hung");
+        const frozen = yield* volume(scene, "frozen");
+        const fine = yield* volume(scene, "fine");
+        const engine = yield* Engine;
+        const host = yield* Host;
+        const readDb = yield* ReadDb;
+        const engineVolume = ({ id }: { readonly id: string }) =>
+          objectName(engine.installation, id);
+        yield* Effect.forEach(
+          [hung, frozen, fine],
+          (each) => engine.removeVolume(engineVolume(each)),
+          { concurrency: 1, discard: true },
+        );
+        const stalled: EngineShape = {
+          ...engine,
+          inspectVolume: (name) =>
+            name === engineVolume(hung) ? Effect.never : engine.inspectVolume(name),
+          createVolume: (spec) =>
+            spec.device === frozen.directory ? Effect.never : engine.createVolume(spec),
+        };
+        const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, host, readDb));
+        yield* TestClock.adjust("3 minutes");
+        yield* Fiber.join(adopting);
+        const lost = yield* LostVolumes.findLost(engine, readDb);
+        assert.sameMembers(
+          Arr.map(lost, ({ id }) => id),
+          [hung.id, frozen.id],
+        );
+        const checking = yield* Effect.forkChild(
+          Effect.flip(LostVolumes.findLost(stalled, readDb)),
+        );
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual((yield* Fiber.join(checking))._tag, "TimeoutError");
+        yield* engine.removeVolume(engineVolume(fine));
+        yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
+        const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
+        assert.strictEqual(offline._tag, "EngineOffline");
+      }),
+  );
+
+  it.effect("stays offline when its recovery fails, then recovers on the next tick", () =>
+    onNode(function* (scene) {
+      const lost = yield* volume(scene, "lost");
+      const engine = yield* Engine;
+      const readDb = yield* ReadDb;
+      const watcher = yield* EngineWatcher;
+      const recovered = Effect.map(
+        scene.logged,
+        (events) => events.filter((event) => event === "engine.recovered").length,
+      );
+      yield* engine.removeVolume(objectName(engine.installation, lost.id));
+      yield* (yield* EnginePhase).tell("lost");
+      yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
+      const health = yield* NodeHealth;
+      const recovery = Effect.map(health.read(scene.admin), ({ value }) =>
+        value.checks.filter(({ id }) => id === "engine-recovery").map(({ status }) => status),
+      );
+      yield* watcher.onEngineBack;
+      yield* expectValue(watcher.status, "offline");
+      yield* expectValue(recovered, 0);
+      yield* expectValue(recovery, ["degraded"]);
+      yield* watcher.start;
+      yield* TestClock.adjust("5 seconds");
+      yield* check(watcher.status, (status) => assert.strictEqual(status, "ready"));
+      yield* expectValue(LostVolumes.findLost(engine, readDb), []);
+      yield* expectValue(recovered, 1);
+      yield* expectValue(recovery, []);
+    }),
+  );
+
+  it.effect("calls no volume lost while the engine recovers", () =>
+    onNode(function* (scene) {
+      const lost = yield* volume(scene, "lost");
+      const engine = yield* Engine;
+      yield* engine.removeVolume(objectName(engine.installation, lost.id));
+      yield* (yield* EnginePhase).tell("answered");
+      const report = yield* (yield* NodeProbe).runSystem;
+      const check = report.checks.find(({ id }) => id === "lost-volumes");
+      assert.strictEqual(check?.status, "report");
+    }),
+  );
+
+  it.effect("drops lost volumes it found while the engine began to recover", () =>
+    onNode(function* (scene) {
+      const lost = yield* volume(scene, "lost");
+      const engine = yield* Engine;
+      yield* engine.removeVolume(objectName(engine.installation, lost.id));
+      const { reached, release } = yield* (yield* FakeEngineControl).pauseNext("inspect volume");
+      const checking = yield* Effect.forkChild((yield* NodeProbe).runSystem);
+      yield* Deferred.await(reached);
+      yield* (yield* EnginePhase).tell("answered");
+      yield* Deferred.succeed(release, undefined);
+      const report = yield* Fiber.join(checking);
+      const check = report.checks.find(({ id }) => id === "lost-volumes");
+      assert.strictEqual(check?.status, "report");
+    }),
+  );
+
+  it.effect("creates no container while the engine recovers", () =>
+    onNode(function* (scene) {
+      const paper = yield* server(scene, "paper");
+      yield* (yield* EnginePhase).tell("answered");
+      const refused = yield* Effect.flip(startNow(paper.id));
+      assert.strictEqual(refused._tag, "EngineOffline");
+      yield* expectValue(Effect.map((yield* FakeEngineControl).created, Arr.length), 0);
+    }),
+  );
+
   it.effect("tells a missing AppArmor from one whose profiles cannot be loaded", () =>
     onNode(function* () {
       const host = yield* Host;
@@ -472,6 +630,64 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         status: "pass",
         found: "10.42.0.0/16, which no other network on this host uses",
       });
+    }),
+  );
+
+  it.effect("tells alloco's builds network apart from another on the same subnet", () =>
+    onNode(function* () {
+      const host = yield* FakeHostControl;
+      const builds = BuildObjects.bridgeName((yield* Engine).installation);
+      const probe = yield* NodeProbe;
+      const poolCheck = probe.runSystem.pipe(
+        Effect.map(({ checks }) => checks.find(({ id }) => id === "address-pool")),
+      );
+      yield* host.setProbe({ routes: [{ device: builds, destination: "10.42.255.0/24" }] });
+      assert.strictEqual((yield* poolCheck)?.status, "pass");
+      yield* host.setProbe({
+        routes: [{ device: "br-0123456789ab", destination: "10.42.255.0/24" }],
+      });
+      assert.deepInclude(yield* poolCheck, {
+        status: "degraded",
+        found: "10.42.0.0/16 overlaps 10.42.255.0/24 on br-0123456789ab",
+      });
+    }),
+  );
+
+  it.effect("announces Node › Health when a reader would see a change, or once per probe", () =>
+    onNode(function* () {
+      const host = yield* FakeHostControl;
+      const probe = yield* NodeProbe;
+      const live = yield* (yield* EventBus.EventBus).subscribe({});
+      const announced = Effect.map(
+        Queue.clear(live),
+        (signals) =>
+          Arr.filter(
+            signals,
+            (signal) =>
+              signal._tag === "event" &&
+              signal.event.type === "resource.changed" &&
+              signal.event.data.kind === "node_health",
+          ).length,
+      );
+      const vpn = { device: "wg0", destination: "10.0.0.0/8" };
+      yield* host.setProbe({ routes: [vpn] });
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 1);
+      yield* TestClock.adjust("1 minute");
+      const ranAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 0);
+      const stored = yield* cell(TestAccess.select`SELECT health_checks_json FROM installation`);
+      assert.include(String(stored), ranAt);
+      yield* host.setProbe({ routes: [] });
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 1);
+      yield* TestClock.adjust(PROBE_EVERY_MS - 1);
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 0);
+      yield* TestClock.adjust(1);
+      yield* probe.runSystem;
+      assert.strictEqual(yield* announced, 1);
     }),
   );
 
@@ -1946,6 +2162,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       yield* write(
         WriteSql.use((sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${web.id}`),
       );
+      yield* (yield* EnginePhase).tell("lost");
       yield* watcher.start;
       yield* unitIs(web.id, (unit) => unit.state === "waiting");
       yield* control.disconnect;

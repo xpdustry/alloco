@@ -13,7 +13,6 @@ export const main = async (args: ReadonlyArray<string>) => {
       stdout: (text) => process.stdout.write(text),
       stderr: (text) => process.stderr.write(text),
     },
-    process.env,
     stopping.signal,
   );
 };

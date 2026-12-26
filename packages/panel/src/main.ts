@@ -5,6 +5,7 @@ import { BrowserHost } from "effect/ui/html";
 
 import { layerFetch } from "./api/viewAs.ts";
 import { App } from "./App.ts";
+import { keepExtensionsUsable } from "./browser/extensionLayers.ts";
 import { InstallApp, watchInstall } from "./browser/installApp.ts";
 import { browserRouter, Navigation } from "./navigation/Navigation.ts";
 import { SidebarKeys } from "./shell/SidebarKeys.ts";
@@ -24,6 +25,7 @@ globalThis.addEventListener("vite:preloadError", (event) => {
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("The page does not have a #root element.");
+keepExtensionsUsable(root);
 
 // The panel loads behind the splash, as a session is likely.
 void import("./shell/Shell.ts").catch(() => {});

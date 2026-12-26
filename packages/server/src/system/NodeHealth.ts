@@ -47,8 +47,11 @@ interface Summary {
 
 export class NodeHealth extends Context.Service<NodeHealth, Shape>()("alloco/system/NodeHealth") {}
 
-/** Staleness cutoff (3 missed 15-minute runs) after which a stored check degrades to `unknown`. */
-export const STALE_AFTER_MS = 45 * 60_000;
+/** How often the node probes itself while every check passes. */
+export const PROBE_EVERY_MS = 15 * 60_000;
+
+/** Staleness cutoff (3 missed runs) after which a stored check degrades to `unknown`. */
+export const STALE_AFTER_MS = 3 * PROBE_EVERY_MS;
 
 export const unknownBecause = (
   check: Catalog.NodeHealthCheck,

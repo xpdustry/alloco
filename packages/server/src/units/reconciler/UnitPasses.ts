@@ -12,6 +12,7 @@ import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import type { BudgetExceeded } from "#ops/OperationErrors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
+import { EnginePhase } from "../EnginePhase.ts";
 import type { UnitContainers } from "./ContainerInspection.ts";
 import * as Decisions from "./Decisions.ts";
 import type { ReadinessChecks } from "./ReadinessChecks.ts";
@@ -36,7 +37,8 @@ const seenFields = (seen: Decisions.ObservedContainer | null) => ({
  * budget. A waiting unit does count, so it is admitted when the wait begins.
  */
 const entersWait = (read: ReconcileRows.Read, plan: Decisions.Plan, memory: Supervision.Memory) =>
-  (plan.row === "queued" || plan.row === "waitingOnDependencies") &&
+  plan.row !== null &&
+  Decisions.awaitsStart(plan) &&
   !memory.admitted &&
   !BudgetUsage.holdsBudget(read.rows.state);
 
@@ -128,6 +130,7 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
   const logger = yield* Logger;
   const engine = yield* Engine;
   const readDb = yield* ReadDb;
+  const enginePhase = yield* EnginePhase;
 
   const trace = (
     unitId: Ids.UnitId,
@@ -236,7 +239,8 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
     const seen = yield* inspect(unitId);
     const clock = yield* now;
     const memory = memoryOf(unitId);
-    const engineSeen = yield* Ref.get(engineNow);
+    const watched = yield* Ref.get(engineNow);
+    const engineSeen = { ...watched, recovering: (yield* enginePhase.current) !== "ready" };
     const plan = Decisions.decide(read.rows, seen, engineSeen, memory, clock);
     // No container has the name, or a different one than recorded: the record follows the name.
     const moved = (seen?.containerId ?? null) !== read.appliedContainerId;

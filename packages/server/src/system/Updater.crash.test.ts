@@ -19,6 +19,7 @@ import {
   crashes,
   finishes,
   layerFrom,
+  marked,
   PREVIOUS,
   restored,
   runOnce,
@@ -103,6 +104,7 @@ const sweep = Effect.fn("sweep")(function* <E>(
           yield* crashes(runOnce(change));
           node.script.dieAtCall = undefined;
           yield* fenced;
+          yield* marked;
           const record = yield* finishes(runOnce(change), final);
           yield* settled(record, original);
           yield* locksFree;

@@ -6,6 +6,7 @@ import type { Query } from "effect/ui";
 
 import type { Topic } from "../api/changes.ts";
 import { CursorSync } from "../api/CursorSync.ts";
+import { stringsIn } from "../api/tracked.ts";
 
 export const PAGE_SIZE = 25;
 
@@ -59,7 +60,13 @@ export const trackedPages = <
           ids: [...(before?.ids ?? []), ...query.items([page]).map(({ id }) => id)],
           reader,
         });
-        const entry = { group: query.key, topics, key, target: query.entry(args) };
+        const entry = {
+          group: query.key,
+          topics,
+          asked: stringsIn(args),
+          key,
+          target: query.entry(args),
+        };
         const fetch = read(args, Option.getOrUndefined(cursor)).pipe(
           Effect.tap((page) => Effect.sync(() => loads.set(key, merged(page)))),
         );

@@ -208,7 +208,12 @@ export const buildDomain = <
   const scheduler = Layer.unwrap(
     Effect.gen(function* () {
       const reconciler = yield* UnitReconciler;
-      return BackupScheduler.layer({ starting: reconciler.startsPending, held: yield* unsettled });
+      const watcher = yield* EngineWatcher;
+      return BackupScheduler.layer({
+        starting: reconciler.startsPending,
+        held: yield* unsettled,
+        engineReady: Effect.map(watcher.status, (status) => status === "ready"),
+      });
     }),
   );
   const retention = Retention.layer({ volumesDir: node.volumesDir });

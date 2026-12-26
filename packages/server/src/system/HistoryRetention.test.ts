@@ -742,6 +742,9 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             const scratch = "/srv/alloco/volumes/.scratch";
             yield* host.addDirectory(scratch);
             yield* host.addDirectory(`${scratch}/${running}`);
+            const stuck = `${scratch}/bak_0000000000000000000000000!`;
+            yield* host.addDirectory(stuck);
+            yield* host.failRemovals(stuck, "EIO");
             yield* host.addDirectory(`${scratch}/bak_00000000000000000000000000`);
 
             const retention = yield* Retention.Retention;
@@ -767,7 +770,7 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             const listing = yield* realHost.listDir(scratch, "", { limit: 10 });
             assert.deepStrictEqual(
               listing._tag === "listed" ? Arr.map(listing.entries, (entry) => entry.name) : [],
-              [running],
+              ["bak_0000000000000000000000000!", running],
             );
           }).pipe(Effect.provide(Retention.layer({ volumesDir: "/srv/alloco/volumes" }))),
         ),

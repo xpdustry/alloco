@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 
 import { put, type Ran, runJob, runWorker, scratch } from "./TestTrees.ts";
-import { boundedDetail, MAX_DETAIL, run, verdictOf } from "./WorkerCli.ts";
+import { boundedDetail, MAX_DETAIL, verdictOf } from "./WorkerCli.ts";
 import { EXIT_DISK_FULL, EXIT_FAILED, EXIT_REFUSED } from "./WorkerProtocol.ts";
 import { DiskFull, Refused, Stopped } from "./WorkerRefusals.ts";
 
@@ -64,25 +64,6 @@ describe("Run", () => {
       "the job is unreadable",
     );
   });
-
-  it.each(["", "00", "zz".repeat(32)])(
-    "runs no Files job without its volume's journal key (%j), touching nothing",
-    async (key) => {
-      const volume = scratch();
-      put(volume, ".alloco-1.tmp", "half a save");
-      put(volume, "f", "kept");
-      let said = "";
-      const job = JSON.stringify({ volume, path: "f", exclude: [] });
-      const code = await run(
-        ["remove", job],
-        { stdout: () => undefined, stderr: (text) => (said += text) },
-        key === "" ? {} : { ALLOCO_JOURNAL_KEY: key },
-      );
-      assert.strictEqual(code, EXIT_FAILED, said);
-      assert.include(said, "ALLOCO_JOURNAL_KEY");
-      assert.deepStrictEqual(NodeFS.readdirSync(volume).toSorted(), [".alloco-1.tmp", "f"]);
-    },
-  );
 
   it("bounds what a result quotes, on a character boundary", () => {
     const detail = boundedDetail(`${"é/".repeat(100_000)}x`);

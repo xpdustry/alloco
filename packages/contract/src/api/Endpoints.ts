@@ -15,7 +15,7 @@ import { SharedRefusals } from "./SharedRefusals.ts";
 
 export { SharedRefusals };
 
-export const EngineRefusals = [...SharedRefusals, EngineOffline] as const;
+export const EngineRefusals = [...SharedRefusals, EngineOffline, Unavailable] as const;
 
 export const UpstreamRefusals = [...SharedRefusals, Unavailable] as const;
 
