@@ -4,6 +4,8 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
+import * as LostAnswers from "./LostAnswers.ts";
+
 const decodeProblem = Schema.decodeUnknownOption(
   Schema.StructWithRest(Schema.Struct({ status: Schema.Int, title: Schema.String }), [
     Schema.Record(Schema.String, Schema.Unknown),
@@ -19,6 +21,8 @@ export type Refusal =
     }
   | { readonly _tag: "status"; readonly status: number; readonly methodAndUrl: string }
   | { readonly _tag: "unreachable"; readonly message: string }
+  /** A change was sent and its answer was lost, so the node may have made it. */
+  | { readonly _tag: "unanswered"; readonly message: string }
   | { readonly _tag: "unreadable"; readonly message: string };
 
 export const read = Effect.fn("Refusals.read")(function* (error: unknown) {
@@ -30,6 +34,10 @@ export const read = Effect.fn("Refusals.read")(function* (error: unknown) {
   }
   if (HttpClientError.isHttpClientError(error)) {
     const response = error.response;
+    if (LostAnswers.isLost(error)) {
+      const unanswered: Refusal = { _tag: "unanswered", message: error.message };
+      return unanswered;
+    }
     if (response === undefined) {
       const unreachable: Refusal = { _tag: "unreachable", message: error.message };
       return unreachable;

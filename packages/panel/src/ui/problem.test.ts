@@ -64,6 +64,25 @@ describe("problemOf", () => {
     );
   });
 
+  it("says what to do about a failed disk, and not to try again", () => {
+    const problem = problemOf(
+      wire("unavailable", { status: 503, service: "disk", detail: "from the node" }),
+    );
+    assert.isNull(problem.detail, "said once");
+    assert.strictEqual(
+      sentenceOf(problem),
+      "Alloco cannot read its data disk. Check the disk, then reboot the host.",
+    );
+  });
+
+  it("says how to finish an update that does not end by itself", () => {
+    const problem = problemOf(wire("unavailable", { status: 503, service: "node" }));
+    assert.strictEqual(
+      sentenceOf(problem),
+      "Alloco is finishing a restart or update. Try again in a moment. If it does not finish, open System in the settings.",
+    );
+  });
+
   it("rounds a sign-in delay up to whole minutes", () => {
     assert.deepStrictEqual(problemOf(wire("too-many-requests", { retryAfterSeconds: 90 })).points, [
       "Wait 2 minutes before trying again.",

@@ -349,6 +349,16 @@ export const withToken = async (node: WorkerNode, run: (path: string) => Promise
   }
 };
 
+/** Holds the screen for as long as it takes (`HOLD` in src/shell/arrivals.ts), however slow this machine. */
+export const holdLonger = () => {
+  const wait = globalThis.setTimeout.bind(globalThis);
+  Object.assign(globalThis, {
+    setTimeout: (act: TimerHandler, ms?: number, ...args: ReadonlyArray<unknown>) =>
+      ms === 500 ? 0 : wait(act, ms, ...args),
+  });
+};
+export const holdForever = (page: Page) => page.addInitScript(holdLonger);
+
 /** Holds matching requests until the returned release callback is invoked. */
 export const holdRoute = async (
   page: Page,

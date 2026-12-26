@@ -1,4 +1,4 @@
-import { Api, SESSION_COOKIE } from "@alloco/contract";
+import { Api, LostAnswers, SESSION_COOKIE } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
@@ -35,7 +35,10 @@ const transformFor = (connection: Credentials.Connection) => (client: HttpClient
   client.pipe(
     HttpClient.mapRequest(authorize(connection)),
     HttpClient.transformResponse((effect) =>
-      Effect.provideService(effect, FetchHttpClient.RequestInit, { redirect: "manual" }),
+      Effect.flatMap(
+        Effect.provideService(effect, FetchHttpClient.RequestInit, { redirect: "manual" }),
+        LostAnswers.whole,
+      ),
     ),
   );
 

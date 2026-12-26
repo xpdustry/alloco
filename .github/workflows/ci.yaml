@@ -174,9 +174,9 @@ jobs:
       # on the image fails the update.
       - name: Install filesystem and network tools
         run: |
-          if ! dpkg -s xfsprogs e2fsprogs acl conntrack > /dev/null 2>&1; then
+          if ! dpkg -s xfsprogs e2fsprogs acl conntrack dmsetup > /dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl conntrack
+            sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl conntrack dmsetup
           fi
 
       - name: Test as root

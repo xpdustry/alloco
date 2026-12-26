@@ -114,15 +114,20 @@ export const InlineCallout = <M, const A extends View.Children<M> = []>(
             .children(options.actions),
     );
 
+const pointsOf = <M>(h: Html.H<M>, [point, ...rest]: ReadonlyArray<string>) => {
+  if (point === undefined) return null;
+  return rest.length === 0
+    ? h.p.class("text-xs text-muted-foreground").children(point)
+    : h.ul
+        .class("list-disc pl-4 text-xs text-muted-foreground")
+        .children([point, ...rest].map((each) => h.li.key(each).children(each)));
+};
+
 const explain = <M>(h: Html.H<M>, problem: Problem) => [
   problem.detail === null
     ? null
     : h.p.class("text-xs text-muted-foreground").children(problem.detail),
-  problem.points === undefined || problem.points.length === 0
-    ? null
-    : h.ul
-        .class("list-disc pl-4 text-xs text-muted-foreground")
-        .children(problem.points.map((point) => h.li.key(point).children(point))),
+  pointsOf(h, problem.points ?? []),
   problem.requestId === null
     ? null
     : h.p
@@ -144,7 +149,7 @@ export const ProblemBanner = <M>(
 ) => {
   const problem = problemOf(options.error);
   const shown =
-    options.title === undefined
+    options.title === undefined || problem.wholeNode === true
       ? problem
       : { ...problem, title: options.title, detail: sentenceOf(problem), points: [] };
   return Callout(h, {

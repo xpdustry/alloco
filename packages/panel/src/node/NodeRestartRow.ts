@@ -9,14 +9,14 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Callout } from "../ui/Callout.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { WideRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts";
+import { hostCommand } from "./hostCommand.ts";
 import { RestartNode } from "./nodeCommands.ts";
 import { listed, recreatesGateway, RESTART_LABELS } from "./nodeSettingsDraft.ts";
-import { FollowedUpdate, isSettled, type UpdateProgress } from "./updateProgress.ts";
+import { FollowedUpdate, isEnded, isUnderWay, type UpdateProgress } from "./updateProgress.ts";
 
 const NodeRestartMessage = UiSchema.TaggedEnum({
   SavedSettings: {},
@@ -32,7 +32,7 @@ type Message = typeof Message.Type;
 
 const RESTART: Access.Check = { action: "system.update", targets: {} };
 
-const Outcome = (h: Html.H<Message>, progress: UpdateProgress) => {
+const Outcome = (h: Html.H<Message>, progress: UpdateProgress, updaterLog: string | undefined) => {
   switch (progress._tag) {
     case "Working":
       return Callout(h, {
@@ -62,15 +62,12 @@ const Outcome = (h: Html.H<Message>, progress: UpdateProgress) => {
         tone: "warning",
         title: "The restart has not finished",
         children: [
-          h.p("Read the updater's log on the host."),
-          CopyValue(h, {
-            key: "log",
-            props: {
-              text: "docker logs --tail 50 alloco-updater",
-              what: "Updater log command",
-              long: "wrap",
-            },
-          }),
+          ...hostCommand(
+            h,
+            "Read the updater's log, as root on the host.",
+            updaterLog,
+            "Updater log command",
+          ),
         ],
       });
   }
@@ -93,7 +90,7 @@ export const NodeRestartRow = Html.component({
       query: FollowSystemUpdate,
       args: ({ model }) => model.followed ?? undefined,
       onChange: (result) =>
-        isSettled(retainedQueryValue(result)) ? Message.SettledRestart() : undefined,
+        isEnded(retainedQueryValue(result)) ? Message.SettledRestart() : undefined,
     },
   },
 }).make({
@@ -102,7 +99,7 @@ export const NodeRestartRow = Html.component({
     settings.revision === previous.settings.revision ? undefined : Message.SavedSettings(),
   update: {
     SavedSettings: ($) =>
-      $.model.followed !== null && isSettled(retainedQueryValue($.queries.progress))
+      $.model.followed !== null && !isUnderWay(retainedQueryValue($.queries.progress))
         ? $.evolve({ followed: null })
         : $.model,
     ClickedRestart: ($) => $.evolve({ confirming: true, problem: null }),
@@ -137,13 +134,17 @@ export const NodeRestartRow = Html.component({
     const progress = retainedQueryValue(h.queries.progress);
     const status = retainedQueryValue(h.queries.update);
     const pending = listed(pendingRestart.map((setting) => RESTART_LABELS[setting]));
-    const running = followed !== null && !isSettled(progress);
+    const running = followed !== null && isUnderWay(progress);
     const waits = pendingRestart.length > 0 && !running;
     return WideRow(h, {
       children: [
         followed === null
           ? null
-          : Outcome(h, progress ?? { _tag: "Working", label: "Starting the restart" }),
+          : Outcome(
+              h,
+              progress ?? { _tag: "Working", label: "Starting the restart" },
+              status?.hostCommands?.updaterLog,
+            ),
         waits
           ? Callout(h, {
               tone: "warning",

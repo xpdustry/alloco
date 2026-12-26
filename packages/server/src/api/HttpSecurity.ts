@@ -2,6 +2,7 @@ import { Ids, SESSION_COOKIE } from "@alloco/contract";
 import { Logger, type Level as LogLevel } from "@alloco/core/observability/Logger.ts";
 import * as Metrics from "@alloco/core/observability/Metrics.ts";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import {
@@ -19,7 +20,8 @@ import type * as Types from "effect/Types";
 
 import { Domains } from "#domains/DomainService.ts";
 import * as Initiated from "#ops/InitiatedOperations.ts";
-import { SelfUpdate, type Settling, UNREADABLE_RECORD } from "#system/SelfUpdate.ts";
+import { isDiskFailure, StoreError } from "#store/StoreErrors.ts";
+import { DISK_FAILED, SelfUpdate, type Settling, UNREADABLE_RECORD } from "#system/SelfUpdate.ts";
 
 import { CONSOLE_PATH, FORWARD_PATH, MCP_PATH, routeOf } from "./RouteNames.ts";
 
@@ -250,6 +252,8 @@ export const credentialOf = (
     : { kind: "cookie", secret: Redacted.make(cookie) };
 };
 
+const isStoreError = Schema.is(StoreError);
+
 /** Seconds a refused change waits before it is tried again: a settling node answers within a minute. */
 const SETTLING_RETRY_SECONDS = 5;
 
@@ -282,28 +286,67 @@ const changes = (request: HttpServerRequest.HttpServerRequest) => {
     : WRITING_STREAMS.has(routeOf(request.method, path));
 };
 
-/**
- * Refuses a change while a restart or update has not settled: if it rolls back, the store goes
- * back to its copy from before, and the change, and the record of any operation it began, with it.
- */
-const settlingResponse = (kind: Settling) =>
+const settlingDetail = (kind: Exclude<Settling, "disk">) => {
+  switch (kind) {
+    case "unreadable":
+      return `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`;
+    case "restart":
+    case "update":
+      return `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment. If it does not finish, run \`alloco update resume\` on the host. After a disk error, check the disk and reboot the host first.`;
+  }
+};
+
+const unavailable = (service: "node" | "disk", detail: string) =>
   HttpServerResponse.jsonUnsafe(
     {
       type: `${PROBLEM_BASE}/unavailable`,
       title: "Service unavailable",
       status: 503,
-      service: "node",
-      detail:
-        kind === "unreadable"
-          ? `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`
-          : `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment.`,
+      service,
+      detail,
     },
     {
       status: 503,
       contentType: PROBLEM_CONTENT_TYPE,
-      headers: { ...NO_STORE, "retry-after": String(SETTLING_RETRY_SECONDS) },
+      headers: {
+        ...NO_STORE,
+        ...(service === "node" ? { "retry-after": String(SETTLING_RETRY_SECONDS) } : {}),
+      },
     },
   );
+
+/** Trying again does not help here: a person has to. */
+const diskFailed = unavailable("disk", DISK_FAILED);
+
+/**
+ * Refuses a change while a restart or update has not settled: if it rolls back, the store goes
+ * back to its copy from before, and the change, and the record of any operation it began, with it.
+ */
+const settlingResponse = (kind: Settling) =>
+  kind === "disk" ? diskFailed : unavailable("node", settlingDetail(kind));
+
+const isDiskDefect = (reason: Cause.Reason<unknown>) =>
+  Cause.isDieReason(reason) && isStoreError(reason.defect) && isDiskFailure(reason.defect);
+
+/**
+ * Logs why a request died, and answers what the operator can do when the disk failed. Anyone can
+ * ask while the disk is down, so that is one line each, without the stack.
+ */
+const answerDefects =
+  (logger: Logger["Service"]) =>
+  <E, R>(answered: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+    Effect.catchCauseIf(answered, Cause.hasDies, (cause) => {
+      const isDisk = cause.reasons.some(isDiskDefect);
+      const [reason = "", ...stack] = Cause.pretty(cause).split("\n");
+      return Effect.andThen(
+        logger.emit(
+          "http.failed",
+          { cause: [reason, ...(isDisk ? [] : stack)].join("\n") },
+          "error",
+        ),
+        isDisk ? Effect.succeed(diskFailed) : Effect.failCause(cause),
+      );
+    });
 
 const PROBES = new Set(["/v1/ready", "/v1/live"]);
 
@@ -406,7 +449,7 @@ export const layer = (options: Options) =>
                   if (Option.isSome(settling)) return settlingResponse(settling.value);
                 }
                 return yield* httpEffect;
-              });
+              }).pipe(answerDefects(logger));
               // Added once the route is done, however it ends, so it follows the route's own
               // handlers (Effect's MCP 202 and 404 among them) and sees what is really sent.
               return yield* Effect.onExit(answered, () =>

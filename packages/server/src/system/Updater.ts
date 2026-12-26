@@ -62,6 +62,7 @@ import {
   refuse,
   removeContainer,
   type Timing,
+  undecided,
   UPDATE_LABEL,
   verifyCopy,
 } from "./UpdateParts.ts";
@@ -308,7 +309,15 @@ const persistently =
 
 const atName = Effect.fn("Updater.atName")(function* (run: Run) {
   const containers = yield* SelfContainers;
-  return yield* containers.inspect(run.settings.name).pipe(persistently(run));
+  return yield* containers.inspect(run.settings.name).pipe(
+    persistently(run),
+    Effect.catch((error) =>
+      undecided(
+        "inspect",
+        `containerd does not say how container ${run.settings.name} is: ${error.message}. The update is not finished. Once containerd answers, run \`alloco update resume\``,
+      ),
+    ),
+  );
 });
 
 const isMadeBy = (run: Run, record: Record, role: UpdateRecord.Role) => {
@@ -371,7 +380,7 @@ const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Reco
 const ensureNode = Effect.fn("Updater.ensureNode")(
   function* (run: Run, record: Record, role: UpdateRecord.Role, image: NodeImage) {
     const containers = yield* SelfContainers;
-    const found = yield* containers.inspect(run.settings.name);
+    const found = yield* atName(run);
     if (Option.isSome(found)) {
       if (isMadeBy(run, record, role)(found.value)) return yield* containers.start(found.value.id);
       return yield* refuse(
@@ -447,20 +456,19 @@ const awaitReady = Effect.fn("Updater.awaitReady")(function* (
 
 /**
  * A candidate can crash and answer again between two polls, or exit right after the last one: only
- * its container shows either. An engine that does not answer here undoes nothing: the candidate was
- * ready all along.
+ * its container shows either. So the candidate must be seen running before the update is done.
  */
-const restarted = Effect.fn("Updater.restarted")(function* (run: Run) {
-  const containers = yield* SelfContainers;
-  const found = yield* containers
-    .inspect(run.settings.name)
-    .pipe(Effect.orElseSucceed(Option.none));
-  if (Option.isNone(found)) return undefined;
-  const { restarting, restartCount } = found.value;
+const restarted = Effect.fn("Updater.restarted")(function* (run: Run, record: Record) {
+  const found = yield* atName(run);
+  const ticket = UpdateRecord.ticketOf(record.updateId, "candidate");
+  if (Option.isNone(found) || found.value.labels[UPDATE_LABEL] !== ticket) {
+    return "its container was removed while it was checked";
+  }
+  const { running, restarting, restartCount } = found.value;
   if (restartCount > 0) {
     return `the container restarted ${restartCount} time(s) while it was checked`;
   }
-  return restarting ? "the container exited while it was checked" : undefined;
+  return running && !restarting ? undefined : "the container exited while it was checked";
 });
 
 const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
@@ -469,7 +477,7 @@ const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
       ? undefined
       : `the node answering runs ${version} (${buildId})`,
   );
-  const failed = unready ?? (yield* restarted(run));
+  const failed = unready ?? (yield* restarted(run, record));
   if (failed === undefined) return;
   const what = record.kind === "restart" ? "The restarted node" : record.to.version;
   return yield* refuse(
@@ -492,6 +500,7 @@ const restartAlways = Effect.fn("Updater.restartAlways")(function* (run: Run) {
   yield* containers.setRestartPolicy(node.value.id, "always").pipe(persistently(run));
 });
 
+/** Only called once `record` is on disk: that the copy is gone tells the node so. */
 const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
   yield* restartAlways(run).pipe(
     Effect.catch((error) =>
@@ -508,7 +517,10 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
   if (record.stage !== "done") return;
   yield* dropDatabaseCopy(run).pipe(
     Effect.catch((error) =>
-      Effect.logWarning(`${UpdateRecord.DATABASE_COPY} stays: ${error.message}`),
+      undecided(
+        "done",
+        `${record.to.version} runs, but the node takes no changes until ${run.dataDir}/${UpdateRecord.DATABASE_COPY} is removed, which failed: ${error.message}. ${UpdateRecord.DISK_ADVICE}`,
+      ),
     ),
   );
 });
@@ -638,9 +650,17 @@ const proceed = Effect.fn("Updater.proceed")(function* (run: Run, record: Record
     Effect.catchTags({
       UpdateStepFailed: (error) =>
         Effect.gen(function* () {
-          // Re-read the on-disk record because handOver may have persisted `backup` before failing.
+          if (error.undecided === true) return yield* error;
+          // A write that failed may still have replaced the record: `backup` is set, or it is done.
           const onDisk = yield* UpdateRecord.read(run.dataDir);
           const current = Option.getOrElse(onDisk, () => record);
+          if (UpdateRecord.isFinal(current.stage)) {
+            // Whoever read it uses the node by now: rolling back would undo their changes.
+            return yield* refuse(
+              "done",
+              `${current.to.version} runs, but the disk may lose the record of it: ${error.detail}. ${UpdateRecord.DISK_ADVICE}`,
+            );
+          }
           const rolling = yield* advance(run, {
             ...current,
             stage: "rolling_back",
@@ -652,18 +672,22 @@ const proceed = Effect.fn("Updater.proceed")(function* (run: Run, record: Record
   );
 });
 
-const forward = (run: Run, record: Record) => {
+const forward = Effect.fn("Updater.forward")(function* (run: Run, record: Record) {
+  // The run that wrote it may have ended before the disk confirmed it. Written anew, as an fsync
+  // alone can succeed after one that failed, with the record still lost.
+  yield* UpdateRecord.write(run.dataDir, record).pipe(failedAs("record"));
   switch (record.stage) {
     case "running":
-      return proceed(run, record);
+      return yield* proceed(run, record);
     case "rolling_back":
     case "awaiting_previous":
-      return rollBack(run, record);
+      return yield* rollBack(run, record);
     case "done":
     case "rolled_back":
-      return Effect.as(clear(run, record), record);
+      yield* clear(run, record);
+      return record;
   }
-};
+});
 
 const sameTarget = (record: Record, target: Target) =>
   (record.kind === "restart") === (target.restart === true) &&

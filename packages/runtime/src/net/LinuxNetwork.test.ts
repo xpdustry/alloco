@@ -26,7 +26,6 @@ import * as Kernel from "./Kernel.ts";
 import * as Command from "./NetCommand.ts";
 import * as Names from "./NetworkInterfaceNames.ts";
 import * as NetworkRuntime from "./NetworkRuntime.ts";
-import * as PortRelay from "./PortRelay.ts";
 import * as TestProbe from "./TestProbe.ts";
 import type * as Topology from "./Topology.ts";
 
@@ -71,7 +70,6 @@ const networkLayer = (stateDir: string) =>
           hostPorts: [{ protocol: "tcp", port: OPEN_PORT }],
         }),
         DnsServer.layer({ upstreams: [{ address: RESOLVER, port: 53 }] }),
-        PortRelay.layer,
       ),
     ),
     Layer.provideMerge(Layer.fresh(DnsRegistry.layer)),

@@ -427,4 +427,7 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
   });
 });
 
-export const layer = (options: Options) => Layer.effect(NetworkRuntime, make(options));
+export const layerWithRelay = (options: Options) => Layer.effect(NetworkRuntime, make(options));
+
+export const layer = (options: Options) =>
+  layerWithRelay(options).pipe(Layer.provide(Layer.fresh(PortRelay.layer)));

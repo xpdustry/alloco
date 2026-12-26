@@ -3,6 +3,7 @@ import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -142,6 +143,31 @@ describe("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  it.effect("says so when it cannot remove the copy of the database, and a resume ends it", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const host = yield* Host;
+      const stuck = Host.of({
+        ...host,
+        removePath: (root, relPath) =>
+          relPath === UpdateRecord.DATABASE_COPY
+            ? HostFsError.make({ operation: "remove", path: relPath, detail: "EIO" })
+            : host.removePath(root, relPath),
+      });
+      const says = "the node takes no changes until";
+      yield* stops(runOnce().pipe(Effect.provideService(Host, stuck)), says);
+      yield* recordedAt("done");
+      const isHeld = yield* UpdateRecord.unsettled(node.dataDir);
+      assert.isTrue(isHeld);
+      const resume = runOnce({ target: undefined });
+      yield* stops(resume.pipe(Effect.provideService(Host, stuck)), says);
+      yield* finishes(resume, "done");
+      yield* swapped;
+      const isStillHeld = yield* UpdateRecord.unsettled(node.dataDir);
+      assert.isFalse(isStillHeld);
+    }).pipe(Effect.provide(world)),
+  );
+
   /** A restart: the node recreated with the image it runs, as `alloco system restart` asks. */
   const RESTART = {
     image: OLD_IMAGE,
@@ -207,6 +233,24 @@ describe("Updater", () => {
       yield* fs.writeFileString(`${node.dataDir}/update.json`, "{");
       const unsettled4 = yield* UpdateRecord.unsettled(node.dataDir);
       assert.isTrue(unsettled4);
+      const broken = yield* Effect.flip(UpdateRecord.read(node.dataDir));
+      assert.include(broken.message, "repair or remove it by hand");
+      const host = yield* Host;
+      const failing = (detail: string) =>
+        Effect.flip(UpdateRecord.read(node.dataDir)).pipe(
+          Effect.provideService(
+            Host,
+            Host.of({
+              ...host,
+              readFile: (path) => HostFsError.make({ operation: "read", path, detail }),
+            }),
+          ),
+        );
+      const denied = yield* failing("EACCES: permission denied");
+      assert.notInclude(denied.message, "reboot");
+      const down = yield* failing("EIO");
+      assert.include(down.message, UpdateRecord.DISK_ADVICE);
+      assert.notInclude(down.message, "by hand");
     }).pipe(Effect.provide(world)),
   );
 
@@ -387,7 +431,8 @@ describe("Updater", () => {
 
         // Not even one that took this node's name while the update was interrupted.
         node.script.newNode = "ready";
-        node.script.dieAfterRecording = ({ backup }) => backup !== null;
+        node.script.dieAfterRecording = ({ updateId, backup }) =>
+          updateId === "u2" && backup !== null;
         yield* crashes(runOnce({ updateId: "u2" }));
         node.script.dieAfterRecording = undefined;
         const labels = { [UPDATE_LABEL]: "u2" };
@@ -425,6 +470,15 @@ describe("Updater", () => {
       node.script.crashLoop = true;
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(record.failure ?? "", "restarted 2 time(s)");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("rolls back a candidate that exits right after its last answer", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.exitsAfter = 4;
+      const record = yield* finishes(runOnce(), "rolled_back");
+      assert.include(record.failure ?? "", "exited while it was checked");
     }).pipe(Effect.provide(world)),
   );
 
