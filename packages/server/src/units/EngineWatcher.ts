@@ -91,6 +91,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
   const healthAt = yield* Ref.make<number | null>(null);
   const healthEvery = yield* Ref.make(PROBE_EVERY_MS);
   const healthMarkedDown = yield* Ref.make(false);
+  const capsUnapplied = yield* Ref.make(false);
 
   const step = <A, E extends { readonly _tag: string }>(
     name: string,
@@ -133,10 +134,27 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       onSome: (error) => error.message,
     });
 
+  /** Volumes the last recovery could not look at. Only these are tried again before the next one. */
+  const unanswered = yield* Ref.make<Effect.Success<ReturnType<typeof LostVolumes.adopt>>>(
+    new Set(),
+  );
+  const lookingAgain = yield* FiberHandle.make<void, never>();
+  const lookAgain = Effect.gen(function* () {
+    const before = yield* Ref.get(unanswered);
+    const left = yield* LostVolumes.adopt(engine, host, readDb, before);
+    yield* Ref.set(unanswered, left);
+    if (left.size === before.size) return;
+    // The next pass reports what was found, and checks its disk limit.
+    yield* Ref.set(healthAt, null);
+    yield* Ref.set(capsUnapplied, true);
+  });
+
   // Only a finished adoption makes the engine ready. Otherwise it is offline, and the tick retries.
   const recover = Effect.gen(function* () {
     const began = yield* monoMillis;
+    yield* FiberHandle.clear(lookingAgain);
     yield* LostVolumes.adopt(engine, host, readDb).pipe(
+      Effect.tap((left) => Ref.set(unanswered, left)),
       Effect.onExit((exit) =>
         Exit.isSuccess(exit)
           ? Effect.gen(function* () {
@@ -171,7 +189,6 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
 
   // Walks every volume, so it runs beside the passes: servers do not wait for it.
   const checkingCaps = yield* FiberHandle.make<void, never>();
-  const capsUnapplied = yield* Ref.make(false);
   const checkCaps = Effect.gen(function* () {
     const escaped = yield* LostVolumes.findEscaped(engine, host, readDb, volumes.reapplyQuota);
     const hadUnapplied = yield* Ref.getAndSet(
@@ -204,6 +221,12 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       yield* reconciler.reconcileAll;
       if ((yield* phase.current) === "ready") yield* step("operations", operationRunner.resumeAll);
     } else {
+      // Beside the passes: a disk that still hangs holds up no server on another.
+      if ((yield* Ref.get(unanswered)).size > 0) {
+        yield* Background.runOnly(lookingAgain, { onlyIfMissing: true })(
+          step("unansweredVolumes", lookAgain),
+        );
+      }
       yield* reconciler.sweep;
     }
     // Cap edits whose kernel call failed converge on the next pass, not the next engine restart.

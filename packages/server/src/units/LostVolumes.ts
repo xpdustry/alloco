@@ -98,7 +98,7 @@ type QuotaHost = Pick<
 /** A new ext4 disk has it, and is as empty as any other. */
 const MADE_BY_MKFS = "lost+found";
 
-/** What is at the volume's directory; `null` when its disk did not answer. */
+/** What is at the volume's directory. A disk that did not answer says nothing about it. */
 const lookAt = (host: Pick<HostShape, "listDir">, directory: string) =>
   host.listDir(directory, "", { limit: 2 }).pipe(
     Effect.map((found) => {
@@ -107,7 +107,7 @@ const lookAt = (host: Pick<HostShape, "listDir">, directory: string) =>
       return isEmpty ? ("empty" as const) : ("filled" as const);
     }),
     Effect.timeout(INSPECTION_TIMEOUT),
-    Effect.orElseSucceed(() => null),
+    Effect.orElseSucceed(() => "unknown" as const),
   );
 
 /**
@@ -197,17 +197,20 @@ const explain = (escape: Escape, projectId: number, directory: string) =>
  * Records the volumes the engine does not know. A database restored on a new host has their files
  * but none of the engine's records, and the engine drops the record of a volume whose directory it
  * found missing. A volume stays lost while its directory is missing or empty: a server would make
- * a new world in an empty one. A volume whose disk does not answer is recorded, as its files may
- * well be there. A failure to record one fails the whole recovery, which is tried again.
+ * a new world in an empty one. A volume whose disk does not answer stays lost too, and is returned
+ * to be looked at again: pass those as `only`. A failure to record one fails the whole recovery,
+ * which is tried again.
  *
- * Disk limits are applied here so that servers start under them. What that finds or cannot do in
- * time stops no server: `findEscaped` checks every volume again and reports it.
+ * Disk limits are applied before a volume is recorded, so that servers start under them. What that
+ * finds or cannot do in time stops no server: `findEscaped` checks every volume again and reports it.
  */
 export const adopt = Effect.fn("LostVolumes.adopt")(function* (
   engine: EngineShape,
   host: QuotaHost & Pick<HostShape, "listDir">,
   readDb: ReadDb["Service"],
+  only?: ReadonlySet<Ids.VolumeId>,
 ) {
+  const unanswered = new Set<Ids.VolumeId>();
   const refused = (row: Recorded, reason: string) =>
     Effect.logWarning("volume.adoption.refused").pipe(
       Effect.annotateLogs({ volumeId: row.id, directory: row.directory, reason }),
@@ -217,6 +220,18 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
     const found = yield* lookAt(host, directory);
     if (found === "missing") return;
     if (found === "empty") return yield* refused(row, "Its directory is empty.");
+    if (found === "unknown") {
+      unanswered.add(row.id);
+      return yield* refused(row, "Its disk did not answer. Alloco will look again.");
+    }
+    if (projectId !== null) {
+      const inodesCap = inodeCapOf(bytesCap);
+      const limit = host.setVolumeQuota(directory, { projectId, bytesCap, inodesCap });
+      yield* findEscape(host, directory, projectId, Effect.as(limit, true)).pipe(
+        Effect.timeout(CHECK_TIMEOUT),
+        Effect.ignore,
+      );
+    }
     yield* engine
       .createVolume({
         name: row.engine_volume,
@@ -236,13 +251,6 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
           EngineNotFound: () => Effect.void,
         }),
       );
-    if (projectId === null) return;
-    const inodesCap = inodeCapOf(bytesCap);
-    const limit = host.setVolumeQuota(directory, { projectId, bytesCap, inodesCap });
-    yield* findEscape(host, directory, projectId, Effect.as(limit, true)).pipe(
-      Effect.timeout(CHECK_TIMEOUT),
-      Effect.ignore,
-    );
   });
   /** An inspection that fails or hangs has found the volume's record. */
   const isRecorded = (row: Recorded) =>
@@ -260,10 +268,11 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
     );
   const recorded = yield* readDb.read(recordedVolumes);
   yield* Effect.forEach(
-    recorded,
+    Arr.filter(recorded, ({ id }) => only?.has(id) ?? true),
     (row) => Effect.flatMap(isRecorded(row), (known) => (known ? Effect.void : adoptOne(row))),
     { concurrency: 1, discard: true },
   );
+  return unanswered;
 });
 
 export interface Escaped extends Recorded {
@@ -424,7 +433,7 @@ export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
     ...base,
     status: "degraded",
     title: "Volumes are missing on this host",
-    found: `alloco found the directory of ${lost.length} prepared volume${lost.length === 1 ? "" : "s"} missing or empty: ${listed(Arr.map(lost, nameOf), ", ")}${unreadable === "" ? "" : `; ${unreadable}`}`,
+    found: `alloco could not find the files of ${lost.length} prepared volume${lost.length === 1 ? "" : "s"}, as the directory is missing or empty, or its disk does not answer: ${listed(Arr.map(lost, nameOf), ", ")}${unreadable === "" ? "" : `; ${unreadable}`}`,
     effect:
       "Their servers do not start and their backups and restores are refused: alloco never makes a lost engine volume again empty.",
     fix: "Put each named directory back with its files, such as by mounting the disk it was on, then restart Alloco. If its files are gone, upload one of its backups to a new volume. To start with an empty volume, create any file in its directory, then restart Alloco.",

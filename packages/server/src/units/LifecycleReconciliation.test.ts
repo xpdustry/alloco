@@ -362,7 +362,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
   );
 
   it.effect(
-    "records a volume whose disk hangs, and tries again when a record cannot be made at all",
+    "looks again at a volume whose disk hangs, and tries again when a record cannot be made at all",
     () =>
       onNode(function* (scene) {
         const hung = yield* volume(scene, "hung");
@@ -403,12 +403,30 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         };
         const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, frozenHost, readDb));
         yield* TestClock.adjust("5 minutes");
-        yield* Fiber.join(adopting);
+        const unanswered = yield* Fiber.join(adopting);
+        assert.deepStrictEqual([...unanswered], [frozen.id]);
         const { lost } = yield* LostVolumes.findLost(engine, readDb);
-        assert.deepStrictEqual(
+        assert.sameMembers(
           Arr.map(lost, ({ id }) => id),
-          [hung.id],
+          [hung.id, frozen.id],
           "an engine that hangs on a volume has its record, which the fake does not",
+        );
+        const world = `${frozen.directory}/world.dat`;
+        yield* control.removeTree(world);
+        const stillEmpty = yield* LostVolumes.adopt(engine, host, readDb, unanswered);
+        assert.strictEqual(stillEmpty.size, 0, "its disk answered, that it is empty");
+        const refused = yield* LostVolumes.findLost(engine, readDb);
+        assert.sameMembers(
+          Arr.map(refused.lost, ({ id }) => id),
+          [hung.id, frozen.id],
+        );
+        yield* control.addFile(world);
+        yield* LostVolumes.adopt(engine, host, readDb, unanswered);
+        const left = yield* LostVolumes.findLost(engine, readDb);
+        assert.deepStrictEqual(
+          Arr.map(left.lost, ({ id }) => id),
+          [hung.id],
+          "a volume not asked for is not looked at",
         );
         const checkingCaps = yield* Effect.forkChild(
           LostVolumes.findEscaped(engine, frozenHost, readDb, () => Effect.succeed(true)),
@@ -435,6 +453,32 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
         assert.strictEqual(offline._tag, "EngineOffline");
       }),
+  );
+
+  it.effect("starts a server once the disk that hung at recovery shows its files", () =>
+    onNode(function* (scene) {
+      const paper = yield* server(scene, "paper");
+      const data = yield* volume(scene, "paper-data");
+      yield* mount(paper.id, data.id, "/data");
+      const engine = yield* Engine;
+      const host = yield* FakeHostControl;
+      const watcher = yield* EngineWatcher;
+      yield* engine.removeVolume(objectName(engine.installation, data.id));
+      yield* host.addFile(`${data.directory}/world.dat`);
+      yield* host.interceptOnce("listDir", `${data.directory}/`, Effect.never);
+      yield* write(
+        WriteSql.use((sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${paper.id}`),
+      );
+      const recovering = yield* Effect.forkChild(watcher.onEngineBack);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(recovering);
+      const waiting = yield* LostVolumes.findLost(engine, yield* ReadDb);
+      assert.strictEqual(waiting.lost.length, 1, "nobody saw its files yet");
+      yield* watcher.start;
+      yield* TestClock.adjust("30 seconds");
+      yield* TestClock.adjust("5 minutes");
+      yield* expectRuntime(paper.id, { state: "running" });
+    }),
   );
 
   it.effect("stays offline when its recovery fails, then recovers on the next tick", () =>
