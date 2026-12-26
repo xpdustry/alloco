@@ -139,7 +139,13 @@ export const Group = <
       options.title === undefined && options.toolbar === undefined && options.actions === undefined
         ? null
         : GroupHead(h, options),
-      Card(h, cn(options.tone === "danger" && "ring-destructive-border", options.className))
+      Card(
+        h,
+        cn(
+          options.tone === "danger" && "border-destructive-border inset-shadow-none",
+          options.className,
+        ),
+      )
         .attr("data-tone", options.tone)
         .children(options.children),
     );

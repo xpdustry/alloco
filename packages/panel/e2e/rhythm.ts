@@ -11,6 +11,15 @@ export function probeRhythm(): ReadonlyArray<string> {
   const words = (el: Element) => (el.textContent ?? "").trim().replace(/\s+/gu, " ").slice(0, 32);
   const near = (a: number, b: number, slack = 1) => Math.abs(a - b) <= slack;
   const round = (value: number) => Math.round(value * 10) / 10;
+  /** Where the page lays a card out: inside its border, which overhangs that box by its width. */
+  const edgeOf = (card: Element) => {
+    const { left, right } = card.getBoundingClientRect();
+    const style = getComputedStyle(card);
+    return {
+      left: left + parseFloat(style.borderLeftWidth),
+      right: right - parseFloat(style.borderRightWidth),
+    };
+  };
   const shown = (el: Element) =>
     el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
     el.getBoundingClientRect().width > 2;
@@ -35,7 +44,7 @@ export function probeRhythm(): ReadonlyArray<string> {
     const card = head.parentElement?.querySelector(':scope > [data-slot="card"]');
     if (!card || !shown(head) || !shown(card)) return;
     const name = words(head);
-    const edge = card.getBoundingClientRect();
+    const edge = edgeOf(card);
     const parts = boxes(
       [...head.children].flatMap((part) =>
         part.matches('[data-slot="group-toolbar"]') ? [...part.children] : [part],
@@ -62,7 +71,7 @@ export function probeRhythm(): ReadonlyArray<string> {
   /** A phone's cards stand on the page's one margin; a pane runs from side to side. */
   const checkMargin = (card: Element) => {
     if (!shown(card) || card.parentElement?.closest('[data-slot="card"]')) return;
-    const { left, right } = card.getBoundingClientRect();
+    const { left, right } = edgeOf(card);
     const [before, after] = [round(left), round(innerWidth - right)];
     if (before === after && before === 16) return;
     if (before === after && before === 0) {
@@ -92,7 +101,7 @@ export function probeRhythm(): ReadonlyArray<string> {
   /** A card's rows, tables and lists all start 16px in; what is centred or indented starts later. */
   const checkInset = (card: Element) => {
     if (!shown(card) || card.querySelector('[data-slot="pane-bar"]') !== null) return;
-    const { left } = card.getBoundingClientRect();
+    const { left } = edgeOf(card);
     for (const el of card.querySelectorAll("svg.lucide, a, button, span, p, td, h3, div")) {
       const text = [...el.childNodes].find((node) => node.nodeType === 3 && node.nodeValue?.trim());
       if (!shown(el) || (text === undefined && el.localName !== "svg")) continue;
@@ -113,7 +122,7 @@ export function probeRhythm(): ReadonlyArray<string> {
   /** What ends a row stands 16px from the card's edge: a painted control's side, or a bare icon. */
   const checkEnds = (card: Element) => {
     if (!shown(card) || card.querySelector('[data-slot="pane-bar"]') !== null) return;
-    const { right } = card.getBoundingClientRect();
+    const { right } = edgeOf(card);
     const controls = controlsOf(card).filter(painted);
     const centred = (el: Element) =>
       controls.includes(el) &&

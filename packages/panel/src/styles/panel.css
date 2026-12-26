@@ -390,7 +390,6 @@
 
 /* The system removes shadows and fills, including the only visible part of each server link. */
 @media (forced-colors: active) {
-  [data-slot="card"],
   [data-usage-bar] {
     outline: 1px solid CanvasText;
     outline-offset: -1px;
@@ -1139,7 +1138,7 @@
 /* A phone gives a console, a log or a file the whole width: past the page's gutter, without a frame. */
 @utility pane-bleed {
   --surface: var(--background);
-  @apply -mx-(--page-gutter,0px) rounded-none border-b bg-background ring-0 inset-shadow-none;
+  @apply -mx-(--page-gutter,0px) my-0 rounded-none border-x-0 border-t-0 border-b border-border bg-background inset-shadow-none;
 }
 /* A phone keeps the title of a long group of settings in view while its rows go by. */
 @utility group-titles-stick {

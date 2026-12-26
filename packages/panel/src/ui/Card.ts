@@ -6,7 +6,7 @@ export const Card = <M>(h: Html.H<M>, className?: string) =>
   h.div
     .class(
       cn(
-        "group/card flex flex-col gap-0 overflow-clip rounded-xl bg-card py-0 text-sm text-card-foreground ring-1 inset-shadow-[0_1px_0_var(--card-highlight)] ring-foreground/10",
+        "group/card -m-px flex flex-col gap-0 overflow-clip rounded-xl border border-foreground/10 bg-card bg-clip-padding py-0 text-sm text-card-foreground inset-shadow-[0_1px_0_var(--card-highlight)]",
         className,
       ),
     )
