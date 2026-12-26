@@ -1,5 +1,6 @@
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -12,6 +13,7 @@ import { PanelLive } from "../api/TestPanel.ts";
 import { CodeHost } from "../files/FileTextEditor.ts";
 import { Navigation } from "../navigation/Navigation.ts";
 import { RecipeOrigin } from "../navigation/routes.ts";
+import { projectsRecipesLayer } from "../projects/projectsRecipesApi.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { RecipeEditorScreen } from "./RecipeEditorScreen.ts";
@@ -36,7 +38,7 @@ const Stage = Html.component({
           ]),
       }),
   })
-  .pipe(Component.provide(PanelLive));
+  .pipe(Component.provide(projectsRecipesLayer.pipe(Layer.provideMerge(PanelLive))));
 
 const yaml =
   "slug: web\nname: Web\nkind: app\nruntime:\n  image: nginx:1.27\n  user: { uid: 1000, gid: 1000 }\n";

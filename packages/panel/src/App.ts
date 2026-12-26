@@ -17,6 +17,7 @@ import { parseRoute } from "./navigation/routes.ts";
 import { scrollToTop } from "./shell/screenMotion.ts";
 import { ProblemBanner } from "./ui/Callout.ts";
 import { Spinner } from "./ui/Icons.ts";
+import { LazyPending } from "./ui/LazyPending.ts";
 import { problemOf } from "./ui/problem.ts";
 import { ShellKind, Viewport } from "./ui/Viewport.ts";
 
@@ -97,7 +98,12 @@ const contentOf = (
         }),
       );
   const fallback = (result: Component.Lazy.Result) =>
-    result._tag === "Failure" ? banner(result.cause) : splash;
+    result._tag === "Failure"
+      ? h.main
+          .key("lost")
+          .class("visible-frame grid w-full place-items-center p-4")
+          .children(LazyPending(h, result))
+      : splash;
   if (AsyncResult.isFailure(me) && problemOf(me.cause).status === 401) {
     const route = parseRoute(place.path);
     if (route._tag === "NodeSetup") return NodeSetupScreen(h, { key: "setup", fallback });

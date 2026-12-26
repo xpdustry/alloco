@@ -20,7 +20,6 @@ import {
   GetOffsiteBackups,
   GetStartSettings,
   GetSystem,
-  GetSystemUpdate,
   ListPeople,
   ListRoles,
   ListSystemBackups,
@@ -29,12 +28,7 @@ import {
 import { queryStream } from "../account/shared/pageAddress.ts";
 import { ScopedPage } from "../account/shared/ScopedPage.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import {
-  CheckAccess,
-  GetNodeIdentity,
-  ListIntegrations,
-  ListMemberships,
-} from "../api/sharedQueries.ts";
+import { GetNodeIdentity, ListIntegrations, ListMemberships } from "../api/sharedQueries.ts";
 import { appeared } from "../browser/appeared.ts";
 import { OpenPath, ReplaceView } from "../navigation/Navigation.ts";
 import { NODE_TAB_LABELS, NodeTab, nodeTabsOf, paths } from "../navigation/routes.ts";
@@ -210,14 +204,11 @@ const NodeScreenNoDeps = Html.component({
 export const NodeScreen = NodeScreenNoDeps.pipe(
   Component.provide([
     Layer.mergeAll(
-      CheckAccess.layerLive,
-      GetNodeIdentity.layerLive,
       GetNodeHealth.layerLive,
       GetNodeStatus.layerLive,
       GetGateway.layerLive,
       GetDomainSettings.layerLive,
       GetSystem.layerLive,
-      GetSystemUpdate.layerLive,
       ListIntegrations.layerLive,
       ListMemberships.layerLive,
       ListPeople.layerLive,

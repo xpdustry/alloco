@@ -7,7 +7,7 @@ import { DeleteUnit, PowerUnit, RenameUnit } from "../api/serverCommands.ts";
 import { unitWith } from "../api/TestUnits.ts";
 import { LeavePlace } from "../navigation/Navigation.ts";
 import type { Problem } from "../ui/problem.ts";
-import { ServerMessage, ServerPageNoDeps } from "./ServerPage.ts";
+import { ServerMessage, ServerPage } from "./ServerPage.ts";
 
 const { id, projectId, name, revision } = unitWith();
 const unit = { id, projectId, name, revision };
@@ -19,7 +19,7 @@ const unreachable = HttpApiClientError.HttpApiClientError.make({ kind: "Transpor
 describe("ServerPage", () => {
   it("settles every action on its own and says how each edit went", () => {
     const { closed } = Story.explore(
-      ServerPageNoDeps,
+      ServerPage,
       { unitId: unit.id, tab: "overview", search: "" },
       {
         messages: [

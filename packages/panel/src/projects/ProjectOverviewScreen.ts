@@ -27,7 +27,7 @@ import { EmptyState } from "../ui/EmptyState.ts";
 import { Gone } from "../ui/Gone.ts";
 import { Hint } from "../ui/Hint.ts";
 import { Icon } from "../ui/Icons.ts";
-import { LazyPending } from "../ui/LazyPending.ts";
+import { LazyPending, preloadAll } from "../ui/LazyPending.ts";
 import { Page } from "../ui/Page.ts";
 import { problemOf } from "../ui/problem.ts";
 import { SectionNav } from "../ui/SectionNav.ts";
@@ -38,7 +38,6 @@ import { PendingBlock } from "./formFields.ts";
 import { ProjectTile } from "./projectGlyphs.ts";
 import { ProjectMenu } from "./ProjectMenu.ts";
 import { ProjectServersTab } from "./ProjectServersTab.ts";
-import { projectsRecipesLayer } from "./projectsRecipesApi.ts";
 
 const AccessSection = Component.lazy("ProjectAccess", () =>
   import("../org/AccessSection.ts").then((module) => module.AccessSection),
@@ -55,6 +54,16 @@ const UnitVariablesPanel = Component.lazy("ProjectVariables", () =>
 const VolumesPanel = Component.lazy("ProjectVolumes", () =>
   import("../volumes/VolumesPanel.ts").then((module) => module.VolumesPanel),
 );
+
+const LOADS: { readonly [Tab in ProjectTab]?: ReadonlyArray<Component.Lazy.Any> } = {
+  volumes: [VolumesPanel],
+  variables: [UnitVariablesPanel],
+  network: [ProjectNetworkPanel],
+  access: [AccessSection],
+  history: [AuditHistory],
+};
+
+export const preloadProjectSection = (tab: ProjectTab) => preloadAll(LOADS[tab]);
 
 const TAB_LABELS: Readonly<Record<ProjectTab, string>> = {
   servers: "Servers",
@@ -96,9 +105,14 @@ const ProjectOverviewMessage = UiSchema.TaggedEnum({
   ClickedRetry: {},
 });
 
-const ProjectOverviewScreenNoDeps = Html.component({
+export const ProjectOverviewScreen = Html.component({
   name: "ProjectOverviewScreen",
-  props: Schema.Struct({ projectId: Ids.ProjectId, tab: ProjectTab }),
+  props: Schema.Struct({
+    projectId: Ids.ProjectId,
+    tab: ProjectTab,
+    /** The section to mark in the strip: the next one while it loads. */
+    marked: Schema.optionalKey(ProjectTab),
+  }),
   model: Schema.Struct({}),
   message: ProjectOverviewMessage,
   reads: { viewport: Viewport },
@@ -149,7 +163,7 @@ const ProjectOverviewScreenNoDeps = Html.component({
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
   view: (h) => {
-    const { projectId, tab } = h.props;
+    const { projectId, tab, marked = tab } = h.props;
     const { shell } = h.reads.viewport;
     const read = h.queries.project;
     const project = retainedQueryValue(read)?.project ?? null;
@@ -318,7 +332,7 @@ const ProjectOverviewScreenNoDeps = Html.component({
       nav: [
         SectionNav(h, {
           label: "Project sections",
-          value: tab,
+          value: marked,
           items: ProjectTab.literals
             .filter((id) => refused(id) === null)
             .map((id) => {
@@ -360,7 +374,3 @@ const ProjectOverviewScreenNoDeps = Html.component({
     });
   },
 });
-
-export const ProjectOverviewScreen = ProjectOverviewScreenNoDeps.pipe(
-  Component.provide([projectsRecipesLayer, GetOrganisation.layerLive, GoTo.layer]),
-);

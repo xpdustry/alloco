@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { Gate } from "../account/shared/accessGates.ts";
 import { ListRecipes } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
@@ -106,17 +107,19 @@ const MainAddress = (
 /** Where a server is reached and what it runs, under its name. */
 export const ServerSubtitle = Html.component({
   name: "ServerSubtitle",
-  props: Schema.Struct({ unit: Catalog.Unit, readsNetwork: Schema.Boolean }),
+  props: Schema.Struct({ unit: Catalog.Unit, network: Gate.fields.state }),
   model: Schema.Struct({}),
   message: SubtitleMessage,
   queries: {
     ports: {
       query: ListPorts,
-      args: ({ props }) => (props.readsNetwork ? { params: { unitId: props.unit.id } } : undefined),
+      args: ({ props }) =>
+        props.network === "allowed" ? { params: { unitId: props.unit.id } } : undefined,
     },
     domains: {
       query: ListDomains,
-      args: ({ props }) => (props.readsNetwork ? { params: { unitId: props.unit.id } } : undefined),
+      args: ({ props }) =>
+        props.network === "allowed" ? { params: { unitId: props.unit.id } } : undefined,
     },
     node: { query: GetNodeIdentity, args: () => ({}) },
     recipes: {
@@ -129,12 +132,13 @@ export const ServerSubtitle = Html.component({
     init: () => ({}),
     update: { ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)) },
     view: (h) => {
-      const { unit, readsNetwork } = h.props;
+      const { unit, network } = h.props;
+      const readsNetwork = network === "allowed";
       const { ports, domains, node, recipes } = h.queries;
       const reads: ReadonlyArray<AsyncResult.AsyncResult<unknown, unknown>> = readsNetwork
         ? [ports, domains, node]
         : [];
-      const loading = reads.some(AsyncResult.isInitial);
+      const loading = network === "checking" || reads.some(AsyncResult.isInitial);
       const failure = reads.find(AsyncResult.isFailure) ?? null;
       const addresses = addressesOf({
         unit,

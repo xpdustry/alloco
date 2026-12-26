@@ -4,16 +4,16 @@
 
 ## Where things are
 
-| What                         | Where                                                                             |
-| ---------------------------- | --------------------------------------------------------------------------------- |
-| Entry and lazy screens       | `src/App.ts`, `src/shell/screens.ts`. Load a screen with `Component.lazy`         |
-| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/tracked.ts`                                       |
-| Settings pages               | `src/shell/settingsPages.ts`, for the desktop sidebar and the phone's `/settings` |
-| Dialogs opened from anywhere | `ask` in `src/shell/ShellDialogs.ts`. Never mount one inside a sidebar or a list  |
-| DOM code without a view      | `src/browser/`                                                                    |
-| Styles                       | `src/styles.css`, `src/styles/`                                                   |
-| Lint rules                   | `panel*` in `oxlint/`, and the allowed kit imports in `.oxlintrc.json`            |
-| Bundle budgets               | `scripts/bundleBudget.ts`                                                         |
+| What                         | Where                                                                                                |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Entry and lazy screens       | `src/App.ts`. Load a screen with `Component.lazy`, and list it in `SCREENS` (`src/shell/screens.ts`) |
+| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/tracked.ts`                                                          |
+| Settings pages               | `src/shell/settingsPages.ts`, for the desktop sidebar and the phone's `/settings`                    |
+| Dialogs opened from anywhere | `ask` in `src/shell/ShellDialogs.ts`. Never mount one inside a sidebar or a list                     |
+| DOM code without a view      | `src/browser/`                                                                                       |
+| Styles                       | `src/styles.css`, `src/styles/`                                                                      |
+| Lint rules                   | `panel*` in `oxlint/`, and the allowed kit imports in `.oxlintrc.json`                               |
+| Bundle budgets               | `scripts/bundleBudget.ts`                                                                            |
 
 ## Use these first
 
@@ -39,6 +39,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 
 - **Reads:** give every query a `layerLive` made with `tracked`. It reads again when an event arrives, so never poll or invalidate by hand. `cursor` returns `null` when the snapshot has none.
 - **Failed reads:** failed or loading is not empty. Keep the last value with `retainedQueryValue`, and show failures with `ProblemBanner`.
+- **Going places:** the shell keeps the last screen for up to 500 ms, until the next one can show its heading. List what a heading reads in `src/shell/arrivals.ts`, and provide those reads in `src/shell/Shell.ts`, not in the screen.
 - **Phone or desktop:** `public/boot.js` picks the shell. Use `phone:` and `desk:` for the frame, never `md:`. Use `sm:`, `lg:` and container queries for how dense the content is. Keep one component tree, so a draft survives a rotation.
 - **New pages:** the phone's dock has destinations only, and there is no menu drawer. Give a feature a place on a screen. Settings pages have no tabs of their own.
 - **Layout:** a card holds rows only. Its title, count, filters and actions go above it, in `GroupHead`.

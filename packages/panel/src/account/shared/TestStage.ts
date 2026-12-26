@@ -7,6 +7,7 @@ import { Component, Subscription, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { LiveEvents } from "../../api/LiveEvents.ts";
+import { CheckAccess, GetNodeIdentity, GetOrganisation } from "../../api/sharedQueries.ts";
 import { refusal, TestNode } from "../../api/TestNode.ts";
 import { pass } from "../../api/TestPanel.ts";
 import { PanelLive } from "../../api/TestPanel.ts";
@@ -16,6 +17,7 @@ import { LogWrapping } from "../../node/logWrapping.ts";
 import { PanelThemes } from "../../ui/panelTheme.ts";
 import { Toaster } from "../../ui/toasts.ts";
 import { type ShellKind, Viewport } from "../../ui/Viewport.ts";
+import { AccountOrgNodeClient, GetSystemUpdate, ListTokens } from "./accountOrgNodeApi.ts";
 import { PageAddress } from "./pageAddress.ts";
 import { at, bodyOf, cursor, orgId, testMe, testOrg, testToken } from "./TestAccount.ts";
 
@@ -29,6 +31,14 @@ const browser = (search: string) =>
       dropHash: Effect.void,
     }),
   );
+
+const shellReads = Layer.mergeAll(
+  CheckAccess.layerLive,
+  GetOrganisation.layerLive,
+  GetNodeIdentity.layerLive,
+  GetSystemUpdate.layerLive,
+  ListTokens.layerLive,
+).pipe(Layer.provide(AccountOrgNodeClient.layer), Layer.provideMerge(PanelLive));
 
 export const stageOf = <const C extends View.Children<never>>(
   view: (h: Html.H<never>) => C,
@@ -52,7 +62,7 @@ export const stageOf = <const C extends View.Children<never>>(
     })
     .pipe(
       Component.provide([
-        backupsOpsAlertsHistoryLayer.pipe(Layer.provideMerge(PanelLive)),
+        backupsOpsAlertsHistoryLayer.pipe(Layer.provideMerge(shellReads)),
         browser(search),
       ]),
     );

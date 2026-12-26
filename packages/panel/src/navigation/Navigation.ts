@@ -23,6 +23,8 @@ export const Place = Schema.Struct({
   kind: Schema.Literals(["push", "replace", "pop"]),
   /** Safari animates an edge swipe itself. */
   animated: Schema.Boolean,
+  /** The place before it was deleted, so it cannot stay on screen. */
+  deserted: Schema.Boolean,
 });
 export type Place = typeof Place.Type;
 
@@ -38,6 +40,7 @@ const placeOf = (router: Router): Place => {
     idx,
     kind,
     animated,
+    deserted: false,
   };
 };
 
@@ -66,6 +69,10 @@ export class Navigation extends Context.Service<
     readonly release: Effect.Effect<void>;
     readonly stay: Effect.Effect<void>;
     readonly onLeave: (listener: (entry: string) => void) => () => void;
+    /** Tells of a step at once, before anything has rendered it. */
+    readonly onMove: (listener: () => void) => () => void;
+    /** Where the address points, which may be ahead of the screen. */
+    readonly location: () => string;
     readonly navigate: (
       to: string,
       options?: { readonly kind?: LinkKind; readonly unguarded?: boolean },
@@ -90,8 +97,16 @@ export class Navigation extends Context.Service<
     const guard = createLeaveGuard(router, (action) => {
       settling(Effect.delay(Effect.sync(action), SETTLES));
     });
+    let here = router.getSnapshot();
+    let isGone = (_location: string) => false;
     return Navigation.of({
-      places: listen<Place>((emit) => router.subscribe(() => emit(placeOf(router)))),
+      places: listen<Place>((emit) =>
+        router.subscribe(() => {
+          const deserted = isGone(here);
+          here = router.getSnapshot();
+          emit({ ...placeOf(router), deserted });
+        }),
+      ),
       links: listen<"reselected">((emit) => {
         const onClick = (event: MouseEvent) => {
           const anchor = linkOf(event);
@@ -135,6 +150,8 @@ export class Navigation extends Context.Service<
       release: Effect.sync(guard.release),
       stay: Effect.sync(guard.stay),
       onLeave: router.onLeave,
+      onMove: router.subscribe,
+      location: router.getSnapshot,
       navigate: (to, { kind = "push", unguarded = false } = {}) =>
         Effect.sync(() =>
           unguarded
@@ -145,7 +162,11 @@ export class Navigation extends Context.Service<
         Effect.sync(() =>
           router.navigate(pathOf(router.getSnapshot()) + search, { replace: false, unguarded }),
         ),
-      leave: (within, home, options) => Effect.sync(() => router.leave(within, home, options)),
+      leave: (within, home, options) =>
+        Effect.sync(() => {
+          if (options?.unguarded === true) isGone = within;
+          router.leave(within, home, options);
+        }),
       resolve: (source, expanded) => Effect.sync(() => router.resolve(source, expanded)),
       replaceView: (name, value) => Effect.sync(() => router.replaceView(name, value)),
     });

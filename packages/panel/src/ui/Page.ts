@@ -217,6 +217,7 @@ export const Page = <
           "@container/page flex flex-1 flex-col desk:page-gap-7",
           options.pane !== true && "phone:gap-6 phone:page-gutter",
         )
+        .attr("data-page-content", "")
         .children(options.children),
     );
 };

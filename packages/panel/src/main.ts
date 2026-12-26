@@ -14,16 +14,6 @@ import { Notices } from "./ui/notices.ts";
 import { unsavedLayer } from "./ui/unsavedLayer.ts";
 import { readShell, Screen } from "./ui/Viewport.ts";
 
-const RELOADED = "alloco:reloaded-for-chunk";
-
-// Vite fires this when a deploy has removed a chunk that this page still asks for.
-globalThis.addEventListener("vite:preloadError", (event) => {
-  if (sessionStorage.getItem(RELOADED) === location.pathname) return;
-  sessionStorage.setItem(RELOADED, location.pathname);
-  event.preventDefault();
-  location.reload();
-});
-
 const root = document.getElementById("root");
 if (root === null) throw new Error("The page does not have a #root element.");
 keepExtensionsUsable(root);

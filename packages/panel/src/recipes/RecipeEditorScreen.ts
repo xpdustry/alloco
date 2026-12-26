@@ -1,7 +1,7 @@
 import { Catalog } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
@@ -12,11 +12,7 @@ import { OpenPath } from "../navigation/Navigation.ts";
 import { paths, RecipeOrigin } from "../navigation/routes.ts";
 import { accessGate, checksOf } from "../projects/decisionGates.ts";
 import { PendingBlock } from "../projects/formFields.ts";
-import {
-  CreateRecipe,
-  DraftUnitRecipe,
-  projectsRecipesLayer,
-} from "../projects/projectsRecipesApi.ts";
+import { CreateRecipe, DraftUnitRecipe } from "../projects/projectsRecipesApi.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
@@ -139,7 +135,7 @@ const DraftNotes = (
       copied.length === 0 ? null : CopiedNotice(h, copied),
     );
 
-const RecipeEditorScreenNoDeps = Html.component({
+export const RecipeEditorScreen = Html.component({
   name: "RecipeEditorScreen",
   props: Schema.Struct({ origin: RecipeOrigin }),
   model: Schema.Struct({
@@ -270,7 +266,3 @@ const RecipeEditorScreenNoDeps = Html.component({
     });
   },
 });
-
-export const RecipeEditorScreen = RecipeEditorScreenNoDeps.pipe(
-  Component.provide(projectsRecipesLayer),
-);

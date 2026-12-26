@@ -54,13 +54,7 @@ import {
 } from "./createServerDraft.ts";
 import { GitBuildStep } from "./GitBuildStep.ts";
 import { KeepServerDraft, ReadServerDraft } from "./keptServerDraft.ts";
-import {
-  CreateServer,
-  GenerateSecrets,
-  GetBuild,
-  ListBuilds,
-  projectsRecipesLayer,
-} from "./projectsRecipesApi.ts";
+import { CreateServer, GenerateSecrets, GetBuild, ListBuilds } from "./projectsRecipesApi.ts";
 import { ServerBasicsStep } from "./serverBasicsStep.ts";
 import { type PortAccess, ServerNetworkStep } from "./serverNetworkStep.ts";
 import { ServerResourcesStep } from "./serverResourcesStep.ts";
@@ -949,9 +943,8 @@ export const CreateServerScreenNoDeps = Html.component({
 
 export const CreateServerScreen = CreateServerScreenNoDeps.pipe(
   Component.provide([
-    projectsRecipesLayer,
     operationsLayer,
-    Layer.mergeAll(GetOrganisation.layerLive, ListShares.layerLive),
+    ListShares.layerLive,
     AddPortRange.layerLasting.pipe(Layer.provide(AccountOrgNodeClient.layer)),
   ]),
 );
