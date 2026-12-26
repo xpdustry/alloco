@@ -36,7 +36,7 @@ export default defineConfig({
     {
       name: "firefox",
       use: { ...devices["Desktop Firefox"], viewport: { width: 1440, height: 900 } },
-      grep: /@idle/u,
+      grep: /@(?:idle|firefox)/u,
     },
   ],
   webServer: [...SMALL, ...SHOWCASE].map((node, index) => ({

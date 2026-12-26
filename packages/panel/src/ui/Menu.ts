@@ -11,6 +11,7 @@ import { cn } from "./cn.ts";
 import { Icon, IconName } from "./Icons.ts";
 import { OrganisationMark } from "./OrganisationMark.ts";
 import { PanelTheme } from "./panelTheme.ts";
+import { POSITIONER } from "./popupLook.ts";
 
 const MenuMark = Schema.Union([
   Schema.Struct({ organisation: Schema.Struct({ id: Schema.String, name: Schema.String }) }),
@@ -149,84 +150,78 @@ export const Menu = Html.component({
               "aria-label": h.props.label,
             })
             .children(look === undefined ? Icon(h, "more") : h.slots.trigger),
-          menu
-            .positioner(
-              h.div.class(
-                "isolate z-50 m-0 overflow-visible border-0 bg-transparent p-0 outline-none",
-              ),
-            )
-            .children(
-              menu
-                .popup(
-                  h.div.class(
-                    "z-50 no-scrollbar max-h-(--available-height) w-auto max-w-(--available-width) min-w-44 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-left text-popover-foreground shadow-md ring-1 ring-foreground/10 transition-none duration-(--duration-pop) outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:fill-mode-forwards",
+          menu.positioner(h.div.class(POSITIONER)).children(
+            menu
+              .popup(
+                h.div.class(
+                  cn(
+                    "z-50 no-scrollbar max-h-(--available-height) w-auto max-w-[min(18rem,var(--available-width))] min-w-44 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-left text-popover-foreground shadow-md ring-1 ring-foreground/10 transition-none duration-(--duration-pop) outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards data-closed:zoom-out-95",
                     h.props.popup,
                   ),
-                )
-                .attr("data-slot", "dropdown-menu-content")
-                .children(
-                  (model.drawn ? entries : []).flatMap((entry) => [
-                    entry.separated === true
-                      ? h.div
-                          .key(`before:${entry.value}`)
-                          .class("-mx-1 my-1 h-px bg-border")
-                          .attr("role", "separator")
-                      : null,
-                    entry.heading === undefined
-                      ? null
-                      : h.div
-                          .key(`heading:${entry.value}`)
-                          .class("px-1.5 py-1 text-xs font-medium text-muted-foreground")
-                          .children(entry.heading),
-                    menu
-                      .item({
-                        element: h.div.class(
-                          cn(
-                            "relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground pointer-coarse:min-h-11 pointer-coarse:px-3 data-disabled:pointer-events-none data-disabled:opacity-50",
-                            entry.danger === true &&
-                              "text-destructive data-highlighted:bg-destructive/10 data-highlighted:text-destructive dark:data-highlighted:bg-destructive/20",
-                          ),
-                        ),
-                        value: entry.value,
-                      })
-                      .attrs({
-                        "data-slot": "dropdown-menu-item",
-                        ...(entry.checked === undefined
-                          ? {}
-                          : { role: "menuitemradio", "aria-checked": `${entry.checked}` }),
-                        ...(entry.ticked === undefined
-                          ? {}
-                          : { role: "menuitemcheckbox", "aria-checked": `${entry.ticked}` }),
-                        "aria-current": entry.current === true ? "true" : undefined,
-                      })
-                      .children(
-                        MarkOf(h, entry),
-                        entry.ticked !== undefined && entry.note === undefined
-                          ? entry.label
-                          : h.span
-                              .class("min-w-0 flex-1")
-                              .children(
-                                h.span.class("block truncate").children(entry.label),
-                                entry.note === undefined
-                                  ? null
-                                  : h.span
-                                      .class("block text-xs wrap-anywhere")
-                                      .children(entry.note),
-                              ),
-                        entry.detail === undefined
-                          ? null
-                          : h.span
-                              .class("ml-5 text-xs text-muted-foreground tabular-nums")
-                              .children(entry.detail),
-                        entry.checked === true || entry.current === true || entry.ticked === true
-                          ? Icon(h, "check", "ml-auto opacity-70")
-                          : null,
-                      ),
-                  ]),
-                  h.slots.footer,
-                  model.open ? BackHolder(h, MenuMessage.RequestedOpen({ open: false })) : null,
                 ),
-            ),
+              )
+              .attr("data-slot", "dropdown-menu-content")
+              .children(
+                (model.drawn ? entries : []).flatMap((entry) => [
+                  entry.separated === true
+                    ? h.div
+                        .key(`before:${entry.value}`)
+                        .class("-mx-1 my-1 h-px bg-border")
+                        .attr("role", "separator")
+                    : null,
+                  entry.heading === undefined
+                    ? null
+                    : h.div
+                        .key(`heading:${entry.value}`)
+                        .class("px-1.5 py-1 text-xs font-medium text-muted-foreground")
+                        .children(entry.heading),
+                  menu
+                    .item({
+                      element: h.div.class(
+                        cn(
+                          "relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-sm outline-hidden select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground pointer-coarse:min-h-11 pointer-coarse:px-3 data-disabled:pointer-events-none data-disabled:opacity-50",
+                          entry.danger === true &&
+                            "text-destructive data-highlighted:bg-destructive/10 data-highlighted:text-destructive dark:data-highlighted:bg-destructive/20",
+                        ),
+                      ),
+                      value: entry.value,
+                    })
+                    .attrs({
+                      "data-slot": "dropdown-menu-item",
+                      ...(entry.checked === undefined
+                        ? {}
+                        : { role: "menuitemradio", "aria-checked": `${entry.checked}` }),
+                      ...(entry.ticked === undefined
+                        ? {}
+                        : { role: "menuitemcheckbox", "aria-checked": `${entry.ticked}` }),
+                      "aria-current": entry.current === true ? "true" : undefined,
+                    })
+                    .children(
+                      MarkOf(h, entry),
+                      entry.ticked !== undefined && entry.note === undefined
+                        ? entry.label
+                        : h.span
+                            .class("min-w-0 flex-1")
+                            .children(
+                              h.span.class("block truncate").children(entry.label),
+                              entry.note === undefined
+                                ? null
+                                : h.span.class("block text-xs wrap-anywhere").children(entry.note),
+                            ),
+                      entry.detail === undefined
+                        ? null
+                        : h.span
+                            .class("ml-5 text-xs text-muted-foreground tabular-nums")
+                            .children(entry.detail),
+                      entry.checked === true || entry.current === true || entry.ticked === true
+                        ? Icon(h, "check", "ml-auto opacity-70")
+                        : null,
+                    ),
+                ]),
+                h.slots.footer,
+                model.open ? BackHolder(h, MenuMessage.RequestedOpen({ open: false })) : null,
+              ),
+          ),
         ),
     });
   },

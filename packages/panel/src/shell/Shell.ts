@@ -374,7 +374,7 @@ const ShellNoDeps = Html.component({
                         .children(
                           h.div
                             .class(
-                              "isolate flex min-h-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto focus-ring-inset",
+                              "isolate flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto focus-ring-inset",
                             )
                             .attr("data-slot", "scroll-area-viewport")
                             .onMount(

@@ -7,7 +7,7 @@ import { Html } from "effect/ui/html";
 import { Tooltip } from "effect/ui/kit";
 
 import { ticks } from "./clock.ts";
-import { TOOLTIP } from "./tooltipLook.ts";
+import { TOOLTIP } from "./popupLook.ts";
 
 const TICK = Duration.seconds(15);
 

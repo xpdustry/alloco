@@ -128,9 +128,9 @@ export const ServerNote = <M>(h: Html.H<M>, note: string) =>
   h.p.class("line-clamp-3 text-xs wrap-anywhere text-muted-foreground").children(note);
 
 const FRAME: Partial<Readonly<Record<Tone, string>>> = {
-  idle: "bg-transparent ring-0 outline-1 -outline-offset-1 outline-foreground/20 outline-dashed hover:outline-foreground/35",
-  danger: "ring-destructive/40 hover:ring-destructive/60",
-  warn: "ring-warning/40 hover:ring-warning/60",
+  idle: "border-dashed border-foreground/20 bg-transparent inset-shadow-none hover:border-foreground/35",
+  danger: "border-destructive/40 inset-shadow-none hover:border-destructive/60",
+  warn: "border-warning/40 inset-shadow-none hover:border-warning/60",
 };
 
 export const ServerCard = <M>(
@@ -149,7 +149,7 @@ export const ServerCard = <M>(
   return Card(
     h,
     cn(
-      "relative gap-1.5 px-4 py-3 transition-colors hover:ring-foreground/20",
+      "relative gap-1.5 px-4 py-3 transition-colors hover:border-foreground/20",
       highlight,
       FRAME[tone],
     ),

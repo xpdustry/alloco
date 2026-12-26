@@ -7,7 +7,7 @@ import { Gate } from "../account/shared/accessGates.ts";
 import { ButtonShape } from "./Button.ts";
 import { cn } from "./cn.ts";
 import { Icon, IconName, Spinner } from "./Icons.ts";
-import { TOOLTIP } from "./tooltipLook.ts";
+import { TOOLTIP } from "./popupLook.ts";
 
 const GatedButtonMessage = UiSchema.TaggedEnum({
   Pressed: {},

@@ -4,7 +4,7 @@ import { Html } from "effect/ui/html";
 import { Tooltip } from "effect/ui/kit";
 
 import { Link } from "./Link.ts";
-import { TOOLTIP } from "./tooltipLook.ts";
+import { TOOLTIP } from "./popupLook.ts";
 
 const HintLinkMessage = UiSchema.TaggedEnum({ RequestedOpen: { open: Schema.Boolean } });
 

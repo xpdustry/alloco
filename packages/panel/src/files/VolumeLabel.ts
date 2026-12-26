@@ -8,7 +8,7 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetVolumeUsage } from "../api/sharedQueries.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Icon } from "../ui/Icons.ts";
-import { TOOLTIP } from "../ui/tooltipLook.ts";
+import { TOOLTIP } from "../ui/popupLook.ts";
 
 const CIRCUMFERENCE = 2 * Math.PI * 5;
 

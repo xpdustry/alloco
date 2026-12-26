@@ -149,10 +149,10 @@ export const ProjectCard = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
     cn(
       "relative min-w-0 px-4 py-3.5 transition-colors",
       tone === "danger"
-        ? "ring-destructive/35 hover:ring-destructive/50"
+        ? "border-destructive/35 inset-shadow-none hover:border-destructive/50"
         : tone === "warn"
-          ? "ring-warning/35 hover:ring-warning/50"
-          : "hover:ring-foreground/20",
+          ? "border-warning/35 inset-shadow-none hover:border-warning/50"
+          : "hover:border-foreground/20",
     ),
   )
     .key(project.id)
