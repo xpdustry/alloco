@@ -344,7 +344,6 @@ export const createHistoryRouter = (host: RouterHost) => {
       if (!unguarded) return guarded(go);
       voided += 1;
       returning?.splice(0);
-      blocker = null;
       go();
     },
     /** Completes a pasted short link, only while the browser is still on that address. */

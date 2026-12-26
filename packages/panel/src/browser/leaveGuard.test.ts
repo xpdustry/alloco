@@ -116,4 +116,30 @@ describe("leaveGuard", () => {
     settle();
     assert.strictEqual(router.getSnapshot(), "/settings", "nothing turned out to be unsaved");
   });
+
+  it("goes on holding for a form that outlives leaving a deleted server", () => {
+    const { router, guard, asked, hold, settle } = open();
+    hold("name");
+    router.navigate("/settings");
+    router.leave((place) => place.startsWith("/units"), "/", { unguarded: true });
+    guard.stay();
+    router.navigate("/people");
+    assert.deepStrictEqual(asked, ["name", "name"]);
+    assert.notStrictEqual(router.getSnapshot(), "/people");
+    settle();
+  });
+
+  it("goes on waiting for what was just typed after leaving a deleted server", () => {
+    const { browser, router, guard, asked, hold, settle } = open();
+    guard.brace();
+    router.leave((place) => place.startsWith("/units"), "/", { unguarded: true });
+    browser.land();
+    assert.strictEqual(router.getSnapshot(), "/");
+    guard.brace();
+    router.navigate("/settings");
+    assert.strictEqual(router.getSnapshot(), "/");
+    hold("name");
+    settle();
+    assert.deepStrictEqual(asked, ["name"]);
+  });
 });
