@@ -521,6 +521,9 @@ layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer), { buildPerTest: true }
           assert.strictEqual(written.mode & 0o777, 0o640);
           const listing = yield* fs.readDirectory(`${dir}/config`);
           assert.deepStrictEqual(listing, ["server.properties"]);
+          yield* host.syncDirectory(`${dir}/config`);
+          const missing = yield* Effect.flip(host.syncDirectory(`${dir}/none`));
+          assert.include(missing.detail, "ENOENT");
           const longest = `${"é".repeat(127)}x`;
           yield* host.writeFileAt(dir, `config/${longest}`, encoder.encode("long"), {
             mode: FileMode.fromStat(0o644),

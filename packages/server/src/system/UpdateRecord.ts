@@ -125,11 +125,30 @@ export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
   return Option.some(record);
 });
 
-/** Returns true when an update is in progress or `update.json` is unreadable (matching `BootGuard`). */
+/**
+ * A final record can be seen before its writer has synced it, and a power cut then brings the
+ * unfinished one back, whose rollback undoes everything since. Whoever lets changes in because of
+ * a final record makes it durable first.
+ */
+export const makeDurable = (dataDir: string) =>
+  Effect.flatMap(Host, (host) => host.syncDirectory(dataDir));
+
+/**
+ * Returns true when an update is in progress, its end is not on disk or `update.json` is
+ * unreadable (matching `BootGuard`).
+ */
 export const unsettled = (dataDir: string) =>
   read(dataDir).pipe(
-    Effect.map(Option.exists((record) => !isFinal(record.stage))),
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed(false),
+        onSome: ({ stage }) =>
+          isFinal(stage) ? Effect.as(makeDurable(dataDir), false) : Effect.succeed(true),
+      }),
+    ),
     Effect.catchTags({
+      HostFsError: (error) =>
+        Effect.as(Effect.logWarning("the end of the last update is not on disk", error), true),
       UpdateRecordUnreadable: (error) =>
         Effect.as(Effect.logWarning("update record unreadable", error.message), true),
     }),

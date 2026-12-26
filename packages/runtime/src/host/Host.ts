@@ -36,6 +36,7 @@ export const fence = (host: HostShape): HostShape => {
     invalidateDiskUsageCache: host.invalidateDiskUsageCache,
     ensureNestedDir: fenced("ensureNestedDir", host.ensureNestedDir),
     writeFileAt: fenced("writeFileAt", host.writeFileAt),
+    syncDirectory: fenced("syncDirectory", host.syncDirectory),
     createFileAt: fenced("createFileAt", host.createFileAt),
     writeStreamToFile: (root, relPath, content, options) =>
       Effect.andThen(

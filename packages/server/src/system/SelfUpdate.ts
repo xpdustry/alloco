@@ -63,8 +63,8 @@ export interface Options {
 
 type Failure = UpdaterUnavailable | StoreFailure;
 
-/** What has not settled: an update, a restart, or a record no one can read to tell. */
-export type Settling = "update" | "restart" | "unreadable";
+/** What has not settled: an update, a restart, a record no one can read to tell, or an end not on disk. */
+export type Settling = "update" | "restart" | "unreadable" | "unsynced";
 
 /** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
@@ -86,7 +86,8 @@ interface Shape {
   /**
    * The update or restart whose record is not final yet, while there is one. A rollback restores
    * the store as it was before it began, so whatever an admin changes meanwhile would vanish.
-   * An unreadable record counts as one, `unreadable`.
+   * An unreadable record counts as one, `unreadable`, and so does an end that a power cut could
+   * still take back, `unsynced`: each call tries again to put it on disk.
    */
   readonly settling: Effect.Effect<Option.Option<Settling>>;
   /** Whether this node can restart itself, and why not; callers authorize the read. */
@@ -230,6 +231,31 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
       Effect.mapError((error) => UpdaterUnavailable.make({ detail: error.message })),
     );
 
+  /** The update whose end this process has seen on disk, which nothing takes back. */
+  const ended = yield* Ref.make<string | undefined>(undefined);
+  const settlingIn = Effect.fn("SelfUpdate.settlingIn")(function* (dir: string) {
+    const found = yield* record(dir);
+    if (Option.isNone(found)) return Option.none<Settling>();
+    const { kind, stage, updateId } = found.value;
+    if (!UpdateRecord.isFinal(stage)) return Option.some<Settling>(kind ?? "update");
+    if ((yield* Ref.get(ended)) === updateId) return Option.none<Settling>();
+    return yield* UpdateRecord.makeDurable(dir).pipe(
+      Effect.provideService(Host, host),
+      Effect.andThen(Ref.set(ended, updateId)),
+      Effect.as(Option.none<Settling>()),
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logError(`the end of update ${updateId} is not on disk`, error),
+          Option.some<Settling>("unsynced"),
+        ),
+      ),
+    );
+  });
+  const settling: Shape["settling"] =
+    dataDir === undefined
+      ? Effect.succeedNone
+      : settlingIn(dataDir).pipe(Effect.orElseSucceed(() => Option.some<Settling>("unreadable")));
+
   const statusNow = Effect.gen(function* () {
     const settings = yield* launch;
     const read =
@@ -249,7 +275,8 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     }).pipe(Effect.catch((error) => Effect.succeed(`containerd is unreachable: ${error.message}`)));
     const sibling = yield* updater.pipe(Effect.orElseSucceed(Option.none));
     const siblingRunning = Option.exists(sibling, (found) => found.running);
-    const unsettled = Option.exists(last, (found) => !UpdateRecord.isFinal(found.stage));
+    const held = yield* settling;
+    const unsettled = Option.isSome(last) && Option.isSome(held);
     const release = yield* Ref.get(checked);
     const status: Wire.SystemUpdateStatus = {
       version: VERSION,
@@ -575,19 +602,6 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
       }),
     );
   });
-
-  const settling: Shape["settling"] =
-    dataDir === undefined
-      ? Effect.succeedNone
-      : record(dataDir).pipe(
-          Effect.map((found) =>
-            Option.map(
-              Option.filter(found, (each) => !UpdateRecord.isFinal(each.stage)),
-              (each) => each.kind ?? "update",
-            ),
-          ),
-          Effect.orElseSucceed(() => Option.some<Settling>("unreadable")),
-        );
 
   return SelfUpdate.of({ status, check, start, settling, restartable, restart });
 });

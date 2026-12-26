@@ -173,6 +173,16 @@ describe("recover reset-password", () => {
       yield* refusal(reset, `move ${dataDir}/update.json aside and run this again`);
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       yield* UpdateRecord.write(dataDir, record("rolled_back"));
+      const host = yield* Host;
+      const unsynced = Host.of({
+        ...host,
+        syncDirectory: (path) => HostFsError.make({ operation: "sync", path, detail: "EIO" }),
+      });
+      yield* refusal(
+        Effect.provideService(reset, Host, unsynced),
+        "A power cut could bring the update back",
+      );
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       yield* reset;
       yield* yields(sessionsOpen(dataDir), 0);
     }).pipe(Effect.scoped, Effect.provide(platform)),

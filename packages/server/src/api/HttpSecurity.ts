@@ -282,6 +282,19 @@ const changes = (request: HttpServerRequest.HttpServerRequest) => {
     : WRITING_STREAMS.has(routeOf(request.method, path));
 };
 
+const settlingDetail = (kind: Settling) => {
+  switch (kind) {
+    case "unreadable":
+      return `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`;
+    case "unsynced":
+      return "alloco cannot write the end of the last update or restart to disk, so a power cut could undo your change. Check the disk of its data directory, then run `alloco update resume` on the host or try again.";
+    case "restart":
+      return "alloco is finishing a restart; try again in a moment.";
+    case "update":
+      return "alloco is finishing an update; try again in a moment.";
+  }
+};
+
 /**
  * Refuses a change while a restart or update has not settled: if it rolls back, the store goes
  * back to its copy from before, and the change, and the record of any operation it began, with it.
@@ -293,10 +306,7 @@ const settlingResponse = (kind: Settling) =>
       title: "Service unavailable",
       status: 503,
       service: "node",
-      detail:
-        kind === "unreadable"
-          ? `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`
-          : `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment.`,
+      detail: settlingDetail(kind),
     },
     {
       status: 503,

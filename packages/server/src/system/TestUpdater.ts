@@ -110,11 +110,18 @@ interface Script {
   dieAfterRecording: ((record: UpdateRecord.UpdateRecord) => boolean) | undefined;
 }
 
+/** What `takesChange` leaves in the database. */
+export const USERS_CHANGE = "a change of a user";
+
 interface Shape {
   readonly dataDir: string;
   /** Where the output of a candidate that failed is kept. */
   readonly failedLog: (updateId: string) => string;
   readonly script: Script;
+  /** Takes back a record that was not synced, as losing power does. */
+  readonly powerCut: Effect.Effect<void>;
+  /** Someone changes something, if the node takes changes now. Whether it did. */
+  readonly takesChange: Effect.Effect<boolean>;
   readonly answered: Queue.Queue<Answered>;
   /** Records the on-disk update stage each time `store.lock` is released. */
   readonly lockReleases: () => ReadonlyArray<string>;
@@ -460,8 +467,26 @@ const make = Effect.fn("TestUpdater.make")(function* (
     Effect.provideService(Host, host),
     Effect.orDie,
   );
+  const recordFile = `${dataDir}/update.json`;
+  const contentNow = Effect.orDie(
+    Effect.flatMap(fs.exists(recordFile), (isThere) =>
+      isThere ? Effect.asSome(fs.readFile(recordFile)) : Effect.succeedNone,
+    ),
+  );
+  /** `update.json` as a power cut leaves it: what the directory held when it was last synced. */
+  let synced = yield* contentNow;
+  const keepsRecord = Effect.map(contentNow, (content) => {
+    synced = content;
+  });
+  const powerCut = Effect.suspend(() =>
+    Option.match(synced, {
+      onNone: () => fs.remove(recordFile, { force: true }),
+      onSome: (content) => fs.writeFile(recordFile, content),
+    }),
+  ).pipe(Effect.orDie);
   const crashingHost = Host.of({
     ...host,
+    syncDirectory: (dir) => Effect.andThen(host.syncDirectory(dir), keepsRecord),
     acquireStoreLock: (path) =>
       Effect.andThen(
         tick(`lock ${path}`),
@@ -492,7 +517,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
                   if (record !== undefined) recorded.push(record.stage);
                   return at === script.unsyncedAtCall
                     ? HostFsError.make({ operation: "write", path: relPath, detail: "EIO" })
-                    : Effect.void;
+                    : keepsRecord;
                 });
           }),
           Effect.tap(() =>
@@ -513,11 +538,21 @@ const make = Effect.fn("TestUpdater.make")(function* (
       ),
   });
 
+  const takesChange = Effect.gen(function* () {
+    if (yield* UpdateRecord.unsettled(dataDir)) return false;
+    yield* fs.writeFile(`${dataDir}/alloco.db`, new TextEncoder().encode(USERS_CHANGE), {
+      flag: "a",
+    });
+    return true;
+  }).pipe(Effect.provideService(Host, crashingHost), Effect.orDie);
+
   return {
     world: UpdateWorld.of({
       dataDir,
       failedLog: (updateId) => failedLogOf({ ...SETTINGS, logDir }, updateId),
       script,
+      powerCut,
+      takesChange,
       answered,
       lockReleases: () => [...releases],
       calls: () => calls,

@@ -737,6 +737,13 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     return Effect.fail(failedCall("remove", target, unlinked.errno));
   };
 
+  const syncDirectory: HostShape["syncDirectory"] = (dir) =>
+    Effect.acquireUseRelease(
+      Effect.tryPromise({ try: () => NodeFS.promises.open(dir, "r"), catch: fsError("sync", dir) }),
+      (handle) => syncFd("sync", dir, handle.fd),
+      (handle) => Effect.promise(() => handle.close()),
+    );
+
   const removePath: HostShape["removePath"] = (rootDir, relPath) =>
     Effect.flatMap(native.pipe(Effect.mapError(fsError("remove", rootDir))), (libc) =>
       withParent("remove", rootDir, relPath, "missing" as const, (fd, name, target) =>
@@ -953,6 +960,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
         return Effect.succeed(opened.value.fd);
       }),
     streamFile,
+    syncDirectory,
     removePath,
     removeTree,
     removeTreeAt,

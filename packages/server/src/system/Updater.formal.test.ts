@@ -29,6 +29,7 @@ import {
   template,
   UPDATE_ID,
   UpdateWorld,
+  USERS_CHANGE,
 } from "./TestUpdater.ts";
 import { UPDATE_LABEL } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
@@ -146,6 +147,31 @@ it.effect.each(["ready", "down"] as const)(
         if (seen !== undefined) assert.strictEqual(stage, seen);
         if (stage === "done") yield* swapped;
         else yield* Effect.flatMap(finishes(runOnce(CHANGE), "rolled_back"), restored);
+      }),
+    ).pipe(Effect.provide(TestStore.platform)),
+);
+
+it.effect(
+  "never rolls back what users changed, when the power goes before the end is on disk",
+  () =>
+    atEachCall(
+      () => undefined,
+      Effect.fnUntraced(function* (atCall) {
+        const node = yield* UpdateWorld;
+        const fs = yield* FileSystem.FileSystem;
+        node.script.unsyncedAtCall = atCall;
+        yield* runOnce(CHANGE);
+        if (node.recorded().length === 0) return;
+        const isTaken = yield* node.takesChange;
+        yield* node.powerCut;
+        node.script.newNode = "down";
+        yield* runOnce(CHANGE);
+        const database = yield* fs.readFileString(`${node.dataDir}/alloco.db`);
+        assert.strictEqual(
+          database.includes(USERS_CHANGE),
+          isTaken,
+          `not synced at call ${atCall}`,
+        );
       }),
     ).pipe(Effect.provide(TestStore.platform)),
 );
