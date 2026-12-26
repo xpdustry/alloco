@@ -16,7 +16,7 @@ import * as Option from "effect/Option";
 import * as ByHand from "./ByHand.ts";
 import { EngineConflict } from "./EngineErrors.ts";
 import type { ContainerSummary, EngineShape } from "./EngineTypes.ts";
-import { Label, objectName } from "./Labels.ts";
+import { Label } from "./Labels.ts";
 
 const CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz";
 
@@ -68,9 +68,8 @@ export const unitContainerName = (installation: string, unitId: string, names: N
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
-/** Whether alloco names `unitId`'s server `name`: the legacy name, or a readable one under any (maybe outdated) slugs. */
+/** Whether alloco names `unitId`'s server `name`: under any (maybe outdated) slugs. */
 export const namedFor = (installation: string, unitId: string, name: string): boolean => {
-  if (name === objectName(installation, unitId)) return true;
   const identity = `${unitId}.${installationTag(installation)}`;
   return (
     name === identity ||

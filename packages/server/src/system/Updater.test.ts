@@ -630,22 +630,6 @@ describe("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
-  it.effect("says that a node of a Docker release has to be reinstalled", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { dataDir } = yield* UpdateWorld;
-      yield* fs.writeFileString(
-        `${dataDir}/launch.json`,
-        '{"name": "alloco", "env": {}, "binds": [], "networkMode": "host"}',
-      );
-      yield* stops(
-        runOnce(),
-        "This node runs on Docker. This release requires containerd. Reinstall with install.sh.",
-      );
-      yield* untouched;
-    }).pipe(Effect.provide(world)),
-  );
-
   it.effect("refuses to run without a target or an update to finish", () =>
     Effect.gen(function* () {
       yield* stops(runOnce({ target: undefined }), "No update in progress");

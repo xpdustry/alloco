@@ -51,7 +51,6 @@ const SOCKET = "/run/containerd/containerd.sock";
 
 const decodeLaunch = Schema.decodeUnknownEffect(UpdateRecord.LaunchSettingsJson);
 const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
-const encodeDocker = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(UpdateRecord.UpdateRecord));
 
 /** An `update.json` at `stage`. */
@@ -460,129 +459,6 @@ describe("alloco install", () => {
     ),
   );
 
-  it.effect("refuses files whose owners Docker's userns-remap shifted", () =>
-    run(
-      Effect.fn(function* (w) {
-        const fs = yield* FileSystem.FileSystem;
-        const file = `${w.root}/data/launch.json`;
-        const launchWith = (offset: string) =>
-          fs.writeFileString(
-            file,
-            `{"name": "alloco", "env": {"ALLOCO_USERNS_OFFSET": "${offset}"}, "binds": [], "networkMode": "host"}`,
-          );
-        yield* fs.makeDirectory(`${w.root}/data`);
-        yield* launchWith("100000");
-        const refused = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
-        expect(refused, 1);
-        assert.include(refused.err, "shifted the owners of this node's files by 100000.");
-        assert.include(refused.err, `remove ALLOCO_USERNS_OFFSET from ${file}`);
-        assert.deepStrictEqual(w.control.calls(), []);
-        const dry = yield* w.alloco(["--image", IMAGE, "--reconfigure", "--dry-run"]);
-        expect(dry, 0);
-        assert.include(dry.err, "warning: Docker's userns-remap shifted");
-
-        yield* launchWith("0");
-        const adopted = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
-        expect(adopted, 0);
-      }),
-    ),
-  );
-
-  it.effect("replaces a node that ran on Docker only once nothing uses its database", () =>
-    run(
-      Effect.fn(function* (w) {
-        const fs = yield* FileSystem.FileSystem;
-        const host = yield* Host;
-        const data = `${w.root}/data`;
-        const docker =
-          '{"name": "alloco", "env": {}, "binds": ["/srv/alloco/data:/data"], "networkMode": "host"}';
-        yield* fs.makeDirectory(data);
-        yield* fs.writeFileString(`${data}/launch.json`, docker);
-        const refusal = "First stop every server in the panel, so that games save.";
-
-        const plain = yield* w.alloco(["--image", IMAGE]);
-        expect(plain, 1);
-        assert.include(plain.err, "This node runs on Docker. This release requires containerd.");
-        assert.include(plain.err, refusal);
-        assert.notInclude(plain.err, "docker rm");
-
-        const running = yield* host
-          .acquireStoreLock(`${data}/store.lock`)
-          .pipe(Effect.andThen(w.alloco(["--image", IMAGE, "--reconfigure"])), Effect.scoped);
-        expect(running, 1);
-        assert.include(running.err, refusal);
-        assert.deepStrictEqual(w.control.calls(), []);
-        const kept = yield* fs.readFileString(`${data}/launch.json`);
-        assert.strictEqual(kept, docker);
-
-        const marker = `${w.root}/bin/alloco.node`;
-        const unmarked = yield* fs.exists(marker);
-        assert.isFalse(unmarked);
-        const replaced = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
-        expect(replaced, 0);
-        const marked = yield* fs.exists(marker);
-        assert.isTrue(marked, "a node from before the marker gets one");
-        assert.notInclude(replaced.err, "certificates");
-        assert.include(replaced.err, "warning: The images that this node built from Git stayed");
-        const launch = yield* w.launch;
-        assert.isNotEmpty(launch.mounts);
-        const again = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
-        assert.notInclude(again.err, "stayed in Docker");
-        const previous = yield* fs.readFileString(`${data}/launch.json.previous`);
-        assert.strictEqual(previous, docker);
-      }),
-    ),
-  );
-
-  it.effect("keeps what a reconfiguration does not name, a Docker node's settings too", () =>
-    run(
-      Effect.fn(function* (w) {
-        const fs = yield* FileSystem.FileSystem;
-        const kept = {
-          ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
-          ALLOCO_UPDATE_MANIFEST_URL: "https://releases.example/manifest.json",
-          TZ: "Europe/Brussels",
-        };
-        const obsolete = {
-          ALLOCO_CGROUP_ROOT: "/host/cgroup",
-          ALLOCO_DOCKER_SOCKET: "/run/docker-host/docker.sock",
-          ALLOCO_GATEWAY_SOCKET_DIR: `${w.root}/run/gateway`,
-          ALLOCO_MANAGED_DIR: "/run/alloco/managed",
-          ALLOCO_USERNS_OFFSET: "0",
-        };
-        const given = {
-          ALLOCO_ORIGINS: "https://panel.example",
-          ALLOCO_NODE_ADDRESSES: "203.0.113.7",
-        };
-        const docker = yield* encodeDocker({
-          name: "alloco",
-          env: { ALLOCO_DATA_DIR: "/data", ...kept, ...obsolete, ...given },
-          binds: [`${w.root}/data:/data`],
-          networkMode: "host",
-        });
-        yield* fs.makeDirectory(`${w.root}/data`);
-        yield* fs.writeFileString(`${w.root}/data/launch.json`, docker);
-
-        const replaced = yield* w.alloco([
-          "--image",
-          IMAGE,
-          "--reconfigure",
-          "--node-addresses",
-          "203.0.113.8",
-        ]);
-        expect(replaced, 0);
-        const { env } = yield* w.launch;
-        assert.deepInclude(env, {
-          ...kept,
-          ALLOCO_DATA_DIR: `${w.root}/data`,
-          ALLOCO_NODE_ADDRESSES: "203.0.113.8",
-          ALLOCO_ORIGINS: given.ALLOCO_ORIGINS,
-        });
-        for (const name of Object.keys(obsolete)) assert.notProperty(env, name);
-      }),
-    ),
-  );
-
   it.effect("refuses a container of the node's name that is not an alloco node", () =>
     run(
       Effect.fn(function* (w) {
@@ -889,6 +765,20 @@ describe("alloco install", () => {
           "launch.json.previous",
           "updater.lock",
         ]);
+      }),
+    ),
+  );
+
+  it.effect("keeps a list that a reconfiguration does not name", () =>
+    run(
+      Effect.fn(function* (w) {
+        const origins = ["--origins", "https://panel.example"];
+        const first = yield* w.alloco(["--image", IMAGE, ...origins]);
+        expect(first, 0);
+        const again = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
+        expect(again, 0);
+        const { env } = yield* w.launch;
+        assert.strictEqual(env["ALLOCO_ORIGINS"], "https://panel.example");
       }),
     ),
   );
