@@ -18,7 +18,7 @@ import { sweep } from "./Leftovers.ts";
 import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
 import * as MergeJournal from "./MergeJournal.ts";
 import { Root } from "./SafeDirectoryTree.ts";
-import { put, scratch, tarOf, TEST_KEY, TEST_SWEEP, tree } from "./TestTrees.ts";
+import { put, runJob, scratch, tarOf, TEST_KEY, TEST_SWEEP, tree } from "./TestTrees.ts";
 
 const STAGING = ".alloco-extract-op";
 const SECRET = "db-password=top-secret";
@@ -180,7 +180,6 @@ describe("Recovery of a merge journal", () => {
     Object.assign(new Error(`${code}: read`), { code, errno, syscall: "read" });
 
   it.each([
-    ["EIO", -5],
     ["EMFILE", -24],
     ["ENOMEM", -12],
   ])(
@@ -213,12 +212,90 @@ describe("Recovery of a merge journal", () => {
     assert.deepStrictEqual(tree(root), { out: "/", "out/f": "old f" });
   });
 
-  it("deletes nothing for a journal of alloco's own that it cannot parse", () => {
+  it("sets the originals aside once, and says where, when alloco's own journal is damaged", async () => {
     const root = naming(() => signed(TEST_KEY, STAGING, { version: 2 }));
     put(root, `${STAGING}/f`, "old f");
+    put(root, "gone", "gone");
+    const job = { volume: root, path: "gone", exclude: [] };
+    const first = await runJob("remove", job);
+    assert.strictEqual(first.result["status"], "refused");
+    assert.include(first.line, "alloco-unrestored-op");
+    const kept = { ...ALONE, "alloco-unrestored-op": "/", "alloco-unrestored-op/f": "old f" };
+    assert.deepStrictEqual(tree(root), { ...kept, gone: "gone" });
+    const second = await runJob("remove", job);
+    assert.strictEqual(second.code, 0, second.line);
+    assert.deepStrictEqual(tree(root), kept);
+  });
+
+  it("does the same when the disk cannot give the journal back", () => {
+    const root = swapped();
+    const read = vi.spyOn(MergeJournal.durable, "read").mockImplementation(() => {
+      throw failure("EIO", -5);
+    });
+    try {
+      assert.throws(
+        () => inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP)),
+        "alloco-unrestored-op",
+      );
+      inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP));
+    } finally {
+      read.mockRestore();
+    }
+    assert.deepStrictEqual(tree(root), {
+      "alloco-unrestored-op": "/",
+      "alloco-unrestored-op/f": "old f",
+      out: "/",
+      "out/f": "new f",
+    });
+  });
+
+  it("sweeps a forged journal of any size unread, its staging there or not", async () => {
+    const root = NodePath.join(scratch(), "v");
+    put(root, "gone", "gone");
+    put(root, `${STAGING}/f`, "forged");
+    for (const staging of [STAGING, `${STAGING}-2`]) {
+      const path = NodePath.join(root, `${staging}.journal`);
+      put(root, `${staging}.journal`, "");
+      NodeFS.truncateSync(path, 3 * 1024 ** 3);
+    }
+    const ran = await runJob("remove", { volume: root, path: "gone", exclude: [] });
+    assert.strictEqual(ran.code, 0, ran.line);
+    assert.deepStrictEqual(tree(root), {});
+  });
+
+  it("refuses a merge whose journal would be too large, before anything moves", () => {
+    const root = NodePath.join(scratch(), "v");
+    const name = "x".repeat(250);
+    put(root, `${STAGING}/${name}`, "new");
+    const moves = Array.from({ length: 30_000 }, () => ({ child: name, swap: false }));
     const before = tree(root);
-    assert.throws(() => inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP)), "cannot be read");
+    assert.throws(
+      () => inRoot(root, (pinned) => MergeJournal.begin(pinned, STAGING, "", moves, TEST_KEY)),
+      "Extract it into a new folder",
+    );
     assert.deepStrictEqual(tree(root), before);
+  });
+
+  it.each([
+    [
+      "saved it again under a new inode",
+      (out: string) => {
+        NodeFS.writeFileSync(`${out}/f.tmp`, "saved since");
+        NodeFS.renameSync(`${out}/f.tmp`, `${out}/f`);
+      },
+      { "out/f": "saved since" },
+    ],
+    ["deleted it", (out: string) => NodeFS.unlinkSync(`${out}/f`), {}],
+  ])("keeps the original of a replaced file when the server %s", (_, change, left) => {
+    const root = swapped();
+    change(NodePath.join(root, "out"));
+    inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP));
+    assert.deepStrictEqual(tree(root), {
+      "alloco-unrestored-op": "/",
+      "alloco-unrestored-op/f": "old f",
+      out: "/",
+      ...left,
+    });
   });
 
   it.each([

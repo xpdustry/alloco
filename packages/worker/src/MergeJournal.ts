@@ -6,6 +6,7 @@
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeProcess from "node:process";
 
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -13,7 +14,7 @@ import * as Schema from "effect/Schema";
 import { NEW_FILE } from "./FileModeBits.ts";
 import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
 import { at, join, openRegular, type Root } from "./SafeDirectoryTree.ts";
-import { errnoCode, isMissing, reasonOf } from "./WorkerRefusals.ts";
+import { errnoCode, isMissing, reasonOf, Refused } from "./WorkerRefusals.ts";
 
 const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFS.constants;
 
@@ -44,6 +45,8 @@ export interface Recovery {
 
 const SUFFIX = ".journal";
 const MAC_HEX = 64;
+// Every file job reads a journal whole, some with 256 MiB of memory: 8 MiB takes 170 MiB to undo.
+const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 
 const journalOf = (staging: string) => `${staging}${SUFFIX}`;
 
@@ -73,6 +76,12 @@ export const begin = (
     })),
   };
   const json = JSON.stringify(journal);
+  const text = Buffer.from(`${macOf(key, staging, json).toString("hex")}\n${json}`, "utf8");
+  if (text.byteLength > MAX_JOURNAL_BYTES) {
+    throw new Refused(
+      `the archive puts ${moves.length} items into folders that already exist, too many to undo if it is interrupted. Extract it into a new folder, or split the archive`,
+    );
+  }
   const name = journalOf(staging);
   const temporary = `${name}.tmp`;
   root.removeAll(temporary);
@@ -82,7 +91,7 @@ export const begin = (
     NEW_FILE,
   );
   try {
-    NodeFS.writeFileSync(fd, `${macOf(key, staging, json).toString("hex")}\n${json}`);
+    NodeFS.writeFileSync(fd, text);
     durable.sync(fd);
   } finally {
     NodeFS.closeSync(fd);
@@ -98,7 +107,16 @@ export const end = (root: Root, staging: string) => {
 
 export const durable = {
   sync: (fd: number) => NodeFS.fsyncSync(fd),
-  read: (fd: number) => NodeFS.readFileSync(fd, "utf8"),
+  read: (fd: number, bytes: number) => {
+    const text = Buffer.alloc(bytes);
+    let length = 0;
+    while (length < bytes) {
+      const count = NodeFS.readSync(fd, text, length, bytes - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    return text.toString("utf8", 0, length);
+  },
 };
 
 const syncRoot = (root: Root) => {
@@ -110,44 +128,66 @@ const syncRoot = (root: Root) => {
   }
 };
 
-const unreadable = (name: string, cause: unknown) =>
-  new Error(
-    `${name} cannot be read: ${reasonOf(cause)}. It records how to undo an interrupted extraction. Nothing was deleted. Try again`,
-    { cause },
-  );
+type Found =
+  | { readonly _tag: "none" }
+  | { readonly _tag: "damaged" }
+  | { readonly _tag: "written"; readonly journal: Journal };
 
-/** The journal alloco wrote for `staging`, or `undefined` if none is there or its MAC is wrong. */
-const read = (root: Root, staging: string, key: Buffer): Journal | undefined => {
+const NONE: Found = { _tag: "none" };
+const DAMAGED: Found = { _tag: "damaged" };
+
+/** Failures of the worker's moment, not of the file: a later job can read it. */
+const PASSING = new Set(["EMFILE", "ENFILE", "ENOMEM", "EAGAIN", "EINTR"]);
+
+/** The journal alloco wrote for `staging`. Anything alloco cannot have written counts as none. */
+const read = (root: Root, staging: string, key: Buffer): Found => {
   const name = journalOf(staging);
-  const text = textOf(root, name);
-  if (text === undefined) return undefined;
+  let text: string | undefined;
+  try {
+    text = textOf(root, name);
+  } catch (error) {
+    if (isMissing(error)) return NONE;
+    if (!PASSING.has(errnoCode(error) ?? "")) return DAMAGED;
+    throw new Error(
+      `${name} cannot be read: ${reasonOf(error)}. It records how to undo an interrupted extraction. Nothing was deleted. Try again`,
+      { cause: error },
+    );
+  }
+  if (text === undefined) return NONE;
   const mac = Buffer.from(text.slice(0, MAC_HEX), "hex");
   const json = text.slice(MAC_HEX + 1);
   const expected = macOf(key, staging, json);
-  if (text[MAC_HEX] !== "\n" || mac.length !== expected.length) return undefined;
-  if (!NodeCrypto.timingSafeEqual(mac, expected)) return undefined;
-  return Result.getOrThrowWith(decodeJournal(json), (error) => unreadable(name, error));
+  if (text[MAC_HEX] !== "\n" || mac.length !== expected.length) return NONE;
+  if (!NodeCrypto.timingSafeEqual(mac, expected)) return NONE;
+  return Result.match(decodeJournal(json), {
+    onFailure: () => DAMAGED,
+    onSuccess: (journal): Found => ({ _tag: "written", journal }),
+  });
 };
 
+/** Every file job runs as the volume's owner, which never changes once set. */
+const couldBeOurs = (stat: { readonly uid: number | bigint; readonly size: number | bigint }) =>
+  Number(stat.uid) === NodeProcess.geteuid?.() && stat.size <= MAX_JOURNAL_BYTES;
+
 const textOf = (root: Root, name: string): string | undefined => {
+  if (!couldBeOurs(root.lstat(name))) return undefined;
+  const fd = openRegular(root, name);
+  if (fd === undefined) return undefined;
   try {
-    const fd = openRegular(root, name);
-    if (fd === undefined) return undefined;
-    try {
-      return durable.read(fd);
-    } finally {
-      NodeFS.closeSync(fd);
-    }
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw unreadable(name, error);
+    const stat = NodeFS.fstatSync(fd);
+    return couldBeOurs(stat) ? durable.read(fd, stat.size) : undefined;
+  } finally {
+    NodeFS.closeSync(fd);
   }
 };
 
 export const takesKept = (path: string, keep: ReadonlyArray<string>) =>
   keep.some((kept) => kept === path || kept.startsWith(`${path}/`));
 
-/** Reverses completed moves in reverse order, skipping paths overlapping `keep`. Returns entries that failed to move back. */
+/**
+ * Reverses completed moves in reverse order, skipping paths overlapping `keep`. Returns entries that
+ * failed to move back, or whose original `staging` may still hold.
+ */
 export const undo = (
   root: Root,
   staging: string,
@@ -160,7 +200,13 @@ export const undo = (
   for (const move of moves.toReversed()) {
     if ("inode" in move) {
       const there = root.lstatIfAny(join(into, move.child));
-      if (there === undefined || inodeOf(there) !== move.inode) continue;
+      if (there === undefined || inodeOf(there) !== move.inode) {
+        const staged = move.swap ? root.lstatIfAny(join(staging, move.child)) : undefined;
+        if (staged !== undefined && inodeOf(staged) !== move.inode) {
+          stuck.push(`${move.child} (it changed since)`);
+        }
+        continue;
+      }
     }
     if (takesKept(join(into, move.child), keep)) {
       stuck.push(`${move.child} (alloco manages it)`);
@@ -192,7 +238,8 @@ export const keepAside = (staging: string, keptAs: string, rename: Rename): stri
 
 /**
  * Rolls back an interrupted merge for `staging` if its journal MAC verifies, keeping `staging` aside
- * if rollback is incomplete. Throws, changing nothing, if the journal cannot be read.
+ * if rollback is incomplete. Throws, deleting nothing, if the journal cannot be read: for a lasting
+ * reason only once, as `staging` is set aside first.
  */
 export const recover = (
   root: Root,
@@ -201,9 +248,18 @@ export const recover = (
   context: Recovery,
   rename: Rename = (from, to, flags) => root.rename(from, to, flags),
 ) => {
-  const journal = read(root, staging, context.key);
-  if (journal !== undefined && root.lstatIfAny(staging) !== undefined) {
-    const stuck = undo(root, staging, journal.into, journal.moves, rename, context.keep);
+  const found: Found =
+    root.lstatIfAny(staging) === undefined ? NONE : read(root, staging, context.key);
+  if (found._tag === "damaged") {
+    const kept = keepAside(staging, keptAs, rename);
+    end(root, staging);
+    throw new Refused(
+      `an interrupted extraction could not be undone because its record is damaged. The items it replaced are in ${kept}. Move back what you need, then try again`,
+    );
+  }
+  if (found._tag === "written") {
+    const { into, moves } = found.journal;
+    const stuck = undo(root, staging, into, moves, rename, context.keep);
     if (stuck.length > 0) keepAside(staging, keptAs, rename);
   }
   end(root, staging);
