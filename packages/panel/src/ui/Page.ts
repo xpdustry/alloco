@@ -180,9 +180,7 @@ export const Page = <
         : h.div.class("flex shrink-0 flex-wrap items-center gap-2").children(options.actions),
     );
   return h.div
-    .class(
-      "flex w-full min-w-0 flex-1 flex-col desk:page-gap-7 desk:pt-6 desk:pr-[calc(--spacing(6)-var(--scroll-inset,0px))] desk:pb-12 desk:pl-6",
-    )
+    .class("flex w-full min-w-0 flex-1 flex-col desk:page-gap-7 desk:px-6 desk:pt-6 desk:pb-12")
     .attr("data-panel-page", "")
     .children(
       phone

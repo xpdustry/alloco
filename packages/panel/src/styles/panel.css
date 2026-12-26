@@ -384,13 +384,6 @@
       ::-webkit-scrollbar-corner {
         background: transparent;
       }
-      /* The page's thumb, inside its 4px border, stops where the frame's corners start to round. */
-      :where([data-shell="desktop"])
-        main
-        > [data-slot="scroll-area"]
-        > [data-slot="scroll-area-viewport"]::-webkit-scrollbar-track {
-        margin-block: calc(var(--radius-xl) - 4px);
-      }
     }
     @supports not selector(::-webkit-scrollbar) {
       * {
@@ -399,15 +392,41 @@
       html {
         scrollbar-color: var(--scroll-thumb) transparent;
       }
-      /* Firefox cannot inset a scrollbar's track, so the page's scroller stands clear of the frame's
-         rounded corners and the page takes the room from its own gutter. */
-      :where([data-shell="desktop"])
-        main
-        > [data-slot="scroll-area"]
-        > [data-slot="scroll-area-viewport"] {
-        --scroll-inset: 6px;
-        margin-right: var(--scroll-inset);
-      }
+    }
+  }
+}
+
+/* The page's own, as no browser lets a native one end where the frame's corner starts. */
+.page-scrollbar {
+  z-index: 10;
+  display: flex;
+  justify-content: flex-end;
+  width: var(--scroll-target);
+  margin-block: 0.25rem var(--radius-xl);
+  padding-inline-end: 3px;
+  @variant phone {
+    display: none;
+  }
+  & > * {
+    width: 4px;
+    border-radius: 9999px;
+    background: var(--scroll-thumb);
+    transition:
+      width 150ms var(--ease-panel),
+      background-color 150ms;
+  }
+  &:hover > * {
+    width: 6px;
+    background: var(--scroll-hover);
+  }
+  @media (forced-colors: active) {
+    & > * {
+      background: CanvasText;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    & > * {
+      transition: none;
     }
   }
 }

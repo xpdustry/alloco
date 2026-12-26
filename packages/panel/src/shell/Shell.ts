@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Component, Head, type Query, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { ScrollArea } from "effect/ui/kit";
 
 import { UpdatePin } from "../account/accountCommands.ts";
 import {
@@ -354,6 +355,26 @@ const ShellNoDeps = Html.component({
       update: releaseOf(queries.update),
     };
 
+    const screen = h.div
+      .class("flex min-w-0 flex-1 flex-col")
+      .attrs({
+        "data-screen": "",
+        "aria-busy": leaving ? "true" : undefined,
+        inert: screenIn(place) === screenIn(shown) ? undefined : "",
+      })
+      .children(
+        screenOf(h, {
+          route: shownRoute,
+          headed: route,
+          path: shown.path + shown.search,
+          me,
+          orgId: shownOrgId,
+          waiting,
+          shell,
+          status,
+        }),
+      );
+
     return Toaster(h, [
       ShellDialogs(h, {
         key: "dialogs",
@@ -421,41 +442,32 @@ const ShellNoDeps = Html.component({
                       leaving
                         ? h.div.key("going").attrs({ "data-going": "", "aria-hidden": "true" })
                         : null,
-                      h.div
-                        .key("screen")
-                        .class("relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden")
-                        .attr("data-slot", "scroll-area")
-                        .children(
-                          h.div
-                            .class(
-                              "isolate flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto focus-ring-inset",
-                            )
-                            .attr("data-slot", "scroll-area-viewport")
-                            .onMount(FollowPlaces(shown))
-                            .children(
-                              h.div.class("flex min-h-full min-w-0 shrink-0 flex-col").children(
-                                h.div
-                                  .class("flex min-w-0 flex-1 flex-col")
-                                  .attrs({
-                                    "data-screen": "",
-                                    "aria-busy": leaving ? "true" : undefined,
-                                    inert: screenIn(place) === screenIn(shown) ? undefined : "",
-                                  })
-                                  .children(
-                                    screenOf(h, {
-                                      route: shownRoute,
-                                      headed: route,
-                                      path: shown.path + shown.search,
-                                      me,
-                                      orgId: shownOrgId,
-                                      waiting,
-                                      shell,
-                                      status,
-                                    }),
-                                  ),
-                              ),
+                      ScrollArea(h, {
+                        key: "screen",
+                        view: ({ root, viewport, content, scrollbar }) =>
+                          root(
+                            h.div
+                              .class("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden")
+                              .attr("data-slot", "scroll-area"),
+                          ).children(
+                            viewport(
+                              h.div
+                                .class(
+                                  "isolate flex min-h-0 flex-1 flex-col overflow-x-hidden! overflow-y-auto! focus-ring-inset phone:[scrollbar-width:auto]!",
+                                )
+                                .attr("data-slot", "scroll-area-viewport")
+                                .onMount(FollowPlaces(shown)),
+                            ).children(
+                              content(
+                                h.div.class("flex min-h-full min-w-0! shrink-0 flex-col"),
+                              ).children(screen),
                             ),
-                        ),
+                            scrollbar({
+                              element: h.div.class("page-scrollbar").attr("data-slot", "scrollbar"),
+                              thumb: h.div.attr("data-slot", "scrollbar-thumb"),
+                            }),
+                          ),
+                      }),
                       UnsavedPill(h, { key: "unsaved", props: { phone } }),
                     ),
                   phone
