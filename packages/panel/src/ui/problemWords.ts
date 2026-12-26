@@ -78,7 +78,7 @@ const UNAVAILABLE: Readonly<Record<Errors.Unavailable["service"], string>> = {
   updater: "The update could not go ahead.",
   node: "Alloco is finishing a restart or update",
   container: "Alloco cannot read this server's state.",
-  engine: "The engine is back, and alloco is recording its volumes again.",
+  engine: "The engine is back, and Alloco is recording its volumes again.",
 };
 
 const VALIDATION: Readonly<Record<Errors.ValidationCode, string>> = {
@@ -138,7 +138,7 @@ const shortfall = (capacity: Errors.Capacity) => {
   ].map((value) => amountOf(capacity, value));
   return capacity.volumeId === undefined
     ? `${RESOURCES[capacity.resource]}: requires ${requested}, with ${available} of ${limit} available.`
-    : `Volume ${capacity.volumeId} would use ${requested}, exceeding its ${limit} limit.`;
+    : `${capacity.volumeName ?? "A volume"} would use ${requested}, over its ${limit} limit.`;
 };
 
 const waitOf = (seconds: number) => {
@@ -197,6 +197,7 @@ interface Words {
   /** Drops what the node said, where it names IDs or says less. */
   readonly detail?: null;
   readonly wholeNode?: true;
+  readonly denied?: true;
   readonly points: ReadonlyArray<string>;
 }
 
@@ -209,7 +210,11 @@ const nodeWords = (title: string, point: string): Words => ({
   wholeNode: true,
 });
 
-const DENIED = "You don't have permission to perform this action.";
+const denial = (point: string): Words => ({
+  ...words("You cannot do this", [point]),
+  detail: null,
+  denied: true,
+});
 
 const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Partial<Words> => {
   switch (problem.type) {
@@ -223,8 +228,8 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
       return words("Another operation is in progress. Try again once it finishes.");
     case "https://alloco.dev/problems/forbidden":
       return problem.missing.length === 0
-        ? words(problem.detail ?? DENIED)
-        : words(DENIED, [MissingRights.sentence(problem.missing)]);
+        ? denial(problem.detail ?? "Ask an admin for access.")
+        : denial(MissingRights.request(problem.missing));
     case "https://alloco.dev/problems/not-found":
       return words("This resource was not found, or you don't have access to it.");
     case "https://alloco.dev/problems/unauthenticated":

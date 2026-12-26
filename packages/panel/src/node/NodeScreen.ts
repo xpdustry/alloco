@@ -153,11 +153,11 @@ const NodeScreenNoDeps = Html.component({
       ...(system === null
         ? me.node.includes("node.read")
           ? // Holds the line, so the page does not move down when the facts arrive.
-            { facts: [h.span.class("invisible").attr("aria-hidden", "true").children("alloco")] }
+            { facts: [h.span.class("invisible").attr("aria-hidden", "true").children("Alloco")] }
           : {}
         : {
             facts: [
-              h.span(`alloco ${system.version}`),
+              h.span(`Alloco ${system.version}`),
               h.span(
                 "Started ",
                 RelativeTime(h, { key: "started", props: { at: system.startedAt } }),

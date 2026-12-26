@@ -170,7 +170,7 @@ layer(TestStore.platform, { buildPerTest: true })("restore verdicts", (it) => {
       const restore = yield* ran(backups.restore(scene.admin, from, { keepStopped: false }));
       assert.strictEqual(restore.state, "failed");
       assert.include(restore.error ?? "", "it lies below config/motd.txt");
-      assert.include(restore.error ?? "", "nothing was changed");
+      assert.include(restore.error ?? "", "Nothing was changed.");
       const steps = restore.steps.map((step) => step.state);
       assert.deepStrictEqual(steps.slice(0, 2), ["failed", "cancelled"], "nothing stopped");
       const after = yield* TestAccess.select`SELECT id FROM backup ORDER BY id`;

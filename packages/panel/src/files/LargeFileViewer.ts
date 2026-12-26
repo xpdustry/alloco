@@ -544,6 +544,7 @@ export const LargeFileViewer = Html.component({
                 retry: {
                   onPress: LargeFileMessage.JumpedTo({ to: model.place?.top ?? model.jump.to }),
                   pending: false,
+                  untracked: true,
                 },
               }),
             ),

@@ -8,7 +8,7 @@ export const alertWith = (rest: Partial<Alerts.Alert> = {}): Alerts.Alert => ({
   severity: "critical",
   scope: "unit:unt_3rjwbb",
   subject: "unit:unt_3rjwbb",
-  summary: "survival keeps crashing: alloco stopped restarting it.",
+  summary: "survival keeps crashing: Alloco stopped restarting it.",
   detail: { unit: "old-name", crashes: 3 },
   occurrences: 1,
   raisedAt: AT,

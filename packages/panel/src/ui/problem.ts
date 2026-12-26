@@ -14,6 +14,8 @@ export const Problem = Schema.Struct({
   points: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the whole node has, not only what was asked: a banner names it, not the screen. */
   wholeNode: Schema.optionalKey(Schema.Boolean),
+  /** The node said what the person lacks, so asking again does not help. */
+  denied: Schema.optionalKey(Schema.Boolean),
   /** The change was sent, and may have been made. */
   unconfirmed: Schema.optionalKey(Schema.Boolean),
 });
@@ -42,7 +44,7 @@ const unread = (title: string, status: number | null = null): Problem => ({
 export const LOST_ANSWER = 599;
 
 export const UNCONFIRMED: Problem = {
-  title: "The node did not say how this ended.",
+  title: "Alloco did not answer",
   detail: "The change may have been made. Check before you try again.",
   requestId: null,
   status: null,
@@ -82,4 +84,23 @@ const ended = (text: string) => (/[.!?]$/u.test(text) ? text : `${text}.`);
 export const sentenceOf = (problem: Problem) => {
   const explanation = explanationOf(problem);
   return explanation === null ? problem.title : `${ended(problem.title)} ${explanation}`;
+};
+
+const READS = /^Could not (?:load|refresh|read) (.+)$/u;
+const CHANGES = /^Could not (.+)$/u;
+
+/**
+ * A problem under the name of what failed, as "Could not load the volumes". What the whole node has
+ * keeps its own name, and a refusal says what the person cannot do, since no retry helps.
+ */
+export const problemUnder = (title: string, problem: Problem): Problem => {
+  if (problem.wholeNode === true) return problem;
+  if (problem.denied !== true)
+    return { ...problem, title, detail: sentenceOf(problem), points: [] };
+  return {
+    ...problem,
+    title: title.replace(READS, "You cannot see $1").replace(CHANGES, "You cannot $1"),
+    detail: explanationOf(problem) ?? problem.title,
+    points: [],
+  };
 };

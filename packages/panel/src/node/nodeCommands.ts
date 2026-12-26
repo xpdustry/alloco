@@ -255,7 +255,7 @@ export class RestartNode extends UiHttpApi.CommandService<RestartNode>()("panel/
 }) {
   static readonly layerLasting = lasting(RestartNode, () => ({
     done: "Restart started",
-    refused: "Could not restart alloco",
+    refused: "Could not restart Alloco",
   })).pipe(Layer.provide(RestartNode.layer));
 }
 

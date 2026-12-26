@@ -4,7 +4,7 @@
  * Build-level failures (bad ref, Dockerfile error, disk full, timeout, cancel) settle the `builds`
  * row so remaining steps skip to `cleanup`; only engine or journal errors pause for recovery.
  */
-import { Bytes, Ids, OperationSteps, System } from "@alloco/contract";
+import { Bytes, Ids, OperationSteps, Printable, System } from "@alloco/contract";
 import * as Attached from "@alloco/core/fibers/Attached.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import { BuildOutput } from "@alloco/runtime/engine/BuildOutput.ts";
@@ -125,6 +125,12 @@ const outOfDisk = (what: string, limit: Limit, diskBytes: number) => {
 type BuildEnd =
   | Exclude<BuildOutcome, { readonly status: "ok" }>
   | { readonly status: "disk_full"; readonly limit: Limit; readonly logs: string };
+
+/** A build's `error` starts with our summary. The output of Git or the build follows it. */
+const saidOf = (error: string) => {
+  const [reason, ...output] = Str.split(error, "\n");
+  return { reason, rest: Printable.quoted(Arr.join(output, "\n")) };
+};
 
 const buildError = (outcome: BuildEnd, job: BuildJob) => {
   switch (outcome.status) {
@@ -444,9 +450,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       const wanted = Effect.flatMap(BuildRows.rowOf(buildId), (row) =>
         row.outcome === null && row.cancel_requested_at === null
           ? Effect.void
-          : Effect.fail(
-              StepCancelled.make({ reason: row.error ?? "Cancelled before it started." }),
-            ),
+          : Effect.fail(StepCancelled.make(saidOf(row.error ?? "Cancelled before it started."))),
       );
       yield* Locks.waitFor(context, Locks.nodeBuildsLock, wanted, cancelPoll).pipe(
         Effect.provideService(ReadDb, readDb),
@@ -853,7 +857,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       yield* prune(context, row);
       yield* BuildObjects.sweepImages(engine, readDb);
       if (row.outcome === "failed") {
-        return yield* StepRefused.make({ reason: row.error ?? "The build failed." });
+        return yield* StepRefused.make(saidOf(row.error ?? "The build failed."));
       }
     }),
     cleanupContext: discardOnAbandon,

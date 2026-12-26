@@ -12,13 +12,18 @@ export const ReadState = <A, E, M, const C extends View.Children<M>>(
     readonly result: AsyncResult.AsyncResult<A, E>;
     readonly what: string;
     readonly onRetry: M;
+    readonly untracked?: boolean;
     readonly className?: string;
     readonly children: (value: A) => C;
   },
 ) => {
   const { result, what, onRetry } = options;
   const value = retainedQueryValue(result);
-  const retry = { onPress: onRetry, pending: result.waiting };
+  const retry = {
+    onPress: onRetry,
+    pending: result.waiting,
+    untracked: options.untracked === true,
+  };
   if (value === null)
     return [
       AsyncResult.isFailure(result)

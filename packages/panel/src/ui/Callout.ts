@@ -3,7 +3,7 @@ import type { Html } from "effect/ui/html";
 
 import { Button } from "./Button.ts";
 import { Icon, type IconName, Spinner } from "./Icons.ts";
-import { type Problem, problemOf, sentenceOf } from "./problem.ts";
+import { type Problem, problemOf, problemUnder } from "./problem.ts";
 
 const TONES = {
   note: {
@@ -30,6 +30,7 @@ const TONES = {
 
 export type CalloutTone = keyof typeof TONES;
 
+/** A message: what happened in `title`, then at most two short sentences, then one main action. */
 export const Callout = <
   M,
   const C extends View.Children<M> = [],
@@ -38,7 +39,7 @@ export const Callout = <
   h: Html.H<M>,
   options: {
     readonly tone: CalloutTone;
-    readonly title?: string;
+    readonly title: string;
     readonly busy?: boolean;
     readonly raised?: boolean;
     readonly children?: C;
@@ -65,12 +66,10 @@ export const Callout = <
               options.busy === true
                 ? Spinner(h, "size-4.5")
                 : Icon(h, TONES[options.tone].icon, "size-4.5"),
-              options.title === undefined
-                ? null
-                : h.div
-                    .class("font-semibold tracking-tight wrap-anywhere")
-                    .attr("data-slot", "alert-title")
-                    .children(options.title),
+              h.div
+                .class("font-semibold tracking-tight wrap-anywhere")
+                .attr("data-slot", "alert-title")
+                .children(options.title),
               options.children === undefined
                 ? null
                 : h.div
@@ -87,7 +86,7 @@ export const Callout = <
         ),
     );
 
-/** One wrapping line for cards, rows and fields, with the actions at its end. */
+/** A hint of one line for cards, rows and fields, with the actions at its end. More takes a `Callout`. */
 export const InlineCallout = <M, const A extends View.Children<M> = []>(
   h: Html.H<M>,
   options: { readonly tone: CalloutTone; readonly text: string; readonly actions?: A },
@@ -144,21 +143,23 @@ export const ProblemBanner = <M>(
     readonly error: unknown;
     readonly title?: string;
     readonly raised?: boolean;
-    readonly retry?: { readonly onPress: M; readonly pending: boolean };
+    readonly retry?: {
+      readonly onPress: M;
+      readonly pending: boolean;
+      /** Nothing reads it again once the person has the right, so a refusal keeps its button too. */
+      readonly untracked?: boolean;
+    };
   },
 ) => {
   const problem = problemOf(options.error);
-  const shown =
-    options.title === undefined || problem.wholeNode === true
-      ? problem
-      : { ...problem, title: options.title, detail: sentenceOf(problem), points: [] };
+  const shown = options.title === undefined ? problem : problemUnder(options.title, problem);
   return Callout(h, {
     tone: "danger",
     raised: options.raised ?? true,
     title: shown.title,
     children: explain(h, shown),
     actions:
-      options.retry === undefined
+      options.retry === undefined || (problem.denied === true && options.retry.untracked !== true)
         ? []
         : [
             Button(h, {

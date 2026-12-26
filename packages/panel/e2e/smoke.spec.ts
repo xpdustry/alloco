@@ -281,7 +281,7 @@ test(
   { tag: "@mobile" },
   async ({ page }) => {
     await openHome(page);
-    await expect(page).toHaveTitle("Fleet - alloco");
+    await expect(page).toHaveTitle("Fleet - Alloco");
     // A fresh load leaves focus alone, so the first Tab reaches the skip link before anything else.
     await page.reload();
     await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
@@ -294,12 +294,12 @@ test(
 
     await openPaper(page);
     await expect(page.getByRole("heading", { level: 1, name: "paper" })).toBeFocused();
-    await expect(page).toHaveTitle("paper - alloco");
+    await expect(page).toHaveTitle("paper - Alloco");
     // Switching tabs keeps the same screen: focus stays on the tab, the title on the server.
     await tab(page, "Console");
     await expect(page).toHaveURL(/\/console$/u);
     await expect(section(page, "Console")).toBeFocused();
-    await expect(page).toHaveTitle("paper - alloco");
+    await expect(page).toHaveTitle("paper - Alloco");
   },
 );
 
@@ -1114,7 +1114,7 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     const preview = page.getByRole("textbox", { name: `Contents of ${target}` });
     await expect(preview).toHaveAttribute("aria-readonly", "true");
     await expect(preview.locator(".cm-templateVariable")).toHaveText(variables);
-    const managed = page.getByRole("button", { name: "Managed by alloco" });
+    const managed = page.getByRole("button", { name: "Managed by Alloco" });
     await managed.click();
     await expect(page.getByRole("dialog", { name: "Managed file details" })).toContainText(
       "before each start",
@@ -2104,7 +2104,7 @@ const dropIntegration = async (node: WorkerNode, id: string) => {
     .toBe(204);
 };
 
-test("claims a domain whose DNS records alloco keeps at Cloudflare @phone", async ({
+test("claims a domain whose DNS records Alloco keeps at Cloudflare @phone", async ({
   page,
   node,
 }) => {

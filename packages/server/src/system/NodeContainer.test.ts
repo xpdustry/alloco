@@ -35,7 +35,7 @@ const checked = (self: typeof NodeSelf.Service | undefined) =>
 layer(TestStore.platform, { buildPerTest: true })("the node's own container", (it) => {
   describe("Node Health", () => {
     it.effect(
-      "names a restart policy that leaves alloco down, with the command that fixes it",
+      "names a restart policy that leaves Alloco down, with the command that fixes it",
       () =>
         Effect.gen(function* () {
           const { restart, update } = yield* checked({
@@ -55,9 +55,9 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
           });
           assert.deepInclude(restart, {
             status: "degraded",
-            fix: "Run `alloco node start edge` on the host.",
+            fix: [{ text: "Run this on the host:" }, { command: "alloco node start edge" }],
           });
-          assert.include(restart?.found, "uses restart policy `no`");
+          assert.include(restart?.found, "uses restart policy no");
           assert.deepInclude(update, { status: "report" });
           assert.include(
             update?.found,
@@ -80,7 +80,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
         });
         assert.deepInclude(restart, {
           status: "degraded",
-          fix: "Run `alloco node start blue` on the host.",
+          fix: [{ text: "Run this on the host:" }, { command: "alloco node start blue" }],
         });
         assert.include(restart?.found, "containerd does not watch container blue");
       }),

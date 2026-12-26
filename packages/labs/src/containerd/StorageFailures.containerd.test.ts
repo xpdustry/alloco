@@ -166,8 +166,8 @@ layer(Lab.platform, { excludeTestServices: true })("Storage failure qualificatio
           const restoring = yield* backups.restore(scene.admin, backup.id, { keepStopped: false });
           const failed = yield* operationRunner.awaitOperation(restoring);
           assert.strictEqual(failed.state, "failed");
-          assert.include(failed.error ?? "", "not owned by uid 1000; nothing was changed");
-          assert.notInclude(failed.error ?? "", "nothing was changed; nothing was changed");
+          assert.include(failed.error ?? "", "not owned by uid 1000\nNothing was changed.");
+          assert.notInclude(failed.error ?? "", "Nothing was changed.\nNothing was changed.");
           const step = yield* Effect.fromOption(
             Arr.findFirst(
               failed.steps,

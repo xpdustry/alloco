@@ -39,7 +39,7 @@ export const answeringResolver = ({ checks }: Gateway.DomainLastCheck) =>
   checks.find(({ resolver }) => resolver !== null)?.resolver?.server ?? null;
 
 const ORIGIN_LOCK =
-  "Origin lock is on for a DNS-only record, which returns 403. Proxy this record through Cloudflare or turn off origin lock.";
+  "Origin lock answers visitors with 403. Proxy this record through Cloudflare or turn the lock off.";
 
 export const domainWarnings = ({
   checks,

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { problemOf, sentenceOf } from "./problem.ts";
+import { failureNotice } from "./notices.ts";
+import { problemOf, problemUnder, sentenceOf } from "./problem.ts";
 
 const wire = (type: string, fields: object) => ({
   type: `https://alloco.dev/problems/${type}`,
@@ -42,13 +43,25 @@ describe("problemOf", () => {
 
   it("names the missing rights, or the reason that no right would lift", () => {
     const missing = [{ kind: "permission", permission: "node.settings", scope: "node" }];
-    assert.deepStrictEqual(problemOf(wire("forbidden", { missing })).points, [
-      "Missing “Manage node settings, alerts, updates and backups” on the node.",
+    const refused = (title: string, fields: object) => {
+      const problem = problemOf(wire("forbidden", { status: 403, ...fields }));
+      const shown = problemUnder(title, problem);
+      return [shown.title, shown.detail];
+    };
+    assert.deepStrictEqual(refused("Could not load the volumes", { missing }), [
+      "You cannot see the volumes",
+      "Ask an admin for “Manage node settings, alerts, updates and backups” on the node.",
     ]);
-    const { title, detail } = problemOf(
-      wire("forbidden", { missing: [], detail: "This organisation only runs recipes." }),
+    const detail = "This organisation only runs recipes.";
+    assert.deepStrictEqual(refused("Could not create the server", { missing: [], detail }), [
+      "You cannot create the server",
+      detail,
+    ]);
+    const proxy = problemOf({ title: "Access denied", status: 403 });
+    assert.strictEqual(
+      problemUnder("Could not load the volumes", proxy).title,
+      "Could not load the volumes",
     );
-    assert.deepStrictEqual([title, detail], ["This organisation only runs recipes.", null]);
   });
 
   it("says the engine is recording its volumes again", () => {
@@ -58,7 +71,7 @@ describe("problemOf", () => {
     assert.deepStrictEqual(
       [title, points],
       [
-        "The engine is back, and alloco is recording its volumes again.",
+        "The engine is back, and Alloco is recording its volumes again.",
         ["Try again in a moment."],
       ],
     );
@@ -72,6 +85,18 @@ describe("problemOf", () => {
     assert.strictEqual(
       sentenceOf(problem),
       "Alloco cannot read its data disk. Check the disk, then reboot the host.",
+    );
+  });
+
+  it("names a problem of the whole node first in a toast", () => {
+    const { toast } = failureNotice(
+      "Could not save paper",
+      problemOf(wire("unavailable", { status: 503, service: "disk" })),
+    );
+    assert.strictEqual(toast.title, "Alloco cannot read its data disk");
+    assert.strictEqual(
+      toast.description,
+      "Could not save paper. Check the disk, then reboot the host.",
     );
   });
 

@@ -103,15 +103,15 @@ const recoveryAdvice = (record: Status["record"]) => {
   const restart = kindOf(record) === "restart";
   if (record?.stage === "done") {
     const node = restart ? "The restarted node" : record.targetVersion;
-    return `${node} runs and stays, but alloco takes no changes until you resume.`;
+    return `${node} runs and stays, but Alloco takes no changes until you resume.`;
   }
   if (record?.stage !== "running")
     return restart
-      ? "Resume to finish restoring alloco as it ran before the restart."
+      ? "Resume to finish restoring Alloco as it ran before the restart."
       : "Resume to finish restoring the previous release.";
   return restart
-    ? "If the restarted node fails its health check on resume, alloco restores the database as it was before the restart. Changes made since the restart began may be lost."
-    : `If ${record.targetVersion} fails its health check on resume, alloco restores the previous release and database. Changes made since the update began may be lost.`;
+    ? "If the restarted node fails its health check on resume, Alloco restores the database as it was before the restart. Changes made since the restart began may be lost."
+    : `If ${record.targetVersion} fails its health check on resume, Alloco restores the previous release and database. Changes made since the update began may be lost.`;
 };
 
 const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) =>
@@ -132,7 +132,7 @@ const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) 
         tone: "info",
         title: `${progress.label}…`,
         busy: true,
-        children: ["The panel reconnects once alloco answers again."],
+        children: ["The panel reconnects once Alloco answers again."],
       });
     case "Done":
       return Callout(h, { tone: "success", title: `Updated to ${progress.version}.` });
@@ -202,7 +202,7 @@ const LastOutcome = (h: Html.H<Message>, status: Status) => {
     children: [
       h.p(
         restart
-          ? "The restarted node did not stay ready, so alloco runs as it did before."
+          ? "The restarted node did not stay ready, so Alloco runs as it did before."
           : "The previous release is running again.",
       ),
       h.p(record.failure),
@@ -383,8 +383,8 @@ export const SystemUpdatesSection = Html.component({
         key: "confirm",
         props: {
           open: confirming,
-          title: `Update alloco to ${target}?`,
-          description: `alloco ${running} stops and ${target} takes its place. The panel and API are unreachable for about 15 to 60 seconds. Servers keep running. If ${target} does not stay ready, the node goes back to ${running} on its own, database included.`,
+          title: `Update Alloco to ${target}?`,
+          description: `Alloco ${running} stops and ${target} takes its place. The panel and API are unreachable for about 15 to 60 seconds. Servers keep running. If ${target} does not stay ready, the node goes back to ${running} on its own, database included.`,
           confirmLabel: `Update to ${target}`,
           pending: starting,
           problem,

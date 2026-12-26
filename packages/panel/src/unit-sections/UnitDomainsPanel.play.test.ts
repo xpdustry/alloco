@@ -106,7 +106,7 @@ layer(PanelTest, { buildPerTest: true })("UnitDomainsPanel", (it) => {
       yield* play
         .expect(Locator.text(/^Stale AAAA record 2001:db8::1 points elsewhere/u))
         .toHaveCount(1);
-      yield* play.expect(Locator.text(/^Origin lock is on for a DNS-only record/u)).toHaveCount(1);
+      yield* play.expect(Locator.text(/^Origin lock answers visitors with 403/u)).toHaveCount(1);
       yield* play.expect(words("Stale")).toHaveCount(1);
       yield* node.answer(
         `POST ${unitPath(`/domains/${checked.id}/retry`)}`,

@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { StepFailed } from "#ops/OperationErrors.ts";
+import { saidBy, StepFailed } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ownershipIn } from "#storage/VolumeOwnership.ts";
 import { recordWrite, clearWrite, fetchVolume } from "#storage/VolumeRows.ts";
@@ -238,14 +238,12 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
               const advice = wroteBefore
                 ? `If retrying keeps failing, abandon and restore ${kept ? "the safety backup" : "another backup"}.`
                 : "Retry to restore the whole backup.";
-              const lines = [
-                error.message.trimEnd(),
+              const { reason, rest } = saidBy(error);
+              const more = [
                 `Some files may already be replaced. ${advice}`,
                 ...(kept ? [`Safety backup: ${incomplete.safety}`] : []),
               ];
-              return yield* StepFailed.make({
-                reason: lines.join("\n"),
-              });
+              return yield* StepFailed.make({ reason, rest: [...rest, ...more] });
             });
           }
           return checkpoint

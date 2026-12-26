@@ -56,7 +56,7 @@ describe("following an update", () => {
   });
 
   it("keeps waiting while nothing answers, until the updater would have given up", () => {
-    expect(probe(null)).toEqual({ _tag: "Working", label: "Restarting alloco" });
+    expect(probe(null)).toEqual({ _tag: "Working", label: "Restarting Alloco" });
     expect(probe(null, UPDATE_WAIT_MS + 1)).toEqual({ _tag: "TimedOut" });
   });
 

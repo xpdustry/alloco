@@ -25,7 +25,7 @@ export const stoppedRestore = (
     hidden: hidden
       ? status === 403 || status === 404
         ? "Ask someone who can see the project's activity to finish it."
-        : "Alloco could not read what the restore is doing."
+        : "Reload the page to see what the restore is doing."
       : null,
     /** Its operation still holds the volume, so another restore would be refused. */
     waits,

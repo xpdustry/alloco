@@ -1,4 +1,4 @@
-import { Catalog } from "@alloco/contract";
+import { Catalog, type Ids, Printable } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -18,6 +18,7 @@ import type { NotFound } from "#store/StoreErrors.ts";
 import { healthCheckOf, WriteDb } from "#store/WriteDb.ts";
 
 import * as BackupChecks from "./BackupChecks.ts";
+import { HostCommand } from "./NodeContainer.ts";
 import * as OffsiteBackups from "./OffsiteBackups.ts";
 
 interface Shape {
@@ -62,8 +63,10 @@ export const unknownBecause = (
     : {
         ...check,
         status: "unknown",
-        found: `${why} Last result (${DateTime.formatIso(check.ranAt)}): ${check.found}`,
-        fix: check.fix ?? "Checks resume when the engine reconnects. Select Recheck to try now.",
+        found: `${why} Last result at ${DateTime.formatIso(check.ranAt)}: ${check.found}`,
+        fix: check.fix ?? [
+          { text: "Checks resume when the engine reconnects. Select Recheck to try now." },
+        ],
       };
 
 export const asOf = (
@@ -75,6 +78,66 @@ export const asOf = (
       ? unknownBecause(check, "This check is out of date.")
       : check,
   );
+
+const printableVolume = (volume: Catalog.HealthVolume): Catalog.HealthVolume => ({
+  ...volume,
+  name: Printable.escape(volume.name),
+  projectName: Printable.escape(volume.projectName),
+  servers: Arr.map(volume.servers, ({ id, name }) => ({ id, name: Printable.escape(name) })),
+  ...(volume.note === undefined ? {} : { note: Printable.line(volume.note) }),
+});
+
+const printableStep = (step: Catalog.HealthStep): Catalog.HealthStep => {
+  if ("text" in step) return { text: Printable.escape(step.text) };
+  if ("heading" in step) return { heading: Printable.escape(step.heading) };
+  if ("choices" in step) return { choices: Arr.map(step.choices, Printable.escape) };
+  if ("path" in step) {
+    const name = Printable.escape(step.name);
+    const path = Printable.escape(step.path);
+    return path === step.path ? { name, path } : { text: `${name}: ${path}` };
+  }
+  const shown = Printable.escape(step.command);
+  return shown === step.command ? step : { text: shown };
+};
+
+const printableStorage = (storage: Catalog.HealthStorage): Catalog.HealthStorage => ({
+  ...storage,
+  largestVolumes: Arr.map(storage.largestVolumes, ({ volume, bytes }) => ({
+    volume: printableVolume(volume),
+    bytes,
+  })),
+});
+
+const printableOrganisation = ({
+  id,
+  name,
+}: {
+  readonly id: Ids.OrgId;
+  readonly name: string;
+}) => ({
+  id,
+  name: Printable.escape(name),
+});
+
+/**
+ * A check may quote a server, a volume, a file or a remote service: none of them may steer the
+ * terminal it shows in, nor bring a command.
+ */
+export const printable = (check: Catalog.NodeHealthCheck): Catalog.NodeHealthCheck => {
+  const { volumes, organisations, storage } = check;
+  return {
+    ...check,
+    title: Printable.escape(check.title),
+    found: Printable.escape(check.found),
+    effect: Printable.escape(check.effect),
+    fix: check.fix === null ? null : Arr.map(check.fix, printableStep),
+    ...(volumes === undefined ? {} : { volumes: Arr.map(volumes, printableVolume) }),
+    ...(organisations === undefined
+      ? {}
+      : { organisations: Arr.map(organisations, printableOrganisation) }),
+    ...(storage === undefined ? {} : { storage: printableStorage(storage) }),
+  };
+};
 
 const ChecksJson = Catalog.NodeHealthCheck.pipe(Schema.Array, Schema.fromJsonString);
 const StoredRow = Schema.Struct({
@@ -91,6 +154,7 @@ const CommittedRow = Schema.Struct({ cpu_millis: Schema.Finite, memory_mib: Sche
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const writeDb = yield* WriteDb;
+  const alloco = yield* HostCommand;
 
   const stored = ReadSql.use((sql) =>
     Effect.all(
@@ -128,7 +192,7 @@ const make = Effect.gen(function* () {
         viewer.require("node.health.read", {}),
         // Read live SQLite integrity from `WriteDb` in memory rather than from a stored row.
         Effect.zipWith(stored, writeDb.integrity, (checks, integrity): Catalog.NodeHealthReport => {
-          const store = healthCheckOf(integrity);
+          const store = healthCheckOf(integrity, alloco);
           return { checks: store.status === "pass" ? [...checks, store] : [store, ...checks] };
         }),
       ),
@@ -161,7 +225,7 @@ const make = Effect.gen(function* () {
       ).pipe(
         Effect.map(([checks, integrity, held]): Summary => ({
           degraded: Arr.some(
-            [...checks, healthCheckOf(integrity)],
+            [...checks, healthCheckOf(integrity, alloco)],
             (check) => check.status === "degraded",
           ),
           checkedAt: Arr.isReadonlyArrayNonEmpty(checks)

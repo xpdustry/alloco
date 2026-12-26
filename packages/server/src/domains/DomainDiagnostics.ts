@@ -175,9 +175,9 @@ const HELD: { readonly [H in Held]: string } = {
   taken:
     "Its DNS and ownership are in order, but another project verified an overlapping name first.",
   releasing:
-    "Its DNS and ownership are in order; the gateway is still letting go of the name's previous route. alloco checks again shortly.",
+    "Its DNS and ownership are in order; the gateway is still letting go of the name's previous route. Alloco checks again shortly.",
   moved:
-    "What its ownership rested on changed while it was being checked. alloco checks again shortly.",
+    "What its ownership rested on changed while it was being checked. Alloco checks again shortly.",
 };
 
 const addressSentence = (check: Check) => {
@@ -215,7 +215,7 @@ const txtSentence = (check: Check) => {
     : `The TXT record ${check.name} is not published.`;
 };
 
-const UNHELD = "this domain does not reserve its hostname and alloco will not write DNS records";
+const UNHELD = "this domain does not reserve its hostname and Alloco will not write DNS records";
 
 /** What to do at Cloudflare about a zone that is not seen active; none when it did not answer. */
 const zoneAdvice = (check: Check) =>
@@ -242,7 +242,7 @@ export const zoneWait = (zone: string, seen: CloudflareSeen): string | null => {
     check.status === "lookup_failed"
       ? `${said} Until Cloudflare marks the zone active, ${UNHELD}.`
       : `${said} ${zoneAdvice(check)}: until the zone is active, ${UNHELD}.`;
-  return Printable.escape(`${wait} alloco checks again every minute.`);
+  return Printable.escape(`${wait} Alloco checks again every minute.`);
 };
 
 const proofSentence = (check: Check) =>

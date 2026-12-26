@@ -142,7 +142,7 @@ const marksOf = (notable: Notable | undefined) =>
   notable === undefined
     ? []
     : [
-        ...(notable.managed === null ? [] : ["managed by alloco"]),
+        ...(notable.managed === null ? [] : ["managed by Alloco"]),
         ...(notable.patch === null ? [] : [plural(notable.patch.entries.length, "managed key")]),
         ...(notable.pinned ? ["pinned"] : []),
       ];

@@ -308,9 +308,8 @@ const Behind = (h: H, number: number) =>
   h.div.key("behind").children(
     Callout(h, {
       tone: "warning",
-      children: [
-        `Revision #${number} was saved while you were editing. Copy your changes from the YAML before loading it.`,
-      ],
+      title: `Revision #${number} was saved while you were editing`,
+      children: ["Copy your changes from the YAML before you load it."],
       actions: [
         Button(h, {
           size: "sm",
@@ -327,6 +326,7 @@ const DocumentProblems = (h: H, messages: ReadonlyArray<string>) =>
     Callout(h, {
       tone: "danger",
       raised: true,
+      title: "This recipe has problems",
       children: [
         h.ul
           .class("flex flex-col gap-1")
@@ -432,13 +432,18 @@ const YamlCard = (
             .children(yamlOnly),
       parseProblem === null
         ? null
-        : h.p
+        : h.div
             .key("problem")
             .id(problemId)
             .attr("role", "alert")
-            .class("border-b px-4 py-2 text-xs wrap-anywhere text-destructive-foreground")
+            .class("border-b px-4 py-2 text-xs wrap-anywhere text-muted-foreground")
             .children(
-              `${parseProblem.line === null ? "" : `Line ${parseProblem.line}: `}${parseProblem.message} Fix it to go back to the form. Your text is kept as it is.`,
+              h.p
+                .class("text-destructive-foreground")
+                .children(
+                  `${parseProblem.line === null ? "" : `Line ${parseProblem.line}: `}${parseProblem.message}`,
+                ),
+              h.p("Fix it to go back to the form."),
             ),
       h.div
         .key("text")
@@ -594,7 +599,7 @@ const reviewOf = (
     problem: props.problem,
     blocked:
       overtaken !== null
-        ? `Revision #${overtaken} was saved while you were editing. Copy your changes from the YAML, then load it.`
+        ? `Revision #${overtaken} was saved while you were editing. Copy your changes, then load it.`
         : null,
     description: props.description,
     copied: props.copied,

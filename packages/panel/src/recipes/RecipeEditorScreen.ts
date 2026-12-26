@@ -72,7 +72,11 @@ const Unread = (h: H, reads: ReadonlyArray<AsyncResult.AsyncResult<unknown, unkn
     ? PendingBlock(h, "Loading the recipe draft")
     : ProblemBanner(h, {
         error: failure.cause,
-        retry: { onPress: RecipeEditorMessage.ClickedRetry(), pending: failure.waiting },
+        retry: {
+          onPress: RecipeEditorMessage.ClickedRetry(),
+          pending: failure.waiting,
+          untracked: true,
+        },
       });
 };
 
@@ -128,10 +132,8 @@ const DraftNotes = (
     .children(
       Callout(h, {
         tone: "info",
-        children: [
-          h.p("Anyone who can use the recipe can read its YAML."),
-          leftOut.length === 0 ? null : LeftOut(h, leftOut, open),
-        ],
+        title: "Anyone who can use the recipe can read its YAML",
+        children: [leftOut.length === 0 ? null : LeftOut(h, leftOut, open)],
       }),
       copied.length === 0 ? null : CopiedNotice(h, copied),
     );

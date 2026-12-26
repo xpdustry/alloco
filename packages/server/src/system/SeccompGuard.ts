@@ -123,7 +123,7 @@ export const seccomp = (
     return {
       ...base,
       status: "pass",
-      effect: "alloco's seccomp guard applies to every container.",
+      effect: "Alloco's seccomp guard applies to every container.",
       fix: null,
     };
   }
@@ -134,11 +134,14 @@ export const seccomp = (
       title: "The system call filter does not work",
       effect:
         "The seccomp guard cannot apply: hard project quotas stay off even on a quota filesystem.",
-      fix: "Install a runc built with libseccomp, on a kernel with seccomp enabled.",
+      fix: [{ text: "Install a runc built with libseccomp, on a kernel with seccomp enabled." }],
     };
   }
-  const fix =
-    "Check that containerd can create and run containers from alloco's image, then check again.";
+  const fix = [
+    {
+      text: "Check that containerd can create and run containers from Alloco's image, then check again.",
+    },
+  ];
   if (!quotasSupported) {
     return {
       ...base,

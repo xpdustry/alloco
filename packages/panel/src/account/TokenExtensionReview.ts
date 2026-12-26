@@ -241,7 +241,7 @@ const NoteFromLink = (h: H, reason: string) =>
           "Note from link",
           h.span
             .class("rounded border border-border px-1.5 text-2xs")
-            .children("Not written by alloco"),
+            .children("Not written by Alloco"),
         ),
       h.blockquote
         .class("font-mono text-xs break-words whitespace-pre-wrap text-foreground/90")

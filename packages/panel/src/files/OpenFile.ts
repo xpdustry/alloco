@@ -209,7 +209,7 @@ const Hidden = (h: H, managed: boolean) =>
   managed
     ? EmptyState(h, {
         icon: "lock",
-        title: "Managed by alloco",
+        title: "Managed by Alloco",
         description:
           "You don't have permission to read this managed file. Ask your admin for access.",
       })

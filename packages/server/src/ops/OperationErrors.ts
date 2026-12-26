@@ -1,4 +1,4 @@
-import { Ids, Runtime } from "@alloco/contract";
+import { Ids, Printable, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 
@@ -41,24 +41,40 @@ export class UnknownStepTag extends Schema.TaggedError<UnknownStepTag>()("Unknow
   }
 }
 
+const Said = {
+  /** What happened, in a few words. */
+  reason: Schema.String,
+  /** What to do, or what a program printed (`Printable.quoted`), each on a line of its own. */
+  rest: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+};
+
+interface Said {
+  readonly reason: string;
+  readonly rest?: ReadonlyArray<string>;
+}
+
+/** Only `rest` breaks lines: a name or a message with a break in it cannot add one. */
+const textOf = ({ reason, rest = [] }: Said) =>
+  Arr.join(Arr.map([reason, ...rest], Printable.line), "\n");
+
 /**
  * Step handler failure; ends the operation as `failed` unless a destructive step has started, in
  * which case the operation moves to `needs_attention`.
  */
 export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
-  reason: Schema.String,
+  ...Said,
 }) {
   override get message() {
-    return this.reason;
+    return textOf(this);
   }
 }
 
 /** The step was called off: the operation ends as `cancelled`, with its cleanup run. */
 export class StepCancelled extends Schema.TaggedError<StepCancelled>()("StepCancelled", {
-  reason: Schema.String,
+  ...Said,
 }) {
   override get message() {
-    return this.reason;
+    return textOf(this);
   }
 }
 
@@ -68,11 +84,22 @@ export class StepCancelled extends Schema.TaggedError<StepCancelled>()("StepCanc
  * step has started.
  */
 export class StepRefused extends Schema.TaggedError<StepRefused>()("StepRefused", {
-  reason: Schema.String,
+  ...Said,
   /** The problem the operation's wire record carries, for a refusal a client acts on. */
   problem: Schema.optionalKey(Runtime.OperationProblem),
 }) {
   override get message() {
-    return this.reason;
+    return textOf(this);
   }
 }
+
+const isSaid = Schema.is(Schema.Union([StepFailed, StepCancelled, StepRefused]));
+
+/** `error` in its parts, to say it again with more in `rest`. */
+export const saidBy = (error: { readonly message: string }): Required<Said> =>
+  isSaid(error)
+    ? { reason: error.reason, rest: error.rest ?? [] }
+    : { reason: error.message, rest: [] };
+
+/** What the journal keeps of `error`. */
+export const recordedText = (error: { readonly message: string }): string => textOf(saidBy(error));

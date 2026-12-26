@@ -554,7 +554,7 @@ describe("cli/api unit forward", () => {
 
   it.live.each([
     ["expired", "error: your credential expired; sign in again or use another token"],
-    ["forbidden", "error: you may no longer forward this server's ports, or it was deleted"],
+    ["forbidden", "error: you can no longer forward this server's ports, or it was deleted"],
   ] as const)("exits 3 when a download ends as %s", ([ending, message]) =>
     Effect.gen(function* () {
       const { printed, running } = yield* endedBy(Forward.ENDINGS[ending]);

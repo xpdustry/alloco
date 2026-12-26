@@ -148,7 +148,7 @@ const UNANSWERED =
   "Another organisation's Cloudflare integration names example.com, and Cloudflare has not said whether it holds it now. alloco asks again within a minute; a proof of the claim's own, such as its TXT record, waits for no such answer.";
 
 const NOT_ACTIVE =
-  "Cloudflare holds example.com as pending, not active. Finish setting up the zone in Cloudflare: until the zone is active, this domain does not reserve its hostname and alloco will not write DNS records. alloco checks again every minute.";
+  "Cloudflare holds example.com as pending, not active. Finish setting up the zone in Cloudflare: until the zone is active, this domain does not reserve its hostname and Alloco will not write DNS records. Alloco checks again every minute.";
 
 layer(TestStore.platform, { buildPerTest: true })("catalog domain verification", (it) => {
   describe("domains/Domains direct claims", () => {
@@ -241,7 +241,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
         assert.strictEqual(waiting.dns.state, "failed");
         assert.strictEqual(
           waiting.dns.detail,
-          "Cloudflare could not be asked about example.com: connection refused. Until Cloudflare marks the zone active, this domain does not reserve its hostname and alloco will not write DNS records. alloco checks again every minute.",
+          "Cloudflare could not be asked about example.com: connection refused. Until Cloudflare marks the zone active, this domain does not reserve its hostname and Alloco will not write DNS records. Alloco checks again every minute.",
         );
         yield* control.down(false);
         const unwritten = yield* published;

@@ -9,7 +9,7 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { ListIntegrations } from "../api/sharedQueries.ts";
 import { Advanced } from "../ui/Advanced.ts";
 import { buttonLook } from "../ui/Button.ts";
-import { Callout, ProblemBanner } from "../ui/Callout.ts";
+import { InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Menu } from "../ui/Menu.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
@@ -268,9 +268,9 @@ export const BuildSourceForm = Html.component({
               .key("integrations-failed")
               .class("sm:col-span-2")
               .children(
-                Callout(h, {
+                InlineCallout(h, {
                   tone: "warning",
-                  children: [h.p("Couldn’t load Git integrations for private repositories.")],
+                  text: "Couldn’t load Git integrations for private repositories.",
                 }),
               )
           : null,

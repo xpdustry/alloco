@@ -212,7 +212,10 @@ export const make = Effect.gen(function* () {
       ", ",
     );
     return yield* StepFailed.make({
-      reason: `${names} still ${one ? "reads" : "read"} this volume, though ${one ? "its" : "their"} settings no longer mount it. Restart or stop ${one ? "it" : "them"}, then restore again.`,
+      reason: `${names} still ${one ? "reads" : "read"} this volume`,
+      rest: [
+        `${one ? "Its running container still has" : "Their running containers still have"} the old mount. Restart or stop ${one ? "it" : "them"}, then restore again.`,
+      ],
     });
   });
 

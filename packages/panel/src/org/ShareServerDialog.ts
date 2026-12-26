@@ -235,7 +235,7 @@ export const ShareServerDialog = Html.component({
               key: "receiver-id",
               label: "Organisation ID",
               value: typed,
-              hint: "Ask someone who may share servers in that organisation for its ID.",
+              hint: "Ask someone who can share servers in that organisation for its ID.",
               error: typedOrgProblem(typed, taken),
               placeholder: "org_…",
               mono: true,

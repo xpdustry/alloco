@@ -8,6 +8,7 @@ import {
   type WorkerNode,
   withToken,
 } from "./harness.ts";
+import { probeMessages } from "./messages.ts";
 import { headOf, probeLook, probeRhythm } from "./rhythm.ts";
 import { test, waitUntilSettled } from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
@@ -15,6 +16,7 @@ import type { Schemas } from "./wire.ts";
 const problemsOn = async (page: Page) => [
   ...(await page.evaluate(probeRhythm)),
   ...(await page.evaluate(probeLook)),
+  ...(await page.evaluate(probeMessages)),
 ];
 
 const under = (path: string, tabs: ReadonlyArray<string>) => [

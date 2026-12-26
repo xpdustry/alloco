@@ -44,6 +44,7 @@ import { noCopyMarks } from "./panelCopy.ts";
 import { panelCopyValue } from "./panelCopyValue.ts";
 import { panelDialog } from "./panelDialog.ts";
 import { panelFileInput } from "./panelFileInput.ts";
+import { panelMessage } from "./panelMessage.ts";
 import { panelMotion } from "./panelMotion.ts";
 import { panelPopupLook } from "./panelPopupLook.ts";
 import { panelRawButton } from "./panelRawButton.ts";
@@ -109,6 +110,7 @@ export default definePlugin({
     "panel-raw-select": panelRawSelect,
     "panel-remove": panelRemove,
     "panel-dialog": panelDialog,
+    "panel-message": panelMessage,
     "panel-motion": panelMotion,
     "panel-popup-look": panelPopupLook,
     "panel-surface": panelSurface,

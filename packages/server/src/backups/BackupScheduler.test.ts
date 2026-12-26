@@ -16,6 +16,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 import * as NodeHealth from "#system/NodeHealth.ts";
+import { stepsOf } from "#system/TestHealth.ts";
 
 import * as BackupHealth from "./BackupHealth.ts";
 import * as BackupScheduler from "./BackupScheduler.ts";
@@ -478,8 +479,8 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
           failing.volumes?.[0]?.note,
           "No scheduled backup has succeeded yet. The latest one failed: The bucket refused it.",
         );
-        assert.include(failing.fix ?? "", "Open the failed backup");
-        assert.notInclude(failing.fix ?? "", "waits for its turn");
+        assert.include(stepsOf(failing), "Open the failed backup");
+        assert.notInclude(stepsOf(failing), "waits for its turn");
 
         // Backed up since, then kept busy: that failure explains nothing any more.
         yield* Ref.set(script.behaviour, "succeed");
@@ -491,8 +492,8 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
         const waiting = yield* finding;
         assert.strictEqual(waiting.status, "degraded");
         assert.strictEqual(waiting.volumes?.[0]?.note, "Last scheduled backup 2 hours ago");
-        assert.include(waiting.fix ?? "", "waits for its turn");
-        assert.notInclude(waiting.fix ?? "", "Open the failed backup");
+        assert.include(stepsOf(waiting), "waits for its turn");
+        assert.notInclude(stepsOf(waiting), "Open the failed backup");
       }),
     ),
   );

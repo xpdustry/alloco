@@ -280,7 +280,11 @@ const Unread = (h: H, listing: AsyncResult.AsyncResult<unknown, unknown>) =>
         .children(
           ProblemBanner(h, {
             error: listing.cause,
-            retry: { onPress: FolderMessage.ClickedRefresh(), pending: listing.waiting },
+            retry: {
+              onPress: FolderMessage.ClickedRefresh(),
+              pending: listing.waiting,
+              untracked: true,
+            },
           }),
         )
     : h.div

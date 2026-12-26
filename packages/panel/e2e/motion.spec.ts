@@ -116,7 +116,10 @@ const showTrouble = async (page: Page) => {
   await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/v1/node/health", ({ report }) => {
     const [first] = report.checks;
     if (first !== undefined)
-      Object.assign(first, { status: "report", fix: "Free some.\nTry again." });
+      Object.assign(first, {
+        status: "report",
+        fix: [{ text: "Free some." }, { text: "Try again." }],
+      });
   });
   await patchJson<{ units: Array<Schemas["Unit"]> }>(
     page,
@@ -1034,8 +1037,8 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       const held = seen.filter((look) => look.held);
       expect(new Set(held.map(({ tab }) => tab))).toEqual(new Set([before]));
       expect(new Set(held.map(({ crumb }) => crumb)).size).toBe(1);
-      expect(seen.map(({ tab }) => tab)).not.toContain("Projects - alloco");
-      expect(seen.map(({ tab }) => tab)).not.toContain("Servers - alloco");
+      expect(seen.map(({ tab }) => tab)).not.toContain("Projects - Alloco");
+      expect(seen.map(({ tab }) => tab)).not.toContain("Servers - Alloco");
       await page.unrouteAll({ behavior: "wait" });
     }
   });

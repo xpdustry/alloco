@@ -40,7 +40,7 @@ export const deniedBecause = (reason: string): Gate => ({
 });
 
 const reasonOf = ({ missing, reason }: Access.CapabilityDecision) => {
-  const sentence = MissingRights.sentence(missing);
+  const sentence = MissingRights.plain(missing);
   return Str.isNonEmpty(sentence) ? sentence : (reason ?? "Permission denied.");
 };
 

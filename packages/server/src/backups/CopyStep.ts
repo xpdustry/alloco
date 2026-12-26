@@ -126,8 +126,10 @@ const growthOf = (walkedBytes: number, spare: number, parts: 1 | 2) =>
 
 const tookTooLong = Effect.fail(
   StepRefused.make({
-    reason:
-      "The volume's backup was ended because it took too long to copy while its server was paused. The server runs again. Stop it and back up the volume then: that copy has no such limit. If every backup ends like this, the volume probably has several hundred thousand files. Delete those the server does not need, or move them to a volume without a backup policy.",
+    reason: "The copy took too long",
+    rest: [
+      "The server runs again, without a backup. Stop it and back it up then, or delete files it does not need.",
+    ],
   }),
 );
 
@@ -210,9 +212,9 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
     const snapshots = clones && spareBeside >= 0;
     if (pauses && !snapshots && walkedBytes > PAUSED_ARCHIVE_BYTES && spare >= 0) {
       const why = clones
-        ? `it needs ${Bytes.format(packedBytes(walkedBytes, heldNow))} of free space on the node for a snapshot. Free up that much, or stop the server and back it up then.`
-        : `the node's disk cannot make instant snapshots, so a server using the volume would freeze while ${Bytes.format(walkedBytes)} is copied. Stop the server and back it up then.`;
-      return yield* StepRefused.make({ reason: `Could not make ${copy.what}: ${why}` });
+        ? `The node needs ${Bytes.format(packedBytes(walkedBytes, heldNow))} free. Free up space, or stop the server and try again.`
+        : `The server would freeze while ${Bytes.format(walkedBytes)} is copied. Stop the server and try again.`;
+      return yield* StepRefused.make({ reason: `Could not make ${copy.what}`, rest: [why] });
     }
     const growth = copy.safety
       ? 0

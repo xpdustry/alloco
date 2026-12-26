@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import { BudgetUsage } from "#ops/BudgetUsage.ts";
 import type { RecipePhase } from "#recipes/RecipeSteps.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
+import { printable } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { type LogRange, RunHistory } from "#units/RunHistory.ts";
 import { UnitChanges } from "#units/UnitChanges.ts";
@@ -190,7 +191,9 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("recheckNodeHealth", () =>
         // Bypasses EngineGate so a caller with `node.settings` can recheck health even while the engine is offline.
-        asCaller((principal) => problems(probe.recheck(principal))),
+        asCaller((principal) => problems(probe.recheck(principal))).pipe(
+          Effect.map(({ checks }) => ({ checks: checks.map(printable) })),
+        ),
       );
   }),
 );

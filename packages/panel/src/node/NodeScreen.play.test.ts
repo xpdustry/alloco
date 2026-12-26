@@ -340,7 +340,7 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
               check("quota", {
                 status: "degraded",
                 title: "Disk quotas",
-                fix: "Mount the disk with prjquota.",
+                fix: [{ text: "Mount the disk with prjquota." }],
               }),
             ],
           },

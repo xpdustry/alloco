@@ -246,6 +246,7 @@ export const make = Effect.fn("Files.makePathAccess")(function* (guard: Guard = 
     if (usage.unmeasured !== undefined) {
       return yield* FilesOverDiskLimit.make({
         volumeId: volume.id,
+        volumeName: volume.name,
         bytesUsed: usage.bytesUsed,
         incomingBytes: incoming,
         capBytes: volume.capBytes,
@@ -255,6 +256,7 @@ export const make = Effect.fn("Files.makePathAccess")(function* (guard: Guard = 
     if (usage.bytesUsed - replaced + incoming > volume.capBytes) {
       return yield* FilesOverDiskLimit.make({
         volumeId: volume.id,
+        volumeName: volume.name,
         bytesUsed: usage.bytesUsed,
         incomingBytes: incoming,
         capBytes: volume.capBytes,
@@ -264,6 +266,7 @@ export const make = Effect.fn("Files.makePathAccess")(function* (guard: Guard = 
     if (incomingInodes > 0 && usage.inodesUsed + incomingInodes > inodesCap) {
       return yield* FilesOverDiskLimit.make({
         volumeId: volume.id,
+        volumeName: volume.name,
         resource: "inodes",
         bytesUsed: usage.bytesUsed,
         incomingBytes: incoming,
@@ -293,6 +296,7 @@ export const make = Effect.fn("Files.makePathAccess")(function* (guard: Guard = 
           return usage.inodesUsed >= inodesCap && usage.bytesUsed + incoming <= volume.capBytes
             ? FilesOverDiskLimit.make({
                 volumeId: volume.id,
+                volumeName: volume.name,
                 resource: "inodes",
                 bytesUsed: usage.bytesUsed,
                 incomingBytes: incoming,
@@ -303,6 +307,7 @@ export const make = Effect.fn("Files.makePathAccess")(function* (guard: Guard = 
               })
             : FilesOverDiskLimit.make({
                 volumeId: volume.id,
+                volumeName: volume.name,
                 bytesUsed: usage.bytesUsed,
                 incomingBytes: incoming,
                 capBytes: volume.capBytes,

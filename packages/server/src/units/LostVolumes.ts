@@ -1,4 +1,4 @@
-import { type Catalog, Ids } from "@alloco/contract";
+import { type Catalog, Ids, Printable } from "@alloco/contract";
 import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { isPresent } from "@alloco/runtime/engine/VolumePresence.ts";
 import type { Unmeasured } from "@alloco/runtime/host/DirectoryWalks.ts";
@@ -17,6 +17,7 @@ import { volumeLabels } from "#storage/VolumeRows.ts";
 import type { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
+import * as InstallSettings from "#system/InstallSettings.ts";
 
 type Check = Omit<Catalog.NodeHealthCheck, "ranAt">;
 
@@ -87,8 +88,10 @@ export const findLost = Effect.fn("LostVolumes.findLost")(function* (
 export type Lost = Effect.Success<ReturnType<typeof findLost>>;
 
 /** `chattr` refuses `+P` on a file, and stops there without setting its project. */
-const repairOf = (project: number | string, directory: string) =>
-  `chattr -R -p ${project} ${directory}; find ${directory} -type d -exec chattr +P {} +`;
+const repairOf = (project: number, directory: string) => {
+  const quoted = InstallSettings.shellQuote(directory);
+  return `chattr -R -p ${project} -- ${quoted}; find ${quoted} -type d -exec chattr +P -- {} +`;
+};
 
 type QuotaHost = Pick<
   HostShape,
@@ -110,6 +113,12 @@ const lookAt = (host: Pick<HostShape, "listDir">, directory: string) =>
     Effect.orElseSucceed(() => "unknown" as const),
   );
 
+interface Outside {
+  readonly directory: string;
+  /** In the project itself, but new files in it would not be. */
+  readonly isMember: boolean;
+}
+
 /**
  * Counts the volume's files and directories, and checks every directory (project + inherit) and
  * regular file (project) directly so symlinks cannot mask uncharged files.
@@ -117,7 +126,7 @@ const lookAt = (host: Pick<HostShape, "listDir">, directory: string) =>
 const survey = Effect.fnUntraced(function* (host: QuotaHost, directory: string, projectId: number) {
   const linked = new Set<string>();
   let files = 0;
-  let outside: string | undefined;
+  let outside: Outside | undefined;
   const { unmeasured } = yield* host.walkTree(
     directory,
     (path, entry) => {
@@ -129,7 +138,10 @@ const survey = Effect.fnUntraced(function* (host: QuotaHost, directory: string, 
         project.projectId === projectId &&
         (type === "file" || project.inherit);
       if (!inProject) {
-        outside ??= path.byteLength === 0 ? directory : `${directory}/${path.toString()}`;
+        outside ??= {
+          directory: path.byteLength === 0 ? directory : `${directory}/${path.toString()}`,
+          isMember: project?.projectId === projectId,
+        };
       }
       if (type !== "file" || nlink === 1) return;
       if (linked.has(inode)) files -= 1;
@@ -142,7 +154,7 @@ const survey = Effect.fnUntraced(function* (host: QuotaHost, directory: string, 
 
 type Escape = Data.TaggedEnum<{
   Unmeasured: { readonly reason: Unmeasured["reason"] };
-  Outside: { readonly directory: string };
+  Outside: Outside;
   Unapplied: {};
   Uncounted: { readonly files: number; readonly counted: number };
 }>;
@@ -163,7 +175,7 @@ const findEscape = Effect.fn("LostVolumes.findEscape")(function* <E>(
   yield* host.getVolumeProject(directory);
   const { files, outside, unmeasured } = yield* survey(host, directory, projectId);
   if (outside !== undefined && (files > 1 || unmeasured !== undefined))
-    return Option.some<Escape>(Escape.Outside({ directory: outside }));
+    return Option.some<Escape>(Escape.Outside(outside));
   if (!(yield* limit)) return Option.some<Escape>(Escape.Unapplied());
   if (unmeasured !== undefined)
     return Option.some<Escape>(Escape.Unmeasured({ reason: unmeasured.reason }));
@@ -177,20 +189,19 @@ const SILENT = `Alloco could not check it within ${Duration.format(CHECK_TIMEOUT
 
 const LIMIT_NAMES = { depth: "folder depth", entries: "file count", time: "time" } as const;
 
-const explain = (escape: Escape, projectId: number, directory: string) =>
+const explain = (escape: Escape, projectId: number) =>
   Escape.$match(escape, {
     Unmeasured: ({ reason }) =>
-      `Alloco reached its ${LIMIT_NAMES[reason]} limit before it had checked every file against the disk limit. ${
-        reason === "time"
-          ? "Restart Alloco to check again."
-          : "Remove files the volume does not need, then restart Alloco."
+      `Alloco reached its ${LIMIT_NAMES[reason]} limit before it had checked every file against the disk limit.${
+        reason === "time" ? "" : " Remove files the volume does not need."
       }`,
-    Outside: ({ directory: outside }) =>
-      `${outside} is not in quota project ${projectId}, or new files in it would not be. Run \`${repairOf(projectId, directory)}\`, then restart Alloco.`,
-    Unapplied: () =>
-      "Alloco could not apply this volume's kernel disk limit while quota checks were unavailable. It will retry automatically once quota checks finish.",
+    Outside: ({ directory: outside, isMember }) =>
+      isMember
+        ? `New files in ${Printable.escape(outside)} would not be in quota project ${projectId}.`
+        : `${Printable.escape(outside)} is not in quota project ${projectId}.`,
+    Unapplied: () => "Alloco could not set its limit yet. It tries again on its own.",
     Uncounted: ({ files, counted }) =>
-      `Only ${counted} of its ${files} files are in quota project ${projectId}. Run \`${repairOf(projectId, directory)}\`, then restart Alloco.`,
+      `Only ${counted} of its ${files} files count toward the limit.`,
   });
 
 /**
@@ -277,6 +288,8 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
 
 export interface Escaped extends Recorded {
   readonly reason: string;
+  /** The host command that puts its files back under the limit. */
+  readonly repair?: string;
   readonly unapplied?: boolean;
 }
 
@@ -312,8 +325,11 @@ export const findEscaped = Effect.fn("LostVolumes.findEscaped")(function* (
       ),
       Effect.map(
         Option.map((escape) => ({
-          reason: explain(escape, project, directory),
+          reason: explain(escape, project),
           unapplied: Escape.$is("Unapplied")(escape),
+          ...(Escape.$is("Outside")(escape) || Escape.$is("Uncounted")(escape)
+            ? { repair: repairOf(project, directory) }
+            : {}),
         })),
       ),
       Effect.catchTags({
@@ -334,6 +350,7 @@ export const findEscaped = Effect.fn("LostVolumes.findEscaped")(function* (
       ...row,
       reason: found.value.reason,
       ...(found.value.unapplied ? { unapplied: true } : {}),
+      ...("repair" in found.value ? { repair: found.value.repair } : {}),
     });
   });
   const recorded = yield* readDb.read(recordedVolumes);
@@ -362,9 +379,29 @@ export const stillRecorded = Effect.fn("LostVolumes.stillRecorded")(function* (
   return Arr.filter(escaped, ({ directory }) => directories.has(directory));
 });
 
-const listed = (named: ReadonlyArray<string>, separator: string) => {
-  const more = named.length - NAMED;
-  return `${Arr.join(Arr.take(named, NAMED), separator)}${more > 0 ? ` and ${more} more` : ""}`;
+/** A volume's name, with its ID beside a volume of the same name in another project. */
+const namer = (volumes: ReadonlyArray<Recorded>) => {
+  const count = (name: string) => Arr.filter(volumes, (volume) => volume.name === name).length;
+  return ({ name, id }: Recorded) => Printable.escape(count(name) > 1 ? `${name} (${id})` : name);
+};
+
+const listed = (volumes: ReadonlyArray<Recorded>) => {
+  const more = volumes.length - NAMED;
+  const names = Arr.map(Arr.take(volumes, NAMED), namer(volumes));
+  return `${Arr.join(names, ", ")}${more > 0 ? ` and ${more} more` : ""}`;
+};
+
+/** The steps of each volume, and how many volumes they leave out. */
+const stepsOfEach = <V extends Recorded>(
+  volumes: ReadonlyArray<V>,
+  stepsOf: (volume: V, name: string) => ReadonlyArray<Catalog.HealthStep>,
+): ReadonlyArray<Catalog.HealthStep> => {
+  const more = volumes.length - NAMED;
+  const nameOf = namer(volumes);
+  return [
+    ...Arr.flatMap(Arr.take(volumes, NAMED), (volume) => stepsOf(volume, nameOf(volume))),
+    ...(more > 0 ? [{ text: `And ${more} more. They show here once these are fixed.` }] : []),
+  ];
 };
 
 export const volumeCapsCheck = (escaped: ReadonlyArray<Escaped>): Check => {
@@ -378,21 +415,42 @@ export const volumeCapsCheck = (escaped: ReadonlyArray<Escaped>): Check => {
       fix: null,
     };
   }
+  const repairable = Arr.some(Arr.take(escaped, NAMED), ({ repair }) => repair !== undefined);
   return {
     ...base,
     status: "degraded",
     title: "Volumes can grow past their disk limit",
-    found: `${escaped.length} volume${escaped.length === 1 ? " does" : "s do"} not have a verified disk limit: ${listed(
-      Arr.map(escaped, ({ name, id, reason }) => `${name} (${id}): ${reason}`),
-      " ",
-    )}`,
-    effect:
-      "Their servers can write more than the disk limit allows, and their measured usage can be too low.",
-    fix: `Stop their servers. Put each named directory's files back under its quota project: \`${repairOf("PROJECT", "DIRECTORY")}\`. Then restart Alloco.`,
+    found: `Alloco cannot confirm the disk limit of ${listed(escaped)}.`,
+    effect: "Their servers can use more disk than allowed.",
+    fix: [
+      ...(repairable
+        ? [
+            {
+              text: "Stop the servers of each volume. Run its command on the host, then restart Alloco.",
+            },
+          ]
+        : []),
+      ...stepsOfEach(escaped, ({ reason, repair }, name) => [
+        { text: `${name}: ${Printable.escape(reason)}` },
+        ...(repair === undefined ? [] : [{ command: repair }]),
+      ]),
+      ...(repairable || Arr.every(escaped, ({ unapplied }) => unapplied === true)
+        ? []
+        : [{ text: "Restart Alloco to check again." }]),
+    ],
   };
 };
 
-const nameOf = ({ name, id, directory }: Recorded) => `${name} (${id}, data in ${directory})`;
+const directoriesOf = (volumes: ReadonlyArray<Recorded>) =>
+  stepsOfEach(volumes, ({ directory }, name) => [{ name, path: directory }]);
+
+const mountAgain = (unread: ReadonlyArray<Recorded>) =>
+  unread.length === 0
+    ? []
+    : [
+        ...directoriesOf(unread),
+        { text: "Check that the disk is mounted and responds. Then run the checks again." },
+      ];
 
 export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
   const base = { id: "lost-volumes", title: "Engine volumes" };
@@ -401,23 +459,24 @@ export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
       ...base,
       status: "report",
       title: "Volumes could not be checked",
-      found: "alloco could not compare its volumes with the engine's",
+      found: "Alloco could not compare its volumes with the engine's",
       effect: "A volume the engine lost cannot be found.",
-      fix: "Check again once containerd answers and alloco has recorded its volumes again.",
+      fix: [
+        {
+          text: "Check again once containerd answers and Alloco has recorded its volumes again.",
+        },
+      ],
     };
   }
   const { lost, unread } = found.value;
-  const unreadable =
-    unread.length === 0
-      ? ""
-      : `alloco could not check ${unread.length} volume${unread.length === 1 ? "" : "s"}: ${listed(Arr.map(unread, nameOf), ", ")}`;
+  const unreadable = unread.length === 0 ? "" : `Alloco could not check ${listed(unread)}.`;
   if (lost.length === 0) {
     return unread.length === 0
       ? {
           ...base,
           status: "pass",
           found: "every prepared volume's engine volume is there",
-          effect: "Servers start on, and backups copy, the volumes alloco prepared.",
+          effect: "Servers start on, and backups copy, the volumes Alloco prepared.",
           fix: null,
         }
       : {
@@ -425,17 +484,28 @@ export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
           status: "report",
           title: "Some volumes could not be checked",
           found: unreadable,
-          effect: "If the files of one are gone, alloco cannot tell.",
-          fix: "Check that the disk each named directory is on answers, then check again.",
+          effect: "If the files of one are gone, Alloco cannot tell.",
+          fix: mountAgain(unread),
         };
   }
   return {
     ...base,
     status: "degraded",
     title: "Volumes are missing on this host",
-    found: `alloco could not find the files of ${lost.length} prepared volume${lost.length === 1 ? "" : "s"}, as the directory is missing or empty, or its disk does not answer: ${listed(Arr.map(lost, nameOf), ", ")}${unreadable === "" ? "" : `; ${unreadable}`}`,
-    effect:
-      "Their servers do not start and their backups and restores are refused: alloco never makes a lost engine volume again empty.",
-    fix: "Put each named directory back with its files, such as by mounting the disk it was on, then restart Alloco. If its files are gone, upload one of its backups to a new volume. To start with an empty volume, create any file in its directory, then restart Alloco.",
+    found: `Alloco cannot find the files of ${listed(lost)}.${unreadable === "" ? "" : ` ${unreadable}`}`,
+    effect: "Their servers do not start, and they cannot be backed up or restored.",
+    fix: [
+      ...(unread.length === 0 ? [] : [{ heading: "Missing" }]),
+      ...directoriesOf(lost),
+      {
+        choices: [
+          "Put the files back or mount their disk, then restart Alloco.",
+          "If the files are gone, upload a backup to a new volume.",
+          "To start empty, create any file in the directory, then restart Alloco.",
+        ],
+      },
+      ...(unread.length === 0 ? [] : [{ heading: "Could not check" }]),
+      ...mountAgain(unread),
+    ],
   };
 };

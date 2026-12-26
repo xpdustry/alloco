@@ -203,7 +203,7 @@ const NodeSettingsForm = settingsForm({
       SelectRow(h, {
         key: "level",
         label: "Log level",
-        description: "The least severe line alloco logs and exports.",
+        description: "The least severe line Alloco logs and exports.",
         value: draft.logLevel,
         options: LEVELS,
         disabled,
@@ -230,7 +230,7 @@ const NodeSettingsForm = settingsForm({
           h.p
             .class("text-xs text-pretty text-muted-foreground")
             .children(
-              "What you save here waits for a restart of alloco. New gateway limits recreate the gateway then, which drops traffic for a few seconds.",
+              "What you save here waits for a restart of Alloco. New gateway limits recreate the gateway then, which drops traffic for a few seconds.",
             ),
         ],
       }),
@@ -240,7 +240,7 @@ const NodeSettingsForm = settingsForm({
         label: "OTLP endpoint",
         mark: waits("otlpEndpoint") ? WAITING : undefined,
         description:
-          "Where alloco exports traces, metrics and logs. Leave empty to export nothing.",
+          "Where Alloco exports traces, metrics and logs. Leave empty to export nothing.",
         value: draft.otlpEndpoint,
         type: "url",
         placeholder: "https://otel.example.com:4318",
@@ -317,7 +317,7 @@ export const NodeSettingsSection = Html.component({
             id: h.id("settings"),
             icon: "sliders",
             title: "Node settings",
-            description: "How alloco itself runs on this node.",
+            description: "How Alloco itself runs on this node.",
             children: ReadState(h, {
               result: h.queries.settings,
               what: "the node settings",

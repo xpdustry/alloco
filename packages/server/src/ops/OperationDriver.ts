@@ -1,4 +1,4 @@
-import { Ids, OperationSteps } from "@alloco/contract";
+import { Ids, OperationSteps, Printable } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
@@ -82,7 +82,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
         Journal.setOperationState(
           id,
           "needs_attention",
-          failure === undefined ? reason : `${failure}; ${reason}`,
+          Arr.join([...(failure === undefined ? [] : [failure]), Printable.line(reason)], "\n"),
           now,
         ),
       );
@@ -251,13 +251,13 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
           "; ",
         );
         if (endDecided(operation)) {
-          const why = `the operation's driver failed: ${reason}`;
+          const why = Printable.line(`the operation's driver failed: ${reason}`);
           const failure = Option.getOrUndefined(failureOf(operation));
           yield* transition(operationId, (now) =>
             Journal.setOperationState(
               operationId,
               "needs_attention",
-              failure === undefined ? why : `${failure}; ${why}`,
+              failure === undefined ? why : `${failure}\n${why}`,
               now,
             ),
           );
@@ -269,7 +269,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
             Journal.setOperationState(
               operationId,
               "needs_attention",
-              `the operation's driver failed: ${reason}`,
+              Printable.line(`the operation's driver failed: ${reason}`),
               now,
             ),
           ),

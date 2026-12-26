@@ -5,7 +5,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import type { ToastData } from "effect/ui/kit";
 
-import { explanationOf, type Problem, sentenceOf } from "./problem.ts";
+import { explanationOf, type Problem, problemUnder, sentenceOf } from "./problem.ts";
 
 export type Tone = "info" | "success" | "danger";
 
@@ -41,7 +41,7 @@ export const undoTaskNotice = (title: string, id: string) => ({
   toast: { ...notice("success", title).toast, id: `${UNDO_TASK}${id}` },
 });
 
-/** `title` says what could not be done, as "Could not save paper". */
+/** `title` says what could not be done, as "Could not save paper". A problem of the whole node comes first. */
 export const failureNotice = (title: string, problem: Problem) => {
   if (problem.unconfirmed === true) {
     const asked = title.replace(/^Could not (.+)$/u, "You asked to $1.");
@@ -52,6 +52,12 @@ export const failureNotice = (title: string, problem: Problem) => {
       [...said, explanationOf(problem) ?? ""].join(" "),
     );
     return { _tag, toast: { ...toast, id: `unconfirmed:${title}`, priority: "high" as const } };
+  }
+  if (problem.wholeNode === true)
+    return notice("danger", problem.title, `${title}. ${explanationOf(problem) ?? ""}`.trim());
+  if (problem.denied === true) {
+    const refused = problemUnder(title, problem);
+    return notice("danger", refused.title, refused.detail ?? undefined);
   }
   return notice(
     "danger",

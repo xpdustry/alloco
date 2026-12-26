@@ -104,6 +104,7 @@ export const SavedLogs = Html.component({
         what: "the run's output",
         className: "m-4",
         onRetry: SavedLogsMessage.ClickedRetry(),
+        untracked: true,
         children: (read) => {
           const notice = logsNotice(read);
           if (notice?.kind === "aged_out")

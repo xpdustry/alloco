@@ -473,6 +473,7 @@
         "alloco/panel-button": "error",
         "alloco/panel-dialog": "error",
         "alloco/panel-file-input": "error",
+        "alloco/panel-message": "error",
         "alloco/panel-raw-button": "error",
         "alloco/panel-raw-select": "error",
         "alloco/panel-remove": "error",

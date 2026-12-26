@@ -177,7 +177,7 @@ describe("Server shares", () => {
     expect(noteOf("organisation_deleted")).toBe("The other organisation was deleted");
   });
 
-  it("say the other organisation acted, not alloco or a removed account", () => {
+  it("say the other organisation acted, not Alloco or a removed account", () => {
     expect(actorDisplay({ actor: "other-organisation", actorName: null })).toEqual({
       kind: "organisation",
       name: "The other organisation",

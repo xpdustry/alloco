@@ -17,7 +17,7 @@ import { madeUpSecret } from "#recipes/format/Generated.ts";
 import * as RecipeDrafts from "#recipes/RecipeDrafts.ts";
 import { checked, Recipes } from "#recipes/RecipeService.ts";
 import { gatewayOverlay } from "#system/GatewayChecks.ts";
-import { NodeHealth } from "#system/NodeHealth.ts";
+import { NodeHealth, printable } from "#system/NodeHealth.ts";
 import { UnitChanges } from "#units/UnitChanges.ts";
 import * as Readiness from "#units/UnitReadinessTracker.ts";
 import { checkProjectEdits, checkRecipeEdits, generatedLength } from "#units/UnitSpecs.ts";
@@ -223,7 +223,9 @@ export const layer = HttpApiBuilder.group(
           Effect.zipWith(live, ({ cursor, value }, fresh) => ({
             cursor,
             report: {
-              checks: [...fresh, ...value.checks.filter((check) => !liveIds.has(check.id))],
+              checks: [...fresh, ...value.checks.filter((check) => !liveIds.has(check.id))].map(
+                printable,
+              ),
             },
           })),
         ),

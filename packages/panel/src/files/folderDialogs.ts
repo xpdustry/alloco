@@ -35,13 +35,23 @@ const DELETES: Readonly<Record<Entry["type"], { readonly title: string; readonly
     },
   };
 
+const BLOCKED_SHOWN = 3;
+
+/** The node names each path that it could not delete. */
+const blockedLines = (detail: string) => {
+  const lines = detail.split("\n").filter((line) => line.trim() !== "");
+  const more = lines.length - BLOCKED_SHOWN;
+  return [...lines.slice(0, BLOCKED_SHOWN), ...(more > 0 ? [`And ${more} more`] : [])];
+};
+
 const explainBlocked = (problem: FileProblem): FileProblem =>
   isBlockedByPermissions(problem)
     ? {
         ...problem,
         title: "Permissions blocked some deletions",
         detail:
-          `${problem.detail ?? ""} Folders need owner write and execute permissions. Run chmod -R u+rwX on them in the server's shell, then try again.`.trim(),
+          "The owner needs write and execute permission on these folders. Change that in the server's shell, then try again.",
+        points: blockedLines(problem.detail ?? ""),
       }
     : problem;
 

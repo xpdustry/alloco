@@ -34,6 +34,10 @@ describe("MissingRights", () => {
   it("says all of them in one sentence, and nothing for none", () => {
     assert.strictEqual(MissingRights.sentence([]), "");
     assert.strictEqual(
+      MissingRights.plain([...RIGHTS.slice(0, 1), ...RIGHTS.slice(0, 1)]),
+      "Missing “Start, stop, restart and resolve alerts” and “Start, stop, restart and resolve alerts” on the server.",
+    );
+    assert.strictEqual(
       MissingRights.sentence(RIGHTS.slice(0, 1)),
       "Missing “Start, stop, restart and resolve alerts” on server unt_k7m4t9.",
     );

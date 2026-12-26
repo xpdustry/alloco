@@ -26,16 +26,12 @@ const placeOf = (scope: Scope): string => {
   return kind === "node" ? "the node" : `${PLACES[kind]} ${scope.slice(kind.length + 1)}`;
 };
 
-/**
- * One right: `“Edit settings” on server unt_k7m4t9`, `membership in project prj_x`. A
- * label is quoted: many hold a list of their own, which a sentence of them would run together.
- */
-export const describe = (right: MissingRight): string => {
+const describeAt = (right: MissingRight, place: (scope: Scope) => string): string => {
   switch (right.kind) {
     case "permission":
-      return `“${labelOn(right.permission, right.scope)}” on ${placeOf(right.scope)}`;
+      return `“${labelOn(right.permission, right.scope)}” on ${place(right.scope)}`;
     case "membership":
-      return `membership in ${placeOf(right.scope)}`;
+      return `membership in ${place(right.scope)}`;
     case "person":
       return "a person signed in, not a token";
   }
@@ -50,13 +46,48 @@ export const spell = (right: MissingRight): string =>
     ? `“${labelOn(right.permission, right.scope)}” (${right.permission}) on ${placeOf(right.scope)}`
     : describe(right);
 
+/**
+ * One right: `“Edit settings” on server unt_k7m4t9`, `membership in project prj_x`. A
+ * label is quoted: many hold a list of their own, which a sentence of them would run together.
+ */
+export const describe = (right: MissingRight): string => describeAt(right, placeOf);
+
+const listed = (named: ReadonlyArray<string>): string =>
+  named.length < 2 ? named.join("") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
+
 /** Every right as one sentence: `Missing A, B and C.`; empty for none. */
-export const sentence = (rights: ReadonlyArray<MissingRight>): string => {
-  const named = rights.map(describe);
-  const last = named.pop();
-  if (last === undefined) return "";
-  return `Missing ${named.length === 0 ? last : `${named.join(", ")} and ${last}`}.`;
+export const sentence = (rights: ReadonlyArray<MissingRight>): string =>
+  rights.length === 0 ? "" : `Missing ${listed(rights.map(describe))}.`;
+
+const kindPlaceOf = (scope: Scope): string => {
+  const kind = kindOfScope(scope);
+  return `the ${kind === "node" ? "node" : PLACES[kind]}`;
 };
+
+/** Every right without an ID, for the panel, where the place is on the screen: its kind is said once. */
+const plainly = (rights: ReadonlyArray<MissingRight>): string =>
+  listed(
+    rights.map((right, index) => {
+      const next = rights[index + 1];
+      const isShared =
+        right.kind === "permission" && next?.kind === "permission" && next.scope === right.scope;
+      return isShared
+        ? `“${labelOn(right.permission, right.scope)}”`
+        : describeAt(right, kindPlaceOf);
+    }),
+  );
+
+/** `sentence` for the panel. */
+export const plain = (rights: ReadonlyArray<MissingRight>): string =>
+  rights.length === 0 ? "" : `Missing ${plainly(rights)}.`;
+
+/** What a person in the panel does about `rights`: `Ask an admin for “A” and “B” on the project.` */
+export const request = (rights: ReadonlyArray<MissingRight>): string =>
+  rights.some(({ kind }) => kind === "person")
+    ? "Sign in as a person to do this."
+    : rights.length === 0
+      ? ""
+      : `Ask an admin for ${plainly(rights)}.`;
 
 const holderOf = (permission: PermissionId): string =>
   `someone who holds “${permissionOf(permission).label}”`;

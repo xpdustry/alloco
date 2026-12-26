@@ -61,6 +61,7 @@ import { MetricsLoop } from "#system/MetricsLoop.ts";
 import { asOf, NodeHealth, PROBE_EVERY_MS, STALE_AFTER_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { parseSeccompGuardOutput, seccomp, SECCOMP_GUARD_OK_LINE } from "#system/SeccompGuard.ts";
+import { stepsOf } from "#system/TestHealth.ts";
 
 import { EnginePhase } from "./EnginePhase.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
@@ -194,7 +195,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("reports a prepared volume whose engine volume is lost, and never makes it again", () =>
     onNode(function* (scene) {
-      const kept = yield* volume(scene, "kept");
+      yield* volume(scene, "kept");
       const lost = yield* volume(scene, "lost");
       const engine = yield* Engine;
       const probe = yield* NodeProbe;
@@ -204,9 +205,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const report = yield* probe.runSystem;
       const found = report.checks.find((check) => check.id === "lost-volumes");
       assert.strictEqual(found?.status, "degraded");
-      assert.include(found?.found ?? "", lost.id);
-      assert.include(found?.found ?? "", lost.directory);
-      assert.notInclude(found?.found ?? "", kept.id);
+      assert.strictEqual(found?.found, "Alloco cannot find the files of lost.");
+      assert.deepInclude(found?.fix ?? [], { name: "lost", path: lost.directory });
       const again = yield* Effect.flip(
         engine.inspectVolume(objectName(engine.installation, lost.id)),
       );
@@ -524,9 +524,9 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const found = yield* watcher.reconcile.pipe(
         Effect.andThen(probe.runSystem),
         Effect.map(({ checks }) => checks.find(({ id }) => id === "volume-caps")?.found ?? ""),
-        Effect.repeat({ until: (text) => text.includes(back.id), times: 50 }),
+        Effect.repeat({ until: (text) => text.includes("limit of"), times: 50 }),
       );
-      assert.include(found, back.id);
+      assert.include(found, back.id === made[0]?.id ? "one" : "two");
     }),
   );
 
@@ -609,13 +609,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       });
       const info = yield* engine.info;
       const fixOf = (kind: "apparmor" | "none", applied: "apparmor" | "none") =>
-        lsm({ ...found, lsm: { kind, detail: "" } }, { ...info, lsm: applied }).fix;
-      assert.isNull(fixOf("apparmor", "apparmor"));
+        lsm({ ...found, lsm: { kind, detail: "" } }, { ...info, lsm: applied });
+      assert.isNull(fixOf("apparmor", "apparmor").fix);
       assert.include(
-        fixOf("apparmor", "none") ?? "",
+        stepsOf(fixOf("apparmor", "none")),
         "mount -t securityfs securityfs /sys/kernel/security",
       );
-      assert.include(fixOf("none", "none") ?? "", "Install and enable AppArmor");
+      assert.include(stepsOf(fixOf("none", "none")), "Install and enable AppArmor");
     }),
   );
 
@@ -707,11 +707,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         Effect.repeat({ until: (check) => check !== undefined }),
       );
       assert.strictEqual(reported?.status, "degraded");
-      assert.include(reported?.found ?? "", copied.id);
-      assert.include(reported?.found ?? "", `${nested.directory}/world`);
-      assert.notInclude(reported?.found ?? "", intact.id);
-      assert.notInclude(reported?.found ?? "", deleted.id);
-      assert.include(reported?.fix ?? "", "Stop their servers.");
+      assert.include(reported?.found ?? "", "copied");
+      assert.include(stepsOf(reported), `${nested.directory}/world`);
+      assert.notInclude(reported?.found ?? "", "intact");
+      assert.notInclude(reported?.found ?? "", "deleted");
+      assert.include(stepsOf(reported), "\nchattr -R -p ");
     }),
   );
 
@@ -878,7 +878,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     );
     assert.include(
       projectQuotas(xfs, Option.some(false)).effect,
-      "Disk limits fall back to soft limits",
+      "Alloco measures disk use instead",
     );
     // No project quotas: quotas are off because of the filesystem, not a verdict the probe gave.
     const unsupported = seccomp(silent, Option.some(false), false);
@@ -889,7 +889,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     );
     assert.include(
       projectQuotas(ext4, Option.some(false)).effect,
-      "Disk limits fall back to soft limits",
+      "Alloco measures disk use instead",
     );
   });
 
@@ -917,7 +917,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     const disk = managedFiles("/srv/alloco/managed", Result.succeed(false));
     assert.strictEqual(disk.status, "degraded");
     assert.include(disk.effect, "cannot start");
-    assert.include(disk.fix ?? "", "tmpfs");
+    assert.include(stepsOf(disk), "tmpfs");
     const unread = managedFiles(at, Result.fail({ message: "ENOENT" }));
     assert.deepInclude(unread, { status: "report", found: `${at} could not be read: ENOENT` });
   });
@@ -955,17 +955,17 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const own = Arr.findFirst(report.checks, (check) => check.id === "gateway-ports");
       assert.deepInclude(Option.getOrUndefined(own), {
         status: "pass",
-        found: "80 and 443 bound by alloco's gateway",
+        found: "80 and 443 bound by Alloco's gateway",
       });
       const taken = { portsFree: { http: false, https: true } };
       assert.deepInclude(gatewayPorts(taken, GatewayPorts.DEFAULT, false), {
         status: "degraded",
-        found: "80 in use, and alloco's gateway is not serving",
+        found: "80 in use, and Alloco's gateway is not serving",
       });
       const moved = GatewayPorts.GatewayPorts.make({ httpPort: 8080, httpsPort: 8443 });
       assert.deepInclude(gatewayPorts(taken, moved, false), {
         title: "Another program uses the gateway's ports",
-        found: "8080 in use, and alloco's gateway is not serving",
+        found: "8080 in use, and Alloco's gateway is not serving",
       });
       const free = { portsFree: { http: true, https: true } };
       assert.deepInclude(gatewayPorts(free, GatewayPorts.DEFAULT, false), { status: "pass" });
@@ -2632,7 +2632,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       const stray = Option.getOrThrow(
         Arr.findFirst(report.checks, (found) => found.id === "stray-servers"),
       );
-      assert.strictEqual(stray.status, "report");
+      assert.strictEqual(stray.status, "degraded");
       assert.include(stray.found, "paper-copy");
       const orphans = Arr.findFirst(report.checks, (found) => found.id === "orphaned-objects");
       assert.strictEqual(Option.getOrThrow(orphans).status, "pass");

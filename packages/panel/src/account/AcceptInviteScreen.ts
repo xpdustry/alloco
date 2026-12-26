@@ -250,7 +250,7 @@ export const AcceptInviteScreenNoDeps = Html.component({
     },
   },
   subscriptions: () => [queryStream((query) => Message.LearnedQuery({ query }))],
-  head: () => [Head.title("You are invited - alloco")],
+  head: () => [Head.title("You are invited - Alloco")],
   view: (h, model) => {
     const { code, existing, account, remember, tried, pending, problem } = model;
     const { signedIn } = h.props;

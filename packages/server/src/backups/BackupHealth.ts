@@ -77,7 +77,7 @@ export const scheduledBackups = (
     title: listed.length === unscheduled.length ? "Backups never run" : "Backups are late",
     found: `No recent scheduled backup of ${namesOf(listed)}.`,
     effect: "A restore of these volumes brings back older data, or none.",
-    fix: Arr.join(fixes, " "),
+    fix: Arr.map(fixes, (text) => ({ text })),
     volumes: listed,
   };
 };
@@ -108,7 +108,7 @@ export const unprotectedVolumes = (
             : `${volumes.length} volumes have no automatic backups`,
         found: "If the disk fails, everything since the last manual backup is lost.",
         effect: "Alloco backs up a volume only once it has a policy with a schedule.",
-        fix: "Choose a backup policy, or say why the volume needs none from Alloco.",
+        fix: [{ text: "Choose a backup policy, or say why the volume needs none from Alloco." }],
         volumes,
       };
 };

@@ -654,7 +654,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             optional: true,
           });
           assert.strictEqual(again.state, "failed");
-          assert.include(again.error, "an earlier seed left part of the image's files");
+          assert.include(again.error, "The volume holds only a part of the image's files");
           const after = (yield* fetch(volume.id)).allocation?.preparation;
           assert.strictEqual(after?.seed, "started");
           assert.notStrictEqual(after?.handOver, true);

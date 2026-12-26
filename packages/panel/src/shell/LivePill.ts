@@ -15,7 +15,7 @@ const LIVENESS_LABELS = {
 
 const detailOf = ({ state, since }: Liveness) => {
   if (state === "updating")
-    return "alloco is updating. This page reconnects, and reloads if the panel changed, on its own.";
+    return "Alloco is updating. This page reconnects, and reloads if the panel changed, on its own.";
   return since === null
     ? null
     : `Disconnected at ${DateTime.formatLocal(DateTime.makeUnsafe(since), { locale: "en-GB", timeStyle: "short" })}`;

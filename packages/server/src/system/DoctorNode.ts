@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import * as InstallSettings from "./InstallSettings.ts";
 import * as NodeContainer from "./NodeContainer.ts";
 import { readSettings } from "./UpdateParts.ts";
 
@@ -55,11 +56,14 @@ export const examine = Effect.fn("DoctorNode.examine")(function* (dataDir: strin
     return report;
   }
   const container = found.success.value;
-  const restart = NodeContainer.restartPolicyProblem({
-    name,
-    restartPolicy: container.restartPolicy,
-    watched: container.watched || !container.running,
-  });
+  const restart = NodeContainer.restartPolicyProblem(
+    {
+      name,
+      restartPolicy: container.restartPolicy,
+      watched: container.watched || !container.running,
+    },
+    InstallSettings.hostCommandOf(dataDir),
+  );
   const report: Report = {
     log,
     container: {

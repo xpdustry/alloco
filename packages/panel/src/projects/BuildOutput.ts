@@ -105,6 +105,7 @@ export const BuildOutput = Html.component({
         what: "the build log",
         className: "m-4",
         onRetry: Message.ClickedRetry(),
+        untracked: true,
         children: (read) => {
           const rows = read.lines.map((line): LogRow => ({ kind: "line", line }));
           return [

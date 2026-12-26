@@ -19,6 +19,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { gatewayOverlay, gatewayPorts } from "#system/GatewayChecks.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { SECCOMP_GUARD_OK_LINE } from "#system/SeccompGuard.ts";
+import { stepsOf } from "#system/TestHealth.ts";
 
 import * as TestLifecycle from "./TestLifecycle.ts";
 
@@ -51,7 +52,11 @@ layer(TestStore.platform, { buildPerTest: true })("gateway ports", (it) => {
               status: "degraded",
               found:
                 "80 and 443 in use, and installation ins_other's gateway runs here as alloco.ins_other.gateway",
-              fix: `It belongs to another installation. If nobody needs it, stop it with that installation's own command, or remove container ${foreign} from containerd.`,
+              fix: [
+                {
+                  text: `It belongs to another installation. If nobody needs it, stop it with that installation's own command, or remove container ${foreign} from containerd.`,
+                },
+              ],
             });
             const live = yield* (yield* Engine).listLiveMounters;
             assert.isTrue(
@@ -86,7 +91,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway ports", (it) => {
             const shared = yield* portsCheck;
             assert.strictEqual(shared?.status, "degraded");
             assert.include(shared?.found ?? "", "runs here as alloco.ins_third.gateway");
-            assert.notInclude(shared?.fix ?? "", "alloco.ins_other.gateway");
+            assert.notInclude(stepsOf(shared), "alloco.ins_other.gateway");
           }),
         {
           probes: true,
@@ -117,7 +122,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway ports", (it) => {
       const refused = gatewayOverlay({ state: "refused", detail: "it is not valid JSON" });
       assert.strictEqual(refused.status, "degraded");
       assert.include(refused.found, "gateway-overlay.json is not applied: it is not valid JSON");
-      assert.include(refused.fix ?? "", "Fix or remove gateway-overlay.json");
+      assert.include(stepsOf(refused), "Fix or remove gateway-overlay.json");
       for (const state of ["none", "applied", "pending"] as const) {
         const check = gatewayOverlay({ state, detail: state === "applied" ? "1 handler" : null });
         assert.strictEqual(check.status, "pass", state);

@@ -1,4 +1,6 @@
 import { type Access, Bytes, type Catalog, type Ids } from "@alloco/contract";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -100,7 +102,55 @@ const FoldRow = <const T extends View.Children<Message>, const C extends View.Ch
         ),
   });
 
-const LONG_FINDING = 90;
+const MOMENT = /(?: (?:at|on))? (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/u;
+
+/** The node writes a moment in ISO 8601. What it quotes may only look like one. */
+const withMoments = (h: Html.H<Message>, text: string) =>
+  text.split(MOMENT).map((part, index) =>
+    index % 2 === 0
+      ? part
+      : h.span.key(`${index}`).children(
+          " ",
+          Option.match(DateTime.make(part), {
+            onNone: () => part,
+            onSome: (at) => RelativeTime(h, { key: `${index}`, props: { at } }),
+          }),
+        ),
+  );
+
+const Step = (h: Html.H<Message>, step: Catalog.HealthStep, key: string) => {
+  if ("command" in step)
+    return CopyValue(h, { key, props: { text: step.command, what: "Command", long: "wrap" } });
+  if ("heading" in step)
+    return h.h4.key(key).class("font-medium not-first:mt-3").children(step.heading);
+  if ("choices" in step)
+    return h.ul
+      .key(key)
+      .class("flex list-disc flex-col gap-1 pl-4 marker:text-muted-foreground")
+      .children(step.choices.map((text) => h.li.key(text).children(text)));
+  if ("path" in step)
+    return h.div
+      .key(key)
+      .class("flex max-w-full min-w-0 flex-wrap items-baseline gap-x-2")
+      .children(
+        h.span.children(step.name),
+        CopyValue(h, {
+          key: "path",
+          props: {
+            text: step.path,
+            what: "Directory",
+            label: `Copy the directory of ${step.name}`,
+            long: "wrap",
+          },
+        }),
+      );
+  return h.p.key(key).children(step.text);
+};
+
+const Steps = (h: Html.H<Message>, steps: ReadonlyArray<Catalog.HealthStep>) =>
+  h.div
+    .class("copy-room flex flex-col items-start gap-1.5 text-sm")
+    .children(steps.map((step, index) => Step(h, step, `${index}`)));
 
 const ProblemRow = (
   h: Html.H<Message>,
@@ -121,7 +171,9 @@ const ProblemRow = (
         .class("flex min-w-0 flex-1 flex-col")
         .children(
           h.span.class("font-medium wrap-anywhere").children(title),
-          h.span.class("line-clamp-2 text-xs wrap-anywhere text-muted-foreground").children(found),
+          h.span
+            .class("text-xs wrap-anywhere text-muted-foreground", !open && "line-clamp-2")
+            .children(withMoments(h, found)),
         ),
       storage === undefined
         ? null
@@ -133,20 +185,7 @@ const ProblemRow = (
     ],
     children: [
       h.div.class("flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 wrap-anywhere sm:pl-11").children(
-        found.length > LONG_FINDING ? h.p.class("text-xs").children(found) : null,
-        fix === null
-          ? null
-          : h.p.class("text-sm").children(
-              // Text and commands take turns between the backticks.
-              fix.split("`").map((part, index) =>
-                index % 2 === 0
-                  ? h.span.key(`${index}`).children(part)
-                  : CopyValue(h, {
-                      key: `${index}`,
-                      props: { text: part, what: "Command", long: "wrap" },
-                    }),
-              ),
-            ),
+        fix === null ? null : Steps(h, fix),
         SYNCED.has(id)
           ? h.div.children(SyncGatewayButton(h, { key: "sync", props: { size: "sm" } }))
           : null,
@@ -206,19 +245,17 @@ const CheckList = (
             h.span.class("flex-1").children(options.label),
           ],
           children: [
-            h.ul
-              .class("divide-y divide-border/60 border-t border-border/60")
-              .children(
-                options.checks.map(({ id, title, found }) =>
-                  h.li
-                    .key(id)
-                    .class("flex flex-col gap-0.5 px-4 py-2.5 text-xs wrap-anywhere sm:pl-11")
-                    .children(
-                      h.span.class("font-medium").children(title),
-                      h.span.class("text-muted-foreground").children(found),
-                    ),
-                ),
+            h.ul.class("divide-y divide-border/60 border-t border-border/60").children(
+              options.checks.map(({ id, title, found }) =>
+                h.li
+                  .key(id)
+                  .class("flex flex-col gap-0.5 px-4 py-2.5 text-xs wrap-anywhere sm:pl-11")
+                  .children(
+                    h.span.class("font-medium").children(title),
+                    h.span.class("text-muted-foreground").children(withMoments(h, found)),
+                  ),
               ),
+            ),
           ],
         }),
       );

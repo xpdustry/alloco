@@ -20,7 +20,7 @@ import { ListProjects, ListUnits } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
+import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { notice } from "../ui/notices.ts";
@@ -361,12 +361,13 @@ const MembershipDialogNoDeps = Html.component({
               }),
           already === null
             ? null
-            : h.p
-                .class("text-sm text-pretty wrap-anywhere text-warning-foreground")
-                .attr("role", "status")
-                .children(
-                  `${accounts.find(({ id }) => id === personId)?.username ?? "This person"} is already ${already.role} on ${already.place}. Change it from their row in the list of who has access there.`,
-                ),
+            : Callout(h, {
+                tone: "warning",
+                title: `${accounts.find(({ id }) => id === personId)?.username ?? "This person"} already has access`,
+                children: [
+                  `They are ${already.role} on ${already.place}. Change that from their row in the access list.`,
+                ],
+              }),
           problem === null ? null : ProblemBanner(h, { error: problem }),
         ),
       ],

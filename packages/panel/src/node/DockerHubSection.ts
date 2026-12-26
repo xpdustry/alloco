@@ -53,10 +53,10 @@ const Rows = (h: Html.H<Message>, { username, hasCredential }: System.DockerHubC
                 .class("inline-flex items-center gap-1 text-sm")
                 .children(Icon(h, "lock", "size-3"), "Token stored")
             : h.span
-                .class("inline-flex items-center gap-1.5 text-sm text-warning")
+                .class("flex items-start gap-1.5 text-sm")
                 .children(
-                  Icon(h, "alert"),
-                  "Missing token. Pulls are anonymous until one is added.",
+                  Icon(h, "alert", "mt-0.5 shrink-0 text-warning"),
+                  "No token yet, so pulls are anonymous.",
                 ),
         ],
       }),

@@ -8,7 +8,7 @@ export interface ParsedUserAgent {
 type Rule<A> = readonly [pattern: RegExp, value: A];
 
 const CLIENTS: ReadonlyArray<Rule<string>> = [
-  [/^alloco(?:-cli)?\b/i, "alloco CLI"],
+  [/^alloco(?:-cli)?\b/i, "Alloco CLI"],
   [/^curl\//i, "curl"],
   [/^Wget\//i, "Wget"],
   [/^HTTPie\//i, "HTTPie"],

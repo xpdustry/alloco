@@ -132,8 +132,7 @@ const RecipeChoices = Html.component({
               chosen?.length === 0
                 ? Callout(h, {
                     tone: "warning",
-                    title:
-                      "None allowed: nobody can create a server from a recipe in this organisation.",
+                    title: "Nobody here can create a server from a recipe",
                   })
                 : null,
             ],

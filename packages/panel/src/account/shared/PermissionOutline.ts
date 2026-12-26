@@ -211,18 +211,19 @@ const LockNote = (h: H, text: string) =>
     .class("flex items-center gap-1 text-xs text-muted-foreground")
     .children(Icon(h, "lock", "size-3 shrink-0"), text);
 
+const WarnNote = (h: H, text: string) =>
+  h.span
+    .class("flex items-start gap-1 text-xs text-muted-foreground")
+    .children(Icon(h, "alert", "mt-0.5 size-3 shrink-0 text-warning-foreground"), text);
+
 const Beyond = (h: H, id: Permission, listed: Outline["listed"]) => {
   const entries = beyondOf(id, listed);
   if (entries.length === 0) return null;
   const warns = [...new Set(entries.flatMap((each) => (each.warns === null ? [] : [each.warns])))];
-  return h.span
-    .class("basis-full text-xs text-muted-foreground")
-    .children(
-      `Also gives ${quoted(entries.map(({ label }) => label))}.`,
-      warns.length === 0
-        ? null
-        : h.span.class("text-warning-foreground").children(` ${warns.join(" ")}`),
-    );
+  return h.span.class("basis-full text-xs text-muted-foreground").children(
+    `Also gives ${quoted(entries.map(({ label }) => label))}.`,
+    warns.map((warning) => WarnNote(h, warning).key(warning)),
+  );
 };
 
 const Row = (h: H, line: Line, options: { readonly focusable: boolean; readonly still: boolean }) =>
@@ -279,15 +280,9 @@ const Notes = (
   },
 ) => [
   comes ? LockNote(h, "Comes with any access here") : null,
-  warns !== null && !off ? h.span.class("text-xs text-warning-foreground").children(warns) : null,
+  warns !== null && !off ? WarnNote(h, warns) : null,
   off || !editable ? null : Beyond(h, id, outline.listed),
-  reason === null
-    ? null
-    : on
-      ? h.span
-          .class("flex items-center gap-1 text-xs text-warning-foreground")
-          .children(Icon(h, "alert", "size-3 shrink-0"), reason)
-      : LockNote(h, reason),
+  reason === null ? null : on ? WarnNote(h, reason) : LockNote(h, reason),
 ];
 
 const PermissionRow = (

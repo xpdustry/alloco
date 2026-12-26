@@ -38,9 +38,11 @@ export const overCap = (
   cap: number,
   incoming = 0,
   resource: "disk" | "inodes" = "disk",
+  volumeName?: string,
 ): Errors.Capacity => ({
   resource,
   ...(isVolumeId(volumeId) ? { volumeId } : {}),
+  ...(volumeName === undefined ? {} : { volumeName }),
   requested: holding + incoming,
   available: Math.max(0, cap - holding),
   limit: cap,
@@ -67,8 +69,16 @@ export const problemOf = (refusal: FilesRefusal): Runtime.OperationProblem =>
                 over.inodesCap ?? 0,
                 over.incomingInodes ?? 0,
                 "inodes",
+                over.volumeName,
               )
-            : overCap(over.volumeId, over.bytesUsed, over.capBytes, over.incomingBytes, "disk"),
+            : overCap(
+                over.volumeId,
+                over.bytesUsed,
+                over.capBytes,
+                over.incomingBytes,
+                "disk",
+                over.volumeName,
+              ),
         ],
       }),
     FilesPathRefused: (bad) =>

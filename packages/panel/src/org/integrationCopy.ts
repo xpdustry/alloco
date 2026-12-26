@@ -26,12 +26,12 @@ export const INTEGRATION_COPY: Readonly<Record<Gateway.IntegrationKind, Integrat
       keep: "Leave blank to keep the current token.",
       create: "Grant Zone Read and DNS Edit for this zone. Alloco checks the token when you save.",
     },
-    missing: "Missing token. alloco cannot manage DNS for this zone.",
+    missing: "Missing token. Alloco cannot manage DNS for this zone.",
     addSecret: "Add token",
     removed:
-      "The stored token will be permanently deleted, and alloco will no longer issue certificates or keep DNS records in this zone. Removal is blocked while any domain or domain name still uses it.",
+      "The stored token will be permanently deleted, and Alloco will no longer issue certificates or keep DNS records in this zone. Removal is blocked while any domain or domain name still uses it.",
     inUse:
-      "First, in each server's Network tab, set its domains in this zone to no integration (or release them) and remove its domain names. The records alloco created go on their own shortly after.",
+      "First, in each server's Network tab, set its domains in this zone to no integration (or release them) and remove its domain names. The records Alloco created go on their own shortly after.",
   },
   git: {
     description: "Fetch private repositories under this URL prefix during builds.",
@@ -102,7 +102,7 @@ export const INTEGRATION_COPY: Readonly<Record<Gateway.IntegrationKind, Integrat
     missing: "Missing webhook URL. Nothing is posted.",
     addSecret: "Add webhook URL",
     removed:
-      "The stored webhook URL will be permanently deleted, and alloco will stop posting to this channel. Messages already posted stay.",
+      "The stored webhook URL will be permanently deleted, and Alloco will stop posting to this channel. Messages already posted stay.",
     inUse: "Remove what uses it first.",
   },
 };

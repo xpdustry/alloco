@@ -18,12 +18,15 @@ import { capturing } from "./TestOutput.ts";
 const HOSTILE = "web\u001b[2J\u001b]0;owned\u0007\u009b1A‮\r\nfake";
 const SPELLED = "web\\u{1b}[2J\\u{1b}]0;owned\\u{7}\\u{9b}1A\\u{202e}\\u{d}\\u{a}fake";
 
+/** A name is on one line, and may still reverse the text around it. */
+const NAME = "web\u202efake";
+
 /** Anything but a tab or a line feed that a terminal would act on instead of showing. */
 const STEERS = /[^\P{Cc}\t\n]|[\u202a-\u202e\u2066-\u2069]/u;
 
 const hostileUnit = {
   ...unitJson(5),
-  name: HOSTILE,
+  name: NAME,
   wantedState: "running",
   observedState: "stopped",
   runtime: { ...unitJson(5).runtime, cause: HOSTILE },
@@ -171,9 +174,9 @@ describe("cli/api output", () => {
         ...ran.err,
       ]);
       assert.isEmpty(Arr.filter(lines, (line) => STEERS.test(line)));
-      assert.include(get.out, `name:     ${SPELLED}`);
+      assert.include(get.out, "name:     web\\u{202e}fake");
       assert.include(get.out, `cause:    ${SPELLED}`);
-      assert.include(list.out.join("\n"), SPELLED);
+      assert.include(list.out.join("\n"), "web\\u{202e}fake");
       assert.include(alerts.out.join("\n"), SPELLED);
       assert.strictEqual(refused.code, EXIT.conflict);
       assert.include(refused.err, `  detail: ${SPELLED} is busy.`);

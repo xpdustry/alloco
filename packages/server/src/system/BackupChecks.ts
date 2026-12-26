@@ -24,7 +24,7 @@ export const offsiteBackup = (
       title: "Database backups are only on this node",
       found: "Losing this node's disk loses the database and every backup of it.",
       effect: "Alloco copies each new database backup to the bucket.",
-      fix: "Add an S3 bucket under Node → System → Off-site copies.",
+      fix: [{ text: "Add an S3 bucket." }],
     };
   }
   if (state === null) {
@@ -34,7 +34,7 @@ export const offsiteBackup = (
       title: "The first off-site copy is on its way",
       found: "The first off-site copy has not been uploaded yet.",
       effect: "Until then, database backups are only stored on this node.",
-      fix: "Wait a few minutes. The upload starts on its own.",
+      fix: [{ text: "Wait a few minutes. The upload starts on its own." }],
     };
   }
   const { newest, problem } = state;
@@ -46,8 +46,12 @@ export const offsiteBackup = (
       status: "degraded",
       title: "Off-site database backups fail",
       found: `The last off-site upload failed: ${problem.detail}. ${last}`.replace("..", "."),
-      effect: "Local database backups continue. New ones are not copied off this node.",
-      fix: "Test the bucket under Node → System → Off-site copies, or run `alloco system backups offsite test`. Check its address, credentials and permissions. Alloco retries every hour.",
+      effect: "Local database backups continue. Alloco retries the copy every hour.",
+      fix: [
+        { text: "Check the bucket's address, credentials and permissions." },
+        { text: "Then test it in the panel, or with:" },
+        { command: "alloco system backups offsite test" },
+      ],
     };
   }
   if (newest === null || now - newest.createdAt > STALE_AFTER) {
@@ -57,7 +61,11 @@ export const offsiteBackup = (
       title: "The off-site database backup is old",
       found: `No off-site copy is newer than 2 days. ${last}`,
       effect: "Restoring from the bucket would bring back an old database.",
-      fix: "Check that local database backups still run under Node → System → Database backups.",
+      fix: [
+        {
+          text: "Check that local database backups still run under Node → System → Database backups.",
+        },
+      ],
     };
   }
   return {
@@ -85,7 +93,11 @@ export const masterKeyBackup = (
         title: "No saved copy of the master key was confirmed",
         found: "Without it, a restored database cannot decrypt its secrets.",
         effect: "Database backups never include the key.",
-        fix: "Save the key in your password manager and confirm it under Node → System → Master key. It never changes, so once is enough.",
+        fix: [
+          {
+            text: "Save the key in your password manager and confirm it. It never changes, so once is enough.",
+          },
+        ],
       }
     : {
         ...base,

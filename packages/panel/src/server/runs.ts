@@ -16,7 +16,7 @@ export interface RunDescription {
 const exitDetail = (exitCode: number | null, restarted: boolean): string | null => {
   const parts: Array<string> = [];
   if (exitCode !== null) parts.push(`Exit code ${exitCode}`);
-  if (restarted) parts.push("restarted by alloco");
+  if (restarted) parts.push("restarted by Alloco");
   if (parts.length === 0) return null;
   const text = parts.join(", ");
   return text.slice(0, 1).toUpperCase() + text.slice(1);
@@ -39,7 +39,7 @@ const CAUSES: Readonly<Record<RunCause, (run: UnitRun, hasNewerRun: boolean) => 
     tone: "secondary",
   }),
   manual_stop: (run) => ({
-    label: "Stopped outside alloco",
+    label: "Stopped outside Alloco",
     detail: run.exitCode !== null && run.exitCode !== 0 ? `Exit code ${run.exitCode}` : null,
     tone: "warning",
   }),

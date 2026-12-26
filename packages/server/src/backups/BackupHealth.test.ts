@@ -1,6 +1,8 @@
 import { type Catalog, Ids } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 
+import { stepsOf } from "#system/TestHealth.ts";
+
 import { scheduledBackups, unprotectedVolumes } from "./BackupHealth.ts";
 
 const volume = (name: string): Catalog.HealthVolume => ({
@@ -27,14 +29,14 @@ describe("backup health", () => {
       title: "Backups are late",
       found: "No recent scheduled backup of world.",
     });
-    assert.match(late.fix ?? "", /^Open the failed backup[^.]*\. Check the destination[^.]*\.$/u);
+    assert.match(stepsOf(late), /^Open the failed backup[^.]*\. Check the destination[^.]*\.$/u);
 
     const never = scheduled([], [world, uploads]);
     assert.deepInclude(never, {
       title: "Backups never run",
       found: "No recent scheduled backup of world, uploads.",
     });
-    assert.match(never.fix ?? "", /^Choose a policy with a schedule/u);
+    assert.match(stepsOf(never), /^Choose a policy with a schedule/u);
 
     const both = scheduled([world, uploads, world, world, world], [uploads]);
     assert.strictEqual(both.title, "Backups are late");

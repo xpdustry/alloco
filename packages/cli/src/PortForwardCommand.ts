@@ -302,7 +302,7 @@ const endingOf = (end: Forward.PipeEnded, listen: string, remote: number) => {
       line:
         end.reason === Forward.ENDINGS.expired.reason
           ? "error: your credential expired; sign in again or use another token"
-          : "error: you may no longer forward this server's ports, or it was deleted",
+          : "error: you can no longer forward this server's ports, or it was deleted",
     };
   }
   if (end.code === Forward.ENDINGS.stopped.code) {

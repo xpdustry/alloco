@@ -67,7 +67,7 @@ export const SignInPage = Html.component({
     SucceededSignIn: ($) => $.evolve({ password: "" }),
     FailedSignIn: ($, { problem }) => $.evolve({ pending: false, problem }),
   },
-  head: () => [Head.title("Sign in - alloco")],
+  head: () => [Head.title("Sign in - Alloco")],
   view: (h, model) =>
     h.main
       .class(

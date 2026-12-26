@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as TestStore from "#store/TestStore.ts";
+import { stepsOf } from "#system/TestHealth.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 import { gatewayVerdict, heldGatewayCheck } from "#units/UnitReadinessTracker.ts";
 
@@ -408,9 +409,9 @@ describe("gateway readiness", () => {
       id: "gateway-admin",
       status: "degraded",
       found:
-        "The gateway's admin socket has answered nothing since 1970-01-01T00:00:00.000Z. alloco " +
+        "The gateway's admin socket stopped answering at 1970-01-01T00:00:00.000Z. Alloco " +
         "restarted the gateway 3 times in a row, then stopped at 1970-01-01T00:14:00.000Z.",
     });
-    assert.include(check?.fix ?? "", "sync the gateway");
+    assert.include(stepsOf(check), "sync the gateway");
   });
 });

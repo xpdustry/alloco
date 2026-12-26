@@ -14,5 +14,9 @@ export const builderCheck = (builder: Probe): Check => ({
     : "Servers that run an image are not affected.",
   fix: builder.usable
     ? null
-    : `Set ALLOCO_BUILDER_IMAGE to a rootless BuildKit image (${BUILDER_IMAGE}), and let unprivileged processes create user namespaces on the host.`,
+    : [
+        {
+          text: `Set ALLOCO_BUILDER_IMAGE to a rootless BuildKit image (${BUILDER_IMAGE}), and let unprivileged processes create user namespaces on the host.`,
+        },
+      ],
 });

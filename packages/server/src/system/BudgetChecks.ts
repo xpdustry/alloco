@@ -85,8 +85,8 @@ export const organisationBudgets = (
       status: "report",
       title: "The host's size is unknown",
       found: "the engine and host did not report physical CPU, memory or disk capacity",
-      effect: "alloco cannot tell whether organisation budgets exceed physical host capacity.",
-      fix: "Check that containerd answers and that the volumes directory exists.",
+      effect: "Alloco cannot tell whether organisation budgets exceed physical host capacity.",
+      fix: [{ text: "Check that containerd answers and that the volumes directory exists." }],
     };
   }
   const over = Arr.filter(dimensions, (dimension) => dimension.over);
@@ -102,7 +102,11 @@ export const organisationBudgets = (
       effect:
         "Servers across organisations can start past what the host physically has, risking CPU contention, OOM kills, or a full disk.",
       organisations: budgets.capped ?? [],
-      fix: "Lower organisation budgets so their total fits within the host, or leave them overcommitted if you rely on workloads not peaking together.",
+      fix: [
+        {
+          text: "Lower organisation budgets so their total fits within the host, or leave them overcommitted if you rely on workloads not peaking together.",
+        },
+      ],
     };
   }
   const open = Arr.some(dimensions, (dimension) => dimension.unlimited > 0);

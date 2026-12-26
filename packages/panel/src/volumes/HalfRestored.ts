@@ -42,9 +42,11 @@ const statusOf = (volume: Runtime.Volume, waits: boolean) => {
     servers.length === 0
       ? "no server can use this volume"
       : `the ${theServers(servers)} ${servers.length === 1 ? "stays" : "stay"} stopped`;
-  if (waits) return `Retry to finish the restore, as ${stays} until then.`;
-  return `${stays.charAt(0).toUpperCase()}${stays.slice(1)} and backups are paused.`;
+  const start = `${stays.charAt(0).toUpperCase()}${stays.slice(1)}`;
+  return waits ? `${start} until you finish the restore.` : `${start} and backups are paused.`;
 };
+
+const ASK = "Ask someone who can restore this volume.";
 
 /** One sentence about the files from before, which are what someone fears for. */
 const Safety = (
@@ -58,14 +60,10 @@ const Safety = (
         ? "There is no backup from before the restore"
         : "The safety backup is missing";
     if (waits) return h.p(`${lost}.`);
-    return h.p(
-      denied
-        ? `${lost}, and you do not have permission to restore another one.`
-        : `${lost}, so choose another one to restore.`,
-    );
+    return h.p(denied ? `${lost}. ${ASK}` : `${lost}, so choose another one to restore.`);
   }
   const safe = "The files from before the restore are safe";
-  if (denied) return h.p(`${safe}, but you do not have permission to restore them.`);
+  if (denied) return h.p(`${safe}. ${ASK}`);
   return backup === null
     ? h.p(`${safe} in a backup.`)
     : h.p.children(
@@ -167,7 +165,7 @@ export const HalfRestored = Html.component({
         children: [
           h.p(statusOf(volume, resolves)),
           waits && checked && !own.allowed
-            ? h.p("Ask someone who may restore this volume to finish the restore.")
+            ? h.p("Ask someone who can restore this volume to finish the restore.")
             : Safety(h, stopped, { backup, denied }),
         ],
         actions: [
@@ -179,7 +177,7 @@ export const HalfRestored = Html.component({
                 variant: resolves ? "default" : "ghost",
                 opensDialog: true,
                 onPress: HalfRestoredMessage.ClickedSteps({ operationId }),
-                children: [resolves ? "Resolve" : "View steps"],
+                children: [resolves ? "Finish the restore" : "View steps"],
               }),
           waits || !own.allowed
             ? null
