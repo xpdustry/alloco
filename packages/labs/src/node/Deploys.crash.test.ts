@@ -13,6 +13,7 @@ import * as TestOps from "@alloco/server/ops/TestOps.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import * as FakeHelpers from "@alloco/server/units/FakeHelpers.ts";
 import { assert, layer } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -157,6 +158,76 @@ layer(TestStore.platform, { buildPerTest: true })("deploys across a crash", (it)
       assert.isAbove(crashed, 1, "never hit a crash cut");
       assert.isTrue(reachedEnd, `still crashed at cut ${MAX_CUT}: raise MAX_CUT`);
       assert.isAtMost(lost, 1, "more than one cut lost the build");
+    }),
+  );
+
+  it.effect("does not restart a server again that already runs what was deployed", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const workers = yield* Layer.build(
+        TestOps.scriptedWorkers((body) =>
+          Effect.sync(() =>
+            Option.getOrElse(FakeHelpers.succeeded(body), () => ({ exitCode: 0, logs: "" })),
+          ),
+        ),
+      );
+      const control = Context.get(workers, FakeEngine.FakeEngineControl);
+      const count = (operation: string) =>
+        Effect.map(control.calls, (calls) => calls.filter((call) => call === operation).length);
+      const starts = count("start container");
+      const hosts = yield* Layer.build(FakeHost.layer);
+      const node = {
+        directory,
+        engine: Layer.succeedContext(workers),
+        host: Layer.succeedContext(hosts),
+      };
+      const stalled = yield* Deferred.make<void>();
+      let before = Number.POSITIVE_INFINITY;
+      const operationId = yield* booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          yield* control.addImage(OTHER);
+          yield* control.addImage("registry.example/web:0");
+          const unit = yield* created(node, {
+            name: "web",
+            kind: "app",
+            process: { image: "registry.example/web:0", user: { uid: 1, gid: 1 } },
+            start: true,
+          });
+          before = yield* starts;
+          const sent = yield* node.send(`/v1/units/${unit.id}/actions/deploy`, {
+            method: "POST",
+            cookie: node.cookie,
+            json: { source: { kind: "image", image: OTHER } },
+          });
+          const deployed = yield* as(Sources.DeployResult)(sent.json);
+          yield* Deferred.await(stalled);
+          if (deployed.operationId === null) return yield* Effect.die("a deploy is an operation");
+          return deployed.operationId;
+        }),
+        {
+          ...node,
+          onEvents: () =>
+            Effect.flatMap(starts, (now) =>
+              now > before
+                ? Effect.interruptible(
+                    Deferred.succeed(stalled, undefined).pipe(Effect.andThen(Effect.never)),
+                  )
+                : Effect.void,
+            ),
+        },
+      );
+      yield* booted(
+        Effect.gen(function* () {
+          const runner = yield* OperationRunner;
+          yield* runner.resumeAll;
+          const ended = yield* runner.awaitOperation(operationId);
+          assert.strictEqual(ended.state, "done");
+          const stops = yield* count("stop container");
+          assert.strictEqual(stops, 1);
+        }),
+        node,
+      );
     }),
   );
 });

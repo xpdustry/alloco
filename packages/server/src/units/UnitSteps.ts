@@ -666,6 +666,8 @@ const make = Effect.gen(function* () {
   const restart = StepDefinitions.define(specs.restart, {
     run: Effect.fn("UnitSteps.restart")(function* (context, input, checkpoint) {
       if (!(yield* owesRunning(input, checkpoint))) return;
+      // An earlier attempt may have restarted it before alloco died.
+      if (input.mode === "resume" && (yield* takesSavedSpec(input.unitId))) return;
       const by = { operationId: context.operationId };
       const runtime = yield* runtimeOf(input.unitId);
       if (input.mode !== "start" && runtime.state === "running") {
