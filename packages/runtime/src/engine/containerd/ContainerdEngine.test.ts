@@ -121,8 +121,16 @@ layer(platform, { buildPerTest: true })("containers an earlier alloco left runni
       );
       const live = yield* engine.listLiveMounters;
       assert.strictEqual(live[0]?.id, ID);
-      yield* TestClock.adjust("10 seconds");
-      const { state } = yield* engine.inspectContainer(ID);
+      // Adoption and the probe open real files. Advance only once the watcher has armed its check.
+      yield* TestClock.testClockWith((clock) =>
+        Effect.yieldNow.pipe(
+          Effect.repeat({ until: () => clock.stateUnsafe().sleeps.some(([at]) => at === 1_000) }),
+        ),
+      );
+      yield* TestClock.adjust("1 second");
+      const { state } = yield* engine
+        .inspectContainer(ID)
+        .pipe(Effect.repeat({ until: (found) => found.state.health !== "starting" }));
       // Its check cannot run here either, which only a check that was made can say.
       assert.strictEqual(state.health, "unhealthy");
       for (const unknown of [0, 99]) {
