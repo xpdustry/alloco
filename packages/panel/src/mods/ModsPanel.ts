@@ -68,7 +68,7 @@ const badge = (h: H, variant: "secondary" | "warning" | "destructive" | "info", 
 
 const Badges = (h: H, mod: Mods.InstalledMod) => {
   const update = mod.source?.update ?? null;
-  const reach = mod.reach === "players" ? "Players need it" : "Server only";
+  const reach = mod.reach === "players" ? "Players need it" : "Players do not need it";
   return h.div
     .class("mt-1 flex flex-wrap gap-1 empty:hidden")
     .children(

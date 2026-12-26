@@ -12,7 +12,7 @@ export const ModRepo = Schema.String.check(
 export const ModReach = Schema.Literals(["players", "server"]).annotate({
   identifier: "ModReach",
   description:
-    "`players`: a content mod that every player needs at the same version to join. `server`: a plugin or hidden mod that runs on the server only.",
+    "`players`: a content mod that every player needs at the same version to join. `server`: players can join without it. Some of these are made for a player's own game and stop a server from starting.",
 });
 export type ModReach = typeof ModReach.Type;
 

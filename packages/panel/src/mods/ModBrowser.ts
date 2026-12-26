@@ -87,7 +87,7 @@ export const ModBrowser = Html.component({
       search: true,
       title: "Browse mods",
       description:
-        "From the Mindustry mod list on GitHub. Players need the same content mods to join.",
+        "From the Mindustry mod list on GitHub. Players need the same content mods to join. Mods made for a player's own game can stop a server from starting.",
       onClose: Message.Closed(),
       body: (dialog) => [
         h.div.class("shrink-0 px-4 pt-1 pb-3").children(
