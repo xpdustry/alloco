@@ -11,6 +11,8 @@ const CONTAINER = "c-applied";
 const SECOND = 1_000_000_000n;
 /** The engine's clock, in nanoseconds. */
 const STARTED = 2000n * SECOND;
+/** When alloco recorded a stop, in epoch milliseconds: as `exited` ends. */
+const STOPPED_AT = 2_060_000;
 const NOW: Decisions.Now = { wall: 3_000_000, mono: 50_000 };
 const READY: Decisions.Engine = { recovering: false };
 
@@ -90,7 +92,7 @@ const decide = (
 describe("units/reconciler/Decisions table", () => {
   it("stopIntent: a recorded stop whose container runs is stopped gracefully", () => {
     const plan = decide(
-      rows({ intent: { containerId: CONTAINER, reason: "Stopped." } }),
+      rows({ intent: { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT } }),
       runningSeen(),
     );
     assert.strictEqual(plan.row, "stopIntent");
@@ -100,7 +102,10 @@ describe("units/reconciler/Decisions table", () => {
 
   it("stopEnded: a recorded stop seen through closes its run as planned", () => {
     const plan = decide(
-      rows({ wanted: "stopped", intent: { containerId: CONTAINER, reason: "Deleted." } }),
+      rows({
+        wanted: "stopped",
+        intent: { containerId: CONTAINER, reason: "Deleted.", at: STOPPED_AT },
+      }),
       exited(143),
     );
     assert.strictEqual(plan.row, "stopEnded");
@@ -113,7 +118,7 @@ describe("units/reconciler/Decisions table", () => {
 
   it("stopEnded: a restart the node died in starts on the next pass", () => {
     const plan = decide(
-      rows({ intent: { containerId: CONTAINER, reason: "Restarting." } }),
+      rows({ intent: { containerId: CONTAINER, reason: "Restarting.", at: STOPPED_AT } }),
       exited(143),
     );
     assert.strictEqual(plan.row, "stopEnded");
@@ -732,7 +737,7 @@ describe("units/reconciler/Decisions readiness", () => {
 
 describe("units/reconciler/Decisions judge", () => {
   it("stopEnded, halted: a run alloco stopped by itself is no crash, and the unit stays halted", () => {
-    const intent = { containerId: CONTAINER, reason: "Stopped." };
+    const intent = { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT };
     const halted = rows({ intent, state: "halted", cause: HALTED_CAUSE });
     assert.isNull(decide(halted, runningSeen()).state);
     const ended = decide(halted, exited(143));
@@ -770,7 +775,7 @@ describe("units/reconciler/Supervision", () => {
       action: "none",
     });
     const stop = decide(
-      rows({ intent: { containerId: CONTAINER, reason: "Stopped." } }),
+      rows({ intent: { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT } }),
       runningSeen(),
     );
     assert.deepStrictEqual(Decisions.described(stop), {

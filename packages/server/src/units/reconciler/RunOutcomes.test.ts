@@ -17,6 +17,9 @@ const ENDED = STARTED + 60n * SECOND;
 /** A later run of the same container. */
 const RESTARTED_RUN = ENDED + SECOND;
 
+/** When alloco recorded a stop, in epoch milliseconds: as the run ends. */
+const STOPPED_AT = Number(ENDED / 1_000_000n);
+
 /** Wall clock 3000 s, so the run started 1000 s ago; monotonic clock far from zero. */
 const NOW: Decisions.Now = { wall: 3_000_000, mono: 10_000_000 };
 const MINUTE_MS = 60_000;
@@ -174,7 +177,7 @@ const TABLE: ReadonlyArray<Situation> = [
         wanted: "stopped",
         state: "stopping",
         cause: "Stopped.",
-        intent: { containerId: CONTAINER, reason: "Stopped." },
+        intent: { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT },
       },
       inspect: exited(143),
     },
@@ -182,12 +185,26 @@ const TABLE: ReadonlyArray<Situation> = [
       "planned stop by planned, exit 143, after 60 s | wanted stopped | stopped: Stopped. | 0 in a row, 0 in the window | stopEnded, none, close intent",
   },
   {
+    name: "a crash just before alloco recorded a stop",
+    given: {
+      rows: {
+        wanted: "stopped",
+        state: "stopping",
+        cause: "Stopped.",
+        intent: { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT + 10 },
+      },
+      inspect: exited(1),
+    },
+    expect:
+      "crash by crash, exit 1, after 60 s | wanted stopped | stopped: Stopped. | 1 in a row, 1 in the window, back off 1 s | stopEnded, none, close intent",
+  },
+  {
     name: "a restart alloco asked for, its container exited",
     given: {
       rows: {
         state: "stopping",
         cause: "Restarting.",
-        intent: { containerId: CONTAINER, reason: "Restarting." },
+        intent: { containerId: CONTAINER, reason: "Restarting.", at: STOPPED_AT },
       },
       inspect: exited(143),
     },
@@ -197,7 +214,10 @@ const TABLE: ReadonlyArray<Situation> = [
   {
     name: "a stop alloco asked for, its container still running",
     given: {
-      rows: { wanted: "stopped", intent: { containerId: CONTAINER, reason: "Stopped." } },
+      rows: {
+        wanted: "stopped",
+        intent: { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT },
+      },
       inspect: running(),
     },
     expect:
@@ -210,7 +230,7 @@ const TABLE: ReadonlyArray<Situation> = [
         wanted: "stopped",
         state: "stopping",
         cause: "Deleted.",
-        intent: { containerId: CONTAINER, reason: "Deleted." },
+        intent: { containerId: CONTAINER, reason: "Deleted.", at: STOPPED_AT },
       },
       inspect: null,
     },

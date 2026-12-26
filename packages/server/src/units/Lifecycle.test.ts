@@ -533,6 +533,38 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       }),
   );
 
+  it.effect("records a crash no pass has seen before an operation starts the server again", () =>
+    onNode(function* (scene) {
+      const paper = yield* runningServer(scene, "paper");
+      const operation = yield* holdByOperation(paper.id);
+      yield* Ref.set(scene.hooks.beforeEvent, (event) =>
+        event.action === "die" ? Effect.never : Effect.void,
+      );
+      const container = yield* containerOf(paper.id);
+      yield* (yield* FakeEngineControl).exit(container, { exitCode: 1 });
+      yield* (yield* UnitReconciler).startFor(paper.id, { operationId: operation });
+      yield* expectValue(exactRuns(paper.id), [
+        [1, 0, "crash", 1, 0],
+        [2, 1, null, null, 0],
+      ]);
+    }),
+  );
+
+  it.effect("keeps that a server ran out of memory while alloco stopped it", () =>
+    onNode(function* (scene) {
+      const paper = yield* runningServer(scene, "paper");
+      const container = yield* containerOf(paper.id);
+      const control = yield* FakeEngineControl;
+      yield* control.ignoreStopSignal(container);
+      const stopping = yield* Effect.forkScoped(stopNow(scene.admin, paper.id));
+      yield* unitIs(paper.id, (unit) => unit.state === "stopping");
+      yield* control.exit(container, { exitCode: 137, oomKilled: true });
+      yield* Fiber.join(stopping);
+      yield* expectValue(exactRuns(paper.id), [[1, 0, "planned stop", 137, 1]]);
+      assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
+    }),
+  );
+
   it.effect(
     "counts a run once when recovery overtakes the events of a start that failed after the engine acted",
     () =>

@@ -207,7 +207,11 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
         generation,
         starting: setStarting,
       });
-    }).pipe(Effect.tapError((error) => startFailed(unitId, request, error)));
+    }).pipe(
+      Effect.tapError((error) =>
+        error._tag === "RunEndUnread" ? Effect.void : startFailed(unitId, request, error),
+      ),
+    );
     if (launched._tag === "alreadyRunning") return { _tag: "alreadyRunning" } as const;
     const reserved = admittedRuns.get(unitId);
     admittedRuns.delete(unitId);

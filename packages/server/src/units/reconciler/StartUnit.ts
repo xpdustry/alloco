@@ -276,6 +276,7 @@ export const make = Effect.fn("StartUnit.make")(function* () {
     ) {
       const inputs = yield* readDb.read(ContainerSpec.readInputs(unitId, "applied"));
       yield* StartContainer.requirePrepared(inputs);
+      yield* readDb.read(ReconcileRows.requireEndRead(unitId));
       return { inputs, containerId: applied.appliedContainerId, running: false };
     }
     return yield* container.reconcileSpec(unitId);

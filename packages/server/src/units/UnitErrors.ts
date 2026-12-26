@@ -50,6 +50,15 @@ export class DiskLimitExceeded extends Schema.TaggedError<DiskLimitExceeded>()(
   }
 }
 
+/** The unit's last run is still open though its container ended: a pass must record how first. */
+export class RunEndUnread extends Schema.TaggedError<RunEndUnread>()("RunEndUnread", {
+  unitId: Ids.UnitId,
+}) {
+  override get message() {
+    return `How the last run of ${this.unitId} ended is not recorded yet.`;
+  }
+}
+
 /** The engine is back, but alloco has not finished recording its volumes again. */
 export class EngineRecovering extends Schema.TaggedError<EngineRecovering>()(
   "EngineRecovering",

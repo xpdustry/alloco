@@ -98,8 +98,12 @@ export interface Rows {
   readonly lastRun: ClosedRun | null;
   /** The highest run generation the unit has reached. */
   readonly generation: number;
-  /** A stop alloco recorded but has not finished yet. */
-  readonly intent: { readonly containerId: string; readonly reason: string } | null;
+  /** A stop of the open run that alloco recorded, `at` epoch milliseconds, but has not finished yet. */
+  readonly intent: {
+    readonly containerId: string;
+    readonly reason: string;
+    readonly at: number;
+  } | null;
   /** An operation holds the unit, so only that operation may start, stop or unpause it. */
   readonly held: boolean;
   /** How the applied process's runs are checked: what a running or a reused container runs. */
@@ -161,6 +165,8 @@ export interface Closing {
   /** Epoch milliseconds. */
   readonly exitedAt: number;
   readonly exitCode: number | null;
+  /** The kernel killed a process of this run for memory, whatever ended the run. */
+  readonly oomKilled: boolean;
   readonly cause: RunCause;
   readonly rule: Rule;
 }
@@ -256,12 +262,16 @@ const LATE_PROBE_MS = 30_000;
 
 const millisOf = (nanos: bigint) => Number(nanos / 1_000_000n);
 
-type Verdict = Pick<Closing, "rule" | "cause" | "exitedAt" | "exitCode">;
+type Verdict = Pick<Closing, "rule" | "cause" | "exitedAt" | "exitCode" | "oomKilled">;
 
 /**
  * Decides why a run ended, once its container no longer runs it. containerd keeps an ended task
  * until the container's next start, so how it ended is there to read whenever a pass comes. It is
  * lost when the host or containerd restarts, or when someone else deletes the task or the container.
+ *
+ * A run that ended before its stop was recorded ended by itself. Both times are this host's wall
+ * clock. If it steps back during a stop by more than the stop has taken, the stop reads as a crash.
+ * If it steps back between a crash and the stop, the crash reads as planned.
  */
 const judge = (
   run: OpenRun,
@@ -279,8 +289,12 @@ const judge = (
     cause,
     exitedAt: Math.max(run.startedAt, endedBy === null ? now.wall : millisOf(endedBy)),
     exitCode: finishedAt === null ? null : (ended?.exitCode ?? null),
+    oomKilled: ended?.oomKilled ?? false,
   });
-  if (intent?.containerId === run.containerId) return verdict("planned", "planned stop");
+  const byItself = finishedAt !== null && intent !== null && millisOf(finishedAt) < intent.at;
+  if (intent?.containerId === run.containerId && !byItself) {
+    return verdict("planned", "planned stop");
+  }
   if (ended === null) return verdict("lost", "unknown");
   if (ended.rebooted) return verdict("engineRestart", "engine restart");
   if (finishedAt === null) return verdict("lost", "unknown");
@@ -452,9 +466,16 @@ const recoveredReadyBy = (pass: Pass, run: OpenRun) =>
 const changed = (rows: Rows, state: Events.UnitState, cause: string | null) =>
   state === rows.state && cause === rows.cause ? null : { state, cause };
 
-/** A halted unit whose container alloco stops stays halted. */
-const stoppingAs = (rows: Rows, state: "stopping" | "stopped", reason: string) =>
-  rows.state === "halted" ? null : changed(rows, state, reason);
+/**
+ * A halted unit whose container alloco stops stays halted. One wanted running whose last crash came
+ * just before the stop halts too.
+ */
+const stoppingAs = ({ rows, after }: Pass, state: "stopping" | "stopped", reason: string) => {
+  if (rows.state === "halted") return null;
+  return rows.wanted === "running" && after.state === "halted"
+    ? changed(rows, after.state, after.cause)
+    : changed(rows, state, reason);
+};
 
 /**
  * Stops a container alloco did not start, rate-limited so an outside restart loop cannot make
@@ -542,7 +563,7 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
     pass.rows.intent === null || pass.running === null
       ? null
       : plan(pass, "stopIntent", {
-          state: stoppingAs(pass.rows, "stopping", pass.rows.intent.reason),
+          state: stoppingAs(pass, "stopping", pass.rows.intent.reason),
           action: pass.rows.held
             ? NOTHING
             : { _tag: "stop", containerId: pass.running.containerId },
@@ -553,7 +574,7 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
     pass.rows.intent === null
       ? null
       : plan(pass, "stopEnded", {
-          state: stoppingAs(pass.rows, "stopped", pass.rows.intent.reason),
+          state: stoppingAs(pass, "stopped", pass.rows.intent.reason),
           closeIntent: true,
           wakeAt: pass.rows.wanted === "running" ? pass.now.mono : null,
         }),

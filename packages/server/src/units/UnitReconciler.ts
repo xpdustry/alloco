@@ -41,7 +41,7 @@ interface Holder {
   readonly operationId: Ids.OperationId | null;
 }
 
-type StartOutcome =
+export type StartOutcome =
   | { readonly _tag: "started"; readonly runId: Ids.RunId; readonly containerId: string }
   | { readonly _tag: "alreadyRunning" };
 

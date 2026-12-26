@@ -80,7 +80,12 @@ const initial = function* (readiness: Decisions.Readiness): Generator<State> {
     Arr.Do,
     Arr.bind("wanted", () => ["stopped", "running"] as const),
     Arr.bind("held", () => [false, true]),
-    Arr.bind("intent", () => [null, { containerId: live.containerId, reason: "Stop" }]),
+    Arr.bind("intent", () => [
+      null,
+      { containerId: live.containerId, reason: "Stop", at: now },
+      // The run ended a moment before this stop was recorded.
+      { containerId: live.containerId, reason: "Stop", at: now + 1 },
+    ]),
     Arr.bind("configPending", () => [false, true]),
     Arr.bind("waiting", () => blockers),
     Arr.bind("streak", () => [0, 1, 2]),
@@ -207,7 +212,7 @@ const checkPaused = ({ rows, seen, at, memory, resumedAt }: State, plan: Decisio
 };
 
 const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
-  const { action, close } = plan;
+  const { action } = plan;
   const running = seen?.running === true;
   if (rows.held)
     assert.ok(action._tag === "none" || action._tag === "probe", "operation owns power");
@@ -215,13 +220,6 @@ const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
   if (rows.intent !== null) {
     assert.strictEqual(plan.closeIntent, !running);
     if (running && !rows.held) assert.strictEqual(action._tag, "stop");
-    if (close !== null) {
-      assert.strictEqual(
-        close.cause === "planned stop",
-        rows.intent.containerId === close.containerId,
-        "a stop belongs to its container",
-      );
-    }
   } else assert.isFalse(plan.closeIntent);
   if (action._tag === "unpause" || action._tag === "stop") {
     assert.ok(running && action.containerId === seen.containerId);
@@ -282,7 +280,9 @@ const checkCause = ({ rows, seen }: State, plan: Decisions.Plan) => {
   if (close === null) return;
   const same = seen?.containerId === close.containerId ? seen : null;
   const shown = same !== null && same.startedAt === rows.openRun?.engineStartedAt ? same : null;
-  if (rows.intent?.containerId === close.containerId) {
+  const endedAt = shown?.finishedAt ?? null;
+  const byItself = endedAt !== null && rows.intent !== null && endedAt < nanos(rows.intent.at);
+  if (rows.intent?.containerId === close.containerId && !byItself) {
     assert.strictEqual(close.cause, "planned stop");
   } else if (shown === null) assert.strictEqual(close.cause, "unknown");
   else if (shown.rebooted) assert.strictEqual(close.cause, "engine restart");
@@ -311,7 +311,7 @@ const checkBackoff = ({ rows, memory, at }: State, plan: Decisions.Plan) => {
           Supervision.POLICY.backoffBaseMs * 2 ** (count - 1),
         );
       assert.strictEqual(plan.memory.due, due);
-      if (!rows.held) assert.strictEqual(plan.wakeAt, due);
+      if (!rows.held) assert.strictEqual(plan.wakeAt, rows.intent === null ? due : at);
     }
   }
   if (rows.state === "halted" && rows.wanted === "running")
@@ -384,7 +384,7 @@ const resumed = (state: State, pausedAt: number): State => {
 /** `ReconcileRows.record` keeps the intent before the engine is asked. */
 const stopped = (state: State, containerId: string) => {
   const { rows } = state;
-  const intent = rows.intent ?? { containerId, reason: "Stopped." };
+  const intent = rows.intent ?? { containerId, reason: "Stopped.", at: state.at };
   return exited(rows.openRun === null ? state : { ...state, rows: { ...rows, intent } }, "stop");
 };
 
