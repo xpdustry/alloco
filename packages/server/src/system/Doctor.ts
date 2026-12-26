@@ -151,20 +151,23 @@ const volumeState = Effect.fn("Doctor.volumeState")(function* (
 
 const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) {
   return yield* UpdateRecord.read(dataDir).pipe(
-    Effect.map((found) => {
-      const record = Option.getOrNull(found);
-      const problems: ReadonlyArray<Problem> =
-        record !== null && !UpdateRecord.isFinal(record.stage)
-          ? [
-              {
-                code: "update-unfinished",
-                what: `update ${record.updateId} stopped while ${record.stage}`,
-                fix: "resume it: `alloco update resume`",
-              },
-            ]
-          : [];
-      return { record, problems };
-    }),
+    Effect.flatMap(
+      Effect.fnUntraced(function* (found) {
+        const record = Option.getOrNull(found);
+        const isSettled = record === null || (yield* UpdateRecord.isSettled(dataDir, record));
+        const problems: ReadonlyArray<Problem> =
+          record !== null && !isSettled
+            ? [
+                {
+                  code: "update-unfinished",
+                  what: `update ${record.updateId} stopped while ${record.stage}`,
+                  fix: "resume it: `alloco update resume`",
+                },
+              ]
+            : [];
+        return { record, problems };
+      }),
+    ),
     Effect.catch((error) =>
       Effect.succeed({
         record: null,

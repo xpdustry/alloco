@@ -296,7 +296,7 @@ const settlingResponse = (kind: Settling) =>
       detail:
         kind === "unreadable"
           ? `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`
-          : `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment.`,
+          : `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment. If it does not finish, run \`alloco update resume\` on the host.`,
     },
     {
       status: 503,

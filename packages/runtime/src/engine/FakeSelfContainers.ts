@@ -62,7 +62,9 @@ interface Shape {
   readonly addGateway: (name: string) => void;
   readonly all: () => ReadonlyArray<FakeSelfContainer>;
   readonly byName: (name: string) => FakeSelfContainer | undefined;
-  readonly onStart: (hook: (container: FakeSelfContainer) => Effect.Effect<void>) => void;
+  readonly onStart: (
+    hook: (container: FakeSelfContainer) => Effect.Effect<void, EngineFailure>,
+  ) => void;
   readonly onCall: (
     hook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure>,
   ) => void;
@@ -83,7 +85,8 @@ const make = Effect.sync(() => {
   const gateways: Array<string> = [];
   const imageOf = (image: FakeImage): ImageFound => ({ ...image, labels: image.labels ?? {} });
   const log: Array<string> = [];
-  let startHook: (container: FakeSelfContainer) => Effect.Effect<void> = () => Effect.void;
+  let startHook: (container: FakeSelfContainer) => Effect.Effect<void, EngineFailure> = () =>
+    Effect.void;
   let callHook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure> = () =>
     Effect.void;
   const hooked = <A>(
