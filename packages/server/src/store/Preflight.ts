@@ -152,11 +152,12 @@ export const vet = Effect.fn("Preflight.vet")(function* (options: {
   /** Verifies `keyFile` against the DB fingerprint when provided. */
   readonly keyFile?: string | undefined;
 }) {
-  const torn = yield* checkHeader(options.file).pipe(Effect.orElseSucceed(() => Option.none()));
-  if (Option.isSome(torn)) return { inspection: null, problems: [torn.value] };
   const inspection = yield* inspect(options.file, options.depth);
   const problems: Array<Problem> = [];
   if (!isSound(inspection)) {
+    // A checkpoint writes page one before the tail. Only SQLite sees the pages still in the WAL.
+    const torn = yield* checkHeader(options.file).pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isSome(torn)) return { inspection: null, problems: [torn.value] };
     problems.push({
       code: "database-corrupt",
       what: `the database fails SQLite's ${options.depth === "full" ? "integrity" : "quick"} check: ${inspection.integrity.slice(0, 3).join("; ")}`,

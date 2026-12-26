@@ -140,6 +140,31 @@ describe("store preflight", () => {
       }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
+  it.effect("boots with a checkpoint interrupted after SQLite wrote the new page count", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir } = yield* seeded;
+      const file = TestStore.databaseFile(dataDir);
+      const before = NodeFS.statSync(file).size;
+      const db = new BunSqlite.Database(file);
+      const wal = yield* Effect.sync(() => {
+        db.exec("PRAGMA wal_autocheckpoint = 0");
+        db.exec("CREATE TABLE payload AS SELECT zeroblob(65536) AS data");
+        return NodeFS.readFileSync(`${file}-wal`);
+      }).pipe(Effect.ensuring(Effect.sync(() => db.close())));
+      // The last close checkpointed every page. Leave the new header but the tail only in the WAL.
+      NodeFS.truncateSync(file, before);
+      NodeFS.writeFileSync(`${file}-wal`, wal, { mode: 0o600 });
+      const doctor = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.deepStrictEqual(doctor.problems, []);
+      const rows = yield* TestStore.boot(TestStore.layer(dataDir))(
+        ReadDb.use((db) =>
+          db.read(ReadSql.use((sql) => sql`SELECT length(data) AS n FROM payload`)),
+        ),
+      );
+      assert.deepStrictEqual(rows, [{ n: 65536 }]);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
   it.effect("finds a sound directory sound, at boot and in doctor", () =>
     Effect.gen(function* () {
       const { dataDir, backupsDir } = yield* seeded;
