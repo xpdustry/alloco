@@ -54,7 +54,7 @@ export class DeleteUnit extends UiHttpApi.CommandService<DeleteUnit>()("panel/De
   endpoint: "deleteUnit",
   args: { ...UnitRef, name: Schema.String },
   request: unitRequest,
-  invalidates: ({ projectId }) => [ListUnits.entry({ params: { projectId } })],
+  invalidates: entriesOf,
 }) {
   static readonly layerLasting = lasting(DeleteUnit, ({ name }) => ({
     done: `${name} deleted`,
