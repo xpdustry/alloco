@@ -1,21 +1,17 @@
-import { envLines } from "@alloco/runtime/engine/ContainerPolicy.ts";
 /**
- * Every root name starting `.alloco-` is alloco's own (an extraction's staging and journal, the
+ * Every root name starting `.alloco-` is alloco's own (an extraction's staging, the
  * temporaries writes fill, the folders a clear flattens into): no Files route may make, replace,
  * move or remove one, since every job on the volume sweeps what it finds there. Each job is
- * handed what it must leave alone and its volume's journal key, read when it runs.
+ * handed what it must leave alone, read when it runs.
  */
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
-import { JOURNAL_KEY_ENV } from "@alloco/runtime/worker/AllocoWorker.ts";
 import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
-import * as TestAccess from "#access/TestAccess.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import { KeyRing } from "#store/KeyRing.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -60,12 +56,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
             encoder.encode("x"),
           ),
           "make a flattening folder": files.mkdir(admin, unit, "/data/.alloco-flat-1"),
-          "rename onto a journal": files.rename(
-            admin,
-            unit,
-            "/data/a",
-            "/data/.alloco-extract-op.journal",
-          ),
+          "rename onto a merge": files.rename(admin, unit, "/data/a", "/data/.alloco-merge-op"),
           "rename a temporary away": files.rename(admin, unit, "/data/.alloco-1.tmp", "/data/b"),
           "remove a staging": files.remove(admin, unit, "/data/.alloco-extract-op"),
           "extract into a staging": files.extractArchive(
@@ -96,12 +87,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
             "/data/x.tar",
             true,
           ),
-          "upload a journal": files.createUpload(
-            admin,
-            unit,
-            "/data/.alloco-extract-op.journal",
-            1,
-          ),
+          "upload into a merge": files.createUpload(admin, unit, "/data/.alloco-merge-op", 1),
         };
         const seen = yield* Effect.forEach(
           Object.entries(routes),
@@ -128,7 +114,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
     ),
   );
 
-  it.effect("hands each job its volume's key and every path alloco manages or must remove", () =>
+  it.effect("hands each job every path alloco manages or must remove", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
         const files = yield* TestFiles.settling;
@@ -151,8 +137,6 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
         yield* files.remove(admin, unit, "/data/b");
         yield* files.compressArchive(admin, unit, ["/data/cfg"], "/data/cfg.tar", true);
         yield* files.extractArchive(admin, unit, "/data/cfg.tar", "/data", true);
-        const keyRing = yield* KeyRing;
-        const key = yield* keyRing.hmac("merge-journal", volume.id);
         const created = yield* engine.created;
         const jobs = yield* Effect.forEach(
           Arr.drop(created, before),
@@ -163,23 +147,14 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
                 typeof input === "object" && input !== null && "exclude" in input
                   ? input.exclude
                   : undefined,
-              key: Arr.findFirst(envLines(resolved.process), (line) =>
-                line.startsWith(`${JOURNAL_KEY_ENV}=`),
-              ),
             })),
           { concurrency: 1 },
         );
-        const each = { exclude: ["cfg/server.properties"], key: `${JOURNAL_KEY_ENV}=${key}` };
+        const each = { exclude: ["cfg/server.properties"] };
         assert.deepStrictEqual(
-          Arr.map(jobs, (seen) => ({
-            ...seen,
-            key: seen.key._tag === "Some" ? seen.key.value : "",
-          })),
+          jobs,
           Arr.map(["rename", "remove", "compress", "extract"], (job) => ({ job, ...each })),
         );
-        assert.match(key, /^[0-9a-f]{64}$/u);
-        const rows = yield* TestAccess.select`SELECT input_json FROM operation`;
-        assert.notInclude(Arr.join(Arr.map(rows.flat(), String), "\n"), key, "never stored");
       }),
     ),
   );

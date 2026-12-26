@@ -1,9 +1,8 @@
 import { Ids } from "@alloco/contract";
+import { explore } from "@alloco/contract/TestStateSpace.ts";
 import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 
 import { HALTED_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
@@ -388,61 +387,35 @@ const wake = (next: State, plan: Decisions.Plan): State[] => {
   return [];
 };
 
-const keyOf = Schema.encodeResult(
-  Schema.fromJsonString(Schema.Unknown, {
-    replacer: (_, value) => (typeof value === "bigint" ? String(value) : value),
-  }),
-);
+const decided = ({ rows, seen, memory, at }: State) =>
+  Decisions.decide(rows, seen, engine, memory, { mono: at, wall: at });
 
-const explore = (kind: Decisions.Readiness["kind"]) => {
-  const queue = new Map<string, { state: State; trace: string[]; edges: string[] }>();
-  const add = (state: State, trace: string[]) => {
-    const key = Result.getOrThrow(keyOf(state));
-    if (!queue.has(key)) queue.set(key, { state, trace, edges: [] });
-    return key;
-  };
-  for (const state of initial({ kind, intervalMs: 10, timeoutMs: 20 })) add(state, []);
-  for (const node of queue.values()) {
-    const { state, trace } = node;
-    const { rows, seen, memory, at } = state;
-    const plan = Decisions.decide(rows, seen, engine, memory, { mono: at, wall: at });
-    const step = `${at} ${rows.wanted}/${rows.state} held=${rows.held} intent=${rows.intent?.containerId ?? "-"} seen=${seen?.containerId ?? "-"}:${seen === null ? "missing" : seen.paused ? "paused" : seen.running ? "running" : seen.exitCode} open=${rows.openRun?.containerId ?? "-"} crashes=${memory.streak} -> ${plan.row}/${plan.action._tag}`;
-    const path = [...trace, step];
-    try {
-      assert.ok(path.length <= 48, "did not converge within 48 passes");
-      checkRun(state, plan);
-      checkPower(state, plan);
-      checkStart(state, plan);
-      checkCause(state, plan);
-      checkBackoff(state, plan);
-      for (const successor of advance(state, plan)) node.edges.push(add(successor, path));
-    } catch (cause) {
-      throw new Error(
-        `${kind} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag}\n${path.join("\n")}`,
-        { cause },
-      );
-    }
-  }
-  const settled = new Set<string>();
-  const visiting = new Set<string>();
-  const visit = (key: string) => {
-    if (settled.has(key)) return;
-    const node = queue.get(key);
-    assert.isDefined(node);
-    if (visiting.has(key)) assert.fail(`livelock after ${node.trace.join("\n")}`);
-    visiting.add(key);
-    for (const edge of node.edges) visit(edge);
-    visiting.delete(key);
-    settled.add(key);
-  };
-  for (const key of queue.keys()) visit(key);
-  return settled.size;
+const describe = (state: State) => {
+  const { rows, seen, memory, at } = state;
+  const plan = decided(state);
+  return `${at} ${rows.readiness.kind} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag} ${rows.wanted}/${rows.state} held=${rows.held} intent=${rows.intent?.containerId ?? "-"} seen=${seen?.containerId ?? "-"}:${seen === null ? "missing" : seen.paused ? "paused" : seen.running ? "running" : seen.exitCode} open=${rows.openRun?.containerId ?? "-"} crashes=${memory.streak} -> ${plan.row}/${plan.action._tag}`;
+};
+
+const next = (state: State) => {
+  const plan = decided(state);
+  checkRun(state, plan);
+  checkPower(state, plan);
+  checkStart(state, plan);
+  checkCause(state, plan);
+  checkBackoff(state, plan);
+  return advance(state, plan);
 };
 
 it("exhausts reconciler passes through release, readiness, crash backoff and halt", () => {
   let states = 0;
   for (const kind of ["running", "docker", "probe"] as const) {
-    states += explore(kind);
+    states += explore({
+      initial: initial({ kind, intervalMs: 10, timeoutMs: 20 }),
+      next,
+      describe,
+      maxDepth: 48,
+      acyclic: true,
+    });
   }
   assert.isAtLeast(states, 40_000);
 });

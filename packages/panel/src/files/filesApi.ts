@@ -99,7 +99,8 @@ const readTextFile = ({ files }: FilesClient["Service"], unitId: Ids.UnitId, pat
   );
 
 export class ReadFile extends Query.Service<ReadFile>()("panel/ReadFile", {
-  args: FileRef,
+  /** A round reads the file anew, where the round before may still be on its way. */
+  args: { ...FileRef, round: Schema.Finite },
   success: FileRead,
   error: FileProblem,
   staleTime: 0,

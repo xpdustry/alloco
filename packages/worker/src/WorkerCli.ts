@@ -14,7 +14,6 @@ import {
   EXIT_FAILED,
   EXIT_REFUSED,
   type FailureResult,
-  JOURNAL_KEY_ENV,
   type OkPayload,
   PROGRESS_PREFIX,
   RESULT_PREFIX,
@@ -112,20 +111,9 @@ const unreadable = Result.getOrThrowWith(
   (error: Schema.SchemaError) => new Error(`the job is unreadable: ${error.message}`),
 );
 
-const KEY_HEX = /^[0-9a-f]{64}$/u;
-
-const keyOf = (env: Env) => {
-  const hex = env[JOURNAL_KEY_ENV] ?? "";
-  if (!KEY_HEX.test(hex)) throw new Error(`the job needs ${JOURNAL_KEY_ENV}: 32 bytes as hex`);
-  return Buffer.from(hex, "hex");
-};
-
-export type Env = Readonly<Record<string, string | undefined>>;
-
 const runJob = (
   job: JobName,
   json: string,
-  env: Env,
   output: Output,
   stop: AbortSignal | undefined,
 ): Promise<OkPayload> => {
@@ -141,23 +129,19 @@ const runJob = (
     case "seed":
       return decoders.seed(json).pipe(unreadable, seed);
     case "extract":
-      return decoders.extract(json).pipe(unreadable, (input) => extract(input, keyOf(env)));
+      return decoders.extract(json).pipe(unreadable, (input) => extract(input));
     case "compress":
       return decoders
         .compress(json)
         .pipe(unreadable, (input) =>
-          compress(input, keyOf(env), stop, (progress) =>
+          compress(input, stop, (progress) =>
             output.stderr(`${PROGRESS_PREFIX}${JSON.stringify(progress)}\n`),
           ),
         );
     case "rename":
-      return decoders
-        .rename(json)
-        .pipe(unreadable, (input) => Promise.resolve(rename(input, keyOf(env))));
+      return decoders.rename(json).pipe(unreadable, (input) => Promise.resolve(rename(input)));
     case "remove":
-      return decoders
-        .remove(json)
-        .pipe(unreadable, (input) => Promise.resolve(remove(input, keyOf(env))));
+      return decoders.remove(json).pipe(unreadable, (input) => Promise.resolve(remove(input)));
     case "resolve-user":
       return decoders["resolve-user"](json).pipe(unreadable, (input) =>
         Promise.resolve({ user: resolveUser(input) }),
@@ -173,7 +157,6 @@ const USAGE =
 export const run = async (
   args: ReadonlyArray<string>,
   output: Output,
-  env: Env,
   stop?: AbortSignal,
 ): Promise<number> => {
   const [job, ...rest] = args;
@@ -192,7 +175,7 @@ export const run = async (
     const [json] = rest;
     if (json === undefined || rest.length !== 1)
       throw new Error("usage: alloco-worker <job> <json>");
-    return finish(await runJob(job, json, env, output, stop));
+    return finish(await runJob(job, json, output, stop));
   } catch (error) {
     const [verdict, code] = verdictOf(error);
     result(output, verdict);

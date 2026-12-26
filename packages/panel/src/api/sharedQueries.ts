@@ -329,6 +329,7 @@ export class ListRecipeRevisions extends Query.InfiniteService<ListRecipeRevisio
             shape: "partition",
             group: ListRecipeRevisions.key,
             topics: ["recipe"],
+            asked: [recipeId],
             ids: ({ revisions }) => [recipeId, ...idsOf(revisions)],
             cursor: ({ cursor }) => cursor,
             key: `${ListRecipeRevisions.key}/${recipeId}/${Option.getOrElse(before, () => "")}`,

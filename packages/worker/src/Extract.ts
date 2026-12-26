@@ -1,6 +1,6 @@
 /**
  * Unpacks tar (plain/gzip/bzip2/xz/zstd) or zip archives for Files into a root-level staging
- * directory, then merges into the destination all-or-nothing using `MergeJournal`.
+ * directory, then merges into the destination all-or-nothing, unless its process is killed.
  */
 import * as NodeFS from "node:fs";
 import * as NodeProcess from "node:process";
@@ -18,9 +18,17 @@ import {
   STAGED_DIR,
   STICKY,
 } from "./FileModeBits.ts";
-import { EXTRACT_PREFIX, inReserved, isReserved, sweep, unrestoredOf } from "./Leftovers.ts";
-import * as MergeJournal from "./MergeJournal.ts";
-import { flagsOf, type Move } from "./MergeJournal.ts";
+import {
+  EXTRACT_PREFIX,
+  inReserved,
+  isReserved,
+  mergingOf,
+  type Rename,
+  setAside,
+  sweep,
+  UNRESTORED_PREFIX,
+} from "./Leftovers.ts";
+import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
 import { type Contents, fdPath, join, openRegular, Root, Writer } from "./SafeDirectoryTree.ts";
 import { readTar, unreadable } from "./Tar.ts";
 import type { ExtractJob } from "./WorkerJobs.ts";
@@ -155,7 +163,7 @@ export const readZip = async (fd: number, take: Land) => {
   }
 };
 
-export const extract = async (job: ExtractJob, key: Buffer) => {
+export const extract = async (job: ExtractJob) => {
   if (!job.staging.startsWith(EXTRACT_PREFIX) || job.staging.includes("/")) {
     throw new Error(`the job needs a staging name starting with ${EXTRACT_PREFIX}`);
   }
@@ -168,7 +176,7 @@ export const extract = async (job: ExtractJob, key: Buffer) => {
     throw new Refused("this destination is reserved for alloco. Choose another folder.");
   const root = Root.open(job.volume);
   try {
-    sweep(root, { key, keep: job.exclude });
+    sweep(root, job.exclude);
     let fd: number | undefined;
     try {
       fd = openRegular(root, archive);
@@ -177,7 +185,7 @@ export const extract = async (job: ExtractJob, key: Buffer) => {
     }
     if (fd === undefined) throw new Refused("the archive is not a regular file");
     try {
-      return await unpack(root, fd, into, job, key);
+      return await unpack(root, fd, into, job);
     } finally {
       NodeFS.closeSync(fd);
     }
@@ -186,7 +194,7 @@ export const extract = async (job: ExtractJob, key: Buffer) => {
   }
 };
 
-const unpack = async (root: Root, fd: number, into: string, job: ExtractJob, key: Buffer) => {
+const unpack = async (root: Root, fd: number, into: string, job: ExtractJob) => {
   const target = root.lstatIfAny(into);
   if (target === undefined || (Number(target.mode) & S_IFMT) !== S_IFDIR) {
     throw new Refused("the destination is not a directory");
@@ -225,7 +233,7 @@ const unpack = async (root: Root, fd: number, into: string, job: ExtractJob, key
     if (footprint.entries === 0) throw new Refused("the archive is empty");
     writer.finish();
     leaveAlone(root, job.staging, into, job.exclude);
-    const merged = mergeInto(root, job.staging, into, { replace: job.replace, key });
+    const merged = mergeInto(root, job.staging, into, { replace: job.replace });
     if (merged !== undefined) {
       keepStaging = merged.kept;
       throw merged.error;
@@ -262,6 +270,13 @@ const writable = (root: Root, dir: string) => {
 };
 
 const isDir = (stat: NodeFS.BigIntStats) => (Number(stat.mode) & S_IFMT) === S_IFDIR;
+
+interface Move {
+  readonly child: string;
+  readonly swap: boolean;
+}
+
+const flagsOf = (move: Move) => (move.swap ? RENAME_EXCHANGE : RENAME_NOREPLACE);
 
 // Pre-check directory/non-directory conflicts and sticky-bit ownership before moving anything.
 const planMerge = (root: Root, staging: string, into: string): ReadonlyArray<Move> => {
@@ -323,10 +338,48 @@ export interface Stopped {
 interface Merge {
   readonly root: Root;
   readonly staging: string;
+  /** `staging` under the name it has during the merge. */
+  readonly merging: string;
   readonly into: string;
   readonly replace: boolean;
-  readonly rename: MergeJournal.Rename;
+  readonly rename: Rename;
 }
+
+const syncRoot = (root: Root) => {
+  const fd = NodeFS.openSync(fdPath(root.fd), NodeFS.constants.O_RDONLY);
+  try {
+    durable.sync(fd);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+};
+
+export const durable = { sync: (fd: number) => NodeFS.fsyncSync(fd) };
+
+/** Gives the staging back its first name once it holds no original anyone needs. */
+const release = ({ root, staging, merging, rename }: Merge) => {
+  if (merging === staging) return;
+  try {
+    rename(merging, staging, RENAME_NOREPLACE);
+  } catch {
+    root.removeAll(merging);
+  }
+};
+
+/** Moves every done move back, last first. Returns those that failed. */
+const undo = ({ merging, into, rename }: Merge, done: ReadonlyArray<Move>) => {
+  const stuck: Array<string> = [];
+  let keepsOriginals = false;
+  for (const move of done.toReversed()) {
+    try {
+      rename(join(into, move.child), join(merging, move.child), flagsOf(move));
+    } catch (error) {
+      stuck.push(`${move.child} (${reasonOf(error)})`);
+      keepsOriginals ||= move.swap;
+    }
+  }
+  return { stuck, keepsOriginals };
+};
 
 const stoppedAt = (
   merge: Merge,
@@ -334,11 +387,11 @@ const stoppedAt = (
   move: Move,
   error: unknown,
 ): Stopped => {
-  const { root, staging, into, rename } = merge;
-  const stuck = MergeJournal.undo(root, staging, into, done, rename);
+  const { root, staging, merging, into, rename } = merge;
+  const { stuck, keepsOriginals } = undo(merge, done);
   const why = `${move.child}: ${reasonOf(error)}`;
   if (stuck.length === 0) {
-    MergeJournal.end(root, staging);
+    release(merge);
     if (isNoSpace(error)) return { kept: false, error: diskFullOf(move.child, error) };
     if (!merge.replace && isExists(error)) {
       return { kept: false, error: alreadyThere(into, replacing(root, staging, into)) };
@@ -350,12 +403,20 @@ const stoppedAt = (
       ),
     };
   }
-  let where = `${staging}. The next job on this volume will try to restore them`;
+  if (!keepsOriginals) {
+    release(merge);
+    return {
+      kept: false,
+      error: new Error(
+        `${why}: extraction failed and could not take back ${stuck.join(", ")}. Existing items are as they were`,
+      ),
+    };
+  }
+  let where = `${merging}. The next file change on this volume moves them to a folder whose name starts with ${UNRESTORED_PREFIX}`;
   try {
-    where = MergeJournal.keepAside(staging, unrestoredOf(staging), rename);
-    MergeJournal.end(root, staging);
+    where = setAside(merging, rename);
   } catch {
-    // The failure below says where it is; the journal stays for the next job.
+    // The next job's sweep moves the folder; the first failure is what this job reports.
   }
   return {
     kept: true,
@@ -366,45 +427,50 @@ const stoppedAt = (
 };
 
 /**
- * Journals the move plan, then merges `staging` into `into` all-or-nothing. On failure after any
- * move, rolls back moved/swapped entries (renaming `staging` aside via `keepAside` if rollback
- * itself fails). Without `replace`, rejects any conflict before writing the journal.
+ * Merges `staging` into `into` all-or-nothing: a failure moves everything back. A merge that
+ * replaces something first renames `staging`, durably, to the name that says it may hold originals,
+ * so whatever kills it, no sweep deletes them. Without `replace`, any conflict is refused first.
  */
 export const mergeInto = (
   root: Root,
   staging: string,
   into: string,
-  options: {
-    readonly replace: boolean;
-    readonly key: Buffer;
-    readonly rename?: MergeJournal.Rename;
-  },
+  options: { readonly replace: boolean; readonly rename?: Rename },
 ): Stopped | undefined => {
+  const moves = planMerge(root, staging, into);
+  const swaps = moves.filter((move) => move.swap).length;
+  if (!options.replace && swaps > 0) return { kept: false, error: alreadyThere(into, swaps) };
   const merge: Merge = {
     root,
     staging,
+    merging: swaps > 0 ? mergingOf(staging) : staging,
     into,
     replace: options.replace,
     rename: options.rename ?? ((from, to, flags) => root.rename(from, to, flags)),
   };
-  const moves = planMerge(root, staging, into);
-  const swaps = moves.filter((move) => move.swap).length;
-  if (!options.replace && swaps > 0) return { kept: false, error: alreadyThere(into, swaps) };
-  try {
-    MergeJournal.begin(root, staging, into, moves, options.key);
-  } catch (error) {
-    // Nothing moved: a volume too full for even the journal refuses the whole archive.
-    return { kept: false, error: isNoSpace(error) ? diskFullOf(staging, error) : error };
+  const { merging } = merge;
+  if (merging !== staging) {
+    try {
+      merge.rename(staging, merging, RENAME_NOREPLACE);
+    } catch (error) {
+      return { kept: false, error: diskFullOf(merging, error) };
+    }
+    try {
+      syncRoot(root);
+    } catch (error) {
+      release(merge);
+      return { kept: false, error: diskFullOf(merging, error) };
+    }
   }
   const done: Array<Move> = [];
   for (const move of moves) {
     try {
-      merge.rename(join(staging, move.child), join(into, move.child), flagsOf(move));
+      merge.rename(join(merging, move.child), join(into, move.child), flagsOf(move));
       done.push(move);
     } catch (error) {
       return stoppedAt(merge, done, move, error);
     }
   }
-  MergeJournal.end(root, staging);
+  release(merge);
   return undefined;
 };

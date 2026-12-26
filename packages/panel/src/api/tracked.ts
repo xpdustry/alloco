@@ -17,6 +17,12 @@ const ordered = (value: unknown): unknown => {
   return Object.fromEntries(fields.map(([name, each]) => [name, ordered(each)]));
 };
 
+export const stringsIn = (value: unknown): ReadonlyArray<string> => {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringsIn);
+  return isRecord(value) ? Object.values(value).flatMap(stringsIn) : [];
+};
+
 const identityOf = (query: string, args: unknown) =>
   spell(ordered(args)).pipe(
     Effect.map((spelt) => query + spelt),
@@ -33,7 +39,7 @@ export const tracked = <
   Error extends Schema.Top,
 >(
   query: Query.Service<Self, Name, Args, Success, Error>,
-  reads: Omit<Reads, "group"> & {
+  reads: Omit<Reads, "group" | "asked"> & {
     readonly ids: (snapshot: Success["Type"], args: Args["Type"]) => ReadonlyArray<string>;
     readonly cursor: (snapshot: Success["Type"]) => string | null;
   },
@@ -48,6 +54,7 @@ export const tracked = <
           {
             ...reads,
             group: query.key,
+            asked: stringsIn(args),
             ids: (snapshot: Success["Type"]) => reads.ids(snapshot, args),
             key,
             target: query.entry(args),

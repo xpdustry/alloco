@@ -62,9 +62,9 @@ const claim = Effect.gen(function* () {
 });
 
 const look = Effect.gen(function* () {
-  const running = yield* CliRelease.Running;
-  if (Option.isNone(running) || !(yield* Interactive)) return;
+  if (!(yield* Interactive)) return;
   if ((yield* isSet("ALLOCO_NO_UPDATE_CHECK")) || (yield* isSet("CI"))) return;
+  yield* CliRelease.standalone;
   if (!(yield* claim)) return;
   const latest = yield* CliRelease.latestVersion.pipe(Effect.timeout(PATIENCE));
   if ((Releases.compareVersions(latest, VERSION) ?? 0) <= 0) return;

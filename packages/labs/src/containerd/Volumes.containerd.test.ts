@@ -250,7 +250,6 @@ layer(Lab.platform, { excludeTestServices: true })(
             {
               image,
               mounts: [{ source: volume, target: "/v" }],
-              env: { [AllocoWorker.JOURNAL_KEY_ENV]: "ab".repeat(32) },
               options: [`--memory-limit=${memoryBytes}`, `--cpus=${cpuMillis / 1000}`],
             },
             command,
