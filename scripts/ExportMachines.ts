@@ -19,12 +19,46 @@ const TARGET = "machines.json";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
 
-/** What a stored state may hold, as a short name of its JSON schema. Its words do not count. */
+const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null;
+
+/** `value` without its descriptions and titles: words that change nothing of what is stored. */
+const bare = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(bare);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(
+        ([key, of]) => !((key === "description" || key === "title") && typeof of === "string"),
+      )
+      .map(([key, of]) => [key, bare(of)]),
+  );
+};
+
+/** Whether `node` has a check that its JSON schema does not show, so that its shape cannot either. */
+const hasHiddenCheck = (node: unknown, seen = new Set<unknown>()): boolean => {
+  if (!isObject(node) || seen.has(node)) return false;
+  seen.add(node);
+  const checks = Array.isArray(node["checks"]) ? node["checks"] : [];
+  return (
+    checks.some((check: unknown) => {
+      const notes = isObject(check) ? check["annotations"] : undefined;
+      return !isObject(notes) || !("toJsonSchema" in notes);
+    }) ||
+    Object.entries(node).some(([key, of]) => key !== "annotations" && hasHiddenCheck(of, seen))
+  );
+};
+
+/** What a stored state may hold, as a short name of its JSON schema. */
 const shapeOf = Effect.fnUntraced(function* (name: string, data: Schema.Struct.Fields) {
-  const document = Schema.toJsonSchemaDocument(Schema.TaggedStruct(name, data));
-  const text = yield* encodeJson(document);
-  const bare = text.replaceAll(/^\s*"(?:description|title)": ".*$/gmu, "");
-  return Crypto.sha256Hex(bare).slice(0, 12);
+  const schema = Schema.TaggedStruct(name, data);
+  if (hasHiddenCheck(schema.ast)) {
+    return yield* Effect.fail(
+      `The state ${name} has a field with a check that its JSON schema does not show. Nothing would tell when that check changes: use one of Schema's own.`,
+    );
+  }
+  const text = yield* encodeJson(bare(Schema.toJsonSchemaDocument(schema)));
+  return Crypto.sha256Hex(text).slice(0, 12);
 });
 
 const Known = Schema.fromJsonString(

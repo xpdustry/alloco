@@ -80,7 +80,9 @@ class UpdateRecordRefused extends Schema.TaggedError<UpdateRecordRefused>()("Upd
  * the update. A state that has ended does not use them.
  */
 const ended = (legacy: UpdateRecord.UpdateRecord): Driver.Stored => {
-  const { stage, backup, failure, updatedAt, deadlineSeconds, ...update } = legacy;
+  const { stage, failure, updatedAt, deadlineSeconds, ...update } = legacy;
+  // The copies of an update that is done are gone: a later release may not name them any more.
+  const backup = legacy.backup ?? { database: "", settings: "" };
   const times = {
     deadlineSeconds: deadlineSeconds ?? 0,
     settleSeconds: 0,
@@ -101,7 +103,7 @@ const ended = (legacy: UpdateRecord.UpdateRecord): Driver.Stored => {
             _tag: "RolledBack",
             ...update,
             ...times,
-            backup,
+            backup: legacy.backup,
             failure: failure ?? "",
           },
   };

@@ -199,6 +199,43 @@ describe("Driver", () => {
     }),
   );
 
+  it.effect("stores a record of an older format in this one before it asks for it", () =>
+    Effect.gen(function* () {
+      const Newer = Machine.define({
+        id: "Newer",
+        version: 2,
+        upgrades: { 1: (state) => ({ ...state, tries: 7 }) },
+        initial: "Trying",
+        signals: {},
+        states: {
+          Trying: {
+            about: "the door may be shut",
+            asks: Machine.question("door", { Open: {} }),
+            data: { tries: Schema.Int },
+          },
+          Opened: { about: "the door is open", final: true, data: {} },
+        },
+        on: { Trying: { Open: { to: "Opened" }, Unknown: { stay: "again" } }, Opened: {} },
+      });
+      const disk = memory();
+      disk.rows.set(ID, foreign(0, { _tag: "Trying", tries: 0 }));
+      const asked: Array<unknown> = [];
+      const driver = yield* Driver.make(Newer, {
+        store: disk.store,
+        holder: 1,
+        work: {
+          Trying: () =>
+            Effect.sync(() => {
+              asked.push(disk.row().state);
+              return { _tag: "Open" } as const;
+            }),
+        },
+      });
+      yield* driver.step(ID);
+      assert.deepStrictEqual(asked, [{ format: 2, _tag: "Trying", tries: 7 }]);
+    }),
+  );
+
   it.effect("stops at a record of a later format, and leaves it as it is", () =>
     Effect.gen(function* () {
       const { driver, disk, tickets } = yield* latch(open);

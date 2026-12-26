@@ -72,6 +72,8 @@ const record = (stage: UpdateRecord.Stage): UpdateRecord.UpdateRecord => ({
   updatedAt: 1,
 });
 
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
 describe("recover reset-password", () => {
   it.effect(
     "sets the hash, signs the account out everywhere, enables it and makes it Node Admin",
@@ -180,6 +182,13 @@ describe("recover reset-password", () => {
       });
       yield* refusal(reset, "Run `alloco update resume` to finish it first");
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
+      // One that only a later release can finish is not given up either.
+      const machine = { release: "2999.1.0", state: { format: 99, _tag: "Unheard" } };
+      const later = yield* encodeJson({ ...record("rolling_back"), machine });
+      yield* fs.writeFileString(`${dataDir}/update.json`, later);
+      const said = yield* Effect.flip(reset);
+      assert.include(said.message, "which alloco 2999.1.0 runs");
+      assert.notInclude(said.message, "aside");
       yield* UpdateRecord.write(dataDir, record("rolled_back"));
       yield* reset;
       yield* yields(sessionsOpen(dataDir), 0);

@@ -382,27 +382,22 @@ const build = (table: Table): Untyped => {
   const encodeState = Schema.encodeUnknownEffect(State);
   const encode = (state: Tagged) =>
     Effect.map(encodeState(state), (fields): unknown => Object.assign({ format: version }, fields));
-  /** `stored` in this format, or the format it has when no steps lead from there to here. */
-  const current = (
-    stored: unknown,
-  ): { readonly state: Tagged } | { readonly found: number | null } => {
+  const formatIn = (stored: unknown) => Option.getOrUndefined(formatOf(stored))?.format ?? null;
+  const reads = (stored: unknown) => {
+    const found = formatIn(stored);
+    if (found === null || found < 1 || found > version) return false;
+    for (let format = found; format < version; format++) if (!(format in upgrades)) return false;
+    return true;
+  };
+  const decode = Effect.fnUntraced(function* (stored: unknown) {
     const read = Option.getOrUndefined(formatOf(stored));
-    if (read === undefined) return { found: null };
+    if (read === undefined || !reads(stored)) {
+      return yield* OtherFormat.make({ machine: id, found: formatIn(stored), known: version });
+    }
     const { format: found, ...fields } = read;
     let state: Tagged = fields;
-    if (found > version) return { found };
-    for (let format = found; format < version; format++) {
-      const step = upgrades[format];
-      if (step === undefined) return { found };
-      state = step(state);
-    }
-    return { state };
-  };
-  const reads = (stored: unknown) => "state" in current(stored);
-  const decode = Effect.fnUntraced(function* (stored: unknown) {
-    const now = current(stored);
-    if ("state" in now) return yield* decodeState(now.state);
-    return yield* OtherFormat.make({ machine: id, found: now.found, known: version });
+    for (let format = found; format < version; format++) state = upgrades[format]?.(state) ?? state;
+    return yield* decodeState(state);
   });
   const plan = Effect.fnUntraced(function* (state: Tagged, event: Happened) {
     const defect = (kind: Defect["kind"], reason: string) =>

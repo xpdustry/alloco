@@ -386,19 +386,19 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
   });
 
   /** Stores that this driver owns the record, before it asks anything for it. */
-  const claim = Effect.fnUntraced(function* (id: string, row: Stored) {
+  const claim = Effect.fnUntraced(function* (id: string, row: Stored, state: State) {
     if (row.owner === self) {
       mine.add(id);
       return row;
     }
-    const { moves, state } = row;
     const next: Stored = {
       revision: row.revision + 1,
       write: named(),
       holder: epoch,
       owner: self,
-      moves,
-      state,
+      moves: row.moves,
+      // In the format of this release: a handler may act on what a step from an older one gave.
+      state: yield* Effect.orDie(machine.encode(state)),
     };
     const landed = yield* put({ id, expected: row.write, next, cause: { _tag: "Claimed" } });
     if (!landed) return undefined;
@@ -481,7 +481,7 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
     const next = Math.min((last?.at ?? 0) + millis(spec.asks.again), deadline);
     if (last?.state === state._tag && from < next) return { _tag: "Early", state, until: next };
 
-    const owned = yield* claim(id, row);
+    const owned = yield* claim(id, row, state);
     if (owned === undefined) return { _tag: "Late", event: "claim" };
     const ticket: Ticket = {
       machine: machine.id,

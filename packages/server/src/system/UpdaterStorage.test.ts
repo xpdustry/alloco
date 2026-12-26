@@ -318,6 +318,21 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
         }).pipe(Effect.scoped),
     );
 
+    it.effect("goes on after an update that is done, though its record names no copies", () =>
+      Effect.gen(function* () {
+        const { fs, dir, driver } = yield* setup();
+        const text = yield* later(dir, "Done");
+        const bare = yield* Effect.map(decodeJson(text), (record) =>
+          Object.assign({}, record, { backup: null }),
+        );
+        yield* Effect.flatMap(encodeJson(bare), (json) =>
+          fs.writeFileString(`${dir}/${ID}.json`, json),
+        );
+        const next = yield* begin(driver, ID, { ...initial, updateId: "u2" });
+        assert.strictEqual(next._tag, "HandingOver");
+      }).pipe(Effect.scoped),
+    );
+
     it.effect.each(["Done", "RolledBack"])(
       "goes on after an update that a later release ended as %s",
       (tag) =>
@@ -348,6 +363,7 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
         for (const [format, records] of formats) {
           for (const golden of records) {
             const { release: _, ...machine } = golden.machine;
+            assert.strictEqual(machine.state.format, Number(format));
             const text = yield* encodeJson(golden);
             yield* fs.writeFileString(`${dir}/${ID}.json`, text);
             const record = yield* Effect.map(UpdateRecord.read(dir), Option.getOrThrow);
@@ -356,7 +372,9 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
             assert.strictEqual(record.stage, stageOf(state));
             if (Number(format) !== Updater.version) continue;
             assert.strictEqual(state._tag, golden.machine.state._tag);
-            yield* storage.apply({ id: ID, expected: machine.write, next: machine, cause });
+            const next = { ...machine, state: yield* Updater.encode(state) };
+            const landed = yield* storage.apply({ id: ID, expected: machine.write, next, cause });
+            assert.isTrue(landed);
             const written = yield* fs
               .readFileString(`${dir}/${ID}.json`)
               .pipe(Effect.flatMap(decodeJson));
