@@ -192,6 +192,9 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           const { projectId } = yield* host.getVolumeProject(directory);
           yield* Lab.host("mv", [directory, `${directory}.old`]);
           yield* Lab.host("cp", ["-a", `${directory}.old`, directory]);
+          // `cp` leaves the quota project behind. This is the repair that Node Health names.
+          yield* Lab.host("chattr", ["-R", "-p", String(projectId), directory]);
+          yield* Lab.host("find", [directory, "-type", "d", "-exec", "chattr", "+P", "{}", "+"]);
           yield* engineBack;
           yield* Effect.flip(TestLifecycle.startNow(unit.id));
           const watcher = yield* EngineWatcher;
