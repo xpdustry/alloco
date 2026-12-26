@@ -1,28 +1,23 @@
-# Panel guidelines
+# Panel
 
-`effect/ui` + `effect/ui/kit` on Vite 8 + Tailwind 4. Server calls go through `src/api/`, typed by the endpoints of `@alloco/contract`.
+`effect/ui` and `effect/ui/kit` on Vite 8 and Tailwind 4. `bun run dev` in the repo root starts the panel on `:5173` with a fake node, signed in.
 
-## Checks
+## Where things are
 
-Run these from the repo root. `bun run dev` inside `packages/panel` starts Vite alone, without the fake node.
+| What                         | Where                                                                             |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| Entry and lazy screens       | `src/App.ts`, `src/shell/screens.ts`. Load a screen with `Component.lazy`         |
+| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/tracked.ts`                                       |
+| Settings pages               | `src/shell/settingsPages.ts`, for the desktop sidebar and the phone's `/settings` |
+| Dialogs opened from anywhere | `ask` in `src/shell/ShellDialogs.ts`. Never mount one inside a sidebar or a list  |
+| DOM code without a view      | `src/browser/`                                                                    |
+| Styles                       | `src/styles.css`, `src/styles/`                                                   |
+| Lint rules                   | `panel*` in `oxlint/`, and the allowed kit imports in `.oxlintrc.json`            |
+| Bundle budgets               | `scripts/bundleBudget.ts`                                                         |
 
-- Dev server: `bun run dev` (panel on `:5173` + fake node on `:4180`, auto-signed in). Keep product CSS in `src/styles.css` and `src/styles/`.
-- Static & unit: `bun run check` (format, recipe schema check, oxlint, typecheck, fallow, vitest).
-- Browser E2E: `bun run test:e2e`. Tags: untagged = desktop, `@phone` = phones, `@mobile` = desktop + phone, `@touch` = Pixel, iPhone, `@idle` and `@firefox` = desktop + Firefox.
-- Bundle: `bun run build:panel && bun run check:bundle`. Budgets live in `scripts/bundleBudget.ts`.
+## Use these first
 
-## Architecture
-
-- **Components:** `Html.component({ name, props, model, message, queries }).make({ init, update, view })`. Models, messages and props are schemas. A view function such as `Button(h, options)` takes the builder `h` first and is stateless.
-- **Entry:** `src/main.ts` mounts `App`, which picks the shell, the sign-in page or the setup screens. Load screens with `Component.lazy`, so the first visit stays inside its budget.
-- **Contract:** build an `HttpApi` from the shared endpoints of `@alloco/contract` (see `src/api/PanelApi.ts`), then declare each read as a `UiHttpApi.QueryService` and each write as a `UiHttpApi.CommandService`. `scripts/pureCalls.ts` marks contract calls as pure, so endpoints no screen uses are left out of the bundle.
-- **Fresh reads:** give every query a `layerLive` made with `tracked` (`src/api/tracked.ts`). It takes `topics`, a `shape`, the `ids` a snapshot covers, and a `cursor` callback. The callback is required: return `null` when the snapshot does not have a cursor. `CursorGate` compares cursors with the event stream and decides what to read again; screens never poll or invalidate by hand.
-- **Failed reads:** a read that failed or is still loading is not empty. `retainedQueryValue` (`src/api/retainedQueryValue.ts`) keeps the last value through a failed refresh and drops it once access is refused. Show failures with `ProblemBanner`.
-- **Effects:** work goes in a `Command`, streams in a `Subscription`, and DOM access in a `Mount`. Browser code without a view lives in `src/browser/`.
-
-## Start from shared components
-
-Reuse or extend `src/ui/` wrappers instead of writing screen-local variants. Compose `effect/ui/kit` parts inside `src/ui/`; oxlint lists the few parts a screen may import.
+Extend a wrapper in `src/ui/` before you write a new one. Screens may import only a few parts of the kit.
 
 | Need                                   | Component                                                                                            |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -39,41 +34,30 @@ Reuse or extend `src/ui/` wrappers instead of writing screen-local variants. Com
 | Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                              |
 | Projects, servers & permissions        | `UnitState` (`StateBadge` / `StatePill`), `PermissionOutline` (`src/account/shared/`), `FoldSection` |
 
-## Shells, layout & touch
+## Easy to get wrong
 
-- **Two shells:** `public/boot.js` sets `data-shell` before first paint (phone below `48rem` wide or touchscreen below `31.25rem` tall; desktop otherwise, including iPads and touch laptops). Use `phone:` / `desk:` and the `shell` prop from `Viewport` for chrome, never `md:`. Keep one component tree across shell changes so drafts survive rotation/resize.
-- **Responsive rules:** content density follows width (`sm:`, `lg:`, container queries); touch targets follow primary pointer (`pointer-coarse:` = 44px; mouse/trackpad = compact).
-- **Screen rhythm:** every screen uses `Page` (default `100rem` max width, `width: "form"` = `46rem` for settings, `pane` for full-bleed tools on phones). Cards hold rows only; titles, counts, filters and actions sit above in `GroupHead`.
-- **Keyboard & safe areas:** `src/browser/watchViewport.ts` tracks `--vv-top`, `--vv-height`, `--kb` and `data-keyboard`. Anything floating at the bottom edge must register its height in `--floor` (`src/styles/dock.css`); screens claiming the bottom edge mark `data-dockless`.
-
-## Navigation & history
-
-- **Phone dock:** destinations only (Fleet, Activity, Recipes, Settings + Jump). No menu drawer; give new features a place on a screen.
-- **History semantics:** `Link(h, to, kind)`: opening a deeper screen pushes; switching sections (`SectionNav`) uses `"section"`; the header back arrow goes `"up"`. Back closes open sheets/dialogs/menus first; hold it with `BackHolder`.
-- **Settings:** `settingsGroups` (`src/shell/settingsPages.ts`) drives both the desktop sidebar drill-in and the phone `/settings` hub. Settings pages have no internal tabs.
-- **Shared dialogs:** dialogs reachable from multiple shells/places open via `ask` (`src/shell/ShellDialogs.ts`), never mounted inside a shell-specific sidebar or list.
-
-## Interaction & visual rules
-
-- **Settings & editing:** in-place edits have no local Save button; hand them to the unsaved pill with `holdUnsaved`. Creating/editing a single list item uses a dialog with its own submit. Show read-only settings as plain values, never disabled controls; hide unauthorised add/invite buttons.
-- **Overlays & folds:** `Dialog` is always a sheet on phones (the header `×` is its only visible dismissal button; Back and swiping down also close it; use `DialogCancel` so Cancel hides on sheets). Put fold padding/borders inside `Disclosure` panels so header rows never jump; use `holdTop` when dialog content changes height.
-- **Motion:** share `ease-panel` / `var(--ease-panel)` (`PANEL_EASE` in `src/browser/panelMotion.ts`): `150ms` (`--duration-pop`) for menus, popovers, tooltips and dialogs, `250ms` for sidebars and sheets, `300ms` for folds, `200ms` for fold chevrons and floating footers. Transform and opacity only, never looping.
-- **Copy & remove:** `CopyValue` is the only copyable-value affordance (`long: "cut" | "cut-start" | "unfold" | "wrap" | "frame"`). Use `RemoveButton` / trash icon for destructive removal; reserve `×` for closing, clearing, or unchecking.
-- **Server state & Imprimé:** read status once via `UnitState`. Keep Imprimé print off tables, logs, and form fields; keep state/project colours independent of `data-imprime` palettes.
+- **Reads:** give every query a `layerLive` made with `tracked`. It reads again when an event arrives, so never poll or invalidate by hand. `cursor` returns `null` when the snapshot has none.
+- **Failed reads:** failed or loading is not empty. Keep the last value with `retainedQueryValue`, and show failures with `ProblemBanner`.
+- **Phone or desktop:** `public/boot.js` picks the shell. Use `phone:` and `desk:` for the frame, never `md:`. Use `sm:`, `lg:` and container queries for how dense the content is. Keep one component tree, so a draft survives a rotation.
+- **New pages:** the phone's dock has destinations only, and there is no menu drawer. Give a feature a place on a screen. Settings pages have no tabs of their own.
+- **Layout:** a card holds rows only. Its title, count, filters and actions go above it, in `GroupHead`.
+- **Back:** `Link` pushes for a deeper screen, `"section"` switches a tab, and `"up"` is the header's arrow. Back closes an open sheet, dialog or menu first, through `BackHolder`.
+- **Bottom edge:** add the height of anything that floats there to `--floor` in `src/styles/dock.css`. A screen that needs the edge itself sets `data-dockless`.
+- **Editing:** a change in place has no Save button. Hand it to the unsaved pill with `holdUnsaved`. One item of a list is edited in a dialog.
+- **No permission:** show the plain value, not a disabled control, and leave out the add and invite buttons.
+- **Folds:** put padding and borders inside the `Disclosure` panel, or the header row jumps.
+- **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop.
+- **Imprimé:** keep the print off tables, logs and form fields. State and project colours do not follow the palette.
 
 ## Tests
 
-- Pure logic: `*.test.ts`. One component's update without a page: `*.story.test.ts` with `Story`. A rendered view: `*.scene.test.ts`. A whole flow: `*.play.test.ts` with `HtmlPlay` and `HtmlLocator`, on `PanelTest` and `TestNode` (`src/api/`).
-- These run without a DOM emulator. What needs layout, focus or real scrolling belongs in Playwright.
-- `e2e/` runs on a small node per worker. `e2e/fleet/` runs on a showcase node per worker with four organisations, seeded by `e2e/fleet/seed.ts`; use it for many servers, several organisations or live readings.
+`*.test.ts` is for logic, `*.story.test.ts` for one component's update, `*.scene.test.ts` for a rendered view and `*.play.test.ts` for a whole flow. They have no DOM: layout, focus and scrolling belong in `e2e/`. `playwright.config.ts` explains the tags. `e2e/fleet/` has a fuller node, for many servers or live readings.
 
-## Automated enforcement
+Add a new screen, fold, popup or state to the check that covers it:
 
-Don't duplicate linted details here — CI enforces them directly:
-
-- **Oxlint (`oxlint/`, `.oxlintrc.json`):** `no-restricted-imports` (outside `ui/`, only the `effect/ui/kit` parts on the allowlist may be imported, except in the few files `.oxlintrc.json` exempts by name), `no-direct-fetch-in-ui`, `no-width-keyed-target-size`, `no-unscoped-has`, `no-copy-marks`, `no-raw-bytes-units`, `no-raw-resize-observer`, `no-native-title-tooltip`, `panel-button`, `panel-raw-button`, `panel-raw-select`, `panel-file-input`, `panel-tone`, `panel-surface`, `panel-dialog`, `panel-copy-value`, `panel-popup-look`, `panel-remove`, `panel-motion`, `panel-viewport`.
-- **Playwright probes (`e2e/`):** when adding a screen, fold, or state, register it in:
-  - `e2e/rhythm.spec.ts` — alignment, heading scale, gaps, table head heights, truncation, filter/toggle stability
-  - `e2e/motion.spec.ts` — frame-by-frame fold and dialog stability (normal + reduced motion)
-  - `e2e/touch.spec.ts` — 44px touch targets and non-overlapping hitboxes on phones
-  - `e2e/fleet/popups.spec.ts` — every kind of tooltip and popover, at both edges and the middle, on desktop, phone and Firefox: no needless wrapping, overlapping or cut-off text, and nothing past the viewport
+| Check                      | What it looks at                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| `e2e/rhythm.spec.ts`       | Alignment, headings, gaps, cut-off text                                          |
+| `e2e/motion.spec.ts`       | Folds and dialogs, frame by frame                                                |
+| `e2e/touch.spec.ts`        | 44px targets that do not overlap, on phones                                      |
+| `e2e/fleet/popups.spec.ts` | Tooltips and popovers at the edges and the middle, on desktop, phone and Firefox |
