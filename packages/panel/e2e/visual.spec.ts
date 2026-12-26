@@ -31,7 +31,7 @@ const checkQuickFilter = async (page: Page, path: string) => {
   await expect(clear).toBeVisible();
   expect(await boxOf(group)).toEqual(before);
   const hits = await clear.evaluate((button) => {
-    const touch = matchMedia("(pointer: coarse)").matches;
+    const touch = document.documentElement.dataset["shell"] === "phone";
     const rect = button.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
