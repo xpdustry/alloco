@@ -161,6 +161,16 @@ export const updaterSpec = (
   };
 };
 
+const hostCommandsOf = ({ env }: UpdateRecord.LaunchSettings): Wire.HostCommands | null => {
+  const dataDir = env["ALLOCO_DATA_DIR"];
+  if (dataDir === undefined) return null;
+  const alloco = InstallSettings.shellQuote(InstallSettings.binaryOf(dataDir));
+  return {
+    resume: `${alloco} update resume`,
+    updaterLog: `${alloco} node logs ${UPDATER_NAME}`,
+  };
+};
+
 type Verb = "update" | "restart";
 
 const unmanaged = (verb: Verb) =>
@@ -267,6 +277,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           upToDate: Releases.isUpToDate(found, running),
         })),
       ),
+      hostCommands: typeof settings === "string" ? null : hostCommandsOf(settings),
     };
     return status;
   });

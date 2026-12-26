@@ -253,6 +253,10 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           const interrupted = yield* updates.status(admin);
           assert.isFalse(interrupted.inProgress);
           assert.isTrue(interrupted.needsRecovery);
+          assert.deepStrictEqual(interrupted.hostCommands, {
+            resume: "/srv/alloco/bin/alloco update resume",
+            updaterLog: "/srv/alloco/bin/alloco node logs alloco-updater",
+          });
         }),
       ),
   );
