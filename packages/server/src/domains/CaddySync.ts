@@ -35,6 +35,7 @@ import {
   NOT_OURS,
   NO_OVERLAY,
   makeGatewayStatus,
+  scrub,
 } from "./GatewayStatus.ts";
 import { RouteSignal } from "./RouteSignal.ts";
 
@@ -59,13 +60,13 @@ interface Shape {
   readonly wake: Effect.Effect<void>;
   /** Runs or joins a reconcile pass and returns the resulting status. */
   readonly reconcileNow: Effect.Effect<GatewayStatus>;
-  /** Forces a reconcile pass that also retries previously rejected configs (e.g., after gateway restart). */
+  /** Forces a reconcile pass that also retries a refused overlay (e.g., after gateway restart). */
   readonly resync: Effect.Effect<GatewayStatus>;
   readonly status: Effect.Effect<GatewayStatus>;
   /**
    * Voids what Caddy was last seen running, as the gateway it was read from is gone or restarted:
-   * no config counts as applied until a read of the one that took its place. A read already in
-   * flight when this runs is dropped.
+   * no config counts as applied until a read of the one that took its place, and retries start over
+   * from the shortest wait. A read already in flight when this runs is dropped.
    */
   readonly forget: Effect.Effect<void>;
   /** Hostnames served over HTTPS by the last rendered config (panel first). */
@@ -106,23 +107,12 @@ const RETRY_MAX = Duration.seconds(30);
 
 type Outcome = "applied" | "unchanged" | "rejected" | "transient" | "joined";
 
-/** An overlay Caddy refused is tried again this long after, as what it needs may have come up since. */
-const OVERLAY_RETRY = Duration.minutes(5);
-
 const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const cloudflare = yield* Cloudflare;
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
-  const {
-    lastRead,
-    state,
-    observe,
-    rendered,
-    recordError,
-    recordSynced,
-    recordRefusalStands,
-    forget,
-  } = yield* makeGatewayStatus;
+  const { lastRead, state, observe, rendered, recordError, recordSynced, forget } =
+    yield* makeGatewayStatus;
   const { liftFences } = yield* makeGatewayFences({ lastRead, state });
   const installation = yield* installationId;
   const proxyToken = options.proxyToken ?? Redacted.make(Crypto.randomBase64Url(32));
@@ -131,7 +121,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     installation,
     proxyToken,
   });
-  const { describe, settleReleased, tryLoad, refused } = yield* makeCaddyLoads({
+  const { describe, settleReleased, tryLoad, tryOverlay, refusedOverlay } = yield* makeCaddyLoads({
     installation,
     proxyToken,
     lastRead,
@@ -208,11 +198,19 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       desiredHash: wanted,
     }));
     const fail = (error: CaddyFailure): Effect.Effect<Outcome> => {
-      const rejected = error._tag === "CaddyRejected";
-      return Effect.as(
-        recordError(describe(error), secretValues, !rejected),
-        rejected ? "rejected" : "transient",
-      );
+      const said = describe(error);
+      if (error._tag !== "CaddyRejected") {
+        return Effect.as(recordError(said, secretValues, true), "transient");
+      }
+      const detail = scrub(said.message, secretValues);
+      return Effect.gen(function* () {
+        const { lastError } = yield* Ref.get(state);
+        if (lastError?.tag !== said._tag || lastError.detail !== detail) {
+          yield* Effect.logWarning("gateway refused its configuration; retrying", { detail });
+        }
+        yield* recordError(said, secretValues, true);
+        return "rejected" as const;
+      });
     };
     const settle = (tried: Tried): Effect.Effect<Outcome> => {
       switch (tried._tag) {
@@ -222,8 +220,6 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
             Effect.andThen(Ref.set(toldUnproven, false)),
             Effect.as(tried.pushed ? "applied" : "unchanged"),
           );
-        case "skipped":
-          return Effect.as(recordRefusalStands(tried.detail, tried.at), "rejected");
         case "rejected":
         case "failed":
           return fail(tried.error);
@@ -271,7 +267,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     }
     const { config, overlay: found } = full.value;
     const scrubbed = [...secretValues, ...GatewayConfig.secretsOf(found)];
-    const onTop = yield* tryLoad(config, bare.hash, scrubbed, OVERLAY_RETRY);
+    const onTop = yield* tryOverlay(config, bare.hash, scrubbed);
     switch (onTop._tag) {
       case "synced":
         yield* settled(config.hash, {
@@ -312,7 +308,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
             const mustReload = yield* Ref.getAndSet(forced, false);
             const due = yield* Ref.getAndSet(pending, false);
             if (!due && !mustReload) return "joined" as const;
-            if (mustReload) yield* Ref.set(refused, new Map());
+            if (mustReload) yield* Ref.set(refusedOverlay, Option.none());
             return yield* pass;
           }),
         ),

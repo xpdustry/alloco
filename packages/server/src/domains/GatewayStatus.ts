@@ -38,7 +38,7 @@ export interface GatewayStatus {
     readonly detail: string;
     readonly at: number;
   } | null;
-  /** Consecutive transient failures; drives exponential backoff (`RETRY_BASE * 2^(failures - 1)`). */
+  /** Consecutive failed passes, refusals included; drives exponential backoff (`RETRY_BASE * 2^(failures - 1)`). */
   readonly failures: number;
   /** Since when a pass has gone unanswered: a read or a load timed out or found no socket. */
   readonly unreachableSince: number | null;
@@ -138,6 +138,7 @@ export const makeGatewayStatus = Effect.gen(function* () {
         appliedHash: null,
         appliedRevision: null,
         checkedAt: null,
+        failures: 0,
       })),
     ),
   );
@@ -171,20 +172,6 @@ export const makeGatewayStatus = Effect.gen(function* () {
       })),
     );
 
-  /**
-   * Caddy answered this pass and still holds the refusal of an earlier one, which a pass that went
-   * unanswered in between may have written over.
-   */
-  const recordRefusalStands = (detail: string, at: number) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      Ref.update(state, (current) => ({
-        ...current,
-        lastError: { tag: "CaddyRejected", detail, at },
-        failures: 0,
-        ...answered(current, now),
-      })),
-    );
-
   const observe = Effect.flatMap(Ref.get(gateways), (gateway) =>
     caddy.running.pipe(
       Effect.tap((running) =>
@@ -208,7 +195,6 @@ export const makeGatewayStatus = Effect.gen(function* () {
     rendered,
     recordError,
     recordSynced,
-    recordRefusalStands,
     forget,
   };
 });

@@ -501,7 +501,7 @@ export const GatewayState = Schema.Literals([
 ]).annotate({
   identifier: "GatewayState",
   description:
-    "Gateway synchronization state. `synced`: Caddy is serving the node's desired config. `pending`: a config push is queued or retrying. `rejected`: Caddy rejected the update and continues serving the previous config. `unreachable`: the admin socket has not responded since `unreachableSince`; alloco restarts a managed gateway up to three consecutive times.",
+    "Gateway synchronization state. `synced`: Caddy is serving the node's desired config. `pending`: a config push is queued or retrying. `rejected`: Caddy rejected the update and continues serving the previous config. Alloco keeps retrying. `unreachable`: the admin socket has not responded since `unreachableSince`; alloco restarts a managed gateway up to three consecutive times.",
 });
 export type GatewayState = typeof GatewayState.Type;
 
