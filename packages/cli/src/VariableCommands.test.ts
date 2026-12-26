@@ -38,6 +38,26 @@ const edits = (fake: ReturnType<typeof holding>) =>
 
 const SET = ["variable", "set", "--unit", UNIT, "--dotenv"];
 
+it.effect("variable list says which secrets output does not mask", () =>
+  Effect.gen(function* () {
+    const pin = { ...variable("PIN", 1, "secret"), unmasked: "short" };
+    const bundle = { ...variable("TLS", 1, "secret"), unmasked: "long" };
+    const fake = node(({ path }) =>
+      path === VARIABLES
+        ? {
+            status: 200,
+            json: { cursor: CURSOR, variables: [pin, variable("TOKEN", 7, "secret"), bundle] },
+          }
+        : undefined,
+    );
+    const ran = yield* alloco(["variable", "list", "--unit", UNIT], fake);
+    const [, first, second, third] = ran.out.join("\n").split("\n");
+    assert.include(first, "(secret, too short or simple to mask in output)");
+    assert.include(third, "(secret, too long to mask in every form in output)");
+    assert.match(second ?? "", /TOKEN +secret +\(secret\) /u);
+  }).pipe(Effect.provide(BunServices.layer)),
+);
+
 describe("cli/api variable set --dotenv", () => {
   it.effect("sets every variable of the file in one request, saying keys only", () =>
     Effect.gen(function* () {

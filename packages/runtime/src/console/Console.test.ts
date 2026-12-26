@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -21,6 +22,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { Engine } from "#engine/Engine.ts";
 import type { ContainerId } from "#engine/EngineTypes.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
+import * as Masking from "#engine/Masking.ts";
 
 import * as ConsoleBroker from "./ConsoleBroker.ts";
 import * as Lines from "./ConsoleLines.ts";
@@ -38,7 +40,7 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
 const ringIn = (dir: string, options: Omit<Ring.RingOptions, "dir"> = {}) =>
   Ring.make({ dir, ...options });
 
-const draft = (text: string): Ring.LineDraft => ({ stream: "stdout", text });
+const draft = (text: string): Ring.LineDraft => ({ stream: "stdout", text: Masking.ownText(text) });
 
 const texts = (lines: ReadonlyArray<Ring.ConsoleLine>) => Arr.map(lines, (line) => line.text);
 
@@ -339,7 +341,10 @@ const withBroker = Effect.fn("withBroker")(function* <A, E, R>(test: Effect.Effe
   return yield* Effect.provideContext(test, Context.merge(engine, broker));
 });
 
-const container = Effect.fn("container")(function* (name: string) {
+const container = Effect.fn("container")(function* (
+  name: string,
+  secrets: ReadonlyArray<string> = [],
+) {
   const control = yield* FakeEngine.FakeEngineControl;
   const engine = yield* Engine;
   yield* control.addImage(IMAGE);
@@ -351,6 +356,7 @@ const container = Effect.fn("container")(function* (name: string) {
     resources: { cpuMillis: 1000, memoryBytes: 512 * 1024 * 1024 },
     network: { mode: "none" },
     console: true,
+    alsoSecret: Arr.map(secrets, (secret) => Redacted.make(secret)),
   });
   yield* engine.startContainer(id);
   return id;
@@ -404,7 +410,7 @@ const endingAttach = Effect.fn("endingAttach")(function* (
         output: Stream.fromIterable(
           Arr.map(chunks(n), (text) => ({
             stream: "stdout" as const,
-            chunk: encoder.encode(text),
+            chunk: Masking.encode(Masking.ownText(text)),
           })),
         ),
         write: () => Effect.void,
@@ -549,6 +555,33 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroke
     ),
   );
 
+  it.effect("masks a typed secret, and one whose parts terminal codes kept apart", () =>
+    withBroker(
+      Effect.gen(function* () {
+        const broker = yield* ConsoleBroker.ConsoleBroker;
+        const control = yield* FakeEngine.FakeEngineControl;
+        const id = yield* container("game", ["s3cr3t-value"]);
+        yield* broker.attach(UNIT, id, 1);
+        const told: Array<string> = [];
+        yield* broker.write(
+          UNIT,
+          "s3cr3t-value now",
+          Effect.succeed((echo) => Effect.sync(() => told.push(echo))),
+        );
+        yield* output(id, "key s3c\u001B[Kr3t-value\n");
+        yield* broker.waitForLine(UNIT, "key", { afterSeq: 0, timeoutMs: 1000 });
+        const ring = yield* broker.readAfter(UNIT, 0);
+        assert.deepStrictEqual(texts(ring.lines), ["[alloco_secret] now", "key [alloco_secret]"]);
+        assert.deepStrictEqual(told, ["[alloco_secret] now"]);
+        const stdin = yield* control.stdinOf(id);
+        assert.deepStrictEqual(
+          Arr.map(stdin, (bytes) => decoder.decode(bytes)),
+          ["s3cr3t-value now\n"],
+        );
+      }),
+    ),
+  );
+
   it.effect("sends nothing to a run that ended while its sender was weighed", () =>
     withBroker(
       Effect.gen(function* () {
@@ -565,7 +598,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroke
             "stop",
             Deferred.succeed(weighing, undefined).pipe(
               Effect.andThen(Deferred.await(weighed)),
-              Effect.as(Ref.set(filed, true)),
+              Effect.as(() => Ref.set(filed, true)),
             ),
           )
           .pipe(Effect.flip, Effect.forkChild);

@@ -76,10 +76,7 @@ export const fetchRequest = (
     user: BUILDER_USER,
     mounts: [{ type: "folder", source: scratch, target: "/work" }],
     network: { mode: "bridge", network },
-    redact:
-      credential === undefined || secret === undefined
-        ? []
-        : [credential.secret, Redacted.make(secret.token)],
+    ...(credential === undefined ? {} : { alsoSecret: [credential.secret] }),
   };
 };
 

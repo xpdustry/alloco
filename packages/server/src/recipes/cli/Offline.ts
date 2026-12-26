@@ -2,6 +2,7 @@ import { Ids } from "@alloco/contract";
 import * as Logger from "@alloco/core/observability/Logger.ts";
 import * as ConsoleBroker from "@alloco/runtime/console/ConsoleBroker.ts";
 import { Settings } from "@alloco/runtime/engine/EngineSettings.ts";
+import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import * as EngineLive from "@alloco/runtime/engine/LiveEngine.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
@@ -45,7 +46,7 @@ const engine = ({ socket }: Runner.RecipeTestArgs) =>
         initPath,
         socketPath: socket ?? socketPath,
         hostPorts: [],
-      });
+      }).pipe(Layer.provide(KnownSecrets.layerNone));
     }),
   );
 

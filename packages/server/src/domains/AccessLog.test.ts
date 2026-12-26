@@ -1,5 +1,6 @@
 import * as NodeZlib from "node:zlib";
 
+import { KnownSecrets } from "@alloco/runtime/engine/KnownSecrets.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -7,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as AccessLog from "./AccessLog.ts";
@@ -61,6 +63,17 @@ const linesFrom = (first: number, lines: ReadonlyArray<Line>) =>
     "",
   );
 
+const SECRET = "p@ss/w0rd";
+
+const logIn = (options: AccessLog.Options) =>
+  Effect.provideService(
+    AccessLog.make(options),
+    KnownSecrets,
+    KnownSecrets.of({
+      of: (unit) => Effect.succeed(() => (unit === "unit_a" ? [Redacted.make(SECRET)] : [])),
+    }),
+  );
+
 const scene = Effect.fn("AccessLogTest.scene")(function* (
   files: { readonly live: string; readonly rolled?: ReadonlyArray<readonly [string, string]> },
   options: Omit<AccessLog.Options, "accessLog"> = {},
@@ -74,7 +87,7 @@ const scene = Effect.fn("AccessLogTest.scene")(function* (
       name.endsWith(".gz") ? NodeZlib.gzipSync(text) : new TextEncoder().encode(text),
     );
   }
-  return yield* AccessLog.make({ accessLog: `${dir}/access.log`, ...options });
+  return yield* logIn({ accessLog: `${dir}/access.log`, ...options });
 });
 
 const uris = (page: AccessLog.Page) => Arr.map(page.requests, (request) => request.uri);
@@ -140,6 +153,17 @@ layer(BunFileSystem.layer, { buildPerTest: true })("domains/AccessLog", (it) => 
       assert.isNull(rest.next);
       const none = yield* log.read("unit_c", { limit: 5 });
       assert.deepStrictEqual(uris(none), []);
+    }),
+  );
+
+  it.effect("masks the server's secrets in a URL, before a filter can find them", () =>
+    Effect.gen(function* () {
+      const uri = `/hook?to=${encodeURIComponent(SECRET)}`;
+      const log = yield* scene({ live: linesFrom(0, [{ unit: "unit_a", uri }]) });
+      const page = yield* log.read("unit_a", { limit: 5 });
+      const probed = yield* log.read("unit_a", { limit: 5, path: "p%40ss" });
+      assert.deepStrictEqual(uris(page), ["/hook?to=[alloco_secret]"]);
+      assert.deepStrictEqual(uris(probed), []);
     }),
   );
 
@@ -270,7 +294,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("domains/AccessLog", (it) => 
           yield* fs.writeFileString(`${dir}/access.log`, line(2));
         }),
       );
-      const log = yield* AccessLog.make({ accessLog: `${dir}/access.log` }).pipe(
+      const log = yield* logIn({ accessLog: `${dir}/access.log` }).pipe(
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           open: (path, options) => Effect.andThen(roll, fs.open(path, options)),
@@ -283,7 +307,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("domains/AccessLog", (it) => 
       const zip = yield* Effect.cached(
         Effect.andThen(fs.writeFile(`${late}.gz`, NodeZlib.gzipSync(line(1))), fs.remove(late)),
       );
-      const again = yield* AccessLog.make({ accessLog: `${dir}/access.log` }).pipe(
+      const again = yield* logIn({ accessLog: `${dir}/access.log` }).pipe(
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           open: (path, options) => Effect.andThen(zip, fs.open(path, options)),
@@ -323,7 +347,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("domains/AccessLog", (it) => 
 
   it.effect("reads nothing when the gateway has never logged", () =>
     Effect.gen(function* () {
-      const log = yield* AccessLog.make({ accessLog: "/nonexistent/alloco/access.log" });
+      const log = yield* logIn({ accessLog: "/nonexistent/alloco/access.log" });
       const page = yield* log.read("unit_a", { limit: 5 });
       assert.deepStrictEqual(page, { requests: [], next: null });
     }),

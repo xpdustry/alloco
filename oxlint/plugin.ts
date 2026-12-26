@@ -33,6 +33,7 @@ import { noSharedTestClock } from "./noSharedTestClock.ts";
 import { noSpanAroundLoop } from "./noSpanAroundLoop.ts";
 import { noTestInLoop } from "./noTestInLoop.ts";
 import { noTestTimeoutOrUnreasonedSkip } from "./noTestTimeoutOrUnreasonedSkip.ts";
+import { noUnmaskedOutput } from "./noUnmaskedOutput.ts";
 import { noUnredactedSecretLog } from "./noUnredactedSecretLog.ts";
 import { noUnscopedHas } from "./noUnscopedHas.ts";
 import { noWallClockInTests } from "./noWallClockInTests.ts";
@@ -97,6 +98,7 @@ export default definePlugin({
     "no-span-around-loop": noSpanAroundLoop,
     "no-test-in-loop": noTestInLoop,
     "no-test-timeout-or-unreasoned-skip": noTestTimeoutOrUnreasonedSkip,
+    "no-unmasked-output": noUnmaskedOutput,
     "no-unredacted-secret-log": noUnredactedSecretLog,
     "no-unscoped-has": noUnscopedHas,
     "no-wall-clock-in-tests": noWallClockInTests,

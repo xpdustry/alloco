@@ -1273,46 +1273,6 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     ),
   );
 
-  it.effect("withholds a worker's logs whole when a secret it holds cannot be redacted", () =>
-    onNode((node0) =>
-      Effect.gen(function* () {
-        yield* addHelperImage;
-        const failures = yield* Ref.make<ReadonlyArray<string>>([]);
-        const withheld: StepDefinitions.StepHandler = {
-          run: (context) =>
-            context
-              .runWorker({ ...COPY, redact: [Redacted.make("hunter2")], withholdLogs: true })
-              .pipe(
-                Effect.tapError((error) =>
-                  Ref.update(failures, (all) => [...all, "logs" in error ? error.logs : ""]),
-                ),
-                Effect.asVoid,
-              ),
-        };
-        yield* node0.boot(registry({ withheld }))(
-          Effect.gen(function* () {
-            const { admin, paper } = yield* scene();
-            const operationRunner = yield* OperationRunner;
-            const exits = yield* submit(admin, paper, ["withheld"]);
-            const started = yield* node0.started;
-            yield* TestWorker.print(started, "rotated=swordfish\n");
-            yield* TestWorker.exit(started, 1);
-            const failed = yield* operationRunner.awaitOperation(exits);
-            assert.strictEqual(failed.state, "failed");
-            const stored = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
-            const journaled = Arr.join(Arr.map(Arr.flatten(stored), String), "\n");
-            assert.notInclude(journaled, "swordfish");
-            assert.include(journaled, "logs withheld");
-          }),
-        );
-        const seen = yield* Ref.get(failures);
-        assert.strictEqual(seen.length, 1);
-        assert.notInclude(seen[0], "swordfish");
-        assert.include(seen[0], "logs withheld");
-      }),
-    ),
-  );
-
   it.effect("scrubs a worker's secrets from its logs, checkpoints and failures", () =>
     onNode((node0) =>
       Effect.gen(function* () {
@@ -1321,7 +1281,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         const leaky: StepDefinitions.StepHandler = {
           run: (context) =>
             context
-              .runWorker({ ...COPY, redact: [Redacted.make("hunter2"), Redacted.make("")] })
+              .runWorker({ ...COPY, alsoSecret: [Redacted.make("hunter2"), Redacted.make("")] })
               .pipe(
                 Effect.tapError((error) =>
                   Ref.update(failures, (all) => [
@@ -1356,13 +1316,13 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const stored = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
             const journaled = Arr.join(Arr.map(Arr.flatten(stored), String), "\n");
             assert.notInclude(journaled, "hunter2");
-            assert.include(journaled, "password=[REDACTED]");
+            assert.include(journaled, "password=[alloco_secret]");
           }),
         );
         const seen = yield* Ref.get(failures);
         assert.deepStrictEqual(seen, [
-          "WorkerFailed: password=[REDACTED]\n",
-          "WorkerTimedOut: password=[REDACTED]\n",
+          "WorkerFailed: password=[alloco_secret]\n",
+          "WorkerTimedOut: password=[alloco_secret]\n",
         ]);
       }),
     ),

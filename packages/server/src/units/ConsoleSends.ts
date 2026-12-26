@@ -11,6 +11,7 @@
  */
 import type { Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
+import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -41,7 +42,7 @@ type SendProof = Authorized<
 
 interface Shape {
   /** Files that the proof's actor sent the proof's server `line` now, in the background. */
-  readonly file: (proof: SendProof, line: string) => Effect.Effect<void>;
+  readonly file: (proof: SendProof, line: MaskedText) => Effect.Effect<void>;
 }
 
 export class ConsoleSends extends Context.Service<ConsoleSends, Shape>()(

@@ -17,6 +17,7 @@ import { EngineConflict, EngineError, EngineNotFound } from "#engine/EngineError
 import type { ContainerId } from "#engine/EngineTypes.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
+import * as Masking from "#engine/Masking.ts";
 import { workerMounts } from "#engine/VolumePresence.ts";
 
 import * as WorkerRunner from "./WorkerRunner.ts";
@@ -271,29 +272,29 @@ describe("runtime/worker/Specs", () => {
     );
   });
 
+  const classify = (exitCode: number, logs: string) =>
+    Specs.classifyFailure(exitCode, Masking.ownText(logs));
+
   it("tells a full disk apart from any other failed exit", () => {
-    assert.isUndefined(Specs.classifyFailure(0, "No space left on device"));
-    const full = Specs.classifyFailure(1, "copying\ncp: write error: No space left on device\n");
+    assert.isUndefined(classify(0, "No space left on device"));
+    const full = classify(1, "copying\ncp: write error: No space left on device\n");
     assert.strictEqual(full?._tag, "WorkerDiskCapReached");
     assert.strictEqual(
       full?._tag === "WorkerDiskCapReached" ? full.detail : "",
       "cp: write error: No space left on device",
     );
-    assert.strictEqual(Specs.classifyFailure(1, "tar: ENOSPC")?._tag, "WorkerDiskCapReached");
-    assert.strictEqual(Specs.classifyFailure(1, "write: EDQUOT")?._tag, "WorkerDiskCapReached");
+    assert.strictEqual(classify(1, "tar: ENOSPC")?._tag, "WorkerDiskCapReached");
+    assert.strictEqual(classify(1, "write: EDQUOT")?._tag, "WorkerDiskCapReached");
+    assert.strictEqual(classify(1, "Disk quota exceeded")?._tag, "WorkerDiskCapReached");
     assert.strictEqual(
-      Specs.classifyFailure(1, "Disk quota exceeded")?._tag,
+      classify(2, "tar: ./big.bin: Wrote only 3072 of 10240 bytes")?._tag,
       "WorkerDiskCapReached",
     );
-    assert.strictEqual(
-      Specs.classifyFailure(2, "tar: ./big.bin: Wrote only 3072 of 10240 bytes")?._tag,
-      "WorkerDiskCapReached",
-    );
-    assert.strictEqual(Specs.classifyFailure(2, "syntax error")?._tag, "WorkerFailed");
+    assert.strictEqual(classify(2, "syntax error")?._tag, "WorkerFailed");
   });
 
   it("takes the contained worker's own word for whether its disk was full", () => {
-    const full = Specs.classifyFailure(
+    const full = classify(
       3,
       'reading\nalloco-result {"status":"disk_full","detail":"a/b: disk quota exceeded"}\n',
     );
@@ -302,7 +303,7 @@ describe("runtime/worker/Specs", () => {
       full?._tag === "WorkerDiskCapReached" ? full.detail : "",
       "a/b: disk quota exceeded",
     );
-    const refused = Specs.classifyFailure(
+    const refused = classify(
       2,
       'alloco-result {"status":"refused","detail":"ENOSPC.txt: \\"..\\" is refused"}\n',
     );
@@ -411,7 +412,9 @@ describe("runtime/worker/WorkerRunner", () => {
       Effect.gen(function* () {
         const control = yield* FakeEngine.FakeEngineControl;
         const runner = yield* WorkerRunner.WorkerRunner;
-        const containerId = yield* runner.create(request());
+        const containerId = yield* runner.create(
+          request({ alsoSecret: [Redacted.make("TOPSECRETVALUE")] }),
+        );
         const secret = "TOPSECRETVALUE";
         // The 64 KiB cut falls 4 characters into the secret, and a chunk boundary 7 into it.
         const after = "y".repeat(64 * 1024 - secret.length + 4);
@@ -419,7 +422,7 @@ describe("runtime/worker/WorkerRunner", () => {
           log(`start ${secret.slice(0, 7)}`),
           log(`${secret.slice(7)}${after}`),
         ]);
-        const harvested = yield* runner.harvest(containerId, undefined, [Redacted.make(secret)]);
+        const harvested = yield* runner.harvest(containerId);
         for (const piece of ["TOP", "SECRET", "VALUE", "LUE"]) {
           assert.notInclude(harvested.logs, piece);
         }
@@ -867,7 +870,7 @@ describe("runtime/worker/WorkerRunner", () => {
           phase: "exited",
           containerId,
           exitCode: 0,
-          logs: "finished",
+          logs: Masking.ownText("finished"),
         });
         assert.strictEqual(saved.logs, "finished");
         const failure = yield* Effect.flip(runner.run(lost));

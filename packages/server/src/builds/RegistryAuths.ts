@@ -44,7 +44,7 @@ export const dockerConfig = (auths: ByHost): Redacted.Redacted<string> =>
   );
 
 /** Each value of `auths` a log could show: passwords and the encoded pairs carrying them. */
-export const redactions = (auths: ByHost) =>
+export const secretsOf = (auths: ByHost) =>
   Arr.flatMap(Object.values(auths), (auth) => [auth.password, Redacted.make(encodedOf(auth))]);
 
 interface Shape {

@@ -8,7 +8,6 @@ import type { EngineInfo, IsolatedNetworkAttachment } from "@alloco/runtime/engi
 import { isStepWorker, Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import { recipeMounts } from "@alloco/runtime/engine/VolumePresence.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
-import * as Masker from "@alloco/runtime/worker/LogSecretMasker.ts";
 import { WorkerRunner } from "@alloco/runtime/worker/WorkerRunner.ts";
 import { SMALL_LIMITS } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Arr from "effect/Array";
@@ -18,7 +17,6 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -138,17 +136,6 @@ const withMadeUp = (recipe: Recipe, sets: Readonly<Record<string, string>>) => {
   };
 };
 
-/** The secrets among `values`, with each line of one that has several: a console prints by line. */
-const secretsOf = (values: Parameters<typeof StepCompiler.runtimeSpec>[1]["values"]) =>
-  Arr.flatMap(Object.values(values), (value) =>
-    Str.isString(value)
-      ? []
-      : [
-          value.secret,
-          ...Arr.map(Str.split(Redacted.value(value.secret), "\n"), (line) => Redacted.make(line)),
-        ],
-  );
-
 const usesRuntimeImage = (recipe: Recipe) =>
   Arr.some(stepsOf(recipe, "install"), (step) => "shell" in step && step.shell.image === "runtime");
 
@@ -239,12 +226,12 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
   const onStep = (report: RecipeRunner.StepReport) =>
     say(`ok ${report.label} (${report.durationMs} ms)`);
 
-  const echo = (unitId: string, redact: ReadonlyArray<Redacted.Redacted<string>>) =>
+  const echo = (unitId: string) =>
     Effect.flatMap(broker.subscribe(unitId), (live) =>
       Background.forkScoped(
         Loops.each(live, (line) =>
           say(
-            `  ${line.stream === "stdin" ? ">" : line.stream === "stderr" ? "!" : "|"} ${Masker.masked(redact, line.text)}`,
+            `  ${line.stream === "stdin" ? ">" : line.stream === "stderr" ? "!" : "|"} ${line.text}`,
           ),
         ),
       ),
@@ -275,7 +262,7 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
       (container) => Effect.ignore(engine.removeContainer(container, { force: true })),
     );
     yield* Effect.acquireRelease(broker.attach(unitId, id, 1), () => broker.detach(unitId));
-    yield* echo(unitId, secretsOf(values));
+    yield* echo(unitId);
     const before = (yield* broker.readAfter(unitId)).lastSeq;
     yield* engine.startContainer(id);
     yield* say("started; waiting for readiness");
@@ -423,7 +410,6 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
     const values = yield* Effect.fromResult(
       StepCompiler.resolveValues(recipe, given.values, SECRET_VERSION),
     );
-    const redact = secretsOf(values);
     const info = yield* engine.info;
     for (const skipped of skippedFeatures(recipe, info)) yield* say(`skipped: ${skipped}`);
 
@@ -447,7 +433,7 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
       StepCompiler.handOverSteps(recipe, volumes, installer),
     );
     yield* RecipeRunner.runSteps(
-      RecipeRunner.workerPort(workers, operationId, { lender, redact }),
+      RecipeRunner.workerPort(workers, operationId, { lender }),
       prepare,
       onStep,
     );
@@ -463,7 +449,6 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
     yield* RecipeRunner.runSteps(
       RecipeRunner.workerPort(workers, operationId, {
         lender,
-        redact,
         firstStepIdx: prepare.length,
       }),
       install,

@@ -9,6 +9,7 @@ import * as Attached from "@alloco/core/fibers/Attached.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import { BuildOutput } from "@alloco/runtime/engine/BuildOutput.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
 import type { Pipe } from "@alloco/runtime/host/HostResults.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
@@ -19,7 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type * as Redacted from "effect/Redacted";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -155,8 +156,9 @@ const isWorkerOutcome = (error: {
   error._tag === "WorkerDiskCapReached" ||
   error._tag === "WorkerVanished";
 
-const workerLogs = (error: { readonly _tag: string }) =>
-  "logs" in error && typeof error.logs === "string" ? error.logs : "";
+const isMaskedText = Schema.is(Masking.MaskedText);
+const workerLogs = (error: StepDefinitions.RunWorkerFailure) =>
+  "logs" in error && isMaskedText(error.logs) ? error.logs : Masking.EMPTY;
 
 const HolderRow = Schema.Struct({ id: Ids.OperationId });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
@@ -255,13 +257,13 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         output.open({
           id: row.id,
           ...names,
-          firstLine: `Build ${row.id} of ${row.repository} at ${row.ref}`,
+          firstLine: Masking.ownText(`Build ${row.id} of ${row.repository} at ${row.ref}`),
         }),
       ),
       Effect.catch((error) => Effect.logWarning("log shippers may miss a build's output", error)),
     );
 
-  const say = (row: BuildRows.Row, lines: ReadonlyArray<string>) =>
+  const say = (row: BuildRows.Row, lines: ReadonlyArray<Masking.MaskedText>) =>
     Effect.andThen(logs.append(row.id, lines), output.append(row.id, lines));
 
   const settle = (
@@ -332,7 +334,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     }
     const ran = yield* Effect.result(whileCancellable(context, row, context.runWorker(request)));
     if (Result.isSuccess(ran)) return Option.some(ran.success);
-    yield* output.append(row.id, Str.split(Str.trimEnd(workerLogs(ran.failure)), "\n"));
+    yield* output.append(row.id, Masking.splitLines(workerLogs(ran.failure)));
     if (!isWorkerOutcome(ran.failure)) {
       if (ran.failure._tag === "EngineConflict" && (yield* wasCancelled(row.id))) {
         yield* settle(context, row, { outcome: "cancelled", error: "Cancelled while it ran." });
@@ -510,7 +512,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         ),
       );
       if (Option.isNone(ran)) return;
-      yield* say(row, Str.split(Str.trimEnd(ran.value.logs), "\n"));
+      yield* say(row, Masking.splitLines(ran.value.logs));
       const commit = FetchScript.commitOf(ran.value.logs);
       if (Option.isNone(commit)) {
         return yield* fail(context, row, `${row.ref} resolved to no commit.`);
@@ -710,6 +712,22 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         yield* checkpoint.write({ attempt, image: "expected" });
       }
 
+      const sealed = Arr.flatMap(job.args, (arg) =>
+        "secret" in arg ? [{ name: arg.name, value: Redacted.value(arg.secret) }] : [],
+      );
+      const gapOf = Masking.gapsIn(Arr.map(sealed, ({ value }) => value));
+      for (const [gap, why] of [
+        ["short", "Not masked in this output, as too short or simple"],
+        ["long", "Not masked in every form in this output, as too long"],
+      ] as const) {
+        const names = Arr.map(
+          Arr.filter(sealed, ({ value }) => gapOf(value) === gap),
+          ({ name }) => name,
+        );
+        if (names.length > 0)
+          yield* say(row, [Masking.ownText(`${why}: ${Arr.join(names, ", ")}`)]);
+      }
+
       /** Runs the builder to its end; none when that ended the build. */
       const built = Effect.fn("BuildSteps.built")(function* (
         refusal: Effect.Effect<string | undefined>,
@@ -829,7 +847,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           .removeImage(imageTag(row.id))
           .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
       const reason = row.error === null ? "" : `: ${row.error.split("\n")[0] ?? ""}`;
-      yield* output.append(row.id, [`Build ${row.id} ${row.outcome ?? "ended"}${reason}`]);
+      yield* output.append(row.id, [
+        Masking.ownText(`Build ${row.id} ${row.outcome ?? "ended"}${reason}`),
+      ]);
       yield* prune(context, row);
       yield* BuildObjects.sweepImages(engine, readDb);
       if (row.outcome === "failed") {

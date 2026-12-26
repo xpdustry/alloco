@@ -12,8 +12,9 @@ import * as Stream from "effect/Stream";
 
 import * as Fifo from "../../host/Fifo.ts";
 import type * as Native from "../../host/Native.ts";
-import { EngineError, EngineOffline } from "../EngineErrors.ts";
-import type { AttachSession, OutputChunk } from "../EngineTypes.ts";
+import { EngineError, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
+import type { AttachSession, OutputChunk, RawChunk } from "../EngineTypes.ts";
+import * as Masking from "../Masking.ts";
 import type * as Logs from "./Logs.ts";
 
 const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
@@ -35,13 +36,17 @@ export interface Settings {
   readonly output: "logged" | "streamed";
 }
 
-const chunksOf = (operation: string, stdout: Fifo.Reader, stderr: Fifo.Reader) => {
-  const tagged = (stream: OutputChunk["stream"], { bytes }: Fifo.Reader) =>
-    bytes.pipe(
-      Stream.map((chunk): OutputChunk => ({ stream, chunk })),
+const chunksOf = (
+  operation: string,
+  mask: Masking.Mask,
+  readers: Readonly<Record<OutputChunk["stream"], Fifo.Reader>>,
+) => {
+  const tagged = (stream: OutputChunk["stream"]) =>
+    readers[stream].bytes.pipe(
+      Stream.map((chunk): RawChunk => ({ stream, chunk })),
       Stream.mapError(({ message }) => EngineError.make({ operation, detail: message })),
     );
-  return Stream.merge(tagged("stdout", stdout), tagged("stderr", stderr));
+  return Masking.masked(mask, Stream.merge(tagged("stdout"), tagged("stderr")));
 };
 
 interface Stdin {
@@ -51,7 +56,8 @@ interface Stdin {
 
 interface Run {
   readonly scope: Scope.Closeable;
-  readonly output: ReturnType<typeof chunksOf>;
+  readonly output: ReturnType<typeof chunksOf>["output"];
+  readonly rest: ReturnType<typeof chunksOf>["rest"];
   readonly stdin: Stdin | null;
   readonly attached: Deferred.Deferred<void>;
   readonly drained: Deferred.Deferred<void>;
@@ -77,9 +83,10 @@ export const make = (dependencies: {
   readonly fs: FileSystem.FileSystem;
   readonly dir: string;
   readonly logs: ReturnType<typeof Logs.make>;
+  readonly maskOf: (operation: string, id: string) => Effect.Effect<Masking.Mask, EngineFailure>;
   readonly owner: Scope.Scope;
 }) => {
-  const { libc, fs, dir, logs, owner } = dependencies;
+  const { libc, fs, dir, logs, maskOf, owner } = dependencies;
   const consoles = new Map<string, Console>();
 
   const failed = (operation: string) => (error: { readonly message: string }) =>
@@ -112,15 +119,19 @@ export const make = (dependencies: {
 
   const readers = (operation: string, { stdout, stderr }: Pick<Paths, "stdout" | "stderr">) =>
     Effect.mapError(
-      Effect.all([Fifo.reader(libc, stdout), Fifo.reader(libc, stderr)], { concurrency: 1 }),
+      Effect.all(
+        { stdout: Fifo.reader(libc, stdout), stderr: Fifo.reader(libc, stderr) },
+        { concurrency: 1 },
+      ),
       failed(operation),
     );
 
   const open = Effect.fnUntraced(function* (operation: string, id: string, settings: Settings) {
+    const mask = yield* maskOf(operation, id);
     const scope = yield* Scope.fork(owner);
     const paths = pathsOf(id);
-    const opened = Effect.gen(function* () {
-      const [stdout, stderr] = yield* readers(operation, paths);
+    const opening = Effect.gen(function* () {
+      const opened = yield* readers(operation, paths);
       const input = yield* Scope.fork(scope);
       const stdin = settings.console
         ? yield* Fifo.writer(libc, paths.stdin).pipe(
@@ -130,13 +141,13 @@ export const make = (dependencies: {
         : null;
       return {
         scope,
-        output: chunksOf(operation, stdout, stderr),
+        ...chunksOf(operation, mask, opened),
         stdin: stdin === null ? null : { scope: input, write: stdin.write },
         attached: yield* Deferred.make<void>(),
         drained: yield* Deferred.make<void>(),
       } satisfies Run;
     });
-    return yield* opened.pipe(
+    return yield* opening.pipe(
       Scope.provide(scope),
       Effect.onError(() => Scope.close(scope, Exit.void)),
     );
@@ -156,16 +167,22 @@ export const make = (dependencies: {
         concurrency: 1,
         discard: true,
       });
-    const read = Loops.each(run.output, (chunk) =>
-      output === "logged" ? Effect.andThen(logs.append(id, chunk), deliver(chunk)) : deliver(chunk),
-    );
+    const keep = (chunk: OutputChunk) =>
+      output === "logged" ? Effect.andThen(logs.append(id, chunk), deliver(chunk)) : deliver(chunk);
+    const read = Loops.each(run.output, keep);
     yield* read.pipe(
       Effect.tapError((error) =>
         Effect.logWarning("a container's output cannot be read", { id, error }),
       ),
       Effect.onExit((exit) =>
         Effect.gen(function* () {
-          if (output === "logged") yield* logs.finish(id);
+          if (output === "logged") {
+            yield* Effect.forEach(run.rest(), (chunk) => logs.append(id, chunk), {
+              concurrency: 1,
+              discard: true,
+            });
+            yield* logs.finish(id);
+          }
           yield* Effect.forEach(
             listenersOf(console, run),
             ({ queue }) =>
@@ -316,6 +333,7 @@ export const make = (dependencies: {
   });
 
   const command = Effect.fnUntraced(function* (operation: string, id: string, execId: string) {
+    const mask = yield* maskOf(operation, id);
     const paths = {
       stdout: `${dir}/${id}/${execId}.stdout`,
       stderr: `${dir}/${id}/${execId}.stderr`,
@@ -331,8 +349,9 @@ export const make = (dependencies: {
         { concurrency: 1, discard: true },
       );
     }).pipe(Effect.mapError(failed(operation)));
-    const [stdout, stderr] = yield* readers(operation, paths);
-    return { paths, output: chunksOf(operation, stdout, stderr) };
+    const opened = yield* readers(operation, paths);
+    const { output } = chunksOf(operation, mask, opened);
+    return { paths, output };
   });
 
   return { attach, adopt, starting, settled, remove, command };

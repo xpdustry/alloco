@@ -839,6 +839,35 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     }),
   );
 
+  it.effect("says which secret arguments are too short to mask", () =>
+    world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const builds = yield* Builds;
+        const project = yield* TestAccess.project(org, "short");
+        const lines = Effect.fnUntraced(function* (args: NonNullable<Wire.BuildCreate["args"]>) {
+          const { build } = yield* buildOnce(admin, project, { ...source, args });
+          const log = yield* builds.log(admin, build.id, undefined);
+          return Arr.filter(
+            Arr.map(log.entries, (entry) => entry.text),
+            Str.startsWith("Not masked"),
+          );
+        });
+        const long = { value: "npm_s3cr3t-token", secret: true };
+        const some = yield* lines({
+          PIN: { value: "1234", secret: true },
+          FLAG: { value: "true", secret: true },
+          LEVEL: { value: "1" },
+          LONG: long,
+        });
+        assert.deepStrictEqual(some, [
+          "Not masked in this output, as too short or simple: FLAG, PIN",
+        ]);
+        const none = yield* lines({ LEVEL: { value: "1" }, LONG: long });
+        assert.deepStrictEqual(none, []);
+      }),
+    ),
+  );
+
   it.effect("builds with its arguments, seals and masks secret ones, and repeats them", () => {
     const secret = "npm_s3cr3t-token";
     return world(
@@ -865,7 +894,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           ]);
           const log = yield* builds.log(admin, first.id, undefined);
           const lines = Arr.map(log.entries, (entry) => entry.text);
-          assert.include(lines, "#5 0.1 token is [REDACTED]");
+          assert.include(lines, "#5 0.1 token is [alloco_secret]");
           assert.isFalse(Arr.some(lines, Str.includes(secret)));
           const journal = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
           assert.isFalse(Arr.some(journal.flat(), (cell) => String(cell).includes(secret)));
@@ -943,7 +972,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const log = yield* builds.log(admin, ended.id, undefined);
           assert.include(
             Arr.map(log.entries, (entry) => entry.text),
-            "#2 auth [REDACTED] for robot",
+            "#2 auth [alloco_secret] for robot",
           );
         }),
       (body) =>
@@ -1529,7 +1558,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               `;
             const written = canonicalJson(journal);
             assert.notInclude(written, "hunter2");
-            assert.include(written, "[REDACTED]");
+            assert.include(written, "[alloco_secret]");
             const log = yield* builds.log(admin, id, undefined);
             assert.notInclude(canonicalJson(log), "hunter2");
           }),

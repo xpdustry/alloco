@@ -12,6 +12,7 @@ import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import type { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import type * as Ring from "@alloco/runtime/console/ConsoleRingBuffer.ts";
+import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -34,7 +35,7 @@ export interface Standing {
 
 export interface Sending extends Standing {
   /** Files who sent a line, as the console takes it; `null` without `console.write`. */
-  readonly file: ((line: string) => Effect.Effect<void>) | null;
+  readonly file: ((line: MaskedText) => Effect.Effect<void>) | null;
 }
 
 export interface Session {
@@ -221,8 +222,10 @@ export const serve = Effect.fnUntraced(function* (
     if ((yield* admit) === null) return yield* send(refusal("forbidden"));
     const { line } = frame.value;
     // Weighed again once the line's turn at stdin comes: its sender may lose the right while queued.
-    const stillMay = Effect.flatMap(mayWrite, (filing) =>
-      filing === null ? Refused.make() : Effect.succeed(filing(line)),
+    const stillMay = Effect.filterOrFail(
+      mayWrite,
+      (filing) => filing !== null,
+      () => Refused.make(),
     );
     const sendWrite = Effect.map(
       broker.write(session.unitId, line, stillMay),

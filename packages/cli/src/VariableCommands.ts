@@ -57,8 +57,13 @@ const holderOf = (
   return usage("pass exactly one of --project or --unit");
 };
 
-const valueText = (variable: Catalog.Variable) =>
-  variable.value === null ? "(secret)" : variable.value;
+const UNMASKED = {
+  short: "(secret, too short or simple to mask in output)",
+  long: "(secret, too long to mask in every form in output)",
+};
+
+const valueText = ({ unmasked, value }: Catalog.Variable) =>
+  unmasked === undefined ? (value ?? "(secret)") : UNMASKED[unmasked];
 
 const variableRows = (variables: ReadonlyArray<Catalog.Variable>) =>
   Render.table(

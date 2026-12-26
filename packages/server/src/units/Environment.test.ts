@@ -1,8 +1,10 @@
 import { FileMode, type Ids } from "@alloco/contract";
+import * as Policy from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { envLines } from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { ContainerId, type EnvValue } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -60,6 +62,7 @@ const createdBodies = Effect.flatMap(FakeEngineControl, (control) =>
   Effect.map(control.created, (bodies) =>
     Arr.map(bodies, ({ resolved }) => ({
       env: [...envLines(resolved.process)].sort(),
+      secrets: Arr.map(resolved.secrets, Redacted.value).toSorted(),
       spec: resolved.labels[Label.spec],
     })),
   ),
@@ -187,6 +190,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
           Arr.some(made?.env ?? [], (line) => /^(GONE|OLD)=/u.test(line)),
           "a removed variable reaches nothing",
         );
+        assert.deepStrictEqual(made?.secrets, ["hunter2", "server-level"], "masked in its output");
 
         const host = yield* FakeHostControl;
         const rendered = yield* host.entry(`${TestLifecycle.MANAGED}/${unit}/${file.id}`);
@@ -224,7 +228,11 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
             runWorker: (request) =>
               Effect.sync(() => {
                 requests.push(request);
-                return { containerId: ContainerId.make("worker"), exitCode: 0, logs: "" };
+                return {
+                  containerId: ContainerId.make("worker"),
+                  exitCode: 0,
+                  logs: Masking.ownText(""),
+                };
               }),
           },
           {
@@ -247,7 +255,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
         );
         const [request] = requests;
         assert.deepStrictEqual(linesOf(request?.env ?? {}), EXPECTED, "the recipe step's worker");
-        assert.includeMembers(Arr.map(request?.redact ?? [], Redacted.value), [
+        assert.includeMembers(Arr.map(Policy.secretsOf(request ?? {}), Redacted.value), [
           "hunter2",
           "server-level",
         ]);

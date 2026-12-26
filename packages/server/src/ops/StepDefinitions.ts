@@ -1,9 +1,4 @@
 import type { Events, Ids } from "@alloco/contract";
-import {
-  WorkerDiskCapReached,
-  WorkerFailed,
-  WorkerTimedOut,
-} from "@alloco/runtime/worker/WorkerErrors.ts";
 import type {
   WorkerCheckpoint,
   WorkerError,
@@ -15,7 +10,6 @@ import type {
 import type { WorkerRequest } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
@@ -106,49 +100,9 @@ export interface JournaledState {
   readonly commit: StepCommit<unknown>;
 }
 
-export type StepWorkerRequest = Omit<WorkerRequest, "operationId" | "stepIdx" | "lender"> & {
-  /** Secrets the runner masks from worker logs before their tail is cut, journaled or returned. */
-  readonly redact?: ReadonlyArray<Redacted.Redacted<string>> | undefined;
-  /** Replaces all worker logs with a placeholder when a secret cannot be safely redacted. */
-  readonly withholdLogs?: boolean | undefined;
-};
-
-const WITHHELD = "[logs withheld: a secret this worker ran with can no longer be redacted]";
-
-/** Logs as the runner masked them (`redact`), or a placeholder for them all. */
-const shownLogs = (withholdLogs: boolean | undefined) =>
-  withholdLogs === true ? () => WITHHELD : (logs: string) => logs;
+export type StepWorkerRequest = Omit<WorkerRequest, "operationId" | "stepIdx" | "lender">;
 
 export type RunWorkerFailure = WorkerError | CommitFailure;
-
-const isWorkerFailed = Schema.is(WorkerFailed);
-const isWorkerTimedOut = Schema.is(WorkerTimedOut);
-const isWorkerDiskCapReached = Schema.is(WorkerDiskCapReached);
-
-const scrubFailure = (
-  scrub: (text: string) => string,
-  error: RunWorkerFailure,
-): RunWorkerFailure => {
-  if (isWorkerFailed(error)) {
-    return WorkerFailed.make({ exitCode: error.exitCode, logs: scrub(error.logs) });
-  }
-  if (isWorkerTimedOut(error)) {
-    return WorkerTimedOut.make({
-      containerId: error.containerId,
-      deadlineAt: error.deadlineAt,
-      durationMs: error.durationMs,
-      logs: scrub(error.logs),
-    });
-  }
-  if (isWorkerDiskCapReached(error)) {
-    return WorkerDiskCapReached.make({
-      exitCode: error.exitCode,
-      detail: scrub(error.detail),
-      logs: scrub(error.logs),
-    });
-  }
-  return error;
-};
 
 export interface StepContext {
   readonly holdUnit: Holds.HoldUnit;
@@ -386,10 +340,7 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
   });
 
   const runWorker: StepContext["runWorker"] = Effect.fn("Steps.runWorker")(function* (request) {
-    const { redact, withholdLogs, ...rest } = request;
-    const scrub = shownLogs(withholdLogs);
     const hooks: WorkerHooks<RunWorkerFailure, never> = {
-      redact: redact ?? [],
       onCreated: (containerId) => recordWorker({ phase: "created", containerId }),
       onStarted: (containerId, deadlineAt) =>
         recordWorker({ phase: "started", containerId, deadlineAt }),
@@ -398,18 +349,12 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
           phase: "exited",
           containerId: result.containerId,
           exitCode: result.exitCode,
-          logs: scrub(result.logs),
+          logs: result.logs,
         }),
-      onTimedOut: (timeout) =>
-        recordWorker({ phase: "timed_out", ...timeout, logs: scrub(timeout.logs) }),
+      onTimedOut: (timeout) => recordWorker({ phase: "timed_out", ...timeout }),
     };
     const from = yield* resumePoint((yield* Ref.get(current)).worker);
-    return yield* worker.resume({ ...rest, operationId, stepIdx }, from, hooks).pipe(
-      Effect.mapBoth({
-        onFailure: (error) => scrubFailure(scrub, error),
-        onSuccess: (result) => ({ ...result, logs: scrub(result.logs) }),
-      }),
-    );
+    return yield* worker.resume({ ...request, operationId, stepIdx }, from, hooks);
   });
 
   const commitState: StepCommit<unknown> = (body) =>

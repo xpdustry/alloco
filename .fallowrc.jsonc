@@ -92,7 +92,7 @@
       },
       {
         "from": "catalog",
-        "allow": ["contract", "core", "store", "access", "ops", "domains", "recipes"],
+        "allow": ["contract", "core", "runtime", "store", "access", "ops", "domains", "recipes"],
       },
       {
         "from": "domains",

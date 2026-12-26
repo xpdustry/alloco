@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 
+import { MaskedText } from "#engine/Masking.ts";
+
 export class WorkerVanished extends Schema.TaggedError<WorkerVanished>()("WorkerVanished", {
   containerId: Schema.String,
 }) {
@@ -12,7 +14,7 @@ export class WorkerTimedOut extends Schema.TaggedError<WorkerTimedOut>()("Worker
   containerId: Schema.String,
   deadlineAt: Schema.Int,
   durationMs: Schema.Int,
-  logs: Schema.String,
+  logs: MaskedText,
 }) {
   override get message() {
     return `timed out after ${this.durationMs} ms`;
@@ -36,7 +38,7 @@ export class WorkerDiskCapReached extends Schema.TaggedError<WorkerDiskCapReache
   {
     exitCode: Schema.Int,
     detail: Schema.String,
-    logs: Schema.String,
+    logs: MaskedText,
   },
 ) {
   override get message() {
@@ -46,7 +48,7 @@ export class WorkerDiskCapReached extends Schema.TaggedError<WorkerDiskCapReache
 
 export class WorkerFailed extends Schema.TaggedError<WorkerFailed>()("WorkerFailed", {
   exitCode: Schema.Int,
-  logs: Schema.String,
+  logs: MaskedText,
 }) {
   override get message() {
     return `exit code ${this.exitCode}`;

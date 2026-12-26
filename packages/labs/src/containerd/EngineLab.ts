@@ -12,6 +12,7 @@ import type {
   OutputChunk,
   RuntimeContainer,
 } from "@alloco/runtime/engine/EngineTypes.ts";
+import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import * as EngineLive from "@alloco/runtime/engine/LiveEngine.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
@@ -47,6 +48,7 @@ export const STATE = OPTIONS.stateDir;
 export const VOLUMES = `${DISK}/${OPTIONS.installation}/volumes`;
 
 export const Live = EngineLive.layer(OPTIONS).pipe(
+  Layer.provide(KnownSecrets.layerNone),
   Layer.provideMerge(Logger.silent),
   Layer.provideMerge(Host.layer()),
   Layer.provideMerge(BunServices.layer),
@@ -70,7 +72,9 @@ export const withFaults = Effect.fnUntraced(function* <A, E, R>(
       return fault === "refused" ? failure : Effect.andThen(answer, failure);
     });
   const engine = yield* Layer.build(
-    EngineLive.layerOver(FAULTY, Effect.succeed({ ...real, call })),
+    EngineLive.layerOver(FAULTY, Effect.succeed({ ...real, call })).pipe(
+      Layer.provide(KnownSecrets.layerNone),
+    ),
   );
   return yield* Effect.provide(use(faults), engine);
 });

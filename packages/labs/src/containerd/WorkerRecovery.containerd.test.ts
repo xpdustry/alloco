@@ -2,6 +2,7 @@ import { Access, Ids, Ownership } from "@alloco/contract";
 import * as EventBus from "@alloco/core/events/EventBus.ts";
 import * as VolumeStartLocks from "@alloco/core/locks/VolumeStartLocks.ts";
 import * as Engine from "@alloco/runtime/engine/Engine.ts";
+import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as AccessLayer from "@alloco/server/access/AccessLayer.ts";
@@ -33,7 +34,11 @@ layer(Lab.platform, { excludeTestServices: true })("Worker restart qualification
       const installation = `storage-qa-${yield* Ids.make("op")}`;
       const engine = yield* Layer.build(
         WorkerRunner.layer.pipe(
-          Layer.provideMerge(Lab.engineIn(installation, `/srv/alloco/lab/${installation}`)),
+          Layer.provideMerge(
+            Lab.engineIn(installation, `/srv/alloco/lab/${installation}`).pipe(
+              Layer.provide(KnownSecrets.layerNone),
+            ),
+          ),
           Layer.provide(Lab.logged),
         ),
       );

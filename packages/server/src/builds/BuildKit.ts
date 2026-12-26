@@ -10,6 +10,7 @@ import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as Lines from "@alloco/runtime/console/ConsoleLines.ts";
+import * as Policy from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
 import type {
@@ -20,8 +21,9 @@ import type {
   TmpfsMount,
 } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
+import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
-import * as Masker from "@alloco/runtime/worker/LogSecretMasker.ts";
 import { KIND_DEFAULTS, SMALL_LIMITS, stepLabels } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -29,7 +31,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -123,12 +124,6 @@ const secretEnvOf = (job: BuildJob): Record<string, EnvValue> => {
   return env;
 };
 
-/** Every secret value `job` hands the builder, as its logs must never show them. */
-const redactionsOf = (job: BuildJob) => [
-  ...BuildArgs.redactions(job.args),
-  ...RegistryAuths.redactions(job.registries),
-];
-
 export type BuildOutcome =
   | { readonly status: "ok"; readonly digest: string }
   | {
@@ -159,7 +154,7 @@ interface Shape {
   readonly run: (
     context: StepDefinitions.StepContext,
     job: BuildJob,
-    onLine: (lines: ReadonlyArray<string>) => Effect.Effect<void>,
+    onLine: (lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>,
   ) => Effect.Effect<BuildOutcome, BuildRunFailure>;
 }
 
@@ -179,7 +174,7 @@ const linesOf = (text: string) =>
 
 const tailOf = (text: string) => Arr.join(Arr.takeRight(linesOf(text), TAIL_LINES), "\n");
 
-const framed = (text: string): ReadonlyArray<string> => {
+const framed = (text: MaskedText): ReadonlyArray<string> => {
   const framer = Lines.framer();
   return [...framer.push(new TextEncoder().encode(text)), ...framer.flush()];
 };
@@ -191,7 +186,7 @@ const DELIVERED_WINDOW = 64 * 1024;
  * Returns lines in `harvested` not already sent in `delivered` by finding the longest suffix/prefix
  * overlap (allowing the first harvested line to be truncated at the 64 KiB tail boundary).
  */
-const missed = (harvested: ReadonlyArray<string>, delivered: ReadonlyArray<string>) => {
+const missed = (harvested: ReadonlyArray<MaskedText>, delivered: ReadonlyArray<string>) => {
   const overlaps = (k: number) => {
     const from = delivered.length - k;
     for (let i = 0; i < k; i += 1) {
@@ -237,10 +232,10 @@ export const buildRequest = (job: BuildJob, image: string): StepDefinitions.Step
     pidsLimit: BUILD_PIDS_LIMIT,
   },
   deadlineMs: Duration.toMillis(Duration.minutes(job.limits.timeoutMinutes)),
-  redact: redactionsOf(job),
+  alsoSecret: RegistryAuths.secretsOf(job.registries),
 });
 
-type Ran = Result.Result<{ readonly logs: string }, StepDefinitions.RunWorkerFailure>;
+type Ran = Result.Result<{ readonly logs: MaskedText }, StepDefinitions.RunWorkerFailure>;
 
 /** The typed result a build that exited 0 left, as JSON text; `logs` is that build's masked log. */
 export type ResultReader = (job: BuildJob, logs: string) => Effect.Effect<Option.Option<string>>;
@@ -287,7 +282,7 @@ const outcomeOf = (
 
 const logsOf = (ran: Ran) => {
   if (Result.isSuccess(ran)) return ran.success.logs;
-  return "logs" in ran.failure ? ran.failure.logs : "";
+  return "logs" in ran.failure ? ran.failure.logs : Masking.EMPTY;
 };
 
 /**
@@ -309,27 +304,19 @@ const stepWorker = (engine: EngineShape, context: StepDefinitions.StepContext) =
       }),
     );
 
-/** Streams the builder's output to `onLines`, masked before it is cut into lines. */
+/** Streams the builder's output to `onLines`. */
 const follow = Effect.fn("BuildKit.follow")(function* (
   engine: EngineShape,
   context: StepDefinitions.StepContext,
-  redact: ReadonlyArray<Redacted.Redacted<string>>,
-  onLines: (lines: ReadonlyArray<string>) => Effect.Effect<void>,
+  maskText: (text: string) => MaskedText,
+  onLines: (lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>,
 ) {
   const found = yield* stepWorker(engine, context);
-  const decoder = new TextDecoder("utf-8");
-  const encoder = new TextEncoder();
-  const masker = Masker.masker(redact);
   const framer = Lines.framer();
-  const pushed = (text: string) => framer.push(encoder.encode(masker.push(text)));
   yield* engine
     .logs(found, { follow: true })
-    .pipe(Loops.each((output) => onLines(pushed(decoder.decode(output.chunk, { stream: true })))));
-  yield* onLines([
-    ...pushed(decoder.decode()),
-    ...framer.push(encoder.encode(masker.flush())),
-    ...framer.flush(),
-  ]);
+    .pipe(Loops.each(({ chunk }) => onLines(framer.push(chunk).map(maskText))));
+  yield* onLines(framer.flush().map(maskText));
 });
 
 export const runOn =
@@ -337,12 +324,15 @@ export const runOn =
   (
     context: StepDefinitions.StepContext,
     job: BuildJob,
-    onLine: (lines: ReadonlyArray<string>) => Effect.Effect<void>,
+    onLine: (lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>,
   ): Effect.Effect<BuildOutcome, BuildRunFailure> =>
     Effect.gen(function* () {
+      const request = buildRequest(job, image);
+      // Lines lose their terminal codes, which can join the parts of a secret.
+      const maskText = Masking.make(Policy.secretsOf(request)).text;
       const delivered: Array<string> = [];
       let sawOutOfSpace = false;
-      const told = (lines: ReadonlyArray<string>) =>
+      const told = (lines: ReadonlyArray<MaskedText>) =>
         Effect.andThen(
           Effect.sync(() => {
             sawOutOfSpace ||= Arr.some(lines, saysOutOfSpace);
@@ -356,19 +346,16 @@ export const runOn =
             delivered.splice(0, delivered.length - DELIVERED_WINDOW);
           }
         });
-      const onLines = (lines: ReadonlyArray<string>) =>
+      const onLines = (lines: ReadonlyArray<MaskedText>) =>
         lines.length === 0 ? Effect.void : Effect.andThen(remember(lines), told(lines));
-      // The runner masks the harvested log (`redact`) before cutting its tail.
       const ran = yield* context
-        .runWorker(buildRequest(job, image))
+        .runWorker(request)
         .pipe(
           Effect.result,
-          Attached.alongside(
-            follow(engine, context, redactionsOf(job), onLines).pipe(Effect.ignore),
-          ),
+          Attached.alongside(follow(engine, context, maskText, onLines).pipe(Effect.ignore)),
         );
       const logs = logsOf(ran);
-      yield* told(missed(framed(logs), delivered));
+      yield* told(missed(framed(logs).map(maskText), delivered));
       return yield* outcomeOf(ran, sawOutOfSpace, readResult(job, logs));
     });
 

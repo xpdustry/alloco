@@ -1,5 +1,6 @@
 import { Access, Catalog, type Events, type HistoryVerbs, Ids } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -22,6 +23,7 @@ import {
 } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
@@ -112,6 +114,7 @@ const VariableRow = Schema.Struct({
 });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 const SealedRow = Schema.Struct({ secret_version_id: Ids.SecretVersionId });
+const SealedKeyRow = Schema.Struct({ key: Schema.String, ...SealedRow.fields });
 
 const scopeOf = (owner: Owner): Access.TenantScope =>
   owner.kind === "project" ? Access.projectScope(owner.id) : Access.unitScope(owner.id);
@@ -314,6 +317,7 @@ const checkKeys = Effect.fn("Variables.checkKeys")(function* (
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const secrets = yield* Secrets;
+  const readDb = yield* ReadDb;
 
   const setOne = Effect.fn("Variables.setOne")(function* (
     owner: Owner,
@@ -364,26 +368,70 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** Marks the secrets that output does not mask, which only their values tell. */
+  const marked = Effect.fnUntraced(function* (
+    owner: Owner,
+    variables: ReadonlyArray<Catalog.Variable>,
+  ) {
+    const sealed = yield* readDb.read(
+      ReadSql.use((sql) =>
+        sql`
+          SELECT key, secret_version_id FROM variable
+          WHERE ${ownerColumn(sql, owner)} AND secret_version_id IS NOT NULL
+        `.pipe(Rows.all(SealedKeyRow)),
+      ),
+    );
+    // The project's secrets are looked for in the server's output too, and share the same room.
+    const shared =
+      owner.kind === "unit" ? (yield* readDb.read(Environment.read(owner.id))).project : [];
+    const valueOf = (version: Ids.SecretVersionId) =>
+      Effect.map(Effect.option(secrets.decryptVersion(version)), Option.map(Redacted.value));
+    const own = yield* Effect.forEach(
+      sealed,
+      (row) => Effect.map(valueOf(row.secret_version_id), (value) => [row.key, value] as const),
+      { concurrency: 1 },
+    );
+    const others = yield* Effect.forEach(
+      Environment.secretsOf(shared),
+      ({ version }) => valueOf(version),
+      { concurrency: 1 },
+    );
+    const gapOf = Masking.gapsIn(Arr.getSomes([...Arr.map(own, ([, value]) => value), ...others]));
+    const gaps = new Map(Arr.map(own, ([key, value]) => [key, Option.map(value, gapOf)] as const));
+    return Arr.map(variables, (variable): Catalog.Variable => {
+      const gap = Option.flatten(Option.fromUndefinedOr(gaps.get(variable.key)));
+      return variable.kind === "secret" && Option.isSome(gap) && gap.value !== undefined
+        ? { ...variable, unmasked: gap.value }
+        : variable;
+    });
+  });
+
   const readable = Effect.fn("Variables.readable")(function* (viewer: Viewer, owner: Owner) {
     yield* viewer.require("config.read", { scope: scopeOf(owner) });
     yield* organisationOf(owner);
     return yield* selectVariables(owner);
   });
 
-  const list: Shape["list"] = (principal, owner) =>
-    authorizer.read(principal, (viewer) => readable(viewer, owner));
+  const list: Shape["list"] = Effect.fn("Variables.list")(function* (principal, owner) {
+    const seen = yield* authorizer.read(principal, (viewer) => readable(viewer, owner));
+    return { ...seen, value: yield* marked(owner, seen.value) };
+  });
 
-  const listUnit: Shape["listUnit"] = (principal, unit) =>
-    authorizer.read(principal, (viewer) =>
+  const listUnit: Shape["listUnit"] = Effect.fn("Variables.listUnit")(function* (principal, unit) {
+    const owner: Owner = { kind: "unit", id: unit };
+    const seen = yield* authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
-        const variables = yield* readable(viewer, { kind: "unit", id: unit });
+        const variables = yield* readable(viewer, owner);
         return { variables, builtins: yield* selectBuiltins(unit) };
       }),
     );
+    const variables = yield* marked(owner, seen.value.variables);
+    return { ...seen, value: { ...seen.value, variables } };
+  });
 
   const edit: Shape["edit"] = Effect.fn("Variables.edit")(
     function* (principal, owner, edits, guard) {
-      return yield* authorizer.runNeeding(
+      const edited = yield* authorizer.runNeeding(
         principal,
         (viewer) => needsOf(viewer, owner, edits),
         Effect.fn("Variables.editBody")(function* (proof) {
@@ -414,6 +462,7 @@ const make = Effect.gen(function* () {
           };
         }),
       );
+      return yield* marked(owner, edited);
     },
   );
 

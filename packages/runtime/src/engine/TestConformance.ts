@@ -142,6 +142,7 @@ type SpecOptions = Partial<
     | "user"
     | "entrypoint"
     | "env"
+    | "alsoSecret"
     | "stopSignal"
     | "tmpfs"
     | "shmSizeBytes"
@@ -1235,6 +1236,45 @@ const runtimeCases: ReadonlyArray<Case> = [
         assert.isNull(none, "nothing persisted");
         const read = yield* engine.logs(streamed).pipe(Stream.runCollect, Effect.timeout(PATIENCE));
         assert.deepStrictEqual(read, []);
+      }),
+    ),
+  },
+  {
+    name: "masks a container's secrets in its log, its attached output and its commands",
+    mustPass: REAL,
+    run: scoped("masked", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const id = yield* create(made, "c", {
+          env: { TOKEN: { secret: Redacted.make(SECRET), version: "1" } },
+          alsoSecret: [Redacted.make("from-a-file")],
+          entrypoint: ["sh", "-c", 'echo "$TOKEN from-a-file"; exec sleep 60'],
+        });
+        const session = yield* engine.attach(id);
+        const attached = yield* Effect.forkChild(readUntil(session.output, "\n"), {
+          startImmediately: true,
+        });
+        yield* engine.startContainer(id);
+        const read = yield* Fiber.join(attached);
+        assert.deepStrictEqual(read, Option.some("[alloco_secret] [alloco_secret]\n"));
+        const logged = yield* readUntil(engine.logs(id, { follow: true }), "\n");
+        assert.deepStrictEqual(logged, Option.some("[alloco_secret] [alloco_secret]\n"));
+        const stored = yield* made.subject.observe.storedLog(id);
+        assert.notInclude(stored ?? "", SECRET);
+        const ran = yield* shell(id, 'echo "out $TOKEN"; echo "err $TOKEN" >&2');
+        assert.deepInclude(ran, {
+          stdout: "out [alloco_secret]\n",
+          stderr: "err [alloco_secret]\n",
+        });
+        const asking = yield* create(made, "asking", {
+          env: { TOKEN: { secret: Redacted.make(SECRET), version: "1" } },
+          entrypoint: ["sh", "-c", `printf 'say ${SECRET.slice(0, 3)}'; exec sleep 60`],
+        });
+        yield* engine.startContainer(asking);
+        const prompt = yield* readUntil(engine.logs(asking, { follow: true }), SECRET.slice(0, 3));
+        assert.deepStrictEqual(prompt, Option.some(`say ${SECRET.slice(0, 3)}`));
+        const maskText = yield* engine.maskText(id);
+        assert.strictEqual(maskText(`a ${SECRET}`), "a [alloco_secret]");
       }),
     ),
   },

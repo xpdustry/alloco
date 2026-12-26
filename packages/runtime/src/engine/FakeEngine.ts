@@ -46,12 +46,15 @@ import {
   NetworkId,
   type NetworkInspect,
   type OutputChunk,
+  type RawChunk,
   type RegistryAuth,
   type VolumeInspect,
 } from "./EngineTypes.ts";
 import * as Hardening from "./Hardening.ts";
 import { repositoryOf } from "./ImageRef.ts";
+import * as KnownSecrets from "./KnownSecrets.ts";
 import { Label, type Labels, type ResourceType, carries, isOwned, isOwnedEvent } from "./Labels.ts";
+import type * as Masking from "./Masking.ts";
 import { backendSpec } from "./VolumePresence.ts";
 
 type Status = "created" | "running" | "paused" | "exited";
@@ -72,6 +75,7 @@ interface FakeContainer {
   readonly stdin: Array<Uint8Array>;
   output: Queue.Queue<OutputChunk, Cause.Done>;
   attaches: number;
+  readonly mask: Masking.Mask;
   readonly logs: Array<OutputChunk>;
   readonly followers: Set<Queue.Queue<OutputChunk, Cause.Done>>;
   stats: ContainerStats;
@@ -104,7 +108,7 @@ export const revealed = (created: Created) => ({
 
 /** What a scripted `exec` prints, then its exit code; `null` runs until something ends it. */
 export interface FakeExec {
-  readonly output: ReadonlyArray<OutputChunk>;
+  readonly output: ReadonlyArray<RawChunk>;
   readonly exitCode: number | null;
   /** Ends, with exit code 137, every started exec in the container whose env holds this entry. */
   readonly kills?: string;
@@ -166,8 +170,8 @@ interface Shape {
   readonly imageHolds: (image: string, path: string) => Effect.Effect<boolean>;
   readonly imageFile: (image: string, path: string) => Effect.Effect<Option.Option<string>>;
   readonly setStats: (id: ContainerId, stats: ContainerStats) => Effect.Effect<void>;
-  readonly appendLogs: (id: ContainerId, chunks: ReadonlyArray<OutputChunk>) => Effect.Effect<void>;
-  readonly writeOutput: (id: ContainerId, chunk: OutputChunk) => Effect.Effect<void>;
+  readonly appendLogs: (id: ContainerId, chunks: ReadonlyArray<RawChunk>) => Effect.Effect<void>;
+  readonly writeOutput: (id: ContainerId, chunk: RawChunk) => Effect.Effect<void>;
   readonly stdinOf: (id: ContainerId) => Effect.Effect<ReadonlyArray<Uint8Array>>;
   /** Decides what each later `exec` prints and how it ends; by default nothing, exit code 0. */
   readonly scriptExec: (script: (spec: ExecSpec) => FakeExec) => Effect.Effect<void>;
@@ -296,6 +300,20 @@ const digestIn = (bytes: Uint8Array, ref: string) => {
 
 const isUp = (status: Status) => status === "running" || status === "paused";
 
+/** `chunks` as an engine shows them once each waited its time. */
+const shown = ({ mask }: FakeContainer, chunks: ReadonlyArray<RawChunk>) => {
+  const maskers = { stdout: mask.masker(), stderr: mask.masker() };
+  return Arr.flatMap(chunks, ({ stream, chunk }): ReadonlyArray<OutputChunk> =>
+    Arr.filter(
+      [
+        { stream, chunk: maskers[stream].push(chunk) },
+        { stream, chunk: maskers[stream].settle() },
+      ],
+      (one) => one.chunk.length > 0,
+    ),
+  );
+};
+
 const isLogged = (container: FakeContainer) => container.resolved.output === "logged";
 
 const stateOf = (container: FakeContainer): ContainerInspect["state"] => ({
@@ -347,6 +365,10 @@ const inspectOf = (container: FakeContainer): ContainerInspect => ({
 
 const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions) {
   const installation = options.installation ?? "test";
+  const knownSecrets = yield* Effect.map(
+    Effect.serviceOption(KnownSecrets.KnownSecrets),
+    Option.getOrElse(() => KnownSecrets.none),
+  );
   const owner: Labels = { [Label.installation]: installation };
   const containers = new Map<ContainerId, FakeContainer>();
   const networks = new Map<NetworkId, NetworkInspect>();
@@ -518,6 +540,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       stdin: [],
       output: yield* Queue.unbounded<OutputChunk, Cause.Done>(),
       attaches: 0,
+      mask: yield* KnownSecrets.maskOf(knownSecrets, labels, resolved.secrets),
       logs: [],
       followers: new Set(),
       stats: emptyStats,
@@ -1011,6 +1034,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         ),
       };
     }),
+    maskText: (id) => Effect.map(owned("mask text", id), ({ mask }) => mask.text),
     exec: Effect.fn("FakeEngine.exec")(function* (id, spec) {
       const container = yield* owned("exec", id);
       if (container.status !== "running") {
@@ -1039,7 +1063,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           starting > 0 ? { running: run.startsIdle !== true, pid: null, exitCode: null } : began,
       };
       execs.push(live);
-      const printed = Stream.fromIterable(run.output);
+      const printed = Stream.fromIterable(shown(container, run.output));
       const look = Effect.sync(() => {
         if (starting > 0) {
           starting -= 1;
@@ -1163,15 +1187,16 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       }),
     appendLogs: (id, chunks) =>
       Effect.map(existing(id), (container) => {
-        container.logs.push(...chunks);
+        container.logs.push(...shown(container, chunks));
       }),
     writeOutput: (id, chunk) =>
       Effect.flatMap(existing(id), (container) => {
+        const chunks = shown(container, [chunk]);
         if (isLogged(container)) {
-          container.logs.push(chunk);
-          for (const follower of container.followers) Queue.offerUnsafe(follower, chunk);
+          container.logs.push(...chunks);
+          for (const follower of container.followers) Queue.offerAllUnsafe(follower, chunks);
         }
-        return container.attaches > 0 ? Queue.offer(container.output, chunk) : Effect.void;
+        return container.attaches > 0 ? Queue.offerAll(container.output, chunks) : Effect.void;
       }),
     stdinOf: (id) => Effect.map(existing(id), (container) => [...container.stdin]),
     scriptExec: (script) =>

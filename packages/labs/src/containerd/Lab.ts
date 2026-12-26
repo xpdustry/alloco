@@ -23,6 +23,7 @@ import { as } from "@alloco/server/api/TestHttp.ts";
 import * as WebSocketTransport from "@alloco/server/api/WebSocketTransport.ts";
 import * as Assembly from "@alloco/server/app/Assembly.ts";
 import * as BuildKit from "@alloco/server/builds/BuildKit.ts";
+import * as ServerSecrets from "@alloco/server/catalog/ServerSecrets.ts";
 import * as Caddy from "@alloco/server/domains/Caddy.ts";
 import * as CaddySync from "@alloco/server/domains/CaddySync.ts";
 import * as Cloudflare from "@alloco/server/domains/Cloudflare.ts";
@@ -645,7 +646,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
         Layer.provideMerge(engineIn(installation, root, gatewayPorts)),
       );
     }),
-  ).pipe(Layer.provide(stored), Layer.provide(logged));
+  ).pipe(Layer.provide(ServerSecrets.layer), Layer.provide(stored), Layer.provide(logged));
   const publicHttp = Layer.fresh(Client.layer);
   // As `Boot.ts` reads it: through the host's own reader, from the node's data directory.
   const synced = Layer.unwrap(

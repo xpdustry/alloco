@@ -31,7 +31,7 @@ const APP = {
 
 const DOCKERFILE = `${BuildGit.BASE}
 ARG LAB_VERSION
-RUN --mount=type=secret,id=LAB_TOKEN,required=true --mount=type=secret,id=LAB_ONE,required=true test "$(cat /run/secrets/LAB_ONE)" = "$LAB_VERSION"
+RUN --mount=type=secret,id=LAB_TOKEN,required=true --mount=type=secret,id=LAB_ONE,required=true test "$(cat /run/secrets/LAB_ONE)" = "$LAB_VERSION" && cat /run/secrets/LAB_TOKEN
 COPY --chmod=755 reply /reply
 ENTRYPOINT ["/bin/busybox", "nc", "-lk", "-p"]
 `;
@@ -110,7 +110,6 @@ layer(Lab.platform, { excludeTestServices: true })(
             const sent = yield* scene.send(`/v1/projects/${scene.project.id}/builds`, {
               method: "POST",
               cookie: scene.cookie,
-              // A secret "1" masks every 1 in the log, and the build still reports its image.
               json: APP,
             });
             assert.strictEqual(sent.status, 202, canonicalJson(sent.json));
@@ -135,6 +134,7 @@ layer(Lab.platform, { excludeTestServices: true })(
               LAB_VERSION: { value: "1", secret: false },
             });
             assert.notInclude(canonicalJson(log), LAB_SECRET);
+            assert.include(canonicalJson(log), "too short or simple: LAB_ONE");
             assert.match(build.commit ?? "", /^[a-f0-9]{40}$/u);
             assert.isTrue(build.imageAvailable);
             const fs = yield* FileSystem.FileSystem;
@@ -143,7 +143,7 @@ layer(Lab.platform, { excludeTestServices: true })(
               "-c",
               `cat ${dir}/node-*/engine/logs/${build.id}/*.log`,
             ]);
-            assert.include(shipped, "[REDACTED]");
+            assert.include(shipped, "[alloco_secret]");
             assert.notInclude(shipped, LAB_SECRET);
             assert.include(shipped, `stdout F Build ${build.id} succeeded`);
             yield* fs.writeFileString(

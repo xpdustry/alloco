@@ -12,6 +12,7 @@ import { ContainerId, type ExecSpec } from "@alloco/runtime/engine/EngineTypes.t
 import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
 import { type FakeExec, FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
@@ -463,7 +464,12 @@ export const recordWorkerLog = (operation: Ids.OperationId, logs: string) =>
       Effect.as(
         writeCheckpoint(operation, 0, {
           input: null,
-          worker: { phase: "exited", containerId: ContainerId.make("worker"), exitCode: 0, logs },
+          worker: {
+            phase: "exited",
+            containerId: ContainerId.make("worker"),
+            exitCode: 0,
+            logs: Masking.ownText(logs),
+          },
         }),
         { result: undefined },
       ),

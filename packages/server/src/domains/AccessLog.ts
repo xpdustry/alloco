@@ -7,6 +7,8 @@
 import * as NodeZlib from "node:zlib";
 
 import { SECRET_QUERY_PARAMS } from "@alloco/core/observability/Telemetry.ts";
+import { KnownSecrets } from "@alloco/runtime/engine/KnownSecrets.ts";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -26,7 +28,10 @@ export interface Request {
   readonly at: number;
   readonly method: string;
   readonly host: string;
-  /** Path and query, any credential in the query replaced by `REDACTED`. */
+  /**
+   * Path and query, any credential in the query replaced by `REDACTED` and any secret of the
+   * server masked. Caddy writes its log without alloco, so the file can still have those secrets.
+   */
   readonly uri: string;
   /** `0` when the client left before an answer. */
   readonly status: number;
@@ -187,7 +192,11 @@ const CaddyLine = Schema.Struct({
 const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(CaddyLine));
 
 /** The request a line holds, if the unit it names, once parsed, is `unitId`. */
-const requestOf = (line: string, unitId: string): Request | undefined =>
+const requestOf = (
+  line: string,
+  unitId: string,
+  maskText: Masking.Mask["text"],
+): Request | undefined =>
   Option.getOrUndefined(
     Option.flatMap(decodeLine(line), (parsed) => {
       if (parsed[GatewayConfig.UNIT_FIELD] !== unitId) return Option.none();
@@ -197,7 +206,7 @@ const requestOf = (line: string, unitId: string): Request | undefined =>
         at: Math.round(ts * 1000),
         method: request.method ?? "",
         host: request.host ?? "",
-        uri: redacted(request.uri ?? ""),
+        uri: maskText(redacted(request.uri ?? "")),
         status: status ?? 0,
         durationMs: Math.round((duration ?? 0) * 10_000) / 10,
         bytes: size ?? 0,
@@ -294,7 +303,12 @@ interface Scan {
   readonly take: (line: Line) => Request | undefined;
 }
 
-const scanOf = (unitId: string, query: Query, budget: number): Scan => {
+const scanOf = (
+  unitId: string,
+  query: Query,
+  budget: number,
+  maskText: Masking.Mask["text"],
+): Scan => {
   // A pre-filter only: the parsed line must name the unit too.
   const tag = `"${GatewayConfig.UNIT_FIELD}":"${unitId}"`;
   const scan: Scan = {
@@ -311,7 +325,7 @@ const scanOf = (unitId: string, query: Query, budget: number): Scan => {
         return undefined;
       }
       if (!line.text.includes(tag)) return undefined;
-      const request = requestOf(line.text, unitId);
+      const request = requestOf(line.text, unitId, maskText);
       return request !== undefined && matches(request, query) ? request : undefined;
     },
   };
@@ -342,6 +356,7 @@ export interface Options {
 
 export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}) {
   const fs = yield* FileSystem.FileSystem;
+  const knownSecrets = yield* KnownSecrets;
   const file = options.accessLog ?? GatewayConfig.ACCESS_LOG;
   const chunkBytes = options.chunkBytes ?? CHUNK_BYTES;
   const scanBytes = options.scanBytes ?? SCAN_BYTES;
@@ -536,12 +551,17 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
     return (yield* rolledSince(source)) ? "rolled" : undefined;
   });
 
+  const masks = new WeakMap<() => unknown, Masking.Mask>();
+
   const readPage = Effect.fnUntraced(function* (unitId: string, query: Query) {
     const sources = yield* files;
     const from = resume(sources, cursorOf(query.cursor));
     // The file a cursor named is gone: so is everything older.
     if (from === undefined) return { requests: [], next: null };
-    const scan = scanOf(unitId, query, scanBytes);
+    const secrets = yield* knownSecrets.of(unitId);
+    const mask = masks.get(secrets) ?? Masking.make([], secrets);
+    masks.set(secrets, mask);
+    const scan = scanOf(unitId, query, scanBytes, mask.text);
     for (let index = from.index; index < sources.length; index += 1) {
       const source = sources[index];
       if (source === undefined || outside(source, query) === "older") break;

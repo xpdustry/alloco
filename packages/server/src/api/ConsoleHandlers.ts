@@ -2,6 +2,7 @@ import { Api, type Console } from "@alloco/contract";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import type { ConsoleRingError } from "@alloco/runtime/console/ConsoleErrors.ts";
 import type * as Ring from "@alloco/runtime/console/ConsoleRingBuffer.ts";
+import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -76,7 +77,10 @@ export const layer = HttpApiBuilder.group(
           // Decided without a commit: someone may be stopping a server because the disk is full.
           const vouched = authorizer.vouch(principal, "console.write", { unit: params.unitId });
           // Weighed again once the line's turn at stdin comes: its sender may lose the right while queued.
-          const stillMay = Effect.map(vouched, (proof) => sends.file(proof, payload.command));
+          const stillMay = Effect.map(
+            vouched,
+            (proof) => (line: MaskedText) => sends.file(proof, line),
+          );
           return Effect.andThen(
             vouched,
             Effect.map(

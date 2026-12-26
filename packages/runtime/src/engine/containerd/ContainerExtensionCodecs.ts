@@ -57,6 +57,12 @@ const Created = Schema.Struct({
   hostBase: Schema.NullOr(HostBase),
   /** The project its root filesystem's quota counts under; `null` without a quota. */
   projectId: Schema.NullOr(Schema.Int),
+  /**
+   * What its output must not show, kept so that a later alloco masks a value that was replaced
+   * meanwhile. containerd has them in the container's environment too. Absent on containers from
+   * before alloco masked output.
+   */
+  secrets: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type Created = typeof Created.Type;
 

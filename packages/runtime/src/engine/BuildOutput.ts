@@ -1,7 +1,4 @@
-/**
- * Files with the output of Git builds, for log shippers. A builder's own log can contain secrets,
- * so these only get lines whose secrets are masked.
- */
+/** Files with the output of Git builds, for log shippers: each build has several containers. */
 import { FileMode } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
@@ -18,6 +15,7 @@ import * as Option from "effect/Option";
 import * as JsonFile from "./containerd/JsonFile.ts";
 import * as Logs from "./containerd/Logs.ts";
 import * as LogTargets from "./containerd/LogTargets.ts";
+import * as Masking from "./Masking.ts";
 
 const KEPT = Duration.days(1);
 const SWEEP_EVERY = Duration.hours(1);
@@ -34,7 +32,7 @@ interface Build {
   readonly id: string;
   readonly organisation: string;
   readonly project: string;
-  readonly firstLine: string;
+  readonly firstLine: Masking.MaskedText;
 }
 
 /** A failure is logged and never reaches the build. */
@@ -42,14 +40,12 @@ interface Shape {
   /** Does nothing for a build that already has its files, such as one resumed after a restart. */
   readonly open: (build: Build) => Effect.Effect<void>;
   /** Does nothing for a build without files. */
-  readonly append: (id: string, masked: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly append: (id: string, lines: ReadonlyArray<Masking.MaskedText>) => Effect.Effect<void>;
 }
 
 export class BuildOutput extends Context.Service<BuildOutput, Shape>()(
   "alloco/engine/BuildOutput",
 ) {}
-
-const encoder = new TextEncoder();
 
 const make = Effect.fn("BuildOutput.make")(function* ({ engineDir }: Options) {
   const fs = yield* FileSystem.FileSystem;
@@ -57,9 +53,9 @@ const make = Effect.fn("BuildOutput.make")(function* ({ engineDir }: Options) {
   const targets = LogTargets.make({ fs, engineDir });
   const fileOf = (id: string) => `${logsDir}/${id}/output.log`;
 
-  const write = Effect.fnUntraced(function* (id: string, lines: ReadonlyArray<string>) {
+  const write = Effect.fnUntraced(function* (id: string, lines: ReadonlyArray<Masking.MaskedText>) {
     const now = yield* DateTime.now;
-    const chunk = encoder.encode(`${Arr.join(lines, "\n")}\n`);
+    const chunk = Masking.encode(Masking.linesOf(lines));
     yield* fs.writeFile(
       fileOf(id),
       Logs.recordsOf(DateTime.formatIso(now), { stream: "stdout", chunk }),
@@ -105,10 +101,10 @@ const make = Effect.fn("BuildOutput.make")(function* ({ engineDir }: Options) {
       Effect.catch((error) => Effect.logWarning("log shippers may miss a build's output", error)),
     ),
     append: Effect.fnUntraced(
-      function* (id, masked) {
-        if (masked.length === 0 || !(yield* fs.exists(fileOf(id)))) return;
+      function* (id, lines) {
+        if (lines.length === 0 || !(yield* fs.exists(fileOf(id)))) return;
         const { size } = yield* fs.stat(fileOf(id));
-        if (Number(size) < MAX_BYTES) yield* write(id, masked);
+        if (Number(size) < MAX_BYTES) yield* write(id, lines);
       },
       Effect.catch((error) => Effect.logWarning("a build's output is not being shipped", error)),
     ),

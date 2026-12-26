@@ -33,6 +33,7 @@ import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as S3Reach from "#backups/store/S3Reach.ts";
 import * as BuildKit from "#builds/BuildKit.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
+import * as ServerSecrets from "#catalog/ServerSecrets.ts";
 import * as Caddy from "#domains/Caddy.ts";
 import * as GatewayConfigRender from "#domains/CaddyConfig.ts";
 import * as CaddyContainer from "#domains/CaddyContainer.ts";
@@ -191,7 +192,7 @@ const ServerEngine = Layer.unwrap(
     if (Option.isSome(claimed)) return yield* claimed.value;
     return NodeEngine.layer(installation, { gatewayPorts });
   }),
-).pipe(Layer.provide(Store));
+).pipe(Layer.provide(ServerSecrets.layer), Layer.provide(Store));
 
 /** The ID counter, settled on SQLite, `ids.next`, the engine and the folders before anything mints. */
 const IdsLive = Layer.unwrap(

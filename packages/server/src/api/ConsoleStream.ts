@@ -8,6 +8,7 @@ import { Errors, Ids } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
+import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
 import * as Effect from "effect/Effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Option from "effect/Option";
@@ -58,7 +59,7 @@ export const layer = HttpRouter.use(
         ),
         ({ expiresAt, value }): ConsoleSession.Sending => ({
           file: Option.getOrNull(
-            Option.map(value, (proof) => (line: string) => sends.file(proof, line)),
+            Option.map(value, (proof) => (line: MaskedText) => sends.file(proof, line)),
           ),
           expiresAt,
         }),

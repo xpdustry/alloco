@@ -5,7 +5,7 @@ import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
 import * as Hardening from "@alloco/runtime/engine/Hardening.ts";
-import * as Masker from "@alloco/runtime/worker/LogSecretMasker.ts";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
 import { WorkerFailed } from "@alloco/runtime/worker/WorkerErrors.ts";
 import { buildWorkerCreateSpec } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import { assert, layer } from "@effect/vitest";
@@ -53,9 +53,10 @@ const delivered = Effect.fn("delivered")(function* (
   const caughtUp = yield* Deferred.make<void>();
   const container = ContainerId.make("fixture");
   const job = { ...(yield* jobOf), ...with_ };
-  const redact = BuildKit.buildRequest(job, "builder").redact ?? [];
+  const mask = Masking.make(Policy.secretsOf(BuildKit.buildRequest(job, "builder")));
+  const masker = mask.masker();
   const chunks = typeof live === "string" ? [live] : live;
-  const lastLive = Masker.masked(redact, Arr.join(chunks, "")).trimEnd().split("\n").at(-1) ?? "";
+  const lastLive = mask.text(Arr.join(chunks, "")).trimEnd().split("\n").at(-1) ?? "";
   const following = {
     ...engine,
     listContainers: () =>
@@ -65,7 +66,10 @@ const delivered = Effect.fn("delivered")(function* (
     logs: () =>
       Stream.concat(
         Stream.fromIterable(
-          Arr.map(chunks, (chunk) => ({ stream: "stdout" as const, chunk: encoder.encode(chunk) })),
+          Arr.map(chunks, (chunk) => ({
+            stream: "stdout" as const,
+            chunk: masker.push(encoder.encode(chunk)),
+          })),
         ),
         Stream.never,
       ),
@@ -79,9 +83,8 @@ const delivered = Effect.fn("delivered")(function* (
     holdUnit: () => unused,
     recordWriterStates: () => unused,
     commitStepData: () => unused,
-    // Like the runner, masks the harvested log with the request's `redact`.
-    runWorker: (request) => {
-      const logs = Masker.masked(request.redact ?? [], harvested);
+    runWorker: () => {
+      const logs = mask.text(harvested);
       return Effect.andThen(
         Deferred.await(caughtUp),
         exitCode === 0
@@ -95,7 +98,9 @@ const delivered = Effect.fn("delivered")(function* (
   const outcome = yield* BuildKit.runOn(following, "builder", read)(context, job, (batch) =>
     Effect.andThen(
       Effect.sync(() => lines.push(...batch)),
-      batch.includes(lastLive) ? Deferred.succeed(caughtUp, undefined) : Effect.void,
+      Arr.some(batch, (line) => line === lastLive)
+        ? Deferred.succeed(caughtUp, undefined)
+        : Effect.void,
     ),
   );
   return { lines, outcome };
@@ -181,7 +186,7 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
       );
       // The container's labels hash secrets by version, never by value.
       assert.isFalse(Arr.some(Object.values(resolved.labels), Str.includes("npm-secret-value")));
-      const redacted = Arr.map(request.redact ?? [], Redacted.value);
+      const redacted = Arr.map(Policy.secretsOf(request), Redacted.value);
       for (const value of ["npm-secret-value", "hub-pass", btoa("ada:hub-pass"), "ghcr-pass"]) {
         assert.include(redacted, value);
       }
@@ -202,10 +207,10 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
         ],
       });
       assert.deepStrictEqual(lines, [
-        "#5 echo [REDACTED]",
-        "#5 [REDACTED] seen",
+        "#5 echo [alloco_secret]",
+        "#5 [alloco_secret] seen",
         "#5 done",
-        "#6 [REDACTED] again",
+        "#6 [alloco_secret] again",
       ]);
     }),
   );
@@ -225,8 +230,8 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
       const { lines } = yield* delivered(live, `${long}#9 done\n#10 ${secret}\n`, 0, { args });
       const all = Arr.join(lines, "\n");
       for (const fragment of ["S3C", "CR3", "VALUE", "LUE"]) assert.notInclude(all, fragment);
-      assert.include(all, "[REDACTED]");
-      assert.strictEqual(lines.at(-1), "#10 [REDACTED]");
+      assert.include(all, "[alloco_secret]");
+      assert.strictEqual(lines.at(-1), "#10 [alloco_secret]");
     }),
   );
 
@@ -235,14 +240,14 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
       const version = yield* Ids.make("scv");
       const digest = `sha256:${"1".repeat(64)}`;
       const { lines, outcome } = yield* delivered(
-        "#1 11.1 [1/1] RUN 1\n",
-        "#1 11.1 [1/1] RUN 1\n#2 exporting 1 layer\n",
+        `#1 RUN 1\n`,
+        `#1 RUN 1\n#2 exporting ${digest}\n`,
         0,
-        { args: [{ name: "ONE", secret: Redacted.make("1"), version }] },
+        { args: [{ name: "ONE", secret: Redacted.make(digest), version }] },
         Option.some(`{"containerimage.digest":"${digest}"}`),
       );
       assert.deepStrictEqual(outcome, { status: "ok", digest });
-      assert.notInclude(Arr.join(lines, "\n"), "1");
+      assert.deepStrictEqual(lines, ["#1 RUN 1", "#2 exporting [alloco_secret]"]);
       const missing = yield* delivered("#1 done\n", "#1 done\n");
       assert.deepInclude(missing.outcome, { status: "failed" });
     }),

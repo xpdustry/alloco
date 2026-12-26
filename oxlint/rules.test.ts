@@ -11,6 +11,7 @@ import { noDirectFetchInUi } from "./noDirectFetchInUi.ts";
 import { noModuleMocking } from "./noModuleMocking.ts";
 import { noRawBytesUnits } from "./noRawBytesUnits.ts";
 import { noRawWriteTx } from "./noRawWriteTx.ts";
+import { noUnmaskedOutput } from "./noUnmaskedOutput.ts";
 import { noUnredactedSecretLog } from "./noUnredactedSecretLog.ts";
 import { serviceModuleShape } from "./serviceModuleShape.ts";
 import { wireSchemaIdentifier } from "./wireSchemaIdentifier.ts";
@@ -400,6 +401,29 @@ tester.run("no-direct-caddy-load", noDirectCaddyLoad, {
     },
     { code: `this.caddyClient.load(config);`, errors: 1 },
     { code: `Caddy.load(config);`, filename: "packages/server/src/domains/Caddy.ts", errors: 1 },
+  ],
+});
+
+tester.run("no-unmasked-output", noUnmaskedOutput, {
+  valid: [
+    { code: `Brand.nominal<MaskedBytes>();`, filename: "packages/runtime/src/engine/Masking.ts" },
+    { code: `ownText("a");`, filename: "packages/server/src/builds/BuildSteps.ts" },
+    {
+      code: `Fifo.reader(libc, path);`,
+      filename: "packages/runtime/src/engine/containerd/Consoles.ts",
+    },
+    { code: `ownText("a");`, filename: "packages/server/src/builds/BuildLogs.test.ts" },
+    `const lines: ReadonlyArray<MaskedText> = [mask.text(line)];`,
+  ],
+  invalid: [
+    { code: `Brand.nominal<MaskedBytes>();`, errors: [{ message: /without masking/u }] },
+    { code: `Masking.MaskedText.make(text);`, errors: 1 },
+    { code: `Masking.ownText(line);`, errors: [{ message: /alloco writes/u }] },
+    {
+      code: `Fifo.reader(libc, path);`,
+      filename: "packages/server/src/units/UnitExec.ts",
+      errors: [{ message: /Consoles/u }],
+    },
   ],
 });
 
