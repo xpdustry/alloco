@@ -12,7 +12,6 @@ import * as FastCheck from "fast-check";
 
 import type { RawChunk } from "./EngineTypes.ts";
 import * as Masking from "./Masking.ts";
-import { withoutCodes } from "./SecretMatcher.ts";
 
 const KEY = "tr0ub4dor&3/é zz";
 const PEM = [
@@ -35,6 +34,22 @@ const textOf = (chunks: ReadonlyArray<Uint8Array>) => Buffer.concat(chunks).toSt
 const maskOf = (...values: ReadonlyArray<string>) =>
   Masking.make(Arr.map(values, (value) => Redacted.make(value)));
 const masked = (values: ReadonlyArray<string>, text: string) => maskOf(...values).text(text);
+
+const ESC = "\u001b";
+const BEL = "\u0007";
+const ST = `${ESC}\\`;
+const openers = ["[", "]", "P", "_", "^", "X", "(", ""].map((kind) => `${ESC}${kind}`);
+const strings = ["]", "P", "_", "^", "X"].map((kind) => `${ESC}${kind}`);
+/** Terminal codes of every kind, finished or not. */
+const code = FastCheck.oneof(
+  FastCheck.constantFrom(`${ESC}[31m`, `${ESC}[2K`, `${ESC}(B`, `${ESC}7`, "\u009b1m"),
+  FastCheck.constantFrom(...openers, `${ESC}[31`, `${ESC}[?25`, "\u009b", "\u009b0;"),
+  FastCheck.tuple(
+    FastCheck.constantFrom(...strings, "\u0090", "\u0098", "\u009d", "\u009e", "\u009f"),
+    FastCheck.constantFrom("", "0;", "8;;", "8;;https://x.y/?q=“é”", "#".repeat(1500)),
+    FastCheck.constantFrom("", BEL, ST, "\u009c"),
+  ).map((parts) => parts.join("")),
+);
 
 const pushed = (mask: Masking.Mask, chunks: ReadonlyArray<Uint8Array>) => {
   const masker = mask.masker();
@@ -122,7 +137,7 @@ describe("engine/Masking", () => {
     assert.strictEqual(end("s3cr3t-values3c"), "[alloco_secret]");
   });
 
-  it("strips exactly the codes that clients strip, and finds secrets inside them", () => {
+  it("finds secrets inside the codes that clients strip, and around them", () => {
     const escape = String.fromCharCode(27);
     const bell = String.fromCharCode(7);
     const link = `${escape}]8;;https://x.y/?t=s3cr3t-value${bell}s3cr${escape}]8;;${bell}3t-value`;
@@ -160,10 +175,9 @@ describe("engine/Masking", () => {
       "w",
     );
     FastCheck.assert(
-      FastCheck.property(FastCheck.array(part, { maxLength: 14 }), (parts) => {
-        const text = parts.join("");
-        const bare = withoutCodes(bytesOf(text), true).bytes;
-        assert.strictEqual(textOf([bare]), NodeUtil.stripVTControlCharacters(text));
+      FastCheck.property(FastCheck.array(part, { maxLength: 6 }), (parts) => {
+        const shown = masked(["s3cr3t-value"], `s3cr${parts.join("")}3t-value`);
+        assert.notInclude(NodeUtil.stripVTControlCharacters(shown), "s3cr3t-value");
       }),
       { numRuns: 3000 },
     );
@@ -233,6 +247,43 @@ describe("engine/Masking", () => {
     }
   });
 
+  it("masks a secret after an unfinished code that follows the start of another", () => {
+    const mask = maskOf("Lorem-1", "cabcabc-long");
+    for (const kind of openers) {
+      const text = `L${kind}cabcabc-long`;
+      const shown = `L${kind}[alloco_secret]`;
+      assert.strictEqual(pushed(mask, [bytesOf(text)]).toString(), shown);
+      assert.strictEqual(mask.text(text), shown);
+    }
+  });
+
+  it("masks a secret in, after and around any codes, wherever it is cut", () => {
+    const codes = FastCheck.array(code, { maxLength: 2 }).map((all) => all.join(""));
+    const mask = maskOf("s3cr3t-value", "hunter22");
+    FastCheck.assert(
+      FastCheck.property(
+        FastCheck.constantFrom("", "x "),
+        codes,
+        FastCheck.nat(8),
+        codes,
+        FastCheck.nat(4000),
+        (word, before, at, between, cut) => {
+          const text = `${word}${before}${"hunter22".slice(0, at)}${between}${"hunter22".slice(at)}`;
+          const isSplit = at > 0 && at < 8;
+          const shown = `${word}${before}${isSplit ? "" : at === 0 ? between : ""}[alloco_secret]${at === 8 ? between : ""}`;
+          assert.strictEqual(mask.text(text), shown);
+          const bytes = bytesOf(text);
+          const chunks = [
+            bytes.subarray(0, cut % bytes.length),
+            bytes.subarray(cut % bytes.length),
+          ];
+          assert.strictEqual(pushed(mask, chunks).toString(), shown);
+        },
+      ),
+      { numRuns: 1000 },
+    );
+  });
+
   it("splits masked text into lines without the last line end", () => {
     const text = masked(["s3cr3t-value"], "one s3cr3t-value\ntwo\n");
     assert.deepStrictEqual(Masking.splitLines(text), ["one [alloco_secret]", "two"]);
@@ -293,6 +344,13 @@ describe("engine/Masking", () => {
         FastCheck.nat(value.length).map((end) => value.slice(0, end)),
       ),
       FastCheck.constantFrom("abc", "\n", "é", "[alloco_secret]", encodeURIComponent(KEY)),
+      code,
+      // A letter that a secret can start with, so that it is still open when the code comes.
+      FastCheck.tuple(
+        FastCheck.constantFrom("c", "h", "L"),
+        code,
+        FastCheck.constantFrom(...secrets),
+      ).map((parts) => parts.join("")),
       FastCheck.string({ maxLength: 8 }),
     ).map(bytesOf);
     const input = FastCheck.array(FastCheck.oneof(piece, FastCheck.uint8Array({ maxLength: 6 })), {
@@ -320,7 +378,7 @@ describe("engine/Masking", () => {
           for (const secret of secrets) assert.isFalse(whole.includes(secret), secret);
         },
       ),
-      { numRuns: 500 },
+      { numRuns: 1000 },
     );
   });
 
@@ -600,6 +658,11 @@ describe("engine/Masking", () => {
           "pos ",
           "\u001b[31mred\u001b[0m ",
           "s3c ",
+          `${ESC}]0;my server${BEL}`,
+          `${ESC}]8;;https://x.y/pos?s=3${ST}docs${ESC}]8;;${ST}`,
+          `\r${ESC}[2K 41% [==>  ]`,
+          `50${ESC} `,
+          `${ESC}]`,
         ),
         FastCheck.string({ unit: "binary", maxLength: 20 }),
       ),
@@ -613,7 +676,7 @@ describe("engine/Masking", () => {
         const bytes = bytesOf(whole);
         const out = [masker.push(bytes.subarray(0, cut)), masker.settle()];
         out.push(masker.push(bytes.subarray(cut)), masker.settle());
-        assert.strictEqual(textOf(out), new TextDecoder().decode(bytes));
+        assert.strictEqual(textOf(out), whole);
         assert.strictEqual(mask.text(whole), whole);
       }),
       { numRuns: 1000 },
