@@ -81,9 +81,10 @@ export const CopyState = Schema.Union([
 /** A packed snapshot is gone from scratch: a resumed or retried `store` only uploads. */
 export const StoreState = Schema.Struct({ phase: Schema.Literal("packed") });
 
+/** Every mounter that wants to run, as `stop` found it: `stopped` had no live container. */
 const StopState = Schema.Struct({
   mounters: Schema.Array(
-    Schema.Struct({ unit: Ids.UnitId, state: Schema.Literals(["running", "paused"]) }),
+    Schema.Struct({ unit: Ids.UnitId, state: Schema.Literals(["running", "paused", "stopped"]) }),
   ),
 });
 

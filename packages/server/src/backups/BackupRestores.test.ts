@@ -27,6 +27,7 @@ import { Memberships } from "#access/MembershipService.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { Roles } from "#access/RoleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import { Units } from "#catalog/UnitService.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
@@ -61,6 +62,7 @@ import {
   ran,
   recordsOf,
   retainOne,
+  type Scene,
   server,
   statesOf,
   VOLUME_ARCHIVE,
@@ -1033,6 +1035,111 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(halfway.state, "needs_attention");
         yield* operationRunner.recover(scene.admin, halfway.id, "abandon");
         yield* expectValue(statesOf([writer, reader, idle]), ["exited", "exited", "exited"]);
+      }),
+  );
+
+  /** Servers that want to run without a live container: one waits for its dependency, one crashed. */
+  const startingLater = Effect.fn("startingLater")(function* (scene: Scene) {
+    const reconciler = yield* UnitReconciler;
+    const units = yield* Units;
+    const crashed = yield* server(scene, "crashed", "game");
+    const waiting = yield* server(scene, "waiting", "game");
+    const dependency = yield* units.create(scene.admin, scene.project.id, {
+      name: "database",
+      kind: "app",
+      limits: { cpuMillis: 500, memoryMiB: 512, pidsLimit: 256 },
+    });
+    yield* write(
+      WriteSql.use(
+        (sql) => sql`
+          INSERT INTO unit_dependency (unit_id, starts_after_unit_id)
+          VALUES (${waiting}, ${dependency.id})
+        `,
+      ),
+    );
+    yield* reconciler.stop(scene.admin, waiting);
+    const record = yield* takeBackup(scene);
+    yield* reconciler.start(scene.admin, waiting);
+    yield* TestLifecycle.unitIs(waiting, (unit) => unit.state === "waiting");
+    const container = yield* TestLifecycle.containerOf(crashed);
+    yield* TestLifecycle.exits(container, { exitCode: 1 });
+    yield* TestLifecycle.unitIs(crashed, (unit) => unit.run === null);
+    return { record, later: [crashed, waiting] };
+  });
+
+  const wantedOf = (units: ReadonlyArray<Ids.UnitId>) =>
+    Effect.forEach(
+      units,
+      (unit) =>
+        Effect.map(
+          TestAccess.select`SELECT wanted_state FROM unit WHERE id = ${unit}`,
+          (rows) => rows[0]?.[0],
+        ),
+      { concurrency: 1 },
+    );
+
+  /** Lets every dependency wait and restart delay run out. */
+  const waitOut = Effect.andThen(TestClock.adjust("10 minutes"), TestLifecycle.recorded);
+
+  it.effect("never starts a server that was to start later on a volume left half replaced", () =>
+    onNode(function* (scene, backups, operationRunner) {
+      const { record, later } = yield* startingLater(scene);
+      yield* Ref.set(scene.script.restoreExit, 137);
+      yield* Ref.set(scene.script.restoreResult, null);
+      const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+      assert.strictEqual(restore.state, "needs_attention");
+      yield* operationRunner.recover(scene.admin, restore.id, "abandon");
+      yield* waitOut;
+      yield* expectValue(statesOf(later), ["exited", "exited"]);
+      yield* expectValue(wantedOf(later), ["stopped", "stopped"]);
+    }),
+  );
+
+  it.effect.each([true, false])(
+    "leaves a server that was to start later as asked once restored (keep stopped: %s)",
+    (keepStopped) =>
+      onNode(function* (scene, backups) {
+        const { record, later } = yield* startingLater(scene);
+        const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped }));
+        assert.strictEqual(restore.state, "done", restore.error ?? "");
+        yield* waitOut;
+        const [state, wanted] = keepStopped ? ["exited", "stopped"] : ["running", "running"];
+        yield* expectValue(statesOf(later), [state, state]);
+        yield* expectValue(wantedOf(later), [wanted, wanted]);
+      }),
+  );
+
+  it.effect("still starts a server that was to start later when nothing was replaced", () =>
+    onNode(function* (scene, backups) {
+      const { record, later } = yield* startingLater(scene);
+      yield* Ref.set(scene.script.copyExit, 1);
+      const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
+      assert.strictEqual(restore.state, "failed");
+      yield* waitOut;
+      yield* expectValue(statesOf(later), ["running", "running"]);
+    }),
+  );
+
+  it.effect.each([true, false])(
+    "abandons a restore whose servers could not start as it was asked (keep stopped: %s)",
+    (keepStopped) =>
+      onNode(function* (scene, backups, operationRunner) {
+        const writer = yield* server(scene, "paper", "game");
+        const { record, later } = yield* startingLater(scene);
+        yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+          tag === BackupStepStates.STEPS.start
+            ? Effect.fail(StepFailed.make({ reason: "start failed" }))
+            : run,
+        );
+        const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped }));
+        assert.strictEqual(restore.state, "needs_attention");
+        const { state } = yield* operationRunner.recover(scene.admin, restore.id, "abandon");
+        assert.strictEqual(state, "cancelled");
+        yield* waitOut;
+        const all = [writer, ...later];
+        const [status, wanted] = keepStopped ? ["exited", "stopped"] : ["running", "running"];
+        yield* expectValue(statesOf(all), [status, status, status]);
+        yield* expectValue(wantedOf(all), [wanted, wanted, wanted]);
       }),
   );
 
