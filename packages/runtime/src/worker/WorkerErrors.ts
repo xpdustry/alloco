@@ -6,7 +6,7 @@ export class WorkerVanished extends Schema.TaggedError<WorkerVanished>()("Worker
   containerId: Schema.String,
 }) {
   override get message() {
-    return `worker ${this.containerId} vanished before its result was read`;
+    return `worker ${this.containerId} vanished before its result was read. Check what changed before retrying`;
   }
 }
 
@@ -29,7 +29,7 @@ export class WorkerUnstoppable extends Schema.TaggedError<WorkerUnstoppable>()(
   },
 ) {
   override get message() {
-    return `worker ${this.containerId} is still running after stop and kill`;
+    return `Alloco cannot confirm that worker ${this.containerId} stopped. Stopped servers stay down until the worker is gone. Check its state before retrying or abandoning the operation. If this keeps happening, reboot the node.`;
   }
 }
 

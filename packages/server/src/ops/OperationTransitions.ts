@@ -10,15 +10,13 @@ import * as PubSub from "effect/PubSub";
 import * as Record from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import type { SqlError } from "effect/sql";
 
-import { CommitCoordinator } from "#store/Commit.ts";
+import { type CommitBody, CommitCoordinator } from "#store/Commit.ts";
 import { StoreFull, NotFound } from "#store/StoreErrors.ts";
-import type { Tx } from "#store/WriteSql.ts";
+import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
-import * as Locks from "./Locks.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
 
 /** Retry backoff while the disk is full: 200 ms, doubling, capped at 30 s. */
@@ -34,13 +32,7 @@ export const notFound = (operationId: Ids.OperationId) => () =>
   NotFound.make({ resource: operationId });
 
 export const stateDone = (operationId: Ids.OperationId, now: number) =>
-  Effect.all(
-    [
-      Locks.releaseForOperation(operationId),
-      Journal.setOperationState(operationId, "done", null, now),
-    ],
-    { concurrency: 1, discard: true },
-  );
+  Journal.setOperationState(operationId, "done", null, now);
 
 export interface Ending {
   readonly state: "cancelled" | "failed";
@@ -48,13 +40,9 @@ export interface Ending {
 }
 
 export const stateEnded = (operationId: Ids.OperationId, ending: Ending, now: number) =>
-  Effect.all(
-    [
-      Locks.releaseForOperation(operationId),
-      Journal.cancelOpenSteps(operationId, now),
-      Journal.setOperationState(operationId, ending.state, ending.error, now),
-    ],
-    { concurrency: 1, discard: true },
+  Effect.andThen(
+    Journal.cancelOpenSteps(operationId, now),
+    Journal.setOperationState(operationId, ending.state, ending.error, now),
   );
 
 export const failureOf = (operation: Journal.OperationRecord): Option.Option<string> =>
@@ -104,10 +92,8 @@ const countEnded = (operation: Journal.OperationRecord) => {
 export const makeOperationTransitions = Effect.gen(function* () {
   const commits = yield* CommitCoordinator;
 
-  const commit: StepDefinitions.StepCommit = <A, E>(body: StepDefinitions.StepBody<A, never, E>) =>
-    commits
-      .commit<A, E | SqlError.SqlError>(body)
-      .pipe(Loops.retry({ while: isStoreFull, schedule: storageBackoff }));
+  const commit = <A, E>(body: CommitBody<A, E>) =>
+    commits.commit<A, E>(body).pipe(Loops.retry({ while: isStoreFull, schedule: storageBackoff }));
 
   const readOrDie = (operationId: Ids.OperationId) =>
     Effect.flatMap(Journal.readOperation(operationId), (found) =>
@@ -132,6 +118,31 @@ export const makeOperationTransitions = Effect.gen(function* () {
   const unitsHeldBy = (operationId: Ids.OperationId) =>
     Holds.unitsOf(operationId).pipe(Effect.orElseSucceed((): ReadonlyArray<Ids.UnitId> => []));
 
+  /** The only way to let go of an operation's locks: it answers the wake of the servers they held. */
+  const releaseLocks = (operationId: Ids.OperationId) =>
+    WriteSql.use((sql) =>
+      Holds.unitsOf(operationId).pipe(
+        Effect.tap(sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`),
+        Effect.map(announceHolds),
+      ),
+    );
+
+  /** Commits for a step of the operation. */
+  const commitFor =
+    (operationId: Ids.OperationId): StepDefinitions.StepCommit =>
+    (body) =>
+      commit(
+        Effect.flatMap(body, ({ releasesLocks, ...committed }) =>
+          releasesLocks === true
+            ? Effect.map(releaseLocks(operationId), (woken) => ({
+                ...committed,
+                hotUpdates: [woken],
+              }))
+            : Effect.succeed(committed),
+        ),
+      );
+
+  /** Changes the operation's state. One that ends lets go of its locks. */
   const transition = <E>(
     operationId: Ids.OperationId,
     change: (now: number) => Effect.Effect<ReadonlyArray<Events.EventDraft> | void, E, Tx>,
@@ -142,15 +153,17 @@ export const makeOperationTransitions = Effect.gen(function* () {
         const held = yield* unitsHeldBy(operationId);
         const written = yield* change(now);
         const done = yield* announced(operationId, now);
+        const woken =
+          done.result.finishedAt === null ? announceHolds(held) : yield* releaseLocks(operationId);
         return {
           ...done,
           events: [...(written ?? []), ...done.events],
-          hotUpdates: [announceHolds(held)],
+          hotUpdates: [woken],
         };
       }),
     ).pipe(Effect.tap(logStopped), Effect.tap(countEnded));
 
-  return { readOrDie, commit, transition, announced, unitsHeldBy, announceHolds, holdChanged };
+  return { readOrDie, commitFor, transition, announced, unitsHeldBy, announceHolds, holdChanged };
 });
 
 export type OperationTransitions = Effect.Success<typeof makeOperationTransitions>;

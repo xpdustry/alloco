@@ -81,12 +81,12 @@ export class OperationRunner extends Context.Service<OperationRunner, Shape>()(
 ) {}
 
 const make = Effect.fn("OperationRunner.make")(function* (registry: StepDefinitions.StepRegistry) {
-  const { readOrDie, commit, transition, announced, unitsHeldBy, announceHolds, holdChanged } =
+  const { readOrDie, commitFor, transition, announced, unitsHeldBy, announceHolds, holdChanged } =
     yield* makeOperationTransitions;
   const { stopStepWorker, cleanup, leftByFailure, reverify, runStep } = yield* makeStepExecution({
     registry,
     readOrDie,
-    commit,
+    commitFor,
     transition,
   });
   const { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive, abandons, driveState } =

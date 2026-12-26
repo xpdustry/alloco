@@ -29,6 +29,7 @@ import { quoted } from "../account/shared/permissionCatalogTree.ts";
 import { PermissionOutline } from "../account/shared/PermissionOutline.ts";
 import { roleOutlineProps } from "../account/shared/RolePreview.ts";
 import { ListProjects, ListUnits } from "../api/queries.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
@@ -326,6 +327,7 @@ const RoleDialogNoDeps = Html.component({
     ClickedKeep: ($) => $.evolve({ asking: false }),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
+  subscriptions: ({ model }) => expecting([model.saving], () => model.saving),
   view: (h, model) => {
     const { props, queries } = h;
     const { home } = props;
@@ -558,6 +560,7 @@ const RoleDialogNoDeps = Html.component({
 });
 
 export const RoleDialog = RoleDialogNoDeps.pipe(
+  withReceipts,
   Component.provide(
     Layer.mergeAll(CheckAccess.layerLive, UpdateRole.layerLasting).pipe(
       Layer.provide(AccountOrgNodeClient.layer),

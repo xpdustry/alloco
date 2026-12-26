@@ -82,14 +82,21 @@ const reasonOf = (input: Specs.WorkerRequest) => {
   return Result.isFailure(built) ? built.failure.reason : "built";
 };
 
+const running = Effect.fnUntraced(function* (ready: Deferred.Deferred<ContainerId>) {
+  const id = yield* Deferred.await(ready);
+  const runner = yield* WorkerRunner.WorkerRunner;
+  yield* runner.inspectPhase(id).pipe(Effect.repeat({ until: (phase) => phase === "running" }));
+  return id;
+});
+
 /** Runs `input` on a fiber and hands back the container once it has started. */
 const started = Effect.fn("started")(function* (input: Specs.WorkerRequest) {
   const runner = yield* WorkerRunner.WorkerRunner;
   const ready = yield* Deferred.make<ContainerId>();
   const fiber = yield* Effect.forkChild(
-    runner.run(input, { onStarted: (id) => Deferred.succeed(ready, id) }),
+    runner.run(input, { beforeStart: (id) => Deferred.succeed(ready, id) }),
   );
-  return { fiber, containerId: yield* Deferred.await(ready) };
+  return { fiber, containerId: yield* running(ready) };
 });
 
 const log = (text: string) => ({ stream: "stderr" as const, chunk: encoder.encode(text) });
@@ -343,7 +350,7 @@ describe("runtime/worker/WorkerRunner", () => {
         const fiber = yield* Effect.forkChild(
           runner.run(request(), {
             onCreated: () => Effect.sync(() => seen.push("created")),
-            onStarted: (id) =>
+            beforeStart: (id) =>
               Effect.andThen(
                 Effect.sync(() => seen.push("started")),
                 Deferred.succeed(ready, id),
@@ -351,7 +358,7 @@ describe("runtime/worker/WorkerRunner", () => {
             onExited: (result) => Effect.sync(() => seen.push(`exited ${result.exitCode}`)),
           }),
         );
-        const containerId = yield* Deferred.await(ready);
+        const containerId = yield* running(ready);
         yield* control.appendLogs(containerId, [log("seeded 3 files\n")]);
         yield* control.exit(containerId, { exitCode: 0 });
         const result = yield* Fiber.join(fiber);
@@ -393,12 +400,14 @@ describe("runtime/worker/WorkerRunner", () => {
         const runner = yield* WorkerRunner.WorkerRunner;
         const containerId = yield* runner.create(request());
         yield* control.appendLogs(containerId, [log("0123456789"), log("abcdef")]);
+        yield* control.exit(containerId, { exitCode: 0 });
         const harvested = yield* runner.harvest(containerId, 8);
         assert.strictEqual(harvested.logs, "89abcdef");
 
         const multi = yield* runner.create(request({ stepIdx: 4 }));
         const euros = Str.repeat(30_000)("€");
         yield* control.appendLogs(multi, [log(euros)]);
+        yield* control.exit(multi, { exitCode: 0 });
         const utf8 = yield* runner.harvest(multi);
         assert.isFalse(Str.includes("\uFFFD")(utf8.logs));
         assert.isAtMost(Buffer.byteLength(utf8.logs, "utf8"), 64 * 1024);
@@ -422,6 +431,7 @@ describe("runtime/worker/WorkerRunner", () => {
           log(`start ${secret.slice(0, 7)}`),
           log(`${secret.slice(7)}${after}`),
         ]);
+        yield* control.exit(containerId, { exitCode: 0 });
         const harvested = yield* runner.harvest(containerId);
         for (const piece of ["TOP", "SECRET", "VALUE", "LUE"]) {
           assert.notInclude(harvested.logs, piece);
@@ -431,7 +441,7 @@ describe("runtime/worker/WorkerRunner", () => {
     ),
   );
 
-  it.effect("enforces the deadline even while onStarted is blocked in backoff", () =>
+  it.effect("never dispatches a worker whose start checkpoint took its whole deadline", () =>
     onEngine(
       Effect.gen(function* () {
         const runner = yield* WorkerRunner.WorkerRunner;
@@ -439,40 +449,17 @@ describe("runtime/worker/WorkerRunner", () => {
         const release = yield* Deferred.make<void>();
         const fiber = yield* Effect.forkChild(
           runner.run(request({ deadlineMs: 1_000 }), {
-            onStarted: (id) =>
+            beforeStart: (id) =>
               Effect.andThen(Deferred.succeed(entered, id), Deferred.await(release)),
           }),
         );
         const containerId = yield* Deferred.await(entered);
-        yield* expect(runner.inspectPhase(containerId), "running");
+        yield* expect(runner.inspectPhase(containerId), "created");
         yield* TestClock.adjust("1 second");
-        yield* expect(runner.inspectPhase(containerId), "exited");
+        yield* expect(runner.inspectPhase(containerId), "created");
         yield* Deferred.succeed(release, undefined);
         const timedOut = yield* Fiber.join(fiber).pipe(Effect.flip);
         assert.strictEqual(timedOut._tag, "WorkerTimedOut");
-        yield* expect(liveContainers, []);
-
-        // A worker that already exited cleanly before its deadline succeeds even if onStarted unblocks late.
-        const control = yield* FakeEngine.FakeEngineControl;
-        const enteredDone = yield* Deferred.make<ContainerId>();
-        const releaseDone = yield* Deferred.make<void>();
-        const cleanFiber = yield* Effect.forkChild(
-          runner.run(request({ stepIdx: 5, deadlineMs: 1_000 }), {
-            onStarted: (id) =>
-              Effect.andThen(Deferred.succeed(enteredDone, id), Deferred.await(releaseDone)),
-          }),
-        );
-        const cleanId = yield* Deferred.await(enteredDone);
-        yield* control.appendLogs(cleanId, [log("finished early\n")]);
-        yield* control.exit(cleanId, { exitCode: 0 });
-        yield* TestClock.adjust("2 seconds");
-        yield* Deferred.succeed(releaseDone, undefined);
-        const cleanResult = yield* Fiber.join(cleanFiber);
-        assert.deepStrictEqual(cleanResult, {
-          containerId: cleanId,
-          exitCode: 0,
-          logs: "finished early\n",
-        });
         yield* expect(liveContainers, []);
       }),
     ),
@@ -490,7 +477,7 @@ describe("runtime/worker/WorkerRunner", () => {
           let recordedTimeout: WorkerRunner.WorkerTimeoutRecord | undefined;
           const fiber = yield* Effect.forkChild(
             runner.run(request({ deadlineMs: 2_000 }), {
-              onStarted: (id) => Deferred.succeed(ready, id),
+              beforeStart: (id) => Deferred.succeed(ready, id),
               onTimedOut: Effect.fn("onTimedOut")(function* (timeout) {
                 recordedTimeout = timeout;
                 const live = yield* liveContainers;
@@ -498,7 +485,7 @@ describe("runtime/worker/WorkerRunner", () => {
               }),
             }),
           );
-          const containerId = yield* Deferred.await(ready);
+          const containerId = yield* running(ready);
           yield* control.appendLogs(containerId, [log("hung on mirror\n")]);
           yield* TestClock.adjust("2 seconds");
           const first = yield* Fiber.join(fiber).pipe(Effect.flip);
@@ -540,10 +527,9 @@ describe("runtime/worker/WorkerRunner", () => {
           assert.strictEqual(timedOut.logs, "still copying\n");
         }
         const calls = yield* control.calls;
-        const tail = Arr.drop(calls, calls.indexOf("wait container") + 1);
+        const tail = Arr.drop(calls, calls.indexOf("stop container"));
         assert.deepStrictEqual(tail, [
           "stop container",
-          "inspect container",
           "inspect container",
           "inspect container",
           "logs",
@@ -588,11 +574,11 @@ describe("runtime/worker/WorkerRunner", () => {
         const timedOut: Array<string> = [];
         const fiber = yield* Effect.forkChild(
           runner.run(request({ kind: "file-helper" }), {
-            onStarted: (id) => Deferred.succeed(ready, id),
+            beforeStart: (id) => Deferred.succeed(ready, id),
             onTimedOut: (record) => Effect.sync(() => timedOut.push(record.containerId)),
           }),
         );
-        const containerId = yield* Deferred.await(ready);
+        const containerId = yield* running(ready);
         yield* TestClock.adjust("600 seconds");
         const failure = yield* Fiber.join(fiber).pipe(Effect.flip);
         assert.include(failure, { _tag: "WorkerUnstoppable", containerId });
@@ -721,6 +707,7 @@ describe("runtime/worker/WorkerRunner", () => {
           const runner = yield* WorkerRunner.WorkerRunner;
           const containerId = yield* runner.create(request());
 
+          yield* control.exit(containerId, { exitCode: 0 });
           logsFailure = EngineNotFound.make({
             operation: "logs",
             kind: "container",
