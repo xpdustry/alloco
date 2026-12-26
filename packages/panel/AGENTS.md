@@ -1,17 +1,23 @@
 # Panel
 
-`effect/ui` + `effect/ui/kit` on Vite 8 + Tailwind 4. Server calls go through `src/api/`, typed by `@alloco/contract`.
+`effect/ui` and `effect/ui/kit` on Vite 8 and Tailwind 4. `bun run dev` in the repo root starts the panel on `:5173` with a fake node, signed in.
 
-## Entry, state & shells
+## Where things are
 
-- Entry (`src/main.ts` -> `src/App.ts`): lazy-load screens with `Component.lazy` in `src/shell/screens.ts` so the first visit stays inside its budget. `settingsGroups` (`src/shell/settingsPages.ts`) drives both the desktop sidebar and phone `/settings` hub; settings pages have no internal tabs.
-- Reads: give every query a `layerLive` built with `tracked` (`src/api/tracked.ts`) passing `topics`, `shape`, `ids` and `cursor` (return `null` when absent); `CursorGate` handles re-reads, so never poll or invalidate by hand. Use `retainedQueryValue` (`src/api/retainedQueryValue.ts`) so failed refreshes do not look empty, and show failures with `ProblemBanner`.
-- Two shells: `public/boot.js` sets `data-shell` before first paint (`phone` below `48rem` wide or coarse `< 31.25rem` tall; `desktop` otherwise). Use `phone:` / `desk:` and `Viewport`'s `shell` prop for chrome, never `md:`. Keep one component tree across shell changes so drafts survive rotation or resize.
-- Unsaved changes & editing: in-place edits have no local Save button; register them with the unsaved pill via `holdUnsaved` (`src/ui/UnsavedForms.ts`). Single-item create/edit uses a dialog. Show read-only settings as plain values, never disabled controls, and hide unauthorized add/invite buttons.
-- Shared dialogs: open dialogs reachable from multiple shells or screens via `ask` (`src/shell/ShellDialogs.ts`), never mounted inside a shell-specific sidebar or list.
-- Imprimé: keep Imprimé print off tables, logs and form fields; keep state and project colors independent of `data-imprime` palettes.
+| What                         | Where                                                                             |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| Entry and lazy screens       | `src/App.ts`, `src/shell/screens.ts`. Load a screen with `Component.lazy`         |
+| Server reads and writes      | `src/api/PanelApi.ts`, `src/api/tracked.ts`                                       |
+| Settings pages               | `src/shell/settingsPages.ts`, for the desktop sidebar and the phone's `/settings` |
+| Dialogs opened from anywhere | `ask` in `src/shell/ShellDialogs.ts`. Never mount one inside a sidebar or a list  |
+| DOM code without a view      | `src/browser/`                                                                    |
+| Styles                       | `src/styles.css`, `src/styles/`                                                   |
+| Lint rules                   | `panel*` in `oxlint/`, and the allowed kit imports in `.oxlintrc.json`            |
+| Bundle budgets               | `scripts/bundleBudget.ts`                                                         |
 
-## Shared components (`src/ui/`)
+## Use these first
+
+Extend a wrapper in `src/ui/` before you write a new one. Screens may import only a few parts of the kit.
 
 | Need                                   | Component                                                                                            |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -28,12 +34,30 @@
 | Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                              |
 | Projects, servers & permissions        | `UnitState` (`StateBadge` / `StatePill`), `PermissionOutline` (`src/account/shared/`), `FoldSection` |
 
-## Checks & probes
+## Easy to get wrong
 
-- Dev & tests: run `bun run dev` from repo root for panel (`:5173`) + fake node (`:4180`, auto-signed in); inside `packages/panel` it starts Vite alone. Unit/story/scene/play tests (`*.{,story.,scene.,play.}test.ts`) run without a DOM; `e2e/` uses a small node and `e2e/fleet/` uses the showcase node (`e2e/fleet/seed.ts`). E2E tags live in `playwright.config.ts`; bundle budgets live in `scripts/bundleBudget.ts`.
-- Lint: reuse or extend `src/ui/` wrappers and compose `effect/ui/kit` inside `src/ui/`; panel rules live in `oxlint/` and `.oxlintrc.json`.
-- Playwright probes: register every new screen, fold, state or popup in:
-  - `e2e/rhythm.spec.ts`: alignment, heading scale, gaps, table head heights, truncation, filter/toggle stability.
-  - `e2e/motion.spec.ts`: frame-by-frame fold and dialog stability (normal and reduced motion).
-  - `e2e/touch.spec.ts`: 44px touch targets and non-overlapping hitboxes on phones.
-  - `e2e/fleet/popups.spec.ts`: tooltips and popovers at both edges and middle on desktop, phone and Firefox.
+- **Reads:** give every query a `layerLive` made with `tracked`. It reads again when an event arrives, so never poll or invalidate by hand. `cursor` returns `null` when the snapshot has none.
+- **Failed reads:** failed or loading is not empty. Keep the last value with `retainedQueryValue`, and show failures with `ProblemBanner`.
+- **Phone or desktop:** `public/boot.js` picks the shell. Use `phone:` and `desk:` for the frame, never `md:`. Use `sm:`, `lg:` and container queries for how dense the content is. Keep one component tree, so a draft survives a rotation.
+- **New pages:** the phone's dock has destinations only, and there is no menu drawer. Give a feature a place on a screen. Settings pages have no tabs of their own.
+- **Layout:** a card holds rows only. Its title, count, filters and actions go above it, in `GroupHead`.
+- **Back:** `Link` pushes for a deeper screen, `"section"` switches a tab, and `"up"` is the header's arrow. Back closes an open sheet, dialog or menu first, through `BackHolder`.
+- **Bottom edge:** add the height of anything that floats there to `--floor` in `src/styles/dock.css`. A screen that needs the edge itself sets `data-dockless`.
+- **Editing:** a change in place has no Save button. Hand it to the unsaved pill with `holdUnsaved`. One item of a list is edited in a dialog.
+- **No permission:** show the plain value, not a disabled control, and leave out the add and invite buttons.
+- **Folds:** put padding and borders inside the `Disclosure` panel, or the header row jumps.
+- **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop.
+- **Imprimé:** keep the print off tables, logs and form fields. State and project colours do not follow the palette.
+
+## Tests
+
+`*.test.ts` is for logic, `*.story.test.ts` for one component's update, `*.scene.test.ts` for a rendered view and `*.play.test.ts` for a whole flow. They have no DOM: layout, focus and scrolling belong in `e2e/`. `playwright.config.ts` explains the tags. `e2e/fleet/` has a fuller node, for many servers or live readings.
+
+Add a new screen, fold, popup or state to the check that covers it:
+
+| Check                      | What it looks at                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| `e2e/rhythm.spec.ts`       | Alignment, headings, gaps, cut-off text                                          |
+| `e2e/motion.spec.ts`       | Folds and dialogs, frame by frame                                                |
+| `e2e/touch.spec.ts`        | 44px targets that do not overlap, on phones                                      |
+| `e2e/fleet/popups.spec.ts` | Tooltips and popovers at the edges and the middle, on desktop, phone and Firefox |
