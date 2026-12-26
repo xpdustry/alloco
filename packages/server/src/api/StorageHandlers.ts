@@ -25,6 +25,7 @@ const volumeOf = (volume: VolumeRecord): Runtime.Volume => ({
   backupPolicyId: volume.backupPolicyId,
   backupsSkipped: volume.backupsSkipped,
   includeManagedFiles: volume.includeManagedFiles,
+  ...(volume.incomplete && { incomplete: volume.incomplete }),
   allocation:
     volume.allocation === null
       ? null
@@ -73,6 +74,11 @@ export const layer = HttpApiBuilder.group(
         call(volumes.get, params.volumeId).pipe(
           Effect.map(({ cursor, value }) => ({ cursor, volume: volumeOf(value) })),
           concealed(params.volumeId),
+        ),
+      )
+      .handle("acceptVolumeFiles", ({ params, payload }) =>
+        changeVolume(params.volumeId, (principal) =>
+          volumes.acceptFiles(principal, params.volumeId, payload.revision),
         ),
       )
       .handle("updateVolumeCap", ({ params, payload }) =>

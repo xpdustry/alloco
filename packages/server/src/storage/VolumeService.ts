@@ -126,6 +126,11 @@ interface Shape {
    * newer cap commits mid-call. Host I/O never runs inside a DB transaction.
    */
   readonly reconcileQuota: (volume: Ids.VolumeId) => Effect.Effect<void, VolumeQuota.QuotaFailure>;
+  readonly acceptFiles: (
+    principal: Principal,
+    volume: Ids.VolumeId,
+    revision: number,
+  ) => Effect.Effect<VolumeRecord, RunFailure<NotFound | Conflict | OperationBusy>>;
   /**
    * Attaches or detaches (`null`) a backup policy and toggles `includeManagedFiles`. Without a
    * policy, `backupsSkipped` says why that is on purpose; attaching a policy clears it. Enabling
@@ -238,12 +243,20 @@ const unitNames = (units: ReadonlyArray<Ids.UnitId>) =>
         ),
       );
 
+const requireIdle = Effect.fnUntraced(function* (id: Ids.VolumeId) {
+  const sql = yield* ReadSql;
+  const lock = Locks.volumeLock(id);
+  const locked = yield* sql`
+    SELECT count(*) AS count FROM operation_lock WHERE resource_key = ${lock}
+  `.pipe(Rows.count);
+  if (locked > 0) return yield* OperationBusy.make({ locks: [lock] });
+});
+
 const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
   current: VolumeRecord,
   deleteBackups: boolean,
   now: number,
 ) {
-  const sql = yield* ReadSql;
   if (current.mounters.length > 0) {
     const mounters = Arr.dedupeWith(current.mounters, (a, b) => a.unitId === b.unitId);
     return yield* Conflict.make({
@@ -254,11 +267,7 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
       )}. Unmount it first.`,
     });
   }
-  const lock = Locks.volumeLock(current.id);
-  const locked = yield* sql`
-    SELECT count(*) AS count FROM operation_lock WHERE resource_key = ${lock}
-  `.pipe(Rows.count);
-  if (locked > 0) return yield* OperationBusy.make({ locks: [lock] });
+  yield* requireIdle(current.id);
   const backups = yield* backupsHolding(current.id);
   if (backups.some((backup) => backup.kind === "uploaded" && backup.state === "running")) {
     return yield* Conflict.make({
@@ -289,6 +298,9 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
       detail: "A restore is using a backup. Wait for it to finish before deleting the volume.",
     });
   }
+  yield* WriteSql.use(
+    (write) => write`UPDATE volume SET restore_safety_id = NULL WHERE id = ${current.id}`,
+  );
   const claims = yield* Effect.forEach(doomed, (backup) => claimDeletion(backup, now), {
     concurrency: 1,
   });
@@ -366,9 +378,26 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     );
 
   const get: Shape["get"] = (principal, volume) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.andThen(viewer.require("volume.read", { volume }), fetchVolume(volume)),
-    );
+    authorizer
+      .read(principal, (viewer) =>
+        Effect.andThen(viewer.require("volume.read", { volume }), fetchVolume(volume)),
+      )
+      .pipe(
+        Effect.flatMap(
+          Effect.fnUntraced(function* (seen) {
+            const { incomplete, allocation } = seen.value;
+            if (incomplete === undefined || allocation === null) return seen;
+            let files = 0;
+            const measured = yield* host
+              .walkTree(allocation.directory, (_, entry) => {
+                if (entry.type === "file") files++;
+              })
+              .pipe(Effect.option);
+            if (Option.isNone(measured) || measured.value.unmeasured !== undefined) return seen;
+            return { ...seen, value: { ...seen.value, incomplete: { ...incomplete, files } } };
+          }),
+        ),
+      );
 
   const create: Shape["create"] = (principal, project, input) =>
     authorizer.run(
@@ -739,6 +768,22 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     get,
     create,
     updateCap,
+    acceptFiles: (principal, volume, revision) =>
+      authorizer.run(
+        principal,
+        "volume.restore",
+        { volume },
+        Effect.fnUntraced(function* (proof) {
+          const sql = yield* ReadSql;
+          const current = yield* fetchCurrent(proof.targets.volume, revision);
+          yield* requireIdle(current.id);
+          if (current.incomplete === undefined) return { result: current };
+          return yield* bumpVolume(
+            current,
+            sql`interrupted_write = NULL, restore_safety_id = NULL`,
+          );
+        }),
+      ),
     setBackupPolicy,
     reconcileQuota,
     reconcilePendingQuotas,

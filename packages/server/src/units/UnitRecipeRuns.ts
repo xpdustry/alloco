@@ -10,6 +10,7 @@ import { fetchUnit } from "#catalog/UnitRows.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as Locks from "#ops/Locks.ts";
 import { type RecipePhase, RECIPE_STEPS } from "#recipes/RecipeSteps.ts";
+import { requireComplete } from "#storage/VolumeRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
 import type { UnitChangeCommits } from "./UnitChangeCommits.ts";
@@ -136,6 +137,7 @@ export const makeUnitRecipeRuns = Effect.fnUntraced(function* ({
           ),
         ],
         write: Effect.fn("UnitChanges.recheckWriters")(function* () {
+          yield* requireComplete({ unit: unitId });
           yield* refuseNewWriters(unitId, writable, writers);
           for (const backup of backups) {
             yield* refuseIfDestinationGone(backup.destination);

@@ -2,6 +2,7 @@ import type { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import * as FakeEngine from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
+import * as TestAccess from "@alloco/server/access/TestAccess.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { RECIPE_STEPS } from "@alloco/server/recipes/RecipeSteps.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
@@ -28,7 +29,7 @@ const retry = (node: Node, operationId: Ids.OperationId) =>
 
 layer(TestStore.platform, { buildPerTest: true })("quiet volumes", (it) => {
   it.effect.each(["update", "reinstall"] as const)(
-    "%s retried after a restart put the game back runs its installer with the game stopped",
+    "%s keeps an interrupted installer stopped after Abandon and clears it on a successful retry",
     (phase) => {
       let armed = false;
       const seen: Array<ReadonlyArray<string>> = [];
@@ -48,14 +49,31 @@ layer(TestStore.platform, { buildPerTest: true })("quiet volumes", (it) => {
             ),
             RECIPE_STEPS.step,
           );
-          // A node restart puts back what `stopWriters` stopped while the operation waits.
           yield* operationRunner.resumeAll;
-          assert.strictEqual((yield* theGame(node)).observedState, "running");
+          const stopped = yield* serverStates;
+          assert.deepStrictEqual(stopped, ["exited"]);
+          const guards = () =>
+            TestAccess.select`SELECT count(*) FROM volume WHERE interrupted_write IS NOT NULL AND restore_safety_id IS NOT NULL`;
+          const guarded = yield* guards();
+          assert.deepStrictEqual(guarded, [[1]]);
           assert.strictEqual((yield* retry(node, operationId)).status, 200);
           const done = yield* operationRunner.awaitOperation(operationId);
           assert.strictEqual(done.state, "done", done.error ?? "");
+          const cleared = yield* guards();
+          assert.deepStrictEqual(cleared, [[0]]);
           assert.deepStrictEqual(seen, [["exited"], ["exited"]]);
           assert.strictEqual((yield* theGame(node)).observedState, "running");
+
+          seen.length = 0;
+          const again = yield* recipeRun(node, paper.id, phase);
+          const interrupted = yield* operationRunner.awaitOperation(again);
+          assert.strictEqual(interrupted.state, "needs_attention");
+          const abandoned = yield* operationRunner.recover(node.admin, again, "abandon");
+          assert.strictEqual(abandoned.state, "cancelled", abandoned.error ?? "");
+          const remains = yield* guards();
+          assert.deepStrictEqual(remains, [[1]]);
+          const after = yield* serverStates;
+          assert.deepStrictEqual(after, ["exited"]);
         }),
         {
           onHelper: Effect.fn("onHelper")(function* (resolved) {

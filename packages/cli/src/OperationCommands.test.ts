@@ -45,7 +45,10 @@ const RUNNING = operationAt(OPERATION, "running");
 const namesOperation = (value: unknown): boolean => {
   if (Predicate.isString(value)) return /OperationId|operationId/u.test(value);
   if (!Predicate.isObject(value) && !Array.isArray(value)) return false;
-  return Object.entries(value).some(([key, inner]) => namesOperation(key) || namesOperation(inner));
+  // A volume names the operation that left its files incomplete, even on an unrelated edit.
+  return Object.entries(value).some(
+    ([key, inner]) => key !== "incomplete" && (key === "operationId" || namesOperation(inner)),
+  );
 };
 
 /** The endpoints whose answer names an operation: the ones that start one. */

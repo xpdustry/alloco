@@ -64,6 +64,7 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   upload_rejected: "The upload was rejected.",
   volume_has_backups:
     "Delete this volume’s backups before deleting the volume, or delete both together.",
+  volume_incomplete: "Restore a backup or review the incomplete files before using this volume.",
   volume_changed: "The volume changed while the archive uploaded. Import it again.",
   volume_in_use: "This volume is still mounted by a server.",
   volume_unmeasurable:

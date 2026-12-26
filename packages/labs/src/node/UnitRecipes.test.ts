@@ -583,6 +583,8 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit recipes", (it)
         );
         const backups = yield* TestAccess.select`SELECT id FROM backup`;
         assert.deepStrictEqual(backups, []);
+        const world = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(node.volume.id));
+        assert.isUndefined(world.incomplete);
       }),
     ),
   );

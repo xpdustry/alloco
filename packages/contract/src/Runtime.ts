@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { Actor, Budget, Scope } from "./Access.ts";
@@ -55,7 +56,25 @@ export const BackupsSkipped = Schema.Literals(["not_needed", "elsewhere"]).annot
 });
 export type BackupsSkipped = typeof BackupsSkipped.Type;
 
+export const InterruptedWrite = Schema.Struct({
+  operation: Schema.NullOr(Ids.OperationId),
+  kind: Schema.Literals(["restore", "install"]),
+  source: Schema.NullOr(Ids.BackupId),
+  since: Schema.NullOr(Schema.Int),
+}).annotate({ identifier: "InterruptedWrite" });
+
+export const AcceptVolumeFiles = Schema.Struct({ revision: Revision }).annotate({
+  identifier: "AcceptVolumeFiles",
+});
 export const Volume = Schema.Struct({
+  incomplete: Schema.optionalKey(
+    Schema.Struct({
+      ...InterruptedWrite.fields,
+      safety: Schema.NullOr(Ids.BackupId),
+      available: Schema.Boolean,
+      files: Schema.optionalKey(Count),
+    }),
+  ),
   id: Ids.VolumeId,
   projectId: Ids.ProjectId,
   name: Name,
@@ -76,6 +95,22 @@ export const Volume = Schema.Struct({
     "Persistent project volume capped at `capBytes` against the organisation disk budget. `ownerUid` and `ownerGid` remain `null` until claimed by the first server that mounts the volume.",
 });
 export type Volume = typeof Volume.Type;
+
+export const interruptedFiles = ({ incomplete: write }: Volume) => {
+  if (write === undefined) return "";
+  const time =
+    write.since === null
+      ? ""
+      : ` since ${DateTime.formatIso(DateTime.makeUnsafe(write.since)).slice(0, 16).replace("T", " ") + " UTC"}`;
+  const files = write.files === undefined ? "" : ` ${write.files} files now.`;
+  const safety =
+    write.safety === null
+      ? "No safety backup."
+      : `Safety backup ${write.safety}${write.available ? " is protected" : " is missing. Choose another backup"}.`;
+  const source = write.source === null ? "" : ` of ${write.source}`;
+  const operation = write.operation === null ? "" : ` ${write.operation}`;
+  return `Incomplete files from ${write.kind}${operation}${source}${time}.${files} Servers and backups are blocked. ${safety}`;
+};
 
 export const VolumeList = Schema.Struct({
   cursor: Cursor,

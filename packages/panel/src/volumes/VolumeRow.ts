@@ -67,6 +67,17 @@ export const VolumeRow = Html.component({
       showServer,
       compact,
     });
+    const warning =
+      volume.incomplete !== undefined
+        ? h.div
+            .class("col-span-full min-w-0 break-words py-2 text-sm text-warning-foreground")
+            .children(
+              Runtime.interruptedFiles(volume),
+              " Restore a backup or review with ",
+              h.code.children(`alloco volume accept-files ${volume.id}`),
+              ".",
+            )
+        : null;
     const policy = h.div
       .class(
         "grid min-w-0 grid-cols-1 items-center gap-x-3 gap-y-1 @max-2xl/group:grid-cols-volume-detail",
@@ -124,6 +135,7 @@ export const VolumeRow = Html.component({
         h.div.class("min-w-0").children(mounts),
         policy,
         menu,
+        warning,
       );
     return Folding(h, {
       key: "details",
@@ -160,6 +172,7 @@ export const VolumeRow = Html.component({
               ),
             ),
           usage,
+          warning,
           h.div
             .class(
               "pointer-events-none z-2 col-span-2 -mx-4 min-w-0 [&_[role=combobox]]:pointer-events-auto [&_button]:pointer-events-auto",

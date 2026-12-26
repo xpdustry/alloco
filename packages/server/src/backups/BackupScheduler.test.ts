@@ -164,7 +164,7 @@ const prepared = Effect.fn("prepared")(function* (volume: Ids.VolumeId) {
     WriteSql.use(
       (sql) => sql`
         INSERT INTO volume_allocation (id, volume_id, directory, preparation_json, created_at)
-        VALUES (${allocation}, ${volume}, ${`/srv/${volume}`}, '{"engineVolume":"alloco.v"}', 0)
+        VALUES (${allocation}, ${volume}, ${`/srv/${volume}`}, '{"engineVolume":"alloco.v","handOver":true,"permissions":"skipped"}', 0)
       `,
     ),
   );
@@ -237,6 +237,46 @@ const reports = (status: Catalog.HealthStatus) =>
   Effect.map(finding, (found) => assert.strictEqual(found.status, status));
 
 layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
+  it.effect("skips a volume abandoned during seed, hand-over or restore", () =>
+    onNode(({ volume, scheduler }) =>
+      Effect.gen(function* () {
+        const running = yield* scheduler();
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume_allocation SET preparation_json = '{"engineVolume":"v","seed":"started"}'`,
+          ),
+        );
+        yield* ticks(running, []);
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume_allocation SET preparation_json = '{"engineVolume":"v","seed":"done"}'`,
+          ),
+        );
+        yield* ticks(running, []);
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume_allocation SET preparation_json = '{"engineVolume":"v","handOver":true,"permissions":"done"}'`,
+          ),
+        );
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume SET interrupted_write = '{"kind":"restore","operation":null,"source":null,"since":null}' WHERE id = ${volume}`,
+          ),
+        );
+        yield* ticks(running, []);
+        yield* write(
+          WriteSql.use(
+            (sql) => sql`UPDATE volume SET interrupted_write = NULL WHERE id = ${volume}`,
+          ),
+        );
+        yield* ticks(running, [volume]);
+      }),
+    ),
+  );
   it.effect("paces backups by the time the node saw pass, whatever the wall clock did", () =>
     onNode(({ volume, scheduler }) =>
       Effect.gen(function* () {

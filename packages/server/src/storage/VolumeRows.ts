@@ -1,4 +1,4 @@
-import { Access, type Events, FileMode, Ids, Runtime } from "@alloco/contract";
+import { Access, type Events, FileMode, Ids, OperationSteps, Runtime } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { Preparation as MountPreparation } from "@alloco/runtime/engine/VolumePresence.ts";
@@ -98,6 +98,7 @@ export interface VolumeOwner {
 }
 
 export interface VolumeRecord {
+  readonly incomplete: Runtime.Volume["incomplete"];
   readonly id: Ids.VolumeId;
   readonly projectId: Ids.ProjectId;
   readonly organisationId: Ids.OrgId;
@@ -118,6 +119,9 @@ export interface VolumeRecord {
 }
 
 const VolumeRow = Schema.Struct({
+  interrupted_write: Schema.NullOr(Schema.fromJsonString(Runtime.InterruptedWrite)),
+  restore_safety_id: Schema.NullOr(Ids.BackupId),
+  available: Schema.Int,
   id: Ids.VolumeId,
   project_id: Ids.ProjectId,
   organisation_id: Ids.OrgId,
@@ -267,6 +271,8 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
       v.share_group_gid, v.backup_policy_id, CASE
         WHEN v.backups_elsewhere THEN 'elsewhere' WHEN v.backups_not_needed THEN 'not_needed'
       END AS backups_skipped, v.backup_managed_files,
+      v.interrupted_write, v.restore_safety_id,
+      EXISTS(SELECT 1 FROM backup WHERE id = v.restore_safety_id AND state = 'done') AS available,
       v.revision, v.created_at
     FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
     WHERE v.deleted_at IS NULL AND ${where} ORDER BY v.name
@@ -287,6 +293,14 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
               ? null
               : { uid: containerUid(row.owner_uid), gid: containerGid(row.owner_gid) },
           shareGroupGid: row.share_group_gid === null ? null : containerGid(row.share_group_gid),
+          incomplete:
+            row.interrupted_write === null
+              ? undefined
+              : {
+                  ...row.interrupted_write,
+                  safety: row.restore_safety_id,
+                  available: row.available === 1,
+                },
           backupPolicyId: row.backup_policy_id,
           backupsSkipped: row.backups_skipped,
           includeManagedFiles: row.backup_managed_files === 1,
@@ -298,6 +312,66 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
       ),
     { concurrency: 1 },
   );
+});
+
+export const requireComplete = Effect.fn("Volumes.requireComplete")(function* (
+  target: { readonly volume: Ids.VolumeId } | { readonly unit: Ids.UnitId },
+) {
+  const sql = yield* ReadSql;
+  const where =
+    "volume" in target
+      ? sql`v.id = ${target.volume}`
+      : sql`v.id IN (SELECT volume_id FROM mount WHERE unit_id = ${target.unit})`;
+  const found = yield* sql`
+    SELECT id FROM volume v WHERE ${where} AND interrupted_write IS NOT NULL LIMIT 1
+  `.pipe(Rows.oneOption(Schema.Struct({ id: Ids.VolumeId })), Effect.orDie);
+  if (Option.isSome(found))
+    return yield* Conflict.make({
+      code: "volume_incomplete",
+      detail: `Volume ${found.value.id} may have incomplete files. Restore a backup or review the files and run alloco volume accept-files ${found.value.id}.`,
+    });
+});
+
+export const recordWrite = Effect.fn("Volumes.recordWrite")(function* (
+  volume: Ids.VolumeId,
+  operation: Ids.OperationId,
+  kind: (typeof Runtime.InterruptedWrite.Type)["kind"],
+  source: Ids.BackupId | null = null,
+) {
+  const sql = yield* WriteSql;
+  const now = yield* Clock.currentTimeMillis;
+  const mark = sql`json_object('operation',${operation},'kind',${kind},'source',${source},'since',${now})`;
+  const rows = yield* sql`
+    UPDATE volume SET interrupted_write = coalesce(interrupted_write, ${mark}),
+      restore_safety_id = coalesce(restore_safety_id, (
+        SELECT checkpoint_json ->> '$.input.backupId' FROM operation_step
+        WHERE operation_id = ${operation} AND tag = ${OperationSteps.BACKUP.store} AND state = 'done'
+          AND checkpoint_json ->> '$.input.kind' = 'safety' AND checkpoint_json ->> '$.input.volumeId' = ${volume}
+      )),
+      revision = revision + 1, updated_at = ${now}
+    WHERE id = ${volume} AND (interrupted_write IS NULL OR ${kind} = 'restore')
+    RETURNING project_id, revision
+  `.pipe(Rows.all(Changed));
+  return rows.map((row) => volumeChanged(row.project_id, volume, row.revision, now));
+});
+
+const Changed = Schema.Struct({ project_id: Ids.ProjectId, revision: Schema.Int });
+export const finishWrite = Effect.fn("Volumes.finishWrite")(function* (
+  target: { readonly volume: Ids.VolumeId } | { readonly operation: Ids.OperationId },
+) {
+  const sql = yield* WriteSql;
+  const now = yield* Clock.currentTimeMillis;
+  const where =
+    "volume" in target
+      ? sql`id = ${target.volume}`
+      : sql`interrupted_write ->> '$.operation' = ${target.operation}`;
+  const rows = yield* sql`
+    UPDATE volume SET interrupted_write = NULL, restore_safety_id = NULL,
+      revision = revision + 1, updated_at = ${now}
+    WHERE ${where} AND interrupted_write IS NOT NULL
+    RETURNING id, project_id, revision
+  `.pipe(Rows.all(Schema.Struct({ ...Changed.fields, id: Ids.VolumeId })));
+  return rows.map((row) => volumeChanged(row.project_id, row.id, row.revision, now));
 });
 
 export const fetchVolume = (id: Ids.VolumeId) =>

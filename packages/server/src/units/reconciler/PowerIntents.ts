@@ -9,6 +9,7 @@ import * as Alerts from "#ops/AlertService.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationBusy } from "#ops/OperationErrors.ts";
+import { requireComplete } from "#storage/VolumeRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
@@ -90,6 +91,7 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
         detail: "This server has no saved configuration to run.",
       });
     }
+    yield* requireComplete({ unit: unitId });
     const at = yield* Clock.currentTimeMillis;
     yield* ReconcileRows.setWanted(unitId, "running", at);
     yield* BudgetUsage.admitUnit(unitId, unit.limits);

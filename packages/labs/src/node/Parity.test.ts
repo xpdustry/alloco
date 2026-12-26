@@ -159,6 +159,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "storage.listVolumes": { cli: "volume list", mcp: "alloco_volumes_list" },
   "storage.createVolume": { cli: "volume create", mcp: "alloco_volume_edit" },
   "storage.getVolume": { cli: "volume get", mcp: "alloco_volumes_list" },
+  "storage.acceptVolumeFiles": { cli: "volume accept-files", mcp: "alloco_volume_edit" },
   "storage.updateVolumeCap": { cli: "volume cap", mcp: "alloco_volume_edit" },
   "storage.deleteVolume": { cli: "volume delete", mcp: "alloco_volume_edit" },
   "storage.setVolumeBackupPolicy": { cli: "volume backup-policy", mcp: SETTINGS },

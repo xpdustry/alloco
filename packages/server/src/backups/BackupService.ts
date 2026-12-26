@@ -130,7 +130,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         if (!claimed.result) {
           return yield* Conflict.make({
             code: "backup_in_use",
-            detail: "A restore is still reading this backup; delete it once the restore is over.",
+            detail:
+              "A restore is still reading this backup or it protects incomplete files. Finish the restore or explicitly accept the files before deleting it.",
           });
         }
         return { result: undefined, events: claimed.events };

@@ -117,6 +117,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "catalog.deleteRecipe": REMOVES,
   "storage.createVolume": CREATES,
   "storage.deleteVolume": REMOVES,
+  "storage.acceptVolumeFiles": REVISION,
   "storage.updateVolumeCap": REVISION,
   "storage.setVolumeBackupPolicy": REVISION,
   "storage.createManagedFile": CREATES,
@@ -506,6 +507,24 @@ const STALE: Readonly<
     yield* theirs(stage, url, edit(recipeYaml("theirs")), Catalog.Recipe);
     const read = reading(stage, url, Catalog.RecipeSnapshot, (snapshot) => snapshot.recipe);
     return { read, url, request: edit(recipeYaml("mine")), code: "stale_revision" } satisfies Stale;
+  }),
+  "storage.acceptVolumeFiles": Effect.fn("Preconditions.staleAcceptFiles")(function* (
+    stage: Stage,
+  ) {
+    const volume = yield* volumeOf(stage);
+    const { revision } = yield* volume.read;
+    yield* theirs(
+      stage,
+      `${volume.url}/cap`,
+      { method: "PATCH", json: { capBytes: 88 * MiB, revision } },
+      Runtime.Volume,
+    );
+    return {
+      read: volume.read,
+      url: `${volume.url}/accept-files`,
+      request: { method: "POST", json: { revision } },
+      code: "stale_revision",
+    } satisfies Stale;
   }),
   "storage.updateVolumeCap": Effect.fn("Preconditions.staleUpdateVolumeCap")(function* (
     stage: Stage,

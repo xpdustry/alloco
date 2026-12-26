@@ -305,7 +305,9 @@ export const OperationDetail = Html.component({
           open: model.abandoning,
           title: "Abandon operation?",
           description:
-            "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
+            operation.kind === "volume.restore" && operation.error !== null
+              ? `Abandon stops the restore. It does not undo changes or accept incomplete files. ${operation.error}`
+              : "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
           confirmLabel: "Abandon",
           pending: model.pending === "abandon",
           problem: model.problem,
