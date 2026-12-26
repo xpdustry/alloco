@@ -143,7 +143,7 @@ export const RestoreBackupDialog = Html.component({
               backup.includesManagedFiles
                 ? WarningNote(h, "Restoring managed files can bring back old secret values.")
                 : null,
-              volume === null || servers.length > 0
+              volume === null || (servers.length > 0 && volume.incomplete === undefined)
                 ? CheckField(h, {
                     key: "restart",
                     label: `Restart ${servers.length === 1 ? listed(servers) : "servers"} after ${importing ? "importing" : "restoring"}`,

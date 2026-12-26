@@ -156,6 +156,8 @@ export const serversOf = ({ mounters }: Volume) => [
 export const restoreNotice = (volume: Volume | null) => {
   if (volume === null)
     return "This archive replaces all files on the volume. Alloco backs up any existing data first.";
+  if (volume.incomplete !== undefined)
+    return "This archive replaces the unfinished files on the volume, and alloco keeps no copy of those. A server that is stopped now stays stopped.";
   return holdsData(volume)
     ? "Alloco takes a safety backup, then replaces every file on the volume with this archive."
     : "Alloco prepares this empty volume and extracts the archive. There is no existing data to back up.";

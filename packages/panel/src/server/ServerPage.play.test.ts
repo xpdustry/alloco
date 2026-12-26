@@ -33,7 +33,11 @@ import {
   replyWith,
   serveSource,
   serveUnit,
+  serveVolumes,
+  testConfig,
+  testMount,
   testSource,
+  testVolume,
   unitPath,
 } from "../unit-sections/TestUnitSections.ts";
 import { DeployUnit, GetUnitSource } from "../unit-sections/unitSourceApi.ts";
@@ -199,6 +203,29 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const { unit } = yield* node.served;
       assert.strictEqual(unit.name, "creative");
       yield* play.expect(HtmlLocator.role("dialog")).toBeAbsent();
+    }),
+  );
+
+  it.effect("says why it cannot start on half restored files, and where to go", () =>
+    Effect.gen(function* () {
+      const unit = configuredUnit({
+        observedState: "stopped",
+        config: { ...testConfig, mounts: [testMount()] },
+      });
+      const incomplete = {
+        operation: null,
+        kind: "restore",
+        source: null,
+        since: null,
+        safety: Ids.BackupId.make("bak_3rjwbb"),
+        available: true,
+      } as const;
+      yield* serveVolumes(unit, [testVolume({ incomplete })]);
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      yield* pass(300);
+      yield* play.expect(Locator.text("A restore stopped halfway")).toHaveCount(1);
+      const link = HtmlLocator.role("link", { name: "Open Volumes" });
+      yield* play.expect(link).toHaveAttribute("href", /\/volumes$/u);
     }),
   );
 
