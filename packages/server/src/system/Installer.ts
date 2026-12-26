@@ -52,10 +52,11 @@ export interface InstallOptions {
   readonly httpPort: number | undefined;
   readonly httpsPort: number | undefined;
   readonly root: string;
-  /** Host directory for the gateway's logs; `${root}/logs` when undefined. */
+  /** Host directory for the logs; the installed node's, or `${root}/logs`, when undefined. */
   readonly logDir: string | undefined;
   readonly name: string;
-  readonly port: number;
+  /** The installed node's when undefined. */
+  readonly port: number | undefined;
   readonly reconfigure: boolean;
   readonly dryRun: boolean;
   readonly containerdSocket: string;
@@ -92,6 +93,7 @@ const HEALTH_DEADLINE = Duration.seconds(90);
 const DEFAULT_POLL = Duration.seconds(2);
 
 interface Run extends InstallOptions {
+  readonly port: number;
   readonly layout: InstallSettings.Layout;
 }
 
@@ -146,9 +148,11 @@ const envOf = ({ settings, text }: CurrentLaunch) =>
     () => DockerNode.envOf(text),
   );
 
-const currentLaunch = Effect.fn("Installer.currentLaunch")(function* (run: Run) {
+const currentLaunch = Effect.fn("Installer.currentLaunch")(function* ({
+  layout,
+}: Pick<Run, "layout">) {
   const host = yield* Host;
-  const found = yield* host.readFile(run.layout.dataDir, "launch.json", {
+  const found = yield* host.readFile(layout.dataDir, "launch.json", {
     maxBytes: MAX_LAUNCH_BYTES,
   });
   return Option.map(found, ({ content }): CurrentLaunch => {
@@ -667,9 +671,14 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
 });
 
 export const install = Effect.fn("Installer.install")(function* (options: InstallOptions) {
+  const installed = yield* currentLaunch({ layout: InstallSettings.layoutOf(options.root) });
+  const kept = InstallSettings.keptPlaces(
+    Option.getOrUndefined(Option.flatMap(installed, ({ settings }) => settings))?.env,
+  );
   const run: Run = {
     ...options,
-    layout: InstallSettings.layoutOf(options.root, options.logDir),
+    port: options.port ?? kept.port,
+    layout: InstallSettings.layoutOf(options.root, options.logDir ?? kept.logDir),
   };
   if (run.dryRun) yield* say("dry run: every step is only shown");
   const storageDir = yield* checkHost(run);
@@ -697,7 +706,6 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   yield* checkGatewayPorts(run, launch);
   const text = yield* encodeLaunch(launch);
   const plan = yield* planLaunch(run, launch, current);
-  for (const dropped of InstallSettings.droppedSettings(launch, currentEnv)) yield* warn(dropped);
   const wasDocker = Option.exists(current, ({ text: kept }) => DockerNode.isDockerLaunch(kept));
 
   yield* makeDirectories(run);

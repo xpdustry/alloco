@@ -27,9 +27,12 @@ const fromEnv = (name: string, metavar: string, description: string, variable: s
   );
 
 const listFromEnv = (name: string, description: string, variable: string) =>
-  fromEnv(name, "LIST", `${description}, comma-separated`, variable).pipe(
-    Flag.map(Option.getOrElse(() => "")),
-  );
+  fromEnv(
+    name,
+    "LIST",
+    `${description}, comma-separated, or none (default: the installed node's)`,
+    variable,
+  ).pipe(Flag.map(Option.getOrElse(() => "")));
 
 const portFromEnv = (name: string, description: string, variable: string) =>
   Flag.Int(name).pipe(
@@ -74,7 +77,7 @@ const flags = {
   addressPool: fromEnv(
     "address-pool",
     "CIDR",
-    "Private IPv4 /16 new projects' networks come from (default: 10.42.0.0/16)",
+    "Private IPv4 /16 new projects' networks come from (default: the installed node's, or 10.42.0.0/16)",
     "ALLOCO_ADDRESS_POOL",
   ).pipe(Flag.map(Option.getOrElse(() => ""))),
   httpPort: portFromEnv(
@@ -95,7 +98,7 @@ const flags = {
   logDir: valued(
     "log-dir",
     "DIR",
-    "Where logs go: the gateway's in DIR/gateway, readable by any user, and the node's in DIR/node (default: ROOT/logs)",
+    "Where logs go: the gateway's in DIR/gateway, readable by any user, and the node's in DIR/node (default: the installed node's, or ROOT/logs)",
   ).pipe(Flag.optional),
   name: valued(
     "name",
@@ -109,11 +112,13 @@ const flags = {
     ),
   ),
   port: Flag.Int("port").pipe(
-    Flag.withDescription(`Loopback port (default: ${InstallSettings.DEFAULT_PORT})`),
-    Flag.withMetavar("PORT"),
-    Flag.withFallbackConfig(
-      Config.Int("ALLOCO_PORT").pipe(Config.withDefault(InstallSettings.DEFAULT_PORT)),
+    Flag.withDescription(
+      `Loopback port (default: the installed node's, or ${InstallSettings.DEFAULT_PORT})`,
     ),
+    Flag.withMetavar("PORT"),
+    Flag.withFallbackConfig(Config.Int("ALLOCO_PORT")),
+    Flag.optional,
+    Flag.map(Option.getOrUndefined),
   ),
   reconfigure: Flag.Boolean("reconfigure").pipe(
     Flag.withDescription("Replace launch.json and the node container"),
@@ -182,7 +187,7 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
   const gatewayImage =
     Option.getOrUndefined(args.gatewayImage) ?? Manifest.imageOf(manifest?.images.gateway);
   // Domain DNS checks require every A/AAAA record to match node addresses or Cloudflare ranges.
-  if (gatewayImage !== undefined && args.nodeAddresses === "") {
+  if (gatewayImage !== undefined && args.nodeAddresses === "" && !args.reconfigure) {
     yield* Console.error(
       "warning: a gateway image without --node-addresses: a domain not proxied by Cloudflare never passes its DNS check; give this host's public addresses",
     );

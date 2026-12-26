@@ -21,7 +21,7 @@ const STATE_DIR = "/run/alloco";
 export interface Values {
   readonly root: string;
   readonly name: string;
-  readonly port: number;
+  readonly port: number | undefined;
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
   readonly nodeAddresses: string;
@@ -77,13 +77,16 @@ export const isOrigin = (text: string) => {
 /** Accepts an IPv4 or IPv6 address valid in DNS answers (rejecting IPv6 zone IDs such as `%eth0`). */
 export const isNodeAddress = (text: string) => NodeNet.isIP(text) !== 0 && !text.includes("%");
 
+/** Empties a list that would otherwise keep the installed node's entries. */
+const NO_ENTRIES = "none";
+
 const listProblems = (
   flag: string,
   list: string,
   check: (entry: string) => boolean,
   wanted: string,
 ) =>
-  entriesOf(list)
+  (list === NO_ENTRIES ? [] : entriesOf(list))
     .filter((entry) => !check(entry))
     .map((entry) => `${flag}: '${entry}' is not ${wanted}`);
 
@@ -233,9 +236,8 @@ const mountsOf = ({ layout, containerdSocket, storageDir }: Node): ReadonlyArray
 /**
  * Builds `launch.json` from the installer's flags. Every env name set here, given or not, is the
  * installer's; any other name in `kept` (the current `launch.json`'s env) is the operator's and
- * stays as it is. The address pool and the gateway's ports also stay as `kept` has them when no
- * flag names one: a reinstall that dropped them would move new projects to another subnet, or the
- * gateway to other ports. Settings that moved into the app,
+ * stays as it is. What no flag names also stays as `kept` has it, and `none` empties a list: a
+ * reconfiguration changes only what it is told to. Settings that moved into the app,
  * such as the gateway's limits, are no longer the installer's: the node imported them once.
  */
 export const launchSettingsOf = (
@@ -243,6 +245,10 @@ export const launchSettingsOf = (
   kept: Readonly<Record<string, string>> = {},
 ): UpdateRecord.LaunchSettings => {
   const { layout } = node;
+  const listOf = (given: string, name: string) => {
+    if (given === NO_ENTRIES) return undefined;
+    return given === "" ? kept[name] : given;
+  };
   const owned: Record<string, string | undefined> = {
     ALLOCO_DATA_DIR: layout.dataDir,
     ALLOCO_PORT: String(node.port),
@@ -254,9 +260,9 @@ export const launchSettingsOf = (
     ALLOCO_BUILDER_IMAGE: node.builderImage,
     ALLOCO_GATEWAY_IMAGE: node.gatewayImage,
     ALLOCO_GATEWAY_LOG_DIR: `${layout.logDir}/gateway`,
-    ALLOCO_NODE_ADDRESSES: node.nodeAddresses,
-    ALLOCO_ORIGINS: node.origins,
-    ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
+    ALLOCO_NODE_ADDRESSES: listOf(node.nodeAddresses, "ALLOCO_NODE_ADDRESSES"),
+    ALLOCO_ORIGINS: listOf(node.origins, "ALLOCO_ORIGINS"),
+    ALLOCO_S3_LOOPBACK_ORIGINS: listOf(node.s3LoopbackOrigins, "ALLOCO_S3_LOOPBACK_ORIGINS"),
     ALLOCO_ADDRESS_POOL: node.addressPool || kept["ALLOCO_ADDRESS_POOL"],
     [GatewayPorts.HTTP_VARIABLE]: node.httpPort?.toString() ?? kept[GatewayPorts.HTTP_VARIABLE],
     [GatewayPorts.HTTPS_VARIABLE]: node.httpsPort?.toString() ?? kept[GatewayPorts.HTTPS_VARIABLE],
@@ -270,25 +276,11 @@ export const launchSettingsOf = (
   };
 };
 
-const RESTATED = [
-  ["ALLOCO_ORIGINS", "--origins"],
-  ["ALLOCO_NODE_ADDRESSES", "--node-addresses"],
-  ["ALLOCO_S3_LOOPBACK_ORIGINS", "--s3-loopback-origins"],
-] as const;
-
-/** Names each setting in `kept` that `launch` drops because its flag was not given again. */
-export const droppedSettings = (
-  launch: UpdateRecord.LaunchSettings,
-  kept: Readonly<Record<string, string>> = {},
-) =>
-  RESTATED.flatMap(([name, flag]) => {
-    const value = kept[name] ?? "";
-    return value === "" || launch.env[name] !== undefined
-      ? []
-      : [
-          `${name} was ${value} and is now unset. To keep it, add ${flag} ${shellQuote(value)} to this command and run it again.`,
-        ];
-  });
+/** The port and the log directory of an installed node, for a reconfiguration that names neither. */
+export const keptPlaces = (env: Readonly<Record<string, string>> = {}) => ({
+  port: Number(env["ALLOCO_PORT"] ?? DEFAULT_PORT),
+  logDir: env["ALLOCO_GATEWAY_LOG_DIR"]?.replace(/\/gateway$/u, ""),
+});
 
 export const launchPorts = ({ env }: UpdateRecord.LaunchSettings) => {
   const portOf = (name: string, unset: number) => Number(env[name] ?? unset);
