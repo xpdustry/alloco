@@ -29,7 +29,7 @@ export class Invalid extends Schema.TaggedError<Invalid>()("Invalid", {
 }
 
 // SQLite's actual error message sits several levels down the cause chain.
-const innermostMessage = (cause: unknown): string | undefined => {
+export const innermostMessage = (cause: unknown): string | undefined => {
   let current = cause;
   let found: string | undefined = typeof cause === "string" && cause !== "" ? cause : undefined;
   for (let depth = 0; depth < 8 && Predicate.isObject(current); depth++) {
@@ -58,6 +58,7 @@ const PreflightProblemCode = Schema.Literals([
   "database-not-sqlite",
   "database-torn",
   "database-corrupt",
+  "database-unreadable",
   "database-not-alloco",
   "schema-newer",
   "schema-older",
@@ -125,7 +126,7 @@ export type StoreFailure = StoreError | StoreBusy | StoreFull;
 
 const SQLITE_FULL = 13;
 
-const primaryResultCode = (cause: unknown): number | undefined =>
+export const primaryResultCode = (cause: unknown): number | undefined =>
   Predicate.hasProperty(cause, "errno") && typeof cause.errno === "number"
     ? cause.errno & 0xff
     : undefined;

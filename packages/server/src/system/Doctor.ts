@@ -307,7 +307,21 @@ export const examine = Effect.fn("Doctor.examine")(function* (options: {
                 backups.length + unreadable.length > 0,
               ),
             ]),
-        ...preflight.problems,
+        ...preflight.problems.map((problem): Problem =>
+          lock === "held" &&
+          [
+            "database-torn",
+            "database-corrupt",
+            "database-not-sqlite",
+            "database-not-alloco",
+          ].includes(problem.code)
+            ? {
+                code: "database-unreadable",
+                what: "the node is running and the database may have changed during the check",
+                fix: "run `alloco recover doctor` again with the node stopped",
+              }
+            : problem,
+        ),
         ...volumes.problems,
         ...backupProblems(backups, backupsDir, path.join),
         ...Arr.map(unreadable, unreadableBackup),
