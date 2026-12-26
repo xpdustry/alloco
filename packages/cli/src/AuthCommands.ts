@@ -41,11 +41,16 @@ const showMe = Render.answer(Access.Me, (me) => [
     : []),
 ]);
 
+const isPassword = Schema.is(Access.Login.fields.password);
+
 const signIn = Effect.fn("Auth.signIn")(function* (
   connection: Credentials.Connection,
   username: string,
   password: Redacted.Redacted<string>,
 ) {
+  if (!isPassword(Redacted.value(password))) {
+    return yield* usage("the password must be 1 to 1024 characters");
+  }
   const api = yield* Client.make({ server: connection.server, credential: Option.none() });
   const [signedIn, response] = yield* Calls.call(
     api.auth.login({
@@ -63,16 +68,16 @@ const signIn = Effect.fn("Auth.signIn")(function* (
     credential: { kind: "session", secret: secret.value },
   });
   yield* showSignedIn(signedIn);
+  yield* Credentials.warnIfOverridden(connection.server.origin, secret.value);
 });
 
 const storeToken = Effect.fn("Auth.storeToken")(function* (
   connection: Credentials.Connection,
   given: Option.Option<Redacted.Redacted<string>>,
 ) {
-  const credential = Option.orElse(
-    Option.map(given, (secret): Credentials.Credential => ({ kind: "token", secret })),
-    () => Option.filter(connection.credential, (held) => held.kind === "token"),
-  );
+  const credential = yield* Option.isSome(given)
+    ? Effect.asSome(Credentials.tokenOf(given.value, "--token-file or --token-env"))
+    : Credentials.envToken;
   if (Option.isNone(credential)) {
     return yield* usage(
       "pass --username to sign in, or --token-file (- for stdin), --token-env or ALLOCO_TOKEN to store a token",
@@ -86,6 +91,10 @@ const storeToken = Effect.fn("Auth.storeToken")(function* (
     credential: { kind: "token", secret: Redacted.value(credential.value.secret) },
   });
   yield* showMe(me);
+  yield* Credentials.warnIfOverridden(
+    connection.server.origin,
+    Redacted.value(credential.value.secret),
+  );
 });
 
 const passwordFlags = Input.secretFlags("password", "the account's password");

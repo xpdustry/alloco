@@ -150,7 +150,7 @@ const setFromFile = Effect.fn("Variables.setFromFile")(function* (
   from: string,
   secret: boolean,
 ) {
-  const text = yield* Input.bounded(from, MAX_DOTENV_BYTES);
+  const text = yield* Input.bounded(from, MAX_DOTENV_BYTES, "dotenv");
   if (Option.isNone(text)) return yield* usage("--dotenv: the file is larger than 32 MiB");
   const parsed = EnvFile.parse(text.value);
   if (parsed._tag === "Problem") return yield* usage(`--dotenv: ${parsed.problem}`);
@@ -185,35 +185,6 @@ const setFromFile = Effect.fn("Variables.setFromFile")(function* (
   yield* showFileSet({ set: Arr.map(entries, (entry) => entry.key), keptSecret });
 });
 
-/** Has the node make up `name`; without a revision, only when there is no such variable yet. */
-const generateSecret = Effect.fn("Variables.generateSecret")(function* (
-  holder: Holder,
-  name: string,
-  length: Option.Option<number>,
-  given: Option.Option<number>,
-) {
-  const edited = yield* Calls.send(
-    Effect.fnUntraced(function* (api) {
-      const now = Option.isSome(given) ? Option.none() : yield* existing(api, holder, name);
-      if (Option.isSome(now)) {
-        return yield* stop(
-          EXIT.conflict,
-          `error: ${name} already exists. To replace its value for good, pass --revision ${now.value.revision}`,
-        );
-      }
-      return yield* editVariables(api, holder, [
-        {
-          op: "generate",
-          key: name,
-          revision: Option.getOrNull(given),
-          ...Args.some("length", length),
-        },
-      ]);
-    }),
-  );
-  yield* showEdited(edited);
-});
-
 const variableSet = Command.make(
   "set",
   {
@@ -234,7 +205,7 @@ const variableSet = Command.make(
     length: Args.flag(
       "length",
       Schema.FiniteFromString.check(Schema.isInt(), Schema.isBetween(Catalog.GENERATED_LENGTH)),
-      `With --generate: how many letters and digits, ${Catalog.GENERATED_LENGTH.minimum} to ${Catalog.GENERATED_LENGTH.maximum} (default ${Catalog.GENERATED_LENGTH_DEFAULT})`,
+      `With --generate: how many letters and digits, ${Catalog.GENERATED_LENGTH.minimum} to ${Catalog.GENERATED_LENGTH.maximum} (default: what the server's recipe says, or ${Catalog.GENERATED_LENGTH_DEFAULT})`,
     ).pipe(Flag.optional),
     ...Input.secretFlags("value", "the value"),
     // Not --env-file: Node takes that one itself wherever it stands, even in the built CLI, and
@@ -265,7 +236,17 @@ const variableSet = Command.make(
         const name = Option.getOrUndefined(given);
         const holder = yield* holderOf({ project, unit }, name);
         if (name === undefined) return yield* usage("pass the KEY to generate a secret for");
-        yield* generateSecret(holder, name, length, revision);
+        const edited = yield* Calls.send((api) =>
+          editVariables(api, holder, [
+            {
+              op: "generate",
+              key: name,
+              revision: Option.getOrNull(revision),
+              ...Args.some("length", length),
+            },
+          ]),
+        );
+        yield* showEdited(edited);
         return yield* Restarts.note(holder, "variables");
       }
       if (Option.isSome(length)) return yield* usage("--length goes with --generate");

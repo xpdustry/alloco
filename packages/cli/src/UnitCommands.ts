@@ -673,11 +673,15 @@ const envEntry = (given: string) => {
   const match = ENV_ENTRY.exec(`${given}${given.includes("=") ? "" : "="}`);
   const key = match?.[1];
   if (key === undefined) return Effect.fail(badEnv);
-  return given.includes("=")
-    ? Effect.succeed({ key, value: match?.[2] ?? "" })
-    : Config.String(key).pipe(
-        Effect.mapBoth({ onSuccess: (value) => ({ key, value }), onFailure: () => badEnv }),
-      );
+  if (given.includes("=")) return Effect.succeed({ key, value: match?.[2] ?? "" });
+  return Config.String(key).pipe(
+    Effect.catch(() =>
+      Effect.flatMap(Input.isSetEmpty(key), (empty) =>
+        empty ? Effect.succeed("") : Effect.fail(badEnv),
+      ),
+    ),
+    Effect.map((value) => ({ key, value })),
+  );
 };
 
 /** A program's output, byte for byte unless a terminal would be the one to read it. */

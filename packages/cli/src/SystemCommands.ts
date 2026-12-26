@@ -15,7 +15,7 @@ import * as Input from "./FileInput.ts";
 import { masterKey } from "./MasterKeyCommands.ts";
 import { restart, settings } from "./NodeSettingsCommands.ts";
 import { offsite } from "./OffsiteBackupCommands.ts";
-import { givenOrPrompted } from "./PasswordPrompt.ts";
+import { givenOr, newPassword } from "./PasswordPrompt.ts";
 import { starts } from "./StartSettingsCommands.ts";
 
 const yesNo = (value: boolean) => (value ? "yes" : "no");
@@ -45,7 +45,7 @@ const passwordFlags = Input.secretFlags("password", "the account's password");
 const decodePassword = Schema.decodeUnknownEffect(Access.Password);
 
 const passwordOf = Effect.fn("System.passwordOf")(function* (source: Input.SecretSource) {
-  const given = yield* givenOrPrompted("Password for the account", source);
+  const given = yield* givenOr(source, newPassword);
   return yield* decodePassword(Redacted.value(given)).pipe(
     Effect.catch(() => usage("password must be 12 to 1024 characters")),
   );

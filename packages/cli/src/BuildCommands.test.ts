@@ -215,12 +215,20 @@ describe("cli/Builds", () => {
       const sent = fake.sent.length;
       const unset = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN"], fake);
       assert.strictEqual(unset.code, EXIT.invalid);
-      assert.include(unset.err.join("\n"), "environment variable NPM_TOKEN is not set");
+      assert.include(
+        unset.err.join("\n"),
+        "--secret-arg: that environment variable is not set or empty",
+      );
       const missing = yield* alloco(
         [...CREATE, "--ref", "main", "--secret-arg", `KEY=@${dir}/nope`],
         fake,
       );
       assert.notStrictEqual(missing.code, EXIT.ok);
+      const empty = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "KEY=@-"], fake, {
+        stdin: "\n",
+      });
+      assert.strictEqual(empty.code, EXIT.invalid);
+      assert.include(empty.err, "error: --secret-arg: that file is empty");
       // A secret typed where its name goes is not repeated, nor what follows it.
       const misplaced = yield* alloco(
         [...CREATE, "--ref", "main", "--secret-arg", "hunter2!=s3cr3t"],
@@ -263,7 +271,7 @@ describe("cli/Builds", () => {
         stdin: endless,
       });
       assert.strictEqual(piped.code, EXIT.invalid);
-      assert.include(piped.err.join("\n"), "--secret-arg KEY: stdin holds more than 4096 bytes");
+      assert.include(piped.err.join("\n"), "--secret-arg: that file holds more than 4096 bytes");
       assert.strictEqual(fake.sent.length, sent);
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   );

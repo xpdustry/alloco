@@ -76,7 +76,6 @@ const RETIRED_FLAGS: Readonly<Record<string, string>> = {
   "password-stdin": "--password-stdin is gone: pass --password-file - instead",
 };
 
-/** What to pass instead of a secret's raw value, for a command that reads it as `Input.secretFlags` does. */
 const secretFlagOf = (name: string, invalid: Invalid) => {
   const known = new Set(Arr.map(flagsOf(invalid.helpDoc), (flag) => flag.name));
   return known.has(`${name}-file`) && known.has(`${name}-env`)

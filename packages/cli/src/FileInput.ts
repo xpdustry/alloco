@@ -1,5 +1,7 @@
+import { Bytes } from "@alloco/contract";
 import { Argument, Flag } from "effect/cli";
 import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -36,9 +38,14 @@ export const text = Effect.fn("Input.text")(function* (from: string) {
 
 /**
  * Like {@link text}, but reads at most `maxBytes + 1` bytes and is `None` when the source holds
- * more than `maxBytes`, so a huge file or an endless pipe is never read whole.
+ * more than `maxBytes`, so a huge file or an endless pipe is never read whole. With
+ * `secretFlag` a failure names that flag only.
  */
-export const bounded = Effect.fn("Input.bounded")(function* (from: string, maxBytes: number) {
+export const bounded = Effect.fn("Input.bounded")(function* (
+  from: string,
+  maxBytes: number,
+  secretFlag?: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const bytes =
     from === STDIN ? (yield* Stdio.Stdio).stdin : fs.stream(from, { bytesToRead: maxBytes + 1 });
@@ -50,7 +57,11 @@ export const bounded = Effect.fn("Input.bounded")(function* (from: string, maxBy
     ),
     Stream.takeUntil(([total]) => total > maxBytes),
     Stream.runCollect,
-    Effect.catch(unreadable(from)),
+    Effect.catch((error) =>
+      secretFlag === undefined
+        ? unreadable(from)(error)
+        : refuseSecret(secretFlag, `cannot read that file (${error.reason._tag})`),
+    ),
   );
   const total = chunks.at(-1)?.[0] ?? 0;
   if (total > maxBytes) return Option.none<string>();
@@ -107,25 +118,59 @@ export interface SecretSource {
   readonly env: Option.Option<string>;
 }
 
-const withoutNewline = (value: string) => value.replace(/\r?\n$/u, "");
+/** Refuses where a secret was to come from by the flag alone: what was typed may be the secret. */
+export const refuseSecret = (flag: string, problem: string) => usage(`--${flag}: ${problem}`);
 
-/** The secret a {@link secretFlags} pair names, if any; a file loses one trailing newline. */
+export const withoutNewline = (value: string) => value.replace(/\r?\n$/u, "");
+
+const MAX_SECRET_BYTES = Bytes.MiB;
+
+/** The secret in a file, or on stdin for `-`, without the line break that ends it. */
+export const secretFile = Effect.fn("Input.secretFile")(function* (
+  flag: string,
+  from: string,
+  maxBytes: number = MAX_SECRET_BYTES,
+) {
+  // Room for the `\r\n` a file may end with.
+  const read = yield* bounded(from, maxBytes + 2, flag);
+  if (Option.isNone(read)) {
+    return yield* refuseSecret(flag, `that file holds more than ${maxBytes} bytes`);
+  }
+  const value = withoutNewline(read.value);
+  return value === "" ? yield* refuseSecret(flag, "that file is empty") : value;
+});
+
+export const secretVariable = (flag: string, name: string) =>
+  Config.String(name).pipe(
+    Effect.catch(() => refuseSecret(flag, "that environment variable is not set or empty")),
+  );
+
 export const secret = Effect.fn("Input.secret")(function* (name: string, source: SecretSource) {
   if (Option.isSome(source.file) && Option.isSome(source.env)) {
     return yield* usage(`pass at most one of --${name}-file or --${name}-env`);
   }
-  if (Option.isSome(source.env)) {
-    const variable = source.env.value;
-    const value = yield* Config.Redacted(variable).pipe(
-      Effect.catch(() => usage(`environment variable ${variable} is not set`)),
-    );
-    return Option.some(value);
-  }
-  if (Option.isNone(source.file)) return Option.none<Redacted.Redacted<string>>();
-  const raw = yield* text(source.file.value);
-  const read = withoutNewline(raw);
-  if (read === "") return yield* usage(`--${name}-file ${source.file.value} was empty`);
-  return Option.some(Redacted.make(read));
+  const read = yield* Option.isSome(source.env)
+    ? Effect.asSome(secretVariable(`${name}-env`, source.env.value))
+    : Effect.transposeOption(Option.map(source.file, (from) => secretFile(`${name}-file`, from)));
+  return Option.map(read, (value) => Redacted.make(value));
+});
+
+/**
+ * Whether the environment variable `name` is set to nothing, which `Config` reads as not set. Its
+ * provider still lists the name beside the others that share its prefix.
+ */
+export const isSetEmpty = Effect.fn("Input.isSetEmpty")(function* (name: string) {
+  const provider = yield* ConfigProvider.ConfigProvider;
+  const [last = name, ...before] = name.split("_").toReversed();
+  const own = yield* Effect.option(provider.load([name]));
+  const beside = yield* Effect.option(provider.load(before.toReversed()));
+  return (
+    Option.isSome(own) &&
+    own.value === undefined &&
+    Option.isSome(beside) &&
+    beside.value?._tag === "Record" &&
+    beside.value.keys.has(last)
+  );
 });
 
 /** Like {@link secret}, failing with a usage error when neither source is given. */

@@ -1,7 +1,6 @@
 import { Builds as Wire, Bytes, Ids, System } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
-import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
@@ -113,7 +112,7 @@ const decodeName = Schema.decodeUnknownOption(Wire.BuildArgName);
 const decodeValue = Schema.decodeUnknownOption(Wire.BuildArgValue);
 
 const NO_RAW_SECRET =
-  "--secret-arg: a secret never goes on the command line. Pass NAME to read $NAME, or NAME=@FILE (- for stdin)";
+  "a secret never goes on the command line. Pass NAME to read $NAME, or NAME=@FILE (- for stdin)";
 
 /** Where one `--arg` or `--secret-arg` takes its value from. */
 type Source =
@@ -126,19 +125,19 @@ const argSourceOf = Effect.fn("Builds.argSourceOf")(function* (flag: string, giv
   const eq = given.indexOf("=");
   const name = eq === -1 ? given : given.slice(0, eq);
   if (Option.isNone(decodeName(name))) {
-    // What came with --secret-arg may be the secret itself, typed in the wrong place: name the flag only.
-    return yield* usage(
-      flag === "secret-arg"
-        ? `--${flag}: the name before = takes letters, digits and _, and does not start with a digit`
-        : `--${flag} ${given}: ${name || "the name"} is not a valid argument name`,
-    );
+    return yield* flag === "secret-arg"
+      ? Input.refuseSecret(
+          flag,
+          "the name before = takes letters, digits and _, and does not start with a digit",
+        )
+      : usage(`--${flag} ${given}: ${name || "the name"} is not a valid argument name`);
   }
   if (eq === -1 && flag !== "secret-arg") {
     return yield* usage(`--${flag} ${given}: give NAME=VALUE or NAME=@FILE`);
   }
   const rest = given.slice(eq + 1);
   if (eq !== -1 && flag === "secret-arg" && !rest.startsWith("@")) {
-    return yield* usage(NO_RAW_SECRET);
+    return yield* Input.refuseSecret(flag, NO_RAW_SECRET);
   }
   const source: Source =
     eq === -1
@@ -149,40 +148,37 @@ const argSourceOf = Effect.fn("Builds.argSourceOf")(function* (flag: string, giv
   return [name, source] as const;
 });
 
-const withoutNewline = (value: string) => value.replace(/\r?\n$/u, "");
+const plainFile = Effect.fn("Builds.plainFile")(function* (
+  flag: string,
+  name: string,
+  path: string,
+) {
+  const read = yield* Input.bounded(path, Wire.MAX_BUILD_ARG_BYTES + 2);
+  if (Option.isSome(read)) return Input.withoutNewline(read.value);
+  return yield* usage(
+    `--${flag} ${name}: ${path === Input.STDIN ? "stdin" : path} holds more than ${Wire.MAX_BUILD_ARG_BYTES} bytes`,
+  );
+});
 
-/** The largest value plus the `\r\n` a file may end with. */
-const MAX_READ_BYTES = Wire.MAX_BUILD_ARG_BYTES + 2;
-
-/** The raw value `source` names. */
 const readValue = (flag: string, name: string, source: Source) => {
   switch (source.from) {
     case "given":
       return Effect.succeed(source.value);
     case "file":
-      return Input.bounded(source.path, MAX_READ_BYTES).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              usage(
-                `--${flag} ${name}: ${source.path === Input.STDIN ? "stdin" : source.path} holds more than ${Wire.MAX_BUILD_ARG_BYTES} bytes`,
-              ),
-            onSome: (read) => Effect.succeed(withoutNewline(read)),
-          }),
-        ),
-      );
+      return flag === "secret-arg"
+        ? Input.secretFile(flag, source.path, Wire.MAX_BUILD_ARG_BYTES)
+        : plainFile(flag, name, source.path);
     case "env":
-      return Config.String(name).pipe(
-        Effect.catch(() => usage(`--${flag} ${name}: environment variable ${name} is not set`)),
-      );
+      return Input.secretVariable(flag, name);
   }
 };
 
 const valueOf = Effect.fn("Builds.valueOf")(function* (flag: string, name: string, source: Source) {
   const value = yield* readValue(flag, name, source);
   if (Option.isNone(decodeValue(value))) {
-    return yield* usage(
-      `--${flag} ${name}: at most ${Wire.MAX_BUILD_ARG_BYTES} bytes, without NUL`,
+    return yield* Input.refuseSecret(
+      flag,
+      `a value takes at most ${Wire.MAX_BUILD_ARG_BYTES} bytes, without NUL`,
     );
   }
   return value;
@@ -195,8 +191,9 @@ const valuesOf = Effect.fn("Builds.valuesOf")(function* (
 ) {
   const sources = yield* Effect.forEach(given, (one) => argSourceOf(flag, one), { concurrency: 1 });
   const names = Arr.map(sources, ([name]) => name);
-  const twice = Arr.dedupe(Arr.filter(names, (name, at) => names.indexOf(name) !== at));
-  if (twice.length > 0) return yield* usage(`--${flag} ${Arr.join(twice, ", ")} is given twice.`);
+  if (new Set(names).size < names.length) {
+    return yield* Input.refuseSecret(flag, "a name is given twice");
+  }
   const values = yield* Effect.forEach(
     sources,
     ([name, source]) => Effect.map(valueOf(flag, name, source), (value) => [name, value] as const),

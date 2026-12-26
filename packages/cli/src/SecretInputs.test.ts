@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import { EXIT } from "./CliErrors.ts";
-import { alloco, CURSOR, node, PROJECT, REPOSITORY, UNIT } from "./TestApi.ts";
+import { alloco, CURSOR, node, parsed, PROJECT, REPOSITORY, UNIT } from "./TestApi.ts";
 
 const SECRET = "hunter2abc";
 const PERSON = "per_01m83gn9e8ef7bz15dxksj99sv";
@@ -134,6 +134,76 @@ describe("auth login", () => {
       assert.deepStrictEqual(fake.sent, []);
     }),
   );
+
+  it.effect("does not rewrite the stored token when given none", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const config = `${home}/config.json`;
+      const stored = `{"server":"http://127.0.0.1:4180","credential":{"kind":"token","secret":"${SECRET}"}}`;
+      yield* fs.writeFileString(config, stored);
+      const fake = me();
+      const ran = yield* alloco(["auth", "login"], fake, {
+        env: { ALLOCO_CONFIG_DIR: home },
+        token: null,
+      });
+      assert.strictEqual(ran.code, EXIT.invalid);
+      assert.include(ran.err.join("\n"), "--token-file");
+      const kept = yield* fs.readFileString(config);
+      assert.strictEqual(kept, stored);
+      assert.deepStrictEqual(fake.sent, []);
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  );
+
+  it.effect("warns when ALLOCO_TOKEN wins over the token just stored, and only then", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const env = { ALLOCO_CONFIG_DIR: yield* fs.makeTempDirectoryScoped() };
+      const login = (token: string) =>
+        alloco(["auth", "login", "--token-file", "-"], me(), { stdin: SECRET, env, token });
+      const beaten = yield* login("another");
+      assert.include(beaten.err.join("\n"), "warning: ");
+      const same = yield* login(SECRET);
+      assert.deepStrictEqual(same.err, []);
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  );
+
+  it.effect("says what is wrong with a token or password no node would take", () =>
+    Effect.gen(function* () {
+      const fake = silent();
+      const token = yield* alloco(["auth", "login", "--token-file", "-"], fake, {
+        stdin: `${SECRET}\n${SECRET}\n`,
+      });
+      assert.strictEqual(token.code, EXIT.invalid);
+      assert.include(
+        token.err,
+        "error: --token-file or --token-env: a token is one line without spaces",
+      );
+      const long = yield* alloco(
+        ["auth", "login", "--username", "ada", "--password-file", "-"],
+        fake,
+        { stdin: "x".repeat(1025) },
+      );
+      assert.strictEqual(long.code, EXIT.invalid);
+      assert.include(long.err, "error: the password must be 1 to 1024 characters");
+      assert.deepStrictEqual(fake.sent, []);
+    }),
+  );
+});
+
+describe("ALLOCO_TOKEN", () => {
+  it.effect("is refused when set but empty, never replaced by the stored login", () =>
+    Effect.gen(function* () {
+      const fake = me();
+      const ran = yield* alloco(["auth", "whoami"], fake, { token: "" });
+      assert.strictEqual(ran.code, EXIT.invalid);
+      assert.include(
+        ran.err,
+        "error: ALLOCO_TOKEN is set but empty. Set it to a token, or unset it",
+      );
+      assert.deepStrictEqual(fake.sent, []);
+    }),
+  );
 });
 
 describe("variable set --generate", () => {
@@ -146,12 +216,11 @@ describe("variable set --generate", () => {
     createdAt: "2026-12-06T12:00:00.000Z",
   });
   const holding = () =>
-    node(({ method, path }) => {
-      if (path !== VARIABLES) return undefined;
-      return method === "GET"
-        ? { status: 200, json: { cursor: CURSOR, variables: [variable("TAKEN", 7)] } }
-        : { status: 200, json: [variable("TAKEN", 7), variable("FRESH", 1)] };
-    });
+    node(({ method, path }) =>
+      method === "POST" && path === VARIABLES
+        ? { status: 200, json: [variable("TAKEN", 7), variable("FRESH", 1)] }
+        : undefined,
+    );
   const posted = (fake: ReturnType<typeof holding>) =>
     fake.sent.filter(({ method }) => method === "POST").map(({ body }) => body);
   const SET = ["variable", "set", "--unit", UNIT];
@@ -170,21 +239,24 @@ describe("variable set --generate", () => {
     }),
   );
 
-  it.effect("replaces an existing variable only when given its revision", () =>
+  it.effect("replaces a variable at the revision given, and passes on the node's refusal", () =>
     Effect.gen(function* () {
       const fake = holding();
-      const refused = yield* alloco([...SET, "TAKEN", "--generate"], fake);
-      assert.strictEqual(refused.code, EXIT.conflict);
-      assert.include(
-        refused.err,
-        "error: TAKEN already exists. To replace its value for good, pass --revision 7",
-      );
-      assert.deepStrictEqual(posted(fake), []);
       const chosen = yield* alloco([...SET, "TAKEN", "--generate", "--revision", "7"], fake);
       assert.strictEqual(chosen.code, EXIT.ok, chosen.err.join("\n"));
       assert.deepStrictEqual(posted(fake), [
         { edits: [{ op: "generate", key: "TAKEN", revision: 7 }] },
       ]);
+      const detail = "TAKEN already exists at revision 7. To replace it, send that revision.";
+      const taken = node(() => ({
+        status: 409,
+        json: { title: "Conflict", status: 409, code: "stale_revision", detail },
+      }));
+      const refused = yield* alloco([...SET, "TAKEN", "--generate", "--json"], taken);
+      assert.strictEqual(refused.code, EXIT.conflict);
+      assert.deepStrictEqual(refused.err, []);
+      const answer = yield* parsed(refused.out.join("\n"));
+      assert.nestedPropertyVal(answer, "error.detail", detail);
     }),
   );
 
@@ -212,12 +284,25 @@ describe("unit exec --env", () => {
   it.effect("reads KEY alone from the environment", () =>
     Effect.gen(function* () {
       const fake = silent();
-      const exec = ["unit", "exec", UNIT, "--env", "PGPASSWORD", "--env", "A=", "--", "true"];
-      yield* alloco(exec, fake, { env: { PGPASSWORD: SECRET } });
+      const exec = [
+        "unit",
+        "exec",
+        UNIT,
+        "--env",
+        "PGPASSWORD",
+        "--env",
+        "A=",
+        "--env",
+        "EMPTY",
+        "--",
+        "true",
+      ];
+      yield* alloco(exec, fake, { env: { PGPASSWORD: SECRET, EMPTY: "" } });
       assert.deepNestedInclude(fake.sent[0]?.body, {
         env: [
           { key: "PGPASSWORD", value: SECRET },
           { key: "A", value: "" },
+          { key: "EMPTY", value: "" },
         ],
       });
     }),

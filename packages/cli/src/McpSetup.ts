@@ -10,7 +10,6 @@ import { Pairings } from "@alloco/contract";
 import { Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as Calls from "./ApiCalls.ts";
@@ -101,21 +100,6 @@ const decision = (api: Client.V1, pollKey: string) =>
     },
   );
 
-/** Stored logins yield to flags and the environment, which would leave the new token unused. */
-const warnIfOverridden = Effect.fn("McpSetup.warnIfOverridden")(function* (
-  origin: string,
-  secret: string,
-) {
-  const next = yield* Credentials.resolve;
-  const used =
-    next.server.origin === origin &&
-    Option.exists(next.credential, (held) => Redacted.value(held.secret) === secret);
-  if (used) return;
-  yield* Render.err(
-    "warning: --server, ALLOCO_URL or ALLOCO_TOKEN overrides what was just stored; unset it for alloco mcp to use this token.",
-  );
-});
-
 export const setup = Command.make(
   "setup",
   {
@@ -142,6 +126,7 @@ export const setup = Command.make(
       ? yield* Credentials.parseServer(url.value, "--url")
       : (yield* Credentials.resolve).server;
     if (overHttp) return yield* http(server.origin);
+    yield* Credentials.envToken;
     yield* Credentials.prepare;
     const stored = yield* Credentials.read;
     const api = yield* Client.make({ server, credential: Option.none() });
@@ -174,7 +159,7 @@ export const setup = Command.make(
       `connected as ${token.name} (${token.id}); stored at ${config}. alloco mcp now uses it.`,
       { server: server.origin, tokenId: token.id, name: token.name, config },
     );
-    yield* warnIfOverridden(server.origin, secret);
+    yield* Credentials.warnIfOverridden(server.origin, secret);
   }),
 ).pipe(
   Command.withDescription(
