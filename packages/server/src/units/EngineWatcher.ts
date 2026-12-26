@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
@@ -127,6 +128,12 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     return answers;
   });
 
+  const reasonOf = (cause: Cause.Cause<{ readonly message: string }>) =>
+    Option.match(Cause.findErrorOption(cause), {
+      onNone: () => "an unexpected error",
+      onSome: (error) => error.message,
+    });
+
   // Only a finished adoption makes the engine ready. Otherwise it is offline, and the tick retries.
   const recover = Effect.gen(function* () {
     const began = yield* monoMillis;
@@ -134,6 +141,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       Effect.onExit((exit) =>
         Exit.isSuccess(exit)
           ? Effect.gen(function* () {
+              yield* step("recoveryHealth", probe.recoveryFailure(Option.none()));
               const before = yield* phase.current;
               const now = yield* phase.tell("recovered");
               if (before === now) return;
@@ -145,7 +153,10 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
-          : Effect.logWarning("engine.recovery.failed", cause),
+          : Effect.andThen(
+              Effect.logWarning("engine.recovery.failed", cause),
+              step("recoveryHealth", probe.recoveryFailure(Option.some(reasonOf(cause)))),
+            ),
       ),
     );
   });

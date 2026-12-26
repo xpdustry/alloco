@@ -381,14 +381,20 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       yield* engine.removeVolume(objectName(engine.installation, lost.id));
       yield* (yield* EnginePhase).tell("lost");
       yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
+      const health = yield* NodeHealth;
+      const recovery = Effect.map(health.read(scene.admin), ({ value }) =>
+        value.checks.filter(({ id }) => id === "engine-recovery").map(({ status }) => status),
+      );
       yield* watcher.onEngineBack;
       yield* expectValue(watcher.status, "offline");
       yield* expectValue(recovered, 0);
+      yield* expectValue(recovery, ["degraded"]);
       yield* watcher.start;
       yield* TestClock.adjust("5 seconds");
       yield* check(watcher.status, (status) => assert.strictEqual(status, "ready"));
       yield* expectValue(LostVolumes.findLost(engine, readDb), []);
       yield* expectValue(recovered, 1);
+      yield* expectValue(recovery, []);
     }),
   );
 
@@ -399,6 +405,22 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       yield* engine.removeVolume(objectName(engine.installation, lost.id));
       yield* (yield* EnginePhase).tell("answered");
       const report = yield* (yield* NodeProbe).runSystem;
+      const check = report.checks.find(({ id }) => id === "lost-volumes");
+      assert.strictEqual(check?.status, "report");
+    }),
+  );
+
+  it.effect("drops lost volumes it found while the engine began to recover", () =>
+    onNode(function* (scene) {
+      const lost = yield* volume(scene, "lost");
+      const engine = yield* Engine;
+      yield* engine.removeVolume(objectName(engine.installation, lost.id));
+      const { reached, release } = yield* (yield* FakeEngineControl).pauseNext("inspect volume");
+      const checking = yield* Effect.forkChild((yield* NodeProbe).runSystem);
+      yield* Deferred.await(reached);
+      yield* (yield* EnginePhase).tell("answered");
+      yield* Deferred.succeed(release, undefined);
+      const report = yield* Fiber.join(checking);
       const check = report.checks.find(({ id }) => id === "lost-volumes");
       assert.strictEqual(check?.status, "report");
     }),
