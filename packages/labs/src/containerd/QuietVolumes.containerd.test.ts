@@ -248,20 +248,20 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
             Effect.gen(function* () {
               const { scene, unit, directory } = yield* echo;
               const server = yield* running(unit.id);
-              return { admin: scene.admin, unitId: unit.id, directory, server };
+              return { scene, unitId: unit.id, directory, server };
             }),
           { ...persisted, keep: true },
         );
         yield* Lab.host("find", [before.directory, "-mindepth", "1", "-delete"]);
         const records = `${persisted.root}/engine/volumes`;
-        const [name] = yield* fs.readDirectory(records);
+        const names = yield* fs.readDirectory(records);
+        const name = names.find((each) => each.endsWith(before.scene.volume.id));
         const path = `${records}/${name}/volume.json`;
         const recorded = yield* fs.readFileString(path);
-        // As the versions before wrote it.
-        yield* fs.writeFileString(path, recorded.replace(/,"root":\{[^}]*\}/u, ""));
+        const older = recorded.replace(/,"root":\{[^}]*\}/u, "");
+        assert.notStrictEqual(older, recorded, "the versions before wrote no identity");
+        yield* fs.writeFileString(path, older);
         const readRoot = Effect.map(fs.readFileString(path), (json) => json.includes('"root":{'));
-        const isKnown = yield* readRoot;
-        assert.isFalse(isKnown);
         yield* Lab.live(
           () =>
             Effect.gen(function* () {
@@ -272,7 +272,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
                 Effect.filterOrFail(readRoot, Boolean, () => NotYet.make({ detail: "no record" })),
                 { within: "20 seconds" },
               );
-              yield* TestLifecycle.stopNow(before.admin, before.unitId);
+              yield* TestLifecycle.stopNow(before.scene.admin, before.unitId);
               yield* Lab.host("find", [before.directory, "-mindepth", "1", "-delete"]);
               yield* TestLifecycle.startNow(before.unitId);
               const restarted = yield* running(before.unitId, kept.pid);
