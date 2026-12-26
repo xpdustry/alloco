@@ -50,7 +50,7 @@ const startBuild = Effect.fn("startBuild")(function* (project: Ids.ProjectId) {
   );
   const hold = yield* readDb.read(holdCache(row, context));
   const release = commits.commit(
-    Effect.as(Locks.releaseForOperation(row.operation_id), { result: undefined }),
+    Effect.as(Locks.releaseBuildSlot(row.operation_id), { result: undefined }),
   );
   return { hold, release, row, context };
 });

@@ -12,6 +12,7 @@ import { Notices } from "../ui/notices.ts";
 import { LiveEvents } from "./LiveEvents.ts";
 import { SessionLive } from "./SessionLive.ts";
 import { refusal, TestNode } from "./TestNode.ts";
+import { TestNavigation } from "./TestPanel.ts";
 
 const RESET = `data: {"type":"reset","data":{"reason":"boot_epoch_mismatch","buildId":"build"}}\n\n`;
 
@@ -39,9 +40,14 @@ const following = Effect.gen(function* () {
   return { node, states, opened, serve };
 });
 
-layer(SessionLive.pipe(Layer.provideMerge(Layer.merge(TestNode.layer, Notices.layer))), {
-  buildPerTest: true,
-})("LiveEvents", (it) => {
+layer(
+  SessionLive.pipe(
+    Layer.provideMerge(Layer.mergeAll(TestNode.layer, Notices.layer, TestNavigation)),
+  ),
+  {
+    buildPerTest: true,
+  },
+)("LiveEvents", (it) => {
   it.effect("opens the stream again at once when a node back from an outage resets it", () =>
     Effect.gen(function* () {
       const { states, opened, serve } = yield* following;
