@@ -10,7 +10,6 @@ import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GoTo } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
-import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
@@ -70,8 +69,8 @@ const COLUMNS = [
   { id: "name", label: "Name", sorts: true, className: "w-1/4" },
   { id: "permissions", label: "Permissions" },
   { id: "used", label: "Last used", sorts: true, className: "w-28" },
-  { id: "expires", label: "Expires", sorts: true, className: "w-28" },
-  { id: "actions", label: "Actions", hidden: true, className: "w-24" },
+  { id: "expires", label: "Expires", sorts: true, className: "w-36" },
+  { id: "actions", label: "Actions", hidden: true, className: "w-14" },
 ] as const;
 
 const TokenRow = (
@@ -114,16 +113,15 @@ const TokenRow = (
       h.td
         .class(TABLE_CELL, "text-xs whitespace-nowrap text-muted-foreground tabular-nums")
         .children(
-          h.span.class("@2xl/group:sr-only").children("Expires "),
-          token.expiresAt === null ? "never" : said(token.expiresAt),
+          token.revokedAt === null
+            ? [
+                h.span.class(live && "@2xl/group:sr-only").children(live ? "Expires " : "Expired "),
+                token.expiresAt === null ? "never" : said(token.expiresAt),
+              ]
+            : ["Revoked ", said(token.revokedAt)],
         ),
       h.td.class(TABLE_ACTIONS).children(
-        h.div.class("relative z-1 inline-flex items-center gap-2").children(
-          live
-            ? null
-            : Badge(h, { variant: "secondary" }).children(
-                token.revokedAt === null ? "Expired" : "Revoked",
-              ),
+        h.div.class("relative z-1 inline-flex items-center").children(
           token.revokedAt === null
             ? RowMenu(h, {
                 key: `actions:${token.id}`,

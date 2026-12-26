@@ -9,6 +9,7 @@ import { ToastProvider } from "effect/ui/kit";
 import { bothOf, deniedBecause, type Gate, gateOf } from "../account/shared/accessGates.ts";
 import { thenRefetched } from "../account/shared/settingsForm.ts";
 import { GetUnit, ListRecipes } from "../api/queries.ts";
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { DeleteUnit, PowerUnit, RenameUnit, Verb } from "../api/serverCommands.ts";
@@ -190,7 +191,7 @@ const SAVE = { value: "save", label: "Save as recipe", icon: "book" } as const;
 const ServerModel = Schema.Struct({
   asking: Schema.NullOr(Asking),
   power: Schema.NullOr(Verb),
-  edit: Schema.NullOr(Edit),
+  edit: Schema.NullOr(Schema.Literals([...Edit.literals, "deleted"])),
   deploying: Schema.Boolean,
   log: Schema.NullOr(Ids.BuildId),
   /** Whether the source has edits that a deploy would leave out. */
@@ -574,7 +575,7 @@ const Heading = (h: H, unit: Catalog.Unit) =>
       isRunning(unit) ? null : LastSeen(h, unit.runtime),
     );
 
-export const ServerPage = Html.component({
+export const ServerPageNoDeps = Html.component({
   name: "ServerPage",
   props: Schema.Struct({
     unitId: Ids.UnitId,
@@ -718,7 +719,7 @@ export const ServerPage = Html.component({
       SucceededRename: () =>
         $.evolve({ edit: null, asking: (asking) => (asking === "rename" ? null : asking) }),
       SucceededDelete: ({ name }) =>
-        $.evolve({ asking: null, problem: null })
+        $.evolve({ asking: null, edit: "deleted", problem: null })
           .send(ToastProvider, notice("success", `${name} deleted`))
           .run(
             LeaveServer.make({ unitId: $.props.unitId, home: upOf($.queries).to }).pipe(
@@ -737,7 +738,14 @@ export const ServerPage = Html.component({
       ClickedRetry: () => $.run(RetryReads.make().pipe(Command.asNoop)),
     });
   },
-  subscriptions: ({ props }) => [
+  subscriptions: ({ model, props }) => [
+    ...expecting([model.power, model.edit, model.deploying], (receipt) =>
+      receipt === "power"
+        ? model.power !== null
+        : receipt === "deploy"
+          ? model.deploying
+          : receipt !== undefined && receipt === model.edit,
+    ),
     followChoice(pinKey(props.unitId), (value) => ServerMessage.ReadPin({ value })),
     followUnsaved(SOURCE_FORM, (edited) => ServerMessage.SawUnsaved({ edited })),
   ],
@@ -887,3 +895,5 @@ export const ServerPage = Html.component({
     });
   },
 });
+
+export const ServerPage = ServerPageNoDeps.pipe(withReceipts);
