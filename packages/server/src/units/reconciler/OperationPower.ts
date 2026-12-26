@@ -269,7 +269,7 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
             { unit: unitId },
             Effect.fnUntraced(function* () {
               const runs = yield* ReconcileRows.isOpenRun(runId, containerId);
-              const still = runs ? yield* stillOverCap(unitId, measured) : [];
+              const still = runs ? yield* stillOverCap(measured) : [];
               if (still.length === 0) return { result: still };
               const stop = yield* prepareStop(unitId, {
                 reason: DISK_LIMIT_CAUSE,

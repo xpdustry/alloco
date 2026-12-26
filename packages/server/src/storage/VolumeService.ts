@@ -200,24 +200,31 @@ const usageOverCap = (usage: Usage) =>
   usage.bytesUsed > usage.capBytes ||
   usage.inodesUsed > inodeCapOf(usage.capBytes);
 
-const writableVolumes = (unit: Ids.UnitId) =>
+const CapRow = Schema.Struct({ id: Ids.VolumeId, cap_bytes: Schema.Int });
+
+/**
+ * Which of the `measured` volumes are over the caps saved now. The saved mounts have no say: a
+ * running container keeps a mount removed since until it restarts.
+ */
+export const stillOverCap = (measured: ReadonlyArray<Usage>) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT m.volume_id AS id, v.cap_bytes FROM mount m JOIN volume v ON v.id = m.volume_id
-      WHERE m.unit_id = ${unit} AND m.read_only = 0 AND v.deleted_at IS NULL
-      ORDER BY v.name
-    `.pipe(Rows.all(Schema.Struct({ id: Ids.VolumeId, cap_bytes: Schema.Int }))),
+      SELECT id, cap_bytes FROM volume
+      WHERE deleted_at IS NULL AND ${sql.in(
+        "id",
+        Arr.map(measured, (usage) => usage.volumeId),
+      )}
+    `.pipe(
+      Rows.all(CapRow),
+      Effect.map((volumes) => {
+        const caps = new Map(Arr.map(volumes, (volume) => [volume.id, volume.cap_bytes]));
+        return Arr.filter(measured, (usage) => {
+          const capBytes = caps.get(usage.volumeId);
+          return capBytes !== undefined && usageOverCap({ ...usage, capBytes });
+        });
+      }),
+    ),
   );
-
-/** Which of the `measured` volumes are over the caps saved now, still written by `unit`. */
-export const stillOverCap = (unit: Ids.UnitId, measured: ReadonlyArray<Usage>) =>
-  Effect.map(writableVolumes(unit), (volumes) => {
-    const caps = new Map(Arr.map(volumes, (volume) => [volume.id, volume.cap_bytes]));
-    return Arr.filter(measured, (usage) => {
-      const capBytes = caps.get(usage.volumeId);
-      return capBytes !== undefined && usageOverCap({ ...usage, capBytes });
-    });
-  });
 
 const VolumeIdRow = Schema.Struct({ id: Ids.VolumeId });
 
@@ -477,7 +484,15 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
 
   const overCapVolumes: Shape["overCapVolumes"] = Effect.fn("Volumes.overCapVolumes")(
     function* (unit) {
-      const writable = yield* readDb.read(writableVolumes(unit));
+      const writable = yield* readDb.read(
+        ReadSql.use((sql) =>
+          sql`
+            SELECT m.volume_id AS id FROM mount m JOIN volume v ON v.id = m.volume_id
+            WHERE m.unit_id = ${unit} AND m.read_only = 0 AND v.deleted_at IS NULL
+            ORDER BY v.name
+          `.pipe(Rows.all(VolumeIdRow)),
+        ),
+      );
       const usages = yield* Effect.forEach(writable, ({ id }) => measured(id), {
         concurrency: 1,
       });

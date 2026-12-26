@@ -19,6 +19,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -296,6 +297,23 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
       data: { ...sample, sampledAt: DateTime.makeUnsafe(sample.sampledAt) },
     });
 
+  const repairs = yield* FiberMap.make<Ids.UnitId>();
+
+  /**
+   * Re-applies container limits when something else on the host gave the container swap. Beside the
+   * sampling, which one slow engine call would otherwise hold up for every server.
+   */
+  const rezeroSwap = (unitId: Ids.UnitId, swapMax: number | "max") =>
+    containers.applyLimits(unitId).pipe(
+      Effect.andThen(logger.emit("unit.swap.rezeroed", { unitId, swapMax }, "debug")),
+      Effect.withSpan("MetricsLoop.rezeroSwap"),
+      traced,
+      Effect.catch((error) =>
+        logger.emit("unit.swap.failed", { unitId, reason: error._tag }, "warn"),
+      ),
+      Background.run(repairs, unitId, { onlyIfMissing: true }),
+    );
+
   /** When each running run's volumes were last checked, so a new run is checked at once. */
   const diskCheckedAt = new Map<Ids.RunId, number>();
 
@@ -425,7 +443,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const stats = Option.isSome(cgroup)
       ? Option.none<ContainerStats>()
       : yield* Effect.option(engine.stats(container));
-    if (Option.isNone(cgroup) && Option.isNone(stats)) return null;
+    if (Option.isNone(cgroup) && Option.isNone(stats)) return;
     const traffic = yield* Effect.orElseSucceed(engine.traffic(container), () => null);
     const previous = cpuSeen.get(unit.unitId);
     const nanos = cpuNanosOf(cgroup, stats);
@@ -462,32 +480,17 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
         oomKill,
       });
     }
-    return fromCgroup?.memory.swapMax ?? null;
+    // `"max"` means swap was re-enabled unbounded; `null` means the cgroup has no swap file.
+    const swapMax = fromCgroup?.memory.swapMax ?? null;
+    if (swapMax !== null && swapMax !== 0) yield* rezeroSwap(unit.unitId, swapMax);
   });
-
-  /**
-   * Re-applies container limits when something else on the host gave the container swap: `"max"` for
-   * no bound. `null` means the cgroup has no swap file.
-   */
-  const rezeroSwap = Effect.fn("MetricsLoop.rezeroSwap")(
-    function* (unitId: Ids.UnitId, swapMax: number | "max") {
-      yield* containers.applyLimits(unitId);
-      yield* logger.emit("unit.swap.rezeroed", { unitId, swapMax }, "debug");
-    },
-    (effect, unitId) =>
-      Effect.catch(traced(effect), (error) =>
-        logger.emit("unit.swap.failed", { unitId, reason: error._tag }, "warn"),
-      ),
-  );
 
   const sampleUnit = (unit: UnitView, run: UnitRun, named: Named | undefined) =>
     sampleMetrics(unit, run, named).pipe(
       Effect.timeoutOption(SAMPLE_TIMEOUT),
       Effect.flatMap((sampled) =>
         Option.isSome(sampled)
-          ? sampled.value === null || sampled.value === 0
-            ? Effect.void
-            : rezeroSwap(unit.unitId, sampled.value)
+          ? Effect.void
           : logger.emit("unit.metrics.failed", { unitId: unit.unitId, reason: "timeout" }, "warn"),
       ),
       Effect.andThen(
