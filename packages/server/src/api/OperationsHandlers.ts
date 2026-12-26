@@ -8,6 +8,7 @@ import { OperationQueries } from "#ops/OperationQueries.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { Compressions, shownOutput } from "#storage/files/FileCompressions.ts";
 
+import * as EngineGate from "./EngineGate.ts";
 import { asCaller, call, snapshot } from "./HandlerContext.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 
@@ -20,6 +21,7 @@ export const layer = HttpApiBuilder.group(
     const operationRunner = yield* OperationRunner;
     const queries = yield* OperationQueries;
     const compressions = yield* Compressions;
+    const gate = yield* EngineGate.make;
 
     return handlers
       .handle("listOperations", ({ query }) =>
@@ -64,7 +66,14 @@ export const layer = HttpApiBuilder.group(
         asCaller((principal) =>
           problems(queries.get(principal, params.operationId)).pipe(
             Effect.andThen(
-              problems(operationRunner.recover(principal, params.operationId, payload.decision)),
+              problems(
+                operationRunner.recover(
+                  principal,
+                  params.operationId,
+                  payload.decision,
+                  payload.decision === "retry" ? gate.ready : Effect.void,
+                ),
+              ),
             ),
             Effect.flatMap((recovered) =>
               Effect.map(problems(queries.get(principal, recovered.id)), (seen) => seen.value),

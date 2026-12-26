@@ -1066,6 +1066,29 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
+      "refuses a retry and a start anyway while the engine recovers",
+      withSeed(
+        function* ({ send, cookie, project, first }, { admin }) {
+          const volume = yield* makeVolume(send, cookie, project.id, "world");
+          yield* TestLifecycle.prepare(admin, volume.id);
+          const [[operationId] = []] = yield* select`SELECT id FROM operation LIMIT 1`;
+          yield* (yield* EnginePhase).tell("answered");
+          const calls = [
+            send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
+              decision: "retry",
+            }),
+            send.post(`/v1/units/${first.id}/actions/cancel-wait`, cookie),
+          ];
+          for (const call of calls) {
+            const refused = yield* answersProblem(call, 503);
+            assert.strictEqual(refused.type, "https://alloco.dev/problems/unavailable");
+          }
+        },
+        { helpers: () => Effect.succeed({ exitCode: 0, logs: "" }) },
+      ),
+    );
+
+    it.effect(
       "answers 503 before an engine operation takes a lock while the engine is down",
       withSeed(
         function* ({ send, cookie, project, first }, { admin }) {

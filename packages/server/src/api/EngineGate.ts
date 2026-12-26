@@ -72,5 +72,5 @@ export const make = Effect.gen(function* () {
     referenced: ReadonlyArray<Reference> = [],
   ) => Effect.andThen(authorizer.admits(principal, checks, referenced), engineFor(false));
 
-  return { gated, required };
+  return { gated, required, ready: engineFor(false) };
 });

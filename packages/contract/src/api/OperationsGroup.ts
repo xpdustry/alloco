@@ -5,7 +5,7 @@ import { OperationState } from "../Events.ts";
 import * as Ids from "../Ids.ts";
 import * as Runtime from "../Runtime.ts";
 import { Authentication } from "./Authentication.ts";
-import { OperationParams, Query, SharedRefusals } from "./Endpoints.ts";
+import { EngineRefusals, OperationParams, Query, SharedRefusals } from "./Endpoints.ts";
 
 export class OperationsGroup extends HttpApiGroup.make("operations")
   .add(
@@ -34,7 +34,7 @@ export class OperationsGroup extends HttpApiGroup.make("operations")
       params: OperationParams,
       payload: Runtime.OperationRecover,
       success: Runtime.Operation,
-      error: SharedRefusals,
+      error: EngineRefusals,
     }),
     HttpApiEndpoint.post("cancelOperation", "/operations/:operationId/cancel", {
       params: OperationParams,
