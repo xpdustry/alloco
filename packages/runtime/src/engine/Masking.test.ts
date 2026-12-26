@@ -36,6 +36,10 @@ const maskOf = (...values: ReadonlyArray<string>) =>
   Masking.make(Arr.map(values, (value) => Redacted.make(value)));
 const masked = (values: ReadonlyArray<string>, text: string) => maskOf(...values).text(text);
 
+const ESC = "\u001b";
+/** What starts a terminal code, without its end. */
+const openers = ["[", "]", "P", "_", "^", "X", "(", ""].map((kind) => `${ESC}${kind}`);
+
 const pushed = (mask: Masking.Mask, chunks: ReadonlyArray<Uint8Array>) => {
   const masker = mask.masker();
   return Buffer.concat([...chunks.map(masker.push), masker.settle()]);
@@ -231,6 +235,42 @@ describe("engine/Masking", () => {
       const shown = pushed(maskOf("s3cr3t-value"), parts).toString();
       assert.strictEqual(shown, `a [alloco_secret]${escape}[0m b`, String(cut));
     }
+  });
+
+  it("masks a secret after an unfinished code that follows the start of another", () => {
+    const mask = maskOf("Lorem-1", "cabcabc-long");
+    for (const opener of openers) {
+      const text = `L${opener}cabcabc-long`;
+      const shown = `L${opener}[alloco_secret]`;
+      assert.strictEqual(pushed(mask, [bytesOf(text)]).toString(), shown);
+      assert.strictEqual(mask.text(text), shown);
+    }
+  });
+
+  it("shows no secret after unfinished codes, wherever the input is cut", () => {
+    const secrets = ["Lorem-1", "cabcabc-long", "hunter22"];
+    const mask = maskOf(...secrets);
+    const piece = FastCheck.tuple(
+      FastCheck.constantFrom("", "L", "c", "h", "hun", "x "),
+      FastCheck.constantFrom(...openers),
+      FastCheck.constantFrom("", "0;", " "),
+      FastCheck.constantFrom(...secrets),
+    ).map((parts) => parts.join(""));
+    FastCheck.assert(
+      FastCheck.property(
+        FastCheck.array(piece, { minLength: 1, maxLength: 3 }),
+        FastCheck.nat(60),
+        (pieces, cut) => {
+          const bytes = bytesOf(pieces.join(""));
+          const cuts = [[bytes], [bytes.subarray(0, cut), bytes.subarray(cut)]];
+          for (const chunks of [...cuts, Array.from(bytes, (byte) => Uint8Array.of(byte))]) {
+            const shown = pushed(mask, chunks).toString();
+            for (const secret of secrets) assert.notInclude(shown, secret);
+          }
+        },
+      ),
+      { numRuns: 500 },
+    );
   });
 
   it("splits masked text into lines without the last line end", () => {
