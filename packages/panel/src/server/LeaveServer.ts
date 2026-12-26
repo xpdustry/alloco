@@ -1,6 +1,7 @@
 import { Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { Command, Query } from "effect/ui";
 
 import { GetUnit } from "../api/queries.ts";
@@ -15,16 +16,23 @@ export class LeaveServer extends Command.Service<LeaveServer>()("panel/LeaveServ
 }) {
   static readonly layer = LeaveServer.toLayer(
     Effect.gen(function* () {
-      const { leave } = yield* Navigation;
+      const { leave, places } = yield* Navigation;
       const cache = yield* Query.Cache;
+      const scope = yield* Effect.scope;
       return Effect.fnUntraced(function* ({ unitId, home }) {
+        const isHere = (location: string) => location.includes(unitId);
         const read = yield* GetUnit.peek({ params: { unitId } }).pipe(
           Effect.provideService(Query.Cache, cache),
         );
-        yield* leave((location) => location.includes(unitId), home, { unguarded: true });
-        // Only now, as the screen being left would lose its heading.
-        forgetQueryValue(read);
-      }, Effect.uninterruptible);
+        // Going back takes the browser a moment, and the screen needs its heading until then.
+        yield* places.pipe(
+          Stream.filter(({ path }) => !isHere(path)),
+          Stream.take(1),
+          Stream.runForEach(() => Effect.sync(() => forgetQueryValue(read))),
+          Effect.forkIn(scope, { startImmediately: true }),
+        );
+        yield* leave(isHere, home, { unguarded: true });
+      });
     }),
   );
 }
