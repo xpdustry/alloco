@@ -25,7 +25,7 @@ export const CHECKING: Gate = {
   missing: [],
 };
 
-const FAILED: Gate = {
+export const FAILED: Gate = {
   state: "failed",
   allowed: false,
   reason: "Could not verify permissions.",

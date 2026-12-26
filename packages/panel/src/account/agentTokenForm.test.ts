@@ -15,7 +15,6 @@ import {
   TokenRequest,
   toScopes,
   withEverywhereRole,
-  withKind,
   withoutScope,
   withScope,
   withScopeAdded,
@@ -24,11 +23,11 @@ import { ALLOWED } from "./shared/accessGates.ts";
 import { testToken } from "./shared/TestAccount.ts";
 import {
   acme,
-  answered,
   beta,
   closed,
   CREW,
   directory,
+  giving,
   night,
   permissionsOf,
   unanswered,
@@ -42,23 +41,29 @@ type Permission = Permissions.PermissionId;
 const { OWNER_ROLE_ID, VIEWER_ROLE_ID, OPERATOR_ROLE_ID } = BuiltInRoles;
 
 const minting = () => {
-  const form = startOf(TokenRequest.Mint(), directory, answered);
+  const form = startOf(TokenRequest.Mint(), directory, giving);
   if (form === null) throw new Error("no form");
   return { ...form, name: "laptop" };
 };
 
 const editing = (grants: ReadonlyArray<Access.TokenGrant>) => {
-  const form = startOf(TokenRequest.Edit({ token: testToken({ grants }) }), directory, answered);
+  const form = startOf(TokenRequest.Edit({ token: testToken({ grants }) }), directory, giving);
   if (form === null) throw new Error("no form");
   return form;
 };
 
-const isReady = (form: TokenForm, gateOn = answered) =>
-  statusOf(TokenRequest.Mint(), form, directory, grantsOfForm(form, directory, gateOn), ALLOWED)
-    .ready;
+const isReady = (form: TokenForm, given = giving) =>
+  statusOf(
+    TokenRequest.Mint(),
+    form,
+    directory,
+    grantsOfForm(form, directory, given),
+    ALLOWED,
+    false,
+  ).ready;
 
 const scopesAs = (role: Ids.RoleId, ...ticked: ReadonlyArray<Permission>) => {
-  const one = withScope(minting(), directory, null, acme);
+  const one = withScope(minting(), giving, null, acme);
   const following = editedOn(one, directory, acme, (shown) => refilledWith(shown, role));
   return ticked.length === 0
     ? following
@@ -72,7 +77,7 @@ type Held = ReadonlyMap<string, ReadonlySet<Permission>>;
 /** What the token would hold on each scope once every role is chosen and every answer is in. */
 const reachedBy = (form: TokenForm): Held => {
   const { access } = form;
-  if (access._tag === "Account") return reachedBy({ ...form, access: access.instead });
+  if (form.account) return reachedBy({ ...form, account: false });
   const decided =
     access._tag === "Scopes"
       ? {
@@ -84,7 +89,7 @@ const reachedBy = (form: TokenForm): Held => {
         }
       : form;
   const reached = new Map<string, ReadonlySet<Permission>>();
-  for (const grant of grantsOfForm(decided, directory, answered) ?? []) {
+  for (const grant of grantsOfForm(decided, directory, giving) ?? []) {
     const gives =
       "roleId" in grant
         ? (permissionsOf(grant.scope, grant.roleId) ?? [])
@@ -101,7 +106,6 @@ const reachedBy = (form: TokenForm): Held => {
 /** A role that moves stays the role that was chosen, though it does more on a wider scope. */
 const rolesIn = (form: TokenForm): ReadonlyArray<Permission> => {
   const { access } = form;
-  if (access._tag === "Account") return rolesIn({ ...form, access: access.instead });
   const roles = access._tag === "Scopes" ? access.drafts.map(({ role }) => role) : [access.role];
   return roles.flatMap((role) => (role === null ? [] : [...(permissionsOf(acme, role) ?? [])]));
 };
@@ -155,17 +159,17 @@ const steps: FastCheck.Arbitrary<ReadonlyArray<Step>> = FastCheck.array(
 const take = (form: TokenForm, step: Step): TokenForm => {
   switch (step.do) {
     case "everywhere":
-      return toEverywhere(form, directory);
+      return toEverywhere(form, directory, giving);
     case "account":
-      return withKind(form, true);
+      return { ...form, account: true };
     case "role":
-      return withKind(form, false);
+      return { ...form, account: false };
     case "split":
-      return toScopes(form, directory, step.answered ? answered : unanswered);
+      return toScopes(form, directory, step.answered ? giving : unanswered);
     case "everywhereRole":
       return withEverywhereRole(form, step.role);
     case "scope":
-      return withScope(form, directory, step.from, step.to);
+      return withScope(form, giving, step.from, step.to);
     case "add":
       return withScopeAdded(form, step.scope);
     case "remove":
@@ -237,7 +241,7 @@ describe("token form", () => {
 
   it("keeps a scope as it is when it is picked again", () => {
     const form = editing([{ scope: acme, roleId: UNREADABLE }]);
-    assert.strictEqual(withScope(form, directory, acme, acme), form);
+    assert.strictEqual(withScope(form, giving, acme, acme), form);
   });
 
   it("leaves the role to choose when Everywhere cannot carry it", () => {
@@ -248,22 +252,22 @@ describe("token form", () => {
         withPermissions(shown, new Set(["files.read"])),
       ),
     ]) {
-      const next = toEverywhere(form, directory);
+      const next = toEverywhere(form, directory, giving);
       assert.deepInclude(next.access, { _tag: "Everywhere", role: null });
       assert.isFalse(isReady(next));
     }
-    const carried = toEverywhere(scopesAs(Ids.RoleId.make(OPERATOR_ROLE_ID)), directory);
+    const carried = toEverywhere(scopesAs(Ids.RoleId.make(OPERATOR_ROLE_ID)), directory, giving);
     assert.isTrue(isReady(carried));
     assert.isFalse(isReady(carried, unanswered));
-    assert.deepStrictEqual(grantsOfForm(carried, directory, answered), [
+    assert.deepStrictEqual(grantsOfForm(carried, directory, giving), [
       { scope: acme, roleId: Ids.RoleId.make(OPERATOR_ROLE_ID) },
       { scope: web, roleId: Ids.RoleId.make(OPERATOR_ROLE_ID) },
     ]);
   });
 
   it("leaves the role to choose on a scope that does not have it", () => {
-    const moved = withScope(scopesAs(CREW), directory, acme, night);
-    assert.isUndefined(grantsOfForm(moved, directory, answered));
+    const moved = withScope(scopesAs(CREW), giving, acme, night);
+    assert.isUndefined(grantsOfForm(moved, directory, giving));
     assert.isFalse(isReady(moved));
     assert.isFalse(isReady(withScopeAdded(scopesAs(CREW), night)));
   });

@@ -1,7 +1,7 @@
 import { Access, BuiltInRoles, Ids } from "@alloco/contract";
 
-import type { GateOn } from "../agentTokenForm.ts";
-import { ALLOWED, CHECKING, deniedBecause } from "./accessGates.ts";
+import type { Giving } from "../agentTokenForm.ts";
+import { ALLOWED, deniedBecause, type Gate } from "./accessGates.ts";
 import { type GrantDirectory, permissionsOfRoleIn } from "./grantDirectory.ts";
 import { placesOf } from "./grantPlaces.ts";
 
@@ -33,9 +33,7 @@ export const directory: GrantDirectory = {
     ),
   ],
   roles: [{ home: ACME, roles: [{ id: CREW, name: "Crew", permissions: ["power.control"] }] }],
-  orgsLoading: false,
   rolesLoading: false,
-  unread: [],
   complete: true,
   problem: null,
 };
@@ -49,7 +47,7 @@ const HELD = new Map<string, string>([
   [night, VIEWER_ROLE_ID],
 ]);
 
-export const answered: GateOn = ({ targets }) => {
+export const answered = ({ targets }: Access.Check): Gate => {
   const allowed = (targets.grants ?? []).every((grant) => {
     const held = permissionsOf(grant.scope, HELD.get(grant.scope) ?? "");
     const asked =
@@ -58,4 +56,13 @@ export const answered: GateOn = ({ targets }) => {
   });
   return allowed ? ALLOWED : deniedBecause("no");
 };
-export const unanswered: GateOn = () => CHECKING;
+
+export const giving: Giving = {
+  state: "known",
+  gives: (scope, role) =>
+    answered({
+      action: "token.mint",
+      targets: { grants: [{ scope, roleId: Ids.RoleId.make(role) }] },
+    }).allowed,
+};
+export const unanswered: Giving = { state: "checking", gives: () => false };

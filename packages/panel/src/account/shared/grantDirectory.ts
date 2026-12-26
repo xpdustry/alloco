@@ -44,9 +44,7 @@ const ListedRole = Schema.Struct({
 export const GrantDirectory = Schema.Struct({
   places: Schema.Array(PlaceSchema),
   roles: Schema.Array(Schema.Struct({ home: AccessHome, roles: Schema.Array(ListedRole) })),
-  orgsLoading: Schema.Boolean,
   rolesLoading: Schema.Boolean,
-  unread: Schema.Array(Access.Scope),
   complete: Schema.Boolean,
   problem: Schema.NullOr(Problem),
 });
@@ -138,19 +136,10 @@ export const grantDirectoryOf = (reads: {
             },
           ];
     }),
-    orgsLoading: pending(orgs),
     rolesLoading:
       lists.some(pending) ||
       homes.some((home) => gateOf(roleGates, roleListCheck(home)).state === "checking") ||
       roles.some(({ result }) => pending(result)),
-    unread: [
-      ...projects.flatMap(({ args, result }) =>
-        pending(result) ? [Access.orgScope(args.params.orgId)] : [],
-      ),
-      ...units.flatMap(({ args, result }) =>
-        pending(result) ? [Access.projectScope(args.params.projectId)] : [],
-      ),
-    ],
     complete: failed === undefined && lists.every(settled),
     problem: failed !== undefined && AsyncResult.isFailure(failed) ? problemOf(failed.cause) : null,
   };

@@ -12,13 +12,13 @@ import { MintToken } from "./accountCommands.ts";
 import { AgentTokenDialogMessage as Message, AgentTokenDialogNoDeps } from "./AgentTokenDialog.ts";
 import { TokenRequest } from "./agentTokenForm.ts";
 import { cursor } from "./shared/TestAccount.ts";
-import { acme, answered, directory, web } from "./shared/TestDirectory.ts";
+import { acme, answered, directory, night, web } from "./shared/TestDirectory.ts";
 
 const now = DateTime.makeUnsafe("2026-12-26T12:00:00Z");
-const { OPERATOR_ROLE_ID } = BuiltInRoles;
+const { OPERATOR_ROLE_ID, OWNER_ROLE_ID } = BuiltInRoles;
 const OPERATOR = Ids.RoleId.make(OPERATOR_ROLE_ID);
 const isChecks = Schema.is(Schema.Struct({ checks: Schema.Array(Access.Check) }));
-const QUERIES = ["views", "offers", "everywhere", "whole"] as const;
+const QUERIES = ["gives", "offers", "whole"] as const;
 
 const opened = Effect.map(
   Story.make(AgentTokenDialogNoDeps, { request: null, directory }),
@@ -71,7 +71,6 @@ describe("AgentTokenDialog", () => {
       ]);
       story
         .fail(MintToken, HttpApiClientError.HttpApiClientError.make({ kind: "TransportError" }))
-        .keepPending("everywhere")
         .keepPending("whole");
     }),
   );
@@ -94,6 +93,27 @@ describe("AgentTokenDialog", () => {
           [web, OPERATOR],
         ],
       );
+    }),
+  );
+
+  it.effect("leaves behind a role that may not be given on the scope a row moves to", () =>
+    Effect.gen(function* () {
+      const { story, answer } = yield* opened;
+      story.send(Message.PickedEverywhereRole({ role: OWNER_ROLE_ID }));
+      answer();
+      story.send(Message.ClickedSplit({ custom: false }));
+      answer();
+      story.send(Message.PickedScope({ from: web, scope: night }));
+      const { form, arrived } = story.model;
+      assert.deepStrictEqual(
+        form?.access._tag === "Scopes" &&
+          form.access.drafts.map(({ scope, role }) => [scope, role]),
+        [
+          [acme, Ids.RoleId.make(OWNER_ROLE_ID)],
+          [night, null],
+        ],
+      );
+      assert.strictEqual(arrived, night);
     }),
   );
 

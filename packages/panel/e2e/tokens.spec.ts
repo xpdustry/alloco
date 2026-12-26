@@ -95,6 +95,72 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await editing.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
+test("says that permissions could not be checked, and checks them again", async ({
+  page,
+  refusals,
+}) => {
+  refusals.push({ method: "POST", path: "/v1/checks", status: 503 });
+  const checks = "**/v1/checks";
+  await page.goto("/account");
+  const open = page.getByRole("button", { name: "New token" });
+  await expect(open).toBeVisible();
+  await page.route(checks, (route) =>
+    route.request().postData()?.includes("token.mint") === true
+      ? route.fulfill({ status: 503, json: { title: "Not now", status: 503 } })
+      : route.fallback(),
+  );
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "New token" });
+  await expect(dialog.getByText("alloco couldn’t check your permissions.")).toBeVisible();
+  await page.unroute(checks);
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(dialog.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Viewer");
+});
+
+test("does not save over a token that changed while it was edited", async ({ page, node }) => {
+  const name = unique("e2e-stale");
+  const scope = `org:${node.org}`;
+  const viewer = { scope, roleId: BuiltInRoles.VIEWER_ROLE_ID };
+  const { token } = await node.call<{ readonly token: Token }>("POST", "/v1/me/tokens", {
+    name,
+    grants: [viewer, { scope, permission: "files.write" }],
+    expiresAt: null,
+  });
+  await page.goto(`/account/tokens/${token.id}`);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: `Edit ${name}` });
+  await tick(page, "Edit settings");
+  const save = dialog.getByRole("button", { name: "Save changes" });
+  await expect(save).toBeEnabled();
+  await node.call("PATCH", `/v1/me/tokens/${token.id}`, { grants: [viewer] });
+  await expect(dialog.getByText("This token changed while you were editing")).toBeVisible();
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("button", { name: "Load current" }).click();
+  await expect(dialog.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Viewer");
+  await tick(page, "Edit settings");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect((await tokenNamed(node, name)).grants).toEqual([
+    viewer,
+    { scope, permission: "settings.write" },
+  ]);
+});
+
+test("keeps focus on the scope select after a pick by keyboard", async ({ page, node }) => {
+  await page.goto("/account");
+  await page.getByRole("button", { name: "New token" }).click();
+  const scope = page
+    .getByRole("dialog", { name: "New token" })
+    .getByRole("combobox", { name: "Scope", exact: true });
+  await scope.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("option", { name: "Node (all orgs)" })).toBeFocused();
+  await page.keyboard.type(node.orgName);
+  await page.keyboard.press("Enter");
+  await expect(scope).toHaveText(node.orgName);
+  await expect(scope).toBeFocused();
+});
+
 test("mints a token the same as the account, until a date, and lists it so", async ({
   page,
   node,

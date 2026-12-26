@@ -110,8 +110,11 @@ export const refilledWith = (draft: ScopeDraft, role: Ids.RoleId): ScopeDraft =>
   stored: draft.stored,
 });
 
-export const movedTo = (draft: ScopeDraft, scope: Access.Scope): ScopeDraft =>
-  draftOf(scope, draft.role, draft.beside);
+/** A role that may not be given on `scope` is left behind, with all that was chosen beside it. */
+export const movedTo = (draft: ScopeDraft, scope: Access.Scope, gives: Gives): ScopeDraft =>
+  draft.role === null || gives(scope, draft.role)
+    ? draftOf(scope, draft.role, draft.beside)
+    : emptyDraft(scope);
 
 export const isUndecided = ({ role, beside }: ScopeDraft) => role === null && beside.size === 0;
 
@@ -206,59 +209,42 @@ export const grantsOfDrafts = (drafts: ReadonlyArray<ScopeDraft>): ReadonlyArray
     ];
   });
 
-export type MayGive = (scope: Access.Scope, role: Ids.RoleId) => boolean | undefined;
+export type Gives = (scope: Access.Scope, role: string) => boolean;
 
 const widest = (
   places: ReadonlyArray<Place>,
   roots: ReadonlyArray<Place>,
-  may: (scope: Access.Scope) => boolean | undefined,
-  settledUnder: (scope: Access.Scope) => boolean,
-): ReadonlyArray<Place> | undefined => {
-  const found: Array<Place> = [];
-  for (const place of roots) {
-    const allowed = may(place.scope);
-    if (allowed === undefined) return undefined;
-    if (allowed) {
-      found.push(place);
-    } else if (place.kind !== "unit") {
-      if (!settledUnder(place.scope)) return undefined;
-      const below = places.filter((each) => each.within.at(-1) === place.scope);
-      const held = widest(places, below, may, settledUnder);
-      if (held === undefined) return undefined;
-      found.push(...held);
-    }
-  }
-  return found;
-};
-
-const rootsOf = (places: ReadonlyArray<Place>) => {
-  const node = places.filter(({ kind }) => kind === "node");
-  return node.length > 0 ? node : places.filter(({ kind }) => kind === "org");
-};
+  may: (scope: Access.Scope) => boolean,
+): ReadonlyArray<Access.Scope> =>
+  roots.flatMap(({ scope }) =>
+    may(scope)
+      ? [scope]
+      : widest(
+          places,
+          places.filter(({ within }) => within.at(-1) === scope),
+          may,
+        ),
+  );
 
 export const widestScopes = (
   places: ReadonlyArray<Place>,
-  role: Ids.RoleId,
-  mayGive: MayGive,
-  settledUnder: (scope: Access.Scope) => boolean,
-): ReadonlyArray<Access.Scope> | undefined =>
-  widest(places, rootsOf(places), (scope) => mayGive(scope, role), settledUnder)?.map(
-    ({ scope }) => scope,
-  );
+  role: string,
+  gives: Gives,
+): ReadonlyArray<Access.Scope> => {
+  const node = places.filter(({ kind }) => kind === "node");
+  const roots = node.length > 0 ? node : places.filter(({ kind }) => kind === "org");
+  return widest(places, roots, (scope) => gives(scope, role));
+};
 
 export const startDrafts = (
   places: ReadonlyArray<Place>,
-  mayGive: MayGive,
-  settledUnder: (scope: Access.Scope) => boolean,
-): ReadonlyArray<ScopeDraft> | undefined => {
-  const held = widestScopes(places, Access.VIEWER_ROLE_ID, mayGive, settledUnder)?.map((scope) =>
-    filledWith(scope, Access.VIEWER_ROLE_ID),
-  );
-  if (held === undefined || held.length > 0) return held;
-  if (!places.some(({ kind }) => kind === "node")) return [];
-  const onNode = mayGive(Access.NODE_SCOPE, Access.NODE_VIEWER_ROLE_ID);
-  if (onNode === undefined) return undefined;
-  return onNode ? [filledWith(Access.NODE_SCOPE, Access.NODE_VIEWER_ROLE_ID)] : [];
+  gives: Gives,
+): ReadonlyArray<ScopeDraft> => {
+  const held = widestScopes(places, Access.VIEWER_ROLE_ID, gives);
+  if (held.length > 0) return held.map((scope) => filledWith(scope, Access.VIEWER_ROLE_ID));
+  return gives(Access.NODE_SCOPE, Access.NODE_VIEWER_ROLE_ID)
+    ? [filledWith(Access.NODE_SCOPE, Access.NODE_VIEWER_ROLE_ID)]
+    : [];
 };
 
 export const isBuiltInRole = (role: string) =>

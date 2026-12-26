@@ -253,15 +253,11 @@ describe("where a new token starts", () => {
     true,
   );
   const VIEWER = Access.VIEWER_ROLE_ID;
-  const start = (
-    held: ReadonlyArray<string>,
-    { role = VIEWER, settled = true }: { role?: Ids.RoleId; settled?: boolean } = {},
-  ) =>
-    startDrafts(
-      places,
-      (scope, asked) => asked === role && held.includes(scope),
-      () => settled,
-    )?.map((draft) => [draft.scope, draft.role]);
+  const start = (held: ReadonlyArray<string>, role: Ids.RoleId = VIEWER) =>
+    startDrafts(places, (scope, asked) => asked === role && held.includes(scope)).map((draft) => [
+      draft.scope,
+      draft.role,
+    ]);
 
   it("starts on the widest places held, the node before what is in it", () => {
     expect(start(["node", Access.orgScope(ACME)])).toEqual([["node", VIEWER]]);
@@ -276,7 +272,7 @@ describe("where a new token starts", () => {
 
   it("falls back to Node Viewer, and is empty when nothing is held", () => {
     const role = Access.NODE_VIEWER_ROLE_ID;
-    expect(start(["node"], { role })).toEqual([["node", role]]);
+    expect(start(["node"], role)).toEqual([["node", role]]);
     expect(start([])).toEqual([]);
   });
 
@@ -285,23 +281,11 @@ describe("where a new token starts", () => {
       scope === Access.orgScope(ACME) ||
       (role === VIEWER && scope === Access.orgScope(BETA)) ||
       (role === Access.OPERATOR_ROLE_ID && scope === Access.unitScope(SITE));
-    const scopesWith = (role: Ids.RoleId) => widestScopes(places, role, mayGive, () => true);
+    const scopesWith = (role: Ids.RoleId) => widestScopes(places, role, mayGive);
     expect(scopesWith(VIEWER)).toEqual([Access.orgScope(ACME), Access.orgScope(BETA)]);
     expect(scopesWith(Access.OPERATOR_ROLE_ID)).toEqual([
       Access.orgScope(ACME),
       Access.unitScope(SITE),
     ]);
-  });
-
-  it("waits for the node's answer, and for what a place it may not read holds", () => {
-    expect(
-      startDrafts(
-        places,
-        () => undefined,
-        () => true,
-      ),
-    ).toBeUndefined();
-    expect(start([Access.projectScope(GAMES)], { settled: false })).toBeUndefined();
-    expect(start(["node"], { settled: false })).toEqual([["node", VIEWER]]);
   });
 });

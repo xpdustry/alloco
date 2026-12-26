@@ -3,10 +3,12 @@ import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, Component, type Query, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { RetryReads } from "../api/refetch.ts";
+import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
@@ -26,11 +28,13 @@ import { FIELD_LABEL, TextField } from "../ui/TextField.ts";
 import { ApprovePairing, DenyPairing, MintToken, UpdateToken } from "./accountCommands.ts";
 import {
   ACCESS_KINDS,
+  draftsOf,
   editedOn,
   EverywhereRole,
-  everywhereChecksOf,
   everywhereScopes,
-  type GateOn,
+  giveChecksOf,
+  type Giving,
+  givingOf,
   grantsOfForm,
   isRegranted,
   offerChecksOf,
@@ -38,7 +42,6 @@ import {
   offersEverywhere,
   reachOf,
   shownDraftsOf,
-  startChecksOf,
   startOf,
   statusOf,
   toEverywhere,
@@ -51,17 +54,16 @@ import {
   toScopes,
   wholeCheckOf,
   withEverywhereRole,
-  withKind,
   withoutScope,
   withScope,
   withScopeAdded,
 } from "./agentTokenForm.ts";
-import { type AccessAnswers, CHECKING, gateOf } from "./shared/accessGates.ts";
+import { type AccessAnswers, CHECKING, FAILED, type Gate, gateOf } from "./shared/accessGates.ts";
 import { BUILT_IN_ROLES, roleOptions, roleSummaryOf } from "./shared/accessRoles.ts";
-import { AccountOrgNodeClient } from "./shared/accountOrgNodeApi.ts";
+import { AccountOrgNodeClient, ListTokens } from "./shared/accountOrgNodeApi.ts";
 import { GrantDirectory, roleNameOn, rolesOn } from "./shared/grantDirectory.ts";
-import { NODE_SCOPE, placeLabel, scopeOptions } from "./shared/grantPlaces.ts";
-import { LockedBecause, rowReason } from "./shared/LockedBecause.ts";
+import { NODE_SCOPE, placeLabel, sameGrants, scopeOptions } from "./shared/grantPlaces.ts";
+import { listed, LockedBecause, rowReason } from "./shared/LockedBecause.ts";
 import { panelOrigin } from "./shared/panelOrigin.ts";
 import { PermissionOutline } from "./shared/PermissionOutline.ts";
 import {
@@ -96,6 +98,7 @@ export const AgentTokenDialogMessage = UiSchema.TaggedEnum({
   PickedRole: { scope: Access.Scope, role: Ids.RoleId },
   ToggledCustom: { scope: Access.Scope, open: Schema.Boolean },
   ChangedPermissions: { scope: Access.Scope, held: PermissionIds, along: PermissionIds },
+  ClickedRetry: {},
   ClickedSave: {},
   ReadTime: { now: Schema.DateTimeUtc, grants: Schema.Array(Access.TokenGrant) },
   ClickedDeny: {},
@@ -137,9 +140,6 @@ const EVERYWHERE = "everywhere";
 
 const MOST_NAMED = 3;
 
-const listed = (names: ReadonlyArray<string>) =>
-  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
-
 const Allows = (h: H, { scope, role, rolePermissions, permissions, extras }: ShownScope) => {
   const summary = role === null ? null : roleSummaryOf(role, scope);
   const named =
@@ -167,11 +167,7 @@ const Allows = (h: H, { scope, role, rolePermissions, permissions, extras }: Sho
   ];
 };
 
-const everywhereText = (
-  directory: GrantDirectory,
-  scopes: ReadonlyArray<Access.Scope> | undefined,
-) => {
-  if (scopes === undefined) return "Checking where you can give this role…";
+const everywhereText = (directory: GrantDirectory, scopes: ReadonlyArray<Access.Scope>) => {
   if (scopes.length === 0) return "You can’t give this role anywhere.";
   const { on, partly, missed } = reachOf(directory, scopes);
   return [
@@ -212,22 +208,48 @@ interface FormView {
   readonly request: TokenRequest;
   readonly form: TokenForm;
   readonly directory: GrantDirectory;
+  readonly giving: Giving;
   readonly offers: AccessAnswers;
-  readonly gateOn: GateOn;
-  readonly arrived: Access.Scope | null;
+  readonly whole: Gate;
+  readonly current: Access.AgentToken | null;
+  readonly arrived: string | null;
   readonly now: DateTime.Utc | null;
   readonly saving: boolean;
   readonly problem: Problem | null;
 }
 
+const Unchecked = (h: H) =>
+  InlineCallout(h, {
+    tone: "danger",
+    text: "alloco couldn’t check your permissions.",
+    actions: [Button(h, { size: "sm", onPress: Message.ClickedRetry(), children: ["Try again"] })],
+  });
+
+const Refusal = (h: H, { directory, whole: { missing, reason } }: FormView) => {
+  const lacked = missing.flatMap((right) => (right.kind === "person" ? [] : [right]));
+  const labelsOn = (scope: Access.Scope) =>
+    topmostOf(
+      lacked.flatMap((right) =>
+        right.kind === "permission" && right.scope === scope ? [right.permission] : [],
+      ),
+    ).map((id) => `“${Permissions.labelOn(id, scope)}”`);
+  const lines = [...new Set(lacked.map(({ scope }) => scope))].map(
+    (scope) =>
+      `On ${placeLabel(directory.places, scope)} you lack ${listed(labelsOn(scope)) || "access"}.`,
+  );
+  return Callout(h, {
+    tone: "danger",
+    title: "A token can only be given what you hold yourself",
+    children: (lines.length === 0 ? [reason] : lines).map((line) => h.p.children(line)),
+  });
+};
+
+const takenBy = ({ access }: TokenForm, but: Access.Scope | null) =>
+  new Set(draftsOf(access).flatMap(({ scope }) => (scope === but ? [] : [scope])));
+
 const ScopeSelect = (h: H, view: FormView, scope: Access.Scope | null, alone: boolean) => {
   const { request, form, directory, saving } = view;
-  const { access } = form;
-  const taken = new Set(
-    access._tag === "Scopes"
-      ? access.drafts.flatMap((draft) => (draft.scope === scope ? [] : [draft.scope]))
-      : [],
-  );
+  const taken = takenBy(form, scope);
   const everywhere = alone && offersEverywhere(request, form);
   return SelectField(h, {
     key: "scope",
@@ -235,9 +257,8 @@ const ScopeSelect = (h: H, view: FormView, scope: Access.Scope | null, alone: bo
       label: "Scope",
       labelLook: alone ? "quiet" : "hidden",
       value: scope ?? EVERYWHERE,
-      ...(scope === null
-        ? {}
-        : { placeholder: placeLabel(directory.places, scope), focused: view.arrived === scope }),
+      focused: view.arrived === (scope ?? EVERYWHERE),
+      ...(scope === null ? {} : { placeholder: placeLabel(directory.places, scope) }),
       disabled: saving,
       options: [
         ...(everywhere ? [{ value: EVERYWHERE, label: "Everywhere you have access" }] : []),
@@ -267,11 +288,7 @@ const EverywhereRoleSelect = (h: H, view: FormView, role: EverywhereRole | null)
       disabled: view.saving,
       options: roleOptions(BUILT_IN_ROLES).map((option) => ({
         ...option,
-        disabled: !EverywhereRole.literals.some(
-          (each) =>
-            each === option.value &&
-            (everywhereScopes(view.directory, each, view.gateOn)?.length ?? 0) > 0,
-        ),
+        disabled: (everywhereScopes(view.directory, option.value, view.giving) ?? []).length === 0,
       })),
     },
     onEmit: {
@@ -283,7 +300,7 @@ const EverywhereRoleSelect = (h: H, view: FormView, role: EverywhereRole | null)
   });
 
 const RoleSelect = (h: H, view: FormView, shown: ShownScope, alone: boolean) => {
-  const { directory, request } = view;
+  const { directory } = view;
   const { scope } = shown;
   const roles = rolesOn(directory, scope);
   const plain = shown.extras.length === 0 && roles.some(({ id }) => id === shown.role);
@@ -297,11 +314,7 @@ const RoleSelect = (h: H, view: FormView, shown: ShownScope, alone: boolean) => 
       disabled: view.saving,
       options: roleOptions(roles, scope === NODE_SCOPE ? "node" : "org").map((option) => ({
         ...option,
-        disabled: !roles.some(
-          ({ id }) =>
-            id === option.value &&
-            gateOf(view.offers, tokenCheck(request, [{ scope, roleId: id }])).allowed,
-        ),
+        disabled: !view.giving.gives(scope, option.value),
       })),
     },
     onEmit: {
@@ -357,8 +370,8 @@ const CustomPermissions = (h: H, view: FormView, shown: ShownScope) => {
   );
 };
 
-const AddScope = (h: H, { form: { access }, directory, saving }: FormView) => {
-  const taken = new Set(access._tag === "Scopes" ? access.drafts.map(({ scope }) => scope) : []);
+const AddScope = (h: H, { form, directory, saving }: FormView) => {
+  const taken = takenBy(form, null);
   const free = directory.places.some(({ scope }) => !taken.has(scope));
   return free
     ? SelectField(h, {
@@ -388,7 +401,7 @@ const QUIET_BUTTON = { size: "sm", variant: "ghost" } as const;
 
 const EverywhereAccess = (h: H, view: FormView, role: EverywhereRole | null) => {
   const { directory, saving } = view;
-  const scopes = role === null ? undefined : everywhereScopes(directory, role, view.gateOn);
+  const scopes = role === null ? undefined : everywhereScopes(directory, role, view.giving);
   const stuck = saving || (role !== null && (scopes?.length ?? 0) === 0);
   return h.div
     .key(EVERYWHERE)
@@ -402,7 +415,9 @@ const EverywhereAccess = (h: H, view: FormView, role: EverywhereRole | null) => 
         ? null
         : [
             h.p.class(ROW_NOTE).children(roleSummaryOf(role)),
-            h.p.class(ROW_NOTE).children(everywhereText(directory, scopes)),
+            scopes === undefined
+              ? null
+              : h.p.class(ROW_NOTE).children(everywhereText(directory, scopes)),
           ],
       h.div.class("flex flex-wrap items-center justify-between gap-2").children(
         Button(h, {
@@ -486,10 +501,8 @@ const ScopeAccess = (h: H, view: FormView, shown: ShownScope, alone: boolean) =>
   });
 };
 
-const emptyText = ({ request, form, directory }: FormView) => {
+const emptyText = ({ request, directory }: FormView) => {
   if (request._tag === "Edit") return "This token has no permissions.";
-  if (form.unsure)
-    return "alloco couldn’t check your permissions. Reopen this dialog to retry, or add a scope yourself.";
   return directory.places.length === 0
     ? "You don’t have access to anything yet, so there is no role to give."
     : "You can’t give the Viewer role anywhere. Add a scope, then choose a role or its permissions.";
@@ -540,7 +553,27 @@ const FormBody = (h: H, dialog: DialogParts, view: FormView) => {
         ? null
         : expiresAtOf(form.expiry, view.now)
       : token.expiresAt;
+  const { current, whole } = view;
+  const unchecked =
+    view.giving.state === "failed" ||
+    whole.state === "failed" ||
+    offerChecksOf(request, form).some((check) => gateOf(view.offers, check).state === "failed");
   return h.div.class("flex flex-col gap-4").children(
+    current === null
+      ? null
+      : Callout(h, {
+          tone: "warning",
+          title: "This token changed while you were editing",
+          children: ["Load the current one to continue. What you changed here is lost."],
+          actions: [
+            Button(h, {
+              size: "sm",
+              disabled: saving,
+              onPress: Message.Opened({ request: TokenRequest.Edit({ token: current }) }),
+              children: ["Load current"],
+            }),
+          ],
+        }),
     request._tag === "Pair"
       ? Callout(h, {
           tone: "warning",
@@ -604,18 +637,19 @@ const FormBody = (h: H, dialog: DialogParts, view: FormView) => {
           Pills(h, {
             key: "kind",
             label: "Access",
-            value: form.access._tag === "Account" ? "account" : "role",
+            value: form.account ? "account" : "role",
             items: ACCESS_KINDS,
             disabled: saving,
             onPick: (value) => Message.PickedKind({ account: value === "account" }),
           }),
         )
       : null,
-    TokenAccess.match(form.access, {
-      Account: () => AccountAccess(h, until),
-      Everywhere: ({ role }) => EverywhereAccess(h, view, role),
-      Scopes: ({ drafts }) => ScopesAccess(h, view, drafts),
-    }),
+    form.account
+      ? AccountAccess(h, until)
+      : TokenAccess.match(form.access, {
+          Everywhere: ({ role }) => EverywhereAccess(h, view, role),
+          Scopes: ({ drafts }) => ScopesAccess(h, view, drafts),
+        }),
     directory.problem === null
       ? null
       : ProblemBanner(h, {
@@ -623,6 +657,8 @@ const FormBody = (h: H, dialog: DialogParts, view: FormView) => {
           error: directory.problem,
           raised: false,
         }),
+    unchecked ? Unchecked(h) : null,
+    whole.state === "denied" ? Refusal(h, view) : null,
     view.problem === null ? null : ProblemBanner(h, { error: view.problem }),
   );
 };
@@ -656,27 +692,29 @@ const MintedBody = (h: H, secret: Redacted.Redacted) =>
     ),
   );
 
-const gateOnBy =
-  (queries: { readonly views: AccessAnswers; readonly everywhere: AccessAnswers }): GateOn =>
-  (check) => {
-    const gate = gateOf(queries.everywhere, check);
-    return gate.state === "checking" ? gateOf(queries.views, check) : gate;
-  };
-
 const decidedOf = (
   request: TokenRequest,
   form: TokenForm,
   directory: GrantDirectory,
   queries: {
-    readonly views: AccessAnswers;
-    readonly everywhere: AccessAnswers;
+    readonly gives: AccessAnswers;
     readonly whole: AccessAnswers;
+    readonly tokens: Query.Result<typeof ListTokens>;
   },
 ) => {
-  const grants = grantsOfForm(form, directory, gateOnBy(queries));
+  const token = tokenOf(request);
+  const listed = retainedQueryValue(queries.tokens)?.tokens.find(({ id }) => id === token?.id);
+  const current =
+    token === null || listed === undefined || sameGrants(listed.grants, token.grants)
+      ? null
+      : listed;
+  const giving = givingOf(request, directory, queries.gives);
+  const grants = grantsOfForm(form, directory, giving);
   const check = wholeCheckOf(request, form, grants);
-  const whole = check === null ? CHECKING : gateOf(queries.whole, check);
-  return { grants, status: statusOf(request, form, directory, grants, whole) };
+  const unasked = giving.state === "failed" ? FAILED : CHECKING;
+  const whole = check === null ? unasked : gateOf(queries.whole, check);
+  const status = statusOf(request, form, directory, grants, whole, current !== null);
+  return { giving, grants, whole, current, status };
 };
 
 export const AgentTokenDialogNoDeps = Html.component({
@@ -688,7 +726,7 @@ export const AgentTokenDialogNoDeps = Html.component({
   model: Schema.Struct({
     request: Schema.NullOr(TokenRequest),
     form: Schema.NullOr(TokenForm),
-    arrived: Schema.NullOr(Access.Scope),
+    arrived: Schema.NullOr(Schema.String),
     now: Schema.NullOr(Schema.DateTimeUtc),
     saving: Schema.Boolean,
     secret: Schema.NullOr(Schema.Redacted(Schema.String)),
@@ -698,38 +736,32 @@ export const AgentTokenDialogNoDeps = Html.component({
   events: AgentTokenDialogEvents,
   restore: false,
   queries: {
-    views: {
+    gives: {
       query: CheckAccess,
       args: ({ props: { request, directory } }) =>
-        request === null || directory.places.length === 0
+        request === null || directory.rolesLoading || directory.places.length === 0
           ? undefined
-          : { checks: startChecksOf(directory) },
+          : { checks: giveChecksOf(request, directory) },
       onChange: () => Message.LearnedStart(),
     },
     offers: {
       query: CheckAccess,
       args: ({ props, model: { request, form } }) => {
-        const { directory } = props;
         if (props.request === null || request === null || form === null) return undefined;
-        const checks = offerChecksOf(request, form, directory);
+        const checks = offerChecksOf(request, form);
         return checks.length === 0 ? undefined : { checks };
       },
     },
-    everywhere: {
-      query: CheckAccess,
-      args: ({ props, model: { request, form } }) =>
-        props.request === null ||
-        request === null ||
-        form === null ||
-        !offersEverywhere(request, form)
-          ? undefined
-          : { checks: everywhereChecksOf(props.directory) },
+    tokens: {
+      query: ListTokens,
+      args: ({ props: { request } }) => (request?._tag === "Edit" ? {} : undefined),
     },
     whole: {
       query: CheckAccess,
       args: ({ props, model: { request, form }, queries }) => {
         if (props.request === null || request === null || form === null) return undefined;
-        const grants = grantsOfForm(form, props.directory, gateOnBy(queries));
+        const giving = givingOf(request, props.directory, queries.gives);
+        const grants = grantsOfForm(form, props.directory, giving);
         const check = wholeCheckOf(request, form, grants);
         return check === null ? undefined : { checks: [check] };
       },
@@ -755,11 +787,18 @@ export const AgentTokenDialogNoDeps = Html.component({
     const { directory } = $.props;
     const { request, form } = $.model;
     const start = (asked: TokenRequest) =>
-      startOf(asked, directory, (check) => gateOf($.queries.views, check));
-    const edit = (change: (form: TokenForm) => TokenForm) =>
-      form === null || $.model.saving
+      startOf(asked, directory, givingOf(asked, directory, $.queries.gives));
+    const edit = (
+      change: (form: TokenForm, giving: Giving) => TokenForm,
+      arrived: string | null = null,
+    ) =>
+      request === null || form === null || $.model.saving
         ? $.model
-        : $.evolve({ form: change(form), arrived: null, problem: null });
+        : $.evolve({
+            form: change(form, givingOf(request, directory, $.queries.gives)),
+            arrived,
+            problem: null,
+          });
     const failed = (error: unknown) => Message.FailedSave({ problem: problemOf(error) });
     return Message.match(message, {
       Opened: ({ request: asked }) =>
@@ -783,13 +822,14 @@ export const AgentTokenDialogNoDeps = Html.component({
       LearnedTime: ({ now }) => $.evolve({ now }),
       UpdatedName: ({ name }) => edit((was) => ({ ...was, name: name.slice(0, MAX_TOKEN_NAME) })),
       PickedExpiry: ({ expiry }) => edit((was) => ({ ...was, expiry })),
-      PickedKind: ({ account }) => edit((was) => withKind(was, account)),
-      PickedEverywhere: () => edit((was) => toEverywhere(was, directory)),
+      PickedKind: ({ account }) => edit((was) => ({ ...was, account })),
+      PickedEverywhere: () =>
+        edit((was, giving) => toEverywhere(was, directory, giving), EVERYWHERE),
       PickedEverywhereRole: ({ role }) => edit((was) => withEverywhereRole(was, role)),
       ClickedSplit: ({ custom }) => {
-        if (form === null || $.model.saving) return $.model;
-        const split = toScopes(form, directory, gateOnBy($.queries));
-        const first = split.access._tag === "Scopes" ? split.access.drafts[0]?.scope : undefined;
+        if (request === null || form === null || $.model.saving) return $.model;
+        const split = toScopes(form, directory, givingOf(request, directory, $.queries.gives));
+        const first = draftsOf(split.access)[0]?.scope;
         return first === undefined
           ? $.model
           : $.evolve({
@@ -798,8 +838,9 @@ export const AgentTokenDialogNoDeps = Html.component({
               problem: null,
             });
       },
-      PickedScope: ({ from, scope }) => edit((was) => withScope(was, directory, from, scope)),
-      AddedScope: ({ scope }) => edit((was) => withScopeAdded(was, scope)),
+      PickedScope: ({ from, scope }) =>
+        edit((was, giving) => withScope(was, giving, from, scope), scope),
+      AddedScope: ({ scope }) => edit((was) => withScopeAdded(was, scope), scope),
       RemovedScope: ({ scope }) => edit((was) => withoutScope(was, scope)),
       PickedRole: ({ scope, role }) =>
         edit((was) => editedOn(was, directory, scope, (shown) => refilledWith(shown, role))),
@@ -811,6 +852,7 @@ export const AgentTokenDialogNoDeps = Html.component({
             withPermissions(shown, new Set(held), new Set(along)),
           ),
         ),
+      ClickedRetry: () => $.run(RetryReads.make().pipe(Command.asNoop)),
       ClickedSave: () => {
         if (request === null || form === null || $.model.saving) return $.model;
         const { grants, status } = decidedOf(request, form, directory, $.queries);
@@ -831,7 +873,7 @@ export const AgentTokenDialogNoDeps = Html.component({
                   name,
                   grants,
                   expiresAt,
-                  ...(form.access._tag === "Account" ? { followsOwner: true } : {}),
+                  ...(form.account ? { followsOwner: true } : {}),
                 },
               }).pipe(
                 Command.match({
@@ -893,10 +935,9 @@ export const AgentTokenDialogNoDeps = Html.component({
   view: (h, model) => {
     const { request, form, saving, secret } = model;
     const { directory } = h.props;
-    const status =
-      request === null || form === null
-        ? null
-        : decidedOf(request, form, directory, h.queries).status;
+    const decided =
+      request === null || form === null ? null : decidedOf(request, form, directory, h.queries);
+    const status = decided?.status ?? null;
     return Dialog(h, {
       key: "token",
       open: h.props.request !== null,
@@ -906,17 +947,19 @@ export const AgentTokenDialogNoDeps = Html.component({
       body: (dialog) => [
         secret !== null
           ? MintedBody(h, secret)
-          : request === null || form === null
-            ? h.p
-                .class("text-sm text-muted-foreground")
-                .attr("role", "status")
-                .children("Loading permissions…")
+          : request === null || form === null || decided === null
+            ? h.queries.gives._tag === "Failure"
+              ? Unchecked(h)
+              : h.p
+                  .class("text-sm text-muted-foreground")
+                  .attr("role", "status")
+                  .children("Loading permissions…")
             : FormBody(h, dialog, {
                 request,
                 form,
                 directory,
+                ...decided,
                 offers: h.queries.offers,
-                gateOn: gateOnBy(h.queries),
                 arrived: model.arrived,
                 now: model.now,
                 saving,
@@ -977,6 +1020,7 @@ export const AgentTokenDialog = AgentTokenDialogNoDeps.pipe(
       ApprovePairing.layerLasting,
       DenyPairing.layerLasting,
       CheckAccess.layerLive,
+      ListTokens.layerLive,
     ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
   ),
 );
