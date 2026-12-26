@@ -115,6 +115,7 @@ const UnitPatch = Schema.Struct({
   startsAfter: Catalog.UnitUpdate.fields.startsAfter,
   mounts: Catalog.UnitUpdate.fields.mounts,
   recipeRevisionId: Catalog.UnitUpdate.fields.recipeRevisionId,
+  mods: Catalog.UnitUpdate.fields.mods,
   values: Schema.Record(Schema.String, Schema.Redacted(Schema.String)).pipe(Schema.optionalKey),
 });
 export type UnitPatch = typeof UnitPatch.Type;

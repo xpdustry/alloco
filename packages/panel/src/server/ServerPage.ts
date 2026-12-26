@@ -141,6 +141,7 @@ const TAB_LABELS: Readonly<Record<ServerTab, string>> = {
   overview: "Overview",
   console: "Console",
   files: "Files",
+  mods: "Mods",
   backups: "Backups",
   variables: "Variables",
   volumes: "Volumes",
@@ -172,13 +173,20 @@ type Checked = keyof ReturnType<typeof checkOf>;
 const NEEDS: Readonly<Partial<Record<ServerTab, Checked>>> = {
   console: "console",
   files: "files",
+  mods: "files",
   // A volume is reached through every server that mounts it, so the node lists what a person reaches.
   backups: "files",
   network: "network",
   access: "members",
 };
 
-const CONFIGURED: ReadonlySet<ServerTab> = new Set(["files", "variables", "volumes", "settings"]);
+const CONFIGURED: ReadonlySet<ServerTab> = new Set([
+  "files",
+  "mods",
+  "variables",
+  "volumes",
+  "settings",
+]);
 
 const NO_CONFIG = "You do not have permission to view this server's configuration.";
 
@@ -861,7 +869,7 @@ export const ServerPage = Html.component({
           label: "Server sections",
           value: marked === asked ? tab : marked,
           items: ServerTab.literals
-            .filter((each) => refused(each) === null)
+            .filter((each) => refused(each) === null && (each !== "mods" || unit.mods !== null))
             .map((each) => ({
               id: each,
               label: each === "console" ? consoleOf(unit).label : TAB_LABELS[each],

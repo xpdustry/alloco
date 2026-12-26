@@ -10,6 +10,7 @@ export const ServerTab = Schema.Literals([
   "overview",
   "console",
   "files",
+  "mods",
   "backups",
   "variables",
   "volumes",

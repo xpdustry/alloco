@@ -25,7 +25,7 @@ export const screensOf = async (node: FleetNode) => {
     ["settings", "/settings"] as const,
     ["project", running.projectPath] as const,
     ["server", running.path] as const,
-    ...["console", "files", "backups", "variables", "volumes", "settings", "network"].map(
+    ...["console", "files", "mods", "backups", "variables", "volumes", "settings", "network"].map(
       (tab) => [`server ${tab}`, `${running.path}/${tab}`] as const,
     ),
     ["git server", built.path] as const,
@@ -65,6 +65,13 @@ const fromMenu = (action: string) => async (page: Page) => {
 };
 
 export const DIALOGS = [
+  {
+    name: "Browse mods",
+    tab: "/mods",
+    role: "dialog",
+    opener: "Browse mods",
+    open: (page: Page) => page.getByRole("button", { name: "Browse mods", exact: true }).click(),
+  },
   { name: "Rename", tab: "", role: "dialog", opener: "More actions", open: fromMenu("Rename") },
   {
     name: "Delete",
