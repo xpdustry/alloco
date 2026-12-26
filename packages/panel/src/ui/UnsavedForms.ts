@@ -75,9 +75,7 @@ export class UnsavedForms extends Context.Service<
             : Effect.asVoid(Deferred.succeed(waiting, undefined));
         });
 
-      const saveInTurn: Effect.Effect<void> = Effect.gen(function* () {
-        const [name] = (yield* SubscriptionRef.get(state)).turns;
-        if (name === undefined) return;
+      const saveInTurn = Effect.fnUntraced(function* (name: string): Effect.fn.Return<void> {
         if (orders.has(name)) {
           const settled = yield* Deferred.make<void>();
           settling.set(name, settled);
@@ -85,8 +83,11 @@ export class UnsavedForms extends Context.Service<
           yield* Deferred.await(settled);
           settling.delete(name);
         }
-        yield* patch(({ turns }) => ({ turns: turns.slice(1) }));
-        yield* saveInTurn;
+        const next = yield* SubscriptionRef.modify(state, (current) => {
+          const turns = current.turns.slice(1);
+          return [turns[0], { ...current, turns }];
+        });
+        if (next !== undefined) yield* saveInTurn(next);
       });
 
       return UnsavedForms.of({
@@ -116,15 +117,20 @@ export class UnsavedForms extends Context.Service<
             ),
           ),
         save: Effect.fn("UnsavedForms.save")(function* (names) {
-          const { dirty, turns } = yield* SubscriptionRef.get(state);
-          const added = (names ?? dirty).filter((name) => !turns.includes(name));
-          if (added.length === 0) return;
-          yield* patch((current) => ({ turns: [...current.turns, ...added] }));
-          yield* Effect.forEach(added, (name) => give(name, "freeze"), {
-            concurrency: 1,
-            discard: true,
+          const first = yield* SubscriptionRef.modifyEffect(state, (current) => {
+            const { dirty, turns } = current;
+            const added = (names ?? dirty).filter((name) => !turns.includes(name));
+            return Effect.forEach(added, (name) => give(name, "freeze"), {
+              concurrency: 1,
+              discard: true,
+            }).pipe(
+              Effect.as([
+                turns.length === 0 ? added[0] : undefined,
+                { ...current, turns: [...turns, ...added] },
+              ]),
+            );
           });
-          if (turns.length === 0) yield* Effect.forkIn(saveInTurn, scope);
+          if (first !== undefined) yield* Effect.forkIn(saveInTurn(first), scope);
         }),
         discard: Effect.suspend(() =>
           Effect.forEach([...orders.keys()], (name) => give(name, "discard"), {
