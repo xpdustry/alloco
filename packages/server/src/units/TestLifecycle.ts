@@ -68,7 +68,6 @@ import { EngineWatcher } from "./EngineWatcher.ts";
 import type { UnitView } from "./reconciler/UnitViews.ts";
 import * as RunLines from "./RunLines.ts";
 import * as StartSettings from "./StartSettings.ts";
-import * as UnitContainers from "./UnitContainers.ts";
 import * as UnitProbes from "./UnitProbes.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 import * as UnitsLayer from "./UnitsLayer.ts";
@@ -156,7 +155,6 @@ const zone = (directory: string, options: Options) => {
       ),
     ),
     Layer.provideMerge(UnitSteps.layer),
-    Layer.provideMerge(UnitContainers.layer),
     Layer.provideMerge(UnitsLayer.core(lifecycle)),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
