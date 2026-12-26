@@ -169,8 +169,22 @@ const watchProblems = (page: Page, refusals: ReadonlyArray<Refusal>, problems: A
     if (refusals.some(logged)) return;
     problems.push(`console: ${message.text()} (${url})`);
   });
-  page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
+  const underWay = new Set<string>();
+  page.on("request", (request) => underWay.add(request.url()));
+  page.on("requestfinished", (request) => underWay.delete(request.url()));
+  /**
+   * WebKit does not send what a page fetches while it is being left, and blames access control. A
+   * request that was really refused is under way when it says so, and fails by itself after.
+   */
+  const isUnsent = ({ message }: Error) => {
+    const url = `http:/${/^(\S+) due to access control checks\.$/u.exec(message)?.[1] ?? ""}`;
+    return url.startsWith(`${new URL(page.url()).origin}/`) && !underWay.has(url);
+  };
+  page.on("pageerror", (error) => {
+    if (!isUnsent(error)) problems.push(`page: ${error.message}`);
+  });
   page.on("requestfailed", (request) => {
+    underWay.delete(request.url());
     const reason = request.failure()?.errorText ?? "";
     // Navigating away aborts open streams: Chromium says ERR_ABORTED, Firefox NS_BINDING_ABORTED,
     // WebKit "Load request cancelled".
