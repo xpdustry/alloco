@@ -186,6 +186,7 @@ export class LiveEvents extends Context.Service<
       ) {
         let attempt = 0;
         let again = false;
+        let wasReset = false;
         while (true) {
           const opened = yield* Clock.currentTimeMillis;
           const error = yield* connection(tell, again).pipe(
@@ -196,7 +197,9 @@ export class LiveEvents extends Context.Service<
           const lasted = (yield* Clock.currentTimeMillis) - opened;
           attempt = lasted >= Duration.toMillis(STEADY) ? 1 : attempt + 1;
           // The node answers a cursor it cannot replay with a reset, then ends the stream.
-          if (error._tag === "StreamReset" && attempt === 1) continue;
+          const repeated = wasReset && attempt > 1;
+          wasReset = error._tag === "StreamReset";
+          if (wasReset && !repeated) continue;
           const now = yield* cut;
           yield* tell(now);
           const { status } = problemOf(error);
