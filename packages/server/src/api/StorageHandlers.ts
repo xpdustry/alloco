@@ -26,6 +26,9 @@ const volumeOf = (volume: VolumeRecord): Runtime.Volume => ({
   backupsSkipped: volume.backupsSkipped,
   includeManagedFiles: volume.includeManagedFiles,
   ...(volume.incomplete && { incomplete: volume.incomplete }),
+  ...(volume.earlierRestoreSafety !== null && {
+    earlierRestoreSafety: volume.earlierRestoreSafety,
+  }),
   allocation:
     volume.allocation === null
       ? null

@@ -1927,6 +1927,47 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       }
     }),
   );
+  it.effect.each(["delete", "replace"] as const)(
+    "can %s an old pin after the server ran again",
+    (action) =>
+      onNode(function* (scene, backups, runner) {
+        const source = yield* takeBackup(scene);
+        const restore = () => ran(backups.restore(scene.admin, source.id, { keepStopped: true }));
+        const restored = yield* restore();
+        assert.strictEqual(restored.state, "done");
+        const old = (yield* recordsOf(scene)).find((row) => row.kind === "safety");
+        assert.isDefined(old);
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume SET restore_safety_id = ${old.id} WHERE id = ${scene.volume.id}`,
+          ),
+        );
+        const volumes = yield* Volumes.Volumes;
+        const read = () =>
+          Effect.map(volumes.get(scene.admin, scene.volume.id), (snapshot) => snapshot.value);
+        const historical = yield* read();
+        assert.strictEqual(historical.earlierRestoreSafety, old.id);
+        if (action === "delete") {
+          yield* backups.delete(scene.admin, old.id);
+          const after = yield* read();
+          assert.isNull(after.earlierRestoreSafety);
+          return;
+        }
+        yield* Ref.set(scene.script.restoreExit, 137);
+        yield* Ref.set(scene.script.restoreResult, null);
+        const damaged = yield* restore();
+        assert.strictEqual(damaged.state, "needs_attention");
+        yield* runner.recover(scene.admin, damaged.id, "abandon");
+        const after = yield* read();
+        const fresh = (yield* recordsOf(scene)).find(
+          (row) => row.kind === "safety" && row.id !== old.id,
+        );
+        assert.isDefined(fresh);
+        assert.strictEqual(after.incomplete?.safety, fresh.id);
+      }),
+  );
+
   it.effect(
     "pins the copy from before a later failed restore once its server ran since an earlier one",
     () =>

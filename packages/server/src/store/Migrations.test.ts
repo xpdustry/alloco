@@ -256,6 +256,60 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
       }),
   );
 
+  it.effect.each([
+    { when: "succeeded", state: "done", pin: false, blocked: false },
+    { when: "failed without changing files", state: "failed", pin: false, blocked: false },
+    { when: "was abandoned outside writing", state: "cancelled", pin: false, blocked: false },
+    { when: "was abandoned during writing", state: "cancelled", pin: true, blocked: true },
+    { when: "was followed by a run", state: "cancelled", pin: true, run: "later", blocked: false },
+    { when: "has no runs left", state: "cancelled", pin: true, run: "pruned", blocked: true },
+    {
+      when: "has a running server but no runs left",
+      state: "cancelled",
+      pin: true,
+      run: "live",
+      blocked: false,
+    },
+    {
+      when: "is still open despite a later run",
+      state: "needs_attention",
+      pin: true,
+      run: "later",
+      blocked: true,
+    },
+  ])("migrates a restore that $when", ({ state, pin, run, blocked }) =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 40);
+      withFile(file, (db) => {
+        seed(db);
+        db.exec(`
+          UPDATE backup SET kind = 'safety', state = 'done', created_at = 100,
+            size_bytes = 12, sha256 = 'abc', format = 'tar.zst';
+          UPDATE operation SET kind = 'volume.restore', volume_id = '${ID("vol")}';
+          UPDATE operation_step SET tag = 'lifecycle.backup.store', state = 'done',
+            checkpoint_json = '{"input":{"kind":"safety","backupId":"${ID("bak")}"}}';
+        `);
+        db.prepare("UPDATE operation SET state = ?, finished_at = ?").run(
+          state,
+          state === "needs_attention" ? null : 150,
+        );
+        if (state !== "needs_attention") db.exec("DELETE FROM operation_lock");
+        if (pin) db.exec("UPDATE volume SET restore_safety_id = (SELECT id FROM backup)");
+        if (run === "later") db.exec("UPDATE run SET started_at = 200, exited_at = 300");
+        if (run === "pruned" || run === "live") db.exec("DELETE FROM run");
+        if (run === "live")
+          db.exec("UPDATE unit SET wanted_state = 'running', observed_state = 'running'");
+      });
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+      const rows = withFile(file, (db) =>
+        db.prepare("SELECT restore_safety_id, interrupted_write IS NOT NULL FROM volume").values(),
+      );
+      assert.deepStrictEqual(rows, [[pin ? ID("bak") : null, Number(blocked)]]);
+    }),
+  );
+
   it.effect("gives each server the source of the build it runs, and history the new verb", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;
