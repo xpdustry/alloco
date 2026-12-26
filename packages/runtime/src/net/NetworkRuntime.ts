@@ -25,6 +25,7 @@ import {
   type NetworkNotFound,
   PortTaken,
   RollbackFailed,
+  type NetworkStateFailed,
   type SubnetExhausted,
   type SubnetTaken,
 } from "./NetworkErrors.ts";
@@ -59,6 +60,7 @@ type AttachFailure =
 interface Shape {
   readonly ensureNetwork: (
     spec: Topology.NetworkSpec,
+    record?: Effect.Effect<void, NetworkStateFailed>,
   ) => Effect.Effect<OpenNetwork, InvalidNetwork | SubnetTaken | NetworkInUse | HostFailure>;
   readonly removeNetwork: (key: string) => Effect.Effect<void, NetworkInUse | HostFailure>;
   /**
@@ -179,6 +181,7 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
         next: Topology.Topology,
         before: Topology.Topology,
       ) => Effect.Effect<B, HostFailure>;
+      readonly record?: Effect.Effect<void, NetworkStateFailed> | undefined;
       readonly previous?: (value: A, before: Topology.Topology) => Topology.Topology;
       readonly undo?: (
         value: A,
@@ -198,6 +201,7 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
       );
       return [adopted, settled, undone] as const;
     });
+    if (steps.record !== undefined) yield* steps.record;
     yield* adopt(held, topology);
     return yield* steps.apply(value, topology, before).pipe(
       Effect.catchCause((cause) =>
@@ -225,26 +229,28 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
     return yield* PortTaken.make({ protocol, hostPort, container: null });
   });
 
-  const ensureNetwork: Shape["ensureNetwork"] = Effect.fn("NetworkRuntime.ensureNetwork")((spec) =>
-    exclusively((held) =>
-      change(held, {
-        to: (topology) => Topology.addNetwork(topology, options.installation, spec),
-        apply: Effect.fnUntraced(function* (network, next, before) {
-          const known = Topology.networkOf(before, spec.key);
-          if (known !== undefined && known !== network) yield* close(known);
-          yield* settle(next);
-          const resolvConfPath = yield* open(network);
-          const { key, bridge, subnet } = network;
-          return { key, bridge, gateway: Ipam.gatewayOf(subnet), resolvConfPath };
+  const ensureNetwork: Shape["ensureNetwork"] = Effect.fn("NetworkRuntime.ensureNetwork")(
+    (spec, record) =>
+      exclusively((held) =>
+        change(held, {
+          record,
+          to: (topology) => Topology.addNetwork(topology, options.installation, spec),
+          apply: Effect.fnUntraced(function* (network, next, before) {
+            const known = Topology.networkOf(before, spec.key);
+            if (known !== undefined && known !== network) yield* close(known);
+            yield* settle(next);
+            const resolvConfPath = yield* open(network);
+            const { key, bridge, subnet } = network;
+            return { key, bridge, gateway: Ipam.gatewayOf(subnet), resolvConfPath };
+          }),
+          undo: Effect.fnUntraced(function* (network, before) {
+            const known = Topology.networkOf(before, spec.key);
+            if (known === network) return;
+            yield* close(network);
+            if (known !== undefined) yield* open(known);
+          }),
         }),
-        undo: Effect.fnUntraced(function* (network, before) {
-          const known = Topology.networkOf(before, spec.key);
-          if (known === network) return;
-          yield* close(network);
-          if (known !== undefined) yield* open(known);
-        }),
-      }),
-    ),
+      ),
   );
 
   const removeNetwork: Shape["removeNetwork"] = Effect.fn("NetworkRuntime.removeNetwork")((key) =>
@@ -379,6 +385,7 @@ const make = Effect.fn("NetworkRuntime.make")(function* (options: Options) {
       yield* serveAll(current.networks);
       const intact = yield* kernel.intact(current);
       if (!intact) yield* kernel.enforce(current);
+      yield* registry.replace(current.endpoints);
       yield* relay.settle(PortRelay.routesOf(current));
       yield* retryRemovals(held);
       return !intact;
