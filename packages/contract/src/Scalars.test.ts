@@ -20,7 +20,7 @@ describe("contract/Scalars", () => {
 
   it("names the key that tells a union's objects apart, and its choices", () => {
     const edits = refusal(Catalog.VariableEdits, { edits: [{ key: "A", value: "x" }] });
-    assert.include(edits, `Expected an object whose "op" is "keep", "set" or "remove"`);
+    assert.include(edits, `Expected an object whose "op" is "keep", "set", "generate" or "remove"`);
   });
 
   it("still says what is wrong inside the object a union picked", () => {

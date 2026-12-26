@@ -1450,6 +1450,49 @@ test("saves a variable once however often Save is pressed, never over a change m
   }
 });
 
+test("generates a secret, and goes back to a typed value @mobile @idle", async ({
+  page,
+  node,
+  isMobile,
+}) => {
+  const vars = `/v1/units/${node.paper}/variables`;
+  const key = `SMOKE_GENERATED_${Date.now()}`;
+  type Listed = { variables: Array<{ key: string; kind: string; revision: number }> };
+  const read = async () =>
+    (await node.call<Listed>("GET", vars)).variables.find((v) => v.key === key);
+  try {
+    await page.goto(`${node.paperPath}/variables`);
+    await page.getByRole("button", { name: "Add variable", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add variable" });
+    const secret = dialog.getByRole("checkbox", { name: "Secret" });
+    const generate = dialog.getByRole("checkbox", { name: "Generate a random value" });
+    const value = dialog.getByLabel("Value", { exact: true });
+    await dialog.getByLabel("Name", { exact: true }).fill(key);
+    await secret.click();
+    await generate.click();
+    await expect(value).toBeHidden();
+    await secret.click();
+    await value.fill("typed");
+    await secret.click();
+    await expect(generate).not.toBeChecked();
+    await expect(value).toHaveValue("typed");
+    // A finger just below one box means that box, not the next.
+    const box = await generate.boundingBox();
+    if (box === null) throw new Error("the box is on screen");
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height + (isMobile ? 12 : 6));
+    await expect(generate).toBeChecked();
+    await expect(secret).toBeChecked();
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(await read()).toMatchObject({ kind: "secret", value: null });
+  } finally {
+    const now = await read();
+    if (now !== undefined) {
+      await node.call("POST", vars, { edits: [{ op: "remove", key, revision: now.revision }] });
+    }
+  }
+});
+
 test("overrides a project secret and restores inheritance without revealing it", async ({
   page,
   node,

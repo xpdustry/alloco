@@ -382,6 +382,41 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit recipes", (it)
     ),
   );
 
+  it.effect("makes up a secret as long as the server's recipe says, unless told otherwise", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const yaml = RICH.replace(
+          "  MOTD: { default: hello }\n",
+          "  MOTD: { default: hello }\n  SEED: { secret: true, generate: { length: 48 } }\n",
+        );
+        const recipe = yield* richRecipe(node, yaml);
+        const unit = yield* created(node, richGame(node, recipe.latestRevision.id));
+        const own = `/v1/units/${unit.id}`;
+        const lengthOf = Effect.fnUntraced(function* (key: string, extra: object = {}) {
+          yield* variableEdit(node, own, { op: "remove", key });
+          const { status } = yield* node.send(`${own}/variables`, {
+            method: "POST",
+            cookie: node.cookie,
+            json: { edits: [{ op: "generate", key, revision: null, ...extra }] },
+          });
+          assert.strictEqual(status, 200);
+          const { json } = yield* node.send(`${own}/variables/${key}/reveal`, {
+            method: "POST",
+            cookie: node.cookie,
+          });
+          return (yield* as(Catalog.RevealedSecret)(json)).value.length;
+        });
+        const lengths = [
+          yield* lengthOf("SEED"),
+          yield* lengthOf("SEED", { length: 20 }),
+          yield* lengthOf("OTHER"),
+        ];
+        assert.deepStrictEqual(lengths, [48, 20, 32]);
+      }),
+    ),
+  );
+
   it.effect("checks what a recipe server inherits when its project's variables change", () =>
     booted(
       Effect.gen(function* () {

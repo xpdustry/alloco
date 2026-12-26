@@ -154,7 +154,19 @@ The first port is local. The second must be a TCP port declared by the running s
 
 Alloco forwards TCP bytes unchanged, including the HTTP `Host` and `Origin` headers. Some browser apps redirect or reject requests unless the local URL matches their configured origin (scheme, hostname and port).
 
-### Import variables
+### Set variables and secrets
+
+```sh
+# A new secret: the node makes it up and does not return it
+alloco variable set --unit unt_t9wsab DB_PASSWORD --generate
+# A secret you already have: from a file (- for stdin) or an environment variable
+alloco variable set --unit unt_t9wsab API_KEY --secret --value-file ./api-key
+alloco variable set --unit unt_t9wsab API_KEY --secret --value-env API_KEY
+```
+
+`--generate` refuses to replace an existing variable unless you pass its `--revision`. Do not pass a secret as an argument: other users of the machine, shell history and agent transcripts can see it. Flags made for secrets refuse one. `unit exec --env KEY` reads `$KEY` instead of taking `KEY=value`.
+
+Import a whole file:
 
 ```sh
 alloco variable set --unit unt_t9wsab --dotenv .env

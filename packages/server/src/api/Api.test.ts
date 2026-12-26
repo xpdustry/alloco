@@ -539,6 +539,50 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
+      "makes up a secret, never returns it, and replaces one only by its revision",
+      withAdmin(function* ({ send, cookie }, { org }) {
+        const project = yield* send
+          .post(`/v1/orgs/${org}/projects`, cookie, PROJECT)
+          .pipe(bodyAs(Catalog.Project));
+        const url = `/v1/projects/${project.id}/variables`;
+        const generate = (extra: object) =>
+          send.post(url, cookie, { edits: [{ op: "generate", key: "RCON", ...extra }] });
+        const reveal = Effect.fnUntraced(function* () {
+          const { json } = yield* send.post(`${url}/RCON/reveal`, cookie);
+          return (yield* as(Catalog.RevealedSecret)(json)).value;
+        });
+
+        const made = yield* generate({ revision: null });
+        assert.strictEqual(made.status, 200);
+        const [variable] = yield* as(Schema.Array(Catalog.Variable))(made.json);
+        assert.isDefined(variable);
+        assert.deepInclude(variable, { key: "RCON", kind: "secret", value: null });
+        const first = yield* reveal();
+        assert.match(first, /^[A-Za-z0-9]{32}$/u);
+        const answered = yield* encodeJson(made.json).pipe(Effect.orDie);
+        assert.notInclude(answered, first);
+
+        const again = yield* generate({ revision: null });
+        assert.strictEqual(again.status, 409);
+        assert.nestedPropertyVal(
+          again.json,
+          "detail",
+          `RCON already exists at revision ${variable.revision}. To replace it, send that revision.`,
+        );
+        const kept = yield* reveal();
+        assert.strictEqual(kept, first);
+
+        yield* answers(generate({ revision: variable.revision, length: 64 }), 200);
+        const second = yield* reveal();
+        assert.match(second, /^[A-Za-z0-9]{64}$/u);
+        assert.notStrictEqual(second.slice(0, 32), first);
+        for (const length of [15, 257, 20.5]) {
+          yield* answers(generate({ revision: variable.revision + 1, length }), 400);
+        }
+      }),
+    );
+
+    it.effect(
       "lists a recipe's revisions newest first, each PATCH of new YAML adding one",
       withAdmin(function* ({ send, cookie }) {
         const recipe = yield* send

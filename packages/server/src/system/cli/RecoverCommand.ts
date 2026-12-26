@@ -1,3 +1,6 @@
+import * as Render from "@alloco/cli/CliRender.ts";
+import * as Input from "@alloco/cli/FileInput.ts";
+import { newPassword, promptPassword } from "@alloco/cli/PasswordPrompt.ts";
 import * as SelfContainers from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as LogFile from "@alloco/runtime/host/LogFile.ts";
@@ -6,13 +9,9 @@ import { Command, Flag } from "effect/cli";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import * as Stdio from "effect/Stdio";
-import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
 
 import * as BackupStore from "#backups/store/BackupStore.ts";
 import * as S3Reach from "#backups/store/S3Reach.ts";
@@ -26,20 +25,17 @@ import { OfflineFailed, usage } from "./Failure.ts";
 import { backupsDir, dataDir, valued, volumesDir } from "./Flags.ts";
 import { fields, type JsonSetting, orDash, print, when } from "./Output.ts";
 
-const lineOf = (text: string) => Str.replace(/\r?\n$/u, "")(text);
+const STDIN = Option.some(Input.STDIN);
 
-const readSecret = Effect.fn("RecoverCommand.readSecret")(function* (
-  file: Option.Option<string>,
-  what: string,
+/** The secret `source` names, or else what `ask` gets from a person, or stdin holds. */
+const secretOr = Effect.fn("RecoverCommand.secretOr")(function* <E, R>(
+  name: string,
+  { file, env }: Input.SecretSource,
+  ask: Effect.Effect<Redacted.Redacted<string>, E, R>,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const stdio = yield* Stdio.Stdio;
-  const text = Option.isSome(file)
-    ? yield* fs.readFileString(file.value)
-    : yield* stdio.stdin.pipe(Stream.decodeText, Stream.mkString);
-  const secret = lineOf(text);
-  if (secret === "") return yield* usage(`${what} cannot be empty`);
-  return Redacted.make(secret);
+  const named = Option.isSome(file) || Option.isSome(env);
+  if (!named && (yield* Render.InteractiveIn)) return yield* ask;
+  return yield* Input.requiredSecret(name, named ? { file, env } : { file: STDIN, env });
 });
 
 const resetPassword = (json: JsonSetting) =>
@@ -48,15 +44,11 @@ const resetPassword = (json: JsonSetting) =>
     {
       dataDir,
       username: valued("username", "NAME", "Account username to reset"),
-      passwordFile: valued(
-        "password-file",
-        "PATH",
-        "File containing the new password (default: read from stdin)",
-      ).pipe(Flag.optional),
+      ...Input.secretFlags("password", "the new password"),
     },
     (args) =>
       Effect.gen(function* () {
-        const password = yield* readSecret(args.passwordFile, "new password");
+        const password = yield* secretOr("password", args, newPassword);
         const reset = yield* Recovery.resetPassword({
           dataDir: args.dataDir,
           username: args.username,
@@ -137,11 +129,7 @@ const fetchDb = (json: JsonSetting) =>
         Flag.withDefault(""),
       ),
       accessKeyId: valued("access-key-id", "ID", "S3 access key ID"),
-      secretFile: valued(
-        "secret-access-key-file",
-        "PATH",
-        "File containing the S3 secret access key (default: read from stdin)",
-      ).pipe(Flag.optional),
+      ...Input.secretFlags("secret-access-key", "the S3 secret access key"),
       installation: valued(
         "installation",
         "ID",
@@ -155,7 +143,14 @@ const fetchDb = (json: JsonSetting) =>
     },
     (args) =>
       Effect.gen(function* () {
-        const secretAccessKey = yield* readSecret(args.secretFile, "S3 secret access key");
+        const secretAccessKey = yield* secretOr(
+          "secret-access-key",
+          args,
+          promptPassword(
+            "S3 secret access key",
+            "pass --secret-access-key-file without a terminal",
+          ),
+        );
         const bucket = yield* OffsiteTarget.checked(args).pipe(
           Effect.catchTags({
             TargetInvalid: ({ field, problem }) =>

@@ -9,7 +9,6 @@ import * as Stream from "effect/Stream";
 
 import { PollInterval } from "./ApiCalls.ts";
 import { EXIT } from "./CliErrors.ts";
-import * as Render from "./CliRender.ts";
 import {
   alloco,
   node,
@@ -162,11 +161,12 @@ describe("cli/Builds", () => {
           "--arg",
           "VERSION=1.2=rc",
           "--secret-arg",
-          "NPM_TOKEN=s3cret",
+          "NPM_TOKEN",
           "--args-from",
           BUILD,
         ],
         fake,
+        { env: { NPM_TOKEN: "s3cret" } },
       );
       assert.strictEqual(withArgs.code, EXIT.ok);
       assert.deepStrictEqual(fake.sent.findLast((one) => one.method === "POST")?.body, {
@@ -200,9 +200,8 @@ describe("cli/Builds", () => {
         ],
         fake,
         { env },
-      ).pipe(Effect.provideService(Render.Interactive, true));
+      );
       assert.strictEqual(read.code, EXIT.ok);
-      assert.notInclude(read.err.join("\n"), "warning");
       assert.deepStrictEqual(fake.sent.findLast((one) => one.method === "POST")?.body, {
         repository: REPOSITORY,
         ref: "main",
@@ -213,29 +212,23 @@ describe("cli/Builds", () => {
         },
       });
 
-      const inline = [...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN=typed"];
-      const onTerminal = yield* alloco(inline, fake).pipe(
-        Effect.provideService(Render.Interactive, true),
-      );
-      assert.strictEqual(onTerminal.code, EXIT.ok);
-      assert.include(
-        onTerminal.err.join("\n"),
-        "warning: --secret-arg NPM_TOKEN=VALUE stays in your shell history",
-      );
-      const piped = yield* alloco(inline, fake).pipe(
-        Effect.provideService(Render.Interactive, false),
-      );
-      assert.notInclude(piped.err.join("\n"), "warning");
-
       const sent = fake.sent.length;
       const unset = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN"], fake);
       assert.strictEqual(unset.code, EXIT.invalid);
-      assert.include(unset.err.join("\n"), "environment variable NPM_TOKEN is not set");
+      assert.include(
+        unset.err.join("\n"),
+        "--secret-arg: that environment variable is not set or empty",
+      );
       const missing = yield* alloco(
         [...CREATE, "--ref", "main", "--secret-arg", `KEY=@${dir}/nope`],
         fake,
       );
       assert.notStrictEqual(missing.code, EXIT.ok);
+      const empty = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "KEY=@-"], fake, {
+        stdin: "\n",
+      });
+      assert.strictEqual(empty.code, EXIT.invalid);
+      assert.include(empty.err, "error: --secret-arg: that file is empty");
       // A secret typed where its name goes is not repeated, nor what follows it.
       const misplaced = yield* alloco(
         [...CREATE, "--ref", "main", "--secret-arg", "hunter2!=s3cr3t"],
@@ -278,7 +271,7 @@ describe("cli/Builds", () => {
         stdin: endless,
       });
       assert.strictEqual(piped.code, EXIT.invalid);
-      assert.include(piped.err.join("\n"), "--secret-arg KEY: stdin holds more than 4096 bytes");
+      assert.include(piped.err.join("\n"), "--secret-arg: that file holds more than 4096 bytes");
       assert.strictEqual(fake.sent.length, sent);
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   );
@@ -353,7 +346,7 @@ describe("cli/Builds", () => {
         [...CREATE, "--ref", ""],
         [...CREATE, "--ref", "main", "--context", "../up"],
         [...CREATE, "--ref", "main", "--integration", "github"],
-        [...CREATE, "--ref", "main", "--arg", "A=1", "--secret-arg", "A=2"],
+        [...CREATE, "--ref", "main", "--arg", "A=1", "--secret-arg", "A=@/dev/null"],
         [...CREATE, "--ref", "main", "--arg", "1A=1"],
         [...CREATE, "--ref", "main", "--arg", "A"],
         [...CREATE, "--ref", "main", "--arg", "A=1", "--arg", "A=2"],

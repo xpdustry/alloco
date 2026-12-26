@@ -14,6 +14,7 @@ import * as Args from "./CliArgs.ts";
 import { CliExit, EXIT, stop, usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
 import * as Credentials from "./CredentialStore.ts";
+import * as Input from "./FileInput.ts";
 import { promptPassword } from "./PasswordPrompt.ts";
 
 const showSignedIn = Render.answer(Access.SignedIn, (signedIn) => [
@@ -40,11 +41,16 @@ const showMe = Render.answer(Access.Me, (me) => [
     : []),
 ]);
 
+const isPassword = Schema.is(Access.Login.fields.password);
+
 const signIn = Effect.fn("Auth.signIn")(function* (
   connection: Credentials.Connection,
   username: string,
   password: Redacted.Redacted<string>,
 ) {
+  if (!isPassword(Redacted.value(password))) {
+    return yield* usage("the password must be 1 to 1024 characters");
+  }
   const api = yield* Client.make({ server: connection.server, credential: Option.none() });
   const [signedIn, response] = yield* Calls.call(
     api.auth.login({
@@ -62,16 +68,22 @@ const signIn = Effect.fn("Auth.signIn")(function* (
     credential: { kind: "session", secret: secret.value },
   });
   yield* showSignedIn(signedIn);
+  yield* Credentials.warnIfOverridden(connection.server.origin, secret.value);
 });
 
-const storeToken = Effect.fn("Auth.storeToken")(function* (connection: Credentials.Connection) {
-  const credential = Option.filter(connection.credential, (held) => held.kind === "token");
+const storeToken = Effect.fn("Auth.storeToken")(function* (
+  connection: Credentials.Connection,
+  given: Option.Option<Redacted.Redacted<string>>,
+) {
+  const credential = yield* Option.isSome(given)
+    ? Effect.asSome(Credentials.tokenOf(given.value, "--token-file or --token-env"))
+    : Credentials.envToken;
   if (Option.isNone(credential)) {
     return yield* usage(
-      "pass --username to sign in, or provide --token / ALLOCO_TOKEN to store a token",
+      "pass --username to sign in, or --token-file (- for stdin), --token-env or ALLOCO_TOKEN to store a token",
     );
   }
-  const api = yield* Client.make(connection);
+  const api = yield* Client.make({ server: connection.server, credential });
   const me = yield* Calls.call(api.auth.me());
   yield* Credentials.write({
     server: connection.server.origin,
@@ -79,29 +91,50 @@ const storeToken = Effect.fn("Auth.storeToken")(function* (connection: Credentia
     credential: { kind: "token", secret: Redacted.value(credential.value.secret) },
   });
   yield* showMe(me);
+  yield* Credentials.warnIfOverridden(
+    connection.server.origin,
+    Redacted.value(credential.value.secret),
+  );
 });
+
+const passwordFlags = Input.secretFlags("password", "the account's password");
+const tokenFlags = Input.secretFlags("token", "an agent token to store");
 
 const login = Command.make(
   "login",
   {
     username: Flag.String("username").pipe(
-      Flag.withDescription("Username to sign in with (omit to store --token or ALLOCO_TOKEN)"),
+      Flag.withDescription(
+        "Username to sign in with. Asks for the password unless ALLOCO_PASSWORD, --password-file or --password-env gives it",
+      ),
       Flag.optional,
     ),
-    password: Flag.Redacted("password").pipe(
-      Flag.withDescription("Account password (defaults to ALLOCO_PASSWORD or a hidden prompt)"),
-      Flag.withFallbackConfig(Config.Redacted("ALLOCO_PASSWORD")),
-      Flag.optional,
-    ),
+    passwordFile: passwordFlags.file,
+    passwordEnv: passwordFlags.env,
+    tokenFile: tokenFlags.file,
+    tokenEnv: tokenFlags.env,
   },
-  ({ username, password }) =>
+  ({ username, passwordFile, passwordEnv, tokenFile, tokenEnv }) =>
     Effect.gen(function* () {
       const connection = yield* Credentials.resolve;
       yield* Credentials.forgetElsewhere;
-      if (Option.isNone(username)) return yield* storeToken(connection);
-      const secret = Option.isSome(password)
-        ? password.value
-        : yield* promptPassword("Password", "set ALLOCO_PASSWORD to sign in without a terminal");
+      const token = yield* Input.secret("token", { file: tokenFile, env: tokenEnv });
+      const password = yield* Input.secret("password", { file: passwordFile, env: passwordEnv });
+      if (Option.isNone(username)) {
+        if (Option.isSome(password)) return yield* usage("pass --username with the password");
+        return yield* storeToken(connection, token);
+      }
+      if (Option.isSome(token)) {
+        return yield* usage("pass --username to sign in or a token to store, not both");
+      }
+      const fromEnv = yield* Config.option(Config.Redacted("ALLOCO_PASSWORD"));
+      const known = Option.orElse(password, () => fromEnv);
+      const secret = Option.isSome(known)
+        ? known.value
+        : yield* promptPassword(
+            "Password",
+            "set ALLOCO_PASSWORD, or pass --password-file (- for stdin) or --password-env, to sign in without a terminal",
+          );
       yield* signIn(connection, username.value, secret);
     }),
 ).pipe(

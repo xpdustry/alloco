@@ -8,6 +8,7 @@ import type { EngineInfo, IsolatedNetworkAttachment } from "@alloco/runtime/engi
 import { isStepWorker, Label, objectName } from "@alloco/runtime/engine/Labels.ts";
 import { recipeMounts } from "@alloco/runtime/engine/VolumePresence.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as Masker from "@alloco/runtime/worker/LogSecretMasker.ts";
 import { WorkerRunner } from "@alloco/runtime/worker/WorkerRunner.ts";
 import { SMALL_LIMITS } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Arr from "effect/Array";
@@ -17,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -42,6 +44,8 @@ const OUT_FILE = FileMode.of({
 export interface RecipeTestArgs {
   readonly recipePath: string;
   readonly sets: Readonly<Record<string, string>>;
+  /** The keys of `sets` whose value was typed on the command line. */
+  readonly typed: ReadonlyArray<string>;
   readonly start: boolean;
   readonly out: string | undefined;
   readonly keep: boolean;
@@ -73,6 +77,14 @@ class OutRefused extends Schema.TaggedError<OutRefused>()("OutRefused", {
   }
 }
 
+class SetRefused extends Schema.TaggedError<SetRefused>()("SetRefused", {
+  problem: Schema.String,
+}) {
+  override get message() {
+    return `--set: ${this.problem}`;
+  }
+}
+
 /** Outside the address pool of a node on the same host, by default. */
 const SUBNET = "10.254.254.0/24";
 const SECRET_VERSION = "recipe-test";
@@ -80,7 +92,12 @@ const GiB = 1024 ** 3;
 const MAX_OUT_BYTES = 256 * GiB;
 const DEFAULT_STOP_GRACE_SECONDS = 10;
 const LOG_TAIL_LINES = 40;
-const INVALID_TAGS = new Set(["RecipeInvalid", "RecipeValuesInvalid", "RecipeUnreadable"]);
+const INVALID_TAGS = new Set([
+  "RecipeInvalid",
+  "RecipeValuesInvalid",
+  "RecipeUnreadable",
+  "SetRefused",
+]);
 
 const skippedFeatures = (recipe: Recipe, info: EngineInfo): ReadonlyArray<string> => [
   "disk quotas: throwaway volumes have no byte or inode cap",
@@ -120,6 +137,17 @@ const withMadeUp = (recipe: Recipe, sets: Readonly<Record<string, string>>) => {
     names: Arr.map(madeUp, ([name]) => name),
   };
 };
+
+/** The secrets among `values`, with each line of one that has several: a console prints by line. */
+const secretsOf = (values: Parameters<typeof StepCompiler.runtimeSpec>[1]["values"]) =>
+  Arr.flatMap(Object.values(values), (value) =>
+    Str.isString(value)
+      ? []
+      : [
+          value.secret,
+          ...Arr.map(Str.split(Redacted.value(value.secret), "\n"), (line) => Redacted.make(line)),
+        ],
+  );
 
 const usesRuntimeImage = (recipe: Recipe) =>
   Arr.some(stepsOf(recipe, "install"), (step) => "shell" in step && step.shell.image === "runtime");
@@ -211,12 +239,12 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
   const onStep = (report: RecipeRunner.StepReport) =>
     say(`ok ${report.label} (${report.durationMs} ms)`);
 
-  const echo = (unitId: string) =>
+  const echo = (unitId: string, redact: ReadonlyArray<Redacted.Redacted<string>>) =>
     Effect.flatMap(broker.subscribe(unitId), (live) =>
       Background.forkScoped(
         Loops.each(live, (line) =>
           say(
-            `  ${line.stream === "stdin" ? ">" : line.stream === "stderr" ? "!" : "|"} ${line.text}`,
+            `  ${line.stream === "stdin" ? ">" : line.stream === "stderr" ? "!" : "|"} ${Masker.masked(redact, line.text)}`,
           ),
         ),
       ),
@@ -247,7 +275,7 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
       (container) => Effect.ignore(engine.removeContainer(container, { force: true })),
     );
     yield* Effect.acquireRelease(broker.attach(unitId, id, 1), () => broker.detach(unitId));
-    yield* echo(unitId);
+    yield* echo(unitId, secretsOf(values));
     const before = (yield* broker.readAfter(unitId)).lastSeq;
     yield* engine.startContainer(id);
     yield* say("started; waiting for readiness");
@@ -378,11 +406,24 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
       );
     const { recipe, hash } = yield* Effect.fromResult(Parser.parseNew(text));
     yield* say(`recipe ${recipe.slug} ${hash}`);
+    const secret = args.typed.find((key) => recipe.variables[key]?.secret === true);
+    if (secret !== undefined) {
+      return yield* SetRefused.make({
+        problem: `a secret never goes on the command line. Set $${secret} and pass --set ${secret}`,
+      });
+    }
+    const known = Object.keys(recipe.variables);
+    if (!Arr.every(Object.keys(args.sets), (key) => known.includes(key))) {
+      return yield* SetRefused.make({
+        problem: `a key is no variable of ${recipe.slug}. It has: ${Arr.join(known, ", ")}`,
+      });
+    }
     const given = withMadeUp(recipe, args.sets);
     for (const name of given.names) yield* say(`made up: ${name}`);
     const values = yield* Effect.fromResult(
       StepCompiler.resolveValues(recipe, given.values, SECRET_VERSION),
     );
+    const redact = secretsOf(values);
     const info = yield* engine.info;
     for (const skipped of skippedFeatures(recipe, info)) yield* say(`skipped: ${skipped}`);
 
@@ -406,7 +447,7 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
       StepCompiler.handOverSteps(recipe, volumes, installer),
     );
     yield* RecipeRunner.runSteps(
-      RecipeRunner.workerPort(workers, operationId, { lender }),
+      RecipeRunner.workerPort(workers, operationId, { lender, redact }),
       prepare,
       onStep,
     );
@@ -420,7 +461,11 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
       }),
     );
     yield* RecipeRunner.runSteps(
-      RecipeRunner.workerPort(workers, operationId, { lender, firstStepIdx: prepare.length }),
+      RecipeRunner.workerPort(workers, operationId, {
+        lender,
+        redact,
+        firstStepIdx: prepare.length,
+      }),
       install,
       onStep,
     );

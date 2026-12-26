@@ -42,6 +42,8 @@ export type Owner =
   | { readonly kind: "project"; readonly id: Ids.ProjectId }
   | { readonly kind: "unit"; readonly id: Ids.UnitId };
 
+export type StoredEdit = Exclude<Catalog.VariableEdit, { readonly op: "generate" }>;
+
 type Set = Extract<Catalog.VariableEdit, { readonly op: "set" }>;
 type Remove = Extract<Catalog.VariableEdit, { readonly op: "remove" }>;
 
@@ -296,7 +298,7 @@ const checkKeys = Effect.fn("Variables.checkKeys")(function* (
           revision === undefined
             ? `${edit.key} was removed since it was read.`
             : based === null
-              ? `${edit.key} was added since the list was read.`
+              ? `${edit.key} already exists at revision ${revision}. To replace it, send that revision.`
               : `${edit.key} changed since it was read.`,
       });
     }

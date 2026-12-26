@@ -39,7 +39,8 @@ const MINT_A_TOKEN = [
   "  alloco mcp setup --url <panel-url>",
   "Or mint a token with explicit grants.",
   "  alloco token mint --name agent --grant project:prj_k7m4t9=operator --expires-at 30d",
-  "  ALLOCO_TOKEN=<secret> alloco mcp",
+  "Then store it, or set ALLOCO_TOKEN in the agent's environment.",
+  "  alloco auth login --token-file <file>",
 ];
 
 /**

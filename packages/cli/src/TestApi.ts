@@ -200,6 +200,8 @@ export interface Options {
   readonly printed?: ReturnType<typeof capturing>;
   /** Environment variables besides the node's URL and an agent token. */
   readonly env?: Readonly<Record<string, string>>;
+  /** What `ALLOCO_TOKEN` holds; `null` leaves it unset. */
+  readonly token?: string | null;
 }
 
 const encoder = new TextEncoder();
@@ -235,7 +237,7 @@ export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options
           HOME: "/nonexistent",
           ALLOCO_CONFIG_DIR: "/nonexistent/alloco",
           ALLOCO_URL: ORIGIN,
-          ALLOCO_TOKEN: "agent-secret",
+          ...(options.token === null ? {} : { ALLOCO_TOKEN: options.token ?? "agent-secret" }),
           ...options.env,
         }),
       ),

@@ -118,26 +118,37 @@ const refusal = Effect.fn("refusal")(function* (
 describe("recipes/cli/RecipeCommand", () => {
   it.effect("parses every flag, in both spellings", () =>
     Effect.gen(function* () {
-      const invocation = yield* invoke([
-        "test",
-        "/work/paper.yaml",
-        "--set",
-        "MC_VERSION=1.21.4",
-        "--set=MOTD=a=b c",
-        "--set",
-        "database__client=mysql",
-        "--start",
-        "--out",
-        "/work/out",
-        "--keep",
-        "--image=alloco/alloco:1",
-        "--socket",
-        "/run/containerd/containerd.sock",
-      ]);
+      const invocation = yield* invoke(
+        [
+          "test",
+          "/work/paper.yaml",
+          "--set",
+          "MC_VERSION=1.21.4",
+          "--set=MOTD=a=b c",
+          "--set",
+          "database__client=mysql",
+          "--set",
+          "RCON_PASSWORD",
+          "--start",
+          "--out",
+          "/work/out",
+          "--keep",
+          "--image=alloco/alloco:1",
+          "--socket",
+          "/run/containerd/containerd.sock",
+        ],
+        { RCON_PASSWORD: "from=the env" },
+      );
       assert.strictEqual(invocation.code, Runner.EXIT.passed);
       assert.deepStrictEqual(invocation.args, {
         recipePath: "/work/paper.yaml",
-        sets: { MC_VERSION: "1.21.4", MOTD: "a=b c", database__client: "mysql" },
+        sets: {
+          MC_VERSION: "1.21.4",
+          MOTD: "a=b c",
+          database__client: "mysql",
+          RCON_PASSWORD: "from=the env",
+        },
+        typed: ["MC_VERSION", "MOTD", "database__client"],
         start: true,
         out: "/work/out",
         keep: true,
@@ -153,6 +164,7 @@ describe("recipes/cli/RecipeCommand", () => {
       assert.deepStrictEqual(defaults.args, {
         recipePath: "r.yaml",
         sets: {},
+        typed: [],
         start: false,
         out: undefined,
         keep: false,
@@ -188,8 +200,12 @@ describe("recipes/cli/RecipeCommand", () => {
         [["test", "r.yaml", "--force"], /Unrecognized flag: --force/u],
         [["test", "r.yaml", "--out"], /Missing value for flag --out/u],
         [["test", "r.yaml", "--out="], /flag --out/u],
-        [["test", "r.yaml", "--set", "1st=x"], /^invalid --set "1st=x": expected KEY=VALUE$/u],
-        [["test", "r.yaml", "--set", "A=1", "--set", "A=2"], /^duplicate --set key "A"$/u],
+        [["test", "r.yaml", "--set", "1st=x"], /^invalid --set: expected KEY=VALUE, or KEY/u],
+        [
+          ["test", "r.yaml", "--set", "GONE"],
+          /^--set: that environment variable is not set or empty$/u,
+        ],
+        [["test", "r.yaml", "--set", "A=1", "--set", "A=2"], /^--set: a key is given twice$/u],
         [["test", "r.yaml", "--start=maybe"], /--start/u],
         [["test", "r.yaml"], missingImage, {}],
         [["test", "r.yaml"], missingImage, { ALLOCO_IMAGE: "" }],
@@ -211,6 +227,8 @@ interface Scenario {
   readonly saveSent?: Deferred.Deferred<void>;
   /** Workers never exit; the run is interrupted once the first one starts. */
   readonly interruptOnWorker?: boolean;
+  /** What every worker and the fake game print first. */
+  readonly says?: string;
 }
 
 /** The code `runCli` reports for a run it interrupted. */
@@ -250,6 +268,7 @@ const engineSide = Effect.fn("engineSide")(function* (
         );
       }),
     );
+    if (scenario.says !== undefined) yield* print(id, scenario.says);
     yield* print(id, "Starting minecraft server");
     yield* print(id, 'Done (1.2s)! For help, type "help"');
   });
@@ -263,6 +282,7 @@ const engineSide = Effect.fn("engineSide")(function* (
       const chunk = new TextEncoder().encode("tar bytes");
       yield* control.writeOutput(id, { stream: "stdout", chunk });
     }
+    if (scenario.says !== undefined) yield* print(id, scenario.says);
     yield* control.exit(id, { exitCode: exits.shift() ?? 0 });
   });
 
@@ -332,6 +352,7 @@ const runCli = Effect.fn("runCli")(function* (
           {
             recipePath,
             sets: {},
+            typed: [],
             start: false,
             out: undefined,
             keep: false,
@@ -404,6 +425,36 @@ layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer), { buildPerTest: true }
         const outcome = yield* runCli(typed, { sets: { MC_VERSION: "1.21.4" }, start: true });
         assert.strictEqual(outcome.code, Runner.EXIT.passed, Arr.join(outcome.lines, "\n"));
         assert.isTrue(has(outcome.lines, /^ready: Done \(1\.2s\)! For help/u));
+      }),
+    );
+
+    it.effect("refuses a secret typed on the command line, without repeating it", () =>
+      Effect.gen(function* () {
+        const sets = { MC_VERSION: "1.21.4", RCON_PASSWORD: "hunter2abc" };
+        const typed = yield* runCli(PAPER, { sets, typed: ["MC_VERSION", "RCON_PASSWORD"] });
+        assert.strictEqual(typed.code, Runner.EXIT.invalid);
+        const said = Arr.join(typed.lines, "\n");
+        assert.include(said, "Set $RCON_PASSWORD and pass --set RCON_PASSWORD");
+        assert.notInclude(said, "hunter2abc");
+        const read = yield* runCli(PAPER, { sets, typed: ["MC_VERSION"] });
+        assert.strictEqual(read.code, Runner.EXIT.passed, Arr.join(read.lines, "\n"));
+      }),
+    );
+
+    it.effect("masks its secrets in what a step and the server print", () =>
+      Effect.gen(function* () {
+        const secret = "hunter2abc\nsecond-line-of-it";
+        const sets = { MC_VERSION: "1.21.4", RCON_PASSWORD: secret };
+        const says = `using ${secret}`;
+        const failed = yield* runCli(PAPER, { sets }, { says, workerExits: [0, 1] });
+        assert.strictEqual(failed.code, Runner.EXIT.failed);
+        const started = yield* runCli(PAPER, { sets, start: true }, { says });
+        assert.strictEqual(started.code, Runner.EXIT.passed, Arr.join(started.lines, "\n"));
+        for (const { lines } of [failed, started]) {
+          const said = Arr.join(lines, "\n");
+          assert.include(said, "using [REDACTED]");
+          assert.notMatch(said, /hunter2abc|second-line-of-it/u);
+        }
       }),
     );
 
@@ -525,6 +576,8 @@ readiness: { type: tcp, port: 5432 }
           assert.isTrue(has(missing.lines, /MC_VERSION is required/u));
           const unknown = yield* runCli(PAPER, { sets: { MC_VERSION: "1", NOPE: "x" } });
           assert.strictEqual(unknown.code, Runner.EXIT.invalid);
+          assert.isTrue(has(unknown.lines, /--set: a key is no variable of paper\. It has: /u));
+          assert.isFalse(has(unknown.lines, /NOPE/u), "it may be the secret itself");
           const unreadable = yield* runCli(PAPER, { recipePath: "/nonexistent/recipe.yaml" });
           assert.strictEqual(unreadable.code, Runner.EXIT.invalid);
           assert.deepStrictEqual(unreadable.volumes, []);

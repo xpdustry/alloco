@@ -7,20 +7,28 @@ import * as Str from "effect/String";
 import type { RecipeTestArgs } from "./Runner.ts";
 
 // Names as recipes and servers take them (`Catalog.VariableKey`).
-const SET = /^(?<key>[A-Za-z_][A-Za-z0-9_]{0,127})=(?<value>.*)$/su;
+const SET = /^(?<key>[A-Za-z_][A-Za-z0-9_]{0,127})(?:=(?<value>.*))?$/su;
 
 const invalid = (message: string) => CliError.ValidationError.make({ message });
 
 const setsOf = Effect.fnUntraced(function* (pairs: ReadonlyArray<string>) {
   const sets: Record<string, string> = {};
+  const typed: Array<string> = [];
   for (const pair of pairs) {
     const groups = SET.exec(pair)?.groups;
     const key = groups?.["key"];
-    if (key === undefined) return yield* invalid(`invalid --set "${pair}": expected KEY=VALUE`);
-    if (sets[key] !== undefined) return yield* invalid(`duplicate --set key "${key}"`);
-    sets[key] = groups?.["value"] ?? "";
+    if (key === undefined)
+      return yield* invalid("invalid --set: expected KEY=VALUE, or KEY to read $KEY");
+    if (sets[key] !== undefined) return yield* invalid("--set: a key is given twice");
+    const value = groups?.["value"];
+    if (value !== undefined) typed.push(key);
+    sets[key] =
+      value ??
+      (yield* Config.String(key).pipe(
+        Effect.catch(() => invalid("--set: that environment variable is not set or empty")),
+      ));
   }
-  return sets;
+  return { sets, typed };
 });
 
 const valued = (name: string, metavar: string, description: string) =>
@@ -38,8 +46,10 @@ const pinned = (name: string) => Config.NonEmptyString(name);
 const flags = {
   recipePath: Argument.String("recipe.yaml").pipe(Argument.withDescription("Path to recipe YAML")),
   sets: Flag.String("set").pipe(
-    Flag.withMetavar("KEY=VALUE"),
-    Flag.withDescription("Install variable override (repeatable)"),
+    Flag.withMetavar("KEY[=VALUE]"),
+    Flag.withDescription(
+      "Install variable override (repeatable). KEY alone reads $KEY, the only way to give a secret",
+    ),
     Flag.atLeast(0),
     Flag.mapEffect(setsOf),
   ),
@@ -60,7 +70,7 @@ const flags = {
 
 const argsOf = (parsed: Command.Command.Config.Infer<typeof flags>): RecipeTestArgs => ({
   recipePath: parsed.recipePath,
-  sets: parsed.sets,
+  ...parsed.sets,
   start: parsed.start,
   out: Option.getOrUndefined(parsed.out),
   keep: parsed.keep,

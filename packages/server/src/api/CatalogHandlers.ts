@@ -1,4 +1,4 @@
-import { Api, type Backups, type Catalog, Ids } from "@alloco/contract";
+import { Api, type Backups, Catalog, Ids } from "@alloco/contract";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -10,16 +10,17 @@ import { Projects } from "#catalog/ProjectService.ts";
 import { parentOf } from "#catalog/ResourceParentResolver.ts";
 import { resolveLink } from "#catalog/ShortLinkResolver.ts";
 import { Units } from "#catalog/UnitService.ts";
-import { type Owner, Variables } from "#catalog/VariableService.ts";
+import { type Owner, type StoredEdit, Variables } from "#catalog/VariableService.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import { NodeIdentity } from "#domains/NodeIdentity.ts";
+import { madeUpSecret } from "#recipes/format/Generated.ts";
 import * as RecipeDrafts from "#recipes/RecipeDrafts.ts";
 import { checked, Recipes } from "#recipes/RecipeService.ts";
 import { gatewayOverlay } from "#system/GatewayChecks.ts";
 import { NodeHealth } from "#system/NodeHealth.ts";
 import { UnitChanges } from "#units/UnitChanges.ts";
 import * as Readiness from "#units/UnitReadinessTracker.ts";
-import { checkProjectEdits, checkRecipeEdits } from "#units/UnitSpecs.ts";
+import { checkProjectEdits, checkRecipeEdits, generatedLength } from "#units/UnitSpecs.ts";
 
 import * as EngineGate from "./EngineGate.ts";
 import { asCaller, call, snapshot } from "./HandlerContext.ts";
@@ -29,6 +30,7 @@ import { extractResourceReferences } from "./RequestResourceReferences.ts";
 
 const projectOwner = (id: Ids.ProjectId): Owner => ({ kind: "project", id });
 const unitOwner = (id: Ids.UnitId): Owner => ({ kind: "unit", id });
+
 const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
 
 export const layer = HttpApiBuilder.group(
@@ -55,12 +57,38 @@ export const layer = HttpApiBuilder.group(
     const changes = yield* UnitChanges;
     const engine = yield* EngineGate.make;
 
-    const editVariables = (owner: Owner, edits: ReadonlyArray<Catalog.VariableEdit>) =>
-      call(variables.edit<Catalog.VariableEdit>, owner, edits, (target, sent) =>
+    const lengthFor = (owner: Owner, key: string) =>
+      owner.kind === "project"
+        ? Effect.undefined
+        : Effect.map(
+            call((principal) => authorizer.read(principal, () => generatedLength(owner.id, key))),
+            (seen) => seen.value,
+          );
+    const withMadeUp = Effect.fnUntraced(function* (owner: Owner, edit: Catalog.VariableEdit) {
+      if (edit.op !== "generate") return edit;
+      const length = edit.length ?? (yield* lengthFor(owner, edit.key));
+      const made: StoredEdit = {
+        op: "set",
+        key: edit.key,
+        kind: "secret",
+        value: madeUpSecret(length ?? Catalog.GENERATED_LENGTH_DEFAULT),
+        revision: edit.revision,
+      };
+      return made;
+    });
+    const editVariables = Effect.fnUntraced(function* (
+      owner: Owner,
+      edits: ReadonlyArray<Catalog.VariableEdit>,
+    ) {
+      const stored = yield* Effect.forEach(edits, (edit) => withMadeUp(owner, edit), {
+        concurrency: 1,
+      });
+      return yield* call(variables.edit<StoredEdit>, owner, stored, (target, sent) =>
         target.kind === "unit"
           ? checkRecipeEdits(target.id, sent)
           : checkProjectEdits(target.id, sent),
       );
+    });
     const revealSecret = (owner: Owner, key: string) => call(variables.reveal, owner, key);
 
     return handlers

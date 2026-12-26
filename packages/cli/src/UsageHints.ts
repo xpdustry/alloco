@@ -68,10 +68,19 @@ const RETIRED: Readonly<Record<string, string>> = {
 const meant = (suggestions: ReadonlyArray<string>) =>
   suggestions.length === 0 ? "" : ` (did you mean ${Arr.join(suggestions, " or ")}?)`;
 
-/** A word taken for a flag is named only when it is spelled as alloco spells its own. */
 /** Flags that went away, and what to do instead. */
 const RETIRED_FLAGS: Readonly<Record<string, string>> = {
   wait: "--wait is gone: waiting is the default now (--no-wait returns once the node accepted the change)",
+  token:
+    "--token is gone: a secret never goes on the command line. Set ALLOCO_TOKEN, or store the token once with alloco auth login --token-file (- for stdin)",
+  "password-stdin": "--password-stdin is gone: pass --password-file - instead",
+};
+
+const secretFlagOf = (name: string, invalid: Invalid) => {
+  const known = new Set(Arr.map(flagsOf(invalid.helpDoc), (flag) => flag.name));
+  return known.has(`${name}-file`) && known.has(`${name}-env`)
+    ? `--${name} takes no value: a secret never goes on the command line. Pass --${name}-file (- for stdin) or --${name}-env`
+    : undefined;
 };
 
 const unknownFlag = (
@@ -79,12 +88,12 @@ const unknownFlag = (
   error: CliError.UnrecognizedOption,
   invalid: Invalid,
 ): Fix => {
+  const name = nameOf(error.option);
+  const instead = secretFlagOf(name, invalid) ?? RETIRED_FLAGS[name];
+  if (instead !== undefined) return { problem: instead };
   if (!FLAG_LIKE.test(error.option)) {
     return { problem: `unknown flag for ${command} (a value that starts with - goes after --)` };
   }
-  const name = nameOf(error.option);
-  const retired = RETIRED_FLAGS[name];
-  if (retired !== undefined) return { problem: retired };
   return (invalid.helpDoc.args ?? []).some((arg) => arg.name === name)
     ? { problem: `${command} takes the ${name} as an argument, not as ${error.option}`, add: [] }
     : { problem: `${command} has no flag ${error.option}${meant(error.suggestions)}` };

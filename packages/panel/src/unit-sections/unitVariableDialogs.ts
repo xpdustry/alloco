@@ -8,6 +8,7 @@ import {
   accessProblem,
   definitionOf,
   editedVariable,
+  isGenerated,
   keyProblem,
   kindOf,
   mayChooseKind,
@@ -49,7 +50,39 @@ const movedNotice = (latest: Subject) => {
   return { title: `${latest.key} changed`, detail: `${shown} Save to replace it with your value.` };
 };
 
-const fieldsOf = (
+const valueFields = (
+  draft: VariableDraft,
+  subject: Subject,
+  isSecret: boolean,
+): ReadonlyArray<FormField<VariableDraft>> => {
+  const generated = isGenerated(draft, subject);
+  const typed = recipeValueField({
+    key: "value",
+    label: editedVariable(subject)?.kind === "secret" ? "New secret value" : "Value",
+    definition: definitionOf(subject, draft.key),
+    isSecret,
+    value: draft.value,
+    error:
+      (Redacted.value(draft.value) === "" ? null : valueProblem(draft, subject)) ??
+      accessProblem(draft, subject),
+    set: (value) => ({ ...draft, value, secret: isSecret }),
+  });
+  if (!isSecret) return [typed];
+  const choice: FormField<VariableDraft> = {
+    kind: "check",
+    key: "generate",
+    label: "Generate a random value",
+    checked: generated,
+    set: (generate) => ({ ...draft, secret: true, generate, value: Redacted.make("") }),
+  };
+  if (!generated) return [typed, choice];
+  const problem = accessProblem(draft, subject);
+  return problem === null
+    ? [choice]
+    : [choice, { kind: "aside", key: "access", tone: "warning", words: problem }];
+};
+
+export const fieldsOf = (
   draft: VariableDraft,
   subject: Subject,
 ): ReadonlyArray<FormField<VariableDraft>> => {
@@ -81,17 +114,7 @@ const fieldsOf = (
           },
         ] satisfies ReadonlyArray<FormField<VariableDraft>>)
       : []),
-    recipeValueField({
-      key: "value",
-      label: editedVariable(subject)?.kind === "secret" ? "New secret value" : "Value",
-      definition: definitionOf(subject, draft.key),
-      isSecret,
-      value: draft.value,
-      error:
-        (Redacted.value(draft.value) === "" ? null : valueProblem(draft, subject)) ??
-        accessProblem(draft, subject),
-      set: (value) => ({ ...draft, value, secret: isSecret }),
-    }),
+    ...valueFields(draft, subject, isSecret),
     ...(mayChooseKind(draft, subject)
       ? ([
           {
@@ -106,7 +129,7 @@ const fieldsOf = (
                 }),
             checked: isSecret,
             disabled: !writes[isSecret ? "value" : "secret"],
-            set: (secret) => ({ ...draft, secret }),
+            set: (secret) => ({ ...draft, secret, generate: false }),
           },
         ] satisfies ReadonlyArray<FormField<VariableDraft>>)
       : []),
@@ -128,7 +151,7 @@ export const { definition: VariableDialog, Message: VariableDialogMessage } = ma
     if (subject.action === "edit") return "Save";
     return overrides(draft, subject) ? "Override" : "Add";
   },
-  words: { key: "name", secret: "secret setting", value: "value" },
+  words: { key: "name", secret: "secret setting", value: "value", generate: "value" },
   nameOf: ({ key }) => (key === "" ? "The variable" : key),
   draftOf: variableDraftOf,
   revisionOf: (subject) => editedVariable(subject)?.revision ?? null,
@@ -145,11 +168,11 @@ export const { definition: VariableDialog, Message: VariableDialogMessage } = ma
     EditVariable.make({
       owner: subject.owner,
       change: {
-        op: "set",
         key: draft.key,
-        kind: kindOf(draft, subject),
-        value: draft.value,
         revision: editedVariable(subject)?.revision ?? null,
+        ...(isGenerated(draft, subject)
+          ? { op: "generate" }
+          : { op: "set", kind: kindOf(draft, subject), value: draft.value }),
       },
     }),
   done: ({ key }) => `${key} saved`,

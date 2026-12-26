@@ -226,8 +226,6 @@ const SafeInt = Schema.Int.check(
   Schema.isBetween({ minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }),
 );
 
-export const GENERATED_LENGTH = { min: 16, max: 256 } as const;
-
 interface FieldIssue {
   readonly path: ReadonlyArray<string>;
   readonly issue: string;
@@ -339,9 +337,10 @@ const Variable = Schema.Struct({
   ),
   generate: Schema.optionalKey(
     Schema.Struct({
-      length: Schema.Int.check(
-        Schema.isBetween({ minimum: GENERATED_LENGTH.min, maximum: GENERATED_LENGTH.max }),
-      ).annotate({ title: "Length", description: "In letters and digits." }),
+      length: Schema.Int.check(Schema.isBetween(Catalog.GENERATED_LENGTH)).annotate({
+        title: "Length",
+        description: "In letters and digits.",
+      }),
     }).annotate({
       title: "Generate",
       description:

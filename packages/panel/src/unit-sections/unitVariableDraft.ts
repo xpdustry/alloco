@@ -14,6 +14,8 @@ export const VariableDraft = Schema.Struct({
   key: Schema.String,
   secret: Schema.NullOr(Schema.Boolean),
   value: Schema.Redacted(Schema.String),
+  /** The node makes up the value. Counts only while the variable is a secret. */
+  generate: Schema.optionalKey(Schema.Boolean),
 });
 export type VariableDraft = typeof VariableDraft.Type;
 
@@ -64,6 +66,9 @@ export const kindOf = (draft: VariableDraft, subject: VariableSubject): Catalog.
   return secret ? "secret" : "value";
 };
 
+export const isGenerated = (draft: VariableDraft, subject: VariableSubject) =>
+  draft.generate === true && kindOf(draft, subject) === "secret";
+
 export const mayChooseKind = (draft: VariableDraft, subject: VariableSubject) =>
   forcedSecret(definitionOf(subject, draft.key)) === null &&
   editedVariable(subject)?.kind !== "secret";
@@ -94,6 +99,7 @@ export const recipeValueProblem = (definition: RecipeVariable, value: string) =>
 };
 
 export const valueProblem = (draft: VariableDraft, subject: VariableSubject) => {
+  if (isGenerated(draft, subject)) return null;
   const value = Redacted.value(draft.value);
   if (value.length > MAX_VALUE) return `Use at most ${MAX_VALUE.toLocaleString("en")} characters.`;
   if (value.includes("\0")) return "Remove the NUL character.";

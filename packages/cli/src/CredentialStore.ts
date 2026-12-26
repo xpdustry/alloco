@@ -14,7 +14,9 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as Exit from "./CliErrors.ts";
+import * as Render from "./CliRender.ts";
 import * as Settings from "./CliSettings.ts";
+import * as Input from "./FileInput.ts";
 
 const DEFAULT_SERVER = "http://127.0.0.1:4180";
 
@@ -197,6 +199,24 @@ export const adviceOn = (missing: ReadonlyArray<Access.MissingRight>) =>
 export const absoluteLink = (link: string) =>
   Effect.map(Settings.Resolved, (resolved) => ClientProblems.absoluteLink(link, resolved?.origin));
 
+const TOKEN = /^[!-~]+$/u;
+
+/** `secret` as a credential, or a refusal of what no HTTP header carries, naming its `source`. */
+export const tokenOf = (secret: Redacted.Redacted<string>, source: string) =>
+  TOKEN.test(Redacted.value(secret))
+    ? Effect.succeed<Credential>({ kind: "token", secret })
+    : Exit.usage(`${source}: a token is one line without spaces`);
+
+/** The token in `ALLOCO_TOKEN`. Empty, as CI passes a secret it lacks, it is refused. */
+export const envToken = Effect.gen(function* () {
+  const secret = yield* Config.option(Config.Redacted("ALLOCO_TOKEN"));
+  if (Option.isSome(secret)) return yield* Effect.asSome(tokenOf(secret.value, "ALLOCO_TOKEN"));
+  if (yield* Input.isSetEmpty("ALLOCO_TOKEN")) {
+    return yield* Exit.usage("ALLOCO_TOKEN is set but empty. Set it to a token, or unset it");
+  }
+  return Option.none<Credential>();
+});
+
 /**
  * Resolves the server URL and credential in precedence order: flags, environment variables, then
  * stored `config.json`. Stored logins apply only to the server origin they were created for.
@@ -211,12 +231,7 @@ export const resolve = Effect.gen(function* () {
       () => DEFAULT_SERVER,
     ),
   );
-  const flagToken = yield* Settings.Token;
-  const envToken = yield* Config.option(Config.Redacted("ALLOCO_TOKEN"));
-  const token = Option.map(
-    Option.orElse(flagToken, () => envToken),
-    (secret): Credential => ({ kind: "token", secret }),
-  );
+  const token = yield* envToken;
   const sameNode = Option.filter(stored, (login) => login.server === server.origin);
   const credential = Option.orElse(token, () =>
     Option.map(sameNode, (login) => credentialOf(login.credential)),
@@ -234,4 +249,19 @@ export const resolve = Effect.gen(function* () {
     }
   }
   return connection;
+});
+
+/** Stored logins yield to flags and the environment, which would leave what was just stored unused. */
+export const warnIfOverridden = Effect.fn("Credentials.warnIfOverridden")(function* (
+  origin: string,
+  secret: string,
+) {
+  const next = yield* resolve;
+  const used =
+    next.server.origin === origin &&
+    Option.exists(next.credential, (held) => Redacted.value(held.secret) === secret);
+  if (used) return;
+  yield* Render.err(
+    "warning: --server, ALLOCO_URL or ALLOCO_TOKEN overrides the login just stored; unset it to use that login.",
+  );
 });

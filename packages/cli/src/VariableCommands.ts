@@ -106,13 +106,15 @@ const valueOf = Effect.fn("Variables.valueOf")(function* (
   if (Option.isSome(positional)) {
     if (secret) {
       return yield* usage(
-        "a secret never goes on the command line: pass --value-file (- for stdin) or --value-env",
+        "a secret never goes on the command line: pass --generate for a new one, or --value-file (- for stdin) or --value-env",
       );
     }
     return positional.value;
   }
   if (Option.isSome(fromSource)) return Redacted.value(fromSource.value);
-  return yield* usage("pass a value, --value-file (- for stdin), or --value-env");
+  return yield* usage(
+    "pass --generate for a new secret, --value-file (- for stdin), --value-env, or a plain value",
+  );
 });
 
 const showEdited = Render.answer(Catalog.VariableList.fields.variables, variableRows);
@@ -148,7 +150,7 @@ const setFromFile = Effect.fn("Variables.setFromFile")(function* (
   from: string,
   secret: boolean,
 ) {
-  const text = yield* Input.bounded(from, MAX_DOTENV_BYTES);
+  const text = yield* Input.bounded(from, MAX_DOTENV_BYTES, "dotenv");
   if (Option.isNone(text)) return yield* usage("--dotenv: the file is larger than 32 MiB");
   const parsed = EnvFile.parse(text.value);
   if (parsed._tag === "Problem") return yield* usage(`--dotenv: ${parsed.problem}`);
@@ -189,9 +191,22 @@ const variableSet = Command.make(
     ...holderFlags,
     key: key.pipe(Argument.optional),
     value: Argument.String("value").pipe(
-      Argument.withDescription("The value, for a variable that is not secret"),
+      Argument.withDescription(
+        "The value of a plain variable. Never a secret: use --generate, --value-file or --value-env",
+      ),
       Argument.optional,
     ),
+    generate: Flag.Boolean("generate").pipe(
+      Flag.withDescription(
+        "Best for a new secret: the node makes up a random value and stores it as a secret without returning it. Refuses to replace an existing variable unless you pass its --revision",
+      ),
+      Flag.withDefault(false),
+    ),
+    length: Args.flag(
+      "length",
+      Schema.FiniteFromString.check(Schema.isInt(), Schema.isBetween(Catalog.GENERATED_LENGTH)),
+      `With --generate: how many letters and digits, ${Catalog.GENERATED_LENGTH.minimum} to ${Catalog.GENERATED_LENGTH.maximum} (default: what the server's recipe says, or ${Catalog.GENERATED_LENGTH_DEFAULT})`,
+    ).pipe(Flag.optional),
     ...Input.secretFlags("value", "the value"),
     // Not --env-file: Node takes that one itself wherever it stands, even in the built CLI, and
     // exits before alloco runs when the file is `-` or missing.
@@ -210,8 +225,31 @@ const variableSet = Command.make(
     ),
     revision: Args.revision,
   },
-  ({ project, unit, key: given, value, file, env, dotenv, secret, revision }) =>
+  ({ project, unit, key: given, value, file, env, dotenv, secret, revision, generate, length }) =>
     Effect.gen(function* () {
+      if (generate) {
+        if (Option.isSome(Option.firstSomeOf([value, file, env, dotenv]))) {
+          return yield* usage(
+            "--generate makes up the value: pass no value, --value-file, --value-env or --dotenv with it",
+          );
+        }
+        const name = Option.getOrUndefined(given);
+        const holder = yield* holderOf({ project, unit }, name);
+        if (name === undefined) return yield* usage("pass the KEY to generate a secret for");
+        const edited = yield* Calls.send((api) =>
+          editVariables(api, holder, [
+            {
+              op: "generate",
+              key: name,
+              revision: Option.getOrNull(revision),
+              ...Args.some("length", length),
+            },
+          ]),
+        );
+        yield* showEdited(edited);
+        return yield* Restarts.note(holder, "variables");
+      }
+      if (Option.isSome(length)) return yield* usage("--length goes with --generate");
       if (Option.isSome(dotenv)) {
         if (
           Option.isSome(given) ||
@@ -270,9 +308,17 @@ const variableSet = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Set one variable or import a .env file in one change (settings.write; secrets.manage for a secret)",
+    "Set one variable or import a .env file in one change (settings.write; secrets.manage for a secret). For a new secret use --generate. For one you already have use --value-file or --value-env. Servers use the value from their next restart",
   ),
   Command.withExamples(({ commandPath }) => [
+    {
+      command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 DB_PASSWORD --generate`,
+      description: "Create a secret nobody has to see",
+    },
+    {
+      command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 API_KEY --secret --value-file ./api-key`,
+      description: "Store a secret you already have",
+    },
     {
       command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 MOTD "Welcome"`,
       description: "Set one variable",

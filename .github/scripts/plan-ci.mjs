@@ -78,6 +78,7 @@ function selection(file, exists) {
         "Cli.test.ts",
         "CliArgv.test.ts",
         "packages/labs/src/node/Parity.test.ts",
+        "packages/labs/src/node/SecretFlags.test.ts",
       ],
       cli: true,
       labs: [lab("InstallDrill"), lab("Updater")],

@@ -14,14 +14,6 @@ export const Server = GlobalFlag.Setting("server")({
   ),
 });
 
-export const Token = GlobalFlag.Setting("token")({
-  flag: Flag.Redacted("token").pipe(
-    Flag.withMetavar("SECRET"),
-    Flag.withDescription("Agent token (or ALLOCO_TOKEN; default: stored login)"),
-    Flag.optional,
-  ),
-});
-
 export const Json = GlobalFlag.Setting("json")({
   flag: Flag.Boolean("json").pipe(
     Flag.withDescription("Print machine-readable JSON"),
@@ -73,4 +65,4 @@ export const Resolved = Context.Reference<Resolved | undefined>("alloco/cli/Reso
   defaultValue: () => undefined,
 });
 
-export const all = [Server, Token, Json, NoWait, Timeout] as const;
+export const all = [Server, Json, NoWait, Timeout] as const;

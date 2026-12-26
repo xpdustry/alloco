@@ -441,6 +441,7 @@ await NodeTest.test("a squash merge reruns only what changed since the PR's test
 
 await NodeTest.test(
   "CLI and panel filters cover every test Vitest finds through imports",
+  { timeout: 30_000 },
   async () => {
     const { createVitest } = await import("vitest/node");
     const ctx = await createVitest("test", { watch: false });
