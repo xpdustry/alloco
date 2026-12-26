@@ -1,4 +1,4 @@
-import { Access, Pairings, Permissions, PermissionScopes } from "@alloco/contract";
+import { Access, type Ids, Pairings, Permissions, PermissionScopes } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -6,19 +6,20 @@ import { UiSchema } from "effect/ui";
 
 import { plural } from "../ui/format.ts";
 import type { Gate } from "./shared/accessGates.ts";
+import { BUILT_IN_ROLES } from "./shared/accessRoles.ts";
 import { type GrantDirectory, permissionsOfRoleIn, rolesOn } from "./shared/grantDirectory.ts";
-import { NODE_SCOPE, sameGrants, type TokenGrant } from "./shared/grantPlaces.ts";
+import { sameGrants, type TokenGrant } from "./shared/grantPlaces.ts";
 import type { Permission } from "./shared/permissionCatalogTree.ts";
 import {
   countOn,
   draftsOfGrants,
   Expiry,
-  filledWith,
+  everywhereWith,
   grantsOfDrafts,
   ScopeDraft,
+  type ShownScope,
   shownOf,
   startDrafts,
-  viewerOn,
 } from "./shared/tokenGrantDraft.ts";
 
 export const TokenRequest = UiSchema.TaggedEnum({
@@ -28,26 +29,29 @@ export const TokenRequest = UiSchema.TaggedEnum({
 });
 export type TokenRequest = typeof TokenRequest.Type;
 
-export const TokenAccessKind = Schema.Literals(["read", "account", "choose"]);
+export const TokenAccessKind = Schema.Literals(["role", "account"]);
 export type TokenAccessKind = typeof TokenAccessKind.Type;
 
 export const ACCESS_KINDS: ReadonlyArray<{
   readonly value: TokenAccessKind;
   readonly label: string;
 }> = [
-  { value: "read", label: "Read-only, for agents" },
+  { value: "role", label: "By role" },
   { value: "account", label: "Same as my account" },
-  { value: "choose", label: "Choose" },
 ];
+
+export const EVERYWHERE = "everywhere";
 
 export const TokenForm = Schema.Struct({
   name: Schema.String,
   expiry: Expiry,
   kind: TokenAccessKind,
+  everywhere: Schema.Boolean,
   drafts: Schema.Array(ScopeDraft),
   origin: Schema.Array(ScopeDraft),
   unsure: Schema.Boolean,
-  scope: Schema.NullOr(Access.Scope),
+  custom: Schema.NullOr(Schema.String),
+  customOpen: Schema.Boolean,
 });
 export type TokenForm = typeof TokenForm.Type;
 
@@ -64,15 +68,44 @@ export const tokenCheck = (
       }
     : { action: "token.mint", targets: { grants: grants ?? [] } };
 
-export const viewCheckOf = (place: GrantDirectory["places"][number]): Access.Check => ({
+export const giveCheck = (scope: Access.Scope, roleId: Ids.RoleId): Access.Check => ({
   action: "token.mint",
-  targets: { grants: [{ scope: place.scope, roleId: viewerOn(place) }] },
+  targets: { grants: [{ scope, roleId }] },
 });
+
+export const startChecksOf = ({ places }: GrantDirectory): ReadonlyArray<Access.Check> =>
+  places.flatMap(({ scope, kind }) => [
+    giveCheck(scope, Access.VIEWER_ROLE_ID),
+    ...(kind === "node" ? [giveCheck(scope, Access.NODE_VIEWER_ROLE_ID)] : []),
+  ]);
+
+export const everywhereChecksOf = ({ places }: GrantDirectory): ReadonlyArray<Access.Check> =>
+  BUILT_IN_ROLES.flatMap(({ id }) => places.map(({ scope }) => giveCheck(scope, id)));
+
+type GateOn = (check: Access.Check) => Gate;
+
+const mayGiveBy =
+  (gateOn: GateOn) =>
+  (scope: Access.Scope, role: Ids.RoleId): boolean | undefined => {
+    const gate = gateOn(giveCheck(scope, role));
+    return gate.state === "checking" ? undefined : gate.allowed;
+  };
+
+const settledIn =
+  ({ unread }: GrantDirectory) =>
+  (scope: Access.Scope) =>
+    !unread.includes(scope);
+
+export const offersEverywhere = (request: TokenRequest, form: TokenForm) =>
+  request._tag !== "Edit" && form.origin.length > 1;
+
+export const everywhereDrafts = (directory: GrantDirectory, role: Ids.RoleId, gateOn: GateOn) =>
+  everywhereWith(directory.places, role, mayGiveBy(gateOn), settledIn(directory));
 
 export const startOf = (
   request: TokenRequest,
   directory: GrantDirectory,
-  gateOn: (check: Access.Check) => Gate,
+  gateOn: GateOn,
 ): TokenForm | null => {
   if (request._tag === "Edit") {
     if (directory.rolesLoading) return null;
@@ -80,34 +113,30 @@ export const startOf = (
     return {
       name: request.token.name,
       expiry: "never",
-      kind: request.token.followsOwner ? "account" : "choose",
+      kind: request.token.followsOwner ? "account" : "role",
+      everywhere: false,
       drafts,
       origin: drafts,
       unsure: false,
-      scope: drafts[0]?.scope ?? null,
+      custom: null,
+      customOpen: false,
     };
   }
   if (directory.orgsLoading) return null;
-  const gates = new Map(directory.places.map((place) => [place.scope, gateOn(viewCheckOf(place))]));
-  const drafts = startDrafts(
-    directory.places,
-    null,
-    (scope) => {
-      const gate = gates.get(scope);
-      return gate === undefined || gate.state === "checking" ? undefined : gate.allowed;
-    },
-    (scope) => !directory.unread.includes(scope),
-  );
+  const drafts = startDrafts(directory.places, mayGiveBy(gateOn), settledIn(directory));
   if (drafts === undefined) return null;
   return {
     name: request._tag === "Pair" ? request.preview.name : "",
     expiry: "30",
-    kind: "read",
+    kind: "role",
+    everywhere: drafts.length > 1,
     drafts,
     origin: drafts,
     unsure:
-      directory.problem !== null || [...gates.values()].some(({ state }) => state === "failed"),
-    scope: drafts[0]?.scope ?? null,
+      directory.problem !== null ||
+      startChecksOf(directory).some((check) => gateOn(check).state === "failed"),
+    custom: null,
+    customOpen: false,
   };
 };
 
@@ -122,34 +151,68 @@ export const wholeCheckOf = (request: TokenRequest, form: TokenForm) =>
     ? tokenCheck(request)
     : tokenCheck(request, grantsOfForm(form));
 
-export const shownDraftsOf = (form: TokenForm, directory: GrantDirectory) =>
+const shownDraftsOf = (form: TokenForm, directory: GrantDirectory) =>
   form.drafts.map((draft) => shownOf(draft, permissionsOfRoleIn(directory)));
 
-export const pickedDraftOf = (form: TokenForm, directory: GrantDirectory) => {
+export interface AccessRow {
+  readonly key: string;
+  readonly shown: ShownScope;
+  readonly scopes: ReadonlyArray<Access.Scope>;
+}
+
+const KINDS = ["node", "org", "project", "unit"] as const;
+
+const depthOf = ({ scope }: ShownScope) => KINDS.indexOf(PermissionScopes.kindOfScope(scope));
+
+export const rowsOf = (form: TokenForm, directory: GrantDirectory): ReadonlyArray<AccessRow> => {
   const shown = shownDraftsOf(form, directory);
-  return shown.find(({ scope }) => scope === form.scope) ?? shown[0] ?? null;
+  if (!form.everywhere)
+    return shown.map((each) => ({ key: each.scope, shown: each, scopes: [each.scope] }));
+  const [outermost] = shown.toSorted((a, b) => depthOf(a) - depthOf(b));
+  return outermost === undefined
+    ? []
+    : [{ key: EVERYWHERE, shown: outermost, scopes: form.drafts.map(({ scope }) => scope) }];
 };
+
+export const inRow = (form: TokenForm, key: string) => (draft: ScopeDraft) =>
+  form.everywhere || draft.scope === key;
 
 export const offeredOn = (scope: string): ReadonlyArray<Permission> => {
   const kind = PermissionScopes.kindOfScope(scope);
   return Permissions.PERMISSION_IDS.filter((id) => PermissionScopes.reaches(id, kind));
 };
 
+export const permissionCheckOf = (
+  request: TokenRequest,
+  { scopes }: AccessRow,
+  permission: Permission,
+) =>
+  tokenCheck(
+    request,
+    scopes
+      .filter((scope) => PermissionScopes.reaches(permission, PermissionScopes.kindOfScope(scope)))
+      .map((scope) => ({ scope, permission })),
+  );
+
 export const offerChecksOf = (
   request: TokenRequest,
   form: TokenForm,
   directory: GrantDirectory,
-): ReadonlyArray<Access.Check> => {
-  const picked = pickedDraftOf(form, directory);
-  if (form.kind !== "choose" || picked === null) return [];
-  const { scope } = picked;
-  return [
-    ...offeredOn(scope).map((permission) => tokenCheck(request, [{ scope, permission }])),
-    ...rolesOn(directory, scope).map(({ id }) =>
-      tokenCheck(request, grantsOfDrafts([filledWith(scope, id)])),
-    ),
-  ];
-};
+): ReadonlyArray<Access.Check> =>
+  form.kind === "account"
+    ? []
+    : rowsOf(form, directory).flatMap((row) => [
+        ...(form.everywhere
+          ? []
+          : rolesOn(directory, row.shown.scope).map(({ id }) =>
+              tokenCheck(request, [{ scope: row.shown.scope, roleId: id }]),
+            )),
+        ...(form.custom === row.key
+          ? offeredOn(row.shown.scope).map((permission) =>
+              permissionCheckOf(request, row, permission),
+            )
+          : []),
+      ]);
 
 export interface TokenFormStatus {
   readonly ready: boolean;
@@ -193,7 +256,7 @@ export const statusOf = (
   if (Str.isEmpty(name)) return hint("Name the token.");
   if (token !== null && name === token.name && !regranted) return hint("Nothing changed yet.");
   if (token === null && form.kind !== "account" && grants.length === 0)
-    return hint("Pick at least one permission.");
+    return hint("Choose a role or at least one permission.");
   if (!whole.allowed) return refused(whole);
   if (token !== null && !regranted) return ready("Only the name changes.");
   if (form.kind === "account")
@@ -208,5 +271,3 @@ export const laterExpiries = (expiresAt: DateTime.Utc, now: DateTime.Utc) =>
     if (expiry === "never") return true;
     return DateTime.isGreaterThan(DateTime.add(now, { days: Number(expiry) }), expiresAt);
   });
-
-export const nodeReadGrant = { scope: NODE_SCOPE, permission: "node.read" } as const;

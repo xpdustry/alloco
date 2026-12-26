@@ -21,6 +21,8 @@ const tokenNamed = async (node: WorkerNode, name: string) => {
 /** Ticks or unticks a permission in the open dialog's outline once the checks let it be chosen. */
 const tick = async (page: Page, label: string) => {
   const dialog = page.getByRole("dialog");
+  const custom = dialog.getByRole("button", { name: "Custom permissions" });
+  if ((await custom.getAttribute("aria-expanded")) !== "true") await custom.click();
   const unfold = dialog.getByRole("button", { name: "Unfold all" });
   if (await unfold.isVisible()) await unfold.click();
   // By how the row starts: another that brings this permission names it too, further in.
@@ -33,12 +35,11 @@ test("keeps focus on the role select after a pick by keyboard", async ({ page })
   await page.goto("/account");
   await page.getByRole("button", { name: "New token" }).click();
   const dialog = page.getByRole("dialog", { name: "New token" });
-  await dialog.getByRole("button", { name: "Choose", exact: true }).click();
-  const role = dialog.getByLabel("Role to follow");
+  const role = dialog.getByRole("combobox", { name: "Role", exact: true });
   await expect(role).toHaveText("Viewer");
   await role.focus();
   await page.keyboard.press("Enter");
-  const option = (name: string) => page.getByRole("option", { name });
+  const option = (name: string) => page.getByRole("option", { name, exact: true });
   // The list takes the focus a moment after it shows: a key pressed before that is lost.
   await expect(option("Viewer")).toBeFocused();
   await expect(option("Operator")).toBeEnabled();
@@ -56,8 +57,13 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await page.getByRole("button", { name: "New token" }).click();
   const minting = page.getByRole("dialog", { name: "New token" });
   await minting.getByLabel("Name", { exact: true }).fill(name);
-  // It starts read-only: Viewer where the person is.
-  await expect(minting.getByText(/^Viewer on .+ \(read-only\)\.$/u)).toBeVisible();
+  await expect(minting.getByRole("combobox", { name: "Scope", exact: true })).toHaveText(
+    "Node (all orgs)",
+  );
+  await expect(minting.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Viewer");
+  await expect(minting.getByRole("tree")).toHaveCount(0);
+  await minting.getByRole("combobox", { name: "Scope", exact: true }).click();
+  await page.getByRole("option", { name: node.orgName, exact: true }).click();
   await minting.getByRole("button", { name: "Create token" }).click();
   await page
     .getByRole("dialog", { name: "Token created" })
@@ -71,11 +77,10 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await page.getByRole("button", { name: `Actions for ${name}` }).click();
   await page.getByRole("menuitem", { name: "Edit" }).click();
   const editing = page.getByRole("dialog", { name: `Edit ${name}` });
-  await expect(editing.getByLabel("Role to follow")).toHaveText("Viewer");
+  await expect(editing.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Viewer");
   await tick(page, "Edit files and create backups");
   const raised = "Viewer + Edit files and create backups";
-  await expect(editing.getByLabel("Role to follow")).toHaveText(raised);
-  await expect(editing.getByRole("group", { name: "Scopes on this token" })).toContainText(raised);
+  await expect(editing.getByRole("combobox", { name: "Role", exact: true })).toHaveText(raised);
   await editing.getByRole("button", { name: "Save changes" }).click();
   await expect(editing).toBeHidden();
   expect((await tokenNamed(node, name)).grants).toEqual([
@@ -151,12 +156,12 @@ test("connects an agent on the Viewer role", async ({ page, node }) => {
   await page.getByLabel("Code from the terminal").fill(code);
   await page.getByRole("button", { name: "Continue" }).click();
   const asking = page.getByRole("dialog", { name: `Connect ${name}?` });
-  await expect(asking.getByText(/^Viewer on .+ \(read-only\)\.$/u)).toBeVisible();
+  await expect(asking.getByRole("combobox", { name: "Role", exact: true })).toHaveText("Viewer");
   await expect(asking.getByRole("button", { name: "Same as my account" })).toHaveCount(0);
   await asking.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByText(`${name} is approved`)).toBeVisible();
   expect((await tokenNamed(node, name)).grants).toEqual([
-    { scope: `org:${node.org}`, roleId: BuiltInRoles.VIEWER_ROLE_ID },
+    { scope: "node", roleId: BuiltInRoles.VIEWER_ROLE_ID },
   ]);
 });
 
