@@ -3,6 +3,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 
+import { UNCONFIRMED } from "../ui/problem.ts";
 import { CANCELLED, type FileProblem, fileProblem, fileProblemOf } from "./fileProblem.ts";
 import type { FilesClient } from "./filesHttpClient.ts";
 
@@ -16,13 +17,11 @@ const RETRIES = Schedule.max([
 const isTransient = ({ status }: FileProblem) =>
   status === null || status === 502 || status === 503 || status === 504;
 
-const unconfirmed = (problem: FileProblem): FileProblem => ({ ...problem, unconfirmed: true });
-
 const failureOf = ({ state, problem, error }: Runtime.Operation) => {
   if (problem !== null) {
     const failure = fileProblemOf(problem);
     if (failure.code === "compression_stopped") return { ...failure, code: CANCELLED };
-    return failure.code === "compression_unconfirmed" ? unconfirmed(failure) : failure;
+    return failure.code === "compression_unconfirmed" ? { ...failure, unconfirmed: true } : failure;
   }
   const title =
     state === "needs_attention"
@@ -32,17 +31,15 @@ const failureOf = ({ state, problem, error }: Runtime.Operation) => {
 };
 
 export const followOperation = Effect.fn("followOperation")(function* (
-  { operations }: FilesClient["Service"],
+  { operations }: Pick<FilesClient["Service"], "operations">,
   operationId: Ids.OperationId,
   onProgress: (progress: Runtime.Operation["progress"]) => Effect.Effect<void> = () => Effect.void,
 ) {
-  const read = operations
-    .getOperation({ params: { operationId } })
-    .pipe(
-      Effect.mapBoth({ onSuccess: ({ operation }) => operation, onFailure: fileProblemOf }),
-      Effect.retry({ schedule: RETRIES, while: isTransient }),
-      Effect.mapError(unconfirmed),
-    );
+  const read = operations.getOperation({ params: { operationId } }).pipe(
+    Effect.mapBoth({ onSuccess: ({ operation }) => operation, onFailure: fileProblemOf }),
+    Effect.retry({ schedule: RETRIES, while: isTransient }),
+    Effect.mapError(({ requestId }): FileProblem => ({ ...UNCONFIRMED, requestId })),
+  );
   const ended = yield* read.pipe(
     Effect.tap(({ progress }) => onProgress(progress)),
     Effect.repeat({

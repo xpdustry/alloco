@@ -165,7 +165,7 @@ const endOnNode = Effect.fn("Auth.endOnNode")(function* (stored: Credentials.Sto
     return false;
   }
   const why =
-    refused._tag === "unreachable"
+    refused._tag === "unreachable" || refused._tag === "unanswered"
       ? `could not reach ${server.origin}`
       : `${server.origin} did not end it (${refused._tag === "problem" || refused._tag === "status" ? `HTTP ${refused.status}` : refused.message})`;
   yield* Render.err(

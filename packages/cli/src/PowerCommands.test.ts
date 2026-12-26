@@ -369,6 +369,20 @@ describe("cli/api unit deploy waits", () => {
     }),
   );
 
+  it.live("says nothing was deployed when time runs out before the deploy is sent", () =>
+    Effect.gen(function* () {
+      const fake = node(({ path }) =>
+        path === `/v1/units/${UNIT}`
+          ? { status: 200, delay: "1 minute", json: { cursor: CURSOR, unit: READY } }
+          : undefined,
+      );
+      const ran = yield* alloco(["unit", "deploy", UNIT, "--timeout", "1s"], fake);
+      assert.strictEqual(ran.code, EXIT.waitTimedOut);
+      assert.lengthOf(fake.sent, 1);
+      assert.include(ran.err.join("\n"), "nothing was deployed");
+    }),
+  );
+
   it.live("waits for a starting server too, which the deploy may restart", () =>
     Effect.gen(function* () {
       const ran = yield* deploy(

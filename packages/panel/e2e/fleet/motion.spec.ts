@@ -91,7 +91,7 @@ for (const motion of ["no-preference", "reduce"] as const) {
       await shown(dialog);
       await dialog.getByRole("textbox", { name: "Name" }).fill("refused");
       const { issues } = await motionOf(dialog.getByRole("button", { name: "Rename" }), "dialog");
-      await expect(dialog.getByRole("alert")).toContainText("Unable to reach the node.");
+      await expect(dialog.getByRole("alert")).toContainText("The change may have been made.");
       expect(issues).toEqual([]);
       // The rename is cut off on purpose.
       problems.splice(

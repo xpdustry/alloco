@@ -4,7 +4,7 @@ import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/h
 
 import * as Refusals from "./Refusals.ts";
 
-const request = HttpClientRequest.post("http://127.0.0.1/v1/units/u/files");
+const request = HttpClientRequest.get("http://127.0.0.1/v1/units/u/files");
 
 const responseOf = (status: number, body: string, contentType: string) =>
   HttpClientResponse.fromWeb(
@@ -65,6 +65,24 @@ describe("Refusals.read", () => {
       });
       const refusal = yield* Refusals.read(error);
       assert.strictEqual(refusal._tag, "unreachable");
+    }),
+  );
+
+  it.effect("tells a change whose answer was lost from one that was never sent", () =>
+    Effect.gen(function* () {
+      const change = HttpClientRequest.post("http://node.test/v1/projects/p/builds");
+      const failing = (code: string) =>
+        Refusals.read(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request: change,
+              cause: Object.assign(new Error(code), { code }),
+            }),
+          }),
+        );
+      const reset = yield* failing("ECONNRESET");
+      const down = yield* failing("ECONNREFUSED");
+      assert.deepStrictEqual([reset._tag, down._tag], ["unanswered", "unreachable"]);
     }),
   );
 });

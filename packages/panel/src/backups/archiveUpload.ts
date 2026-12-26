@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import { Command, Query, UiSchema } from "effect/ui";
 
 import { refusalOfView } from "../api/viewAs.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
+import { Problem, problemOf, UNCONFIRMED } from "../ui/problem.ts";
 import { ListProjectBackups } from "./backupsApi.ts";
 
 export const UploadStep = UiSchema.TaggedEnum({
@@ -48,6 +48,7 @@ const sendWithProgress = (volumeId: Ids.VolumeId, file: File) =>
       Effect.sync(() => {
         // oxlint-disable-next-line alloco/no-direct-fetch-in-ui -- only XMLHttpRequest reports upload progress, which the typed client cannot.
         const request = new XMLHttpRequest();
+        let sent = false;
         request.open("POST", `/v1/volumes/${volumeId}/uploads`);
         request.setRequestHeader("content-type", "application/octet-stream");
         request.setRequestHeader(Backups.UPLOAD_LENGTH_HEADER, `${file.size}`);
@@ -55,6 +56,7 @@ const sendWithProgress = (volumeId: Ids.VolumeId, file: File) =>
           Queue.offerUnsafe(queue, UploadStep.Sending({ bytes: loaded }));
         });
         request.upload.addEventListener("load", () => {
+          sent = true;
           Queue.offerUnsafe(queue, UploadStep.Sent());
         });
         request.addEventListener("load", () => {
@@ -65,7 +67,7 @@ const sendWithProgress = (volumeId: Ids.VolumeId, file: File) =>
           } else Queue.failCauseUnsafe(queue, Cause.fail(refusalIn(request)));
         });
         request.addEventListener("error", () => {
-          Queue.failCauseUnsafe(queue, Cause.fail(UNREACHABLE));
+          Queue.failCauseUnsafe(queue, Cause.fail(sent ? UNCONFIRMED : UNREACHABLE));
         });
         request.send(file);
         return request;

@@ -125,6 +125,17 @@ export const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown,
       };
       return refusal;
     }
+    case "unanswered": {
+      const refusal: Refusal = {
+        code: EXIT.waitTimedOut,
+        wire: { title: "sent, end unknown", detail: refused.message },
+        lines: [
+          `error: the node did not answer, so the change may have been made: ${refused.message}`,
+          "  read the current state before you send it again",
+        ],
+      };
+      return refusal;
+    }
     case "unreachable": {
       const refusal: Refusal = {
         code: EXIT.failed,
@@ -204,9 +215,7 @@ export const PollPatience = Context.Reference<Duration.Input>("alloco/cli/PollPa
 
 /** One refusal of a transient kind in a few words: the node unreachable, or a proxy's status. */
 const messageOf = (refused: Refusals.Refusal) =>
-  refused._tag === "unreachable" || refused._tag === "unreadable"
-    ? refused.message
-    : `HTTP ${refused.status}`;
+  "message" in refused ? refused.message : `HTTP ${refused.status}`;
 
 /** IDs the caller needs to follow up after an interrupted wait. */
 type Handles = Readonly<Record<string, string>>;
