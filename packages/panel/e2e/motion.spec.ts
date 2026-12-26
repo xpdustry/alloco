@@ -1362,7 +1362,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
   });
 
   for (const motion of ["no-preference", "reduce"] as const) {
-    test(`${motion === "reduce" ? "cuts" : "fades on a phone"} from one to the next`, async ({
+    test(`${motion === "reduce" ? "cuts" : "fades"} from one to the next`, async ({
       page,
       node,
     }) => {
@@ -1374,7 +1374,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       await step(node.projectPath);
       await expect(heading(page, "survival")).toBeVisible();
       expect(await transitionsOf(page)).toEqual(
-        motion === "reduce" || !isCompactViewport(page)
+        motion === "reduce"
           ? []
           : [["::view-transition-new(screen)", "::view-transition-old(screen)"]],
       );
@@ -1383,7 +1383,6 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
   }
 
   test("cuts under what floats over the screen", async ({ page, node }) => {
-    test.skip(!isCompactViewport(page), "A desktop always cuts.");
     await watchTransitions(page);
     const { step } = await watchScreens(page);
     await page.goto(`/node/recipes/${node.recipe}`);
