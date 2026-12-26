@@ -14,7 +14,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Query } from "effect/ui";
 
-import { PageBuild } from "../browser/pageBuild.ts";
+import { PageBuild, reloadFor, settleReload } from "../browser/pageBuild.ts";
+import { notice, Notices } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
 import { changeOf } from "./changes.ts";
 import { CursorSync } from "./CursorSync.ts";
@@ -42,6 +43,12 @@ const STEADY = Duration.seconds(15);
 /** The updater's own budget. After it, the node is down rather than updating. */
 const UPDATE_BUDGET = Duration.minutes(3);
 const UPDATE_WAIT = Duration.seconds(1);
+
+const STALE = notice(
+  "info",
+  "This page is from before the update",
+  "Reload it. If this message comes back, a cache in front of the node still sends the old page.",
+);
 
 const isOffline = Effect.sync(() => globalThis.navigator.onLine === false);
 
@@ -95,7 +102,10 @@ export class LiveEvents extends Context.Service<
       const cache = yield* Query.Cache;
       const sync = yield* CursorSync;
       const readings = yield* PubSub.sliding<Reading>(1024);
-      const build = yield* Effect.flatMap(PageBuild, Ref.make);
+      const notices = yield* Notices;
+      const pageBuild = yield* PageBuild;
+      yield* settleReload(pageBuild);
+      const build = yield* Ref.make(pageBuild);
       const cursor = yield* Ref.make<string | null>(null);
       const announced = yield* Ref.make<number | null>(null);
       const cutAt = yield* Ref.make<number | null>(null);
@@ -112,8 +122,8 @@ export class LiveEvents extends Context.Service<
 
       const startOver = Effect.fn("LiveEvents.startOver")(function* (buildId: string) {
         const loaded = yield* Ref.getAndSet(build, buildId);
-        if (loaded !== null && loaded !== buildId)
-          yield* Effect.sync(() => globalThis.location.reload());
+        if (loaded !== null && loaded !== buildId && !(yield* reloadFor(buildId)))
+          yield* notices.post({ ...STALE, toast: { ...STALE.toast, timeout: 0 } });
         const me = yield* client.auth.me();
         const before = yield* Ref.getAndSet(eyes, eyesOf(me));
         if (before !== null && before !== eyesOf(me)) {

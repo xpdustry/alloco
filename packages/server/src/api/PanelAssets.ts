@@ -56,6 +56,12 @@ const isReserved = (url: string) => {
   return decoded(first).toLowerCase().split(/[/;]/u)[0] === RESERVED;
 };
 
+/** The file itself does not name the build, so it is never sent as it is. */
+const isIndex = (url: string) => {
+  const segments = decoded(url.split("?")[0] ?? "").split("/");
+  return segments.filter((segment) => segment !== "" && segment !== ".").join("/") === "index.html";
+};
+
 export const layer = (options: Options) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -89,14 +95,18 @@ export const layer = (options: Options) =>
         if (asked === "/") return true;
         return path.extname(asked) === "" && headers["accept"]?.includes("text/html") === true;
       };
+      const served = (request: HttpServerRequest.HttpServerRequest) =>
+        isIndex(request.url)
+          ? page(request)
+          : Effect.catchIf(
+              files,
+              ({ reason }) => reason._tag === "RouteNotFound" && isPage(request),
+              () => page(request),
+            );
       const handler = Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
         isReserved(request.url)
           ? Effect.fail(notFound(request))
-          : files.pipe(
-              Effect.catchIf(
-                ({ reason }) => reason._tag === "RouteNotFound" && isPage(request),
-                () => page(request),
-              ),
+          : served(request).pipe(
               Effect.map(
                 HttpServerResponse.setHeader("cache-control", cacheControlOf(request.url)),
               ),
