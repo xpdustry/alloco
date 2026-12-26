@@ -14,9 +14,15 @@ import type { Change } from "./changes.ts";
 import { CursorSync } from "./CursorSync.ts";
 import { live, tracked } from "./tracked.ts";
 
+class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
+  title: Schema.String,
+  status: Schema.Finite,
+}) {}
+
 class GetItem extends Query.Service<GetItem>()("test/GetItem", {
   args: { item: Schema.Finite, part: Schema.optionalKey(Schema.String) },
   success: Schema.Struct({ cursor: Schema.String }),
+  error: Refusal,
   ...live,
 }) {
   static readonly layerLive = tracked(GetItem, {
@@ -33,6 +39,7 @@ class Source extends Context.Service<
     readonly seq: Ref.Ref<number>;
     readonly reads: Ref.Ref<ReadonlyArray<number>>;
     readonly cut: Ref.Ref<number>;
+    readonly fault: Ref.Ref<Refusal | null>;
   }
 >()("test/Source") {
   static readonly layer = Layer.effect(
@@ -42,6 +49,7 @@ class Source extends Context.Service<
         seq: yield* Ref.make(1),
         reads: yield* Ref.make<ReadonlyArray<number>>([]),
         cut: yield* Ref.make(0),
+        fault: yield* Ref.make<Refusal | null>(null),
       });
     }),
   );
@@ -50,7 +58,7 @@ class Source extends Context.Service<
 const Fetcher = GetItem.toLayer(
   Effect.map(
     Source,
-    ({ seq, reads, cut }) =>
+    ({ seq, reads, cut, fault }) =>
       ({ item }) =>
         Effect.gen(function* () {
           yield* Ref.update(reads, Arr.append(item));
@@ -58,6 +66,8 @@ const Fetcher = GetItem.toLayer(
           yield* Effect.sleep("20 millis").pipe(
             Effect.onInterrupt(() => Ref.update(cut, (count) => count + 1)),
           );
+          const refusal = yield* Ref.get(fault);
+          if (refusal !== null) return yield* refusal;
           return { cursor: `boot:${at}` };
         }),
   ),
@@ -138,6 +148,59 @@ layer(SyncTest, { buildPerTest: true })("CursorSync", (it) => {
       const read = yield* Ref.get(reads);
       assert.isNull(after);
       assert.deepStrictEqual(read, [1]);
+    }),
+  );
+
+  const DOWN = Refusal.make({ title: "Down", status: 503 });
+  const FORBIDDEN = Refusal.make({ title: "Forbidden", status: 403 });
+
+  it.effect("reads again by itself after the refetch for an event failed", () =>
+    Effect.gen(function* () {
+      const { reads, fault } = yield* Source;
+      yield* watch({ item: 1 });
+      yield* pass(20);
+      yield* Ref.set(fault, DOWN);
+      yield* change(everything);
+      yield* pass(20);
+      yield* Ref.set(fault, null);
+      yield* Ref.set(reads, []);
+      yield* pass(500);
+      const after = yield* Ref.get(reads);
+      assert.deepStrictEqual(after, [1]);
+    }),
+  );
+
+  it.effect("slows down for a node that keeps failing, however many events come in", () =>
+    Effect.gen(function* () {
+      const { reads, fault } = yield* Source;
+      yield* watch({ item: 1 });
+      yield* pass(20);
+      yield* Ref.set(fault, DOWN);
+      yield* Ref.set(reads, []);
+      yield* Effect.repeat(Effect.andThen(change(everything), pass(100)), { times: 599 });
+      const during = yield* Ref.get(reads);
+      assert.isAtLeast(during.length, 10);
+      assert.isAtMost(during.length, 15);
+    }),
+  );
+
+  it.effect("asks again for what the node refused only once an event is about it", () =>
+    Effect.gen(function* () {
+      const { reads, fault } = yield* Source;
+      yield* watch({ item: 1 });
+      yield* pass(20);
+      yield* Ref.set(fault, FORBIDDEN);
+      yield* change(everything);
+      yield* pass(20);
+      yield* Ref.set(fault, null);
+      yield* Ref.set(reads, []);
+      yield* Effect.repeat(TestClock.adjust("1 second"), { times: 299 });
+      const quiet = yield* Ref.get(reads);
+      assert.deepStrictEqual(quiet, []);
+      yield* change(everything);
+      yield* pass(20);
+      const after = yield* Ref.get(reads);
+      assert.deepStrictEqual(after, [1]);
     }),
   );
 });

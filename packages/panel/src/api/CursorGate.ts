@@ -25,9 +25,12 @@ interface Entry extends Reads {
   readonly floor: Position | null;
   readonly flight: {
     readonly id: number;
-    readonly opens: number;
     readonly head: Position | null;
+    readonly passed: boolean;
   } | null;
+  readonly missed: { readonly flight: number; readonly count: number } | null;
+  /** Settled at no known position, so any event about it makes it stale. */
+  readonly blind: boolean;
   readonly stale: boolean;
   readonly sweeps: number;
 }
@@ -38,7 +41,6 @@ export interface CursorGate {
   readonly head: Position | null;
   readonly boot: string | null;
   readonly pastBoots: ReadonlyArray<string>;
-  readonly opens: number;
   readonly flights: number;
 }
 
@@ -48,7 +50,6 @@ export const empty: CursorGate = {
   head: null,
   boot: null,
   pastBoots: [],
-  opens: 0,
   flights: 0,
 };
 
@@ -81,6 +82,14 @@ const settled = (entry: Entry): Entry => ({
   ...entry,
   stale: entry.flight === null && (entry.stale || behind(entry.landed, entry.floor)),
 });
+
+const struck = (entry: Entry, at: Position): Entry =>
+  settled({
+    ...entry,
+    floor: latest(entry.floor, at),
+    flight: entry.flight === null ? null : { ...entry.flight, passed: true },
+    stale: entry.stale || entry.blind || fromOtherBoot(entry, at),
+  });
 
 const withEntries = (gate: CursorGate, entries: CursorGate["entries"]): CursorGate => {
   const waiting = Arr.filter(gate.queue, (key) => entries[key]?.stale === true);
@@ -115,7 +124,9 @@ export const start = (gate: CursorGate, key: string, reads: Reads): [number, Cur
     ids: known?.ids ?? null,
     landed: known?.landed ?? null,
     floor: known?.floor ?? null,
-    flight: { id, opens: gate.opens, head: gate.head },
+    flight: { id, head: gate.head, passed: false },
+    missed: known?.missed ?? null,
+    blind: false,
     stale: false,
     sweeps: 0,
   };
@@ -140,22 +151,43 @@ export const land = (
   snapshot: { readonly cursor: string | null; readonly ids: ReadonlyArray<string> },
 ): CursorGate => {
   const read = snapshot.cursor === null ? null : position(snapshot.cursor);
-  const landed = landing(gate, key, flight, (entry, { opens, head }) => {
+  const landed = landing(gate, key, flight, (entry, { head, passed }) => {
     const at = read ?? head;
-    const outlived = opens !== gate.opens && at?.bootEpoch !== gate.boot;
     return {
       ...entry,
       ids: snapshot.ids,
       landed: at === null ? null : { ...at, flight },
-      stale: outlived,
+      missed: null,
+      blind: at === null,
+      stale: passed && (read === null || read.bootEpoch !== gate.boot),
     };
   });
-  const ahead = read !== null && (landed.head === null || behind(landed.head, read));
+  const ahead =
+    landed !== gate && read !== null && (landed.head === null || behind(landed.head, read));
   return ahead ? { ...landed, head: read } : landed;
 };
 
-export const abandon = (gate: CursorGate, key: string, flight: number): CursorGate =>
-  landing(gate, key, flight, (entry) => ({ ...entry, landed: null }));
+/** A refusal stands until an event about it. Any other failure is for `retry`. */
+export const abandon = (
+  gate: CursorGate,
+  key: string,
+  flight: number,
+  refused: boolean,
+): CursorGate =>
+  landing(gate, key, flight, (entry, { passed }) => ({
+    ...entry,
+    landed: null,
+    missed: { flight, count: (entry.missed?.count ?? 0) + 1 },
+    blind: refused,
+    stale: refused && passed,
+  }));
+
+export const retry = (gate: CursorGate, key: string, flight: number): CursorGate => {
+  const entry = gate.entries[key];
+  return entry === undefined || entry.flight !== null || entry.missed?.flight !== flight
+    ? gate
+    : put(gate, key, { ...entry, stale: true });
+};
 
 type Keyed = readonly [key: string, entry: Entry];
 
@@ -181,34 +213,19 @@ export const advance = (gate: CursorGate, cursor: string, change: Change): Curso
   if (at === null || reached === null) return gate;
   const keys = new Set(concerned(reached, change));
   if (keys.size === 0) return reached;
-  return mapEntries(reached, (entry, key) =>
-    keys.has(key)
-      ? settled({
-          ...entry,
-          floor: latest(entry.floor, at),
-          stale: entry.stale || fromOtherBoot(entry, at),
-        })
-      : entry,
-  );
+  return mapEntries(reached, (entry, key) => (keys.has(key) ? struck(entry, at) : entry));
 };
 
 export const reopen = (gate: CursorGate, cursor: string): CursorGate => {
   const at = position(cursor);
   const reached = at === null ? null : reach(gate, at);
   if (at === null || reached === null) return gate;
-  const opened = mapEntries(reached, (entry) =>
-    settled({
-      ...entry,
-      floor: latest(entry.floor, at),
-      stale: entry.stale || fromOtherBoot(entry, at),
-    }),
-  );
-  return { ...opened, opens: gate.opens + 1 };
+  return mapEntries(reached, (entry) => struck(entry, at));
 };
 
 export const release = (gate: CursorGate, keys: ReadonlyArray<string>): CursorGate =>
   mapEntries(gate, (entry, key) =>
-    keys.includes(key) ? { ...entry, stale: false, landed: null } : entry,
+    keys.includes(key) ? { ...entry, stale: false, blind: false, landed: null } : entry,
   );
 
 /** effect/ui does not report when it evicts a cache entry, so an old entry is invalidated to find out. */

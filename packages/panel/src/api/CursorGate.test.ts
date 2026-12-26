@@ -143,8 +143,8 @@ describe("CursorGate", () => {
     const [second, two] = CursorGate.start(started, "units", list);
     const late = CursorGate.land(two, "units", first, { cursor: "a:1", ids: [] });
     assert.deepStrictEqual(late.entries, two.entries);
-    assert.strictEqual(CursorGate.abandon(two, "units", first), two);
-    const failed = CursorGate.abandon(two, "units", second);
+    assert.strictEqual(CursorGate.abandon(two, "units", first, false), two);
+    const failed = CursorGate.abandon(two, "units", second, false);
     assert.deepStrictEqual(CursorGate.unread(failed), ["units"]);
   });
 
@@ -156,6 +156,17 @@ describe("CursorGate", () => {
     const moved = CursorGate.advance(loading, "a:4", about("unit", "unt_1"));
     const landed = CursorGate.land(moved, "roots", flight, bare);
     assert.include(landed.queue, "roots");
+  });
+
+  it("refetches a snapshot without a cursor when an event passed its fetch before any cursor", () => {
+    const [flight, loading] = CursorGate.start(CursorGate.empty, "roots", one);
+    const bare = { cursor: null, ids: ["unt_1"] };
+    const moved = CursorGate.advance(loading, "a:4", about("unit", "unt_1"));
+    const during = CursorGate.land(moved, "roots", flight, bare);
+    assert.deepStrictEqual(during.queue, ["roots"], "the event came before the answer");
+    const landed = CursorGate.land(loading, "roots", flight, bare);
+    const after = CursorGate.advance(landed, "a:4", about("unit", "unt_1"));
+    assert.deepStrictEqual(after.queue, ["roots"], "the event came after the answer");
   });
 
   const checks = { ...list, group: "checks", topics: ["access"] } as const;

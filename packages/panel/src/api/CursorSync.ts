@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -9,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import { Query } from "effect/ui";
 
+import { problemOf } from "../ui/problem.ts";
 import type { Change } from "./changes.ts";
 import * as CursorGate from "./CursorGate.ts";
 
@@ -16,6 +18,17 @@ const BURST = 4;
 const REFILL = Duration.millis(250);
 
 const SWEEP = Duration.minutes(15);
+
+const FIRST_RETRY = Duration.seconds(2);
+const LONGEST_RETRY = Duration.minutes(1);
+
+const waitAfter = (misses: number) =>
+  Duration.min(Duration.times(FIRST_RETRY, 2 ** (misses - 1)), LONGEST_RETRY);
+
+const isRefusal = (cause: Cause.Cause<unknown>) => {
+  const { status } = problemOf(cause);
+  return status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429;
+};
 
 interface Tracked<A> extends CursorGate.Reads {
   readonly target: Query.EntryTarget;
@@ -84,6 +97,13 @@ export class CursorSync extends Context.Service<
       const change = (f: (state: CursorGate.CursorGate) => CursorGate.CursorGate) =>
         Effect.andThen(Ref.update(gate, f), work.open);
 
+      const retryLater = Effect.fnUntraced(function* (key: string, flight: number) {
+        const missed = (yield* Ref.get(gate)).entries[key]?.missed;
+        if (missed?.flight !== flight) return;
+        yield* Effect.sleep(waitAfter(missed.count));
+        yield* change((state) => CursorGate.retry(state, key, flight));
+      });
+
       const sweep = Effect.gen(function* () {
         yield* change(CursorGate.sweep);
         const { entries } = yield* Ref.get(gate);
@@ -101,17 +121,26 @@ export class CursorSync extends Context.Service<
             CursorGate.start(state, entry.key, entry),
           );
           const reader = yield* Effect.fiber;
-          const landed = (exit: Exit.Exit<A, E>) => (state: CursorGate.CursorGate) =>
-            Exit.isSuccess(exit)
-              ? CursorGate.land(state, entry.key, flight, {
+          const { key } = entry;
+          const settle = (exit: Exit.Exit<A, E>) => {
+            if (Exit.isSuccess(exit))
+              return change((state) =>
+                CursorGate.land(state, key, flight, {
                   cursor: entry.cursor(exit.value),
                   ids: entry.ids(exit.value),
-                })
-              : CursorGate.abandon(state, entry.key, flight);
+                }),
+              );
+            const { cause } = exit;
+            const refused = isRefusal(cause);
+            const missed = change((state) => CursorGate.abandon(state, key, flight, refused));
+            return refused || Cause.hasInterruptsOnly(cause)
+              ? missed
+              : Effect.andThen(missed, retryLater(key, flight));
+          };
           // effect/ui stores a snapshot when its fetch fiber ends. Invalidating before that restarts the fetch.
           return yield* fetch.pipe(
             Effect.onExit((exit) =>
-              Fiber.await(reader).pipe(Effect.andThen(change(landed(exit))), Effect.forkIn(scope)),
+              Fiber.await(reader).pipe(Effect.andThen(settle(exit)), Effect.forkIn(scope)),
             ),
           );
         }),
