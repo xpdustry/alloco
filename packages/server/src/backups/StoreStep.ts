@@ -358,7 +358,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
   const storeStep = StepDefinitions.define(specs.store, {
     run: (context, input, checkpoint) => runStore(context, input, checkpoint),
     cleanup: (context, input) =>
-      discardAbandonedScratch(context, input).pipe(Effect.andThen(putBack(context, input))),
+      Effect.andThen(putBack(context, input), discardAbandonedScratch(context, input)),
   });
 
   return { storeStep };

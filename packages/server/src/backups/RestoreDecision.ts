@@ -19,21 +19,21 @@ export const placementOf = (before: Mounter["state"], ending: Ending): Placement
   switch (ending.phase) {
     case null:
     case "fetched":
-      return started(before);
+      return started(before, ending);
     case "writing":
       return "keepStopped";
     case "replaced":
       if (ending.keepStopped) return "keepStopped";
-      return ending.abandoned ? "leave" : started(before);
+      return ending.abandoned ? "leave" : started(before, ending);
   }
 };
 
-const started = (before: Mounter["state"]): Placement => {
+const started = (before: Mounter["state"], { abandoned }: Ending): Placement => {
   switch (before) {
     case "running":
       return "start";
     case "paused":
-      return "startPaused";
+      return abandoned ? "start" : "startPaused";
     case "stopped":
       return "leave";
   }

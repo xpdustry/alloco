@@ -112,7 +112,8 @@ const check = (state: State) => {
     assert.deepStrictEqual([wanted, observed], ["stopped", "stopped"], "nobody wanted it running");
   }
   if (state.at === "released" && data === "original" && before.wanted === "running") {
-    assert.strictEqual(observed, before.observed, "an unchanged volume gets its server back");
+    const back = before.observed === "stopped" ? "stopped" : "running";
+    assert.strictEqual(observed, back, "an unchanged volume gets its server back");
   }
   if (state.at !== "settled") return;
   const kept = data === "partial" || (data === "restored" && state.keepStopped);

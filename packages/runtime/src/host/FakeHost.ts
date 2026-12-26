@@ -165,7 +165,7 @@ interface Shape {
   /** Injects `errno` on writes and directory creations under `root` until cleared with `undefined`. */
   readonly failWrites: (root: string, errno: string | undefined) => Effect.Effect<void>;
   /**
-   * Injects `errno` on `removePath` and `removeTreeAt` under `root` until cleared with `undefined`;
+   * Injects `errno` on `removePath`, `removeTree` and `removeTreeAt` under `root` until cleared with `undefined`;
    * `ENOTEMPTY` makes `removeTreeAt` keep an existing tree, as a concurrent writer would.
    */
   readonly failRemovals: (root: string, errno: string | undefined) => Effect.Effect<void>;
@@ -752,9 +752,13 @@ const make = Effect.gen(function* () {
     removeTree: (path) =>
       Effect.andThen(
         intercepted("removeTree", path),
-        Effect.suspend(() => {
+        Effect.suspend((): Effect.Effect<void, HostFsError | SymlinkRefused> => {
           if (entries.get(path)?.type === "symlink") {
             return Effect.fail(SymlinkRefused.make({ root: parentOf(path), path }));
+          }
+          const errno = failingRemovals.get(parentOf(path));
+          if (errno !== undefined) {
+            return Effect.fail(HostFsError.make({ operation: "remove", path, detail: errno }));
           }
           for (const child of childrenOf(path)) entries.delete(child);
           entries.delete(path);

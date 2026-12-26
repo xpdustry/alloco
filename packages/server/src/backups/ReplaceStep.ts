@@ -41,6 +41,11 @@ const changedNothing = (failure: WorkerOutcome) =>
     (result) => result.status !== "ok" && result.status !== "stopped" && result.mutated === false,
   );
 
+const adviceOf = Option.match({
+  onNone: () => "The volume was new, so there is no safety backup. Retry the restore.",
+  onSome: () => "Restore the retained safety backup.",
+});
+
 interface ReplaceStepDependencies {
   readonly prepared: BackupScratch["prepared"];
   readonly restoreJob: RestoreCheck["restoreJob"];
@@ -153,7 +158,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
       let safety = Option.none<Ids.BackupId>();
       const failed = (failure: WorkerOutcome) => {
         untouched = changedNothing(failure);
-        return Effect.fail(archiveFailure(failure, what, "restore"));
+        return Effect.fail(archiveFailure(failure, what, "restore", adviceOf(safety)));
       };
       const replacing = Effect.gen(function* () {
         const found = yield* prepared(input.volumeId);
@@ -250,7 +255,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
           if (wroteBefore) {
             return Effect.fail(
               StepFailed.make({
-                reason: `${error.message}. An earlier attempt partially overwrote the volume. Restore the retained safety backup.`,
+                reason: `${error.message}. An earlier attempt partially overwrote the volume. ${adviceOf(safety)}`,
               }),
             );
           }
@@ -269,7 +274,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
       );
     }),
     cleanup: (context, input) =>
-      discardAbandonedScratch(context, input).pipe(Effect.andThen(putBack(context, input))),
+      Effect.andThen(putBack(context, input), discardAbandonedScratch(context, input)),
   });
 
   const safetyOf = Effect.fn("BackupSteps.safetyOf")(function* (

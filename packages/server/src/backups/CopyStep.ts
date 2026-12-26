@@ -361,7 +361,7 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
     failed: backupFailed,
     cleanupContext: (context) => resumeAll(context.operationId, context.writers),
     cleanup: (context, input) =>
-      discardAbandonedScratch(context, input).pipe(Effect.andThen(putBack(context, input))),
+      Effect.andThen(putBack(context, input), discardAbandonedScratch(context, input)),
   });
 
   return { copy };

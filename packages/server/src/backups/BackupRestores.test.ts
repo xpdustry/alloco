@@ -1202,6 +1202,82 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       }),
   );
 
+  it.effect(
+    "ends an abandoned restore whose scratch folder cannot be removed, its server back",
+    () =>
+      onNode(function* (scene, backups, operationRunner) {
+        const host = yield* FakeHostControl;
+        const writer = yield* server(scene, "paper", "game");
+        const record = yield* takeBackup(scene);
+        const scratchRoot = BackupScratch.scratchRootOf(scene.volumesDir);
+        yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+          tag === BackupStepStates.STEPS.replace
+            ? Effect.andThen(host.failRemovals(scratchRoot, "EIO"), run)
+            : run,
+        );
+        const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+        assert.strictEqual(restore.state, "needs_attention");
+        assert.include(restore.error ?? "", "EIO");
+        yield* expectValue(Ref.get(scene.script.restores), 1);
+        const { state } = yield* operationRunner.recover(scene.admin, restore.id, "abandon");
+        assert.strictEqual(state, "cancelled");
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
+        assert.deepStrictEqual(locks, []);
+        yield* TestLifecycle.recorded;
+        yield* expectValue(statesOf([writer]), ["running"]);
+      }),
+  );
+
+  it.effect("ends an unwritten restore without pausing again a server it found paused", () =>
+    onNode(function* (scene, backups) {
+      const engine = yield* FakeEngineControl;
+      const reader = yield* server(scene, "viewer", "app", { readOnly: true });
+      const writer = yield* server(scene, "paper", "game");
+      const record = yield* takeBackup(scene);
+      const live = yield* Engine;
+      const container = yield* TestLifecycle.containerOf(reader);
+      yield* Ref.set(scene.script.copyExit, 1);
+      yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+        tag === BackupStepStates.STEPS.stop
+          ? Effect.orDie(live.pauseContainer(container)).pipe(
+              Effect.andThen(engine.failNext("pause container")),
+              Effect.andThen(run),
+            )
+          : run,
+      );
+      const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+      assert.strictEqual(restore.state, "failed", restore.error ?? "");
+      const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
+      assert.deepStrictEqual(locks, []);
+      yield* expectValue(statesOf([reader, writer]), ["running", "running"]);
+    }),
+  );
+
+  it.effect("points to a safety backup only when a failed restore took one", () =>
+    onNode(function* (scene, backups) {
+      const record = yield* takeBackup(scene);
+      const volumes = yield* Volumes.Volumes;
+      const fresh = yield* volumes.create(scene.admin, scene.project.id, {
+        name: "world-copy",
+        capBytes: 64 * MiB,
+        ownerUid: 1000,
+        ownerGid: 1000,
+      });
+      yield* Ref.set(scene.script.restoreExit, AllocoWorker.EXIT_DISK_FULL);
+      yield* Ref.set(scene.script.restoreResult, {
+        status: "disk_full",
+        detail: "no space left",
+        mutated: true,
+      });
+      const into = (volumeId: Ids.VolumeId) =>
+        ran(backups.restore(scene.admin, record.id, { keepStopped: true, volumeId }));
+      const [once, over] = [yield* into(fresh.id), yield* into(scene.volume.id)];
+      assert.include(once.error ?? "", "The volume was new, so there is no safety backup.");
+      assert.notInclude(once.error ?? "", "Restore the retained");
+      assert.include(over.error ?? "", "Restore the retained safety backup.");
+    }),
+  );
+
   it.effect("refuses to restore under a server that still reads a volume it no longer mounts", () =>
     onNode(function* (scene, backups) {
       const writer = yield* server(scene, "paper", "game");
