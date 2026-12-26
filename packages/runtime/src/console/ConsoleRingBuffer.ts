@@ -115,6 +115,12 @@ export interface Ring {
     range: { readonly firstSeq: number; readonly lastSeq: number | null },
     limit?: number,
   ) => Effect.Effect<RangeTail, ConsoleRingError>;
+  /** Most recent retained line at or after `firstSeq` that matches, newest segments first. */
+  readonly lastMatching: (
+    unitId: string,
+    firstSeq: number,
+    matches: (line: ConsoleLine) => boolean,
+  ) => Effect.Effect<ConsoleLine | undefined, ConsoleRingError>;
   readonly lastSeq: (unitId: string) => Effect.Effect<number>;
   /** Drops expired or over-quota segments. */
   readonly prune: (unitId: string) => Effect.Effect<void, ConsoleRingError>;
@@ -489,11 +495,13 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     unit: UnitRing,
     range: { readonly first: number; readonly last: number; readonly cutoff: number },
     limit: number,
+    matches?: (line: ConsoleLine) => boolean,
   ) {
     const chunks: Array<ReadonlyArray<ConsoleLine>> = [];
     let count = 0;
     for (let index = unit.segments.length - 1; index >= 0 && count < limit; index -= 1) {
-      const kept = yield* segmentLines(unitId, unit, index, range);
+      const lines = yield* segmentLines(unitId, unit, index, range);
+      const kept = matches === undefined ? lines : Arr.filter(lines, matches);
       chunks.unshift(kept);
       count += kept.length;
       if ((unit.segments[index]?.firstSeq ?? 0) <= range.first) break;
@@ -514,6 +522,14 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
         };
       });
     });
+
+  const lastMatching: Ring["lastMatching"] = (unitId, first, matches) =>
+    readLocked(unitId, 1, (unit, cutoff) =>
+      Effect.map(
+        collectTail(unitId, unit, { first, last: unit.nextSeq - 1, cutoff }, 1, matches),
+        ([line]) => line,
+      ),
+    );
 
   const lastSeq: Ring["lastSeq"] = (unitId) =>
     Effect.map(unitOf(unitId), (unit) => unit.nextSeq - 1);
@@ -558,6 +574,6 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
     return { pruned, removed };
   });
 
-  const ring: Ring = { append, readAfter, readRange, lastSeq, prune, sweep };
+  const ring: Ring = { append, readAfter, readRange, lastMatching, lastSeq, prune, sweep };
   return ring;
 });

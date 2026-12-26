@@ -1,4 +1,5 @@
 /** Manages one engine attach per `(containerId, generation)`, persisting numbered lines to the unit's disk ring and fanning them out to live subscribers. */
+import { Console } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
@@ -23,6 +24,7 @@ import type { AttachSession, ContainerId, OutputChunk } from "#engine/EngineType
 import type { MaskedText } from "#engine/Masking.ts";
 
 import {
+  ConsoleCommandTooLong,
   ConsoleNotAttached,
   type ConsoleRingError,
   ConsoleWaitTimeout,
@@ -31,7 +33,7 @@ import {
 import * as Lines from "./ConsoleLines.ts";
 import * as Ring from "./ConsoleRingBuffer.ts";
 
-interface ActiveRun {
+export interface ActiveRun {
   readonly containerId: ContainerId;
   readonly generation: number;
 }
@@ -79,7 +81,8 @@ interface Shape {
     unitId: string,
     line: string,
     onSend?: Effect.Effect<(echo: MaskedText) => Effect.Effect<void>, E>,
-  ) => Effect.Effect<number, ConsoleNotAttached | ConsoleWriteFailed | E>;
+    expected?: ActiveRun,
+  ) => Effect.Effect<number, ConsoleNotAttached | ConsoleWriteFailed | ConsoleCommandTooLong | E>;
   /** Resolves with the first stdout/stderr line containing `text`, scanning ring history after `afterSeq` before watching live output. */
   readonly waitForLine: (
     unitId: string,
@@ -92,6 +95,7 @@ interface Shape {
     limit?: number,
   ) => Effect.Effect<Ring.Page, ConsoleRingError>;
   readonly readRange: Ring.Ring["readRange"];
+  readonly lastMatching: Ring.Ring["lastMatching"];
   /** Newest `seq` assigned, from memory: no segment is read. */
   readonly lastSeq: Ring.Ring["lastSeq"];
   /** Reads in-memory line bounds for a run attached by this process. Safe inside a write transaction. */
@@ -429,21 +433,30 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     onSend: Effect.Effect<(echo: MaskedText) => Effect.Effect<void>, E> = Effect.succeed(
       () => Effect.void,
     ),
+    expected?: ActiveRun,
   ) =>
     Effect.suspend(() => {
       const state = units.get(unitId);
       if (state === undefined) return Effect.fail(ConsoleNotAttached.make({ unitId }));
       return state.stdin.use(() =>
         Effect.gen(function* () {
+          const text = Str.endsWith("\n")(line) ? line.slice(0, -1) : line;
+          const bytes = encoder.encode(`${text}\n`);
+          if (bytes.length > Console.MAX_COMMAND_BYTES) return yield* ConsoleCommandTooLong.make();
           const sent = yield* onSend;
           // Read after `onSend`: the server may restart while it is weighed.
           const run = state.run;
-          if (run === undefined || run.ended) return yield* ConsoleNotAttached.make({ unitId });
-          const text = Str.endsWith("\n")(line) ? line.slice(0, -1) : line;
+          if (
+            run === undefined ||
+            run.ended ||
+            (expected !== undefined &&
+              (run.containerId !== expected.containerId || run.generation !== expected.generation))
+          )
+            return yield* ConsoleNotAttached.make({ unitId });
           const shown = run.maskText(text);
           const [echo] = yield* record(unitId, state, run, [{ stream: "stdin", text: shown }]);
           yield* sent(shown);
-          yield* run.session.write(encoder.encode(`${text}\n`)).pipe(
+          yield* run.session.write(bytes).pipe(
             Effect.mapError((error) => ConsoleWriteFailed.make({ unitId, detail: error.message })),
             Effect.timeoutOrElse({
               duration: WRITE_TIMEOUT,
@@ -543,6 +556,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     waitForLine: TxScope.fenced("ConsoleBroker.waitForLine", waitForLine),
     readAfter: TxScope.fenced("ConsoleBroker.readAfter", readAfter),
     readRange: TxScope.fenced("ConsoleBroker.readRange", ring.readRange),
+    lastMatching: TxScope.fenced("ConsoleBroker.lastMatching", ring.lastMatching),
     lastSeq: ring.lastSeq,
     runLines: (unitId, containerId, generation) => {
       const span = spanOf(unitId, containerId, generation);

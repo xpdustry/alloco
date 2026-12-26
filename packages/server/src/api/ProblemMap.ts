@@ -28,6 +28,7 @@ export type Known =
   | AccessErrors.InvalidBootstrapToken
   | AccessErrors.InviteInvalid
   | ConsoleErrors.ConsoleNotAttached
+  | ConsoleErrors.ConsoleCommandTooLong
   | ConsoleErrors.ConsoleWriteFailed
   | ConsoleErrors.ConsoleRingError
   | StorageErrors.VolumeBudgetExceeded
@@ -188,6 +189,7 @@ const handlers = {
       "console_not_attached",
       "The console is disconnected. Start the server or wait for it to reconnect.",
     ),
+  ConsoleCommandTooLong: (error) => conflict("console_command_too_long", error.message),
   ConsoleWriteFailed: () =>
     conflict("console_write_failed", "The console did not accept the command."),
   FilesOverDiskLimit: filesProblem,
