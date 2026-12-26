@@ -4,7 +4,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 import { Command } from "effect/ui";
 import { HtmlFiles } from "effect/ui/html";
 
@@ -12,7 +14,14 @@ import { lasting } from "../api/Mutations.ts";
 import { isSameEntry } from "./fileListing.ts";
 import { followOperation } from "./fileOperationFollower.ts";
 import { joinPath, nameOf } from "./filePaths.ts";
-import { CANCELLED, explain, FileProblem, fileProblem, fileProblemOf } from "./fileProblem.ts";
+import {
+  CANCELLED,
+  explain,
+  FileProblem,
+  fileProblem,
+  fileProblemOf,
+  LOOK_FIRST,
+} from "./fileProblem.ts";
 import { ListFiles } from "./filesApi.ts";
 import { FilesClient } from "./filesHttpClient.ts";
 import { type Cancel, FileTransfers, type Report } from "./fileTransfers.ts";
@@ -111,6 +120,14 @@ const TAKEN = fileProblem(
 
 const STOPPED = fileProblem("Cancelled", null, { code: CANCELLED });
 
+const LEFT = "What was sent may take up space on the node for up to 24 hours.";
+
+const UNSURE: UploadProblem = {
+  ...fileProblem("Could not confirm how the upload ended", LOOK_FIRST, { unconfirmed: true }),
+  conflicts: [],
+  failed: 1,
+};
+
 const sendFile = Effect.fn("sendFile")(function* (
   client: FilesClient["Service"],
   unitId: Ids.UnitId,
@@ -126,7 +143,17 @@ const sendFile = Effect.fn("sendFile")(function* (
     })
     .pipe(Effect.mapError(fileProblemOf));
   const params = { uploadId };
-  const abort = Effect.ignore(client.files.abortUpload({ params }));
+  /** Whether the node let go of what was sent. */
+  const abort = client.files.abortUpload({ params }).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.mapError(fileProblemOf),
+    Effect.retry({
+      times: 3,
+      schedule: Schedule.spaced("1 second"),
+      while: ({ status }) => status === null || status >= 500,
+    }),
+    Effect.match({ onSuccess: () => true, onFailure: ({ status }) => status === 404 }),
+  );
   const send = Effect.gen(function* () {
     for (let offset = upload.offset; offset < file.size; offset += upload.chunkBytes) {
       const chunk = file.slice(offset, offset + upload.chunkBytes);
@@ -140,7 +167,12 @@ const sendFile = Effect.fn("sendFile")(function* (
     Effect.raceFirst(Effect.andThen(asked, Effect.fail(STOPPED))),
     Effect.andThen(client.files.completeUpload({ params })),
     Effect.mapError(fileProblemOf),
-    Effect.onError(() => abort),
+    Effect.onInterrupt(() => abort),
+    Effect.catch((problem) =>
+      Effect.flatMap(abort, (freed) =>
+        Effect.fail(freed || problem.code !== CANCELLED ? problem : { ...problem, detail: LEFT }),
+      ),
+    ),
   );
   yield* followOperation(client, operationId).pipe(
     Effect.tapError(({ unconfirmed }) => (unconfirmed === true ? Effect.void : abort)),
@@ -230,10 +262,10 @@ export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFil
         const conflicts: Array<HeldFile> = [];
         const failures: Array<Failure> = [];
         let landed = 0;
-        let stopped = false;
+        let stopped: FileProblem | null = null;
         for (const [index, item] of files.entries()) {
-          stopped = yield* cancel.isAsked;
-          if (stopped) break;
+          if (yield* cancel.isAsked) stopped = STOPPED;
+          if (stopped !== null) break;
           const name = nameOf(item.path);
           const label =
             files.length === 1
@@ -251,20 +283,26 @@ export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFil
             conflicts.push(sent.success);
             continue;
           }
-          stopped = Result.isFailure(sent) && sent.failure.code === CANCELLED;
-          if (stopped) break;
+          if (Result.isFailure(sent) && sent.failure.code === CANCELLED) {
+            stopped = sent.failure;
+            break;
+          }
           if (Result.isSuccess(sent)) landed += 1;
           else failures.push({ name, problem: sent.failure });
           yield* held.release(item.id);
         }
         if (landed === files.length) return yield* cancel.isAsked;
-        if (!stopped) return yield* Effect.fail(summary(conflicts, failures));
+        if (stopped === null) return yield* Effect.fail(summary(conflicts, failures));
         yield* Effect.forEach(files, ({ id }) => held.release(id), {
           concurrency: 1,
           discard: true,
         });
         const kept = `${landed} of ${files.length} files ${landed === 1 ? "was" : "were"} already uploaded.`;
-        const reasons = [...(landed === 0 ? [] : [kept]), ...failures.map(reasonOf)];
+        const reasons = [
+          ...(landed === 0 ? [] : [kept]),
+          ...failures.map(reasonOf),
+          stopped.detail ?? "",
+        ].filter(Str.isNonEmpty);
         const told = reasons.length === 0 ? null : reasons.join(" ");
         return yield* Effect.fail<UploadProblem>({
           ...STOPPED,
@@ -275,7 +313,7 @@ export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFil
       });
 
       return ({ unitId, folder, files }) =>
-        transfers.run({ unitId, label: "Uploading", cancellable: true }, (report, cancel) =>
+        transfers.run({ unitId, label: "Uploading", unsure: UNSURE }, (report, cancel) =>
           uploadAll(unitId, folder, files, report, cancel),
         );
     }),

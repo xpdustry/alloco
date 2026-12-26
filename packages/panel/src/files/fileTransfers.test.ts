@@ -67,6 +67,29 @@ const host = {
 
 const archive = { unitId, sources: ["/data/a"], archive: "/data/a.zip", replace: false };
 
+/** A node that takes `a.txt`, three bytes in one chunk, answering `sent` for the chunk. */
+const uploading = Effect.fn("uploading")(function* (
+  chunk: Parameters<TestNode["Service"]["answer"]>[1],
+) {
+  const node = yield* TestNode;
+  const upload = `{"id":"upl_3rjwbb","path":"/data/a.txt","totalBytes":3,"offset":0,"chunkBytes":1024,"expiresAt":"2026-01-02T00:00:00Z"}`;
+  const listing = `{"path":"/data","entries":[],"truncated":false}`;
+  yield* node.answer(
+    `GET /v1/units/${unitId}/files`,
+    Effect.succeed({ status: 200, body: listing }),
+  );
+  yield* node.answer(
+    `POST /v1/units/${unitId}/uploads`,
+    Effect.succeed({ status: 201, body: upload }),
+  );
+  yield* node.answer("PUT /v1/uploads/upl_3rjwbb/chunks", chunk);
+  yield* node.answer("POST /v1/uploads/upl_3rjwbb/complete", Effect.succeed(accepted));
+  const hold = yield* HoldFiles;
+  const send = yield* UploadFiles;
+  const files = yield* hold({ folder: "/data", files: [new File(["abc"], "a.txt")] });
+  return yield* Effect.forkChild(Effect.result(send({ unitId, folder: "/data", files })));
+});
+
 layer(
   Layer.mergeAll(CompressFiles.layer, UploadsLive).pipe(
     Layer.provideMerge(FileTransfers.layer),
@@ -143,6 +166,47 @@ layer(
       yield* pass(20);
       const late = yield* Fiber.join(packing);
       assert.isTrue(late);
+    }),
+  );
+
+  it.effect("ends as unknown, and frees the server, when a cancelled transfer never answers", () =>
+    Effect.gen(function* () {
+      const { node, cancel } = yield* running;
+      yield* node.answer(`POST /v1/units/${unitId}/files/compress`, Effect.never);
+      const compress = yield* CompressFiles;
+      const { run } = yield* FileTransfers;
+      const packing = yield* Effect.forkChild(Effect.result(compress(archive)));
+      yield* pass(3);
+      yield* cancel;
+      const next = yield* Effect.forkChild(
+        run({ unitId, label: "Next" }, () => Effect.succeed("ran")),
+      );
+      yield* TestClock.adjust("59 seconds");
+      assert.isUndefined(next.pollUnsafe());
+      yield* TestClock.adjust("2 seconds");
+      const ended = yield* Fiber.join(packing);
+      assert.isTrue(Result.isFailure(ended) && ended.failure.unconfirmed);
+      const ran = yield* Fiber.join(next);
+      assert.strictEqual(ran, "ran");
+    }),
+  );
+
+  it.effect("asks again to drop what was sent, and says when the node may still hold it", () =>
+    Effect.gen(function* () {
+      const { node, cancel } = yield* running;
+      const DROP = "DELETE /v1/uploads/upl_3rjwbb";
+      yield* node.answer(DROP, Effect.succeed({ status: 504, body: "" }));
+      const sending = yield* uploading(Effect.never);
+      yield* pass(10);
+      yield* cancel;
+      yield* TestClock.adjust("1 second").pipe(Effect.repeat({ times: 10 }));
+      const ended = yield* Fiber.join(sending);
+      assert.include(Result.isFailure(ended) ? ended.failure.detail : null, "may take up space");
+      const asked = yield* node.asked;
+      assert.lengthOf(
+        asked.filter((each) => each === DROP),
+        4,
+      );
     }),
   );
 });

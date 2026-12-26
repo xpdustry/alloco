@@ -18,6 +18,9 @@ type Transfer = typeof Transfer.Type;
 
 export type Report = (label: string, fraction?: number | null) => Effect.Effect<void>;
 
+/** How long a transfer that was asked to stop can take to say how it ended. */
+const CANCEL_PATIENCE = "1 minute";
+
 /** Whether someone asked the running transfer to stop. How its work ends says whether it did. */
 export interface Cancel {
   readonly isAsked: Effect.Effect<boolean>;
@@ -44,7 +47,8 @@ export class FileTransfers extends Context.Service<
       options: {
         readonly unitId: Ids.UnitId;
         readonly label: string;
-        readonly cancellable: boolean;
+        /** Said when no end is known long after a cancel. Without it, there is no cancel. */
+        readonly unsure?: E;
       },
       work: (report: Report, cancel: Cancel) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
@@ -76,13 +80,13 @@ export class FileTransfers extends Context.Service<
               running?.cancel === "offered" ? { ...running, cancel: "asked" as const } : running,
             ),
           ).pipe(Effect.scoped),
-        run: Effect.fn("FileTransfers.run")(function* ({ unitId, label, cancellable }, work) {
+        run: Effect.fn("FileTransfers.run")(function* ({ unitId, label, unsure }, work) {
           const { current, turn } = yield* RcMap.get(servers, unitId);
           const report: Report = (next, fraction = null) =>
             SubscriptionRef.update(current, (running) => ({
               label: next,
               fraction,
-              cancel: running?.cancel ?? (cancellable ? "offered" : "none"),
+              cancel: running?.cancel ?? (unsure === undefined ? "none" : "offered"),
             }));
           const isAsked = Effect.map(
             SubscriptionRef.get(current),
@@ -95,6 +99,14 @@ export class FileTransfers extends Context.Service<
           );
           return yield* report(label).pipe(
             Effect.andThen(work(report, { isAsked, asked })),
+            Effect.raceFirst(
+              unsure === undefined
+                ? Effect.never
+                : asked.pipe(
+                    Effect.andThen(Effect.sleep(CANCEL_PATIENCE)),
+                    Effect.andThen(Effect.fail(unsure)),
+                  ),
+            ),
             Effect.ensuring(SubscriptionRef.set(current, null)),
             turn.withPermits(1),
           );
