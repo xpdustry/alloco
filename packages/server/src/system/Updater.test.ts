@@ -386,7 +386,8 @@ describe("Updater", () => {
 
         // Not even one that took this node's name while the update was interrupted.
         node.script.newNode = "ready";
-        node.script.dieAfterRecording = ({ backup }) => backup !== null;
+        node.script.dieAfterRecording = ({ updateId, backup }) =>
+          updateId === "u2" && backup !== null;
         yield* crashes(runOnce({ updateId: "u2" }));
         node.script.dieAfterRecording = undefined;
         const labels = { [UPDATE_LABEL]: "u2" };
@@ -424,6 +425,15 @@ describe("Updater", () => {
       node.script.crashLoop = true;
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(record.failure ?? "", "restarted 2 time(s)");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("rolls back a candidate that exits right after its last answer", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.exitsAfter = 4;
+      const record = yield* finishes(runOnce(), "rolled_back");
+      assert.include(record.failure ?? "", "exited while it was checked");
     }).pipe(Effect.provide(world)),
   );
 

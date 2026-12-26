@@ -5,13 +5,18 @@
  */
 import { FileMode } from "@alloco/contract";
 import { silent } from "@alloco/core/observability/Logger.ts";
-import { EngineConflict } from "@alloco/runtime/engine/EngineErrors.ts";
+import {
+  EngineConflict,
+  type EngineFailure,
+  EngineOffline,
+} from "@alloco/runtime/engine/EngineErrors.ts";
 import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { ImageId, type SelfContainer } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
+import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
 import { assert } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -81,6 +86,12 @@ interface LateStart {
 const REFUSED_BOOT_CALLS = 5;
 
 interface Script {
+  /** containerd does not answer this many inspections, from a call on. */
+  blind: { readonly atCall: number; looks: number } | undefined;
+  /** The Nth call, if it writes `update.json`, replaces it and then fails to sync the disk. */
+  unsyncedAtCall: number | undefined;
+  /** The candidate exits for good as it gives its Nth answer. */
+  exitsAfter: number | undefined;
   lateStart: LateStart | undefined;
   newNode: "ready" | "other-build" | "no-engine" | "down";
   crashLoop: boolean;
@@ -108,6 +119,8 @@ interface Shape {
   /** Records the on-disk update stage each time `store.lock` is released. */
   readonly lockReleases: () => ReadonlyArray<string>;
   readonly calls: () => number;
+  /** Each stage that `update.json` had. */
+  readonly recorded: () => ReadonlyArray<UpdateRecord.Stage>;
   /** The calls that change something: a run killed at another is as if killed at the next of these. */
   readonly changes: () => ReadonlyArray<number>;
   /** The recorded stage each time `BootGuard` let a candidate that started late use the store. */
@@ -210,6 +223,9 @@ const make = Effect.fn("TestUpdater.make")(function* (
   control.addImage(TARGET.image, { id: IMAGE_ID, repoDigests: [TARGET.image] });
   control.addImageFile(IMAGE_ID, "/usr/local/bin/alloco", `${root}/shipped`);
   const script: Script = {
+    blind: undefined,
+    unsyncedAtCall: undefined,
+    exitsAfter: undefined,
     lateStart: undefined,
     newNode: "ready",
     oldDown: false,
@@ -237,8 +253,17 @@ const make = Effect.fn("TestUpdater.make")(function* (
     });
   const before: Array<ReturnType<typeof control.all>> = [];
   control.onCall((operation) =>
-    Effect.flatMap(tick(`engine ${operation}`), () => {
+    Effect.flatMap(tick(`engine ${operation}`), (): Effect.Effect<void, EngineFailure> => {
       before.push(control.all());
+      const { blind } = script;
+      if (operation === "inspect" && blind !== undefined) {
+        if (calls < blind.atCall || blind.looks === 0) return Effect.void;
+        blind.looks -= 1;
+        return Effect.andThen(
+          sleepsNext(operation),
+          EngineOffline.make({ operation, cause: "the model" }),
+        );
+      }
       if (operation !== "remove" || (!runsLate() && !script.oldSurvivesStop)) {
         return Effect.void;
       }
@@ -391,6 +416,9 @@ const make = Effect.fn("TestUpdater.make")(function* (
       if (!isCandidate(node.labels)) return asPrevious(request, node);
       const digest = node.env["ALLOCO_IMAGE_DIGEST"] ?? TARGET.version;
       candidateAnswers += 1;
+      if (candidateAnswers === script.exitsAfter) {
+        control.seed({ ...node, running: false, watched: false });
+      }
       if (script.flipAfter !== undefined && candidateAnswers > script.flipAfter) {
         return notReady(request, TARGET.version, digest);
       }
@@ -425,6 +453,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
     ),
   );
 
+  const recorded: Array<UpdateRecord.Stage> = [];
   const releases: Array<string> = [];
   const stageOnDisk = UpdateRecord.read(dataDir).pipe(
     Effect.map(Option.match({ onNone: () => "none", onSome: (record) => record.stage })),
@@ -454,19 +483,28 @@ const make = Effect.fn("TestUpdater.make")(function* (
     writeFileAt: (root, relPath, content, options) =>
       Effect.andThen(
         tick(`write ${relPath}`),
-        host
-          .writeFileAt(root, relPath, content, options)
-          .pipe(
-            Effect.tap(() =>
-              relPath === "update.json" && script.dieAfterRecording !== undefined
-                ? Effect.flatMap(onDisk, (record) =>
-                    record !== undefined && script.dieAfterRecording?.(record) === true
-                      ? Effect.die(`crashed once ${record.stage} was recorded`)
-                      : Effect.void,
-                  )
-                : Effect.void,
-            ),
+        host.writeFileAt(root, relPath, content, options).pipe(
+          Effect.tap(() => {
+            const at = calls;
+            return relPath !== "update.json"
+              ? Effect.void
+              : Effect.flatMap(onDisk, (record) => {
+                  if (record !== undefined) recorded.push(record.stage);
+                  return at === script.unsyncedAtCall
+                    ? HostFsError.make({ operation: "write", path: relPath, detail: "EIO" })
+                    : Effect.void;
+                });
+          }),
+          Effect.tap(() =>
+            relPath === "update.json" && script.dieAfterRecording !== undefined
+              ? Effect.flatMap(onDisk, (record) =>
+                  record !== undefined && script.dieAfterRecording?.(record) === true
+                    ? Effect.die(`crashed once ${record.stage} was recorded`)
+                    : Effect.void,
+                )
+              : Effect.void,
           ),
+        ),
       ),
     writeStreamToFile: (root, relPath, content, options) =>
       Effect.andThen(
@@ -483,6 +521,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
       answered,
       lockReleases: () => [...releases],
       calls: () => calls,
+      recorded: () => [...recorded],
       changes: () => [...changes],
       lateBoots: () => [...lateBoots],
     }),
@@ -551,6 +590,8 @@ export const driver = Effect.map(
   ({ answered }) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
+        // A run may end without the sleep it announced, which is not the next run's.
+        yield* Queue.clear(answered);
         const fiber = yield* Effect.forkChild(effect);
         for (;;) {
           const next = yield* Effect.raceFirst(

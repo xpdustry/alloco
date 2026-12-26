@@ -14,6 +14,7 @@ import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
+import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import type { ImageFound, SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
@@ -400,6 +401,35 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     return { containerId, started };
   });
 
+  /**
+   * Starts the updater, which stops this node soon after. When containerd's answer is lost it may
+   * run all the same: only its container and its record tell. Its container stays, with its log,
+   * until the next update.
+   */
+  const launchUpdater = Effect.fn("SelfUpdate.launchUpdater")(function* (
+    dir: string,
+    containerId: ContainerId,
+    updateId: string,
+  ) {
+    const refused = yield* Effect.flip(containers.start(containerId)).pipe(Effect.option);
+    if (Option.isNone(refused)) return;
+    const { message } = refused.value;
+    const [found, last] = yield* Effect.all(
+      [Effect.option(containers.inspect(containerId)), Effect.option(record(dir))],
+      { concurrency: "unbounded" },
+    );
+    if (Option.exists(Option.flatten(found), ({ running }) => running)) return;
+    const begun = Option.filter(Option.flatten(last), (update) => update.updateId === updateId);
+    if (Option.exists(begun, ({ stage }) => UpdateRecord.isFinal(stage))) return;
+    const isKnown = Option.isSome(found) && Option.isSome(last) && Option.isNone(begun);
+    return yield* UpdaterUnavailable.make({
+      detail: isKnown
+        ? `The updater does not run: ${message}. Its log: \`alloco node logs ${UPDATER_NAME}\``
+        : `The updater may have begun and stopped: ${message}. Run \`alloco update status\` on the host.`,
+      cause: refused.value,
+    });
+  });
+
   const start: Shape["start"] = Effect.fn("SelfUpdate.start")(function* (principal, input) {
     return yield* starting.use(() =>
       Effect.gen(function* () {
@@ -447,10 +477,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
             }),
           )
           .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
-        yield* containers.start(containerId).pipe(
-          Effect.mapError(engineDown),
-          Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
-        );
+        yield* launchUpdater(dataDir, containerId, started.updateId);
         yield* logger.emit("update.launched", {
           updateId: started.updateId,
           version: started.targetVersion,
@@ -541,10 +568,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
             }),
           )
           .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
-        yield* containers.start(containerId).pipe(
-          Effect.mapError(engineDown),
-          Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
-        );
+        yield* launchUpdater(dataDir, containerId, restartId);
         yield* logger.emit("restart.launched", { restartId, containerId });
         yield* bus.announceUpdating({ type: "node.updating", data: { kind: "restart" } });
         return started;

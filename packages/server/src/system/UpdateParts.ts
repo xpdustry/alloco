@@ -19,6 +19,8 @@ import { type LaunchSettings, LaunchSettingsJson, type Role, ticketOf } from "./
 class UpdateStepFailed extends Schema.TaggedError<UpdateStepFailed>()("UpdateStepFailed", {
   step: Schema.String,
   detail: Schema.String,
+  /** Nothing is known to have failed: the update stays where it is, for `alloco update resume`. */
+  undecided: Schema.Boolean.pipe(Schema.optionalKey),
 }) {
   override get message() {
     return `${this.step}: ${this.detail}`;
@@ -44,6 +46,9 @@ export const failedAs =
 
 export const refuse = (step: string, detail: string) =>
   Effect.fail(UpdateStepFailed.make({ step, detail }));
+
+export const undecided = (step: string, detail: string) =>
+  Effect.fail(UpdateStepFailed.make({ step, detail, undecided: true }));
 
 /** The output of the release that failed in an update, beside the nodes' logs: its container is gone. */
 export const failedLogOf = ({ logDir }: LaunchSettings, updateId: string) =>
