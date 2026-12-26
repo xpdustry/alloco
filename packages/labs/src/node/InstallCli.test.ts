@@ -534,7 +534,7 @@ describe("alloco install", () => {
     ),
   );
 
-  it.effect("keeps a Docker node's settings and warns of those to give again", () =>
+  it.effect("keeps what a reconfiguration does not name, a Docker node's settings too", () =>
     run(
       Effect.fn(function* (w) {
         const fs = yield* FileSystem.FileSystem;
@@ -576,14 +576,9 @@ describe("alloco install", () => {
           ...kept,
           ALLOCO_DATA_DIR: `${w.root}/data`,
           ALLOCO_NODE_ADDRESSES: "203.0.113.8",
+          ALLOCO_ORIGINS: given.ALLOCO_ORIGINS,
         });
-        assert.notProperty(env, "ALLOCO_ORIGINS");
         for (const name of Object.keys(obsolete)) assert.notProperty(env, name);
-        assert.include(
-          replaced.err,
-          "warning: ALLOCO_ORIGINS was https://panel.example and is now unset. To keep it, add --origins https://panel.example to this command and run it again.",
-        );
-        assert.notInclude(replaced.err, "warning: ALLOCO_NODE_ADDRESSES");
       }),
     ),
   );
@@ -1260,6 +1255,12 @@ describe("alloco install", () => {
         assert.strictEqual(launch.env["ALLOCO_GATEWAY_LOG_DIR"], `${logs}/gateway`);
         assert.strictEqual(launch.logDir, `${logs}/node`);
         assert.deepInclude(launch.mounts, { source: logs, target: logs, readOnly: false });
+        const moved = ["--reconfigure", "--address-pool", "10.45.0.0/16"];
+        const reconfigured = yield* w.alloco(moved);
+        expect(reconfigured, 0);
+        const { env, logDir } = yield* w.launch;
+        assert.strictEqual(logDir, `${logs}/node`, "no flag named the log directory");
+        assert.deepStrictEqual(env, { ...launch.env, ALLOCO_ADDRESS_POOL: "10.45.0.0/16" });
       }),
     ),
   );

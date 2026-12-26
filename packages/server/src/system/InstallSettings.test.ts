@@ -223,6 +223,22 @@ describe("install settings", () => {
     assert.isTrue(custom.mounts.some(({ target }) => target === "/opt/containerd"));
   });
 
+  it("keeps the port and the log directory an installed node has", () => {
+    const { env } = InstallSettings.launchSettingsOf({
+      ...nodeAt("/srv/alloco"),
+      layout: InstallSettings.layoutOf("/srv/alloco", "/var/log/alloco"),
+      port: 4999,
+    });
+    assert.deepStrictEqual(InstallSettings.keptPlaces(env), {
+      port: 4999,
+      logDir: "/var/log/alloco",
+    });
+    assert.deepStrictEqual(InstallSettings.keptPlaces(), {
+      port: InstallSettings.DEFAULT_PORT,
+      logDir: undefined,
+    });
+  });
+
   it("keeps the operator's env, but every name the installer sets is the installer's", () => {
     const node = {
       ...nodeAt("/srv/alloco"),
@@ -240,7 +256,6 @@ describe("install settings", () => {
       ALLOCO_GATEWAY_CPU_MILLIS: "1000",
       ALLOCO_ORIGINS: "https://edited.example",
       ALLOCO_GATEWAY_IMAGE: "gateway@sha256:old",
-      // Unset by its flag now: the installer's to drop.
       ALLOCO_NODE_ADDRESSES: "203.0.113.7",
       ALLOCO_PORT: "9999",
     });
@@ -254,7 +269,9 @@ describe("install settings", () => {
       ALLOCO_GATEWAY_IMAGE: "gateway@sha256:new",
       ALLOCO_PORT: "4180",
     });
-    assert.notProperty(launch.env, "ALLOCO_NODE_ADDRESSES");
+    assert.strictEqual(launch.env["ALLOCO_NODE_ADDRESSES"], "203.0.113.7", "no flag named it");
+    const emptied = InstallSettings.launchSettingsOf({ ...node, origins: "none" }, launch.env);
+    assert.notProperty(emptied.env, "ALLOCO_ORIGINS");
     assert.notProperty(launch.env, "ALLOCO_HTTP_PORT");
 
     const moved = InstallSettings.launchSettingsOf(
