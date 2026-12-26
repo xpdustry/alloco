@@ -12,6 +12,8 @@ export const Problem = Schema.Struct({
   requestId: Schema.NullOr(Schema.String),
   status: Schema.NullOr(Schema.Finite),
   points: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The change was sent, and may have been made. */
+  unconfirmed: Schema.optionalKey(Schema.Boolean),
 });
 export type Problem = typeof Problem.Type;
 
@@ -34,6 +36,17 @@ const unread = (title: string, status: number | null = null): Problem => ({
   status,
 });
 
+/** Not a status of HTTP: `lostAnswers.ts` gives it to a change whose answer never came. */
+export const LOST_ANSWER = 599;
+
+export const UNCONFIRMED: Problem = {
+  title: "The node did not say how this ended.",
+  detail: "The change may have been made. Check before you try again.",
+  requestId: null,
+  status: null,
+  unconfirmed: true,
+};
+
 const answerOf = (error: unknown) => {
   if (HttpClientError.isHttpClientError(error)) return error.response?.status ?? null;
   if (!isApiClientError(error)) return undefined;
@@ -51,6 +64,7 @@ export const problemOf = (error: unknown): Problem => {
   }
   const status = answerOf(error);
   if (status === undefined) return unread("The node sent an unexpected reply.");
+  if (status === LOST_ANSWER) return UNCONFIRMED;
   if (status === null) return unread("Unable to reach the node.");
   return status >= 502 && status <= 504
     ? unread("The node is temporarily unreachable. Try again in a moment.", status)

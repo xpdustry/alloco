@@ -3,10 +3,8 @@ import { Logger } from "@alloco/core/observability/Logger.ts";
 import * as Metrics from "@alloco/core/observability/Metrics.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import type { BudgetExceeded } from "#ops/OperationErrors.ts";
@@ -43,25 +41,6 @@ const entersWait = (read: ReconcileRows.Read, plan: Decisions.Plan, memory: Supe
   !BudgetUsage.holdsBudget(read.rows.state);
 
 /**
- * The supervision memory after a pass: the plan's memory plus anything the event intake and cgroup
- * samples added while the pass ran (which `decide` did not see).
- */
-const merged = (
-  seen: Supervision.Memory,
-  planned: Supervision.Memory,
-  now: Supervision.Memory,
-): Supervision.Memory => {
-  const kept = new Set(planned.events);
-  const dropped = new Set(Arr.filter(seen.events, (event) => !kept.has(event)));
-  return {
-    ...planned,
-    events: Arr.filter(now.events, (event) => !dropped.has(event)),
-    oom: now.oom === seen.oom ? planned.oom : now.oom,
-    ...slotOf(seen, planned, now),
-  };
-};
-
-/**
  * The unit's place in the start queue after a pass. The queue changed it meanwhile if it granted
  * the unit a slot, which is then the unit's with the deadline it came with, or took an overdue
  * one back, which the pass must not hand out again.
@@ -94,7 +73,6 @@ interface UnitPassesDependencies {
   readonly pauses: ReconcilerState["pauses"];
   readonly forget: ReconcilerState["forget"];
   readonly inspect: UnitContainers["inspect"];
-  readonly engineNow: ReconcilerState["engineNow"];
   readonly recordFor: ReconcilerState["recordFor"];
   readonly spanOf: UnitStarts["spanOf"];
   readonly startFailed: UnitStarts["startFailed"];
@@ -119,7 +97,6 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
   pauses,
   forget,
   inspect,
-  engineNow,
   recordFor,
   spanOf,
   startFailed,
@@ -149,7 +126,6 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
       exitCode: plan.close?.exitCode ?? null,
       state: plan.state?.state ?? null,
       cause: plan.state?.cause ?? null,
-      wanted: plan.wanted,
       configPending: read.rows.configPending,
       ...seenFields(seen),
     });
@@ -246,8 +222,7 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
       inspected !== null && pauses.has(unitId) ? { ...inspected, paused: true } : inspected;
     const clock = yield* now;
     const memory = memoryOf(unitId);
-    const watched = yield* Ref.get(engineNow);
-    const engineSeen = { ...watched, recovering: (yield* enginePhase.current) !== "ready" };
+    const engineSeen = { recovering: (yield* enginePhase.current) !== "ready" };
     const plan = Decisions.decide(read.rows, seen, engineSeen, memory, clock);
     // No container has the name, or a different one than recorded: the record follows the name.
     const moved = (seen?.containerId ?? null) !== read.appliedContainerId;
@@ -287,7 +262,7 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
       // Only after the record commits: if it was refused, the next pass judges the same evidence
       // again.
       const planned = admits ? { ...plan.memory, admitted: true } : plan.memory;
-      memories.set(unitId, merged(memory, planned, memoryOf(unitId)));
+      memories.set(unitId, { ...planned, ...slotOf(memory, planned, memoryOf(unitId)) });
       if (plan.state !== null || plan.close !== null || plan.ready || plan.readyLate) {
         yield* wakeWaiting;
       }

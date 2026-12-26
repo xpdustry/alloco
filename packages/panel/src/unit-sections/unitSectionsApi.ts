@@ -8,20 +8,19 @@ import {
   Undeclared,
 } from "@alloco/contract";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpApi, HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { Command } from "effect/ui";
 
 import { lasting } from "../api/Mutations.ts";
 import { GetUnit, ListUnits } from "../api/queries.ts";
 import { CheckAccess, GetProject, ListShares } from "../api/sharedQueries.ts";
+import { followOperation } from "../files/fileOperationFollower.ts";
 import { Problem, problemOf, sentenceOf } from "../ui/problem.ts";
 
 class UnitSectionsApi extends HttpApi.make("alloco")
@@ -58,42 +57,6 @@ export const codedProblemOf = (error: unknown): CodedProblem => ({
 });
 
 export const isStale = ({ code }: CodedProblem) => code === "stale_revision";
-
-const isPassing = (error: unknown) => {
-  const { status } = problemOf(error);
-  return status === null || (status >= 502 && status <= 504);
-};
-
-const POLL = Duration.millis(250);
-const PATIENCE = Duration.minutes(1);
-
-const followOperation = Effect.fn("followOperation")(function* (operationId: Ids.OperationId) {
-  const { operations } = yield* UnitSectionsClient;
-  const { operation } = yield* operations.getOperation({ params: { operationId } }).pipe(
-    Effect.retry({
-      while: isPassing,
-      schedule: Schedule.exponential(POLL).pipe(Schedule.upTo({ duration: PATIENCE })),
-    }),
-    Effect.repeat({
-      until: ({ operation: { finishedAt, state } }) =>
-        finishedAt !== null || state === "needs_attention",
-      schedule: Schedule.spaced(POLL),
-    }),
-    Effect.mapError(codedProblemOf),
-  );
-  if (operation.state === "done") return;
-  return yield* Effect.fail(
-    operation.problem === null
-      ? {
-          title: operation.error ?? `The operation ended ${operation.state.replaceAll("_", " ")}.`,
-          detail: null,
-          requestId: null,
-          status: null,
-          code: null,
-        }
-      : codedProblemOf(operation.problem),
-  );
-});
 
 export const UnitRef = {
   unitId: Ids.UnitId,
@@ -141,35 +104,40 @@ export class SaveUnit extends Command.Service<SaveUnit>()("panel/SaveUnit", {
     Effect.gen(function* () {
       const client = yield* UnitSectionsClient;
       const { catalog, runtime } = client;
-      return Effect.fnUntraced(
-        function* ({ unitId, revision, patch, step }) {
-          const { values, ...rest } = patch;
-          const payload = {
-            ...rest,
-            revision,
-            ...(values === undefined
-              ? {}
-              : { values: Record.map(values, (value) => Redacted.value(value)) }),
-          };
-          const { operationId } = yield* catalog
-            .updateUnit({ params: { unitId }, payload })
-            .pipe(Effect.mapError(codedProblemOf));
-          if (operationId !== null) yield* followOperation(operationId);
-          if (step === "restart")
-            yield* runtime.restartUnit({ params: { unitId } }).pipe(
-              Effect.mapError((error) => {
-                const problem = codedProblemOf(error);
+      return Effect.fnUntraced(function* ({ unitId, revision, patch, step }) {
+        const { values, ...rest } = patch;
+        const payload = {
+          ...rest,
+          revision,
+          ...(values === undefined
+            ? {}
+            : { values: Record.map(values, (value) => Redacted.value(value)) }),
+        };
+        const { operationId } = yield* catalog
+          .updateUnit({ params: { unitId }, payload })
+          .pipe(Effect.mapError(codedProblemOf));
+        if (operationId !== null)
+          yield* followOperation(client, operationId).pipe(Effect.mapError(codedProblemOf));
+        if (step === "restart")
+          yield* runtime.restartUnit({ params: { unitId } }).pipe(
+            Effect.mapError((error) => {
+              const problem = codedProblemOf(error);
+              if (problem.unconfirmed === true)
                 return {
                   ...problem,
-                  title: "Saved, but the server did not restart",
-                  detail: sentenceOf(problem),
+                  title: "Saved, but the node did not say whether the server restarts",
+                  detail: "Check the server before you restart it again.",
                   code: RESTART_FAILED,
                 };
-              }),
-            );
-        },
-        Effect.provideService(UnitSectionsClient, client),
-      );
+              return {
+                ...problem,
+                title: "Saved, but the server did not restart",
+                detail: sentenceOf(problem),
+                code: RESTART_FAILED,
+              };
+            }),
+          );
+      });
     }),
   );
   static readonly layerLasting = lasting(SaveUnit, ({ name, step }) => ({

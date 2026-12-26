@@ -90,7 +90,6 @@ const viewsOf = (ref: Views) => {
       strays: unused,
       dispatch: unused,
       startsPending: unused,
-      oomSample: () => Effect.void,
       view: (unitId) =>
         Effect.map(SubscriptionRef.get(ref), (found) => Option.fromNullishOr(found.get(unitId))),
       views: SubscriptionRef.get(ref),

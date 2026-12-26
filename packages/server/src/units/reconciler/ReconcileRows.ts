@@ -24,6 +24,8 @@ import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as StartSettings from "../StartSettings.ts";
+import { RunEndUnread } from "../UnitErrors.ts";
+import { ENDED_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
 import type * as Supervision from "./Supervision.ts";
 
@@ -156,7 +158,11 @@ const ClosedRunRow = Schema.Struct({
   ),
 });
 
-const IntentRow = Schema.Struct({ container_id: Schema.String, reason: Schema.String });
+const IntentRow = Schema.Struct({
+  container_id: Schema.String,
+  reason: Schema.String,
+  recorded_at: Schema.Int,
+});
 
 export interface Read {
   readonly rows: Decisions.Rows;
@@ -367,7 +373,7 @@ export const read = Effect.fn("ReconcileRows.read")(function* (
     ORDER BY generation DESC LIMIT 1
   `.pipe(Rows.oneOption(ClosedRunRow));
   const intent = yield* sql`
-    SELECT container_id, reason FROM stop_intent WHERE unit_id = ${unitId} AND ended_at IS NULL
+    SELECT container_id, reason, recorded_at FROM stop_intent WHERE unit_id = ${unitId} AND ended_at IS NULL
     ORDER BY recorded_at DESC LIMIT 1
   `.pipe(Rows.oneOption(IntentRow));
   const holder = yield* Holds.holderOf(unitId);
@@ -405,6 +411,7 @@ export const read = Effect.fn("ReconcileRows.read")(function* (
         Option.map(intent, (found) => ({
           containerId: found.container_id,
           reason: found.reason,
+          at: found.recorded_at,
         })),
       ),
       held: holder !== null,
@@ -451,17 +458,12 @@ const endStopIntents = (unitId: Ids.UnitId, at: number) =>
   );
 
 /**
- * Opens a run row keyed by `(container, StartedAt)`, closing any other open run as unseen.
- * Idempotent if a row for the same start is already open.
+ * Opens a run row keyed by `(container, StartedAt)`. Idempotent if a row for the same start is
+ * already open. The run before it is closed by then: see `requireEndRead`.
  */
 export const openRun = Effect.fn("ReconcileRows.openRun")(function* (run: Opening, at: number) {
   const sql = yield* WriteSql;
   const started = run.engineStartedAt.toString();
-  yield* sql`
-    UPDATE run SET exited_at = max(started_at, ${at}), cause = 'unknown'
-    WHERE unit_id = ${run.unitId} AND exited_at IS NULL
-      AND NOT (container_id = ${run.containerId} AND engine_started_at = ${started})
-  `;
   yield* sql`
     INSERT INTO run
       (id, unit_id, container_id, generation, started_at, engine_started_at, exited_at,
@@ -523,6 +525,18 @@ export const extendReadiness = Effect.fn("ReconcileRows.extendReadiness")(functi
   return [];
 });
 
+/**
+ * Every start asks this before it replaces or starts a container that does not run: either one
+ * drops the ended task, and with it how the run ended.
+ */
+export const requireEndRead = (unitId: Ids.UnitId) =>
+  ReadSql.use((sql) =>
+    Effect.flatMap(
+      sql`SELECT 1 FROM run WHERE unit_id = ${unitId} AND exited_at IS NULL`.values,
+      (rows) => (rows.length === 0 ? Effect.void : Effect.fail(RunEndUnread.make({ unitId }))),
+    ),
+  );
+
 /** Whether `runId` is still the unfinished run of `containerId`. */
 export const isOpenRun = (runId: Ids.RunId, containerId: string | null) =>
   ReadSql.use((sql) =>
@@ -539,7 +553,7 @@ const closeRun = (close: Decisions.Closing, span: RunSpan | null) =>
   WriteSql.use((sql) =>
     sql`
       UPDATE run SET exited_at = ${close.exitedAt}, exit_code = ${close.exitCode},
-        oom_killed = ${close.cause === "after OOM" ? 1 : 0}, cause = ${close.cause},
+        oom_killed = ${close.oomKilled ? 1 : 0}, cause = ${close.cause},
         first_seq = coalesce(first_seq, ${span?.firstSeq ?? null}),
         last_seq = CASE WHEN ${span?.lastSeq ?? null} IS NULL THEN last_seq
           ELSE max(coalesce(last_seq, 0), ${span?.lastSeq ?? null}) END
@@ -768,14 +782,12 @@ const notesOf = ({ plan, read }: Recording) =>
     plan.state?.state === "halted" && read.rows.state !== "halted"
       ? [{ verb: "unit.halted", detail: { crashes: plan.memory.crashes.length } }]
       : [],
-    plan.row === "restartedOutside" ? [{ verb: "unit.restarted.outside", detail: {} }] : [],
     plan.waitedOutFor.length > 0
       ? [{ verb: "unit.start.waitTimedOut", detail: { dependencies: plan.waitedOutFor.length } }]
       : [],
     plan.readyLate
       ? [{ verb: "unit.ready.timedOut", detail: { waitedMs: read.rows.readiness.timeoutMs } }]
       : [],
-    plan.row === "stoppedOutside" ? [{ verb: "unit.stopped.outside", detail: {} }] : [],
     plan.drift && plan.action._tag === "stop"
       ? [{ verb: "unit.stopped.drift", detail: { containerId: plan.action.containerId } }]
       : [],
@@ -822,9 +834,12 @@ export const record = Effect.fn("ReconcileRows.record")(function* (recording: Re
     // Readers showed it unknown since boot: confirmed, it reads as its state again.
     events.push(stateEvent({ unitId, state: before.rows.state, cause: before.rows.cause, at }));
   }
-  if (plan.wanted !== null) yield* setWanted(unitId, plan.wanted, at);
   if (plan.closeIntent) yield* endStopIntents(unitId, at);
   const open = before.rows.openRun;
+  if (plan.action._tag === "stop" && before.rows.intent === null && open !== null) {
+    const { containerId } = plan.action;
+    yield* recordStopIntent(unitId, { containerId, reason: ENDED_CAUSE["planned stop"], at });
+  }
   if (open !== null && plan.close === null && (plan.ready || plan.probe !== null)) {
     events.push(...(yield* recordReadiness(unitId, open.runId, plan, at)));
   }

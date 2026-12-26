@@ -22,10 +22,9 @@ import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts"
 import { CheckSystemUpdate, StartSystemUpdate } from "./nodeCommands.ts";
 import {
   FollowedUpdate,
-  isSettled,
-  lostTrack,
+  isEnded,
+  isUnderWay,
   offeredRelease,
-  showsFollowed,
   UpdateProgress,
 } from "./updateProgress.ts";
 
@@ -221,7 +220,7 @@ export const SystemUpdatesSection = Html.component({
       query: FollowSystemUpdate,
       args: ({ model }) => model.followed ?? undefined,
       onChange: (result) =>
-        isSettled(retainedQueryValue(result)) ? Message.SettledUpdate() : undefined,
+        isEnded(retainedQueryValue(result)) ? Message.SettledUpdate() : undefined,
     },
   },
 }).make({
@@ -277,10 +276,7 @@ export const SystemUpdatesSection = Html.component({
     const gate = gateOf(gates, UPDATE);
     const status = retainedQueryValue(update);
     const progress = retainedQueryValue(following);
-    const busy =
-      (followed !== null && !isSettled(progress)) ||
-      status?.inProgress === true ||
-      lostTrack(followed, progress, status);
+    const busy = (followed !== null && isUnderWay(progress)) || status?.inProgress === true;
     const offered = status === null || busy ? null : offeredRelease(status);
     const running = status?.version ?? "";
     const target = release?.version ?? "";
@@ -356,7 +352,8 @@ export const SystemUpdatesSection = Html.component({
                           title: "Updating from the panel is off",
                           children: [read.unsupportedReason],
                         }),
-                    followed !== null && showsFollowed(followed, progress, read)
+                    followed !== null &&
+                    (!isEnded(progress) || read.record?.updateId === followed.updateId)
                       ? Followed(
                           h,
                           progress ??

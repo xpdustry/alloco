@@ -41,12 +41,24 @@ export const undoTaskNotice = (title: string, id: string) => ({
   toast: { ...notice("success", title).toast, id: `${UNDO_TASK}${id}` },
 });
 
-export const failureNotice = (title: string, problem: Problem) =>
-  notice(
+/** `title` says what could not be done, as "Could not save paper". */
+export const failureNotice = (title: string, problem: Problem) => {
+  if (problem.unconfirmed === true) {
+    const asked = title.replace(/^Could not (.+)$/u, "You asked to $1.");
+    const said = asked === title ? [] : [asked];
+    const { toast, _tag } = notice(
+      "info",
+      problem.title,
+      [...said, explanationOf(problem) ?? ""].join(" "),
+    );
+    return { _tag, toast: { ...toast, id: `unconfirmed:${title}`, priority: "high" as const } };
+  }
+  return notice(
     "danger",
     title,
     title === problem.title ? (explanationOf(problem) ?? undefined) : sentenceOf(problem),
   );
+};
 
 /** Posts notices for the `Toaster`, which loads with the shell. They wait here until it reads them. */
 export class Notices extends Context.Service<

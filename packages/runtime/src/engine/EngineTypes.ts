@@ -33,8 +33,6 @@ export interface EngineInfo {
   readonly forwardingRefused: ReadonlyArray<"IPv4" | "IPv6">;
   readonly ncpu: number;
   readonly memTotalBytes: number;
-  /** When the host booted (ISO 8601). Containers outlive a restart of containerd, but no reboot. */
-  readonly bootedAt: string;
 }
 
 export interface EngineEvent {
@@ -72,7 +70,10 @@ export interface ContainerInspect {
     readonly oomKilled: boolean;
     readonly exitCode: number;
     readonly startedAt: string | null;
+    /** `null` while it runs, and when the engine no longer knows how it ended. */
     readonly finishedAt: string | null;
+    /** The host rebooted since it started, so nothing knows how it ended. */
+    readonly rebooted: boolean;
     readonly pid: number;
     /** `starting`, `healthy` or `unhealthy`; `null` for an image without a `HEALTHCHECK`. */
     readonly health: string | null;
