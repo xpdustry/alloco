@@ -217,8 +217,16 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: run ownership", (it) =>
             );
 
           yield* Lab.eventually(runsNow(killed.id, 1));
-          yield* Effect.flatMap(serverOf(killed.id), Lab.kill);
+          const container = yield* serverOf(killed.id);
+          yield* Lab.kill(container);
           const killedBy = yield* Clock.currentTimeMillis;
+          yield* Lab.eventually(
+            Effect.flatMap(Lab.runs(container), (runs) =>
+              runs ? NotYet.make({ detail: "still running" }) : Effect.void,
+            ),
+          );
+          // An operation starts it before any pass has seen that it ended.
+          yield* TestLifecycle.startNow(killed.id);
           yield* TestNode.powered(scene, stopped.id, "stop");
           yield* TestNode.powered(scene, stopped.id, "start");
           yield* TestNode.powered(scene, stopped.id, "restart");
