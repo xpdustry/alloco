@@ -322,7 +322,7 @@ export const CopyValue = Html.component({
                   .children(
                     isPartial
                       ? h.span
-                          .class("line-clamp-6 font-mono whitespace-pre-wrap")
+                          .class("line-clamp-6 font-mono wrap-anywhere whitespace-pre-wrap")
                           .children(tips ? text : "")
                       : null,
                     note === null ? null : h.span.class("text-muted-foreground").children(note),

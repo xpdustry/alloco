@@ -87,3 +87,29 @@ test("rebuilds the build a server runs and links to the builds @mobile", async (
   await expect(page).toHaveURL(/\/projects\/[^/]+\/builds/u);
   await expect(link).toHaveCount(0);
 });
+
+test("keeps a long copied value's tooltip, and the page, inside the screen @mobile @firefox", async ({
+  page,
+  node,
+}) => {
+  const { path } = await node.unit("survival-eu");
+  await page.goto(path);
+  const digest = page.getByRole("button", { name: "Copy image digest" });
+  const tip = page.locator('[style*="--transform-origin"] > [data-open]');
+  await expect(digest).toBeVisible();
+  await page.keyboard.press("Shift");
+  await digest.focus();
+  await expect(tip).toBeVisible();
+  const spill = await tip.evaluate((popup) => {
+    const { right } = popup.getBoundingClientRect();
+    return Math.max(
+      ...[...popup.querySelectorAll("*")].map((each) => each.getBoundingClientRect().right - right),
+    );
+  });
+  expect(spill).toBeLessThanOrEqual(0.5);
+  const width = await page.evaluate(() => ({
+    wide: document.documentElement.scrollWidth,
+    screen: document.documentElement.clientWidth,
+  }));
+  expect(width.wide).toBeLessThanOrEqual(width.screen);
+});
