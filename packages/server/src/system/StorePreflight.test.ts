@@ -111,6 +111,11 @@ describe("store preflight", () => {
           Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: damaged }),
         );
         assert.strictEqual(restore._tag, "RecoveryRefused");
+        assert.include(restore.message, "fix: ");
+        if (code === "schema-older") {
+          const release = `install alloco ${UPGRADE_FLOOR.release}, restore this backup with it`;
+          assert.include(restore.message, release);
+        }
         const after = yield* sha256Of(live);
         assert.strictEqual(after, before);
         const vetted = yield* Preflight.vet({

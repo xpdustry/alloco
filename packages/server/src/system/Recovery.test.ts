@@ -19,7 +19,7 @@ import * as IdCounter from "#store/IdCounter.ts";
 import * as OfflineStore from "#store/OfflineStore.ts";
 import * as Preflight from "#store/Preflight.ts";
 import { ReadSql } from "#store/ReadSql.ts";
-import { UPGRADE_FLOOR } from "#store/Schema.ts";
+import { LATEST_MIGRATION, UPGRADE_FLOOR } from "#store/Schema.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -704,31 +704,34 @@ describe("recover restore-db", () => {
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
-  it.effect("migrates the restored copy before writing to it, changing nothing if it cannot", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { dataDir, backupsDir, backupId } = yield* seeded;
-      // Its migrations past the floor unrecorded, the backup reads as older than this alloco:
-      // the first of them runs again.
-      const older = `${backupsDir}/older.db`;
-      yield* fs.copyFile(`${backupsDir}/${backupId}.db`, older);
-      yield* OfflineStore.transact(
-        older,
-        WriteSql.use(
-          (sql) =>
-            sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${UPGRADE_FLOOR.schema}`,
-        ),
-      );
-      const inspected = yield* Preflight.vet({ file: older, depth: "quick" });
-      assert.strictEqual(inspected.inspection?.schemaVersion, UPGRADE_FLOOR.schema);
-      const before = yield* sha256Of(`${dataDir}/alloco.db`);
-      const failed = yield* Effect.flip(
-        Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: older }),
-      );
-      assert.include(failed.message, "offline.migrate");
-      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
-      yield* yields(fs.exists(`${dataDir}/${Preflight.STAGED}`), false);
-    }).pipe(Effect.scoped, Effect.provide(platform)),
+  // Only a migration past the floor leaves a backup older than this alloco that it still accepts.
+  it.effect.skipIf(LATEST_MIGRATION === UPGRADE_FLOOR.schema)(
+    "migrates the restored copy before writing to it, changing nothing if it cannot",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { dataDir, backupsDir, backupId } = yield* seeded;
+        // Its migrations past the floor unrecorded, the backup reads as older than this alloco:
+        // the first of them runs again.
+        const older = `${backupsDir}/older.db`;
+        yield* fs.copyFile(`${backupsDir}/${backupId}.db`, older);
+        yield* OfflineStore.transact(
+          older,
+          WriteSql.use(
+            (sql) =>
+              sql`DELETE FROM effect_sql_migrations WHERE migration_id > ${UPGRADE_FLOOR.schema}`,
+          ),
+        );
+        const inspected = yield* Preflight.vet({ file: older, depth: "quick" });
+        assert.strictEqual(inspected.inspection?.schemaVersion, UPGRADE_FLOOR.schema);
+        const before = yield* sha256Of(`${dataDir}/alloco.db`);
+        const failed = yield* Effect.flip(
+          Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: older }),
+        );
+        assert.include(failed.message, "offline.migrate");
+        yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
+        yield* yields(fs.exists(`${dataDir}/${Preflight.STAGED}`), false);
+      }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
   it.effect("brings back what the backup knew, unless asked to revoke every credential", () =>

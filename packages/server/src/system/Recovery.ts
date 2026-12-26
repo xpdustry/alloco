@@ -247,6 +247,8 @@ const locate = Effect.fn("Recovery.locate")(function* (backupsDir: string, backu
   return { file, manifest };
 });
 
+const OLD_BACKUP = `install alloco ${StoreSchema.UPGRADE_FLOOR.release}, restore this backup with it and start it once. Then update to this version`;
+
 const vet = Effect.fn("Recovery.vet")(function* (
   staged: string,
   keyFile: string,
@@ -263,7 +265,10 @@ const vet = Effect.fn("Recovery.vet")(function* (
     return yield* refuse(
       [
         "the backup cannot be restored:",
-        ...problems.map((problem) => `- ${problem.what.replace(/^the database/u, "the backup")}`),
+        ...problems.map(
+          ({ code, what, fix }) =>
+            `- ${what.replace(/^the database/u, "the backup")}\n  fix: ${code === "schema-older" ? OLD_BACKUP : fix}`,
+        ),
       ].join("\n"),
     );
   }

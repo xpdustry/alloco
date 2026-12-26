@@ -3,7 +3,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
-/** The schema as v2026.12.12 left it, the oldest an upgrade starts from: only a new database runs this. */
+/** The schema as v2026.12.13 left it, the oldest an upgrade starts from: only a new database runs this. */
 const statements: ReadonlyArray<string> = [
   `CREATE TABLE installation (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -26,7 +26,8 @@ const statements: ReadonlyArray<string> = [
      CHECK (node_settings_json IS NULL OR json_valid(node_settings_json)), node_settings_revision INTEGER NOT NULL DEFAULT 1
      CHECK (node_settings_revision >= 1), otlp_headers_secret_version_id TEXT
      REFERENCES secret_version (id), node_applied_json TEXT
-     CHECK (node_applied_json IS NULL OR json_valid(node_applied_json))) STRICT`,
+     CHECK (node_applied_json IS NULL OR json_valid(node_applied_json)), master_key_backed_up_at INTEGER, offsite_backups_json TEXT
+   CHECK (offsite_backups_json IS NULL OR json_valid(offsite_backups_json))) STRICT`,
   `CREATE TABLE bootstrap_token (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       code_hash TEXT NOT NULL,
@@ -100,7 +101,7 @@ const statements: ReadonlyArray<string> = [
       revoked_at INTEGER,
       parent_token_id TEXT REFERENCES token (id)
     , follows_owner INTEGER NOT NULL DEFAULT 0
-       CHECK (follows_owner IN (0, 1))) STRICT`,
+       CHECK (follows_owner IN (0, 1)), expiry_warned_for INTEGER, expiry_lapsed_for INTEGER) STRICT`,
   `CREATE TABLE project (
       id TEXT PRIMARY KEY CHECK (id GLOB 'prj_*'),
       organisation_id TEXT NOT NULL REFERENCES organisation (id),
@@ -285,7 +286,8 @@ const statements: ReadonlyArray<string> = [
       revision INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      deleted_at INTEGER,
+      deleted_at INTEGER, backups_not_needed INTEGER NOT NULL DEFAULT 0
+      CHECK (backups_not_needed = 0 OR (backups_not_needed = 1 AND backup_policy_id IS NULL)),
       CHECK ((owner_uid IS NULL) = (owner_gid IS NULL))
     ) STRICT`,
   `CREATE TABLE volume_allocation (
@@ -548,28 +550,28 @@ const statements: ReadonlyArray<string> = [
       organisation_id TEXT NOT NULL REFERENCES organisation (id),
       verified_at INTEGER NOT NULL
     ) STRICT`,
-  `CREATE TABLE alert (
-      id TEXT PRIMARY KEY CHECK (id GLOB 'alr_*'),
-      kind TEXT NOT NULL,
-      severity TEXT NOT NULL CHECK (severity IN ('warning', 'critical')),
-      scope TEXT NOT NULL CHECK (
-        scope = 'node' OR scope GLOB 'org:org_*' OR scope GLOB 'project:prj_*'
-          OR scope GLOB 'unit:unt_*'
-      ),
-      -- What the condition is about: with kind, what one open alert stands for.
-      subject TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      detail_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail_json)),
-      -- Other units the condition is about, by id: each reader is shown the names of those they may
-      -- see as they read it, so no name from another scope is ever stored.
-      related_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(related_json)),
-      occurrences INTEGER NOT NULL DEFAULT 1 CHECK (occurrences >= 1),
-      raised_at INTEGER NOT NULL,
-      last_raised_at INTEGER NOT NULL,
-      acknowledged_at INTEGER,
-      acknowledged_by TEXT,
-      resolved_at INTEGER
-    ) STRICT`,
+  `CREATE TABLE "alert" (
+    id TEXT PRIMARY KEY CHECK (id GLOB 'alr_*'),
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL CHECK (severity IN ('warning', 'critical')),
+    scope TEXT NOT NULL CHECK (
+      scope = 'node' OR scope GLOB 'org:org_*' OR scope GLOB 'project:prj_*'
+        OR scope GLOB 'unit:unt_*' OR scope GLOB 'person:per_*'
+    ),
+    -- What the condition is about: with kind, what one open alert stands for.
+    subject TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    detail_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail_json)),
+    -- Other units the condition is about, by id: each reader is shown the names of those they may
+    -- see as they read it, so no name from another scope is ever stored.
+    related_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(related_json)),
+    occurrences INTEGER NOT NULL DEFAULT 1 CHECK (occurrences >= 1),
+    raised_at INTEGER NOT NULL,
+    last_raised_at INTEGER NOT NULL,
+    acknowledged_at INTEGER,
+    acknowledged_by TEXT,
+    resolved_at INTEGER
+  ) STRICT`,
   `CREATE TABLE build_arg (
       build_id TEXT NOT NULL REFERENCES build (id) ON DELETE CASCADE,
       name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 128
@@ -799,34 +801,36 @@ const statements: ReadonlyArray<string> = [
   `CREATE INDEX token_grant_token ON token_grant (token_id)`,
   `CREATE INDEX token_grant_role ON token_grant (role_id)`,
   `CREATE VIEW active_secret_ref (id) AS
-    SELECT id FROM (
-      SELECT secret_version_id AS id FROM variable
-      UNION ALL
-      SELECT credential_secret_version_id FROM integration
-      UNION ALL
-      SELECT docker_hub_secret_version_id FROM installation
-      UNION ALL
-      SELECT otlp_headers_secret_version_id FROM installation
-      UNION ALL
-      SELECT json_extract(node_applied_json, '$.otlpHeaders') FROM installation
-      UNION ALL
-      SELECT secret_version_id FROM build_arg
-      UNION ALL
-      SELECT ref.value FROM operation, json_tree(operation.input_json) AS ref
-      WHERE ref.type = 'text' AND operation.finished_at IS NULL
-      UNION ALL
-      SELECT ref.value FROM operation_step AS step
-        JOIN operation ON operation.id = step.operation_id,
-        json_tree(step.checkpoint_json) AS ref
-      WHERE ref.type = 'text' AND operation.finished_at IS NULL
-      UNION ALL
-      SELECT ref.value FROM effective_spec
-        JOIN unit ON unit.deleted_at IS NULL
-          AND effective_spec.id IN (unit.desired_spec_id, unit.applied_spec_id),
-        json_tree(effective_spec.spec_json) AS ref
-      WHERE ref.type = 'text'
-    )
-    WHERE id GLOB 'scv_*'`,
+   SELECT id FROM (
+     SELECT secret_version_id AS id FROM variable
+     UNION ALL
+     SELECT credential_secret_version_id FROM integration
+     UNION ALL
+     SELECT docker_hub_secret_version_id FROM installation
+     UNION ALL
+     SELECT otlp_headers_secret_version_id FROM installation
+     UNION ALL
+     SELECT json_extract(node_applied_json, '$.otlpHeaders') FROM installation
+     UNION ALL
+     SELECT json_extract(node_settings_json, '$.systemBackupS3.secret') FROM installation
+     UNION ALL
+     SELECT secret_version_id FROM build_arg
+     UNION ALL
+     SELECT ref.value FROM operation, json_tree(operation.input_json) AS ref
+     WHERE ref.type = 'text' AND operation.finished_at IS NULL
+     UNION ALL
+     SELECT ref.value FROM operation_step AS step
+       JOIN operation ON operation.id = step.operation_id,
+       json_tree(step.checkpoint_json) AS ref
+     WHERE ref.type = 'text' AND operation.finished_at IS NULL
+     UNION ALL
+     SELECT ref.value FROM effective_spec
+       JOIN unit ON unit.deleted_at IS NULL
+         AND effective_spec.id IN (unit.desired_spec_id, unit.applied_spec_id),
+       json_tree(effective_spec.spec_json) AS ref
+     WHERE ref.type = 'text'
+   )
+   WHERE id GLOB 'scv_*'`,
   `CREATE TRIGGER port_range_no_overlap BEFORE INSERT ON port_range
     WHEN NEW.released_at IS NULL AND EXISTS (
       SELECT 1 FROM port_range
@@ -1079,6 +1083,12 @@ const statements: ReadonlyArray<string> = [
     BEGIN SELECT RAISE (ABORT, 'history_entry rows are immutable'); END`,
   `CREATE TRIGGER recipe_revision_rewrite_immutable BEFORE UPDATE ON recipe_revision_rewrite
     BEGIN SELECT RAISE (ABORT, 'recipe_revision_rewrite rows are immutable'); END`,
+  `CREATE TRIGGER token_retire_alerts AFTER UPDATE OF revoked_at ON token
+   WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+   BEGIN
+     UPDATE alert SET resolved_at = NEW.revoked_at
+     WHERE resolved_at IS NULL AND subject = 'token:' || NEW.id;
+   END`,
 ];
 
 export const migration = Effect.gen(function* () {
@@ -1098,18 +1108,20 @@ export const migration = Effect.gen(function* () {
     INSERT INTO role (id, organisation_id, name, permissions_json, created_at, updated_at)
     VALUES
     ('rol_00000000000000000000000001', NULL, 'Owner',
-      '["console.read","console.send","console.exec","power.control","power.update","files.read","files.write","backups.manage","volumes.manage","volumes.delete","settings.read","settings.write","secrets.manage","org.manage","servers.create","servers.custom","servers.delete","projects.manage","network.manage","network.forward","members.read","members.manage","roles.manage","shares.manage"]', ${now}, ${now}),
+      '["console.read","console.send","console.exec","power.control","power.update","files.read","files.write","backups.manage","volumes.manage","volumes.delete","settings.read","settings.write","secrets.manage","org.manage","servers.create","servers.custom","servers.resize","servers.delete","projects.manage","network.manage","network.forward","members.read","members.manage","roles.manage","shares.manage"]', ${now}, ${now}),
     ('rol_00000000000000000000000002', NULL, 'Operator',
       '["console.read","console.send","power.control","power.update","files.read","files.write","settings.read","members.read"]', ${now}, ${now}),
     ('rol_00000000000000000000000003', NULL, 'Viewer',
       '["console.read","files.read","settings.read","members.read"]', ${now}, ${now}),
     ('rol_00000000000000000000000004', NULL, 'Host',
-      '["console.read","console.send","console.exec","power.control","power.update","files.read","files.write","backups.manage","volumes.manage","volumes.delete","settings.read","settings.write","secrets.manage","servers.create","servers.delete","network.manage","network.forward","members.read"]', ${now}, ${now}),
+      '["console.read","console.send","console.exec","power.control","power.update","files.read","files.write","backups.manage","volumes.manage","volumes.delete","settings.read","settings.write","secrets.manage","servers.create","servers.resize","servers.delete","network.manage","network.forward","members.read"]', ${now}, ${now}),
     ('rol_00000000000000000000000005', NULL, 'Node Admin',
-      '["console.read","console.send","console.exec","power.control","power.update","files.read","files.write","backups.manage","volumes.manage","volumes.delete","settings.read","settings.write","secrets.manage","org.manage","servers.create","servers.custom","servers.delete","projects.manage","network.manage","network.forward","members.read","members.manage","roles.manage","shares.manage","node.read","node.orgs","node.orgs.delete","node.recipes","node.settings","people.manage","people.impersonate","node.access"]', ${now}, ${now}),
+      '["console.read","console.send","console.exec","power.control","power.update","files.read","files.write","backups.manage","volumes.manage","volumes.delete","settings.read","settings.write","secrets.manage","org.manage","servers.create","servers.custom","servers.resize","servers.delete","projects.manage","network.manage","network.forward","members.read","members.manage","roles.manage","shares.manage","node.read","node.orgs","node.orgs.delete","node.recipes","node.settings","people.manage","people.impersonate","node.access"]', ${now}, ${now}),
     ('rol_00000000000000000000000006', NULL, 'Node Operator',
       '["node.read","node.orgs","node.recipes"]', ${now}, ${now}),
     ('rol_00000000000000000000000007', NULL, 'Node Viewer',
-      '["node.read"]', ${now}, ${now})
+      '["node.read"]', ${now}, ${now}),
+    ('rol_00000000000000000000000008', NULL, 'Maintainer',
+      '["console.read","console.send","power.control","power.update","files.read","files.write","backups.manage","settings.read","settings.write","secrets.manage","network.forward","members.read","members.manage"]', ${now}, ${now})
   `;
 });

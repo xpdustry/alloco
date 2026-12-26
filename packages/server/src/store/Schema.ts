@@ -10,14 +10,7 @@
  */
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 
-import * as Migration0030 from "./migrations/0030_baseline.ts";
-import * as Migration0031 from "./migrations/0031_maintainer_role.ts";
-import * as Migration0032 from "./migrations/0032_personal_alerts.ts";
-import * as Migration0033 from "./migrations/0033_servers_resize.ts";
-import * as Migration0034 from "./migrations/0034_unshared_start_order.ts";
-import * as Migration0035 from "./migrations/0035_applied_config_json.ts";
-import * as Migration0036 from "./migrations/0036_backups_not_needed.ts";
-import * as Migration0037 from "./migrations/0037_offsite_system_backups.ts";
+import * as Migration0037 from "./migrations/0037_baseline.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -31,14 +24,7 @@ export const connectionPragmas = [
 ] as const;
 
 const MIGRATIONS = {
-  "0030_baseline": Migration0030.migration,
-  "0031_maintainer_role": Migration0031.migration,
-  "0032_personal_alerts": Migration0032.migration,
-  "0033_servers_resize": Migration0033.migration,
-  "0034_unshared_start_order": Migration0034.migration,
-  "0035_applied_config_json": Migration0035.migration,
-  "0036_backups_not_needed": Migration0036.migration,
-  "0037_offsite_system_backups": Migration0037.migration,
+  "0037_baseline": Migration0037.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);
@@ -59,4 +45,4 @@ export const LATEST_MIGRATION = Math.max(
  * are no longer tested, so preflight refuses them. At a release, raise both to the release every
  * node already runs, normally the one before it, and fold the migrations up to it into the baseline.
  */
-export const UPGRADE_FLOOR = { schema: 30, release: "v2026.12.12" } as const;
+export const UPGRADE_FLOOR = { schema: 37, release: "v2026.12.13" } as const;
