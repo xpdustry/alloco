@@ -1,13 +1,15 @@
 import "./styles.css";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { BrowserHost } from "effect/ui/html";
+import * as Scheduler from "effect/Scheduler";
+import { BrowserHost, HtmlScheduler } from "effect/ui/html";
 
 import { layerFetch } from "./api/viewAs.ts";
 import { App } from "./App.ts";
 import { keepExtensionsUsable } from "./browser/extensionLayers.ts";
 import { InstallApp, watchInstall } from "./browser/installApp.ts";
 import { PageBuild, readPageBuild } from "./browser/pageBuild.ts";
+import { promptly } from "./browser/promptScheduler.ts";
 import { watchReveals } from "./browser/reveal.ts";
 import { browserRouter, Navigation } from "./navigation/Navigation.ts";
 import { SidebarKeys } from "./shell/SidebarKeys.ts";
@@ -35,6 +37,7 @@ const BrowserLive = Layer.mergeAll(
   unsavedLayer,
   Layer.succeed(InstallApp, watchInstall()),
   Layer.succeed(PageBuild, readPageBuild()),
+  Layer.succeed(Scheduler.Scheduler, promptly(HtmlScheduler.make())),
 );
 
 BrowserHost.mount(
