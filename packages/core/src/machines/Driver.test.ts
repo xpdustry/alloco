@@ -32,23 +32,21 @@ const Counter = Machine.define({
 
 const waitHere = { stay: "not yet" } as const;
 
-/** A start that takes long, and a stop that must not wait for it. */
+const poll = Machine.question("poll", { Seen: {} }, { again: "1 minute" });
+
+/** A start and a stop that ask the same question. */
 const Starter = Machine.define({
   id: "Starter",
   initial: "Starting",
   signals: { Stop: {} },
   states: {
-    Starting: {
-      about: "it starts",
-      data: {},
-      asks: Machine.question("start", { Yes: {} }, { within: "10 seconds", again: "1 minute" }),
-    },
-    Stopping: { about: "it stops", data: {}, asks: Machine.question("stop", { Stopped: {} }) },
+    Starting: { about: "it starts", data: {}, asks: poll },
+    Stopping: { about: "it stops", data: {}, asks: poll },
     Done: { about: "it has stopped", data: {}, final: true },
   },
   on: {
-    Starting: { Stop: { to: "Stopping" }, Yes: waitHere, Unknown: waitHere },
-    Stopping: { Stop: waitHere, Stopped: { to: "Done" }, Unknown: waitHere },
+    Starting: { Stop: { to: "Stopping" }, Seen: waitHere, Unknown: waitHere },
+    Stopping: { Stop: waitHere, Seen: { to: "Done" }, Unknown: waitHere },
     Done: { Stop: waitHere },
   },
 });
@@ -487,40 +485,29 @@ describe("Driver", () => {
     }),
   );
 
-  it.effect("acts on a signal at once, while a question is out and its next look is far", () =>
+  it.effect("paces a state that asks again, not another state with the same question", () =>
     Effect.gen(function* () {
       const disk = memory();
-      const stops: Array<number> = [];
+      const seen = () => Effect.succeed({ _tag: "Seen" as const });
       const driver = yield* Driver.make(Starter, {
         store: disk.store,
         holder: 1,
-        work: {
-          Starting: () => Effect.never,
-          Stopping: () =>
-            Effect.map(Clock.currentTimeMillis, (at) => {
-              stops.push(at);
-              return { _tag: "Stopped" as const };
-            }),
-        },
+        work: { Starting: seen, Stopping: seen },
       });
       yield* driver.start(ID, {});
-      const running = yield* Effect.forkChild(driver.run(ID));
-      yield* TestClock.adjust("1 second");
+      const stayed = yield* driver.step(ID);
+      const early = yield* driver.step(ID);
+      assert.deepStrictEqual([stayed._tag, early._tag], ["Stayed", "Early"]);
       yield* driver.send(ID, { _tag: "Stop" });
-      const ended = yield* Fiber.join(running);
-      assert.deepStrictEqual([ended._tag, stops], ["Done", [1000]]);
-
-      // The same while it rests between two looks.
-      yield* driver.start("back", {});
-      const resting = yield* Effect.forkChild(driver.run("back"));
-      yield* TestClock.adjust("15 seconds");
-      yield* driver.send("back", { _tag: "Stop" });
-      yield* Fiber.join(resting);
-      assert.deepStrictEqual(stops, [1000, 16_000]);
+      const stopped = yield* driver.step(ID);
+      assert.deepStrictEqual(
+        [stopped._tag, "state" in stopped && stopped.state._tag],
+        ["Moved", "Done"],
+      );
     }),
   );
 
-  it.effect("waits for a signal without ending, and paces every look at one question", () =>
+  it.effect("runs until a person has to act, resting between two looks of one state", () =>
     Effect.gen(function* () {
       const looks: Array<number> = [];
       const answers = [shut(), shut(), shut()];
@@ -531,32 +518,51 @@ describe("Driver", () => {
         }),
       );
       yield* driver.start(ID, first);
-      const moved = yield* driver.step(ID);
-      assert.strictEqual(moved._tag, "Moved");
-      // The move led back to the state that asks the same question: it is not asked at once.
-      const early = yield* driver.step(ID);
-      assert.deepStrictEqual([early._tag, "until" in early && early.until], ["Early", 1000]);
-
-      const running = yield* Effect.forkChild(driver.run(ID));
+      const running = yield* Effect.forkChild(driver.runUntilBlocked(ID));
       yield* TestClock.adjust("1 minute");
+      const blocked = yield* Fiber.join(running);
+      assert.deepStrictEqual(blocked, {
+        _tag: "Waiting",
+        state: { _tag: "Waiting", why: "shut by the wind" },
+        waits: "a person",
+      });
       assert.deepStrictEqual(looks, [0, 1000, 2000]);
-      assert.isUndefined(running.pollUnsafe());
       yield* driver.send(ID, { _tag: "Knock", times: 3 });
-      const ended = yield* Fiber.join(running);
-      assert.deepStrictEqual(ended, { _tag: "Opened", tries: 2 });
+      const ended = yield* driver.runUntilBlocked(ID);
+      assert.deepStrictEqual(ended, { _tag: "Final", state: { _tag: "Opened", tries: 2 } });
     }),
   );
 
-  it.effect("does not lose a signal that lands just as it finds the machine waiting", () =>
+  it.effect("reads the time after it took the record: a deadline that passed is Deadline", () =>
     Effect.gen(function* () {
-      const { driver, disk } = yield* latch(open);
-      disk.rows.set(ID, foreign(0, { _tag: "Waiting", why: "shut by the wind" }));
-      // The step reads `Waiting`, and the knock is stored before that read comes back.
-      disk.seen.push(driver.send(ID, { _tag: "Knock", times: 3 }));
-      const running = yield* Effect.forkChild(driver.run(ID));
-      const ended = yield* Fiber.join(running);
-      assert.deepStrictEqual(ended, { _tag: "Opened", tries: 2 });
+      const { driver, disk, tickets } = yield* latch(open);
+      disk.rows.set(ID, foreign(0, { _tag: "Trying", tries: 0, until: 1000 }));
+      // Taking the record is a write, and this one is slow.
+      disk.after.push(Effect.sleep("2500 millis"));
+      const stepping = yield* Effect.forkChild(driver.step(ID));
+      yield* TestClock.adjust("3 seconds");
+      const moved = yield* Fiber.join(stepping);
+      assert.deepStrictEqual(["event" in moved && moved.event, tickets], ["Deadline", []]);
     }),
+  );
+
+  it.effect(
+    "does not take back a record another driver took, also after a start without answer",
+    () =>
+      Effect.gen(function* () {
+        const disk = memory();
+        const one = yield* latch(() => Effect.fail("not yet"), 1, disk);
+        const other = yield* latch(() => Effect.fail("not yet"), 1, disk);
+        // The first write lands, and neither its answer nor the read after it comes back.
+        disk.fail.push("lost", "read");
+        yield* stops(one.driver.start(ID, first), "store");
+        yield* one.driver.start(ID, first);
+        yield* one.driver.step(ID);
+        yield* other.driver.step(ID);
+        yield* rested;
+        yield* stops(one.driver.step(ID), "superseded");
+        assert.deepStrictEqual([one.tickets.length, other.tickets.length], [1, 1]);
+      }),
   );
 
   it.effect("does not go on while a handler it gave up on is still running", () =>

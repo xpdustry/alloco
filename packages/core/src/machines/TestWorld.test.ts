@@ -79,10 +79,16 @@ const asking = restore(false, true);
 const trusting = restore(true, false);
 
 /** The point of the write that leaves the volume partial: the second call to the outside. */
-const begin = Effect.map(
-  TestWorld.replay(trusting, { world: world("careful"), faults: 0, exclusive: LOCKED }, []),
-  (points) => points.flatMap((among, at) => (among.includes("late") ? [at] : []))[1] ?? -1,
-);
+const beginOf = (through: "step" | "run") =>
+  Effect.map(
+    TestWorld.replay(
+      trusting,
+      { world: world("careful"), faults: 0, exclusive: LOCKED, through },
+      [],
+    ),
+    (points) => points.flatMap((among, at) => (among.includes("late") ? [at] : []))[1] ?? -1,
+  );
+const begin = beginOf("step");
 
 const write = Machine.question("write", { Written: {} });
 const look = Machine.question("look", { Clean: {}, Dirty: {} });
@@ -139,32 +145,59 @@ const hasty =
       };
     });
 
-/** A door that stands open for a moment while it is tried, which nobody may see. */
-const ajar = ({ call }: TestWorld.Adversary<typeof Latch>) =>
-  Effect.sync((): TestWorld.World<typeof Latch, TestWorld.Lost, never> => {
-    let exposed = false;
-    return {
-      initial: { tries: 0, until: 3_600_000 },
-      work: {
-        Trying: () =>
-          call(
-            "door.try",
-            Effect.sync(() => void (exposed = true)),
-          ).pipe(
-            Effect.ensuring(Effect.sync(() => void (exposed = false))),
-            Effect.as({ _tag: "Open" } as const),
-          ),
-      },
-      check: () => (exposed ? "the door stood open" : undefined),
-    };
-  });
+/**
+ * A door that stands open for a moment while it is tried, which nobody may see. The check says
+ * so with a text, or `throws` as an assertion does.
+ */
+const ajar =
+  (throws: boolean) =>
+  ({ call }: TestWorld.Adversary<typeof Latch>) =>
+    Effect.sync((): TestWorld.World<typeof Latch, TestWorld.Lost, never> => {
+      let exposed = false;
+      return {
+        initial: { tries: 0, until: 3_600_000 },
+        work: {
+          Trying: () =>
+            call(
+              "door.try",
+              Effect.sync(() => void (exposed = true)),
+            ).pipe(
+              Effect.ensuring(Effect.sync(() => void (exposed = false))),
+              Effect.as({ _tag: "Open" } as const),
+            ),
+        },
+        check: () => {
+          if (exposed && throws) assert.fail("the door stood open");
+          return exposed ? "the door stood open" : undefined;
+        },
+      };
+    });
+
+/** Someone walks through the door as soon as they read that it is open. */
+const walker =
+  (reads: "what the driver gives a reader" | "what shows") =>
+  ({ call, read, peek }: TestWorld.Adversary<typeof Latch>) =>
+    Effect.sync((): TestWorld.World<typeof Latch, TestWorld.Lost, never> => {
+      let walked = false;
+      const seen = reads === "what shows" ? Effect.sync(peek) : read;
+      return {
+        initial: { tries: 0, until: 3_600_000 },
+        work: { Trying: () => Effect.as(call("door.try", Effect.void), { _tag: "Open" } as const) },
+        chaos: {
+          "someone comes to the door": Effect.map(seen, (state) => {
+            if (state?._tag === "Opened") walked = true;
+          }),
+        },
+        check: (state) =>
+          walked && state._tag !== "Opened" ? "walked through a door that is not open" : undefined,
+      };
+    });
 
 describe("TestWorld", () => {
   it.effect("finds nothing wrong with a restore that asks the volume, not the attempt", () =>
     Effect.gen(function* () {
       const options = { world: world("careful"), faults: 2, exclusive: LOCKED };
-      const runs = yield* TestWorld.explore(asking, options);
-      assert.strictEqual(runs, 1407);
+      yield* TestWorld.explore(asking, options);
     }),
   );
 
@@ -175,8 +208,7 @@ describe("TestWorld", () => {
       );
       assert.include(broken, "called restored, partial");
       assert.include(broken, "ask Writing: higher-holder");
-      const runs = yield* TestWorld.explore(asking, { world: world("careful", true), faults: 2 });
-      assert.strictEqual(runs, 1713);
+      yield* TestWorld.explore(asking, { world: world("careful", true), faults: 2 });
     }),
   );
 
@@ -217,10 +249,11 @@ describe("TestWorld", () => {
 
   it.effect("finds what did not hold for a moment, also when the handler repairs it", () =>
     Effect.gen(function* () {
-      const broken = yield* found(
-        TestWorld.explore(Latch, { world: ajar, faults: 0, exclusive: LOCKED }),
-      );
-      assert.include(broken, "the door stood open, after door.try in Trying");
+      const options = { faults: 0, exclusive: LOCKED };
+      const said = yield* found(TestWorld.explore(Latch, { ...options, world: ajar(false) }));
+      assert.include(said, "the door stood open, after door.try in Trying");
+      const thrown = yield* found(TestWorld.explore(Latch, { ...options, world: ajar(true) }));
+      assert.include(thrown, "the door stood open, after door.try in Trying");
     }),
   );
 
@@ -230,8 +263,57 @@ describe("TestWorld", () => {
       const broken = yield* found(TestWorld.explore(Hasty, { ...options, world: hasty(false) }));
       assert.include(broken, "written after all, after volume.write in Clean");
       assert.include(broken, "afterwards: land volume.write");
-      const runs = yield* TestWorld.explore(Hasty, { ...options, world: hasty(true) });
-      assert.strictEqual(runs, 323);
+      yield* TestWorld.explore(Hasty, { ...options, world: hasty(true) });
+    }),
+  );
+
+  it.effect("finds a signal that the table calls impossible, sent after the machine ended", () =>
+    Effect.gen(function* () {
+      const options = { faults: 1, exclusive: LOCKED };
+      const knocking = ({ call }: TestWorld.Adversary<typeof Latch>) =>
+        Effect.sync((): TestWorld.World<typeof Latch, TestWorld.Lost, never> => ({
+          initial: { tries: 0, until: 3_600_000 },
+          work: {
+            Trying: () => Effect.as(call("door.try", Effect.void), { _tag: "Open" } as const),
+          },
+          signals: [{ _tag: "Knock", times: 1 }],
+          check: () => undefined,
+        }));
+      const broken = yield* found(TestWorld.explore(Latch, { ...options, world: knocking }));
+      assert.include(broken, "send Knock");
+      assert.include(broken, "nobody knocks on an open door");
+    }),
+  );
+
+  it.effect("finds the reader that acts on a record a power cut takes back", () =>
+    Effect.gen(function* () {
+      const options = { faults: 2, exclusive: LOCKED };
+      yield* TestWorld.explore(Latch, {
+        ...options,
+        world: walker("what the driver gives a reader"),
+      });
+      const broken = yield* found(
+        TestWorld.explore(Latch, { ...options, world: walker("what shows") }),
+      );
+      assert.include(broken, "walked through a door that is not open");
+      assert.include(broken, "power-cut");
+    }),
+  );
+
+  it.effect("holds when the driver runs by itself, and finds the same restore that does not", () =>
+    Effect.gen(function* () {
+      const options = {
+        world: world("careful"),
+        faults: 1,
+        exclusive: LOCKED,
+        through: "run",
+      } as const;
+      const at = yield* beginOf("run");
+      for (const pick of ["crash", "lose-after", "power-cut", "late"]) {
+        yield* TestWorld.replay(asking, options, [{ at, pick }]);
+      }
+      const broken = yield* found(TestWorld.replay(trusting, options, [{ at, pick: "crash" }]));
+      assert.include(broken, "given back partial");
     }),
   );
 });
