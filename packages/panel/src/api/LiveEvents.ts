@@ -14,7 +14,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Query } from "effect/ui";
 
-import { PageBuild, reloadFor, settleReload } from "../browser/pageBuild.ts";
+import { PageBuild, reloadFor } from "../browser/pageBuild.ts";
 import { notice, Notices } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
 import { changeOf } from "./changes.ts";
@@ -103,9 +103,7 @@ export class LiveEvents extends Context.Service<
       const sync = yield* CursorSync;
       const readings = yield* PubSub.sliding<Reading>(1024);
       const notices = yield* Notices;
-      const pageBuild = yield* PageBuild;
-      yield* settleReload(pageBuild);
-      const build = yield* Ref.make(pageBuild);
+      const build = yield* Effect.flatMap(PageBuild, Ref.make);
       const cursor = yield* Ref.make<string | null>(null);
       const announced = yield* Ref.make<number | null>(null);
       const cutAt = yield* Ref.make<number | null>(null);

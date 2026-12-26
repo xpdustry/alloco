@@ -13,18 +13,12 @@ export const readPageBuild = () =>
 
 const RELOADED = "alloco:reloaded-for-build";
 
-/** Ends the memory of a reload that brought the build it was for. */
-export const settleReload = (loaded: string | null) =>
-  attempt(() => {
-    if (loaded !== null && sessionStorage.getItem(RELOADED) === loaded)
-      sessionStorage.removeItem(RELOADED);
-  }, undefined);
-
-/** Reloads for `build`, once. False when that was tried before, as a cache can still answer with the old page. */
+/** Reloads for `build`, once in the life of the tab. False after that, as a cache or a second node can still answer with another build. */
 export const reloadFor = Effect.fn("PageBuild.reloadFor")(function* (build: string) {
   const first = yield* attempt(() => {
-    if (sessionStorage.getItem(RELOADED) === build) return false;
-    sessionStorage.setItem(RELOADED, build);
+    const tried = (sessionStorage.getItem(RELOADED) ?? "").split("\n");
+    if (tried.includes(build)) return false;
+    sessionStorage.setItem(RELOADED, [...tried, build].join("\n"));
     return true;
   }, false);
   if (first) yield* Effect.sync(() => globalThis.location.reload());

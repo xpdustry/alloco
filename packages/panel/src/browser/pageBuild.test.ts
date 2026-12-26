@@ -13,7 +13,8 @@ import { TestNavigation } from "../api/TestPanel.ts";
 import { Notices } from "../ui/notices.ts";
 import { PageBuild } from "./pageBuild.ts";
 
-const RESET = `data: {"type":"reset","data":{"reason":"boot_epoch_mismatch","buildId":"new"}}\n\n`;
+const resetOf = (buildId: string) =>
+  `data: {"type":"reset","data":{"reason":"boot_epoch_mismatch","buildId":"${buildId}"}}\n\n`;
 
 const stubBrowser = () => {
   const kept = new Map<string, string>();
@@ -28,10 +29,10 @@ const stubBrowser = () => {
   return reload;
 };
 
-const visit = Effect.gen(function* () {
+const visit = Effect.fn("visit")(function* (events: string) {
   const node = yield* TestNode;
   yield* node.answer("GET /v1/me", bodyOf(Access.Me, testMe()));
-  yield* node.answer("GET /v1/events", Effect.succeed({ status: 200, body: RESET }));
+  yield* node.answer("GET /v1/events", Effect.succeed({ status: 200, body: resetOf(events) }));
   const said: Array<string | undefined> = [];
   const { posted } = yield* Notices;
   yield* Effect.forkScoped(
@@ -43,8 +44,8 @@ const visit = Effect.gen(function* () {
   return said;
 });
 
-/** Loads the page of `build` from a node of build "new", and collects what it says. */
-const load = (build: string) => {
+/** Loads the page of `build` with the events of a node of build `events`, and collects what it says. */
+const load = (build: string, events: string) => {
   const page = Layer.mergeAll(
     TestNode.layer,
     Notices.layer,
@@ -52,7 +53,7 @@ const load = (build: string) => {
     Layer.succeed(PageBuild, build),
   );
   return Layer.build(SessionLive.pipe(Layer.provideMerge(page))).pipe(
-    Effect.flatMap((context) => Effect.provideContext(visit, context)),
+    Effect.flatMap((context) => Effect.provideContext(visit(events), context)),
     Effect.scoped,
   );
 };
@@ -60,16 +61,26 @@ const load = (build: string) => {
 it.effect("a page from an older build reloads once, then offers to", () =>
   Effect.gen(function* () {
     const reload = stubBrowser();
-    const first = yield* load("old");
+    const first = yield* load("old", "new");
     assert.deepStrictEqual(first, []);
     assert.strictEqual(reload.mock.calls.length, 1);
 
-    const stale = yield* load("old");
+    const stale = yield* load("old", "new");
     assert.deepStrictEqual(stale, ["This page is from before the update"]);
     assert.strictEqual(reload.mock.calls.length, 1);
 
-    yield* load("new");
-    yield* load("old");
+    yield* load("new", "newer");
+    assert.strictEqual(reload.mock.calls.length, 2);
+  }),
+);
+
+it.effect("a page and events that keep swapping builds do not reload for ever", () =>
+  Effect.gen(function* () {
+    const reload = stubBrowser();
+    for (let round = 0; round < 3; round += 1) {
+      yield* load("a", "b");
+      yield* load("b", "a");
+    }
     assert.strictEqual(reload.mock.calls.length, 2);
   }),
 );
