@@ -210,6 +210,7 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
     Effect.gen(function* () {
       const unit = configuredUnit({
         observedState: "stopped",
+        wantedState: "running",
         config: { ...testConfig, mounts: [testMount()] },
       });
       const incomplete = {
@@ -221,6 +222,7 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const play = yield* HtmlPlay.make(Stage, { unitId });
       yield* pass(300);
       yield* play.expect(Locator.text("A restore stopped halfway")).toHaveCount(1);
+      yield* play.expect(Locator.text("Stopped unexpectedly")).toBeAbsent();
       const link = HtmlLocator.role("link", { name: "Open Volumes" });
       yield* play.expect(link).toHaveAttribute("href", /\/volumes$/u);
     }),

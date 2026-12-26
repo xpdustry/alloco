@@ -80,7 +80,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* play.click(RESTORE);
       yield* pass(100);
       yield* play.expect(words("Restore world?")).toHaveCount(1);
-      yield* play.expect(Locator.text(/alloco keeps no copy of those/u)).toHaveCount(1);
+      yield* play.expect(Locator.text(/Alloco keeps no copy of those/u)).toHaveCount(1);
     }),
   );
 
@@ -103,7 +103,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* pass(100);
       yield* play.expect(words("412 files are there now")).toHaveCount(1);
       yield* play
-        .expect(Locator.text(/You give up the safety backup from 1 Jan 1970/u))
+        .expect(Locator.text(/The safety backup from 1 Jan 1970.* is no longer protected/u))
         .toHaveCount(1);
       yield* play.expect(words("survival and map start")).toHaveCount(1);
       yield* play.click(button("Keep the files"));

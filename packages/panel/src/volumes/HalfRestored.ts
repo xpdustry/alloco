@@ -4,6 +4,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { ToastProvider } from "effect/ui/kit";
 
 import { ALLOWED, deniedBecause } from "../account/shared/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
@@ -24,6 +25,7 @@ import { plural } from "../ui/format.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
 import { stoppedRestore } from "./stoppedRestore.ts";
@@ -106,7 +108,7 @@ const keepingLines = ({ incomplete }: Runtime.Volume) => {
       : `${plural(files, "file")} ${files === 1 ? "is" : "are"} there now`,
     safetyAt == null
       ? "There is no safety backup to go back to"
-      : `You give up the safety backup from ${formatExact(DateTime.makeUnsafe(safetyAt))}`,
+      : `The safety backup from ${formatExact(DateTime.makeUnsafe(safetyAt))} is no longer protected`,
     starts.length === 0
       ? "No server starts"
       : `${listed(starts)} ${starts.length === 1 ? "starts" : "start"}`,
@@ -174,7 +176,11 @@ export const HalfRestored = Html.component({
             ),
           );
     },
-    SucceededKeep: ($) => $.evolve({ keeping: false, pending: false }),
+    SucceededKeep: ($) =>
+      $.evolve({ keeping: false, pending: false }).send(
+        ToastProvider,
+        notice("success", "Files kept"),
+      ),
     FailedKeep: ($, { problem }) => $.evolve({ pending: false, problem }),
   },
   view: (h, { keeping, pending, problem }) => {

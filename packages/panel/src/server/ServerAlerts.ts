@@ -250,7 +250,7 @@ const BlockedNotice = Html.component({
       title: restore.title,
       children: [
         `This server cannot start until the files of ${volume.name} are whole again.${
-          incomplete.available ? " The files from before the restore are safe in a backup." : ""
+          restore.available ? " The files from before the restore are safe in a backup." : ""
         }`,
       ],
       actions: [
@@ -335,7 +335,7 @@ export const ServerAlerts = Html.component({
         ),
         !outOfMemory(runs) ? null : MemoryNotice(h, unit, orgId, gates.resize.allowed),
         unit.observedState !== "halted" ? null : HaltedNotice(h, unit, h.props),
-        !stopped ? null : StoppedNotice(h, unit.runtime),
+        !stopped || h.props.blocked.length > 0 ? null : StoppedNotice(h, unit.runtime),
         unit.observedState !== "waiting"
           ? null
           : Callout(h, {
