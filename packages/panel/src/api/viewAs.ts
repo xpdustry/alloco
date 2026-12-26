@@ -60,6 +60,9 @@ export const changeEyes = <A, E, R>(change: Effect.Effect<A, E, R>) =>
     );
   });
 
+/** Whether a view started or ended, and the tab does not know yet who it shows. */
+export const isBetweenEyes = () => changing?.made === true;
+
 /** The refusal for a change that does not go through `layerFetch`, or null outside a view. */
 export const refusalOfView = () => (viewing ? REFUSAL : null);
 

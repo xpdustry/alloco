@@ -34,6 +34,8 @@ interface Popping {
   readonly idx: number;
   /** The place to show instead of the one the step leads to. */
   readonly land: string | null;
+  /** Whether it passes what holds a step. Not what came after someone let the step go. */
+  readonly passes: boolean;
 }
 
 interface PopEvent {
@@ -194,8 +196,12 @@ export const createHistoryRouter = (host: RouterHost) => {
   /** Goes back to `place`, or puts it here when asked again before the browser took the step. */
   const popBy = (steps: number, place: string, land: string | null = null) => {
     if (popping !== null) return goNow(place, { replace: true, kind: "pop" });
-    popping = { idx: currentIdx - steps, land };
+    popping = { idx: currentIdx - steps, land, passes: true };
     host.history.go(-steps);
+  };
+
+  const endPass = () => {
+    if (popping !== null) popping = { ...popping, passes: false };
   };
 
   const popTo = (match: (location: string) => boolean) => {
@@ -207,8 +213,8 @@ export const createHistoryRouter = (host: RouterHost) => {
     return true;
   };
 
-  const holdPop = (nextIdx: number | null, activeBlocker: Blocker) => {
-    const target = readLocation() + host.location.hash;
+  const holdPop = (nextIdx: number | null, activeBlocker: Blocker, landed: string | null) => {
+    const target = landed ?? readLocation() + host.location.hash;
     if (nextIdx === null || nextIdx === currentIdx) {
       write(currentLocation, false);
       hold(activeBlocker, () => go(target));
@@ -218,7 +224,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     hold(activeBlocker, () =>
       whenHere(() => {
         if (nextIdx === currentIdx) goNow(target, {});
-        else popBy(currentIdx - nextIdx, target);
+        else popBy(currentIdx - nextIdx, target, landed);
       }),
     );
   };
@@ -244,7 +250,7 @@ export const createHistoryRouter = (host: RouterHost) => {
   const onPopState = (event: PopEvent) => {
     const nextIdx = indexOf(host.history.state);
     const landed = popping?.land ?? null;
-    const released = popping !== null && (landed !== null || popping.idx === nextIdx);
+    const released = popping?.passes === true && (landed !== null || popping.idx === nextIdx);
     popping = null;
     if (returning !== null) {
       if (nextIdx === null || nextIdx === currentIdx) returnHere();
@@ -262,7 +268,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     }
     const moved = readLocation() !== currentLocation;
     if (!released && moved && blocker !== null) {
-      holdPop(nextIdx, blocker);
+      holdPop(nextIdx, blocker, landed);
       return;
     }
     // Typing a fragment pushes an entry without state.
@@ -377,6 +383,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     },
     holdBack: (dismiss: Proceed) => {
       ensureInitialized();
+      endPass();
       dismissers.push(dismiss);
       return () => {
         const at = dismissers.lastIndexOf(dismiss);
@@ -393,6 +400,7 @@ export const createHistoryRouter = (host: RouterHost) => {
       });
     },
     setBlocker: (next: Blocker | null) => {
+      if (next !== null) endPass();
       blocker = next;
     },
     setPassed: (next: typeof passed) => {
