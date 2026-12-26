@@ -156,16 +156,26 @@ type QuotaHost = Pick<
 /** A new ext4 disk has it, and is as empty as any other. */
 const MADE_BY_MKFS = "lost+found";
 
+/** The volumes without an accepted directory, and the one each was refused for, if any was there. */
+type Refused = ReadonlyMap<Ids.VolumeId, VolumeRoots.DirectoryIdentity | undefined>;
+
 type RootHost = QuotaHost & Pick<HostShape, "listDir" | "lookAtRoot" | "expectRoot">;
 
 /**
- * What is at the volume's directory, which the host opens from now on as the one found here. A
- * disk that did not answer says nothing about it.
+ * What is at the volume's directory, which the host opens from now on as the one found here,
+ * unless it is still the one `refused` before. A disk that did not answer says nothing about it.
  */
 const lookAt = Effect.fn("LostVolumes.lookAt")(
-  function* (host: RootHost, directory: string) {
+  function* (
+    host: RootHost,
+    directory: string,
+    refused: VolumeRoots.DirectoryIdentity | undefined,
+  ) {
     const root = yield* host.lookAtRoot(directory);
     if (Option.isNone(root)) return { is: "missing" } as const;
+    if (refused !== undefined && VolumeRoots.isSame(refused, root.value)) {
+      return { is: "refused" } as const;
+    }
     yield* host.expectRoot(directory, root.value);
     const found = yield* host.listDir(directory, "", { limit: 2 });
     if (found._tag !== "listed") return { is: "missing" } as const;
@@ -305,49 +315,58 @@ const accept = Effect.fnUntraced(function* (
  * not what the volume's server runs on. A volume that had another directory is left to its disk,
  * or to an operator (`acceptVolume`).
  *
- * A volume whose disk does not answer stays lost too, and is returned to be looked at again: pass
- * those as `only`. A failure to record one fails the whole recovery, which is tried again.
+ * Every volume it refuses is returned, with the directory it was refused for: pass those as `only`
+ * to look again. Files that appear in that same directory do not make it the volume's, but the
+ * disk that is mounted over it does. A failure to record one fails the whole recovery, which is
+ * tried again.
  */
 export const adopt = Effect.fn("LostVolumes.adopt")(function* (
   engine: EngineShape,
   host: RootHost,
   readDb: ReadDb["Service"],
-  only?: ReadonlySet<Ids.VolumeId>,
+  only?: Refused,
 ) {
-  const unanswered = new Set<Ids.VolumeId>();
-  const refused = Effect.fnUntraced(function* (row: Recorded, reason: string) {
+  const left = new Map<Ids.VolumeId, VolumeRoots.DirectoryIdentity | undefined>();
+  const refused = Effect.fnUntraced(function* (
+    row: Recorded,
+    reason: string,
+    root?: VolumeRoots.DirectoryIdentity,
+  ) {
+    left.set(row.id, root);
     yield* host.expectRoot(row.directory, null);
+    // Looked at about every 30 seconds: only another directory is news.
+    if (only !== undefined && root === undefined) return;
     yield* Effect.logWarning("volume.adoption.refused").pipe(
       Effect.annotateLogs({ volumeId: row.id, directory: row.directory, reason }),
     );
   });
   const adoptOne = Effect.fnUntraced(function* (row: Recorded) {
-    const found = yield* lookAt(host, row.directory);
-    if (found.is === "unknown") {
-      unanswered.add(row.id);
-      return yield* refused(row, "Its disk did not answer. Alloco will look again.");
+    const before = only?.get(row.id);
+    const found = yield* lookAt(host, row.directory, before);
+    if (found.is === "refused") {
+      left.set(row.id, before);
+      return;
     }
+    if (found.is === "unknown") return yield* refused(row, "Its disk did not answer.");
+    const root = found.is === "missing" ? undefined : found.root;
     const astray = yield* mountersElsewhere(engine);
-    const isRefused =
-      found.is === "missing" ||
-      (found.is === "empty" && row.was_used === 1) ||
-      astray.has(row.engine_volume);
-    const recorded = isRefused
-      ? Effect.andThen(
-          engine.createVolume(recordOf(row, null)).pipe(inTime, Effect.asVoid),
-          refused(
-            row,
-            astray.has(row.engine_volume)
-              ? "Its server runs on another directory."
-              : `Its directory is ${found.is}.`,
-          ),
-        )
-      : accept(engine, host, row, found.root);
+    const isAstray = astray.has(row.engine_volume);
+    const isEmptied = found.is === "empty" && row.was_used === 1;
+    const reason = isAstray
+      ? "Its server runs on another directory."
+      : `Its directory is ${found.is}.`;
+    const recorded =
+      root === undefined || isEmptied || isAstray
+        ? Effect.andThen(
+            engine.createVolume(recordOf(row, null)).pipe(inTime, Effect.asVoid),
+            refused(row, reason, root),
+          )
+        : accept(engine, host, row, root);
     yield* recorded.pipe(
       Effect.catchTags({
-        EngineBadRequest: ({ detail }) => refused(row, detail),
-        EngineConflict: ({ detail }) => refused(row, detail),
-        EngineNotFound: ({ message }) => refused(row, message),
+        EngineBadRequest: ({ detail }) => refused(row, detail, root),
+        EngineConflict: ({ detail }) => refused(row, detail, root),
+        EngineNotFound: ({ message }) => refused(row, message, root),
       }),
     );
   });
@@ -372,7 +391,7 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
     (row) => Effect.flatMap(isNew(row), (found) => (found ? adoptOne(row) : Effect.void)),
     { concurrency: 1, discard: true },
   );
-  return unanswered;
+  return left;
 });
 
 const rowOf = Effect.fn("LostVolumes.rowOf")(function* (

@@ -409,7 +409,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, frozenHost, readDb));
         yield* TestClock.adjust("5 minutes");
         const unanswered = yield* Fiber.join(adopting);
-        assert.deepStrictEqual([...unanswered], [frozen.id]);
+        assert.deepStrictEqual([...unanswered.keys()], [frozen.id]);
         const { lost } = yield* LostVolumes.findLost(engine, readDb);
         assert.sameMembers(
           Arr.map(lost, ({ id }) => id),
@@ -420,14 +420,18 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const world = `${frozen.directory}/world.dat`;
         yield* control.removeTree(world);
         const stillEmpty = yield* LostVolumes.adopt(engine, host, readDb, unanswered);
-        assert.strictEqual(stillEmpty.size, 0, "its disk answered, that it is empty");
+        assert.isDefined(stillEmpty.get(frozen.id), "its disk answered, that it is empty");
         const refused = yield* LostVolumes.findLost(engine, readDb);
         assert.sameMembers(
           Arr.map(refused.lost, ({ id }) => id),
           [hung.id, frozen.id],
         );
         yield* control.addFile(world);
-        yield* LostVolumes.adopt(engine, host, readDb, unanswered);
+        const stray = yield* LostVolumes.adopt(engine, host, readDb, stillEmpty);
+        assert.deepStrictEqual(stray, stillEmpty, "a file on the mount point is not the disk");
+        yield* control.mountOver(frozen.directory);
+        const mounted = yield* LostVolumes.adopt(engine, host, readDb, stray);
+        assert.strictEqual(mounted.size, 0);
         const left = yield* LostVolumes.findLost(engine, readDb);
         assert.deepStrictEqual(
           Arr.map(left.lost, ({ id }) => id),

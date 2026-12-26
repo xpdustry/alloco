@@ -141,16 +141,14 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       onSome: (error) => error.message,
     });
 
-  /** Volumes the last recovery could not look at. Only these are tried again before the next one. */
-  const unanswered = yield* Ref.make<Effect.Success<ReturnType<typeof LostVolumes.adopt>>>(
-    new Set(),
-  );
+  /** Volumes the last look refused. Only these are tried again before the next recovery. */
+  const refused = yield* Ref.make<Effect.Success<ReturnType<typeof LostVolumes.adopt>>>(new Map());
   const lookingAgain = yield* FiberHandle.make<void, never>();
   const afterAccept = yield* FiberHandle.make<void, never>();
   const lookAgain = Effect.gen(function* () {
-    const before = yield* Ref.get(unanswered);
+    const before = yield* Ref.get(refused);
     const left = yield* LostVolumes.adopt(engine, host, readDb, before);
-    yield* Ref.set(unanswered, left);
+    yield* Ref.set(refused, left);
     if (left.size === before.size) return;
     // The next pass reports what was found, and checks its disk limit.
     yield* Ref.set(healthAt, null);
@@ -171,7 +169,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     const began = yield* monoMillis;
     yield* FiberHandle.clear(lookingAgain);
     yield* LostVolumes.adopt(engine, host, readDb).pipe(
-      Effect.tap((left) => Ref.set(unanswered, left)),
+      Effect.tap((left) => Ref.set(refused, left)),
       Effect.onExit((exit) =>
         Exit.isSuccess(exit)
           ? Effect.gen(function* () {
@@ -241,9 +239,9 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       if ((yield* phase.current) === "ready") yield* step("operations", operationRunner.resumeAll);
     } else {
       // Beside the passes: a disk that still hangs holds up no server on another.
-      if ((yield* Ref.get(unanswered)).size > 0) {
+      if ((yield* Ref.get(refused)).size > 0) {
         yield* Background.runOnly(lookingAgain, { onlyIfMissing: true })(
-          step("unansweredVolumes", lookAgain),
+          step("refusedVolumes", lookAgain),
         );
       }
       yield* reconciler.sweep;
