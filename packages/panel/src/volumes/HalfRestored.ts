@@ -46,6 +46,8 @@ const statusOf = (volume: Runtime.Volume, waits: boolean) => {
   return `${stays.charAt(0).toUpperCase()}${stays.slice(1)} and backups are paused.`;
 };
 
+const ASK = "ask someone who may restore this volume.";
+
 /** One sentence about the files from before, which are what someone fears for. */
 const Safety = (
   h: H,
@@ -58,14 +60,10 @@ const Safety = (
         ? "There is no backup from before the restore"
         : "The safety backup is missing";
     if (waits) return h.p(`${lost}.`);
-    return h.p(
-      denied
-        ? `${lost}, and you do not have permission to restore another one.`
-        : `${lost}, so choose another one to restore.`,
-    );
+    return h.p(denied ? `${lost}: ${ASK}` : `${lost}, so choose another one to restore.`);
   }
   const safe = "The files from before the restore are safe";
-  if (denied) return h.p(`${safe}, but you do not have permission to restore them.`);
+  if (denied) return h.p(`${safe}: ${ASK}`);
   return backup === null
     ? h.p(`${safe} in a backup.`)
     : h.p.children(

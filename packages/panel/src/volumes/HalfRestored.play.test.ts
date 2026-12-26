@@ -219,7 +219,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* play
         .expect(
           words(
-            "The files from before the restore are safe, but you do not have permission to restore them.",
+            "The files from before the restore are safe: ask someone who may restore this volume.",
           ),
         )
         .toHaveCount(1);
