@@ -204,7 +204,7 @@ export const makeDomainChecks = Effect.fnUntraced(function* ({
           const status = statusSaid(seen);
           return status === null ? [] : [{ rival, status, at }];
         }),
-      { concurrency: 4 },
+      { concurrency: "unbounded" },
     );
     const said = Arr.flatten(answers);
     if (said.length === 0) return;
