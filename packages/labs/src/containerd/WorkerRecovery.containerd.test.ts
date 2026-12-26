@@ -143,6 +143,19 @@ layer(Lab.platform, { excludeTestServices: true })("Worker restart qualification
           before.state.running,
           "without the node, nothing enforces the worker's deadline",
         );
+        const shim = yield* Lab.host("ps", ["-o", "ppid=", "-p", String(before.state.pid)]);
+        const command = yield* Lab.host("ps", ["-o", "args=", "-p", shim]);
+        assert.include(command, "containerd-shim");
+        const runner = yield* WorkerRunner.WorkerRunner;
+        yield* Effect.acquireUseRelease(
+          Lab.host("kill", ["-STOP", shim]),
+          () =>
+            Effect.gen(function* () {
+              const error = yield* Effect.flip(runner.inspectPhase(container.id));
+              assert.strictEqual(error._tag, "EngineOffline");
+            }),
+          () => Lab.host("kill", ["-CONT", shim]).pipe(Effect.orDie),
+        );
         const effects = yield* fs.readFileString(`${volume}/effects.txt`);
         assert.strictEqual(effects, "once\n");
         yield* TestStore.boot(runtime)(
