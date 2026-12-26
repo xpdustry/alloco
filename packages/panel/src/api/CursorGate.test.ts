@@ -8,11 +8,16 @@ const list = {
   shape: "list",
   group: "lists",
   topics: ["unit"],
+  asked: [],
 } as const satisfies CursorGate.Reads;
 const part = { ...list, shape: "partition", group: "parts" } as const satisfies CursorGate.Reads;
 const one = { ...list, shape: "one", group: "ones" } as const satisfies CursorGate.Reads;
 
-const about = (topic: Topic, ...ids: ReadonlyArray<string>): Change => ({ topic, ids });
+const about = (topic: Topic, ...ids: ReadonlyArray<string>): Change => ({
+  topic,
+  ids,
+  resource: ids[0] ?? null,
+});
 
 const load = (
   gate: CursorGate.CursorGate,
@@ -73,7 +78,7 @@ describe("CursorGate", () => {
   it("leaves a query alone when an event is about nothing it shows", () => {
     const gate = load(CursorGate.empty, "units", list, "a:1", ["unt_1"]);
     assert.deepStrictEqual(CursorGate.advance(gate, "a:2", about("alert", "unt_1")).queue, []);
-    const everything = { topic: "everything", ids: [] } as const;
+    const everything = { topic: "everything", ids: [], resource: null } as const;
     assert.deepStrictEqual(CursorGate.advance(gate, "a:2", everything).queue, ["units"]);
   });
 
@@ -145,7 +150,7 @@ describe("CursorGate", () => {
     assert.deepStrictEqual(late.entries, two.entries);
     assert.strictEqual(CursorGate.abandon(two, "units", first, false), two);
     const failed = CursorGate.abandon(two, "units", second, false);
-    assert.deepStrictEqual(CursorGate.unread(failed), ["units"]);
+    assert.deepStrictEqual(CursorGate.retryUnread(failed).queue, ["units"]);
   });
 
   it("takes a snapshot without a cursor for as new as the node was when its fetch began", () => {

@@ -13,6 +13,7 @@ import { Query } from "effect/ui";
 import { problemOf } from "../ui/problem.ts";
 import type { Change } from "./changes.ts";
 import * as CursorGate from "./CursorGate.ts";
+import { jittered } from "./jittered.ts";
 
 const BURST = 4;
 const REFILL = Duration.millis(250);
@@ -84,13 +85,17 @@ export class CursorSync extends Context.Service<
 
       const flush = Effect.gen(function* () {
         yield* work.await;
-        const { queue } = yield* Ref.get(gate);
+        const { queue, flights: before } = yield* Ref.get(gate);
         if (queue.length === 0) return yield* work.close;
         const now = yield* Clock.currentTimeMillis;
         const { tokens, at } = yield* Effect.map(Ref.get(bucket), (held) => refill(held, now));
-        yield* Ref.set(bucket, { tokens: Math.max(0, tokens - queue.length), at });
-        if (tokens > 0) return yield* invalidate(queue.slice(0, tokens));
-        return yield* Effect.sleep(REFILL);
+        yield* Ref.set(bucket, { tokens, at });
+        if (tokens === 0) return yield* Effect.sleep(REFILL);
+        yield* invalidate(queue.slice(0, 1));
+        // effect/ui only fetches what is watched, and starts a fetch one turn after it is asked to.
+        yield* Effect.yieldNow;
+        const { flights } = yield* Ref.get(gate);
+        if (flights > before) yield* Ref.set(bucket, { tokens: tokens - 1, at });
       });
       yield* flush.pipe(Effect.forever, Effect.forkScoped);
 
@@ -100,7 +105,7 @@ export class CursorSync extends Context.Service<
       const retryLater = Effect.fnUntraced(function* (key: string, flight: number) {
         const missed = (yield* Ref.get(gate)).entries[key]?.missed;
         if (missed?.flight !== flight) return;
-        yield* Effect.sleep(waitAfter(missed.count));
+        yield* Effect.flatMap(jittered(waitAfter(missed.count)), Effect.sleep);
         yield* change((state) => CursorGate.retry(state, key, flight));
       });
 
@@ -146,7 +151,7 @@ export class CursorSync extends Context.Service<
         }),
         advance: (cursor, about) => change((state) => CursorGate.advance(state, cursor, about)),
         reopen: (cursor) => change((state) => CursorGate.reopen(state, cursor)),
-        retryUnread: Effect.flatMap(Ref.get(gate), (state) => invalidate(CursorGate.unread(state))),
+        retryUnread: change(CursorGate.retryUnread),
         retryAll: Effect.flatMap(Ref.get(gate), ({ entries }) => invalidate(Object.keys(entries))),
         oldest: Effect.map(Ref.get(gate), CursorGate.oldest),
       });

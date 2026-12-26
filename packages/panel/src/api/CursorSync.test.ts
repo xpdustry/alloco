@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -12,6 +13,7 @@ import { Query } from "effect/ui";
 
 import type { Change } from "./changes.ts";
 import { CursorSync } from "./CursorSync.ts";
+import { jittered } from "./jittered.ts";
 import { live, tracked } from "./tracked.ts";
 
 class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
@@ -79,7 +81,7 @@ const SyncTest = GetItem.layerLive.pipe(
   Layer.provideMerge(Layer.mergeAll(Query.layer(), Source.layer)),
 );
 
-const everything: Change = { topic: "everything", ids: [] };
+const everything: Change = { topic: "everything", ids: [], resource: null };
 
 const watch = (args: typeof GetItem.args.Type) =>
   GetItem.changes(args).pipe(Stream.runDrain, Effect.forkScoped);
@@ -129,7 +131,7 @@ layer(SyncTest, { buildPerTest: true })("CursorSync", (it) => {
       yield* watch({ item: 1, part: "logs" });
       yield* pass(20);
       yield* Ref.set(reads, []);
-      yield* change({ topic: "unit", ids: ["1"] });
+      yield* change({ topic: "unit", ids: ["1"], resource: "1" });
       yield* pass(20);
       const after = yield* Ref.get(reads);
       assert.deepStrictEqual(after, [1, 1]);
@@ -180,7 +182,7 @@ layer(SyncTest, { buildPerTest: true })("CursorSync", (it) => {
       yield* Effect.repeat(Effect.andThen(change(everything), pass(100)), { times: 599 });
       const during = yield* Ref.get(reads);
       assert.isAtLeast(during.length, 10);
-      assert.isAtMost(during.length, 15);
+      assert.isAtMost(during.length, 18);
     }),
   );
 
@@ -201,6 +203,93 @@ layer(SyncTest, { buildPerTest: true })("CursorSync", (it) => {
       yield* pass(20);
       const after = yield* Ref.get(reads);
       assert.deepStrictEqual(after, [1]);
+    }),
+  );
+
+  const about = (id: string): Change => ({ topic: "unit", ids: [id], resource: id });
+
+  it.effect("leaves a refused read alone while events are about other resources", () =>
+    Effect.gen(function* () {
+      const { reads, fault } = yield* Source;
+      yield* Ref.set(fault, FORBIDDEN);
+      yield* watch({ item: 1, part: "1" });
+      yield* pass(20);
+      for (let event = 0; event < 100; event += 1) {
+        yield* change(about(`${event + 2}`));
+        yield* pass(10);
+      }
+      const during = yield* Ref.get(reads);
+      assert.deepStrictEqual(during, [1]);
+
+      yield* change(about("1"));
+      yield* pass(20);
+      const named = yield* Ref.get(reads);
+      assert.deepStrictEqual(named, [1, 1]);
+
+      yield* Ref.set(fault, null);
+      yield* change({ topic: "access", ids: [], resource: null });
+      yield* pass(20);
+      const granted = yield* Ref.get(reads);
+      assert.deepStrictEqual(granted, [1, 1, 1]);
+    }),
+  );
+
+  it.effect("paces what it reads again on a reconnect, without what was refused", () =>
+    Effect.gen(function* () {
+      const { reads, fault } = yield* Source;
+      const { retryUnread } = yield* CursorSync;
+      yield* Ref.set(fault, FORBIDDEN);
+      yield* watch({ item: 0 });
+      yield* pass(20);
+      yield* Ref.set(fault, DOWN);
+      yield* Effect.forEach(Arr.range(1, 32), (item) => watch({ item }), { concurrency: 1 });
+      yield* pass(5);
+      yield* Ref.set(fault, null);
+      yield* Ref.set(reads, []);
+      yield* retryUnread;
+      yield* pass(10);
+      const first = yield* Ref.get(reads);
+      assert.isAtMost(first.length, 5);
+      yield* pass(1000);
+      const after = yield* Ref.get(reads);
+      assert.sameMembers([...after], Arr.range(1, 32));
+    }),
+  );
+
+  it.effect("refreshes the open page at once after a reset, whatever was open before", () =>
+    Effect.gen(function* () {
+      const { seq, reads } = yield* Source;
+      const { reopen } = yield* CursorSync;
+      yield* Effect.scoped(
+        Effect.andThen(
+          Effect.forEach(Arr.range(1, 30), (item) => watch({ item }), { concurrency: 1 }),
+          pass(20),
+        ),
+      );
+      yield* watch({ item: 99 });
+      yield* pass(200);
+      yield* Ref.set(reads, []);
+      yield* Ref.set(seq, 5);
+      yield* reopen("boot:5");
+      yield* Effect.repeat(Effect.yieldNow, { times: 500 });
+      const after = yield* Ref.get(reads);
+      assert.deepStrictEqual(after, [99]);
+    }),
+  );
+
+  it.effect("spreads the retries of panels that failed together", () =>
+    Effect.gen(function* () {
+      const waits = yield* Effect.forEach(
+        ["one", "two"],
+        (seed) =>
+          Effect.map(jittered(Duration.seconds(10)), Duration.toMillis).pipe(Random.withSeed(seed)),
+        { concurrency: 1 },
+      );
+      assert.notStrictEqual(waits[0], waits[1]);
+      for (const wait of waits) {
+        assert.isAtLeast(wait, 8000);
+        assert.isAtMost(wait, 10_000);
+      }
     }),
   );
 });

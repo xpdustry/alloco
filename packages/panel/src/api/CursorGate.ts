@@ -13,6 +13,8 @@ export interface Reads {
   readonly shape: "list" | "partition" | "one";
   readonly group: string;
   readonly topics: ReadonlyArray<Topic>;
+  /** What the request names, which is all a refused read is known to be about. */
+  readonly asked: ReadonlyArray<string>;
 }
 
 interface Landed extends Position {
@@ -27,10 +29,13 @@ interface Entry extends Reads {
     readonly id: number;
     readonly head: Position | null;
     readonly passed: boolean;
+    /** An event came in that can change a refusal. */
+    readonly freed: boolean;
   } | null;
   readonly missed: { readonly flight: number; readonly count: number } | null;
   /** Settled at no known position, so any event about it makes it stale. */
   readonly blind: boolean;
+  readonly refused: boolean;
   readonly stale: boolean;
   readonly sweeps: number;
 }
@@ -83,6 +88,17 @@ const settled = (entry: Entry): Entry => ({
   stale: entry.flight === null && (entry.stale || behind(entry.landed, entry.floor)),
 });
 
+const mayFree = (entry: Entry, { topic, resource }: Change) =>
+  topic === "everything" ||
+  topic === "access" ||
+  (resource !== null && entry.topics.includes(topic) && entry.asked.includes(resource));
+
+const freed = (entry: Entry): Entry => ({
+  ...entry,
+  flight: entry.flight === null ? null : { ...entry.flight, freed: true },
+  stale: entry.stale || entry.refused,
+});
+
 const struck = (entry: Entry, at: Position): Entry =>
   settled({
     ...entry,
@@ -121,12 +137,14 @@ export const start = (gate: CursorGate, key: string, reads: Reads): [number, Cur
     shape: reads.shape,
     group: reads.group,
     topics: reads.topics,
+    asked: reads.asked,
     ids: known?.ids ?? null,
     landed: known?.landed ?? null,
     floor: known?.floor ?? null,
-    flight: { id, head: gate.head, passed: false },
+    flight: { id, head: gate.head, passed: false, freed: false },
     missed: known?.missed ?? null,
     blind: false,
+    refused: false,
     stale: false,
     sweeps: 0,
   };
@@ -167,19 +185,19 @@ export const land = (
   return ahead ? { ...landed, head: read } : landed;
 };
 
-/** A refusal stands until an event about it. Any other failure is for `retry`. */
+/** A refusal stands until something can change it. Any other failure is for `retry`. */
 export const abandon = (
   gate: CursorGate,
   key: string,
   flight: number,
   refused: boolean,
 ): CursorGate =>
-  landing(gate, key, flight, (entry, { passed }) => ({
+  landing(gate, key, flight, (entry, began) => ({
     ...entry,
     landed: null,
     missed: { flight, count: (entry.missed?.count ?? 0) + 1 },
-    blind: refused,
-    stale: refused && passed,
+    refused,
+    stale: refused && began.freed,
   }));
 
 export const retry = (gate: CursorGate, key: string, flight: number): CursorGate => {
@@ -212,20 +230,24 @@ export const advance = (gate: CursorGate, cursor: string, change: Change): Curso
   const reached = at === null ? null : reach(gate, at);
   if (at === null || reached === null) return gate;
   const keys = new Set(concerned(reached, change));
-  if (keys.size === 0) return reached;
-  return mapEntries(reached, (entry, key) => (keys.has(key) ? struck(entry, at) : entry));
+  return mapEntries(reached, (entry, key) => {
+    const told = mayFree(entry, change) ? freed(entry) : entry;
+    return keys.has(key) ? struck(told, at) : told;
+  });
 };
 
 export const reopen = (gate: CursorGate, cursor: string): CursorGate => {
   const at = position(cursor);
   const reached = at === null ? null : reach(gate, at);
   if (at === null || reached === null) return gate;
-  return mapEntries(reached, (entry) => struck(entry, at));
+  return mapEntries(reached, (entry) => struck(freed(entry), at));
 };
 
 export const release = (gate: CursorGate, keys: ReadonlyArray<string>): CursorGate =>
   mapEntries(gate, (entry, key) =>
-    keys.includes(key) ? { ...entry, stale: false, blind: false, landed: null } : entry,
+    keys.includes(key)
+      ? { ...entry, stale: false, blind: false, refused: false, landed: null }
+      : entry,
   );
 
 /** effect/ui does not report when it evicts a cache entry, so an old entry is invalidated to find out. */
@@ -252,11 +274,10 @@ export const oldest = (gate: CursorGate): string | null => {
   return Events.formatCursor(bootEpoch, Math.min(...seqs));
 };
 
-export const unread = (gate: CursorGate): ReadonlyArray<string> =>
-  Arr.map(
-    Arr.filter(
-      Record.toEntries(gate.entries),
-      ([, entry]) => entry.landed === null && entry.flight === null,
-    ),
-    ([key]) => key,
+/** Queues every read that failed or has no known position, but not those the node refused. */
+export const retryUnread = (gate: CursorGate): CursorGate =>
+  mapEntries(gate, (entry) =>
+    entry.flight === null && !entry.refused && (entry.blind || entry.missed !== null)
+      ? { ...entry, stale: true }
+      : entry,
   );

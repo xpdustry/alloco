@@ -132,6 +132,7 @@ export class ListBuilds extends Query.InfiniteService<ListBuilds>()("panel/ListB
             shape: "partition",
             group: ListBuilds.key,
             topics: ["build"],
+            asked: [projectId],
             ids: ({ builds }) => [projectId, ...builds.map(({ id }) => id)],
             cursor: ({ cursor }) => cursor,
             key: `${ListBuilds.key}/${projectId}/${deployable}/${Option.getOrElse(before, () => "")}`,

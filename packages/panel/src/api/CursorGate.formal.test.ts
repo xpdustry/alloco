@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import type { Change } from "./changes.ts";
+import type { Topic } from "./changes.ts";
 import * as CursorGate from "./CursorGate.ts";
 
 const KEYS = ["listed", "bare"] as const;
@@ -10,14 +10,21 @@ type Key = (typeof KEYS)[number];
 
 /** `bare` answers without a cursor. */
 const READS = {
-  listed: { shape: "list", group: "listed", topics: ["unit"] },
-  bare: { shape: "one", group: "bare", topics: ["unit", "access"] },
+  listed: { shape: "list", group: "listed", topics: ["unit"], asked: ["prj_a"] },
+  bare: { shape: "one", group: "bare", topics: ["unit", "access"], asked: ["unt_a"] },
 } as const satisfies Record<Key, CursorGate.Reads>;
 
-const CHANGES = {
-  unit: { topic: "unit", ids: [] },
-  access: { topic: "access", ids: [] },
-} as const satisfies Record<string, Change>;
+/** `hears` is whose answer an event puts behind, and `frees` whose refusal it can change. */
+const EVENTS: ReadonlyArray<{
+  readonly topic: Topic;
+  readonly resource: string | null;
+  readonly hears: ReadonlyArray<Key>;
+  readonly frees: ReadonlyArray<Key>;
+}> = [
+  { topic: "unit", resource: "unt_a", hears: KEYS, frees: ["bare"] },
+  { topic: "unit", resource: "unt_b", hears: KEYS, frees: [] },
+  { topic: "access", resource: null, hears: ["bare"], frees: KEYS },
+];
 
 /** Every place the node can be at, in order: two boots, each with its own sequence numbers. */
 const PLACES = ["a:0", "a:1", "b:0", "b:1"];
@@ -30,9 +37,11 @@ interface Page {
   readonly shown: number | null;
   /** The latest place that the panel has heard this read must not be behind. */
   readonly due: number;
+  /** The latest place at which a refusal may have been lifted. */
+  readonly free: number;
   /** Where the node was when the fetch under way began. */
   readonly began: number;
-  readonly was: "unread" | "answered" | "failed" | "released";
+  readonly was: "unread" | "answered" | "refused" | "failed" | "released";
 }
 
 interface State {
@@ -43,7 +52,7 @@ interface State {
 
 type Step = readonly [name: string, next: State];
 
-const UNREAD: Page = { shown: null, due: 0, began: 0, was: "unread" };
+const UNREAD: Page = { shown: null, due: 0, free: 0, began: 0, was: "unread" };
 
 const cursorAt = (place: number) => PLACES[place] ?? "";
 
@@ -56,9 +65,20 @@ const turn = (state: State, key: Key, gate: CursorGate.CursorGate, page: Partial
   pages: { ...state.pages, [key]: { ...state.pages[key], ...page } },
 });
 
-const hear = (state: State, gate: CursorGate.CursorGate, place: number, keys: ReadonlyArray<Key>) =>
-  keys.reduce(
-    (heard, key) => turn(heard, key, gate, { due: Math.max(place, heard.pages[key].due) }),
+const tell = (
+  state: State,
+  gate: CursorGate.CursorGate,
+  place: number,
+  event: { readonly hears: ReadonlyArray<Key>; readonly frees: ReadonlyArray<Key> },
+) =>
+  KEYS.reduce(
+    (told, key) => {
+      const { due, free } = told.pages[key];
+      return turn(told, key, gate, {
+        due: event.hears.includes(key) ? Math.max(place, due) : due,
+        free: event.frees.includes(key) ? Math.max(place, free) : free,
+      });
+    },
     { ...state, gate },
   );
 
@@ -87,8 +107,22 @@ const stepsOf = function* (state: State, key: Key): Generator<Step> {
     const refused = CursorGate.abandon(gate, key, id, true);
     yield [
       `refuse ${key} at ${cursorAt(shown)}`,
-      turn(state, key, refused, { shown, was: "answered" }),
+      turn(state, key, refused, { shown, was: "refused" }),
     ];
+  }
+};
+
+const eventsAt = function* (state: State, place: number): Generator<Step> {
+  const { gate, pages } = state;
+  const cursor = cursorAt(place);
+  for (const event of EVENTS) {
+    const { topic, resource } = event;
+    const change = { topic, resource, ids: resource === null ? [] : [resource] };
+    const told = CursorGate.advance(gate, cursor, change);
+    for (const key of KEYS)
+      if (pages[key].was === "refused" && !event.frees.includes(key))
+        assert.strictEqual(told.entries[key]?.stale, gate.entries[key]?.stale, `${key} asks again`);
+    yield [`${topic} event ${resource} ${cursor}`, tell(state, told, place, event)];
   }
 };
 
@@ -102,14 +136,14 @@ const steps = function* (state: State): Generator<Step> {
     const cursor = cursorAt(place);
     const [boot] = cursor;
     if (gate.boot === "b" && boot === "a") continue;
-    yield [`reopen ${cursor}`, hear(state, CursorGate.reopen(gate, cursor), place, KEYS)];
+    yield [
+      `reopen ${cursor}`,
+      tell(state, CursorGate.reopen(gate, cursor), place, { hears: KEYS, frees: KEYS }),
+    ];
     // The stream opens at a cursor the panel holds, and the node resets it when that is of another boot.
     const known = gate.boot ?? CursorGate.oldest(gate)?.[0] ?? boot;
     if (boot !== known) continue;
-    const unit = CursorGate.advance(gate, cursor, CHANGES.unit);
-    yield [`unit event ${cursor}`, hear(state, unit, place, KEYS)];
-    const access = CursorGate.advance(gate, cursor, CHANGES.access);
-    yield [`access event ${cursor}`, hear(state, access, place, ["bare"])];
+    yield* eventsAt(state, place);
   }
   // A sweep comes every 15 minutes, long after everything stale has been released.
   if (gate.queue.length === 0) yield ["sweep", { ...state, gate: CursorGate.sweep(gate) }];
@@ -120,7 +154,7 @@ const check = ({ gate, pages }: State) => {
   assert.sameMembers([...gate.queue], stale, "the queue is what is stale");
   for (const key of KEYS) {
     const entry = gate.entries[key];
-    const { shown, due, was } = pages[key];
+    const { shown, due, free, was } = pages[key];
     for (const id of upTo(0, gate.flights + 1)) {
       if (id === entry?.flight?.id) continue;
       const cursor = cursorAt(PLACES.length - 1);
@@ -133,6 +167,7 @@ const check = ({ gate, pages }: State) => {
       assert.ok(entry, `${key} is forgotten while it is on show`);
       assert.ok(shown !== null && shown >= due, `${key} is quiet but behind`);
     }
+    if (was === "refused") assert.ok(shown !== null && shown >= free, `${key} stays refused`);
     if (was === "failed") {
       const again = CursorGate.retry(gate, key, entry?.missed?.flight ?? 0);
       assert.include(again.queue, key, `${key} failed and is never read again`);
