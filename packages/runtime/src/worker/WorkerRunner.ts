@@ -1,6 +1,7 @@
 import type { Ids } from "@alloco/contract";
 import * as Attached from "@alloco/core/fibers/Attached.ts";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -11,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import { Engine } from "#engine/Engine.ts";
@@ -83,7 +85,11 @@ export type WorkerResume = { readonly phase: "fresh" } | WorkerCheckpoint;
 
 export interface WorkerHooks<E, R> {
   readonly onCreated?: (containerId: ContainerId) => Effect.Effect<void, E, R>;
-  readonly onStarted?: (containerId: ContainerId, deadlineAt: number) => Effect.Effect<void, E, R>;
+  /** Commits the deadline before dispatch. A crash after this point can lose the start reply. */
+  readonly beforeStart?: (
+    containerId: ContainerId,
+    deadlineAt: number,
+  ) => Effect.Effect<void, E, R>;
   readonly onExited?: (result: WorkerResult) => Effect.Effect<void, E, R>;
   readonly onTimedOut?: (timeout: WorkerTimeoutRecord) => Effect.Effect<void, E, R>;
 }
@@ -91,7 +97,7 @@ export interface WorkerHooks<E, R> {
 interface Seen {
   readonly phase: WorkerPhase;
   readonly startedAt: number | undefined;
-  readonly exitCode: number;
+  readonly finishedAt: number | undefined;
 }
 
 interface Shape {
@@ -126,7 +132,7 @@ interface Shape {
   readonly harvest: (
     containerId: ContainerId,
     maxLogBytes?: number,
-  ) => Effect.Effect<WorkerResult, WorkerVanished | EngineFailure>;
+  ) => Effect.Effect<WorkerResult, WorkerVanished | WorkerUnstoppable | EngineFailure>;
   /** Force-removes the container; succeeds if already gone. */
   readonly remove: (containerId: ContainerId) => Effect.Effect<void, EngineFailure>;
 }
@@ -153,6 +159,56 @@ const epochMillis = (iso: string | null): number | undefined =>
     ? undefined
     : Option.getOrUndefined(Option.map(DateTime.make(iso), DateTime.toEpochMillis));
 
+const retryOffline = <A, E extends EngineFailure | WorkerVanished | WorkerUnstoppable>(
+  read: Effect.Effect<A, E>,
+) =>
+  read.pipe(
+    Loops.retry({
+      while: (error) => error._tag === "EngineOffline",
+      schedule: Schedule.spaced("250 millis"),
+    }),
+  );
+
+/** A stuck shim needs intervention. A node-wide outage can be waited out. */
+const confirm = <A, E extends EngineFailure | WorkerVanished>(read: Effect.Effect<A, E>) =>
+  Effect.suspend(() => {
+    let since: number | undefined;
+    return read.pipe(
+      Effect.catchIf(
+        (error): error is E & EngineOffline => error._tag === "EngineOffline",
+        (error) =>
+          Effect.gen(function* () {
+            if (error.containerId === undefined) {
+              since = undefined;
+              return yield* error;
+            }
+            const now = yield* Clock.currentTimeMillis;
+            since ??= now;
+            if (now - since < Duration.toMillis(KILL_WAIT)) return yield* error;
+            return yield* WorkerUnstoppable.make({ containerId: error.containerId });
+          }),
+      ),
+      retryOffline,
+    );
+  });
+
+/** Read-only jobs, scratch replaced from the start, and preparation of an unmounted volume. */
+// A second restore can report mutated:false after the first already emptied the volume.
+const repeatable = new Set<WorkerRequest["kind"]>([
+  "resolve-user",
+  "restore-check",
+  "backup-copy",
+  "backup-pack",
+  "seed",
+  "hand-over",
+  "permissions",
+]);
+
+const neverDispatched = (found: Seen) => found.phase === "created" && found.startedAt === undefined;
+
+const lostTask = (found: Seen) =>
+  found.phase === "created" || (found.phase === "exited" && found.finishedAt === undefined);
+
 const noHooks: WorkerHooks<never, never> = {};
 
 const make = Effect.gen(function* () {
@@ -174,10 +230,22 @@ const make = Effect.gen(function* () {
       Effect.map((inspect): Seen => ({
         phase: phaseOf(inspect.state.status),
         startedAt: epochMillis(inspect.state.startedAt),
-        exitCode: inspect.state.exitCode,
+        finishedAt: epochMillis(inspect.state.finishedAt),
       })),
       Effect.catchTags({ EngineNotFound: vanished(containerId) }),
     );
+
+  const observe = Effect.fnUntraced(function* (id: ContainerId, deadlineAt: number) {
+    const remaining = deadlineAt - (yield* Clock.currentTimeMillis);
+    if (remaining <= 0) return yield* confirm(seen(id));
+    return yield* seen(id).pipe(
+      retryOffline,
+      Effect.timeoutOrElse({
+        duration: Duration.millis(remaining),
+        orElse: () => Effect.succeed(null),
+      }),
+    );
+  });
 
   const inspectPhase: Shape["inspectPhase"] = (containerId) =>
     Effect.map(seen(containerId), (found) => found.phase);
@@ -208,44 +276,53 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const harvest: Shape["harvest"] = Effect.fn("WorkerRunner.harvest")(function* (
-    containerId,
-    maxLogBytes = DEFAULT_MAX_LOG_BYTES,
-  ) {
-    const inspect = yield* engine
-      .inspectContainer(containerId)
-      .pipe(Effect.catchTags({ EngineNotFound: vanished(containerId) }));
-    if (inspect.state.status === "removing" || inspect.state.status === "dead") {
-      return yield* vanished(containerId)();
-    }
-    let kept: Array<Masking.MaskedBytes> = [];
-    let bytes = 0;
-    yield* engine.logs(containerId).pipe(
-      Bounded.each(({ chunk }) =>
-        Effect.sync(() => {
-          kept.push(chunk);
-          bytes += chunk.length;
-          if (bytes < 2 * maxLogBytes) return;
-          kept = [Masking.tailOf(kept, maxLogBytes)];
-          bytes = maxLogBytes;
+  const readLogs = (containerId: ContainerId, maxLogBytes: number) => {
+    const read = Effect.gen(function* () {
+      let kept: Array<Masking.MaskedBytes> = [];
+      let bytes = 0;
+      yield* engine.logs(containerId).pipe(
+        Bounded.each(({ chunk }) =>
+          Effect.sync(() => {
+            kept.push(chunk);
+            bytes += chunk.length;
+            if (bytes < 2 * maxLogBytes) return;
+            kept = [Masking.tailOf(kept, maxLogBytes)];
+            bytes = maxLogBytes;
+          }),
+        ),
+        Effect.catchTags({
+          EngineNotFound: vanished(containerId),
         }),
-      ),
-      Effect.catchTags({
-        EngineNotFound: vanished(containerId),
-      }),
+      );
+      return Masking.decode(Masking.tailOf(kept, maxLogBytes));
+    });
+    return read.pipe(
+      retryOffline,
       Effect.timeoutOrElse({
         duration: HARVEST_TIMEOUT,
         orElse: () =>
           Effect.fail(
-            EngineOffline.make({ operation: "worker logs", cause: "the log stream never ended" }),
+            EngineOffline.make({
+              operation: "worker logs",
+              containerId,
+              cause: "the log stream never ended",
+            }),
           ),
       }),
     );
-    return {
-      containerId,
-      exitCode: inspect.state.exitCode,
-      logs: Masking.decode(Masking.tailOf(kept, maxLogBytes)),
-    };
+  };
+
+  const harvest: Shape["harvest"] = Effect.fn("WorkerRunner.harvest")(function* (
+    containerId,
+    maxLogBytes = DEFAULT_MAX_LOG_BYTES,
+  ) {
+    const { state } = yield* engine
+      .inspectContainer(containerId)
+      .pipe(Effect.catchTags({ EngineNotFound: vanished(containerId) }), confirm);
+    if (state.status !== "exited" || state.finishedAt === null)
+      return yield* vanished(containerId)();
+    const logs = yield* readLogs(containerId, maxLogBytes);
+    return { containerId, exitCode: state.exitCode, logs };
   });
 
   const stopAndKill: Shape["stopAndKill"] = Effect.fn("WorkerRunner.stopAndKill")(
@@ -255,8 +332,10 @@ const make = Effect.gen(function* () {
           EngineNotFound: () => Effect.void,
         }),
       );
-      const afterStop = yield* Effect.option(inspectPhase(containerId));
-      if (Option.isSome(afterStop) && afterStop.value === "running") {
+      const afterStop = yield* inspectPhase(containerId).pipe(
+        Effect.catchTags({ WorkerVanished: () => Effect.succeed(null) }),
+      );
+      if (afterStop === "running") {
         yield* engine.killContainer(containerId).pipe(
           Effect.catchTags({
             EngineNotFound: () => Effect.void,
@@ -292,38 +371,22 @@ const make = Effect.gen(function* () {
     startedAt: number | undefined,
     hooks: WorkerHooks<E, R>,
   ) {
-    yield* stopAndKill(containerId);
-    const confirmed = yield* inspectPhase(containerId);
+    const confirmed = yield* stopAndKill(containerId).pipe(
+      Effect.andThen(inspectPhase(containerId)),
+      confirm,
+    );
     if (confirmed === "running") return yield* WorkerUnstoppable.make({ containerId });
-    const result = yield* harvest(containerId);
+    const logs = yield* readLogs(containerId, DEFAULT_MAX_LOG_BYTES);
     const now = yield* Clock.currentTimeMillis;
     const timeout: WorkerTimeoutRecord = {
       containerId,
       deadlineAt,
       durationMs: Math.max(0, now - (startedAt ?? deadlineAt)),
-      logs: result.logs,
+      logs,
     };
     if (hooks.onTimedOut !== undefined) yield* hooks.onTimedOut(timeout);
     yield* remove(containerId);
     return yield* WorkerTimedOut.make(timeout);
-  });
-
-  const waitOrTimeout = Effect.fn("WorkerRunner.waitOrTimeout")(function* <E, R>(
-    containerId: ContainerId,
-    deadlineAt: number,
-    hooks: WorkerHooks<E, R>,
-  ) {
-    const found = yield* seen(containerId);
-    if (found.phase === "exited") return { exitCode: found.exitCode };
-    const now = yield* Clock.currentTimeMillis;
-    const exited = yield* engine.waitContainer(containerId).pipe(
-      Effect.catchTags({
-        EngineNotFound: vanished(containerId),
-      }),
-      Effect.timeoutOption(Duration.millis(Math.max(0, deadlineAt - now))),
-    );
-    if (Option.isSome(exited)) return exited.value;
-    return yield* finishTimeout(containerId, deadlineAt, found.startedAt, hooks);
   });
 
   const finish = Effect.fn("WorkerRunner.finish")(function* (result: WorkerResult) {
@@ -342,47 +405,31 @@ const make = Effect.gen(function* () {
     return yield* finish(result);
   });
 
-  const fromStarted = Effect.fn("WorkerRunner.fromStarted")(function* <E, R>(
+  const follow = Effect.fn("WorkerRunner.follow")(function* <E, R>(
     containerId: ContainerId,
     deadlineAt: number,
     hooks: WorkerHooks<E, R>,
+    found: Seen,
   ) {
-    yield* waitOrTimeout(containerId, deadlineAt, hooks);
-    return yield* afterExit(containerId, hooks);
-  });
-
-  /**
-   * Runs `onStarted` while enforcing `deadlineAt` concurrently: a blocked checkpoint commit
-   * (such as SQLITE_FULL backoff) cannot keep a runaway worker alive past its deadline.
-   */
-  const recordStartedWithDeadline = Effect.fn("WorkerRunner.recordStartedWithDeadline")(function* <
-    E,
-    R,
-  >(
-    containerId: ContainerId,
-    deadlineAt: number,
-    startedAt: number | undefined,
-    hooks: WorkerHooks<E, R>,
-  ) {
-    if (hooks.onStarted === undefined) return yield* fromStarted(containerId, deadlineAt, hooks);
-    const notify = hooks.onStarted;
-    let expired = false;
-    yield* notify(containerId, deadlineAt).pipe(
-      Attached.alongside(
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis;
-          yield* Effect.sleep(Duration.millis(Math.max(0, deadlineAt - now)));
-          const phase = yield* Effect.option(inspectPhase(containerId));
-          if (Option.isSome(phase) && phase.value === "running") {
-            expired = true;
-            yield* Effect.ignore(stopAndKill(containerId));
-          }
-        }),
-      ),
-    );
-    return expired
-      ? yield* finishTimeout(containerId, deadlineAt, startedAt, hooks)
-      : yield* fromStarted(containerId, deadlineAt, hooks);
+    if (
+      found.phase === "exited" &&
+      found.finishedAt !== undefined &&
+      found.finishedAt < deadlineAt
+    ) {
+      return yield* afterExit(containerId, hooks);
+    }
+    const now = yield* Clock.currentTimeMillis;
+    if (found.phase === "running" && now < deadlineAt) {
+      const exited = yield* engine
+        .waitContainer(containerId)
+        .pipe(
+          Effect.catchTags({ EngineNotFound: vanished(containerId) }),
+          retryOffline,
+          Effect.timeoutOption(Duration.millis(deadlineAt - now)),
+        );
+      if (Option.isSome(exited)) return yield* afterExit(containerId, hooks);
+    }
+    return yield* finishTimeout(containerId, deadlineAt, found.startedAt, hooks);
   });
 
   const launch = Effect.fn("WorkerRunner.launch")(function* <E, R>(
@@ -390,24 +437,60 @@ const make = Effect.gen(function* () {
     containerId: ContainerId,
     hooks: WorkerHooks<E, R>,
   ) {
-    const startedAt = yield* Clock.currentTimeMillis;
-    const deadlineAt = startedAt + deadlineMsOf(request);
-    yield* start(containerId);
-    return yield* recordStartedWithDeadline(containerId, deadlineAt, startedAt, hooks);
+    const begun = yield* Clock.currentTimeMillis;
+    const deadlineAt = begun + deadlineMsOf(request);
+    if (hooks.beforeStart !== undefined) {
+      yield* hooks.beforeStart(containerId, deadlineAt);
+    }
+    const remaining = deadlineAt - (yield* Clock.currentTimeMillis);
+    if (remaining <= 0) return yield* finishTimeout(containerId, deadlineAt, begun, hooks);
+    const found = yield* start(containerId).pipe(
+      Effect.catchTags({ EngineOffline: () => Effect.void }),
+      Effect.andThen(observe(containerId, deadlineAt)),
+      Loops.repeat({
+        while: (state) => state !== null && neverDispatched(state),
+        schedule: Schedule.spaced("250 millis"),
+      }),
+      Effect.timeoutOrElse({
+        duration: Duration.millis(remaining),
+        orElse: () => Effect.succeed(null),
+      }),
+    );
+    if (found === null) return yield* finishTimeout(containerId, deadlineAt, begun, hooks);
+    if (lostTask(found)) return yield* vanished(containerId)();
+    return yield* follow(containerId, deadlineAt, hooks, found);
   });
 
-  /** A container recorded as created may have started (or even exited) before the restart. */
-  const fromCreated = Effect.fn("WorkerRunner.fromCreated")(function* <E, R>(
+  const recover = Effect.fn("WorkerRunner.recover")(function* <E, R>(
     request: WorkerRequest,
-    containerId: ContainerId,
+    from: Extract<WorkerCheckpoint, { phase: "created" | "started" }>,
     hooks: WorkerHooks<E, R>,
   ) {
-    const found = yield* seen(containerId);
-    if (found.phase === "created") return yield* launch(request, containerId, hooks);
-    if (found.phase === "exited") return yield* afterExit(containerId, hooks);
-    const deadlineAt =
-      (found.startedAt ?? (yield* Clock.currentTimeMillis)) + deadlineMsOf(request);
-    return yield* recordStartedWithDeadline(containerId, deadlineAt, found.startedAt, hooks);
+    const { containerId } = from;
+    if (from.phase === "created") {
+      const found = yield* seen(containerId);
+      if (found.phase === "created") return yield* launch(request, containerId, hooks);
+      // A paused backup starts its copy outside the runner, while its writers are frozen.
+      const deadlineAt =
+        (found.startedAt ?? (yield* Clock.currentTimeMillis)) + deadlineMsOf(request);
+      return yield* follow(containerId, deadlineAt, hooks, found);
+    }
+    const { deadlineAt } = from;
+    const found = yield* observe(containerId, deadlineAt);
+    if (found === null)
+      return yield* finishTimeout(
+        containerId,
+        deadlineAt,
+        deadlineAt - deadlineMsOf(request),
+        hooks,
+      );
+    // A reboot erases the shim, including its exit status, even if Start already ran.
+    if (lostTask(found)) {
+      if (!neverDispatched(found) && !repeatable.has(request.kind))
+        return yield* vanished(containerId)();
+      return yield* launch(request, containerId, hooks);
+    }
+    return yield* follow(containerId, deadlineAt, hooks, found);
   });
 
   const resume: Shape["resume"] = Effect.fn("WorkerRunner.resume")(function* <E, R>(
@@ -421,12 +504,7 @@ const make = Effect.gen(function* () {
       return yield* Attached.during(
         Effect.result(removeStrays(request, from.containerId)),
         Effect.fnUntraced(function* (strays) {
-          const result = yield* Effect.gen(function* () {
-            const found = yield* seen(from.containerId);
-            if (found.phase === "exited") return yield* afterExit(from.containerId, hooks);
-            if (found.phase === "created") yield* start(from.containerId);
-            return yield* fromStarted(from.containerId, from.deadlineAt, hooks);
-          }).pipe(Effect.result);
+          const result = yield* Effect.result(recover(request, from, hooks));
           const cleaned = yield* Fiber.join(strays);
           if (result._tag === "Failure") return yield* Effect.fail(result.failure);
           if (cleaned._tag === "Failure") return yield* cleaned.failure;
@@ -442,7 +520,7 @@ const make = Effect.gen(function* () {
         return yield* launch(request, containerId, hooks);
       }
       case "created":
-        return yield* fromCreated(request, from.containerId, hooks);
+        return yield* recover(request, from, hooks);
       case "exited":
         return yield* finish({
           containerId: from.containerId,

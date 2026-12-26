@@ -48,7 +48,7 @@ import {
 } from "../EngineTypes.ts";
 import { createRefusal } from "../Hardening.ts";
 import * as KnownSecrets from "../KnownSecrets.ts";
-import { carries, isOwned, Label, type Labels } from "../Labels.ts";
+import { carries, isOwned, isStepWorker, Label, type Labels } from "../Labels.ts";
 import * as Masking from "../Masking.ts";
 import { backendSpec } from "../VolumePresence.ts";
 import * as AppArmor from "./AppArmor.ts";
@@ -164,10 +164,10 @@ const isLive = (process: Process | null) =>
     process.status === TaskStatus.paused ||
     process.status === TaskStatus.pausing);
 
-/** containerd reports a run that alloco paused as running. */
+/** Only cgroup.events confirms that every writer has stopped. */
 const withFreezer = (process: Process): Process =>
-  process.status === TaskStatus.running && Freezer.isFrozen(process.pid)
-    ? { ...process, status: TaskStatus.paused }
+  isLive(process)
+    ? { ...process, status: Freezer.isFrozen(process.pid) ? TaskStatus.paused : TaskStatus.running }
     : process;
 
 const isPaused = (process: Process | null) =>
@@ -943,8 +943,10 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
               ),
             );
             const at = yield* timeNow;
+            const worker = isStepWorker(found.container);
+            if (worker) yield* recordStart(operation, id, { at, pid });
             yield* startTask(connection, id, pid, ask);
-            yield* recordStart(operation, id, { at, pid });
+            if (!worker) yield* recordStart(operation, id, { at, pid });
             yield* keepRunning(operation, found);
             yield* watchHealth(found, pid);
             yield* watchEnd(found);

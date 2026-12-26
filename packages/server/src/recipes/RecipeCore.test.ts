@@ -1019,7 +1019,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("recipes/RecipeRunner console
       ),
   );
 
-  it.effect("fails a save that is never confirmed, sending no stop line", () =>
+  it.effect("reports an unconfirmed save after sending the stop line", () =>
     withServer((id) =>
       Effect.gen(function* () {
         const broker = yield* ConsoleBroker.ConsoleBroker;
@@ -1033,7 +1033,28 @@ layer(BunFileSystem.layer, { buildPerTest: true })("recipes/RecipeRunner console
         const failure = yield* Fiber.join(saving);
         assert.strictEqual(failure._tag, "RecipeSaveFailed");
         const sent = yield* stdin(id);
-        assert.deepStrictEqual(sent, ["save-all flush\n"]);
+        assert.deepStrictEqual(sent, ["save-all flush\n", "stop\n"]);
+      }),
+    ),
+  );
+
+  it.effect("a late line can belong to a person's save in the same run", () =>
+    withServer((id) =>
+      Effect.gen(function* () {
+        const broker = yield* ConsoleBroker.ConsoleBroker;
+        yield* broker.write(UNIT, "save-all flush");
+        const live = yield* broker.subscribe(UNIT);
+        const saving = yield* Effect.forkChild(
+          RecipeRunner.saveAndStop(broker, UNIT, paper.lifecycle).pipe(Effect.result),
+        );
+        yield* live.pipe(Stream.take(1), Stream.runDrain);
+        yield* say(id, "Saved the game");
+        const outcome = yield* Fiber.join(saving);
+        if (Result.isSuccess(outcome)) return assert.fail("the line is ambiguous");
+        assert.strictEqual(outcome.failure._tag, "RecipeSaveFailed");
+        assert.include(outcome.failure.message, "earlier save");
+        const sent = yield* stdin(id);
+        assert.deepStrictEqual(sent, ["save-all flush\n", "save-all flush\n", "stop\n"]);
       }),
     ),
   );
