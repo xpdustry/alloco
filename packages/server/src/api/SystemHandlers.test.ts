@@ -1,5 +1,6 @@
 import { Access, Catalog, Errors, type Ids, System } from "@alloco/contract";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -414,7 +415,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
             assert.deepInclude(sent.json, {
               type: "https://alloco.dev/problems/unavailable",
               service: "node",
-              detail: `alloco is finishing ${what}; try again in a moment.`,
+              detail: `alloco is finishing ${what}; try again in a moment. If it does not finish, run \`alloco update resume\` on the host.`,
             });
           };
 
@@ -480,19 +481,16 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
               "alloco cannot tell whether an update or restart is still settling. update.json is unreadable: run `alloco update status` on the host.",
           });
 
-          // Its end is there to read, but not on disk yet: a power cut could still undo the change.
+          // While the updater keeps its copy of the database, `done` may not be on disk yet.
           yield* recordAt("done", "restart");
           const disk = yield* FakeHostControl;
-          yield* disk.failWrites(data, "EIO");
-          const unsynced = yield* change();
-          assert.strictEqual(unsynced.status, 503);
-          assert.deepInclude(unsynced.json, {
-            detail:
-              "alloco cannot write the end of the last update or restart to disk, so a power cut could undo your change. Check the disk of its data directory, then run `alloco update resume` on the host or try again.",
-          });
+          yield* disk.addFile(`${data}/${UpdateRecord.DATABASE_COPY}`, new Uint8Array());
+          const early = yield* change();
+          settling(early, "a restart");
           const told = yield* send.get("/v1/system/update", cookie);
           assert.deepInclude(told.json, { needsRecovery: true });
-          yield* disk.failWrites(data, undefined);
+          const files = yield* Host;
+          yield* files.removePath(data, UpdateRecord.DATABASE_COPY);
           const saved = yield* change();
           assert.strictEqual(saved.status, 200);
         }),

@@ -3,6 +3,7 @@ import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -139,6 +140,31 @@ describe("Updater", () => {
       const calls = containers.calls();
       yield* finishes(runOnce(), "done");
       assert.deepStrictEqual(containers.calls(), calls);
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("says so when it cannot remove the copy of the database, and a resume ends it", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const host = yield* Host;
+      const stuck = Host.of({
+        ...host,
+        removePath: (root, relPath) =>
+          relPath === UpdateRecord.DATABASE_COPY
+            ? HostFsError.make({ operation: "remove", path: relPath, detail: "EIO" })
+            : host.removePath(root, relPath),
+      });
+      const says = "the node takes no changes until";
+      yield* stops(runOnce().pipe(Effect.provideService(Host, stuck)), says);
+      yield* recordedAt("done");
+      const isHeld = yield* UpdateRecord.unsettled(node.dataDir);
+      assert.isTrue(isHeld);
+      const resume = runOnce({ target: undefined });
+      yield* stops(resume.pipe(Effect.provideService(Host, stuck)), says);
+      yield* finishes(resume, "done");
+      yield* swapped;
+      const isStillHeld = yield* UpdateRecord.unsettled(node.dataDir);
+      assert.isFalse(isStillHeld);
     }).pipe(Effect.provide(world)),
   );
 

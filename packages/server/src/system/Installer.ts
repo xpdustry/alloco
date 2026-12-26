@@ -170,18 +170,11 @@ const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: s
   );
   if (Option.isNone(found)) return;
   const { stage } = found.value;
-  if (!UpdateRecord.isFinal(stage)) {
+  if (!(yield* UpdateRecord.isSettled(dataDir, found.value))) {
     return yield* refuse(
       `Update stage is ${stage} in ${file}. Run \`alloco update resume\` to finish it first.`,
     );
   }
-  yield* UpdateRecord.makeDurable(dataDir).pipe(
-    Effect.catch((error) =>
-      refuse(
-        `The end of the last update cannot be written to disk: ${error.message}. Check the disk of ${dataDir}, then run this again.`,
-      ),
-    ),
-  );
   yield* say(`update record: ${stage}`);
 });
 

@@ -158,7 +158,6 @@ interface Shape {
       | "removePath"
       | "removeTree"
       | "writeFileAt"
-      | "syncDirectory"
       | "storageOf",
     path: string,
     effect: Effect.Effect<void>,
@@ -618,8 +617,6 @@ const make = Effect.gen(function* () {
         Effect.andThen(writable("write", root, relPath)),
         Effect.andThen(place(root, relPath, content, write)),
       ),
-    syncDirectory: (dir) =>
-      Effect.andThen(intercepted("syncDirectory", dir), writable("sync", dir, ".")),
     createFileAt: Effect.fn("FakeHost.createFileAt")(function* (root, relPath, content, write) {
       yield* intercepted("writeFileAt", joinVirtual(root, relPath));
       yield* writable("write", root, relPath);

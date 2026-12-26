@@ -105,6 +105,10 @@ const HostCommand = (h: Html.H<Message>, text: string, what: string) =>
 
 const recoveryAdvice = (record: Status["record"]) => {
   const restart = kindOf(record) === "restart";
+  if (record?.stage === "done") {
+    const node = restart ? "The restarted node" : record.targetVersion;
+    return `${node} runs and stays, but alloco takes no changes until you resume.`;
+  }
   if (record?.stage !== "running")
     return restart
       ? "Resume to finish restoring alloco as it ran before the restart."

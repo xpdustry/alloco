@@ -502,6 +502,7 @@ const restartAlways = Effect.fn("Updater.restartAlways")(function* (run: Run) {
   yield* containers.setRestartPolicy(node.value.id, "always").pipe(persistently(run));
 });
 
+/** Only called once `record` is on disk: that the copy is gone tells the node so. */
 const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
   yield* restartAlways(run).pipe(
     Effect.catch((error) =>
@@ -518,7 +519,10 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
   if (record.stage !== "done") return;
   yield* dropDatabaseCopy(run).pipe(
     Effect.catch((error) =>
-      Effect.logWarning(`${UpdateRecord.DATABASE_COPY} stays: ${error.message}`),
+      undecided(
+        "done",
+        `${record.to.version} runs, but the node takes no changes until ${run.dataDir}/${UpdateRecord.DATABASE_COPY} is removed, which failed: ${error.message}. Check the disk, then run \`alloco update resume\``,
+      ),
     ),
   );
 });
@@ -671,7 +675,8 @@ const proceed = Effect.fn("Updater.proceed")(function* (run: Run, record: Record
 });
 
 const forward = Effect.fn("Updater.forward")(function* (run: Run, record: Record) {
-  // The run that wrote it may have ended before the disk confirmed it.
+  // The run that wrote it may have ended before the disk confirmed it. Written anew, as an fsync
+  // alone can succeed after one that failed, with the record still lost.
   yield* UpdateRecord.write(run.dataDir, record).pipe(failedAs("record"));
   switch (record.stage) {
     case "running":

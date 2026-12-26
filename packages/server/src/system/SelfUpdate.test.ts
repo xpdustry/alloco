@@ -583,6 +583,15 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           yield* UpdateRecord.write(DATA, RECORD(stage));
           yield* refusedAs(updates.start(admin), "update_in_progress");
         }
+        yield* UpdateRecord.write(DATA, {
+          ...RECORD("done"),
+          backup: { database: "0", settings: "0" },
+        });
+        const host = yield* FakeHostControl;
+        yield* host.addFile(`${DATA}/${UpdateRecord.DATABASE_COPY}`, new Uint8Array());
+        yield* refusedAs(updates.start(admin), "update_in_progress");
+        yield* refusedAs(updates.restart(admin), "update_in_progress");
+        // A rolled-back update keeps its copy, and nothing restores it again.
         yield* UpdateRecord.write(DATA, RECORD("rolled_back"));
         yield* updates.start(admin);
         assert.isDefined(containers.byName(UPDATER_NAME));

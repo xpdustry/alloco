@@ -473,7 +473,10 @@ const make = Effect.fn("TestUpdater.make")(function* (
       isThere ? Effect.asSome(fs.readFile(recordFile)) : Effect.succeedNone,
     ),
   );
-  /** `update.json` as a power cut leaves it: what the directory held when it was last synced. */
+  /**
+   * `update.json` as a power cut leaves it. As on Linux, a write whose fsync failed stays lost,
+   * though later ones of the same directory succeed: only writing the file again puts it there.
+   */
   let synced = yield* contentNow;
   const keepsRecord = Effect.map(contentNow, (content) => {
     synced = content;
@@ -486,7 +489,6 @@ const make = Effect.fn("TestUpdater.make")(function* (
   ).pipe(Effect.orDie);
   const crashingHost = Host.of({
     ...host,
-    syncDirectory: (dir) => Effect.andThen(host.syncDirectory(dir), keepsRecord),
     acquireStoreLock: (path) =>
       Effect.andThen(
         tick(`lock ${path}`),

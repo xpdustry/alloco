@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
@@ -145,33 +146,41 @@ it.effect.each(["ready", "down"] as const)(
         }
         const stage = stages.at(-1);
         if (seen !== undefined) assert.strictEqual(stage, seen);
+        // The run after the failed one wrote it anew, so it is on disk now.
+        yield* node.powerCut;
+        const kept = yield* UpdateRecord.read(node.dataDir);
+        assert.strictEqual(Option.getOrUndefined(kept)?.stage, stage, `lost: ${atCall}`);
         if (stage === "done") yield* swapped;
         else yield* Effect.flatMap(finishes(runOnce(CHANGE), "rolled_back"), restored);
       }),
     ).pipe(Effect.provide(TestStore.platform)),
 );
 
-it.effect(
-  "never rolls back what users changed, when the power goes before the end is on disk",
-  () =>
+it.effect.each(["ready", "down"] as const)(
+  "never rolls back what users changed once an end was read, with a release that is %s",
+  (newNode) =>
     atEachCall(
-      () => undefined,
+      (script) => {
+        script.newNode = newNode;
+      },
       Effect.fnUntraced(function* (atCall) {
         const node = yield* UpdateWorld;
         const fs = yield* FileSystem.FileSystem;
         node.script.unsyncedAtCall = atCall;
-        yield* runOnce(CHANGE);
-        if (node.recorded().length === 0) return;
+        const exit = yield* runOnce(CHANGE);
+        const seen = node.recorded().at(-1);
+        if (seen === undefined) return;
         const isTaken = yield* node.takesChange;
+        // A rollback restores nothing any more once it waits for the previous node.
+        const takes = seen === "rolled_back" || (seen === "done" && Exit.isSuccess(exit));
+        assert.strictEqual(isTaken, takes, `${seen}, not synced at call ${atCall}`);
         yield* node.powerCut;
         node.script.newNode = "down";
         yield* runOnce(CHANGE);
         const database = yield* fs.readFileString(`${node.dataDir}/alloco.db`);
-        assert.strictEqual(
-          database.includes(USERS_CHANGE),
-          isTaken,
-          `not synced at call ${atCall}`,
-        );
+        assert.strictEqual(database.includes(USERS_CHANGE), isTaken, `not synced at ${atCall}`);
+        const isOver = yield* node.takesChange;
+        assert.isTrue(isOver, "one more run ends it");
       }),
     ).pipe(Effect.provide(TestStore.platform)),
 );

@@ -216,8 +216,6 @@ export interface HostShape {
     content: Uint8Array,
     options: FileWrite,
   ) => Effect.Effect<void, HostFsError | SymlinkRefused>;
-  /** Puts the names in `dir` on disk: a rename seen there, by whomever, outlasts a power cut after this. */
-  readonly syncDirectory: (dir: string) => Effect.Effect<void, HostFsError>;
   /** Like `writeFileAt`, but uses `linkat` so any existing entry (including a symlink) fails with `FileExists`. */
   readonly createFileAt: (
     root: string,

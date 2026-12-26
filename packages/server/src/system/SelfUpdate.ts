@@ -63,8 +63,8 @@ export interface Options {
 
 type Failure = UpdaterUnavailable | StoreFailure;
 
-/** What has not settled: an update, a restart, a record no one can read to tell, or an end not on disk. */
-export type Settling = "update" | "restart" | "unreadable" | "unsynced";
+/** What has not settled: an update, a restart, or a record no one can read to tell. */
+export type Settling = "update" | "restart" | "unreadable";
 
 /** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
@@ -84,10 +84,9 @@ interface Shape {
     input?: Wire.SystemUpdateStart,
   ) => Effect.Effect<Wire.SystemUpdateStarted, RunFailure | Conflict | OperationBusy | Failure>;
   /**
-   * The update or restart whose record is not final yet, while there is one. A rollback restores
+   * The update or restart that is not settled yet, while there is one. A rollback restores
    * the store as it was before it began, so whatever an admin changes meanwhile would vanish.
-   * An unreadable record counts as one, `unreadable`, and so does an end that a power cut could
-   * still take back, `unsynced`: each call tries again to put it on disk.
+   * An unreadable record counts as one, `unreadable`.
    */
   readonly settling: Effect.Effect<Option.Option<Settling>>;
   /** Whether this node can restart itself, and why not; callers authorize the read. */
@@ -231,30 +230,23 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
       Effect.mapError((error) => UpdaterUnavailable.make({ detail: error.message })),
     );
 
-  /** The update whose end this process has seen on disk, which nothing takes back. */
-  const ended = yield* Ref.make<string | undefined>(undefined);
-  const settlingIn = Effect.fn("SelfUpdate.settlingIn")(function* (dir: string) {
-    const found = yield* record(dir);
-    if (Option.isNone(found)) return Option.none<Settling>();
-    const { kind, stage, updateId } = found.value;
-    if (!UpdateRecord.isFinal(stage)) return Option.some<Settling>(kind ?? "update");
-    if ((yield* Ref.get(ended)) === updateId) return Option.none<Settling>();
-    return yield* UpdateRecord.makeDurable(dir).pipe(
-      Effect.provideService(Host, host),
-      Effect.andThen(Ref.set(ended, updateId)),
-      Effect.as(Option.none<Settling>()),
-      Effect.catch((error) =>
-        Effect.as(
-          Effect.logError(`the end of update ${updateId} is not on disk`, error),
-          Option.some<Settling>("unsynced"),
-        ),
-      ),
-    );
-  });
-  const settling: Shape["settling"] =
+  const isSettled = (dir: string, last: UpdateRecord.UpdateRecord) =>
+    Effect.provideService(UpdateRecord.isSettled(dir, last), Host, host);
+
+  /** The last update or restart, unless it is settled. */
+  const unfinished =
     dataDir === undefined
       ? Effect.succeedNone
-      : settlingIn(dataDir).pipe(Effect.orElseSucceed(() => Option.some<Settling>("unreadable")));
+      : Effect.gen(function* () {
+          const last = yield* record(dataDir);
+          if (Option.isNone(last)) return last;
+          return (yield* isSettled(dataDir, last.value)) ? Option.none() : last;
+        });
+
+  const settling: Shape["settling"] = unfinished.pipe(
+    Effect.map(Option.map((last): Settling => last.kind ?? "update")),
+    Effect.orElseSucceed(() => Option.some<Settling>("unreadable")),
+  );
 
   const statusNow = Effect.gen(function* () {
     const settings = yield* launch;
@@ -275,8 +267,8 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     }).pipe(Effect.catch((error) => Effect.succeed(`containerd is unreachable: ${error.message}`)));
     const sibling = yield* updater.pipe(Effect.orElseSucceed(Option.none));
     const siblingRunning = Option.exists(sibling, (found) => found.running);
-    const held = yield* settling;
-    const unsettled = Option.isSome(last) && Option.isSome(held);
+    const unsettled =
+      dataDir !== undefined && Option.isSome(last) && !(yield* isSettled(dataDir, last.value));
     const release = yield* Ref.get(checked);
     const status: Wire.SystemUpdateStatus = {
       version: VERSION,
@@ -362,10 +354,10 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
         `The updater (container ${UPDATER_NAME}) is already running.`,
       );
     }
-    const last = dataDir === undefined ? Option.none() : yield* record(dataDir);
-    if (Option.exists(last, (update) => !UpdateRecord.isFinal(update.stage))) {
+    const last = yield* unfinished;
+    if (Option.isSome(last)) {
       return yield* conflict("update_in_progress")(
-        "An earlier update was interrupted before it finished. Run `alloco update status` on the host for the command that resumes it.",
+        "An earlier update was interrupted before it finished. Run `alloco update resume` on the host to finish it.",
       );
     }
   });

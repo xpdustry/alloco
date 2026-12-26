@@ -359,6 +359,14 @@ describe("alloco update", () => {
       const again = yield* update(resume);
       assert.strictEqual(again.code, 0, again.err);
       assert.include(again.err, "already finished: nothing to resume");
+      // As left by an updater that ended before it removed its copy: the node takes no changes.
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(`${dataDir}/update.alloco.db`, "");
+      const held = yield* expect(0, ["update", "status", "--data-dir", dataDir]);
+      assert.include(held.out, "alloco update resume");
+      const last = yield* update(resume);
+      assert.strictEqual(last.code, 0, last.err);
+      assert.include(last.err, "finishing update");
       yield* TestUpdater.swapped;
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
