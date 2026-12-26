@@ -704,6 +704,15 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     },
   );
 
+  const listedState = (operation: string, id: string, started = false) =>
+    taskOf(operation, id).pipe(
+      Effect.map((process) => statusOf(process, started)),
+      Effect.catchTags({
+        EngineOffline: (error) =>
+          error.containerId === id ? Effect.succeed("unknown" as const) : Effect.fail(error),
+      }),
+    );
+
   const listContainers: EngineShape["listContainers"] = Effect.fn("Engine.listContainers")(
     function* (labels = {}) {
       const operation = "list containers";
@@ -711,13 +720,17 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       return yield* Effect.forEach(
         Arr.filter(all, ({ container }) => carries(container.labels, labels)),
         ({ id, container, created }) =>
-          Effect.map(taskOf(operation, id), (process) => ({
-            id,
-            name: created.name,
-            image: created.image,
-            state: statusOf(process, container.extensions[Records.STARTED] !== undefined),
-            labels: container.labels,
-          })),
+          Effect.map(
+            listedState(operation, id, container.extensions[Records.STARTED] !== undefined),
+            (state) =>
+              ({
+                id,
+                name: created.name,
+                image: created.image,
+                state,
+                labels: container.labels,
+              }) as const,
+          ),
         { concurrency: 8 },
       );
     },
@@ -741,21 +754,21 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       all,
       Effect.fnUntraced(function* (container) {
         if (isNode(container)) return [];
-        const process = yield* taskOf(operation, container.id);
-        if (!isLive(process)) return [];
+        const state = yield* listedState(operation, container.id);
+        if (state === "created" || state === "exited") return [];
         const own = isMadeByEngine(container)
           ? (yield* readRecord(operation, container)).created
           : { name: container.id, mounts: yield* foreignMounts(operation, container) };
         const mounter: LiveMounter = {
           id: ContainerId.make(container.id),
           name: own.name,
-          state: isPaused(process) ? "paused" : "running",
+          state,
           labels: container.labels,
           mounts: own.mounts,
         };
         return [mounter];
       }),
-      { concurrency: 1 },
+      { concurrency: 8 },
     );
     return Arr.flatten(mounters);
   }).pipe(Effect.withSpan("Engine.listLiveMounters"));

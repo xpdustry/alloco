@@ -67,7 +67,7 @@ const overlaps = (source: string, directory: string) => {
 const NODE_CONTAINER = Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER"));
 
 const describe = (mounter: Mounter) =>
-  `container ${mounter.name} (${mounter.containerId.slice(0, 12)})`;
+  `container ${mounter.name} (${mounter.containerId.slice(0, 12)})${mounter.state === "unknown" ? " with unreadable state" : ""}`;
 
 /**
  * Lists live containers mounting any target by engine volume name or overlapping host bind.
@@ -123,7 +123,7 @@ export const liveMounters = Effect.fn("QuietVolume.liveMounters")(function* (
 export const judge = (mounters: ReadonlyArray<Mounter>, policy: Policy) => {
   const others = Arr.filter(mounters, (mounter) => !mounter.ownWorker);
   const mayQuiesce = (mounter: Mounter) =>
-    mounter.unit !== null && policy.allowed.has(mounter.unit);
+    mounter.state !== "unknown" && mounter.unit !== null && policy.allowed.has(mounter.unit);
   return {
     quiesce: Arr.filter(others, mayQuiesce),
     blockers: Arr.filter(others, (mounter) => !mayQuiesce(mounter) && !mounter.readOnly),

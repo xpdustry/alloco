@@ -24,6 +24,7 @@
 import * as NodeUtil from "node:util";
 
 import { FileMode, Ids } from "@alloco/contract";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
@@ -34,6 +35,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as OfflineStore from "#store/OfflineStore.ts";
@@ -263,21 +265,28 @@ const atName = Effect.fn("Updater.atName")(function* (run: Run) {
   return yield* containers.inspect(run.settings.name);
 });
 
-const parkOld = Effect.fn("Updater.parkOld")(function* (run: Run, record: Record) {
-  const containers = yield* SelfContainers;
-  const old = yield* containers.inspect(record.from.containerId);
-  if (Option.isNone(old)) return;
-  yield* parkContainer(old.value, run.timing);
-  if (old.value.name !== OLD_NAME) yield* containers.rename(old.value.id, OLD_NAME);
-});
+const parkOld = Effect.fn("Updater.parkOld")(
+  function* (run: Run, record: Record, required: boolean = false) {
+    const containers = yield* SelfContainers;
+    const old = yield* containers.inspect(record.from.containerId);
+    if (Option.isNone(old)) {
+      if (required)
+        return yield* refuse("handover", `container ${record.from.containerId} is gone`);
+      return;
+    }
+    yield* parkContainer(old.value, run.timing);
+    if (old.value.name !== OLD_NAME) yield* containers.rename(old.value.id, OLD_NAME);
+  },
+  Bounded.retry({
+    times: 2,
+    schedule: Schedule.spaced("500 millis"),
+    while: (error) => error._tag === "EngineOffline",
+  }),
+);
 
 const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Record) {
-  const containers = yield* SelfContainers;
   const path = yield* Path.Path;
-  const old = yield* containers.inspect(record.from.containerId);
-  if (Option.isNone(old))
-    return yield* refuse("handover", `container ${record.from.containerId} is gone`);
-  yield* parkOld(run, record);
+  yield* parkOld(run, record, true);
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* storeLock(run.dataDir);
@@ -336,7 +345,8 @@ const exited = Effect.fn("Updater.exited")(function* (run: Run) {
   const containers = yield* SelfContainers;
   const found = yield* containers
     .inspect(run.settings.name)
-    .pipe(Effect.orElseSucceed(Option.none));
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (found === undefined) return undefined;
   if (Option.isNone(found)) return "the new container is missing";
   const { running, restarting, restartCount } = found.value;
   if (restartCount > 0) return `the container restarted ${restartCount} time(s) during startup`;

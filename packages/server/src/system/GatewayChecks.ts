@@ -1,5 +1,5 @@
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import type { LiveMounter } from "@alloco/runtime/engine/EngineTypes.ts";
+import { EngineError } from "@alloco/runtime/engine/EngineErrors.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import type { NodeProbe as HostProbe } from "@alloco/runtime/host/HostResults.ts";
 import * as Arr from "effect/Array";
@@ -16,6 +16,7 @@ import type { Check } from "./HostChecks.ts";
 
 export interface ForeignGateway {
   readonly seen: string;
+  readonly unknown?: boolean;
   /** Its ID. */
   readonly container: string | null;
 }
@@ -44,7 +45,10 @@ export const gatewayPorts = (
     return {
       id: "gateway-ports",
       status: "degraded",
-      title: "Another gateway runs on this host",
+      title:
+        first.unknown === true
+          ? "Another gateway may be running on this host"
+          : "Another gateway runs on this host",
       found: `${free ? `${both} are free, but` : `${taken} in use, and`} ${first.seen}`,
       effect: `Another gateway may be serving ports ${both}. alloco cannot configure or remove it.`,
       fix:
@@ -120,14 +124,22 @@ export const makeGatewayChecks = Effect.gen(function* () {
     lastError: { readonly tag: string; readonly detail: string } | null,
   ) {
     const live = yield* engine.listLiveMounters.pipe(
-      Effect.orElseSucceed((): ReadonlyArray<Pick<LiveMounter, "id" | "name" | "labels">> => []),
+      Effect.mapError((error) =>
+        error._tag === "EngineOffline"
+          ? error
+          : EngineError.make({ operation: "check foreign gateways", detail: error.message }),
+      ),
     );
     const containers = Arr.filterMap(live, (found): Result.Result<ForeignGateway, void> => {
       if (found.labels[Label.kind] !== "gateway") return Result.failVoid;
       const owner = Identity.whose(engine.installation, { labels: found.labels });
       return owner.kind === "foreign" && GatewayPorts.mayShare(ports, found.labels)
         ? Result.succeed({
-            seen: `${Identity.describe(owner)} gateway runs here as ${found.name}`,
+            unknown: found.state === "unknown",
+            seen:
+              found.state === "unknown"
+                ? `cannot read the state of ${Identity.describe(owner)} gateway ${found.name}`
+                : `${Identity.describe(owner)} gateway runs here as ${found.name}`,
             container: found.id,
           })
         : Result.failVoid;

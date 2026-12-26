@@ -124,6 +124,7 @@ describe("QuietVolume", () => {
     { state: "paused", quiet: true },
     { state: "running", quiet: false },
     { state: "restarting", quiet: false },
+    { state: "unknown", quiet: false },
   ] as const)("calls a volume an allowed $state server mounts quiet: $quiet", (row) =>
     Effect.gen(function* () {
       const checked = yield* Effect.result(
@@ -152,6 +153,7 @@ describe("QuietVolume", () => {
     { copy: "running", server: "running" },
     { copy: "running", server: "paused" },
     { copy: "paused", server: "running" },
+    { copy: "unknown", server: "paused" },
     { copy: "running", server: "stopped" },
   ] as const)(
     "blocks on a $copy copy named like the $server server, and quiesces only the recorded one",

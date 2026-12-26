@@ -136,11 +136,12 @@ layer(platform, { buildPerTest: true })("containers an earlier alloco left runni
       for (const unknown of [0, 99]) {
         status = unknown;
         const inspect = yield* Effect.flip(engine.inspectContainer(ID));
-        const mounters = yield* Effect.flip(engine.listLiveMounters);
-        const listed = yield* Effect.flip(engine.listContainers());
+        const mounters = yield* engine.listLiveMounters;
+        const listed = yield* engine.listContainers();
         assert.strictEqual(inspect._tag, "EngineOffline");
-        assert.strictEqual(mounters._tag, "EngineOffline");
-        assert.strictEqual(listed._tag, "EngineOffline");
+        assert.include(inspect.message, ID);
+        assert.strictEqual(mounters[0]?.state, "unknown");
+        assert.strictEqual(listed[0]?.state, "unknown");
       }
     }),
   );

@@ -58,7 +58,8 @@ export const processOf = Effect.fnUntraced(function* (
     default:
       return yield* EngineOffline.make({
         operation: ask.operation,
-        cause: `Task ${key.container_id} state unavailable`,
+        cause: `containerd returned status ${process?.status}`,
+        containerId: key.container_id,
       });
   }
 });
