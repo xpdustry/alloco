@@ -150,9 +150,8 @@ test("goes from a health warning to its section of the settings @mobile @idle", 
   }
 });
 
-test("keeps a section in view while the page above it still loads @mobile @firefox", async ({
-  page,
-}) => {
+/** The system settings at the master key, with "Starts" above it only once `access` is given. */
+const openMasterKey = async (page: Page) => {
   const access = Promise.withResolvers<void>();
   await page.route("**/v1/checks", async (route) => {
     if (route.request().postData()?.includes("node.settings.update") === true) await access.promise;
@@ -162,10 +161,29 @@ test("keeps a section in view while the page above it still loads @mobile @firef
   const heading = page.getByRole("heading", { name: "Master key", exact: true });
   await waitUntilSettled(page);
   await expect(heading).toBeInViewport();
-  access.resolve();
-  await expect(page.getByRole("heading", { name: "Starts", exact: true })).toBeAttached();
-  await waitUntilSettled(page);
+  const loadStarts = async () => {
+    access.resolve();
+    await expect(page.getByRole("heading", { name: "Starts", exact: true })).toBeAttached();
+    await waitUntilSettled(page);
+  };
+  return { heading, loadStarts };
+};
+
+test("keeps a section in view while the page above it still loads @mobile @firefox", async ({
+  page,
+}) => {
+  const { heading, loadStarts } = await openMasterKey(page);
+  await loadStarts();
   await expect(heading).toBeInViewport();
+});
+
+test("lets go of a section once the focus is elsewhere @mobile @firefox", async ({ page }) => {
+  const { loadStarts } = await openMasterKey(page);
+  const elsewhere = page.getByRole("button", { name: "Check for updates" });
+  await elsewhere.focus();
+  await expect(elsewhere).toBeInViewport();
+  await loadStarts();
+  await expect(elsewhere).toBeInViewport();
 });
 
 for (const count of [1, 5, 30])
