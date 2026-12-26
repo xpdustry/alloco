@@ -3,6 +3,7 @@ import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
 import * as VolumeStartLocksLayer from "@alloco/core/locks/VolumeStartLocks.ts";
 import * as TestWorker from "@alloco/runtime/worker/TestWorker.ts";
+import { WorkerUnstoppable } from "@alloco/runtime/worker/WorkerErrors.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -239,18 +240,79 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     ),
   );
 
-  it.effect("abandons only once a worker that outlived its stop and kill is gone", () => {
+  it.effect("thaws paused writers but keeps stopped servers down until every worker is gone", () =>
+    onNode((node0) =>
+      Effect.gen(function* () {
+        yield* addHelperImage;
+        const writers = yield* resumed();
+        const stopped = {
+          ...WRITER,
+          writer: Ids.UnitId.make("unt_000000000000000000000water"),
+          quiesced: "stopped",
+        } as const;
+        const steps = registry(
+          {
+            stop: { run: (context) => context.recordWriterStates([WRITER, stopped]) },
+            copy: {
+              run: (context) =>
+                Effect.raceFirst(
+                  context.runWorker(COPY),
+                  Effect.flatMap(node0.started, (containerId) =>
+                    WorkerUnstoppable.make({ containerId }),
+                  ),
+                ),
+            },
+          },
+          writers.hook,
+        );
+        const id = yield* node0.boot(steps)(
+          Effect.gen(function* () {
+            const { admin, paper } = yield* scene();
+            const runner = yield* OperationRunner;
+            const id = yield* submit(admin, paper, ["stop", "copy"]);
+            const stuck = yield* runner.awaitOperation(id);
+            assert.strictEqual(stuck.state, "needs_attention");
+            return id;
+          }),
+        );
+        yield* node0.boot(steps)(
+          Effect.gen(function* () {
+            const runner = yield* OperationRunner;
+            yield* TestWorker.disconnect;
+            yield* runner.resumeAll;
+            yield* expect(writers.seen, [`stop:${PAPER}->running`]);
+            yield* TestWorker.reconnect;
+            yield* runner.resumeAll;
+            yield* expect(writers.seen, [`stop:${PAPER}->running`]);
+            const waiting = yield* runner.awaitOperation(id);
+            assert.deepStrictEqual(waiting.steps[0]?.writers, [stopped]);
+            const worker = yield* onlyCreated;
+            yield* TestWorker.vanish(worker);
+            yield* runner.resumeAll;
+            yield* expect(writers.seen, [
+              `stop:${PAPER}->running`,
+              `stop:${stopped.writer}->running`,
+            ]);
+            assert.deepStrictEqual((yield* runner.awaitOperation(id)).steps[0]?.writers, []);
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("refuses retry and abandon while an unconfirmed worker could still write", () => {
     let stuck = false;
     return onNode(
       (node0) =>
         Effect.gen(function* () {
           const calls: Array<StepDefinitions.CleanupReason> = [];
           const handler: StepDefinitions.StepHandler = {
-            destructive: true,
             run: (context) =>
               Effect.raceFirst(
                 context.runWorker(COPY),
-                Effect.andThen(node0.started, StepFailed.make({ reason: "lost the worker" })),
+                Effect.flatMap(node0.started, (containerId) =>
+                  WorkerUnstoppable.make({ containerId }),
+                ),
               ),
             cleanup: (context) => Effect.sync(() => calls.push(context.reason)),
           };
@@ -263,6 +325,12 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               const attended = yield* operationRunner.awaitOperation(id);
               assert.strictEqual(attended.state, "needs_attention");
               stuck = true;
+              yield* operationRunner.recover(admin, id, "retry");
+              yield* TestClock.adjust("1 minute");
+              const retried = yield* operationRunner.awaitOperation(id);
+              assert.strictEqual(retried.state, "needs_attention");
+              yield* expect(held, [Locks.unitLock(paper)]);
+              yield* expect(Effect.map(liveContainers, Arr.length), 1);
               const abandoning = yield* operationRunner
                 .recover(admin, id, "abandon")
                 .pipe(Effect.forkChild);
@@ -275,7 +343,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               stuck = false;
               const abandoned = yield* operationRunner.recover(admin, id, "abandon");
               assert.strictEqual(abandoned.state, "cancelled");
-              assert.deepStrictEqual(calls, ["attention", "abandon"]);
+              assert.deepStrictEqual(calls, ["attention", "attention", "abandon"]);
             }),
           );
         }),

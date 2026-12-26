@@ -101,6 +101,32 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
       Arr.flatten,
     );
 
+  const stepWorkers = Effect.fnUntraced(function* (
+    operationId: Ids.OperationId,
+    step: Journal.StepRecord,
+  ) {
+    const recorded = step.checkpoint.worker?.containerId;
+    const labelled = yield* worker.findContainers(operationId, step.idx);
+    return Arr.dedupe(recorded === undefined ? labelled : [recorded, ...labelled]);
+  });
+
+  // One step may stop a server for a worker a later step starts.
+  const workersStopped = Effect.fnUntraced(
+    function* (operation: Journal.OperationRecord) {
+      for (const step of operation.steps) {
+        const found = yield* stepWorkers(operation.id, step);
+        for (const id of found) {
+          const phase = yield* worker
+            .inspectPhase(id)
+            .pipe(Effect.catchTags({ WorkerVanished: () => Effect.succeed("exited" as const) }));
+          if (phase !== "exited") return false;
+        }
+      }
+      return true;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const cleanupStep = Effect.fn("OperationRunner.cleanup")(function* (
     operationId: Ids.OperationId,
     stepIdx: number,
@@ -125,6 +151,13 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
       }
       return true;
     }
+    const stopped = Arr.filter(writers, (writer) => writer.quiesced === "stopped");
+    const defer = reason !== "abandon" && stopped.length > 0 && !(yield* workersStopped(operation));
+    if (defer) {
+      yield* Effect.logWarning(
+        "Servers will stay stopped until alloco can confirm the operation's workers have stopped.",
+      );
+    }
     const outcome = yield* settled(tag, () =>
       hook(
         {
@@ -133,7 +166,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
           tag,
           reason,
           holdUnit: Holds.holdUnit(readDb, operationId),
-          writers,
+          writers: defer ? Arr.filter(writers, (writer) => writer.quiesced === "paused") : writers,
         },
         step.value.checkpoint.input,
       ),
@@ -144,7 +177,9 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     }
     if (writers.length > 0) {
       yield* commit(
-        Effect.as(Journal.writeWriters(operationId, stepIdx, []), { result: undefined }),
+        Effect.as(Journal.writeWriters(operationId, stepIdx, defer ? stopped : []), {
+          result: undefined,
+        }),
       );
     }
     return true;
@@ -180,10 +215,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     step: Journal.StepRecord,
     retrying: boolean,
   ) {
-    // The recorded worker, plus any worker recreated under a new id with the same labels.
-    const recorded = step.checkpoint.worker?.containerId;
-    const labelled = yield* worker.findContainers(operationId, step.idx);
-    const found = Arr.dedupe(recorded === undefined ? labelled : [recorded, ...labelled]);
+    const found = yield* stepWorkers(operationId, step);
     if (found.length === 0) return true;
     for (const containerId of found) {
       yield* worker.stopAndKill(containerId);
@@ -235,7 +267,8 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
             Journal.setOperationState(operationId, "running", error.message, now),
           );
         }
-        return isStepRefused(error) || !destructiveStarted(current)
+        return isStepRefused(error) ||
+          (error._tag !== "WorkerUnstoppable" && !destructiveStarted(current))
           ? Journal.markStepFailed(
               operationId,
               stepIdx,

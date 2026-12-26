@@ -52,8 +52,8 @@ const attempt = <A>(operation: string, run: () => A) =>
 
 export const isFrozen = (pid: number) => {
   try {
-    const path = `${Cgroups.ROOT}${cgroupOf(pid)}/cgroup.freeze`;
-    return NodeFS.readFileSync(path, "utf8").trim() === "1";
+    const path = `${Cgroups.ROOT}${cgroupOf(pid)}/cgroup.events`;
+    return NodeFS.readFileSync(path, "utf8").includes("frozen 1");
   } catch {
     return false;
   }

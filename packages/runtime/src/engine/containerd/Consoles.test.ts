@@ -2,6 +2,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Redacted from "effect/Redacted";
 import * as Scope from "effect/Scope";
@@ -85,6 +86,10 @@ layer(BunServices.layer, { buildPerTest: true })("consoles after a restart", (it
     Effect.gen(function* () {
       const { consoles, logs, exit } = yield* leftRunning("result\n");
       yield* consoles.adopt("c", { console: false, output: "logged" });
+      const pending = yield* Effect.forkChild(Effect.flip(consoles.settled("c")));
+      yield* TestClock.adjust("6 seconds");
+      const error = yield* Fiber.join(pending);
+      assert.include(error, { _tag: "EngineOffline", containerId: "c" });
       yield* exit;
       yield* consoles.settled("c");
       const logged = yield* Stream.runCollect(logs.read("c"));
