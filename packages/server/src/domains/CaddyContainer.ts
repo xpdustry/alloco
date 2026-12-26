@@ -12,7 +12,7 @@ import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
+import { type EngineFailure, EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import type {
   ContainerCreateSpec,
   ContainerId,
@@ -170,8 +170,12 @@ const volumeNames = (installation: string) => ({
   config: objectName(installation, "gateway", "config"),
 });
 
+type KnownGateway = ContainerSummary & {
+  readonly state: Exclude<ContainerSummary["state"], "unknown">;
+};
+
 /** The engine restarts a `restarting` gateway by itself, while a `paused` one stays paused. */
-const stateOf = (summary: ContainerSummary): System.GatewayContainerState => {
+const stateOf = (summary: KnownGateway): System.GatewayContainerState => {
   if (summary.state === "paused") return "paused";
   return summary.state === "running" || summary.state === "restarting" ? "running" : "stopped";
 };
@@ -236,25 +240,30 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   );
 
   /** Filters gateway containers through `Identity.whose` so foreign installations are never touched. */
-  const own = Effect.suspend(() =>
-    Effect.map(engine.listContainers(GATEWAY), (found) =>
-      Arr.filter(
-        found,
-        (container) =>
-          Identity.whose(engine.installation, { labels: container.labels }).kind === "ours",
+  const own = Effect.gen(function* () {
+    const found = yield* engine.listContainers(GATEWAY);
+    const ours: Array<KnownGateway> = [];
+    for (const container of found) {
+      if (Identity.whose(engine.installation, { labels: container.labels }).kind !== "ours")
+        continue;
+      const { state } = container;
+      if (state === "unknown") {
+        return yield* EngineOffline.make({
+          operation: "inspect gateway",
+          containerId: container.id,
+          cause: state,
+        });
+      }
+      ours.push({ ...container, state });
+    }
+    return Arr.sort(
+      ours,
+      Order.mapInput(Order.Number, (found: KnownGateway) =>
+        found.labels[Label.spec] === specLabel ? (stateOf(found) === "running" ? 0 : 1) : 2,
       ),
-    ),
-  );
-  const current = Effect.map(own, (all) =>
-    Arr.head(
-      Arr.sort(
-        all,
-        Order.mapInput(Order.Number, (found: ContainerSummary) =>
-          found.labels[Label.spec] === specLabel ? (found.state === "running" ? 0 : 1) : 2,
-        ),
-      ),
-    ),
-  );
+    );
+  });
+  const current = Effect.map(own, Arr.head);
 
   /**
    * The running container Caddy's config was last read under, as `id@startedAt`; `null` before
@@ -375,14 +384,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
 
   /** Keeps the best matching container (current spec, running first) and force-removes duplicates. */
   const single = Effect.gen(function* () {
-    const all = yield* own;
-    const ranked = Arr.sort(
-      all,
-      Order.mapInput(Order.Number, (found: ContainerSummary) =>
-        found.labels[Label.spec] === specLabel ? (stateOf(found) === "running" ? 0 : 1) : 2,
-      ),
-    );
-    const [kept, ...extra] = ranked;
+    const [kept, ...extra] = yield* own;
     yield* Effect.forEach(
       extra,
       (found) =>

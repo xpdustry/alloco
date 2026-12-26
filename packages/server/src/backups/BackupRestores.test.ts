@@ -784,7 +784,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       }),
   );
 
-  it.effect("drops the note of a save that failed before a restart once a later one succeeds", () =>
+  it.effect("asks again after a timeout and warns only on the ambiguous backup", () =>
     onNode(function* (scene, backups) {
       const recipeRevision = yield* TestLifecycle.recipeRevision();
       const game = yield* server(scene, "paper", "game", { recipeRevision });
@@ -823,7 +823,17 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       yield* Deferred.succeed(answering, undefined);
       const operation = yield* Fiber.join(backing);
       assert.strictEqual(operation.state, "done", operation.error ?? "");
-      assert.isUndefined(operation.steps[0]?.checkpoint.note);
+      assert.include(operation.steps[0]?.checkpoint.note, "may not contain the latest changes");
+      yield* expectValue(TestAccess.select`SELECT unsaved FROM backup`, [[1]]);
+      yield* expectValue(TestLifecycle.stdinOf(container), "save alloco\nsave alloco\n");
+      yield* TestLifecycle.obeys(container, { saves: true, exits: true });
+      const next = yield* ran(backups.backup(scene.admin, scene.volume.id));
+      assert.strictEqual(next.state, "done", next.error ?? "");
+      assert.isUndefined(next.steps[0]?.checkpoint.note);
+      yield* expectValue(TestAccess.select`SELECT unsaved FROM backup ORDER BY unsaved`, [
+        [0],
+        [1],
+      ]);
     }),
   );
 

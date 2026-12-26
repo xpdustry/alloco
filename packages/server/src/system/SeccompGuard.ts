@@ -276,6 +276,10 @@ export const makeSeccompGuard = Effect.fnUntraced(function* ({
         (error) => error._tag !== "EngineOffline",
         (error) => Effect.succeed(unanswered(error.message)),
       ),
+      Effect.catchIf(
+        (error) => error.containerId !== undefined,
+        (error) => Effect.succeed(unanswered(error.message)),
+      ),
     );
   });
 

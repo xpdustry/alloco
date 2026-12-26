@@ -53,9 +53,9 @@ const SECTION = `${SCREEN}:not(:has([data-section-nav])), [data-page-content]`;
 
 const sectionOf = ({ search }: Place) => new URLSearchParams(search).get("section");
 
-const attach = (
+export const attach = (
   view: HTMLElement,
-  { onLeave, onMove, location }: (typeof Navigation)["Service"],
+  { onLeave, onMove, setArriving, location }: (typeof Navigation)["Service"],
 ) => {
   const scrolled = new Map<string, number>();
   let shown: Place | undefined;
@@ -72,9 +72,11 @@ const attach = (
     if (left !== null) left.inert = false;
     left = null;
   };
+  const headed = () => ({ path: pathOf(location()), search: searchOf(location()) });
   const release = onMove(() => {
     free();
-    const to = { path: pathOf(location()), search: searchOf(location()) };
+    const to = headed();
+    setArriving(shown !== undefined && isElsewhere(shown, to));
     if (shown === undefined || !isHeld(shown, to, readShell())) return;
     stopFocus();
     left = view.querySelector(screenIn(to) === screenIn(shown) ? SECTION : SCREEN);
@@ -87,6 +89,7 @@ const attach = (
     const from = shown;
     shown = to;
     free();
+    setArriving(isElsewhere(to, headed()));
     const kept = to.kind === "pop" ? scrolled.get(to.entry) : undefined;
     if (from !== undefined && (from.path !== to.path || tabIn(from) !== tabIn(to))) {
       stopScroll();
@@ -106,6 +109,7 @@ const attach = (
   const detach = () => {
     forget();
     release();
+    setArriving(false);
     stopScroll();
     stopFocus();
   };

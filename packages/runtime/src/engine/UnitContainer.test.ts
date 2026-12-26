@@ -21,7 +21,7 @@ const container = (
   id: string,
   name: string,
   labels: Labels = server,
-  state = "running",
+  state: ContainerSummary["state"] = "running",
 ): ContainerSummary => ({ id: ContainerId.make(id), name, image: "paper", state, labels });
 
 const server = { [Label.unit]: UNIT, [Label.kind]: "server" };
