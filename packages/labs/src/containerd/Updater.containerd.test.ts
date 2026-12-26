@@ -12,13 +12,16 @@ import {
   failedLogOf,
   nodeSpec,
   probeReady,
+  sha256Of,
   UPDATE_LABEL,
 } from "@alloco/server/system/UpdateParts.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -49,7 +52,7 @@ db.exec("CREATE TABLE IF NOT EXISTS lab_v3_marker (note TEXT)");
 db.close();`;
 
 /** Only 0.0.0 and YYYY.M.BUILD can be stamped into a binary. */
-const versionOf = (minor: number) => `2026.1.${minor}`;
+const versionOf = (minor: number) => `2027.1.${minor}`;
 
 /** Shorter than the 15 s production default; these tests verify settle watching, not its duration. */
 const SETTLE_SECONDS = 2;
@@ -196,6 +199,36 @@ const collected = Effect.fn("collected")(function* (logDir: string) {
   }).pipe(Effect.ignore);
   yield* Effect.forkScoped(Lab.watch(read, "50 millis"));
   return { texts: Effect.as(read, texts) };
+});
+
+/**
+ * The last release that knows nothing of the machine. Its `alloco` may be the one on the host
+ * when an update of the machine is cut short, and reads the record by its stage.
+ */
+const BEFORE = {
+  version: "2026.12.14",
+  sha256: {
+    x64: "766488375782585084e282e3cf33434a714c1ed36356d80ecd2c7f5526ab1ea9",
+    arm64: "422e599f837c13a74b51db62b60b77bf53d3e2a6515aaf21067e2ca12f9a1e88",
+  },
+} as const;
+
+/** The `alloco` of that release, kept in the lab's directory from one run to the next. */
+const releasedBefore = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const { dir } = yield* Lab.settings;
+  const machine = yield* Lab.host("uname", ["-m"]);
+  const arch = machine === "aarch64" ? "arm64" : "x64";
+  const binary = `${dir}/alloco-${BEFORE.version}-${arch}`;
+  const isKept = (yield* fs.exists(binary)) && (yield* sha256Of(binary)) === BEFORE.sha256[arch];
+  if (!isKept) {
+    const url = `https://github.com/xpdustry/alloco/releases/download/v${BEFORE.version}/alloco-linux-${arch}`;
+    yield* Lab.host("curl", ["-fsSL", "--retry", "3", "-o", binary, url]);
+    yield* fs.chmod(binary, 0o755);
+  }
+  const sum = yield* sha256Of(binary);
+  assert.strictEqual(sum, BEFORE.sha256[arch]);
+  return binary;
 });
 
 layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (it) => {
@@ -713,6 +746,77 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
           .split("\n")
           .filter((line) => line.includes('"message":"node.boot"') && line.includes(versionOf(5)));
         assert.lengthOf(boots, 1, "v5 used the store only while it was checked");
+      }),
+  );
+
+  it.effect.each([
+    { cut: "Starting", to: 2, ends: "done" },
+    { cut: "Clearing", to: 2, ends: "done" },
+    { cut: "AwaitingPrevious", to: 3, ends: "rolled_back" },
+  ] as const)(
+    "leaves an update of the machine that was cut in $cut to the alloco of v2026.12.14, which ends it $ends",
+    ({ cut, to, ends }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const containers = yield* SelfContainers.SelfContainers;
+        const host = yield* Host.Host;
+        const before = yield* releasedBefore;
+        const [v1, target] = yield* Effect.all([buildNode(1), buildNode(to)], {
+          concurrency: "unbounded",
+        });
+        const { launch, data, settingsFile, layout } = yield* launchOf(NAME, PORT, "updater");
+        yield* HostBinary.place(layout.binDir, v1);
+        const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
+        yield* containers.start(first);
+        yield* answering(versionOf(1));
+
+        const stateNow = Effect.map(
+          fs.readFileString(`${data}/update.json`),
+          (text) => /"machine":\{.*"state":\{"_tag":"([A-Za-z]+)"/u.exec(text)?.[1],
+        );
+        // The updater ends as its process would, once the record of `cut` is on disk and before
+        // anything is done in that state.
+        const cutting = Host.Host.of({
+          ...host,
+          writeFileAt: (root, relPath, content, options) =>
+            Effect.tap(host.writeFileAt(root, relPath, content, options), () =>
+              relPath === "update.receipt"
+                ? Effect.flatMap(Effect.orDie(stateNow), (now) =>
+                    now === cut ? Effect.interrupt : Effect.void,
+                  )
+                : Effect.void,
+            ),
+        });
+        const machine = TestUpdater.runBy("the machine");
+        const exit = yield* machine({
+          dataDir: data,
+          updateId: "lab-cut",
+          target: { image: target, version: versionOf(to), digest: target },
+          settingsFile,
+          deadlineSeconds: 30,
+          settleSeconds: SETTLE_SECONDS,
+          container: NAME,
+        }).pipe(Effect.provideService(Host.Host, cutting), Effect.exit);
+        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause), String(exit));
+        const left = yield* stateNow;
+        assert.strictEqual(left, cut);
+
+        const old = (command: string) =>
+          Lab.hostRun(before, ["update", command, "--data-dir", data]);
+        const status = yield* old("status");
+        assert.strictEqual(status.code, 0, status.output);
+        // An update that it rolled back is a failure of its command.
+        const resumed = yield* old("resume");
+        assert.strictEqual(resumed.code, ends === "done" ? 0 : 1, resumed.output);
+        if (ends === "rolled_back") assert.include(resumed.output, "update lab-cut rolled back");
+        yield* answering(versionOf(ends === "done" ? to : 1));
+
+        // The machine takes the record that release wrote of the end.
+        const record = yield* machine({ dataDir: data, settingsFile, container: NAME });
+        assert.deepStrictEqual([record.updateId, record.stage], ["lab-cut", ends]);
+        const isHeld = yield* UpdateRecord.unsettled(data);
+        assert.isFalse(isHeld);
+        yield* Lab.noLockOrderViolations;
       }),
   );
 });
