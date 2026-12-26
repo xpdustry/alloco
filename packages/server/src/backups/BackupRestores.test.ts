@@ -1307,7 +1307,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(restore.state, "failed");
         assert.include(
           restore.error ?? "",
-          `backup ${record.id} was refused: dev: character devices are refused; nothing was changed`,
+          `The restore was refused: dev: character devices are refused; nothing was changed`,
         );
         yield* expectValue(statesOf([writer]), ["running"]);
         const safety = yield* TestAccess.select`SELECT state FROM backup WHERE kind = 'safety'`;
@@ -1676,8 +1676,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const into = (volumeId: Ids.VolumeId) =>
         ran(backups.restore(scene.admin, record.id, { keepStopped: true, volumeId }));
       const [once, over] = [yield* into(fresh.id), yield* into(scene.volume.id)];
-      assert.include(once.error ?? "", "There is no safety backup.");
-      assert.include(over.error ?? "", "Retry or abandon and restore it.");
+      assert.notInclude(once.error ?? "", "Safety backup");
+      assert.include(over.error ?? "", "Safety backup: ");
       const blocked = (yield* volumes.get(scene.admin, fresh.id)).value;
       assert.strictEqual(blocked.incomplete?.safety, null);
       const { wake } = yield* UnitReconciler;
@@ -2016,7 +2016,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         // Episode two, any time later: another restore overwrites part of the volume and fails.
         // Its safety backup is the only copy of what the server wrote since.
         const second = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
-        assert.include(second.error ?? "", "Retry or abandon and restore it");
+        assert.include(second.error ?? "", "Retry to restore the whole backup.");
         const current = (yield* safeties).filter((id) => !old.includes(id));
         assert.lengthOf(current, 1);
         yield* operationRunner.recover(scene.admin, second.id, "abandon");

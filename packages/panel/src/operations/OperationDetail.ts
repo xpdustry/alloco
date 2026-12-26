@@ -77,9 +77,15 @@ type OperationDetailMessage = typeof OperationDetailMessage.Type;
 
 type H = Html.H<OperationDetailMessage>;
 
+/** The node says what happened on the first line, and what to do on the rest. */
+const linesOf = (error: string) => {
+  const [what = "", ...rest] = error.split("\n").filter((line) => line.trim() !== "");
+  return { what, rest };
+};
+
 const problemWith = (error: string): Problem => ({
-  title: error,
-  detail: null,
+  title: linesOf(error).what,
+  detail: linesOf(error).rest.join(" ") || null,
   requestId: null,
   status: null,
 });
@@ -285,6 +291,7 @@ export const OperationDetail = Html.component({
         ? h.div.class("flex flex-wrap items-center gap-2", timeline && "my-2 ml-5").children(
             Button(h, {
               size: "sm",
+              variant: operation.kind === "volume.restore" ? "default" : "outline",
               loading: model.pending === "retry",
               disabled: model.pending !== null,
               onPress: OperationDetailMessage.ClickedRetryStep(),
@@ -306,7 +313,7 @@ export const OperationDetail = Html.component({
           title: "Abandon operation?",
           description:
             operation.kind === "volume.restore"
-              ? "Abandon does not undo changes. If files were already replaced, the volume stays locked until you restore a backup."
+              ? "Abandon can leave half of the files, and the volume locked. Retry first, as that can still finish the restore."
               : "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
           confirmLabel: "Abandon",
           pending: model.pending === "abandon",
@@ -493,16 +500,19 @@ const StepRow = (
         ),
       error === null
         ? null
-        : h.p
-            .class(
-              "mt-1 max-w-prose text-xs leading-4.5 wrap-anywhere",
-              timeline ? "ml-4" : "ml-5",
-              step.state === "needs_attention"
-                ? "text-warning-foreground"
-                : "text-destructive-foreground",
-            )
+        : h.div
+            .class("mt-1 max-w-prose text-xs leading-4.5 wrap-anywhere", timeline ? "ml-4" : "ml-5")
             .attr("role", "alert")
-            .children(error),
+            .children(
+              h.p
+                .class(
+                  step.state === "needs_attention"
+                    ? "text-warning-foreground"
+                    : "text-destructive-foreground",
+                )
+                .children(linesOf(error).what),
+              linesOf(error).rest.map((line) => h.p.key(line).children(line)),
+            ),
       step.hasLogs === true
         ? FoldPanel(h, {
             key: `log-panel-${step.index}`,

@@ -136,7 +136,6 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
     destructive: true,
     run: Effect.fn("BackupSteps.replace")(function* (context, input, checkpoint) {
       const directory = `${scratchRoot}/${context.operationId}`;
-      const what = `backup ${input.backupId}`;
       const saved = yield* Effect.map(checkpoint.read, Option.getOrUndefined);
       if (saved?.phase === "replaced") return yield* host.removeTree(directory);
       // A resumed attempt reads its own worker's verdict again; only a retry runs another worker
@@ -148,7 +147,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
       let untouched = false;
       const failed = (failure: WorkerOutcome) => {
         untouched = changedNothing(failure);
-        return Effect.fail(archiveFailure(failure, what, "restore"));
+        return Effect.fail(archiveFailure(failure, "The restore", "restore"));
       };
       const replacing = Effect.gen(function* () {
         const found = yield* prepared(input.volumeId);
@@ -235,19 +234,17 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
           if (!untouched || wroteBefore) {
             return Effect.gen(function* () {
               const { incomplete } = yield* readDb.read(fetchVolume(input.volumeId));
-              const safety = incomplete?.safety;
-              const advice =
-                safety == null
-                  ? "There is no safety backup. Retry the restore or choose another backup."
-                  : incomplete?.available === true
-                    ? `Safety backup ${safety} is complete. Retry or abandon and restore it.`
-                    : `Safety backup ${safety} is missing. Restore another backup.`;
-              const warning = wroteBefore
-                ? "An earlier attempt partially overwrote the volume."
-                : "The files may be half replaced.";
+              const kept = incomplete?.available === true;
+              const advice = wroteBefore
+                ? `If retrying keeps failing, abandon and restore ${kept ? "the safety backup" : "another backup"}.`
+                : "Retry to restore the whole backup.";
+              const lines = [
+                error.message.trimEnd(),
+                `Some files may already be replaced. ${advice}`,
+                ...(kept ? [`Safety backup: ${incomplete.safety}`] : []),
+              ];
               return yield* StepFailed.make({
-                reason: `${error.message.trimEnd()}
-${warning} ${advice} Abandon leaves the volume blocked for servers and backups.`,
+                reason: lines.join("\n"),
               });
             });
           }

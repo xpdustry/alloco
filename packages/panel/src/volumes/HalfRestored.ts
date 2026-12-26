@@ -53,10 +53,11 @@ const statusOf = (volume: Runtime.Volume, waits: boolean) => {
   const servers = serversOf(volume);
   const stays =
     servers.length === 0
-      ? "No server can use this volume"
+      ? "no server can use this volume"
       : `${listed(servers)} ${servers.length === 1 ? "stays" : "stay"} stopped`;
-  return waits
-    ? `${stays} until you retry or abandon the restore.`
+  if (waits) return `Retry to finish the restore, as ${stays} until then.`;
+  return servers.length === 0
+    ? "No server can use this volume and backups are paused."
     : `${stays} and backups are paused.`;
 };
 

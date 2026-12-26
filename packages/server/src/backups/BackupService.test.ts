@@ -919,7 +919,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           mutated: true,
         });
         const first = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
-        assert.include(first.error ?? "", "Retry or abandon and restore it");
+        assert.include(first.error ?? "", "Retry to restore the whole backup.");
         const safety = (yield* recordsOf(scene)).filter((found) => found.kind === "safety");
         assert.lengthOf(safety, 1);
         const pristine = safety[0]?.id;

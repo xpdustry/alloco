@@ -125,7 +125,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       const waiting = { ...restore, state: "needs_attention", finishedAt: null } as const;
       const play = yield* opened({}, waiting);
       yield* play
-        .expect(words("survival stays stopped until you retry or abandon the restore."))
+        .expect(words("Retry to finish the restore, as survival stays stopped until then."))
         .toHaveCount(1);
       yield* play.expect(RESTORE).toBeAbsent();
       yield* play.expect(KEEP).toBeAbsent();
