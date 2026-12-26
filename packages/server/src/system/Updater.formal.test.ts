@@ -160,6 +160,69 @@ both("What the updater cannot rule out", () => {
       ).pipe(Effect.provide(TestStore.platform)),
   );
 
+  it.effect.each([
+    { newNode: "ready", later: "ready" },
+    { newNode: "ready", later: "down" },
+    { newNode: "down", later: "down" },
+  ] as const)(
+    "ends as one run would after an updater died on an end the disk did not confirm, the next died too and the power went: %j",
+    ({ newNode, later }) =>
+      Effect.gen(function* () {
+        const from = yield* template;
+        /** One schedule in a world of its own: whether the second updater got to its call `dies`. */
+        const schedule = Effect.fnUntraced(function* (dies: number) {
+          const node = yield* UpdateWorld;
+          node.script.newNode = newNode;
+          // The first record of an end is the Nth call of an update that nothing disturbs.
+          node.script.unsyncedAtCall = published;
+          node.script.dieAtCall = published + 1;
+          yield* runOnce(CHANGE);
+          const seen = node.recorded().at(-1);
+          assert.isTrue(seen !== undefined && UpdateRecord.isFinal(seen), "an end was published");
+          node.script.unsyncedAtCall = undefined;
+          const before = node.calls();
+          node.script.dieAtCall = before + dies;
+          yield* runOnce(CHANGE);
+          const reached = node.calls() - before >= dies;
+          node.script.dieAtCall = undefined;
+          yield* node.powerCut;
+          node.script.newNode = later;
+          const exit = yield* runOnce(CHANGE);
+          assert.isTrue(Exit.isSuccess(exit), `died at call ${dies}: ${String(exit)}`);
+          const kept = yield* UpdateRecord.read(node.dataDir);
+          const record = Option.getOrThrow(kept);
+          // An end the power cut took back is decided again, by how the release is now.
+          if (record.stage === "done") yield* swapped;
+          else yield* restored(record);
+          if (later === newNode) {
+            assert.strictEqual(record.stage, newNode === "ready" ? "done" : "rolled_back");
+          }
+          yield* node.powerCut;
+          const after = yield* UpdateRecord.read(node.dataDir);
+          assert.strictEqual(Option.getOrUndefined(after)?.stage, record.stage, "it is on disk");
+          const isTaken = yield* node.takesChange;
+          assert.isTrue(isTaken, "the node takes changes");
+          return reached;
+        });
+        const published = yield* Effect.gen(function* () {
+          const node = yield* UpdateWorld;
+          node.script.newNode = newNode;
+          node.script.dieAfterRecording = ({ stage }) => UpdateRecord.isFinal(stage);
+          yield* runOnce(CHANGE);
+          return node.calls();
+        }).pipe(Effect.provide(worldFrom(from)));
+        // Every call of the second updater, in groups: the first that it does not reach is the end.
+        for (let dies = 1; ; dies += 8) {
+          const reached = yield* Effect.forEach(
+            Arr.range(dies, dies + 7),
+            (at) => Effect.provide(schedule(at), worldFrom(from)),
+            { concurrency: 8 },
+          );
+          if (reached.includes(false)) break;
+        }
+      }).pipe(Effect.provide(TestStore.platform)),
+  );
+
   it.effect.each(["ready", "down"] as const)(
     "never rolls back what users changed once an end was read, with a release that is %s",
     (newNode) =>
