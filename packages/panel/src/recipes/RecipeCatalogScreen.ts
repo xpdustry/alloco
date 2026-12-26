@@ -1,7 +1,7 @@
 import { type Catalog, Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { ListRecipes } from "../api/queries.ts";
@@ -12,7 +12,6 @@ import { OpenPath } from "../navigation/Navigation.ts";
 import { paths, RecipeOrigin } from "../navigation/routes.ts";
 import { accessGate, checksOf } from "../projects/decisionGates.ts";
 import { PendingBlock } from "../projects/formFields.ts";
-import { projectsRecipesLayer } from "../projects/projectsRecipesApi.ts";
 import { Button, PlainButton, ROUND } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
@@ -195,7 +194,7 @@ const Category = (
       }),
     );
 
-const RecipeCatalogScreenNoDeps = Html.component({
+export const RecipeCatalogScreen = Html.component({
   name: "RecipeCatalogScreen",
   props: Schema.Struct({ orgId: Schema.NullOr(Ids.OrgId) }),
   model: Schema.Struct({
@@ -325,7 +324,3 @@ const RecipeCatalogScreenNoDeps = Html.component({
     });
   },
 });
-
-export const RecipeCatalogScreen = RecipeCatalogScreenNoDeps.pipe(
-  Component.provide(projectsRecipesLayer),
-);

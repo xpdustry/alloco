@@ -212,24 +212,32 @@ test("lists in Settings only what a guest may open, and keeps every place in rea
 test.describe("with motion", () => {
   test.use({ reducedMotion: "no-preference" });
 
-  /** Runs `act` with motion slowed down, then tells how the pane came in: "from the right", … */
+  /** Runs `act` with motion slowed down, then tells how the screen came in: "from the right", … */
   const entrance = async (page: Page, title: string, act: () => Promise<unknown>) => {
     const watched = page.evaluate(
       (name) =>
         new Promise<string>((resolve) => {
           const end = performance.now() + 5_000;
-          // The one before is slowed down too.
-          for (const part of document.querySelectorAll("[data-screen-header] ~ *"))
-            for (const animation of part.getAnimations()) animation.finish();
+          const arrivals = () =>
+            document
+              .getAnimations()
+              .filter(
+                ({ effect }) =>
+                  effect instanceof KeyframeEffect &&
+                  effect.pseudoElement === "::view-transition-new(screen)",
+              );
+          const before = new Set(arrivals());
           const look = () => {
-            const pane = document.querySelector("[data-screen-header] ~ *:not(:empty)");
             const shown = document.querySelector("main h1")?.textContent === name;
-            const { opacity, translate } = getComputedStyle(pane ?? document.body);
-            if (shown && opacity !== "1")
+            const names = arrivals()
+              .filter((animation) => !before.has(animation))
+              .map((animation) =>
+                animation instanceof CSSAnimation ? animation.animationName : "",
+              );
+            const side = names.find((each) => each.startsWith("screen-from-"));
+            if (shown && names.length > 0)
               resolve(
-                translate === "none"
-                  ? "in place"
-                  : `from the ${translate.startsWith("-") ? "left" : "right"}`,
+                side === undefined ? "in place" : `from the ${side.slice("screen-from-".length)}`,
               );
             else if (performance.now() > end) resolve("still");
             else requestAnimationFrame(look);
@@ -264,7 +272,6 @@ test.describe("with motion", () => {
       name: "Recipes",
     });
     expect(await entrance(page, "Recipes", () => recipes.click())).toBe("in place");
-    // Opened for the first time, the loaded page takes over from its placeholder midway.
     const { recipe } = await node.call<{ recipe: { name: string } }>(
       "GET",
       `/v1/recipes/${node.recipe}`,
@@ -280,7 +287,7 @@ test.describe("with motion", () => {
     await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.1 });
     expect(await entrance(page, "paper", () => folder.click())).toBe("from the right");
     expect(await entrance(page, "paper", () => page.goBack())).toBe("from the left");
-    // Mid-slide, the title passes behind the next Back rather than take its tap.
+    // Mid-slide, the next Back takes its tap.
     await back("survival").click();
     await expect(heading("survival")).toBeFocused();
     await back("Fleet").click();

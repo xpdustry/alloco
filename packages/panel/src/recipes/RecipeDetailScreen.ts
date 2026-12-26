@@ -1,7 +1,7 @@
 import { Catalog, Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, Component, UiSchema } from "effect/ui";
+import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
@@ -12,7 +12,7 @@ import { OpenPath } from "../navigation/Navigation.ts";
 import { paths, RecipeOrigin, RecipeTab } from "../navigation/routes.ts";
 import { accessGate, checksOf } from "../projects/decisionGates.ts";
 import { PendingBlock } from "../projects/formFields.ts";
-import { projectsRecipesLayer, UpdateRecipe } from "../projects/projectsRecipesApi.ts";
+import { UpdateRecipe } from "../projects/projectsRecipesApi.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { Gone } from "../ui/Gone.ts";
 import { Menu } from "../ui/Menu.ts";
@@ -64,7 +64,7 @@ const KEEPS = "Existing servers keep their current revision until you switch the
 const BUILT_IN =
   "Existing servers keep their current revision. This built-in recipe receives updates only while its YAML matches the version shipped with alloco.";
 
-const RecipeDetailScreenNoDeps = Html.component({
+export const RecipeDetailScreen = Html.component({
   name: "RecipeDetailScreen",
   props: Schema.Struct({
     orgId: Schema.NullOr(Ids.OrgId),
@@ -311,7 +311,3 @@ const RecipeDetailScreenNoDeps = Html.component({
     });
   },
 });
-
-export const RecipeDetailScreen = RecipeDetailScreenNoDeps.pipe(
-  Component.provide(projectsRecipesLayer),
-);

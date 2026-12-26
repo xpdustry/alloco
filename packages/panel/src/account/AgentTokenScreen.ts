@@ -320,11 +320,8 @@ const AgentTokenScreenNoDeps = Html.component({
 
 export const AgentTokenScreen = AgentTokenScreenNoDeps.pipe(
   Component.provide(
-    Layer.mergeAll(
-      GrantDirectoryLive,
-      ListTokens.layerLive,
-      RevokeToken.layerLasting,
-      OpenPath.layer,
-    ).pipe(Layer.provide(AccountOrgNodeClient.layer)),
+    Layer.mergeAll(GrantDirectoryLive, RevokeToken.layerLasting, OpenPath.layer).pipe(
+      Layer.provide(AccountOrgNodeClient.layer),
+    ),
   ),
 );

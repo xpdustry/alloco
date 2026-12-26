@@ -97,12 +97,12 @@ export const FileTransferBar = Html.component({
         ReleaseFile.make({ id: file.id }),
       );
     },
-    ClickedCancel: ($) => $.run(CancelTransfer.make()),
+    ClickedCancel: ($) => $.run(CancelTransfer.make({ unitId: $.props.unitId })),
   },
-  subscriptions: () => [
+  subscriptions: ({ props }) => [
     Subscription.make(
       "transfer",
-      Stream.unwrap(Effect.map(FileTransfers, ({ changes }) => changes)).pipe(
+      Stream.unwrap(Effect.map(FileTransfers, ({ changes }) => changes(props.unitId))).pipe(
         Stream.map((transfer) => TransferMessage.ChangedTransfer({ transfer })),
       ),
     ),

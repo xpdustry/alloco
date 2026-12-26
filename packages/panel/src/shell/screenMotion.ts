@@ -1,78 +1,13 @@
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
 import { Mount } from "effect/ui";
 
 import { Navigation, Place } from "../navigation/Navigation.ts";
-
-const Shown = Schema.Struct({
-  ...Place.fields,
-  screen: Schema.String,
-  depth: Schema.Finite,
-  root: Schema.NullOr(Schema.String),
-  tab: Schema.optionalKey(Schema.String),
-  /** The folder or file open in Files, empty at the top of the first volume. */
-  folder: Schema.String,
-  /** Whether that is a file, which has the header to itself. */
-  file: Schema.Boolean,
-  phone: Schema.Boolean,
-});
-type Shown = typeof Shown.Type;
-
-const PANEL_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+import { pathOf, searchOf } from "../navigation/routes.ts";
+import { isElsewhere, isHeld, screenIn, tabIn } from "../navigation/screenMove.ts";
+import { readShell } from "../ui/Viewport.ts";
 
 const isStill = () => globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-const samePlace = (from: Shown, to: Shown) =>
-  from.path === to.path && from.tab === to.tab && from.folder === to.folder;
-
-const foldersDeep = (folder: string) =>
-  Math.max(1, folder.split("/").filter(Str.isNonEmpty).length);
-
-const directionOf = (from: Shown, to: Shown) => {
-  const steps = to.idx - from.idx;
-  const deeper =
-    from.path === to.path
-      ? foldersDeep(to.folder) - foldersDeep(from.folder)
-      : to.depth - from.depth;
-  if (deeper > 0 && steps >= 0) return 1;
-  if (deeper < 0 && (to.root === from.root || steps === -1)) return -1;
-  return 0;
-};
-
-const BELOW_HEADER = "[data-screen-header] ~ *";
-const ALL_BUT_PRINT = `[data-screen-title], [data-screen-header] [data-section-nav], ${BELOW_HEADER}`;
-
-const moveIn = (screen: Element, from: Shown, to: Shown) => {
-  const direction = directionOf(from, to);
-  const titled = from.screen !== to.screen || from.file || to.file;
-  const moving = new Map<Element, Animation>();
-  let latest: Animation | undefined;
-  const join = () => {
-    if (latest?.playState === "finished") return observer.disconnect();
-    const reached = latest?.currentTime ?? 0;
-    for (const part of screen.querySelectorAll(titled ? ALL_BUT_PRINT : BELOW_HEADER)) {
-      if (moving.has(part)) continue;
-      latest = part.animate(
-        {
-          opacity: [0, 1],
-          ...(direction === 0 ? {} : { translate: [`${direction * 3}rem 0`, "0 0"] }),
-        },
-        { duration: direction === 0 ? 180 : 260, easing: PANEL_EASE },
-      );
-      latest.currentTime = reached;
-      moving.set(part, latest);
-    }
-  };
-  const observer = new MutationObserver(join);
-  observer.observe(screen, { childList: true, subtree: true });
-  join();
-  return () => {
-    observer.disconnect();
-    for (const animation of moving.values()) animation.cancel();
-  };
-};
 
 const restoreScroll = (view: HTMLElement, top: number) => {
   view.scrollTop = top;
@@ -94,9 +29,8 @@ const restoreScroll = (view: HTMLElement, top: number) => {
   };
 };
 
-/** Focuses the screen's heading, or the first to appear while it loads, unless focus moves on before. */
-const focusHeading = (view: HTMLElement) => {
-  const from = document.activeElement;
+/** Focuses the screen's heading, or the first to appear while it loads, unless focus has left `from` by then. */
+const focusHeading = (view: HTMLElement, from: Element | null) => {
   const take = () => {
     const heading = view.querySelector<HTMLElement>("h1[data-page-heading]");
     if (heading === null) return false;
@@ -112,36 +46,58 @@ const focusHeading = (view: HTMLElement) => {
   return () => observer.disconnect();
 };
 
-const attach = (view: HTMLElement, onLeave: (typeof Navigation)["Service"]["onLeave"]) => {
+const SCREEN = "[data-screen]";
+/** Without tabs to go on with, the whole screen. */
+const SECTION = `${SCREEN}:not(:has([data-section-nav])), [data-page-content]`;
+
+const attach = (
+  view: HTMLElement,
+  { onLeave, onMove, location }: (typeof Navigation)["Service"],
+) => {
   const scrolled = new Map<string, number>();
-  let shown: Shown | undefined;
+  let shown: Place | undefined;
   let stopScroll = () => {};
-  let stopMotion = () => {};
+  let focused: Element | null = null;
   let stopFocus = () => {};
   const forget = onLeave((entry) => {
+    focused = document.activeElement;
     if (shown?.entry === entry) scrolled.set(entry, view.scrollTop);
   });
-  const show = (to: Shown) => {
+  /** What someone is leaving takes nothing from the step itself on, not from its next frame. */
+  let left: HTMLElement | null = null;
+  const free = () => {
+    if (left !== null) left.inert = false;
+    left = null;
+  };
+  const release = onMove(() => {
+    free();
+    const to = { path: pathOf(location()), search: searchOf(location()) };
+    if (shown === undefined || !isHeld(shown, to, readShell())) return;
+    stopFocus();
+    left = view.querySelector(screenIn(to) === screenIn(shown) ? SECTION : SCREEN);
+    if (left === null) return;
+    const now = document.activeElement;
+    if (now instanceof HTMLElement && left.contains(now)) now.blur();
+    left.inert = true;
+  });
+  const show = (to: Place) => {
     const from = shown;
     shown = to;
-    if (from === undefined || samePlace(from, to)) return;
-    if (from.path !== to.path || from.tab !== to.tab) {
+    free();
+    if (from === undefined || !isElsewhere(from, to)) return;
+    if (from.path !== to.path || tabIn(from) !== tabIn(to)) {
       stopScroll();
       stopScroll = restoreScroll(view, to.kind === "pop" ? (scrolled.get(to.entry) ?? 0) : 0);
     }
-    if (from.screen !== to.screen) {
+    if (screenIn(from) !== screenIn(to)) {
       stopFocus();
-      stopFocus = focusHeading(view);
+      stopFocus = focusHeading(view, focused);
     }
-    stopMotion();
-    const screen = view.querySelector("[data-screen]");
-    const moves = to.phone && !to.animated && screen !== null && !isStill();
-    stopMotion = moves ? moveIn(screen, from, to) : () => {};
   };
   const detach = () => {
     forget();
+    release();
     stopScroll();
-    stopMotion();
     stopFocus();
   };
   return { show, detach };
@@ -149,13 +105,13 @@ const attach = (view: HTMLElement, onLeave: (typeof Navigation)["Service"]["onLe
 
 export const FollowPlaces = Mount.makeStream(
   "FollowPlaces",
-  { args: Shown },
+  { args: Place },
   (view: HTMLElement, _args, changes) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const { onLeave } = yield* Navigation;
+        const navigation = yield* Navigation;
         const { show } = yield* Effect.acquireRelease(
-          Effect.sync(() => attach(view, onLeave)),
+          Effect.sync(() => attach(view, navigation)),
           ({ detach }) => Effect.sync(detach),
         );
         return Stream.drain(Stream.tap(changes, (to) => Effect.sync(() => show(to))));

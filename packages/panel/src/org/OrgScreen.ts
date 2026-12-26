@@ -20,7 +20,6 @@ import {
   ListIntegrations,
   ListPorts,
   ListShares,
-  ListVolumes,
 } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { ORG_TAB_LABELS, OrgTab, paths } from "../navigation/routes.ts";
@@ -185,11 +184,8 @@ const OrgScreenNoDeps = Html.component({
 export const OrgScreen = OrgScreenNoDeps.pipe(
   Component.provide([
     Layer.mergeAll(
-      GetOrganisation.layerLive,
-      CheckAccess.layerLive,
       GetOrgDomainVerification.layerLive,
       GetOrganisationUsage.layerLive,
-      ListVolumes.layerLive,
       GetVolumeUsage.layerLive,
       ListPorts.layerLive,
       ListIntegrations.layerLive,

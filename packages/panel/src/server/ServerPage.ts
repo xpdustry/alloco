@@ -1,5 +1,4 @@
 import { type Access, Catalog, Ids, type Sources } from "@alloco/contract";
-import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -12,13 +11,11 @@ import { thenRefetched } from "../account/shared/settingsForm.ts";
 import { GetUnit, ListRecipes } from "../api/queries.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { ServerClient } from "../api/ServerApi.ts";
 import { DeleteUnit, PowerUnit, RenameUnit, Verb } from "../api/serverCommands.ts";
 import { CheckAccess, GetProject, ListVolumes } from "../api/sharedQueries.ts";
 import { followChoice } from "../browser/localChoices.ts";
 import { ConsolePanel, isPinned, pinKey } from "../console/ConsolePanel.ts";
 import { folderAbove, linkOf, searchFor } from "../files/filesPlace.ts";
-import { FileTransfers } from "../files/fileTransfers.ts";
 import { GoTo, LeavePlace } from "../navigation/Navigation.ts";
 import { paths, RecipeOrigin, ServerTab } from "../navigation/routes.ts";
 import { ask, Asked, ShellDialogs } from "../shell/ShellDialogs.ts";
@@ -61,6 +58,8 @@ import { RecipeVerb } from "./runRecipe.ts";
 import { ServerSection } from "./ServerSection.ts";
 import { ServerSubtitle } from "./ServerSubtitle.ts";
 import { isRunning, verbsOf } from "./unitView.ts";
+
+export { preloadServerSection } from "./ServerSection.ts";
 
 const Asking = Schema.Literals([
   "rename",
@@ -565,9 +564,24 @@ const MissingServer = (h: H, shell: ShellKind, up: ReturnType<typeof upOf>, read
   });
 };
 
-export const ServerPageNoDeps = Html.component({
+const Heading = (h: H, unit: Catalog.Unit) =>
+  h.span
+    .class("flex flex-wrap items-center gap-x-2 gap-y-1")
+    .children(
+      unit.name,
+      StateBadge(h, unit, { uptime: true }),
+      isRunning(unit) ? null : LastSeen(h, unit.runtime),
+    );
+
+export const ServerPage = Html.component({
   name: "ServerPage",
-  props: Schema.Struct({ unitId: Ids.UnitId, tab: ServerTab, search: Schema.String }),
+  props: Schema.Struct({
+    unitId: Ids.UnitId,
+    tab: ServerTab,
+    search: Schema.String,
+    /** The section to mark in the strip: the next one while it loads. */
+    marked: Schema.optionalKey(ServerTab),
+  }),
   model: ServerModel,
   message: ServerMessage,
   reads: { viewport: Viewport },
@@ -727,7 +741,7 @@ export const ServerPageNoDeps = Html.component({
   view: (h, model) => {
     const { queries } = h;
     const { shell } = h.reads.viewport;
-    const { unitId, tab: asked, search } = h.props;
+    const { unitId, tab: asked, search, marked = asked } = h.props;
     const unit = unitOf(queries.unit);
     const home = upOf(queries);
     if (unit === null) {
@@ -764,7 +778,7 @@ export const ServerPageNoDeps = Html.component({
     const menu = MoreActions(h, place);
     const subtitle = ServerSubtitle(h, {
       key: "subtitle",
-      props: { unit, readsNetwork: gate("network").allowed },
+      props: { unit, network: gate("network").state },
     });
     const listed = retainedQueryValue(queries.volumes)?.volumes ?? null;
     const sections = () => {
@@ -820,15 +834,7 @@ export const ServerPageNoDeps = Html.component({
       up: opensFile ? home : up,
       title: name,
       stacks: true,
-      heading: [
-        h.span
-          .class("flex flex-wrap items-center gap-x-2 gap-y-1")
-          .children(
-            name,
-            StateBadge(h, unit, { uptime: true }),
-            isRunning(unit) ? null : LastSeen(h, unit.runtime),
-          ),
-      ],
+      heading: [Heading(h, unit)],
       phoneHeading: [SwitchHeading(h, unit)],
       artwork,
       leading: [
@@ -850,7 +856,7 @@ export const ServerPageNoDeps = Html.component({
       nav: [
         SectionNav(h, {
           label: "Server sections",
-          value: tab,
+          value: marked === asked ? tab : marked,
           items: ServerTab.literals
             .filter((each) => refused(each) === null)
             .map((each) => ({
@@ -878,18 +884,3 @@ export const ServerPageNoDeps = Html.component({
     });
   },
 });
-
-export const ServerPage = ServerPageNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      PowerUnit.layerLasting,
-      RenameUnit.layerLasting,
-      DeleteUnit.layerLasting,
-      LeavePlace.layer,
-      ListVolumes.layerLive,
-      GetUnitSource.layerLive,
-      DeployUnit.layerLasting,
-      FileTransfers.layer,
-    ).pipe(Layer.provide(ServerClient.layer)),
-  ),
-);

@@ -51,7 +51,7 @@ const inProject = (
   below: ReadonlyArray<Crumb>,
 ): ReadonlyArray<Crumb> =>
   project === null
-    ? []
+    ? below
     : [
         below.length === 0
           ? { label: project.name }

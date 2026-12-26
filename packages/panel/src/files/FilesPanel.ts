@@ -591,18 +591,18 @@ export const FilesPanelNoDeps = Html.component({
       ),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
-  subscriptions: () => [
+  subscriptions: ({ props }) => [
     followChoice(DOTTED, (value) => FilesMessage.ReadDotted({ on: value !== "off" })),
     followChoice(TREE, (value) => FilesMessage.ReadTree({ shown: value !== "off" })),
     Subscription.make(
       "transfers",
-      Stream.unwrap(Effect.map(FileTransfers, ({ changes }) => changes)).pipe(
+      Stream.unwrap(Effect.map(FileTransfers, ({ changes }) => changes(props.unitId))).pipe(
         Stream.map((transfer) => FilesMessage.ChangedTransfer({ busy: transfer !== null })),
       ),
     ),
     Subscription.make(
       "returned",
-      Stream.unwrap(Effect.map(FileTransfers, ({ returned }) => returned)).pipe(
+      Stream.unwrap(Effect.map(FileTransfers, ({ returned }) => returned(props.unitId))).pipe(
         Stream.map((paths) => FilesMessage.MovedBack({ paths })),
       ),
     ),

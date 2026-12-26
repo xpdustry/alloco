@@ -36,9 +36,9 @@ import {
   unitPath,
 } from "../unit-sections/TestUnitSections.ts";
 import { DeployUnit, GetUnitSource } from "../unit-sections/unitSourceApi.ts";
-import { ServerPageNoDeps } from "./ServerPage.ts";
+import { ServerPage } from "./ServerPage.ts";
 
-const ServerPageTest = ServerPageNoDeps.pipe(
+const ServerPageTest = ServerPage.pipe(
   Component.provide([
     PowerUnit.layerLasting,
     RenameUnit.layerLasting,

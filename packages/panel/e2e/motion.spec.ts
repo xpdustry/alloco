@@ -2,10 +2,12 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { pressEach } from "./appear.ts";
 import {
+  holdRoute,
   isCompactViewport,
   manageKeys,
   openChangedFile,
   patchJson,
+  pathOf,
   test,
   type WorkerNode,
   withToken,
@@ -819,5 +821,596 @@ test.describe("scrolls to what a press opens", () => {
       expect(movesOf(frames)).toBe(1);
       expect(frames.at(-1)!.foot).toBeGreaterThanOrEqual(-1);
     });
+  });
+});
+
+interface Look {
+  /** The screen before is still up. */
+  readonly held: boolean;
+  readonly heading: string | null;
+  readonly placeholder: boolean;
+  readonly tab: string;
+  readonly crumb: string | null;
+}
+
+/** Looks at the screen on every frame from the first page on, and steps to places as links do. */
+const watchScreens = async (page: Page) => {
+  await page.addInitScript(() => {
+    const seen = { looks: [] as Array<Look> };
+    Object.assign(globalThis, { seen });
+    const look = () => {
+      const screen = document.querySelector("[data-screen]");
+      const title = screen?.querySelector("[data-screen-title], header");
+      seen.looks.push({
+        held: screen?.getAttribute("aria-busy") === "true",
+        heading: screen?.querySelector("h1")?.textContent ?? null,
+        placeholder: (title?.querySelector("[data-slot=skeleton]") ?? null) !== null,
+        tab: document.title,
+        crumb: document.querySelector("[data-slot=breadcrumb-list]")?.textContent ?? null,
+      });
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  type Seen = typeof globalThis & { readonly seen: { looks: Array<Look> } };
+  return {
+    step: (to: string) =>
+      page.evaluate((href) => {
+        const { seen } = globalThis as Seen;
+        seen.looks = [];
+        const link = Object.assign(document.createElement("a"), { href });
+        link.dataset["link"] = "push";
+        document.body.append(link);
+        link.click();
+        link.remove();
+      }, to),
+    looks: () => page.evaluate(() => (globalThis as Seen).seen.looks),
+  };
+};
+
+/** Holds the screen for as long as it takes (`HOLD` in src/shell/arrivals.ts), however slow this machine. */
+const holdLonger = () => {
+  const wait = globalThis.setTimeout.bind(globalThis);
+  Object.assign(globalThis, {
+    setTimeout: (act: TimerHandler, ms?: number, ...args: ReadonlyArray<unknown>) =>
+      ms === 500 ? 0 : wait(act, ms, ...args),
+  });
+};
+const holdForever = (page: Page) => page.addInitScript(holdLonger);
+
+const blanksIn = (looks: ReadonlyArray<Look>) =>
+  looks.filter(({ heading, placeholder }) => heading === null || placeholder);
+
+const later = (page: Page, url: string | RegExp, wait: number) =>
+  page.route(url, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    await route.continue();
+  });
+
+const READS = /\/v1\/(?!events)/u;
+
+/** Reads that no heading waits for. */
+const UNNAMED = /\/v1\/(?!events|(?:projects|units|recipes)\/[^/]+$)/u;
+
+const settledOn = (page: Page) =>
+  expect(page.locator("[data-screen]:not([aria-busy])")).toHaveCount(1);
+
+/** Counts the view transitions, and keeps what the last one animated. */
+const watchTransitions = (page: Page) =>
+  page.addInitScript(() => {
+    const start = document.startViewTransition.bind(document);
+    const seen: Array<Promise<ReadonlyArray<string>>> = [];
+    Object.assign(globalThis, { transitions: seen });
+    document.startViewTransition = (...args) => {
+      const transition = start(...args);
+      seen.push(
+        transition.ready.then(() => {
+          const parts = document
+            .getAnimations()
+            .map(({ effect }) => (effect instanceof KeyframeEffect ? effect.pseudoElement : null))
+            .filter((part): part is string => part?.startsWith("::view-transition") === true);
+          return [...new Set(parts)].toSorted();
+        }),
+      );
+      return transition;
+    };
+  });
+
+const transitionsOf = (page: Page) =>
+  page.evaluate(() =>
+    Promise.all(
+      (
+        globalThis as typeof globalThis & {
+          transitions: Array<Promise<ReadonlyArray<string>>>;
+        }
+      ).transitions,
+    ),
+  );
+
+test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"] }, () => {
+  test.use({ reducedMotion: "no-preference" });
+
+  const heading = (page: Page, name: string | RegExp) =>
+    page.getByRole("main").getByRole("heading", { level: 1, name });
+
+  test("keeps the screen before until the next one is ready", async ({ page, node }) => {
+    await holdForever(page);
+    const { step, looks } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    await later(page, READS, 80);
+    for (const [to, name] of [
+      [node.projectPath, "survival"],
+      [`${node.projectPath}/access`, "survival"],
+      [`${node.paperPath}/variables`, /paper/u],
+      [`${node.paperPath}/files`, /paper/u],
+      [`${node.orgPath}/members`, "Members"],
+      ["/recipes", "Recipes"],
+      [node.orgPath, node.orgName],
+    ] as const) {
+      await step(to);
+      await expect(heading(page, name)).toBeVisible();
+      await settledOn(page);
+      const seen = await looks();
+      expect(seen.length, `${to} was looked at`).toBeGreaterThan(0);
+      expect.soft(blanksIn(seen), to).toEqual([]);
+    }
+  });
+
+  test("waits for nothing but the heading", async ({ page, node }) => {
+    await holdForever(page);
+    const { step, looks } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    for (const [to, name] of [
+      [node.projectPath, "survival"],
+      [`${node.paperPath}/files`, /paper/u],
+      ["/recipes", "Recipes"],
+      [`${node.orgPath}/members`, "Members"],
+    ] as const) {
+      // Each held read takes one of the few connections that HTTP/1 has for the next screen's code.
+      const letGo = await holdRoute(page, UNNAMED);
+      await step(to);
+      await expect(heading(page, name)).toBeVisible();
+      expect.soft(blanksIn(await looks()), to).toEqual([]);
+      letGo();
+      await page.unrouteAll({ behavior: "wait" });
+      await waitUntilSettled(page);
+    }
+  });
+
+  test("shows a screen again at once", async ({ page, node }) => {
+    await holdForever(page);
+    const { step, looks } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    // The overview opens a console, whose socket Firefox reports when it is left while connecting.
+    const paper = `${node.paperPath}/access`;
+    for (const to of [node.projectPath, paper, node.orgPath]) {
+      await step(to);
+      await waitUntilSettled(page);
+    }
+    const letGo = await holdRoute(page, READS);
+    for (const [to, name] of [
+      [node.projectPath, "survival"],
+      [paper, /paper/u],
+    ] as const) {
+      await step(to);
+      await expect(heading(page, name)).toBeVisible();
+      expect.soft(blanksIn(await looks()), to).toEqual([]);
+    }
+    letGo();
+    await waitUntilSettled(page);
+  });
+
+  test("gives way to a placeholder when the node takes too long", async ({ page, node }) => {
+    const { step, looks } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    const letGo = await holdRoute(page, READS);
+    await step(node.paperPath);
+    await expect(page.locator("[data-going]")).toBeAttached();
+    await expect(page.locator("[data-screen] [data-slot=skeleton]").first()).toBeVisible();
+    await expect(page.locator("[data-going]")).toHaveCount(0);
+    const held = (await looks()).filter((look) => look.held);
+    expect(new Set(held.map((look) => look.heading))).toEqual(new Set([node.orgName]));
+    letGo();
+    await expect(heading(page, /paper/u)).toBeFocused();
+  });
+
+  test("names the next screen in the tab and the bar only once it is there", async ({
+    page,
+    node,
+  }) => {
+    await holdForever(page);
+    const { step, looks } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    await later(page, READS, 100);
+    for (const [to, name] of [
+      [node.projectPath, "survival"],
+      [node.paperPath, "paper"],
+    ] as const) {
+      const before = await page.title();
+      await step(to);
+      await expect(page).toHaveTitle(new RegExp(name, "u"));
+      await settledOn(page);
+      const seen = await looks();
+      const held = seen.filter((look) => look.held);
+      expect(held.length).toBeGreaterThan(0);
+      expect(new Set(held.map(({ tab }) => tab))).toEqual(new Set([before]));
+      expect(new Set(held.map(({ crumb }) => crumb)).size).toBe(1);
+      expect(seen.map(({ tab }) => tab)).not.toContain("Projects - alloco");
+      expect(seen.map(({ tab }) => tab)).not.toContain("Servers - alloco");
+    }
+  });
+
+  test("shows only the last place asked for, and none after Back", async ({ page, node }) => {
+    const { step, looks } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    await later(page, READS, 100);
+    await step(node.projectPath);
+    const before = await looks();
+    await step(`${node.paperPath}/access`);
+    await expect(heading(page, /paper/u)).toBeVisible();
+    const headings = [...before, ...(await looks())].map((each) => each.heading);
+    expect(headings).not.toContain("survival");
+    expect(new URL(page.url()).pathname).toContain("/servers/");
+
+    const letGo = await holdRoute(page, /OrgScreen-[^/]*\.js/u);
+    await step(`${node.orgPath}/members`);
+    await expect(page.locator("[data-going]")).toBeAttached();
+    await page.goBack();
+    letGo();
+    await page.waitForFunction(() =>
+      performance.getEntriesByType("resource").some(({ name }) => name.includes("/OrgScreen-")),
+    );
+    await settledOn(page);
+    await expect(heading(page, /paper/u)).toBeVisible();
+    expect(new URL(page.url()).pathname).toContain("/servers/");
+    expect((await looks()).map((each) => each.heading)).not.toContain("Members");
+  });
+
+  const FILE = "/data/server.properties";
+
+  const openEditor = async (page: Page, node: { orgPath: string; paperPath: string }) => {
+    const { step } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    await step(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
+    const editor = page.getByRole("textbox", { name: `Contents of ${FILE}` });
+    await expect(editor).toBeVisible();
+    await waitUntilSettled(page);
+    const saved: Array<string> = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT") saved.push(request.url());
+    });
+    return { editor, saved };
+  };
+
+  // The editor inserts a line on the press itself, and would then save it.
+  const typeAndSave = async (page: Page) => {
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("lost");
+    await page.keyboard.press("Control+s");
+  };
+
+  for (const way of ["a link", "Back"] as const) {
+    test(`takes nothing on the screen that is left by ${way}`, async ({ page, node }) => {
+      const { editor, saved } = await openEditor(page, node);
+      const letGo = await holdRoute(page, READS);
+      await editor.focus();
+      const typesOn = await page.evaluate(
+        ({ to, back }) => {
+          const typing = () => document.activeElement?.closest("[data-slot=file-editor]") !== null;
+          if (back)
+            return new Promise<boolean>((resolve) => {
+              globalThis.addEventListener("popstate", () => resolve(typing()), { once: true });
+              history.back();
+            });
+          const link = Object.assign(document.createElement("a"), { href: to });
+          link.dataset["link"] = "push";
+          document.body.append(link);
+          link.click();
+          link.remove();
+          return typing();
+        },
+        { to: `/node/recipes/${node.recipe}`, back: way === "Back" },
+      );
+      await typeAndSave(page);
+      letGo();
+      await waitUntilSettled(page);
+      expect(typesOn).toBe(false);
+      expect(saved).toEqual([]);
+    });
+  }
+
+  test("takes nothing from what arrives late in a screen that is left", async ({ page, node }) => {
+    const { step } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    const letServer = await holdRoute(page, /ServerPage-[^/]*\.js/u);
+    const letRecipes = await holdRoute(page, /RecipeCatalogScreen-[^/]*\.js/u);
+    const sent: Array<string> = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/stop")) sent.push(request.url());
+    });
+    await step(node.paperPath);
+    await expect(page.locator("[data-going]")).toBeAttached();
+    await settledOn(page);
+    await page.evaluate(holdLonger);
+    await step("/recipes");
+    await expect(page.locator("[data-going]")).toBeAttached();
+    letServer();
+    const late = page
+      .locator("[data-screen] button")
+      .filter({ hasText: /^Stop$/u })
+      .or(page.locator('[data-screen] button[aria-label^="Power actions"]'))
+      .first();
+    await expect(late).toBeAttached();
+    const box = await late.boundingBox();
+    if (box === null) throw new Error("The button is not on screen");
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const focused = await late.evaluate((button: HTMLElement) => {
+      button.focus();
+      return document.activeElement === button;
+    });
+    await expect(page.locator("[data-going]")).toBeAttached();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    letRecipes();
+    await expect(heading(page, "Recipes")).toBeVisible();
+    expect(focused).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  test("takes nothing in a phone's editor on the way back to its folder", async ({
+    page,
+    node,
+  }) => {
+    test.skip(!isCompactViewport(page), "A desktop changes files at once.");
+    const files = `${node.paperPath}/files`;
+    const { step } = await watchScreens(page);
+    await page.goto(files);
+    await waitUntilSettled(page);
+    await step(`${files}?file=${encodeURIComponent(FILE)}`);
+    const editor = page.getByRole("textbox", { name: `Contents of ${FILE}` });
+    await expect(editor).toBeVisible();
+    await waitUntilSettled(page);
+    await settledOn(page);
+    await editor.focus();
+    const saved: Array<string> = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT") saved.push(request.url());
+    });
+    const typesOn = await page.evaluate(
+      () =>
+        new Promise<boolean>((resolve) => {
+          globalThis.addEventListener(
+            "popstate",
+            () => {
+              const box = document.querySelector<HTMLElement>(
+                "[data-slot=file-editor] .cm-content",
+              );
+              box?.focus();
+              resolve(box !== null && document.activeElement === box);
+            },
+            { once: true },
+          );
+          history.back();
+        }),
+    );
+    await typeAndSave(page);
+    await expect(editor).toHaveCount(0);
+    await waitUntilSettled(page);
+    expect(typesOn).toBe(false);
+    expect(saved).toEqual([]);
+  });
+
+  test("takes nothing in the section that is left, whose neighbours stay", async ({
+    page,
+    node,
+  }) => {
+    test.skip(isCompactViewport(page), "A phone's editor covers the tabs.");
+    await holdForever(page);
+    const { editor, saved } = await openEditor(page, node);
+    const letGo = await holdRoute(page, /UnitSettingsPanel-[^/]*\.js/u);
+    const tab = (name: string) =>
+      page.getByRole("navigation", { name: "Server sections" }).getByRole("link", { name });
+    await tab("Settings").click();
+    await expect(page).toHaveURL(/\/settings$/u);
+    await expect(page.locator("[data-going]")).toBeAttached();
+    await editor.click({ force: true }).catch(() => {});
+    await typeAndSave(page);
+    expect(await editor.textContent()).not.toContain("lost");
+    await tab("Files").click();
+    await expect(page).toHaveURL(/\/files/u);
+    letGo();
+    await waitUntilSettled(page);
+    expect(saved).toEqual([]);
+  });
+
+  test("asks once for what cannot be read", async ({ page, node, refusals }) => {
+    await page.goto(node.projectPath);
+    await waitUntilSettled(page);
+    const path = `/v1/units/${node.paper}`;
+    let asked = 0;
+    refusals.push({ method: "GET", path, status: 503 });
+    await page.route(`**${path}`, (route) => {
+      asked += 1;
+      return route.fulfill({ status: 503, json: {} });
+    });
+    await page
+      .getByRole("main")
+      .locator(`a[data-to*="${node.paper}"]`)
+      .first()
+      .click({ delay: 240 });
+    await expect(page.getByRole("main").getByRole("alert").first()).toBeVisible();
+    expect(asked).toBe(1);
+  });
+
+  test("leaves the page alone until someone asks for code that is gone", async ({
+    page,
+    node,
+    refusals,
+  }) => {
+    const code = /AskedDialogs-[^/]*\.js/u;
+    let down = true;
+    await page.route(code, (route) => {
+      if (!down) return route.continue();
+      refusals.push({ method: "GET", path: pathOf(route.request().url()), status: 503 });
+      return route.fulfill({ status: 503, contentType: "text/javascript", body: "" });
+    });
+    let loads = 0;
+    page.on("load", () => (loads += 1));
+    const lost = page.waitForResponse(code);
+    await page.goto(node.orgPath);
+    await lost;
+    await waitUntilSettled(page);
+    await page.waitForTimeout(1_500);
+    expect(loads).toBe(1);
+    down = false;
+    const again = page.waitForEvent("load");
+    await page.getByRole("button", { name: "New project" }).first().click();
+    await again;
+    await waitUntilSettled(page);
+    await page.getByRole("button", { name: "New project" }).first().click();
+    await expect(page.getByRole("dialog", { name: "New project" })).toBeVisible();
+  });
+
+  test("recovers each place once, and does not reload in circles", async ({
+    page,
+    node,
+    refusals,
+  }) => {
+    const { step } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    let loads = 0;
+    page.on("load", () => (loads += 1));
+    await page.route(/(?:RecipeCatalogScreen|OrgScreen)-[^/]*\.js/u, (route) => {
+      refusals.push({ method: "GET", path: pathOf(route.request().url()), status: 503 });
+      return route.fulfill({ status: 503, contentType: "text/javascript", body: "" });
+    });
+    const notice = page.getByText("This part of the panel did not load");
+    let expected = 0;
+    for (const to of ["/recipes", `${node.orgPath}/members`]) {
+      expected += 1;
+      await step(to);
+      await expect.poll(() => loads).toBe(expected);
+      await expect(notice).toBeVisible();
+    }
+    for (const to of ["/recipes", `${node.orgPath}/members`]) {
+      await step(to);
+      await expect(notice).toBeVisible();
+      await page.waitForTimeout(1_000);
+    }
+    expect(loads).toBe(expected);
+  });
+
+  test("waits in the panel for a node that restarts, then goes on", async ({
+    page,
+    node,
+    refusals,
+  }) => {
+    const { step } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    let down = true;
+    await page.route(/RecipeCatalogScreen-[^/]*\.js|\/$|\/recipes$/u, (route) => {
+      if (!down || route.request().url().includes("/v1/")) return route.continue();
+      refusals.push({ method: "GET", path: pathOf(route.request().url()), status: 503 });
+      return route.fulfill({ status: 503, contentType: "text/javascript", body: "" });
+    });
+    await step("/recipes");
+    await expect(page.getByText("The node may be restarting.")).toBeVisible();
+    await expect(page.locator("[data-slot=sidebar-wrapper]")).toBeVisible();
+    down = false;
+    await expect(heading(page, "Recipes")).toBeVisible();
+  });
+
+  test("leaves the focus where someone moved it meanwhile", async ({ page, node }) => {
+    await page.goto(node.projectPath);
+    await waitUntilSettled(page);
+    const letGo = await holdRoute(page, READS);
+    await page.getByRole("main").locator(`a[data-to*="${node.paper}"]`).first().focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-going]")).toBeAttached();
+    const chosen = page.locator("button:visible, a:visible").first();
+    await chosen.focus();
+    letGo();
+    await expect(heading(page, /paper/u)).toBeVisible();
+    await settledOn(page);
+    await expect(chosen).toBeFocused();
+  });
+
+  test("remembers the organisation at the click", async ({ page, node }) => {
+    const { step } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    const other = "org_9kzmcc";
+    await page.route(new RegExp(`/v1/orgs/${other}/`, "u"), (route) =>
+      route.fulfill({ json: { cursor: "0", projects: [] } }),
+    );
+    const letGo = await holdRoute(page, /OrgScreen-[^/]*\.js/u);
+    await step(`/o/${other}/members`);
+    await expect(page.locator("[data-going]")).toBeAttached();
+    await step("/recipes");
+    await expect(heading(page, "Recipes")).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("alloco_last_org"))).toContain(other);
+    letGo();
+  });
+
+  for (const motion of ["no-preference", "reduce"] as const) {
+    test(`${motion === "reduce" ? "cuts" : "fades on a phone"} from one to the next`, async ({
+      page,
+      node,
+    }) => {
+      await page.emulateMedia({ reducedMotion: motion });
+      await watchTransitions(page);
+      const { step, looks } = await watchScreens(page);
+      await page.goto(node.orgPath);
+      await waitUntilSettled(page);
+      await step(node.projectPath);
+      await expect(heading(page, "survival")).toBeVisible();
+      expect(await transitionsOf(page)).toEqual(
+        motion === "reduce" || !isCompactViewport(page)
+          ? []
+          : [["::view-transition-new(screen)", "::view-transition-old(screen)"]],
+      );
+      expect(blanksIn(await looks())).toEqual([]);
+    });
+  }
+
+  test("cuts under what floats over the screen", async ({ page, node }) => {
+    test.skip(!isCompactViewport(page), "A desktop always cuts.");
+    await watchTransitions(page);
+    const { step } = await watchScreens(page);
+    await page.goto(`/node/recipes/${node.recipe}`);
+    await waitUntilSettled(page);
+    await page.evaluate(() => {
+      const menu = Object.assign(document.createElement("div"), { popover: "manual" });
+      menu.textContent = "Menu";
+      document.body.append(menu);
+      menu.showPopover();
+    });
+    await step(`/node/recipes/${node.recipe}?tab=revisions`);
+    await expect(page.locator("[data-section-nav] [aria-current]")).toHaveText(/Revisions/u);
+    await step(node.orgPath);
+    await expect(heading(page, node.orgName)).toBeVisible();
+    expect((await transitionsOf(page)).flat()).toEqual([]);
+  });
+
+  test("never goes blank without view transitions", async ({ page, node }) => {
+    await page.addInitScript(() =>
+      Reflect.deleteProperty(Document.prototype, "startViewTransition"),
+    );
+    const { step, looks } = await watchScreens(page);
+    await page.goto(node.orgPath);
+    await waitUntilSettled(page);
+    await later(page, READS, 100);
+    await step(node.projectPath);
+    await expect(heading(page, "survival")).toBeVisible();
+    expect(blanksIn(await looks())).toEqual([]);
   });
 });

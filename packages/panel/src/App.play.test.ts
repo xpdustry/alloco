@@ -28,6 +28,7 @@ const place = {
   idx: 0,
   kind: "push",
   animated: false,
+  deserted: false,
 } as const;
 
 const open = Effect.gen(function* () {

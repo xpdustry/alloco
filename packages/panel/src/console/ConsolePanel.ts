@@ -711,6 +711,21 @@ export const ConsolePreview = Html.component({
   })
   .pipe(Component.provide([ConsoleFeed.layer, sendingLayer]));
 
+/** Keeps the preview's room while the person's access to it is checked. */
+export const PreviewPlaceholder = <M>(h: Html.H<M>, unit: Catalog.Unit) =>
+  Pane(h, "min-w-0 overflow-hidden")
+    .key("console-room")
+    .attr("aria-hidden", "true")
+    .children(
+      PaneBar(h, "gap-2 text-sm font-medium").children(
+        h.div
+          .class("flex h-8 items-center gap-2")
+          .children(Icon(h, "console", "text-muted-foreground"), consoleOf(unit).label),
+      ),
+      h.div.class("h-44 bg-background/50 sm:h-96"),
+      consoleOf(unit).canType ? h.div.class("h-12 border-t") : null,
+    );
+
 const PhonePreviewMessage = UiSchema.TaggedEnum({ Acted: { action: LogAction } });
 
 /** As tall empty as full, so what follows stays in place while lines arrive. */

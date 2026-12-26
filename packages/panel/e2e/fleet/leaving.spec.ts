@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import { isCompactViewport } from "../harness.ts";
+import { holdRoute, isCompactViewport } from "../harness.ts";
 import { type FleetNode, test } from "./harness.ts";
 import { fileRow, openTab } from "./screens.ts";
 
@@ -125,6 +125,35 @@ test("finishes a save after someone leaves the page @mobile", async ({ page, nod
   expect(aborted).toEqual([]);
   expect(await (await page.request.get(content)).text()).toBe("# draft\nmotd: hello\n");
 });
+
+for (const [ends, says] of [
+  ["save", "saved"],
+  ["refuse", "The disk is full."],
+] as const)
+  test(`tells how a save ended while the next screen loads: ${ends} @mobile`, async ({
+    page,
+    node,
+    refusals,
+  }, { project }) => {
+    const file = `${ends}-${project.name}.yaml`;
+    const { id } = await editFile(page, node, file);
+    if (ends === "refuse")
+      refusals.push({ method: "PUT", path: `/v1/units/${id}/files/content`, status: 409 });
+    const answer = await holdSaves(page);
+    const letGo = await holdRoute(page, /RecipeCatalogScreen-[^/]*\.js/u);
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    const answered = page.waitForResponse((response) => response.request().method() === "PUT");
+    await leaveFor(page, "/recipes");
+    await saving(page).getByRole("button", { name: "Leave anyway" }).click();
+    await expect(page).toHaveURL(/\/recipes$/u);
+    answer(ends);
+    await answered;
+    await expect(page.locator("[data-going]")).toBeAttached();
+    letGo();
+    await expect(
+      page.getByRole("region", { name: "Notifications" }).getByText(says).first(),
+    ).toBeVisible();
+  });
 
 test("leaves by itself once the save it waits for is done @mobile", async ({ page, node }, {
   project,

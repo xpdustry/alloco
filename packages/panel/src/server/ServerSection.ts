@@ -4,7 +4,7 @@ import type { Html } from "effect/ui/html";
 
 import type { FilesProps } from "../files/filesProtocol.ts";
 import type { ServerTab } from "../navigation/routes.ts";
-import { LazyPending } from "../ui/LazyPending.ts";
+import { LazyPending, preloadAll } from "../ui/LazyPending.ts";
 
 const AccessSection = Component.lazy("AccessSection", () =>
   import("../org/AccessSection.ts").then((module) => module.AccessSection),
@@ -36,6 +36,19 @@ const VolumesPanel = Component.lazy("VolumesPanel", () =>
 const VolumeBackupsPanel = Component.lazy("VolumeBackupsPanel", () =>
   import("../backups/VolumeBackupsPanel.ts").then((module) => module.VolumeBackupsPanel),
 );
+
+const LOADS: { readonly [Tab in ServerTab]?: ReadonlyArray<Component.Lazy.Any> } = {
+  files: [FilesPanel],
+  backups: [VolumeBackupsPanel],
+  variables: [UnitVariablesPanel],
+  volumes: [VolumesPanel],
+  settings: [UnitSettingsPanel],
+  network: [UnitPortsPanel, UnitDomainsPanel, UnitRequestsPanel],
+  access: [AccessSection],
+  history: [AuditHistory],
+};
+
+export const preloadServerSection = (tab: ServerTab) => preloadAll(LOADS[tab]);
 
 /** Every section of a server but the overview and the console, each loaded when it opens. */
 export const ServerSection = <M>(
@@ -76,7 +89,11 @@ export const ServerSection = <M>(
     network: () => [
       UnitPortsPanel(h, { key: "ports", props, fallback }),
       UnitDomainsPanel(h, { key: "domains", props, fallback }),
-      UnitRequestsPanel(h, { key: "requests", props, fallback: () => h.div.attr("hidden", "") }),
+      UnitRequestsPanel(h, {
+        key: "requests",
+        props,
+        fallback: (result) => LazyPending(h, result, true),
+      }),
     ],
     access: () => [
       AccessSection(h, {

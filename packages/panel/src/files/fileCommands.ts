@@ -122,7 +122,7 @@ export class MoveFiles extends Command.Service<MoveFiles>()("panel/MoveFiles", {
       const client = yield* FilesClient;
       const transfers = yield* FileTransfers;
       return ({ unitId, moves }) =>
-        transfers.run({ label: "Moving", cancellable: false }, (report) =>
+        transfers.run({ unitId, label: "Moving", cancellable: false }, (report) =>
           changeEach(moves, {
             report,
             pathOf: ({ from }) => from,
@@ -152,7 +152,12 @@ export class MoveFiles extends Command.Service<MoveFiles>()("panel/MoveFiles", {
             move({ unitId, moves: back }),
           )
           .pipe(
-            Effect.tap(() => transfers.announce(moves.map(({ from }) => from))),
+            Effect.tap(() =>
+              transfers.announce(
+                unitId,
+                moves.map(({ from }) => from),
+              ),
+            ),
 
             Effect.match({
               onSuccess: () => ({ done: true, title: `Moved ${what} back`, detail: "" }),
@@ -187,7 +192,7 @@ export class DeleteFiles extends Command.Service<DeleteFiles>()("panel/DeleteFil
       const client = yield* FilesClient;
       const transfers = yield* FileTransfers;
       return ({ unitId, folder, entries }) =>
-        transfers.run({ label: "Deleting", cancellable: false }, (report) =>
+        transfers.run({ unitId, label: "Deleting", cancellable: false }, (report) =>
           Effect.gen(function* () {
             const listing = yield* client.files
               .listFiles({ params: { unitId }, query: { path: folder } })
@@ -239,11 +244,13 @@ export class ExtractArchive extends Command.Service<ExtractArchive>()("panel/Ext
       const client = yield* FilesClient;
       const transfers = yield* FileTransfers;
       return ({ unitId, ...payload }) =>
-        transfers.run({ label: `Extracting ${nameOf(payload.archive)}`, cancellable: false }, () =>
-          client.files.extractArchive({ params: { unitId }, payload }).pipe(
-            Effect.mapError(fileProblemOf),
-            Effect.flatMap(({ operationId }) => followOperation(client, operationId)),
-          ),
+        transfers.run(
+          { unitId, label: `Extracting ${nameOf(payload.archive)}`, cancellable: false },
+          () =>
+            client.files.extractArchive({ params: { unitId }, payload }).pipe(
+              Effect.mapError(fileProblemOf),
+              Effect.flatMap(({ operationId }) => followOperation(client, operationId)),
+            ),
         );
     }),
   );
@@ -270,7 +277,7 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
       const transfers = yield* FileTransfers;
       return ({ unitId, ...payload }) => {
         const label = `Compressing ${sourcesLabel(payload.sources)} into ${nameOf(payload.archive)}`;
-        return transfers.run({ label, cancellable: true }, (report) =>
+        return transfers.run({ unitId, label, cancellable: true }, (report) =>
           Effect.gen(function* () {
             const { operationId } = yield* client.files
               .compressArchive({ params: { unitId }, payload })
@@ -280,7 +287,7 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
                 ? Effect.void
                 : report(label, progress.total === 0 ? null : progress.done / progress.total),
             ).pipe(Effect.onInterrupt(() => stopOperation(client, operationId)));
-            yield* transfers.announce([payload.archive]);
+            yield* transfers.announce(unitId, [payload.archive]);
           }),
         );
       };
@@ -292,13 +299,15 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
   })).pipe(Layer.provide(CompressFiles.layer));
 }
 
-export class CancelTransfer extends Command.Service<CancelTransfer>()("panel/CancelTransfer", {}) {
+export class CancelTransfer extends Command.Service<CancelTransfer>()("panel/CancelTransfer", {
+  args: UnitRef,
+}) {
   static readonly layer = CancelTransfer.toLayer(
     Effect.map(
       FileTransfers,
       ({ cancel }) =>
-        () =>
-          cancel,
+        ({ unitId }) =>
+          cancel(unitId),
     ),
   );
 }

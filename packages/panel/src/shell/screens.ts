@@ -55,8 +55,9 @@ const OrganisationsScreen = Component.lazy("OrganisationsScreen", () =>
 const OrgScreen = Component.lazy("OrgScreen", () =>
   import("../org/OrgScreen.ts").then((module) => module.OrgScreen),
 );
+const projectModule = () => import("../projects/ProjectOverviewScreen.ts");
 const ProjectOverviewScreen = Component.lazy("ProjectOverviewScreen", () =>
-  import("../projects/ProjectOverviewScreen.ts").then((module) => module.ProjectOverviewScreen),
+  projectModule().then((module) => module.ProjectOverviewScreen),
 );
 const RecipeCatalogScreen = Component.lazy("RecipeCatalogScreen", () =>
   import("../recipes/RecipeCatalogScreen.ts").then((module) => module.RecipeCatalogScreen),
@@ -67,9 +68,50 @@ const RecipeDetailScreen = Component.lazy("RecipeDetailScreen", () =>
 const RecipeEditorScreen = Component.lazy("RecipeEditorScreen", () =>
   import("../recipes/RecipeEditorScreen.ts").then((module) => module.RecipeEditorScreen),
 );
+const serverModule = () => import("../server/ServerPage.ts");
 const ServerPage = Component.lazy("ServerPage", () =>
-  import("../server/ServerPage.ts").then((module) => module.ServerPage),
+  serverModule().then((module) => module.ServerPage),
 );
+
+const FEEDS = {
+  history: AuditHistoryScreen,
+  operations: OperationsFeedScreen,
+  alerts: AlertsCenterScreen,
+  backups: BackupsScreen,
+} as const;
+
+const SCREENS: { readonly [Tag in Route["_tag"]]?: Component.Lazy.Any } = {
+  Project: ProjectOverviewScreen,
+  NewServer: CreateServerScreen,
+  Server: ServerPage,
+  Organisation: OrgScreen,
+  Organisations: OrganisationsScreen,
+  Account: AccountSettingsScreen,
+  AgentToken: AgentTokenScreen,
+  AgentPairing: AgentPairingScreen,
+  Node: NodeScreen,
+  Recipes: RecipeCatalogScreen,
+  NewRecipe: RecipeEditorScreen,
+  Recipe: RecipeDetailScreen,
+  NodeSetup: NodeAlreadySetUpScreen,
+  AcceptInvite: AcceptInviteScreen,
+};
+
+const loadSection = (route: Route) => {
+  if (route._tag === "Project")
+    return projectModule().then((module) => module.preloadProjectSection(route.tab));
+  if (route._tag === "Server")
+    return serverModule().then((module) => module.preloadServerSection(route.tab));
+  return Promise.resolve();
+};
+
+/** Loads a route's screen, then its section. A failed load ends too: `LazyPending` shows it, and recovers. */
+export const loadScreen = (route: Route) => {
+  const lazy = route._tag === "Feed" ? FEEDS[route.feed] : SCREENS[route._tag];
+  const screen = lazy?.preload() ?? Promise.resolve();
+  const section = screen.then(() => loadSection(route)).catch(() => {});
+  return { screen, section };
+};
 
 /** The desktop lists settings in its sidebar, so there `/settings` gives way to the first of them. */
 const FirstSetting = Html.component({
@@ -88,6 +130,8 @@ const FirstSetting = Html.component({
 
 export interface Frame {
   readonly route: Route;
+  /** Where the address points, which is ahead of `route` while that loads. */
+  readonly headed: Route;
   readonly path: string;
   readonly me: typeof Access.Me.Type;
   readonly orgId: Ids.OrgId | null;
@@ -98,7 +142,7 @@ export interface Frame {
 }
 
 export const screenOf = <M>(h: Html.H<M>, frame: Frame) => {
-  const { route, path, me, orgId, waiting, shell, status } = frame;
+  const { route, headed, path, me, orgId, waiting, shell, status } = frame;
   const up = standing(route).parent;
   const fallback = (result: Component.Lazy.Result) =>
     Page(h, {
@@ -127,7 +171,11 @@ export const screenOf = <M>(h: Html.H<M>, frame: Frame) => {
     Project: ({ projectId, tab }) =>
       ProjectOverviewScreen(h, {
         key: `project:${projectId}`,
-        props: { projectId, tab },
+        props: {
+          projectId,
+          tab,
+          marked: headed._tag === "Project" && headed.projectId === projectId ? headed.tab : tab,
+        },
         fallback,
       }),
     NewServer: ({ projectId, origin }) =>
@@ -137,7 +185,16 @@ export const screenOf = <M>(h: Html.H<M>, frame: Frame) => {
         fallback,
       }),
     Server: ({ unitId, tab, search }) =>
-      ServerPage(h, { key: `server:${unitId}`, props: { unitId, tab, search }, fallback }),
+      ServerPage(h, {
+        key: `server:${unitId}`,
+        props: {
+          unitId,
+          tab,
+          search,
+          marked: headed._tag === "Server" && headed.unitId === unitId ? headed.tab : tab,
+        },
+        fallback,
+      }),
     Organisation: ({ orgId: of, tab, roleId }) =>
       OrgScreen(h, { key: `org:${of}`, props: { orgId: of, tab, roleId }, fallback }),
     Organisations: () =>

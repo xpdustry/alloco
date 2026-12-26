@@ -1,0 +1,96 @@
+/* Only a phone's screen changes hands. Everything around it stays live and is never captured. */
+:root {
+  view-transition-name: none;
+}
+/* A transition paints above everything, so under a dialog, a menu or a toast the screen just
+   cuts. The region of the toasts itself is always open. */
+:root:not(:has(:popover-open:not([role="region"]), .toast-root, [data-unsaved-pill]:not([inert]))) {
+  & main > [data-slot="scroll-area"] {
+    view-transition-name: screen;
+  }
+  /* The dock floats over the screen, so it is captured too, to be painted above it. */
+  & [data-phone-dock] > button {
+    view-transition-name: dock-jump;
+  }
+  & [data-phone-dock] [data-destinations] {
+    view-transition-name: dock;
+  }
+}
+/* The screen can be used as soon as it is there. */
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-group(screen) {
+  overflow: clip;
+  animation: none;
+}
+::view-transition-old(screen) {
+  animation: screen-out 120ms ease-out both;
+}
+::view-transition-new(screen) {
+  animation: screen-in 200ms var(--ease-panel) both;
+}
+:root:active-view-transition-type(forward)::view-transition-new(screen) {
+  animation-name: screen-in, screen-from-right;
+}
+:root:active-view-transition-type(back)::view-transition-new(screen) {
+  animation-name: screen-in, screen-from-left;
+}
+@keyframes screen-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes screen-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes screen-from-right {
+  from {
+    translate: 1rem 0;
+  }
+}
+@keyframes screen-from-left {
+  from {
+    translate: -1rem 0;
+  }
+}
+
+::view-transition-old(dock),
+::view-transition-old(dock-jump) {
+  display: none;
+}
+::view-transition-group(dock),
+::view-transition-group(dock-jump),
+::view-transition-new(dock),
+::view-transition-new(dock-jump) {
+  animation: none;
+}
+
+/* The next screen is taking a moment. It never fills, for the screen to take over from it. */
+[data-going] {
+  position: absolute;
+  z-index: 20;
+  inset: 0 0 auto;
+  height: 2px;
+  pointer-events: none;
+  transform-origin: left;
+  background: var(--brand);
+  animation: going 450ms 150ms var(--ease-panel) both;
+  @media (prefers-reduced-motion: reduce) {
+    display: none;
+  }
+}
+@keyframes going {
+  from {
+    opacity: 0;
+    scale: 0 1;
+  }
+  20% {
+    opacity: 1;
+  }
+  to {
+    scale: 0.85 1;
+  }
+}

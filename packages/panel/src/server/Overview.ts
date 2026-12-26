@@ -3,7 +3,12 @@ import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
 import type { Gate } from "../account/shared/accessGates.ts";
-import { ConsolePreview, PHONE_PREVIEW, PhoneConsolePreview } from "../console/ConsolePanel.ts";
+import {
+  ConsolePreview,
+  PHONE_PREVIEW,
+  PhoneConsolePreview,
+  PreviewPlaceholder,
+} from "../console/ConsolePanel.ts";
 import { paths } from "../navigation/routes.ts";
 import { cn } from "../ui/cn.ts";
 import { Group } from "../ui/Group.ts";
@@ -132,14 +137,19 @@ export const Overview = <M, const S extends View.Children<M>>(
         ),
       );
   }
-  const previews = gates.console.allowed && pinned && isRunning(unit);
+  const { state: reads } = gates.console;
+  const previews = pinned && isRunning(unit) && (reads === "allowed" || reads === "checking");
   return h.div
     .key("overview")
     .class("@container flex min-w-0 flex-col gap-7")
     .children(
       alerts,
       usage,
-      previews ? ConsolePreview(h, { key: "console", props: { unit, orgId } }) : null,
+      previews
+        ? reads === "allowed"
+          ? ConsolePreview(h, { key: "console", props: { unit, orgId } })
+          : PreviewPlaceholder(h, unit)
+        : null,
       h.div
         .key("cards")
         .class(

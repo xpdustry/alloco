@@ -18,6 +18,17 @@ export interface Outcome {
   readonly invalidatesOnceLeft?: ReadonlyArray<Query.Target>;
 }
 
+const isScreenLeft = () =>
+  typeof document !== "undefined" &&
+  document.querySelector("[data-screen][inert], [data-page-content][inert]") !== null;
+
+/** A screen on its way out would take the answer with it. Once it is gone, a notice tells instead. */
+const untilStaying = Effect.suspend(() =>
+  isScreenLeft()
+    ? Effect.sleep("50 millis").pipe(Effect.repeat({ while: isScreenLeft }))
+    : Effect.void,
+);
+
 export class Mutations extends Context.Service<
   Mutations,
   {
@@ -52,7 +63,9 @@ export class Mutations extends Context.Service<
                   Effect.interruptible,
                   Effect.forkIn(scope),
                 );
-                return yield* restore(Fiber.join(running)).pipe(
+                return yield* restore(
+                  Effect.flatten(Effect.tap(Fiber.await(running), untilStaying)),
+                ).pipe(
                   Effect.onInterrupt(() =>
                     Fiber.await(running).pipe(
                       Effect.tap(cache.invalidate(...(outcome.invalidatesOnceLeft ?? []))),
