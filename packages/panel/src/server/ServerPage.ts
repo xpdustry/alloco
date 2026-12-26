@@ -807,6 +807,11 @@ export const ServerPageNoDeps = Html.component({
           range: model.range,
           pinned: isPinned(model.pin, unit),
           readsMounts: readsMounts(unit, listed),
+          blocked: (listed ?? []).filter(
+            ({ id, incomplete }) =>
+              incomplete !== undefined &&
+              unit.config?.mounts?.some(({ volumeId }) => volumeId === id) === true,
+          ),
           subtitle: [phone ? subtitle : null],
           power: { starting: model.power === "start", locked: model.power !== null },
           gates: {

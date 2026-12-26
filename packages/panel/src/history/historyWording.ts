@@ -323,7 +323,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
       after: "",
       glyph: "command",
       tone: "plain",
-      note: "Through the node, with alloco unit forward",
+      note: "Through the node, from the CLI",
     };
   },
   "unit.deploy": (detail) => {
@@ -495,6 +495,15 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     said(`Revealed secret ${text(detail["key"]) ?? ""}`.trim(), "", "person", "plain"),
   "volume.export": (detail) =>
     said(`Exported volume ${text(detail["volume"]) ?? ""}`.trim(), "", "backup", "plain"),
+  "volume.acceptDirectory": (detail) =>
+    said(
+      `Accepted the directory of volume ${text(detail["volume"]) ?? ""}`.trim(),
+      "",
+      "backup",
+      "plain",
+    ),
+  "volume.acceptFiles": (detail) =>
+    said(`Accepted files in volume ${text(detail["volume"]) ?? ""}`.trim(), "", "backup", "plain"),
   "volume.import": (detail) =>
     said(
       `Imported an archive into volume ${text(detail["volume"]) ?? ""}`.trim(),

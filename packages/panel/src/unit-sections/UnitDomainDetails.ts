@@ -21,7 +21,7 @@ import { addressRecords, domainRecords } from "./unitDomainDraft.ts";
 import { domainNotice, isDnsTroubled } from "./unitDomainViews.ts";
 
 const NO_ADDRESS =
-  "This node has no public address set yet, so there is nothing to point an A or AAAA record at. Ask the node's admin to set one.";
+  "This node has no public address to point a record at. Ask the node's admin to set one.";
 
 const CHECK_CELL = "py-1.5 pr-2 wrap-anywhere @max-xl:col-span-2 @max-xl:pr-0";
 

@@ -19,17 +19,21 @@ const serverStates = Effect.gen(function* () {
   return Arr.map(servers, (server) => server.state);
 });
 
-const retry = (node: Node, operationId: Ids.OperationId) =>
+const recover = (node: Node, operationId: Ids.OperationId, decision: "retry" | "abandon") =>
   node.send(`/v1/operations/${operationId}/recover`, {
     method: "POST",
     cookie: node.cookie,
-    json: { decision: "retry" },
+    json: { decision },
   });
 
 layer(TestStore.platform, { buildPerTest: true })("quiet volumes", (it) => {
-  it.effect.each(["update", "reinstall"] as const)(
-    "%s retried after a restart put the game back runs its installer with the game stopped",
-    (phase) => {
+  it.effect.each([
+    ["update", "retry"],
+    ["reinstall", "retry"],
+    ["update", "abandon"],
+  ] as const)(
+    "keeps the game stopped during the installer and usable after recovery (%j)",
+    ([phase, decision]) => {
       let armed = false;
       const seen: Array<ReadonlyArray<string>> = [];
       return booted(
@@ -51,10 +55,15 @@ layer(TestStore.platform, { buildPerTest: true })("quiet volumes", (it) => {
           // A node restart puts back what `stopWriters` stopped while the operation waits.
           yield* operationRunner.resumeAll;
           assert.strictEqual((yield* theGame(node)).observedState, "running");
-          assert.strictEqual((yield* retry(node, operationId)).status, 200);
+          assert.strictEqual((yield* recover(node, operationId, decision)).status, 200);
           const done = yield* operationRunner.awaitOperation(operationId);
-          assert.strictEqual(done.state, "done", done.error ?? "");
-          assert.deepStrictEqual(seen, [["exited"], ["exited"]]);
+          if (decision === "abandon") {
+            assert.strictEqual(done.state, "cancelled");
+            assert.include(done.error ?? "", "bak_");
+          } else {
+            assert.strictEqual(done.state, "done", done.error ?? "");
+            assert.deepStrictEqual(seen, [["exited"], ["exited"]]);
+          }
           assert.strictEqual((yield* theGame(node)).observedState, "running");
         }),
         {

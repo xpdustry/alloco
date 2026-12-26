@@ -30,7 +30,7 @@ export const gatesOf = (read: Query.Result<typeof CheckAccess>): ((index: number
     if (decision.status === "allow") return { allowed: true, reason: null };
     return {
       allowed: false,
-      reason: MissingRights.sentence(decision.missing) || (decision.reason ?? "Permission denied."),
+      reason: MissingRights.plain(decision.missing) || (decision.reason ?? "Permission denied."),
     };
   };
 };

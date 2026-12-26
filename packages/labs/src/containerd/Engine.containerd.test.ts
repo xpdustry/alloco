@@ -781,9 +781,9 @@ rm /big; echo after > /small && cat /small`,
         yield* refuses(engine.startContainer(id), "EngineError");
         faults.clear();
         yield* sh(`mount -t tmpfs lab ${dir} && echo disk > ${dir}/world`);
-        yield* refuses(engine.startContainer(id), "EngineConflict");
         const root = yield* Effect.map(host.lookAtRoot(dir), Option.getOrNull);
         yield* engine.createVolume({ ...accepted, root });
+        yield* refuses(engine.startContainer(id), "EngineConflict");
         yield* engine.startContainer(id);
         const seen = yield* exec(id, "cat /data/world");
         assert.strictEqual(seen.stdout, "disk");

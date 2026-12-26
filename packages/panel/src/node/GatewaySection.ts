@@ -10,7 +10,7 @@ import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetNodeIdentity } from "../api/sharedQueries.ts";
 import { StatusDot } from "../ui/Badge.ts";
-import { Callout, InlineCallout } from "../ui/Callout.ts";
+import { Callout } from "../ui/Callout.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { ValueRow, WideRow } from "../ui/FormRows.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
@@ -70,9 +70,10 @@ const FailureRow = (
     return WideRow(h, {
       key: "detached",
       children: [
-        InlineCallout(h, {
+        Callout(h, {
           tone: "note",
-          text: "This node does not manage a Caddy container, and no external Caddy instance responded on the admin socket. Routes for servers and the panel will sync once a gateway is reachable.",
+          title: "No gateway is connected",
+          children: ["Domains start working once a Caddy gateway answers on its admin socket."],
         }),
       ],
     });

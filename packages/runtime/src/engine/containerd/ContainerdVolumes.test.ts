@@ -38,7 +38,7 @@ layer(BunServices.layer, { buildPerTest: true })("ContainerdVolumes", (it) => {
       const missing = yield* Effect.flip(volumes.inspectVolume("world"));
       assert.deepInclude(missing, {
         _tag: "EngineNotFound",
-        refused: { directory: device, isReplaced: true },
+        refused: "replaced",
       });
 
       yield* fs.makeDirectory(device);
@@ -87,12 +87,11 @@ layer(BunServices.layer, { buildPerTest: true })("ContainerdVolumes", (it) => {
         );
         yield* volumes.expectAll;
         const old = yield* Effect.flip(volumes.inspectVolume("world"));
-        assert.deepInclude(old, { refused: { directory: device, isReplaced: false } });
+        assert.deepInclude(old, { refused: "unaccepted" });
         yield* Effect.flip(host.listDir(device, "", { limit: 1 }));
         const found = yield* host.lookAtRoot(device);
         yield* volumes.createVolume({ ...spec, device, root: Option.getOrThrow(found) });
-        const accepted = yield* volumes.inspectVolume("world");
-        assert.deepStrictEqual(accepted.root, Option.getOrThrow(found));
+        yield* volumes.inspectVolume("world");
         yield* host.listDir(device, "", { limit: 1 });
       }),
   );

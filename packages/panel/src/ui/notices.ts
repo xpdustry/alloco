@@ -41,7 +41,7 @@ export const undoTaskNotice = (title: string, id: string) => ({
   toast: { ...notice("success", title).toast, id: `${UNDO_TASK}${id}` },
 });
 
-/** `title` says what could not be done, as "Could not save paper". */
+/** `title` says what could not be done, as "Could not save paper". A problem of the whole node comes first. */
 export const failureNotice = (title: string, problem: Problem) => {
   if (problem.unconfirmed === true) {
     const asked = title.replace(/^Could not (.+)$/u, "You asked to $1.");
@@ -53,6 +53,8 @@ export const failureNotice = (title: string, problem: Problem) => {
     );
     return { _tag, toast: { ...toast, id: `unconfirmed:${title}`, priority: "high" as const } };
   }
+  if (problem.wholeNode === true)
+    return notice("danger", problem.title, `${title}. ${explanationOf(problem) ?? ""}`.trim());
   return notice(
     "danger",
     title,

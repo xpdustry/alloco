@@ -9,13 +9,14 @@ import { GetOperation } from "../api/sharedQueries.ts";
 import { CheckField } from "../operations/CheckField.ts";
 import { OperationDetail, OperationProgressBar } from "../operations/OperationDetail.ts";
 import { Button } from "../ui/Button.ts";
+import { Callout } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { UnsavedGuard } from "../ui/UnsavedGuard.ts";
 import { ArchivePicker } from "./ArchivePicker.ts";
 import { ChooseArchive, ChosenArchive, UploadArchive, UploadStep } from "./archiveUpload.ts";
-import { RestoreProblem, WarningNote } from "./BackupFormField.ts";
+import { RestoreProblem } from "./BackupFormField.ts";
 import { RestoreBackup } from "./backupsApi.ts";
 import { holdsData, listed, importHint, serversOf, uploadRefusal } from "./backupWording.ts";
 
@@ -203,7 +204,13 @@ export const ImportArchiveDialog = Html.component({
                 problem === null ? null : RestoreProblem(h, problem, volume.projectId),
                 refused ? h.p.class("text-xs text-muted-foreground").children(KEPT) : null,
                 phase === "lost"
-                  ? WarningNote(h, `The connection dropped. If the upload finished: ${KEPT}`)
+                  ? Callout(h, {
+                      tone: "warning",
+                      title: "The connection dropped",
+                      children: [
+                        "If the upload finished, the archive is listed as Uploaded in the project's backups.",
+                      ],
+                    })
                   : null,
                 ArchivePicker(h, {
                   archive,

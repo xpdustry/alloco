@@ -469,7 +469,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           assert.include(told, { _tag: "Conflict", code: "node_disk_full" });
           assert.strictEqual(
             told.message,
-            "Not enough disk space for this upload: it needs 8 MiB, more than the node has room for now. Free up space on the node and try again.",
+            "Not enough disk space for this upload: it needs 8 MiB. Free up space on the node and try again.",
           );
         }),
       ),

@@ -635,7 +635,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         operation,
         kind: "volume",
         id: name,
-        refused: { directory: volume.mountpoint, isReplaced: true },
+        refused: "replaced",
       });
     }
     return volume;

@@ -1,4 +1,4 @@
-import type { Catalog, Ids } from "@alloco/contract";
+import type { Catalog, Ids, Runtime } from "@alloco/contract";
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
@@ -35,6 +35,8 @@ export const Overview = <M, const S extends View.Children<M>>(
     readonly pinned: boolean;
     /** Whether every volume that the server mounts is within reach. */
     readonly readsMounts: boolean;
+    /** The mounted volumes whose files a restore left unfinished. */
+    readonly blocked: ReadonlyArray<Runtime.Volume>;
     /** Shown at the top on a phone, whose header has no room for it. */
     readonly subtitle: S;
     readonly power: { readonly starting: boolean; readonly locked: boolean };
@@ -53,7 +55,7 @@ export const Overview = <M, const S extends View.Children<M>>(
   const { unit, orgId, phone, range, gates, pinned, readsBackups } = options;
   const alerts = ServerAlerts(h, {
     key: "alerts",
-    props: { unit, orgId, gates, ...options.power },
+    props: { unit, orgId, gates, blocked: options.blocked, ...options.power },
     onEmit: {
       Started: () => options.onStart,
       Installed: () => options.onAsk("install"),

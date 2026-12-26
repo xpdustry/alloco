@@ -122,8 +122,8 @@ const IntegrationsEdit = Schema.Union([
 
 const VolumeEdit = Schema.Union([
   op("create", { projectId: ProjectId, ...Runtime.VolumeCreate.fields }),
+  op("accept-files", { volumeId: VolumeId }),
   op("cap", { volumeId: VolumeId, ...Runtime.VolumeCapUpdate.fields }),
-  op("accept_directory", { volumeId: VolumeId, ...Runtime.VolumeDirectoryAccept.fields }),
   op("delete", {
     volumeId: VolumeId,
     deleteBackups: Schema.optionalKey(
@@ -239,12 +239,15 @@ export const definitions = [
   }),
   tool("alloco_volume_directory", READS, {
     description:
-      "Show what is in a volume's directory on the node (files, size, newest file), and whether alloco knows it as the volume. `refused` usually means that its disk is not mounted. Needs `node.read`, and `node.settings` to accept it.",
+      "Show what is in a volume's directory on the node, and whether alloco knows it as the volume. `refused` usually means that its disk is not mounted. Show the person the result and the command. Only they may accept it. Needs `node.read`.",
     parameters: Schema.Struct({ volumeId: VolumeId }),
-    success: Runtime.VolumeDirectory,
+    success: Schema.Struct({
+      result: Runtime.VolumeDirectory,
+      next: Schema.optionalKey(Schema.String),
+    }),
   }),
   tool("alloco_volume_edit", CHANGES, {
-    description: `Create, re-cap, accept or delete one volume per call. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
+    description: `Create, re-cap or delete one volume per call. Accept-files only previews an interrupted restore. Show the person the result and the command. Only they may accept. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
     parameters: Schema.Struct({ edit: VolumeEdit }),
     success: changed(Schema.NullOr(Runtime.Volume)),
   }),
@@ -450,22 +453,16 @@ const volumeEdit = (
         params: { projectId: edit.projectId },
         payload: Struct.omit(edit, ["op", "projectId"]),
       });
+    case "accept-files":
+      return Effect.map(
+        api.storage.previewVolumeFiles({ params: { volumeId: edit.volumeId } }),
+        (v) => v.volume,
+      );
     case "cap":
       return api.storage.updateVolumeCap({
         params: { volumeId: edit.volumeId },
         payload: Struct.omit(edit, ["op", "volumeId"]),
       });
-    case "accept_directory":
-      return Effect.andThen(
-        api.storage.acceptVolumeDirectory({
-          params: { volumeId: edit.volumeId },
-          payload: { identity: edit.identity },
-        }),
-        Effect.map(
-          api.storage.getVolume({ params: { volumeId: edit.volumeId } }),
-          (read) => read.volume,
-        ),
-      );
     case "delete":
       return emptied(
         api.storage.deleteVolume({
@@ -563,6 +560,21 @@ export const handlers = (api: V1) =>
         })),
       ),
     alloco_volume_directory: ({ volumeId }) =>
-      call(api.storage.getVolumeDirectory({ params: { volumeId } })),
-    alloco_volume_edit: ({ edit }) => change(volumeEdit(api, edit)),
+      Effect.map(call(api.storage.getVolumeDirectory({ params: { volumeId } })), (result) =>
+        result.state === "accepted"
+          ? { result }
+          : {
+              result,
+              next: `Mount the volume's disk. If the person moved its files, or it is empty on purpose, only they may accept it with ${Runtime.acceptDirectoryCommand(volumeId)}.`,
+            },
+      ),
+    alloco_volume_edit: ({ edit }) =>
+      Effect.map(change(volumeEdit(api, edit)), ({ result }) =>
+        edit.op === "accept-files" && result?.incomplete !== undefined
+          ? {
+              result,
+              next: `Show the preview to the person. Only they may confirm with ${Runtime.acceptFilesCommand(result)}.`,
+            }
+          : { result },
+      ),
   });

@@ -194,7 +194,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
 
   it.effect("reports a prepared volume whose engine volume is lost, and never makes it again", () =>
     onNode(function* (scene) {
-      const kept = yield* volume(scene, "kept");
+      yield* volume(scene, "kept");
       const lost = yield* volume(scene, "lost");
       const engine = yield* Engine;
       const probe = yield* NodeProbe;
@@ -204,9 +204,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const report = yield* probe.runSystem;
       const found = report.checks.find((check) => check.id === "lost-volumes");
       assert.strictEqual(found?.status, "degraded");
-      assert.include(found?.found ?? "", lost.id);
-      assert.include(found?.found ?? "", lost.directory);
-      assert.notInclude(found?.found ?? "", kept.id);
+      assert.strictEqual(found?.found, "Alloco cannot find the files of lost.");
+      assert.include(found?.fix ?? "", `\n\`${lost.directory}\`\n`);
       const again = yield* Effect.flip(
         engine.inspectVolume(objectName(engine.installation, lost.id)),
       );
@@ -482,12 +481,12 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const shown = yield* watcher.directoryOf(data.id);
       assert.deepInclude(shown, { state: "refused", files: 1 });
       yield* host.mountOver(data.directory);
-      const identity = shown.identity ?? "";
+      const identity = shown.identity;
       const stale = yield* Effect.flip(watcher.acceptDirectory(data.id, identity));
       assert.deepInclude(stale, { _tag: "Conflict", code: "stale_revision" });
       yield* Effect.flip(startNow(paper.id));
       const again = yield* watcher.directoryOf(data.id);
-      yield* watcher.acceptDirectory(data.id, again.identity ?? "");
+      yield* watcher.acceptDirectory(data.id, again.identity);
       yield* startNow(paper.id);
       const used = yield* watcher.directoryOf(data.id);
       assert.strictEqual(used.state, "accepted");
@@ -563,9 +562,9 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const found = yield* watcher.reconcile.pipe(
         Effect.andThen(probe.runSystem),
         Effect.map(({ checks }) => checks.find(({ id }) => id === "volume-caps")?.found ?? ""),
-        Effect.repeat({ until: (text) => text.includes(back.id), times: 50 }),
+        Effect.repeat({ until: (text) => text.includes("limit of"), times: 50 }),
       );
-      assert.include(found, back.id);
+      assert.include(found, back.id === made[0]?.id ? "one" : "two");
     }),
   );
 
@@ -597,7 +596,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       yield* expectValue(LostVolumes.findLost(engine, readDb), {
         lost: [],
         unread: [],
-        untold: [],
         elsewhere: [],
       });
       yield* expectValue(recovered, 1);
@@ -751,11 +749,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         Effect.repeat({ until: (check) => check !== undefined }),
       );
       assert.strictEqual(reported?.status, "degraded");
-      assert.include(reported?.found ?? "", copied.id);
-      assert.include(reported?.found ?? "", `${nested.directory}/world`);
-      assert.notInclude(reported?.found ?? "", intact.id);
-      assert.notInclude(reported?.found ?? "", deleted.id);
-      assert.include(reported?.fix ?? "", "Stop their servers.");
+      assert.include(reported?.found ?? "", "copied");
+      assert.include(reported?.fix ?? "", `${nested.directory}/world`);
+      assert.notInclude(reported?.found ?? "", "intact");
+      assert.notInclude(reported?.found ?? "", "deleted");
+      assert.include(reported?.fix ?? "", "\n`chattr -R -p ");
     }),
   );
 
@@ -922,7 +920,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     );
     assert.include(
       projectQuotas(xfs, Option.some(false)).effect,
-      "Disk limits fall back to soft limits",
+      "Alloco measures disk use instead",
     );
     // No project quotas: quotas are off because of the filesystem, not a verdict the probe gave.
     const unsupported = seccomp(silent, Option.some(false), false);
@@ -933,7 +931,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     );
     assert.include(
       projectQuotas(ext4, Option.some(false)).effect,
-      "Disk limits fall back to soft limits",
+      "Alloco measures disk use instead",
     );
   });
 

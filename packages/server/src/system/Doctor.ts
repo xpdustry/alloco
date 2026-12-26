@@ -175,7 +175,9 @@ const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) 
           {
             code: "update-record-unreadable" as const,
             what: error.message,
-            fix: `run \`alloco node list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`alloco node start\``,
+            fix: error.isDiskError
+              ? UpdateRecord.DISK_ADVICE
+              : `run \`alloco node list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`alloco node start\``,
           },
         ],
       }),

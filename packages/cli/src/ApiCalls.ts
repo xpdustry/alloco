@@ -468,10 +468,7 @@ export const ended = Effect.fn("Calls.ended")(function* (
       ],
     });
   }
-  const how =
-    operation.state === "needs_attention"
-      ? `needs attention: alloco operation recover ${operationId} retry|abandon`
-      : operation.state;
+  const stuck = operation.state === "needs_attention";
   return yield* refuseWith({
     code: EXIT.operationFailed,
     wire: {
@@ -482,9 +479,10 @@ export const ended = Effect.fn("Calls.ended")(function* (
       ...advice,
     },
     lines: [
-      `error: operation ${operationId} ${how}`,
+      `error: operation ${operationId} ${stuck ? "needs attention" : operation.state}`,
       ...(operation.error === null ? [] : [`  detail: ${operation.error}`]),
       ...handleLines(handles),
+      ...(stuck ? [`  next: alloco operation recover ${operationId} retry|abandon`] : []),
       ...hintLines,
     ],
   });

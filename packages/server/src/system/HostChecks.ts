@@ -83,7 +83,7 @@ export const lsm = (probe: HostProbe, info: EngineInfo): Check => {
       status === "pass"
         ? null
         : cannotLoad
-          ? "The kernel has AppArmor enabled, but alloco cannot load profiles without securityfs. Run `mount -t securityfs securityfs /sys/kernel/security` and add it to /etc/fstab, then restart alloco."
+          ? "Alloco needs securityfs to load AppArmor profiles. Mount it, add it to /etc/fstab, then restart alloco:\n`mount -t securityfs securityfs /sys/kernel/security`"
           : "Install and enable AppArmor, then restart alloco.",
   };
 };
@@ -106,7 +106,7 @@ export const hostFirewall = ({ forwardingRefused }: EngineInfo): Check => {
     title: "The host's firewall blocks servers",
     found: `A rule in the iptables FORWARD chain refuses all ${families} traffic before alloco's rules`,
     effect: `Servers cannot reach the network over ${families}, and nobody can reach their published ports over ${families}.`,
-    fix: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain. To keep refusing other traffic, set the chain's policy to DROP instead. With ufw, run \`ufw default deny routed\`.`,
+    fix: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain.\nTo keep refusing other traffic, set the chain's policy to DROP. With ufw:\n\`ufw default deny routed\``,
   };
 };
 
@@ -129,7 +129,7 @@ export const projectQuotas = (
       ? "Disk limits are enforced by the kernel, Git builds' included."
       : pending
         ? "Preparing a new volume or a Git build's disk fails until the seccomp guard answers."
-        : "Disk limits fall back to soft limits: measured usage refuses Start and stops servers found over their cap. Git builds have no disk cap: one can fill the volumes' filesystem.",
+        : "Alloco measures disk use instead, and stops servers over their limit. Git builds have no limit.",
     fix: active
       ? null
       : supported
@@ -189,7 +189,7 @@ export const addressPool = (
     fix: Option.match(free, {
       onNone: () => "Free a private /16 on this host, then give it to new projects.",
       onSome: (found) =>
-        `Run \`alloco install --reconfigure --address-pool ${AddressPool.format(found)}\` on the host, with the --root, --name and --socket this node was installed with, if any. It gives new projects a free range and restarts Alloco. Existing projects keep their networks.`,
+        `Give new projects a free range. Existing projects keep their networks, and Alloco restarts.\nRun this on the host, with the --root, --name and --socket of this node, if it has any:\n\`alloco install --reconfigure --address-pool ${AddressPool.format(found)}\``,
     }),
   };
 };

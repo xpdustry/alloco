@@ -140,7 +140,7 @@ describe("Verdicts", () => {
             incomingBytes: 200,
             capBytes: 1000,
           }).message,
-        "FilesOverDiskLimit: The volume uses 10 of 1024 entries. Adding 5000 would exceed the cap. Remove files or increase the cap.",
+        "FilesOverDiskLimit: The volume has no room for 5000 more files: it has 10 of 1024. Remove files or raise its limit.",
         "FilesPathRefused: /data/world: archive entry esc: the symlink leaves the directory",
         "FilesPathRefused: /data/link.tar: it passes through a symbolic link",
         "FilesExist: 3 entries already exist in /data.",

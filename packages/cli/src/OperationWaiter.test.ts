@@ -420,7 +420,11 @@ describe("cli/api waits", () => {
         operationAt(OPERATION, "needs_attention", { error: "worker unconfirmed" }),
       ]);
       assert.strictEqual(stuck.code, EXIT.operationFailed);
-      assert.include(stuck.err[0] ?? "", `alloco operation recover ${OPERATION}`);
+      assert.deepStrictEqual(stuck.err, [
+        `error: operation ${OPERATION} needs attention`,
+        "  detail: worker unconfirmed",
+        `  next: alloco operation recover ${OPERATION} retry|abandon`,
+      ]);
     }),
   );
 

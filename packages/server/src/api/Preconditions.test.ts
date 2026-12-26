@@ -117,6 +117,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "catalog.deleteRecipe": REMOVES,
   "storage.createVolume": CREATES,
   "storage.deleteVolume": REMOVES,
+  "storage.acceptVolumeFiles": REVISION,
   "storage.updateVolumeCap": REVISION,
   "storage.setVolumeBackupPolicy": REVISION,
   "storage.acceptVolumeDirectory": {
@@ -432,6 +433,17 @@ const volumeOf = (stage: Stage) =>
     read: reading(stage, stage.volume, Runtime.VolumeSnapshot, (read) => read.volume),
   });
 
+const volumeCase = (action: "cap" | "accept-files") =>
+  Effect.fn("Preconditions.staleVolume")(function* (stage: Stage) {
+    const { url, read } = yield* volumeOf(stage);
+    const { revision, capBytes } = yield* read;
+    const cap = (capBytes: number): Request => ({ method: "PATCH", json: { capBytes, revision } });
+    yield* theirs(stage, `${url}/cap`, cap(capBytes + MiB), Runtime.Volume);
+    const request: Request =
+      action === "cap" ? cap(128 * MiB) : { method: "POST", json: { revision } };
+    return { read, url: `${url}/${action}`, request, code: "stale_revision" } satisfies Stale;
+  });
+
 /**
  * One case per operation with a base: what the person read, someone else's write in between,
  * then the person's write based on the read, which must be refused and change nothing.
@@ -510,24 +522,8 @@ const STALE: Readonly<
     const read = reading(stage, url, Catalog.RecipeSnapshot, (snapshot) => snapshot.recipe);
     return { read, url, request: edit(recipeYaml("mine")), code: "stale_revision" } satisfies Stale;
   }),
-  "storage.updateVolumeCap": Effect.fn("Preconditions.staleUpdateVolumeCap")(function* (
-    stage: Stage,
-  ) {
-    const volume = yield* volumeOf(stage);
-    const before = yield* volume.read;
-    const url = `${volume.url}/cap`;
-    const cap = (capBytes: number): Request => ({
-      method: "PATCH",
-      json: { capBytes, revision: before.revision },
-    });
-    yield* theirs(stage, url, cap(96 * MiB), Runtime.Volume);
-    return {
-      read: volume.read,
-      url,
-      request: cap(128 * MiB),
-      code: "stale_revision",
-    } satisfies Stale;
-  }),
+  "storage.acceptVolumeFiles": volumeCase("accept-files"),
+  "storage.updateVolumeCap": volumeCase("cap"),
   "storage.setVolumeBackupPolicy": Effect.fn("Preconditions.staleSetVolumeBackupPolicy")(function* (
     stage: Stage,
   ) {

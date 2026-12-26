@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { Actor, Budget, Scope } from "./Access.ts";
@@ -55,7 +56,20 @@ export const BackupsSkipped = Schema.Literals(["not_needed", "elsewhere"]).annot
 });
 export type BackupsSkipped = typeof BackupsSkipped.Type;
 
+export const AcceptVolumeFiles = Schema.Struct({ revision: Revision }).annotate({
+  identifier: "AcceptVolumeFiles",
+});
 export const Volume = Schema.Struct({
+  incomplete: Schema.optionalKey(
+    Schema.Struct({
+      operation: Schema.NullOr(Ids.OperationId),
+      safetyAt: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      starts: Schema.optionalKey(Schema.Array(Name)),
+      safety: Schema.NullOr(Ids.BackupId),
+      available: Schema.Boolean,
+      files: Schema.optionalKey(Count),
+    }),
+  ),
   id: Ids.VolumeId,
   projectId: Ids.ProjectId,
   name: Name,
@@ -76,6 +90,26 @@ export const Volume = Schema.Struct({
     "Persistent project volume capped at `capBytes` against the organisation disk budget. `ownerUid` and `ownerGid` remain `null` until claimed by the first server that mounts the volume.",
 });
 export type Volume = typeof Volume.Type;
+
+export const acceptFilesCommand = (volume: Volume) =>
+  `alloco volume accept-files ${volume.id} --confirm-revision ${volume.revision}`;
+
+export const acceptDirectoryCommand = (volume: Ids.VolumeId) =>
+  `alloco volume accept-directory ${volume}`;
+
+export const interruptedFiles = ({ incomplete: write }: Volume) => {
+  if (write === undefined) return "";
+  const at =
+    write.safetyAt == null
+      ? ""
+      : " from " + DateTime.formatIso(DateTime.makeUnsafe(write.safetyAt));
+  const files = write.files === undefined ? "" : ` ${write.files} files now.`;
+  const safety =
+    write.safety === null
+      ? "No safety backup."
+      : `Safety backup ${write.safety}${at} is ${write.available ? "protected" : "missing"}.`;
+  return `An interrupted restore may have left incomplete files.${files} Servers and backups are blocked. ${safety}`;
+};
 
 export const VolumeList = Schema.Struct({
   cursor: Cursor,
@@ -175,13 +209,13 @@ export const VolumeUsageSnapshot = Schema.Struct({ cursor: Cursor, usage: Volume
 export const VolumeDirectory = Schema.Struct({
   volumeId: Ids.VolumeId,
   directory: Schema.String,
-  state: Schema.Literals(["accepted", "refused", "missing"]),
+  state: Schema.Literals(["accepted", "refused"]),
   files: Count,
   bytes: Count,
   /** When the newest file in it was changed. */
   newestAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   isComplete: Schema.Boolean,
-  identity: Schema.NullOr(Schema.String),
+  identity: Schema.String,
 }).annotate({
   identifier: "VolumeDirectory",
   description:
@@ -192,7 +226,7 @@ export type VolumeDirectory = typeof VolumeDirectory.Type;
 export const VolumeDirectoryAccept = Schema.Struct({ identity: Schema.String }).annotate({
   identifier: "VolumeDirectoryAccept",
   description:
-    "Accepts the directory you were shown as the volume, after you moved its files to a new disk or when it is empty on purpose. It does not say that its files are complete. Returns `stale_revision` if another directory is there now, and `volume_in_use` while a server runs on the volume.",
+    "Accepts the directory you were shown as the volume, after you moved its files to a new disk or when it is empty on purpose. It does not say that its files are complete. Returns `stale_revision` if another directory is there now, and `volume_in_use` while a server still runs on another one.",
 });
 
 export const ManagedFile = Schema.Struct({

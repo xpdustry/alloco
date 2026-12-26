@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { failureNotice } from "./notices.ts";
 import { problemOf, sentenceOf } from "./problem.ts";
 
 const wire = (type: string, fields: object) => ({
@@ -17,6 +18,16 @@ describe("problemOf", () => {
     assert.strictEqual(
       sentenceOf(problem),
       "This resource changed since you loaded it. Reload and try again. Domain changed",
+    );
+  });
+
+  it("leaves out what the node says about a half restored volume, which names IDs", () => {
+    const problem = problemOf(
+      wire("conflict", { code: "volume_incomplete", detail: "Volume vol_3rjwbb may have" }),
+    );
+    assert.strictEqual(
+      sentenceOf(problem),
+      "A restore of a volume stopped halfway. Open Volumes to finish it first.",
     );
   });
 
@@ -51,6 +62,37 @@ describe("problemOf", () => {
         "The engine is back, and alloco is recording its volumes again.",
         ["Try again in a moment."],
       ],
+    );
+  });
+
+  it("says what to do about a failed disk, and not to try again", () => {
+    const problem = problemOf(
+      wire("unavailable", { status: 503, service: "disk", detail: "from the node" }),
+    );
+    assert.isNull(problem.detail, "said once");
+    assert.strictEqual(
+      sentenceOf(problem),
+      "Alloco cannot read its data disk. Check the disk, then reboot the host.",
+    );
+  });
+
+  it("names a problem of the whole node first in a toast", () => {
+    const { toast } = failureNotice(
+      "Could not save paper",
+      problemOf(wire("unavailable", { status: 503, service: "disk" })),
+    );
+    assert.strictEqual(toast.title, "Alloco cannot read its data disk");
+    assert.strictEqual(
+      toast.description,
+      "Could not save paper. Check the disk, then reboot the host.",
+    );
+  });
+
+  it("says how to finish an update that does not end by itself", () => {
+    const problem = problemOf(wire("unavailable", { status: 503, service: "node" }));
+    assert.strictEqual(
+      sentenceOf(problem),
+      "Alloco is finishing a restart or update. Try again in a moment. If it does not finish, open System in the settings.",
     );
   });
 

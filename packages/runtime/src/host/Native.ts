@@ -210,23 +210,15 @@ export const projectAttrOf = (fd: number): Outcome<ProjectAttr> => {
   return checked(bindings().libc.ioctl(fd, FS_IOC_FSGETXATTR, attr), () => readProjectAttr(attr));
 };
 
-/** `_IOR(0x15, 0, struct fsuuid2)` from `linux/fs.h`: a length byte, then the UUID. */
-const FS_IOC_GETFSUUID = 0x80_11_15_00n;
 const EXT4_MAGIC = 0xef_53n;
 
-/** What names the file system `fd` is on, as far as it stays the same across reboots. */
-export const fileSystemIdOf = (
-  fd: number,
-): { readonly uuid?: string | undefined; readonly fsid?: string | undefined } => {
-  const { libc } = bindings();
-  const named = Buffer.alloc(17);
+/** `f_fsid`, which only ext4 makes from its UUID. Others make it from the device number. */
+export const ext4IdOf = (fd: number): string | undefined => {
   // `struct statfs`: `f_type` first, `f_fsid` after seven 64-bit fields.
   const stats = Buffer.alloc(120);
-  const isExt4 = libc.fstatfs(fd, stats) === 0 && stats.readBigUInt64LE(0) === EXT4_MAGIC;
-  return {
-    uuid: libc.ioctl(fd, FS_IOC_GETFSUUID, named) === 0 ? named.toString("hex", 1) : undefined,
-    fsid: isExt4 ? stats.toString("hex", 56, 64) : undefined,
-  };
+  const isExt4 =
+    bindings().libc.fstatfs(fd, stats) === 0 && stats.readBigUInt64LE(0) === EXT4_MAGIC;
+  return isExt4 ? stats.toString("hex", 56, 64) : undefined;
 };
 
 /** `_IOW(0x94, 13, struct file_clone_range)` from `linux/fs.h`. */

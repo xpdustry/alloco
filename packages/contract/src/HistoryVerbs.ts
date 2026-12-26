@@ -65,6 +65,8 @@ export type Verb =
   | "secret.revealed"
   | "volume.export"
   | "volume.import"
+  | "volume.acceptDirectory"
+  | "volume.acceptFiles"
   | "operation.recovered";
 
 /** Failures also appear with the server events they concern. */
@@ -149,6 +151,8 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "system.backup.deleted",
     "volume.export",
     "volume.import",
+    "volume.acceptDirectory",
+    "volume.acceptFiles",
   ],
   system: [
     "system.update.started",

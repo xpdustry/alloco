@@ -111,8 +111,8 @@ export interface LiveMounter {
     readonly source: string;
     readonly destination?: string;
     readonly readOnly: boolean;
-    /** The container has another directory than the one at `source` now: a disk came or went since. */
-    readonly isElsewhere?: boolean;
+    /** Whether the container has the directory at `source` now, or the one before a disk came or went. */
+    readonly isCurrent?: boolean;
   }>;
 }
 
@@ -222,8 +222,6 @@ export interface VolumeInspect {
   readonly name: string;
   readonly labels: Labels;
   readonly mountpoint: string;
-  /** The directory accepted as the volume, when it has one of its own. */
-  readonly root?: DirectoryIdentity;
   readonly options: Labels;
 }
 

@@ -11,7 +11,6 @@ import {
   OrgParams,
   ProjectParams,
   SharedRefusals,
-  UpstreamRefusals,
   VolumeParams,
   accepted,
   acceptedWith,
@@ -74,7 +73,7 @@ export class BackupsGroup extends HttpApiGroup.make("backups")
     HttpApiEndpoint.delete("deleteBackup", "/backups/:backupId", {
       params: BackupParams,
       success: removed,
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("backUpVolume", "/volumes/:volumeId/backups", {
       params: VolumeParams,
@@ -85,7 +84,7 @@ export class BackupsGroup extends HttpApiGroup.make("backups")
     HttpApiEndpoint.get("downloadBackup", "/backups/:backupId/archive", {
       params: BackupParams,
       success: Backups.BackupArchive,
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("uploadVolumeArchive", "/volumes/:volumeId/uploads", {
       params: VolumeParams,
@@ -100,7 +99,7 @@ export class BackupsGroup extends HttpApiGroup.make("backups")
       },
       payload: Backups.VolumeUpload,
       success: created(Backups.Backup),
-      error: [...UpstreamRefusals, PayloadTooLarge],
+      error: [...SharedRefusals, PayloadTooLarge],
     }),
     HttpApiEndpoint.post("restoreBackup", "/backups/:backupId/restore", {
       params: BackupParams,

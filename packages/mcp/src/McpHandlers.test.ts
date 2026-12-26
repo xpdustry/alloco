@@ -1441,6 +1441,8 @@ describe("mcp/Handlers", () => {
 
         yield* node.refused("alloco_project_create", { orgId: ORG, ...project });
         yield* node.refused(volumes, { edit: { op: "create", projectId: PROJECT, ...volume } });
+        const review = { op: "accept-files", volumeId: VOLUME, revision: 4 } as const;
+        yield* node.refused(volumes, { edit: review });
         yield* node.refused(volumes, { edit: { op: "cap", volumeId: VOLUME, ...cap } });
         yield* node.refused(volumes, {
           edit: { op: "delete", volumeId: VOLUME, deleteBackups: true },
@@ -1482,6 +1484,7 @@ describe("mcp/Handlers", () => {
           [
             [`POST ${org}/projects`, project],
             [`POST /v1/projects/${PROJECT}/volumes`, volume],
+            [`GET /v1/volumes/${VOLUME}/accept-files`, undefined],
             [`PATCH /v1/volumes/${VOLUME}/cap`, cap],
             [`DELETE /v1/volumes/${VOLUME}?deleteBackups=true`, undefined],
             [`POST ${unit}/ports`, port],

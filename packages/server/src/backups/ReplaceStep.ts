@@ -10,19 +10,14 @@ import * as Schema from "effect/Schema";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ownershipIn } from "#storage/VolumeOwnership.ts";
+import { recordWrite, clearWrite, fetchVolume } from "#storage/VolumeRows.ts";
 import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
 
-import {
-  BackupKind,
-  pinBeforeRestore,
-  unpinAfterRestore,
-  backupChanged,
-  unpinUnchanged,
-} from "./BackupRecords.ts";
+import { BackupKind, backupChanged } from "./BackupRecords.ts";
 import {
   type WorkerOutcome,
   archiveFailure,
@@ -40,11 +35,6 @@ const changedNothing = (failure: WorkerOutcome) =>
     AllocoWorker.resultOf(failure.logs),
     (result) => result.status !== "ok" && result.status !== "stopped" && result.mutated === false,
   );
-
-const adviceOf = Option.match({
-  onNone: () => "The volume was new, so there is no safety backup. Retry the restore.",
-  onSome: () => "Restore the retained safety backup.",
-});
 
 interface ReplaceStepDependencies {
   readonly prepared: BackupScratch["prepared"];
@@ -146,25 +136,23 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
     destructive: true,
     run: Effect.fn("BackupSteps.replace")(function* (context, input, checkpoint) {
       const directory = `${scratchRoot}/${context.operationId}`;
-      const what = `backup ${input.backupId}`;
       const saved = yield* Effect.map(checkpoint.read, Option.getOrUndefined);
       if (saved?.phase === "replaced") return yield* host.removeTree(directory);
       // A resumed attempt reads its own worker's verdict again; only a retry runs another worker
       // after one that may have written.
       const first = saved?.phase === "writing" ? saved.attempt : context.attempt;
       const wroteBefore = first < context.attempt;
+      let replaced = false;
       let writing = saved?.phase === "writing";
       let untouched = false;
-      let safety = Option.none<Ids.BackupId>();
       const failed = (failure: WorkerOutcome) => {
         untouched = changedNothing(failure);
-        return Effect.fail(archiveFailure(failure, what, "restore", adviceOf(safety)));
+        return Effect.fail(archiveFailure(failure, "The restore", "restore"));
       };
       const replacing = Effect.gen(function* () {
         const found = yield* prepared(input.volumeId);
         const { volume, owner, target } = found;
         const quiet = yield* restoreQuiet(input.volumeId);
-        safety = yield* safetyOf(context, input.volumeId);
         // Refuse before anything is replaced: never restore a lost volume into a fresh one.
         yield* writers
           .survey(context, [target], quiet)
@@ -176,31 +164,6 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
         }
         const row = yield* finished(input.backupId);
         const request = yield* restoreWorker(found, directory, row, input.workerImage);
-        const run = context
-          .runWorker(request)
-          .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
-        // Commit the pin with the phase before the worker starts, so the prior copy is kept
-        // whatever the worker does to the volume.
-        const startWriting = checkpoint
-          .commit(
-            Effect.as(
-              Option.match(safety, {
-                onNone: () => Effect.void,
-                onSome: (id) => pinBeforeRestore(volume.id, id),
-              }),
-              {
-                result: undefined,
-                checkpoint: { phase: "writing" as const, attempt: first },
-              },
-            ),
-          )
-          .pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                writing = true;
-              }),
-            ),
-          );
         yield* writers.whileQuiet(
           context,
           [target],
@@ -216,8 +179,19 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
                     : "A server mounted the volume again before the restore could start.",
                 });
               }
-              yield* startWriting;
-              yield* run;
+              yield* context.createWorker(request);
+              // A created worker cannot write until the marker and its phase commit together.
+              yield* checkpoint.commit(
+                Effect.map(recordWrite(volume, context.operationId), ({ events }) => ({
+                  events,
+                  result: undefined,
+                  checkpoint: { phase: "writing" as const, attempt: first },
+                })),
+              );
+              writing = true;
+              yield* context
+                .runWorker(request)
+                .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
               yield* verifyVolume(input.volumeId);
             }),
           ),
@@ -226,7 +200,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
         // the worker without it, and blame the volume for an archive it could not open.
         yield* checkpoint.commit(
           Effect.gen(function* () {
-            yield* unpinAfterRestore(input.volumeId);
+            const { events: completed } = yield* clearWrite(volume);
             const sql = yield* WriteSql;
             const now = yield* Clock.currentTimeMillis;
             const expired = yield* sql`
@@ -240,9 +214,14 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
               (row) => backupChanged(volume.projectId, input.backupId, "done", row.size_bytes, now),
               { concurrency: 1 },
             );
-            return { result: undefined, events, checkpoint: { phase: "replaced" as const } };
+            return {
+              result: undefined,
+              events: [...completed, ...events],
+              checkpoint: { phase: "replaced" as const },
+            };
           }),
         );
+        replaced = true;
         yield* host.removeTree(directory);
       });
       // A restore that ends having changed nothing needs its archive no more.
@@ -250,24 +229,35 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
         host.removeTree(directory).pipe(Effect.andThen(unchanged(error)));
       yield* replacing.pipe(
         Effect.catch((error) => {
+          if (replaced) return Effect.fail(error);
           if (!writing) return ended(error);
-          if (!untouched) return Effect.fail(error);
-          if (wroteBefore) {
-            return Effect.fail(
-              StepFailed.make({
-                reason: `${error.message}. An earlier attempt partially overwrote the volume. ${adviceOf(safety)}`,
-              }),
-            );
+          if (!untouched || wroteBefore) {
+            return Effect.gen(function* () {
+              const { incomplete } = yield* readDb.read(fetchVolume(input.volumeId));
+              const kept = incomplete?.available === true;
+              const advice = wroteBefore
+                ? `If retrying keeps failing, abandon and restore ${kept ? "the safety backup" : "another backup"}.`
+                : "Retry to restore the whole backup.";
+              const lines = [
+                error.message.trimEnd(),
+                `Some files may already be replaced. ${advice}`,
+                ...(kept ? [`Safety backup: ${incomplete.safety}`] : []),
+              ];
+              return yield* StepFailed.make({
+                reason: lines.join("\n"),
+              });
+            });
           }
           return checkpoint
             .commit(
-              Effect.as(
-                Option.match(safety, {
-                  onNone: () => Effect.void,
-                  onSome: (id) => unpinUnchanged(input.volumeId, id),
-                }),
-                { result: undefined, checkpoint: { phase: "fetched" as const } },
-              ),
+              Effect.gen(function* () {
+                const current = yield* fetchVolume(input.volumeId);
+                const events =
+                  current.incomplete?.operation === context.operationId
+                    ? (yield* clearWrite(current)).events
+                    : [];
+                return { events, result: undefined, checkpoint: { phase: "fetched" as const } };
+              }),
             )
             .pipe(Effect.andThen(ended(error)));
         }),
@@ -275,18 +265,6 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
     }),
     cleanup: (context, input) =>
       Effect.andThen(putBack(context, input), discardAbandonedScratch(context, input)),
-  });
-
-  const safetyOf = Effect.fn("BackupSteps.safetyOf")(function* (
-    context: StepDefinitions.StepContext,
-    volumeId: Ids.VolumeId,
-  ) {
-    const safety = yield* VolumeMounters.earlierStep(readDb, specs.store, {
-      operationId: context.operationId,
-      beforeIdx: context.stepIdx,
-      matches: (stepInput) => stepInput.kind === "safety" && stepInput.volumeId === volumeId,
-    });
-    return Option.map(safety, ({ input }) => input.backupId);
   });
 
   return { replace };

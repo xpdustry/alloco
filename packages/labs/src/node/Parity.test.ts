@@ -159,10 +159,20 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "storage.listVolumes": { cli: "volume list", mcp: "alloco_volumes_list" },
   "storage.createVolume": { cli: "volume create", mcp: "alloco_volume_edit" },
   "storage.getVolume": { cli: "volume get", mcp: "alloco_volumes_list" },
+  "storage.previewVolumeFiles": { cli: "volume accept-files", mcp: "alloco_volume_edit" },
+  "storage.acceptVolumeFiles": {
+    cli: "volume accept-files",
+    mcp: not(
+      "Only a person may accept incomplete files. MCP previews them and gives the CLI command.",
+    ),
+  },
   "storage.updateVolumeCap": { cli: "volume cap", mcp: "alloco_volume_edit" },
   "storage.deleteVolume": { cli: "volume delete", mcp: "alloco_volume_edit" },
   "storage.getVolumeDirectory": { cli: "volume accept-directory", mcp: "alloco_volume_directory" },
-  "storage.acceptVolumeDirectory": { cli: "volume accept-directory", mcp: "alloco_volume_edit" },
+  "storage.acceptVolumeDirectory": {
+    cli: "volume accept-directory",
+    mcp: not("Only a person may accept a directory. MCP shows it and gives the CLI command."),
+  },
   "storage.setVolumeBackupPolicy": { cli: "volume backup-policy", mcp: SETTINGS },
   "storage.getVolumeUsage": { cli: "volume usage", mcp: SETTINGS },
   "storage.listManagedFiles": { cli: "managed-file list", mcp: "alloco_managed_files_list" },

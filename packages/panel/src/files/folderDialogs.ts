@@ -41,7 +41,7 @@ const explainBlocked = (problem: FileProblem): FileProblem =>
         ...problem,
         title: "Permissions blocked some deletions",
         detail:
-          `${problem.detail ?? ""} Folders need owner write and execute permissions. Run chmod -R u+rwX on them in the server's shell, then try again.`.trim(),
+          "The owner must be able to write to these folders. Change that in the server's shell, then try again.",
       }
     : problem;
 

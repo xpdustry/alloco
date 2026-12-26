@@ -13,7 +13,7 @@ import { CheckAccess } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { paths, ServerOrigin } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
-import { PlainButton } from "../ui/Button.ts";
+import { buttonLook, PlainButton } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
@@ -345,14 +345,12 @@ export const BuildLogSheet = Html.component({
               ? h.div.key("attention").children(
                   Callout(h, {
                     tone: "warning",
-                    children: [
-                      h.p.children(
-                        "Review this build under Operations in ",
-                        Link(h, paths.project(projectId, "history", orgId))
-                          .class("rounded underline focus-ring")
-                          .children("Activity"),
-                        ".",
-                      ),
+                    title: "This build needs attention",
+                    children: ["Retry or abandon it under Operations."],
+                    actions: [
+                      Link(h, paths.project(projectId, "history", orgId))
+                        .class(buttonLook({ size: "sm" }))
+                        .children("Open activity"),
                     ],
                   }),
                 )

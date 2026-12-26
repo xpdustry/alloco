@@ -40,7 +40,6 @@ import { expectValue } from "#units/TestLifecycle.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import { BackupPolicies } from "./BackupPolicies.ts";
-import { pinBeforeRestore } from "./BackupRecords.ts";
 import * as BackupScratch from "./BackupScratch.ts";
 import { Backups } from "./BackupService.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
@@ -762,7 +761,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       );
       const told = yield* Effect.flip(backups.backup(owner.principal, scene.volume.id));
       assert.include(told, { _tag: "Conflict", code: "node_disk_full" });
-      assert.match(told.message, /more than the node has room for now\. Free up space/u);
+      assert.match(told.message, /: it needs [^,]+\. Free up space/u);
       assert.notInclude(told.message, "reserved");
     }),
   );
@@ -920,12 +919,19 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           mutated: true,
         });
         const first = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
-        assert.include(first.error ?? "", "Restore the retained safety backup");
+        assert.include(first.error ?? "", "Retry to restore the whole backup.");
         const safety = (yield* recordsOf(scene)).filter((found) => found.kind === "safety");
         assert.lengthOf(safety, 1);
         const pristine = safety[0]?.id;
+        assert.isDefined(pristine);
         yield* operationRunner.recover(scene.admin, first.id, "abandon");
-        // Each retry backs up the half-overwritten volume first: those never push it out.
+        assert.include(first.error ?? "", pristine);
+        assert.include(yield* Effect.flip(backups.delete(scene.admin, pristine)), {
+          code: "backup_in_use",
+        });
+        assert.include(yield* Effect.flip(backups.backup(scene.admin, scene.volume.id)), {
+          code: "volume_incomplete",
+        });
         for (let round = 0; round < Retention.SAFETY_BACKUPS_KEPT + 1; round++) {
           const again = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
           assert.strictEqual(again.state, "needs_attention");
@@ -933,7 +939,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* backups.settle;
         }
         const ids = (yield* recordsOf(scene)).map((found) => found.id);
-        assert.include(ids, pristine, "the copy from before the first restore was pruned");
+        assert.sameMembers(ids, [record.id, pristine]);
 
         // Once a restore of the volume succeeds, it is an ordinary safety backup again.
         yield* Ref.set(scene.script.restoreExit, 0);
@@ -942,7 +948,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.strictEqual(restored.state, "done", restored.error ?? "");
         yield* backups.settle;
         const after = (yield* recordsOf(scene)).map((found) => found.id);
-        assert.notInclude(after, pristine);
+        assert.include(after, pristine);
+        yield* backups.delete(scene.admin, pristine);
       }),
   );
 
@@ -1048,69 +1055,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         // And it did its own work.
         const gone = { "safety retention": safeties[0], "failed-backup expiry": failed }[path];
         assert.notInclude(all, gone ?? older, `${path} deleted nothing`);
-      }),
-  );
-
-  it.effect.each([
-    { ran: "no server since the pinned copy", started: 50, mounts: true, pins: "pinned" },
-    { ran: "a server mounting the volume since", started: 150, mounts: true, pins: "latest" },
-    { ran: "a server elsewhere since", started: 150, mounts: false, pins: "pinned" },
-  ] as const)(
-    "after a failed restore and $ran, the next failed restore pins the $pins copy",
-    ({ started, mounts, pins }) =>
-      onNode(function* (scene) {
-        const game = yield* server(scene, mounts ? "game" : "elsewhere", "game");
-        if (!mounts) {
-          yield* write(WriteSql.use((sql) => sql`DELETE FROM mount WHERE unit_id = ${game}`));
-        }
-        const insert = Effect.fn("insert")(function* (createdAt: number) {
-          const id = yield* Ids.make("bak");
-          yield* write(
-            WriteSql.use(
-              (sql) => sql`
-                INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json,
-                  kind, format, object_key, state, size_bytes, sha256, created_at, finished_at)
-                VALUES (${id}, ${scene.project.id}, ${scene.volume.id}, 'world', '{"kind":"local"}',
-                  'safety', 'tar.zst',
-                  ${`${scene.volume.id}/${id}.tar.zst`}, 'done', 1, 'aa', ${createdAt}, ${createdAt})
-              `,
-            ),
-          );
-          return id;
-        });
-        // The copy from before the first failed restore, pinned; three more; the latest
-        // restore's own, taken once whatever ran had stopped again.
-        const pinned = yield* insert(100);
-        const others = yield* Effect.forEach([110, 120, 130], insert, { concurrency: 1 });
-        const latest = yield* insert(200);
-        const run = yield* Ids.make("run");
-        yield* write(
-          WriteSql.use(
-            (sql) => sql`
-              INSERT INTO run (id, unit_id, container_id, generation, started_at,
-                engine_started_at, exited_at)
-              VALUES (${run}, ${game}, 'c0ffee', 1, ${started}, ${String(started)}, 180)
-            `,
-          ),
-        );
-        yield* write(pinBeforeRestore(scene.volume.id, pinned));
-        const before = yield* TestAccess.select`SELECT id FROM backup ORDER BY seq`;
-        assert.deepStrictEqual(
-          before.map((row) => String(row[0])),
-          [pinned, ...others, latest],
-        );
-        yield* write(pinBeforeRestore(scene.volume.id, latest));
-        yield* Effect.flatMap(Backups, (backups) => backups.settle);
-        const kept = (yield* TestAccess.select`SELECT id FROM backup ORDER BY seq`).map((row) =>
-          String(row[0]),
-        );
-        const [pin] = yield* TestAccess.select`SELECT restore_safety_id FROM volume`;
-        // Retention keeps the pinned copy and the newest three others, by the ids before it ran.
-        const expected: { readonly pin: string; readonly kept: ReadonlyArray<unknown> } =
-          pins === "pinned"
-            ? { pin: pinned, kept: [pinned, others[1], others[2], latest] }
-            : { pin: latest, kept: [...others, latest] };
-        assert.deepStrictEqual({ pin: String(pin?.[0]), kept }, expected);
       }),
   );
 
@@ -1395,7 +1339,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       assert.strictEqual(corrupt.state, "failed");
       assert.include(
         corrupt.error ?? "",
-        "no longer matches what was recorded; nothing was changed",
+        "no longer matches what was recorded. Choose another backup. Nothing was changed.",
       );
       yield* expectValue(Ref.get(scene.script.restores), 1);
       stub.objects.set(key, stored);

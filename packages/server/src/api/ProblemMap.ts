@@ -218,7 +218,7 @@ const handlers = {
     error.detail === NOT_THE_VOLUME
       ? conflict(
           "volume_unavailable",
-          "The files of this volume are not in its directory on the node. Its disk is probably not mounted. Nothing was deleted. Node Health says what to do.",
+          "The volume's disk is probably not mounted. Nothing was deleted. Node Health says what to do.",
         )
       : undefined,
   SymlinkRefused: defect,

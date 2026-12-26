@@ -22,6 +22,7 @@ import * as HostPorts from "#catalog/HostPorts.ts";
 import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { TemplateInputs } from "#storage/TemplateSources.ts";
+import { requireComplete } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/VolumeService.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Conflict } from "#store/StoreErrors.ts";
@@ -310,6 +311,7 @@ export const make = Effect.fn("StartUnit.make")(function* () {
         const bound = Arr.filterMap(found.value.mounts, (mount) =>
           mount.type === "bind" ? Result.succeed(mount.source) : Result.failVoid,
         );
+        yield* readDb.read(requireComplete({ unit: unitId }));
         yield* StartContainer.preparedMounts(engine, inputs);
         // Ignore locks held by the calling operation (e.g. a restore restarting its stopped units).
         const busy = yield* readDb.read(

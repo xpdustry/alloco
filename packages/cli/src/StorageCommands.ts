@@ -1,7 +1,6 @@
 import { Bytes, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
-import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -57,6 +56,7 @@ const volumeLines = (volume: Runtime.Volume) =>
       ) || "-",
     ],
     ["revision", String(volume.revision)],
+    ["files", volume.incomplete !== undefined ? Runtime.interruptedFiles(volume) : "ready"],
   ]);
 
 const showVolume = Render.answer(Runtime.VolumeSnapshot, (snapshot) =>
@@ -140,6 +140,49 @@ const volumeCap = Command.make(
     ).pipe(Effect.flatMap(showVolumeChanged)),
 ).pipe(Command.withDescription("Resize a volume's storage cap"));
 
+const acceptFiles = Command.make(
+  "accept-files",
+  {
+    volume: Args.volume,
+    confirm: Args.count("confirm-revision", "Accept the files shown at this volume revision").pipe(
+      Flag.optional,
+    ),
+  },
+  ({ volume, confirm }) =>
+    Effect.gen(function* () {
+      const params = { volumeId: volume };
+      if (Option.isNone(confirm)) {
+        const { volume: current } = yield* Calls.send((api) =>
+          api.storage.previewVolumeFiles({ params }),
+        );
+        if (current.incomplete === undefined)
+          return yield* usage("This volume has no interrupted write.");
+        const count = current.incomplete.files === undefined ? " File count unavailable." : "";
+        const names = current.incomplete.starts ?? [];
+        const starts =
+          names.length > 0
+            ? ` Servers that will start: ${names.join(", ")}.`
+            : " No servers will start.";
+        const release =
+          current.incomplete.safety === null
+            ? ""
+            : " and release the safety backup from protection";
+        const confirmWith = Runtime.acceptFilesCommand(current);
+        return yield* Render.done(
+          `${Runtime.interruptedFiles(current)}${count}${starts} Use these files as they are${release}? To confirm, run ${confirmWith}`,
+          { incomplete: current.incomplete, confirmWith },
+        );
+      }
+      return yield* Calls.send((api) =>
+        api.storage.acceptVolumeFiles({ params, payload: { revision: confirm.value } }),
+      ).pipe(Effect.flatMap(showVolumeChanged));
+    }),
+).pipe(
+  Command.withDescription(
+    "Review incomplete files before allowing servers and backups to use them",
+  ),
+);
+
 const volumeDelete = Command.make(
   "delete",
   {
@@ -158,7 +201,7 @@ const volumeDelete = Command.make(
     ).pipe(Effect.andThen(Render.done(`deleted ${volume}`, { volumeId: volume }))),
 ).pipe(Command.withDescription("Delete an unmounted volume, and its backups if asked to"));
 
-const directoryLines = (found: Runtime.VolumeDirectory) =>
+const showDirectory = Render.answer(Runtime.VolumeDirectory, (found) =>
   Render.fields([
     ["volume", found.volumeId],
     ["directory", found.directory],
@@ -166,43 +209,28 @@ const directoryLines = (found: Runtime.VolumeDirectory) =>
     ["files", `${found.files}${found.isComplete ? "" : " or more"}`],
     ["size", `${Bytes.format(found.bytes)}${found.isComplete ? "" : " or more"}`],
     ["newest file", found.newestAt === null ? "-" : DateTime.formatIso(found.newestAt)],
-  ]);
-
-const showDirectory = Render.answer(Runtime.VolumeDirectory, directoryLines);
+  ]),
+);
 
 const volumeAcceptDirectory = Command.make(
   "accept-directory",
-  {
-    volume: Args.volume,
-    yes: Flag.Boolean("yes").pipe(
-      Flag.withDescription("Accept what is there without asking"),
-      Flag.withDefault(false),
-    ),
-  },
-  ({ volume, yes }) =>
-    Effect.gen(function* () {
-      const params = { volumeId: volume };
-      const found = yield* Calls.send((api) => api.storage.getVolumeDirectory({ params }));
-      const { identity } = found;
-      if (identity === null) {
-        return yield* usage(`${found.directory} does not exist. Mount the volume's disk first`);
-      }
-      if (found.state === "accepted") return yield* showDirectory(found);
-      if (!yes) {
-        for (const line of directoryLines(found)) yield* Console.error(line);
-        const accepted = yield* Prompt.run(
-          Prompt.Confirm({ message: "Use this directory as the volume from now on?" }),
-        );
-        if (!accepted) return yield* usage("nothing was changed");
-      }
-      const now = yield* Calls.send((api) =>
-        api.storage.acceptVolumeDirectory({ params, payload: { identity } }),
-      );
-      return yield* showDirectory(now);
-    }),
+  { volume: Args.volume },
+  Effect.fnUntraced(function* ({ volume }) {
+    const params = { volumeId: volume };
+    const found = yield* Calls.send((api) => api.storage.getVolumeDirectory({ params }));
+    yield* showDirectory(found);
+    if (found.state === "accepted") return;
+    const message = "Use this directory as the volume from now on?";
+    if (!(yield* Prompt.run(Prompt.Confirm({ message })))) return;
+    const { identity } = found;
+    yield* Calls.send((api) =>
+      api.storage.acceptVolumeDirectory({ params, payload: { identity } }),
+    );
+    yield* Render.done("The volume uses this directory now.", { volumeId: volume });
+  }),
 ).pipe(
   Command.withDescription(
-    "Show what is in a volume's directory, then accept it as the volume, after you moved its files to a new disk or when it is empty on purpose. It does not check that the files are complete",
+    "Show what is in a volume's directory, then use it from now on. For files you moved to a new disk, or a volume that is empty on purpose",
   ),
 );
 
@@ -269,6 +297,7 @@ export const volume = Command.make("volume").pipe(
     volumeCreate,
     volumeCap,
     volumeUsage,
+    acceptFiles,
     volumeDelete,
     volumeAcceptDirectory,
     volumeBackupPolicy,

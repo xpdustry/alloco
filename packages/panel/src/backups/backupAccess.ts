@@ -1,4 +1,4 @@
-import type { Access, Runtime } from "@alloco/contract";
+import type { Access, Backups, Runtime } from "@alloco/contract";
 import type { Query } from "effect/ui";
 
 import type { CheckAccess } from "../api/sharedQueries.ts";
@@ -34,3 +34,16 @@ export const namedGates = (
     );
   };
 };
+
+export const withSecrets = (
+  { includesManagedFiles }: Backups.Backup,
+  own: Gate,
+  secrets: Gate,
+  doing: string,
+): Gate =>
+  own.allowed && includesManagedFiles && !secrets.allowed
+    ? {
+        allowed: false,
+        reason: `This backup contains managed files. To ${doing} it, you also need permission to reveal the project's secrets.`,
+      }
+    : own;

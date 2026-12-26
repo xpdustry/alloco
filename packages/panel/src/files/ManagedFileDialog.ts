@@ -12,7 +12,7 @@ import { expecting, withReceipts } from "../api/Receipts.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { AskToLeave } from "../navigation/Navigation.ts";
 import { Button } from "../ui/Button.ts";
-import { InlineCallout, ProblemBanner } from "../ui/Callout.ts";
+import { Callout, InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { Icon } from "../ui/Icons.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
@@ -252,9 +252,10 @@ const ManagedFileDialogNoDeps = Html.component({
                 : null,
               rebased === null
                 ? null
-                : InlineCallout(h, {
+                : Callout(h, {
                     tone: "warning",
-                    text: `${rebased.title}. ${rebased.detail}`,
+                    title: rebased.title,
+                    children: [rebased.detail],
                     actions: [
                       Button(h, {
                         variant: "ghost",

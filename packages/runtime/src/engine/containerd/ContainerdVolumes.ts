@@ -63,7 +63,6 @@ export const make = (dependencies: {
     name: stored.name,
     labels: stored.labels,
     mountpoint: pathOf(stored),
-    ...(stored.root === undefined ? {} : { root: stored.root }),
     options: stored.device === null ? {} : { device: stored.device },
   });
 
@@ -94,7 +93,7 @@ export const make = (dependencies: {
       ...Option.match(stored, {
         onNone: () => ({}),
         onSome: ({ device, root }) =>
-          device === null ? {} : { refused: { directory: device, isReplaced: root !== undefined } },
+          device === null ? {} : { refused: root === undefined ? "unaccepted" : "replaced" },
       }),
     });
 
@@ -189,25 +188,22 @@ export const make = (dependencies: {
   const locate = (operation: string, name: string) => Effect.map(find(operation, name), pathOf);
 
   /**
-   * Whether the process has another directory at its mount than the one at `source` now. Its view
-   * does not change when a disk is mounted over, or unmounted from, the path it was started on.
+   * Whether the process has the directory at `source` now. Its view does not change when a disk is
+   * mounted over, or unmounted from, the path it was started on. `undefined` if nobody can tell.
    */
-  const isElsewhere = Effect.fnUntraced(function* (
+  const isCurrent = (
     pid: number,
-    { source, destination }: { readonly source: string; readonly destination: string },
-  ) {
-    // A mount point the kernel lists has no symbolic links, which would lead out of the container.
-    const mounts = yield* fs.readFileString(`/proc/${pid}/mountinfo`);
-    if (!mountInfo(mounts).some(({ mountPoint }) => mountPoint === destination)) return false;
-    const [used, now] = yield* Effect.all(
-      [VolumeRoots.look(`/proc/${pid}/root${destination}`), VolumeRoots.look(source)],
-      { concurrency: 1 },
+    { source, destination }: { readonly source: string; readonly destination?: string },
+  ) =>
+    fs.readFileString(`/proc/${pid}/mountinfo`).pipe(
+      Effect.flatMap((mounts) =>
+        // A mount point the kernel lists has no symbolic links, which would lead out of the container.
+        mountInfo(mounts).some(({ mountPoint }) => mountPoint === destination)
+          ? VolumeRoots.areOne(`/proc/${pid}/root${destination}`, source)
+          : Effect.undefined,
+      ),
+      Effect.orElseSucceed(() => undefined),
     );
-    return Option.exists(
-      used,
-      (root) => !Option.exists(now, (there) => VolumeRoots.isSame(root, there)),
-    );
-  });
 
   /** Tells the host of every directory accepted before this start, so that it opens no other. */
   const expectAll = Effect.gen(function* () {
@@ -220,5 +216,5 @@ export const make = (dependencies: {
     }
   }).pipe(Effect.mapError(failed("read volumes")));
 
-  return { createVolume, inspectVolume, listVolumes, removeVolume, locate, isElsewhere, expectAll };
+  return { createVolume, inspectVolume, listVolumes, removeVolume, locate, isCurrent, expectAll };
 };

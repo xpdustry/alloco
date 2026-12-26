@@ -18,12 +18,12 @@ export class VolumeLost extends Schema.TaggedError<VolumeLost>()("VolumeLost", {
   refused: EngineNotFound.fields.refused,
 }) {
   override get message() {
-    const { volumeId, refused } = this;
-    if (volumeId === null) {
-      return `The engine volume ${this.engineVolume} is lost. Alloco never makes it again empty.`;
-    }
-    const where = refused === undefined ? "in its directory" : `at ${refused.directory}`;
-    return `The files of volume ${volumeId} are not ${where}. The disk they are on is probably not mounted. Alloco did not delete them. Mount the disk and try again. If you moved the files, or the volume is empty on purpose, run: alloco volume accept-directory ${volumeId}`;
+    return this.volumeId === null
+      ? "Alloco cannot find a volume it made. It never makes one again empty."
+      : `The volume's disk is probably not mounted.
+Nothing was deleted. Mount it, then try again.
+If you moved its files, or it is empty on purpose, run:
+alloco volume accept-directory ${this.volumeId}`;
   }
 }
 

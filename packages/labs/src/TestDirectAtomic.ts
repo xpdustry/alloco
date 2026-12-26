@@ -229,7 +229,7 @@ const placesOf = (server: Pick<Server, "game" | "volume" | "revision" | "file">)
  * mounts moved away (it was not restarted): it waits on a person, who abandons it. Reported to
  * the lifecycle slice; any other wait fails the run.
  */
-const UNQUIESCED = /is in use by container .* which this operation may not stop/u;
+const UNQUIESCED = /the volume is in use by .+\. Stop (?:it|them), then retry/u;
 
 /** How the operation an answer started ended: `none` when it started none, `refused` for a 4xx. */
 const outcomeOf = Effect.fn("outcomeOf")(function* (

@@ -425,6 +425,8 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: body({ name: "x", capBytes: MiB, ownerUid: 1000, ownerGid: 1000 }),
   },
   "storage.getVolume": {},
+  "storage.previewVolumeFiles": {},
+  "storage.acceptVolumeFiles": { ...ADMINISTERS, request: body({ revision: 1 }) },
   "storage.updateVolumeCap": { ...ADMINISTERS, request: body({ capBytes: MiB, revision: 1 }) },
   "storage.deleteVolume": ADMINISTERS,
   "storage.setVolumeBackupPolicy": {

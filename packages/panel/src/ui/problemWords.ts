@@ -64,19 +64,20 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   upload_rejected: "The upload was rejected.",
   volume_has_backups:
     "Delete this volume’s backups before deleting the volume, or delete both together.",
+  volume_incomplete: "A restore of a volume stopped halfway",
   volume_changed: "The volume changed while the archive uploaded. Import it again.",
   volume_in_use: "This volume is still mounted by a server.",
-  volume_unavailable:
-    "The volume's disk is probably not mounted on the node. Its files were not deleted.",
+  volume_unavailable: "The disk of a volume is not mounted",
   volume_unmeasurable:
     "This volume's size could not be measured. Reduce its file count or folder depth, then try the backup again.",
 };
 
 const UNAVAILABLE: Readonly<Record<Errors.Unavailable["service"], string>> = {
+  disk: "Alloco cannot read its data disk",
   gateway: "The gateway is unavailable.",
   backup_store: "The backup store is unavailable.",
   updater: "The update could not go ahead.",
-  node: "alloco is finishing a restart or update.",
+  node: "Alloco is finishing a restart or update",
   container: "Alloco cannot read this server's state.",
   engine: "The engine is back, and alloco is recording its volumes again.",
 };
@@ -138,7 +139,7 @@ const shortfall = (capacity: Errors.Capacity) => {
   ].map((value) => amountOf(capacity, value));
   return capacity.volumeId === undefined
     ? `${RESOURCES[capacity.resource]}: requires ${requested}, with ${available} of ${limit} available.`
-    : `Volume ${capacity.volumeId} would use ${requested}, exceeding its ${limit} limit.`;
+    : `A volume would use ${requested}, over its ${limit} limit.`;
 };
 
 const waitOf = (seconds: number) => {
@@ -186,12 +187,38 @@ const decode = Schema.decodeUnknownOption(
   ]),
 );
 
+const RETRY = "Try again in a moment.";
+const REMEDIES = {
+  disk: "Check the disk, then reboot the host.",
+  node: `${RETRY} If it does not finish, open System in the settings.`,
+};
+
 interface Words {
   readonly title: string;
+  /** Drops what the node said, where it names IDs or says less. */
+  readonly detail?: null;
+  readonly wholeNode?: true;
   readonly points: ReadonlyArray<string>;
 }
 
 const words = (title: string, points: ReadonlyArray<string> = []): Words => ({ title, points });
+
+const plainWords = (title: string, point: string): Words => ({
+  ...words(title, [point]),
+  detail: null,
+});
+
+/** What to do instead of what the node said. */
+const PLAIN: Partial<Readonly<Record<Errors.ConflictCode, string>>> = {
+  volume_incomplete: "Open Volumes to finish it first.",
+  volume_unavailable: "Nothing was deleted. Node Health says what to do.",
+};
+
+/** Every screen fails for the same reason, which the panel says in full. */
+const nodeWords = (title: string, point: string): Words => ({
+  ...plainWords(title, point),
+  wholeNode: true,
+});
 
 const DENIED = "You don't have permission to perform this action.";
 
@@ -199,22 +226,28 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
   switch (problem.type) {
     case "https://alloco.dev/problems/validation":
       return words(VALIDATION[problem.code]);
-    case "https://alloco.dev/problems/conflict":
-      return words(CONFLICT[problem.code], (problem.capacity ?? []).map(shortfall));
+    case "https://alloco.dev/problems/conflict": {
+      const plain = PLAIN[problem.code];
+      return plain === undefined
+        ? words(CONFLICT[problem.code], (problem.capacity ?? []).map(shortfall))
+        : plainWords(CONFLICT[problem.code], plain);
+    }
     case "https://alloco.dev/problems/busy":
       return words("Another operation is in progress. Try again once it finishes.");
     case "https://alloco.dev/problems/forbidden":
       return problem.missing.length === 0
         ? words(problem.detail ?? DENIED)
-        : words(DENIED, [MissingRights.sentence(problem.missing)]);
+        : words(DENIED, [MissingRights.plain(problem.missing)]);
     case "https://alloco.dev/problems/not-found":
       return words("This resource was not found, or you don't have access to it.");
     case "https://alloco.dev/problems/unauthenticated":
       return words("Your session has expired. Please sign in again.");
     case "https://alloco.dev/problems/unavailable":
-      return words(UNAVAILABLE[problem.service], ["Try again in a moment."]);
+      return problem.service === "disk" || problem.service === "node"
+        ? nodeWords(UNAVAILABLE[problem.service], REMEDIES[problem.service])
+        : words(UNAVAILABLE[problem.service], [RETRY]);
     case "https://alloco.dev/problems/engine-offline":
-      return words("The container engine is offline.", ["alloco will reconnect automatically."]);
+      return nodeWords("The container engine is offline", "Alloco will reconnect automatically.");
     case "https://alloco.dev/problems/payload-too-large":
       return words("The file is too large.");
     case "https://alloco.dev/problems/range-not-satisfiable":

@@ -101,22 +101,39 @@ const RecordJson = Schema.fromJsonString(UpdateRecord);
 const decodeRecord = Schema.decodeUnknownEffect(RecordJson);
 const encodeRecord = Schema.encodeEffect(RecordJson);
 
+/** Once a filesystem has seen a disk error, only mounting it again brings it back. */
+export const DISK_ADVICE =
+  "Check the data disk and reboot the host. Then run `alloco update resume`.";
+
 class UpdateRecordUnreadable extends Schema.TaggedError<UpdateRecordUnreadable>()(
   "UpdateRecordUnreadable",
-  { path: Schema.String, detail: Schema.String },
+  {
+    path: Schema.String,
+    detail: Schema.String,
+    /** The disk did not give the file, which may be whole. */
+    isDiskError: Schema.Boolean,
+  },
 ) {
   override get message() {
+    if (this.isDiskError) return `${this.path} cannot be read (${this.detail}). ${DISK_ADVICE}`;
     return `${this.path} is unreadable (${this.detail}); repair or remove it by hand before going on.`;
   }
 }
 
 export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
   const host = yield* Host;
-  const unreadable = (detail: string) =>
-    UpdateRecordUnreadable.make({ path: `${dataDir}/${FILE}`, detail });
+  const unreadable = (detail: string, isDiskError = false) =>
+    UpdateRecordUnreadable.make({ path: `${dataDir}/${FILE}`, detail, isDiskError });
   const found = yield* host
     .readFile(dataDir, FILE, { maxBytes: MAX_BYTES })
-    .pipe(Effect.mapError((error) => unreadable(error.message)));
+    .pipe(
+      Effect.mapError((error) =>
+        unreadable(
+          error.message,
+          error._tag === "HostFsError" && !/\b(?:EACCES|EPERM)\b/u.test(error.detail),
+        ),
+      ),
+    );
   if (Option.isNone(found)) return Option.none<UpdateRecord>();
   const text = new TextDecoder().decode(found.value.content);
   const record = yield* decodeRecord(text).pipe(

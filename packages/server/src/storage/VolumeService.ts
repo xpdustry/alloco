@@ -27,11 +27,12 @@ import {
   type RunFailure,
   type Seen,
 } from "#access/Authorizer.ts";
-import type { Principal } from "#access/PrincipalLoader.ts";
+import type { Actor, Principal } from "#access/PrincipalLoader.ts";
 import { backupsHolding, claimDeletion } from "#backups/BackupRecords.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationBusy } from "#ops/OperationErrors.ts";
+import { fileHistory } from "#ops/OperationHistory.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import * as EndedAlerts from "#store/EndedAlerts.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -52,6 +53,7 @@ import {
   activeAllocation,
   allocationDirectoryOf,
   bumpVolume,
+  clearWrite,
   checkBudget,
   DEFAULT_VOLUMES_DIR,
   fetchCurrent,
@@ -96,6 +98,7 @@ interface Shape {
   readonly get: (
     principal: Principal,
     volume: Ids.VolumeId,
+    preview?: boolean,
   ) => Effect.Effect<Seen<VolumeRecord>, ReadFailure<Forbidden | NotFound>>;
   /** Records the volume and its initial allocation; host preparation runs in a separate operation. */
   readonly create: (
@@ -126,6 +129,18 @@ interface Shape {
    * newer cap commits mid-call. Host I/O never runs inside a DB transaction.
    */
   readonly reconcileQuota: (volume: Ids.VolumeId) => Effect.Effect<void, VolumeQuota.QuotaFailure>;
+  /** Runs `accept`, then files in History who did it. */
+  readonly acceptDirectory: <E>(
+    principal: Principal,
+    volume: Ids.VolumeId,
+    accept: Effect.Effect<void, E>,
+  ) => Effect.Effect<void, E | RunFailure<Invalid | NotFound>>;
+  readonly acceptFiles: (
+    principal: Principal,
+    volume: Ids.VolumeId,
+    revision: number,
+    wake: (id: Ids.UnitId) => Effect.Effect<void>,
+  ) => Effect.Effect<VolumeRecord, RunFailure<NotFound | Conflict | OperationBusy>>;
   /**
    * Attaches or detaches (`null`) a backup policy and toggles `includeManagedFiles`. Without a
    * policy, `backupsSkipped` says why that is on purpose; attaching a policy clears it. Enabling
@@ -238,12 +253,35 @@ const unitNames = (units: ReadonlyArray<Ids.UnitId>) =>
         ),
       );
 
+const encodeAcceptance = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ volume: Ids.VolumeId })),
+);
+
+const fileAcceptance = Effect.fnUntraced(function* (
+  actor: Actor,
+  { id: volume, projectId }: Pick<VolumeRecord, "id" | "projectId">,
+  verb: "volume.acceptDirectory" | "volume.acceptFiles",
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const detail = yield* encodeAcceptance({ volume }).pipe(Effect.orDie);
+  const scope = Access.projectScope(projectId);
+  return yield* fileHistory(actor, { id: null, scope }, verb, detail, now);
+});
+
+const requireIdle = Effect.fnUntraced(function* (id: Ids.VolumeId) {
+  const sql = yield* ReadSql;
+  const lock = Locks.volumeLock(id);
+  const locked = yield* sql`
+    SELECT count(*) AS count FROM operation_lock WHERE resource_key = ${lock}
+  `.pipe(Rows.count);
+  if (locked > 0) return yield* OperationBusy.make({ locks: [lock] });
+});
+
 const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
   current: VolumeRecord,
   deleteBackups: boolean,
   now: number,
 ) {
-  const sql = yield* ReadSql;
   if (current.mounters.length > 0) {
     const mounters = Arr.dedupeWith(current.mounters, (a, b) => a.unitId === b.unitId);
     return yield* Conflict.make({
@@ -254,11 +292,7 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
       )}. Unmount it first.`,
     });
   }
-  const lock = Locks.volumeLock(current.id);
-  const locked = yield* sql`
-    SELECT count(*) AS count FROM operation_lock WHERE resource_key = ${lock}
-  `.pipe(Rows.count);
-  if (locked > 0) return yield* OperationBusy.make({ locks: [lock] });
+  yield* requireIdle(current.id);
   const backups = yield* backupsHolding(current.id);
   if (backups.some((backup) => backup.kind === "uploaded" && backup.state === "running")) {
     return yield* Conflict.make({
@@ -289,6 +323,9 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
       detail: "A restore is using a backup. Wait for it to finish before deleting the volume.",
     });
   }
+  yield* WriteSql.use(
+    (write) => write`UPDATE volume SET restore_safety_id = NULL WHERE id = ${current.id}`,
+  );
   const claims = yield* Effect.forEach(doomed, (backup) => claimDeletion(backup, now), {
     concurrency: 1,
   });
@@ -365,10 +402,21 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       }),
     );
 
-  const get: Shape["get"] = (principal, volume) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.andThen(viewer.require("volume.read", { volume }), fetchVolume(volume)),
+  const get: Shape["get"] = Effect.fnUntraced(function* (principal, volume, preview = false) {
+    const seen = yield* authorizer.read(principal, (viewer) =>
+      Effect.andThen(viewer.require("volume.read", { volume }), fetchVolume(volume, preview)),
     );
+    const { incomplete, allocation } = seen.value;
+    if (!preview || incomplete === undefined || allocation === null) return seen;
+    let files = 0;
+    const measured = yield* host
+      .walkTree(allocation.directory, (_, entry) => {
+        if (entry.type === "file") files++;
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(measured) || measured.value.unmeasured !== undefined) return seen;
+    return { ...seen, value: { ...seen.value, incomplete: { ...incomplete, files } } };
+  });
 
   const create: Shape["create"] = (principal, project, input) =>
     authorizer.run(
@@ -712,26 +760,19 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     return claimed;
   });
 
-  /** Said once each: the disk of one can be away for weeks, and every sweep tries it again. */
-  const awaitingDisk = new Set<Ids.VolumeId>();
-
   const finishOrLeave = (volume: Ids.VolumeId) =>
     finishDelete(volume).pipe(
       Effect.as(true),
-      Effect.catch((error) => {
-        if (error._tag !== "EngineNotFound") {
-          return Effect.as(
-            Effect.logWarning("a deleted volume's data stays until the next sweep", error),
-            false,
-          );
-        }
-        if (awaitingDisk.has(volume)) return Effect.succeed(false);
-        awaitingDisk.add(volume);
-        return Effect.as(
-          Effect.logWarning("a deleted volume's data stays until its disk is back", error),
+      Effect.catch((error) =>
+        Effect.as(
+          // A disk can be away for weeks, and every sweep tries again.
+          Effect.logWithLevel(error._tag === "EngineNotFound" ? "Debug" : "Warn")(
+            "a deleted volume's data stays until the next sweep",
+            error,
+          ),
           false,
-        );
-      }),
+        ),
+      ),
     );
 
   const finishDeletes: Shape["finishDeletes"] = Effect.gen(function* () {
@@ -755,6 +796,39 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     get,
     create,
     updateCap,
+    acceptDirectory: Effect.fnUntraced(function* (principal, volume, accept) {
+      const action = "volume.acceptDirectory";
+      yield* authorizer.admits(principal, [{ action, targets: { volume } }]);
+      yield* accept;
+      yield* authorizer.run(
+        principal,
+        action,
+        { volume },
+        Effect.fnUntraced(function* ({ actor, targets }) {
+          const current = yield* fetchVolume(targets.volume);
+          const history = yield* fileAcceptance(actor, current, action);
+          return { result: undefined, events: [history] };
+        }),
+      );
+    }),
+    acceptFiles: (principal, volume, revision, wake) =>
+      authorizer.run(
+        principal,
+        "volume.restore",
+        { volume },
+        Effect.fnUntraced(function* (proof) {
+          const current = yield* fetchCurrent(proof.targets.volume, revision);
+          yield* requireIdle(current.id);
+          if (current.incomplete === undefined) return { result: current };
+          const { result, events } = yield* clearWrite(current);
+          const history = yield* fileAcceptance(proof.actor, current, "volume.acceptFiles");
+          return {
+            result,
+            events: [...events, history],
+            hotUpdates: current.mounters.filter((m) => m.wantsRun).map((m) => wake(m.unitId)),
+          };
+        }),
+      ),
     setBackupPolicy,
     reconcileQuota,
     reconcilePendingQuotas,

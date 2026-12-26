@@ -17,36 +17,22 @@ export const DirectoryIdentity = Schema.Struct({
   inode: Schema.String,
   /** Nanoseconds. Missing where the file system does not keep it, as on ext4 with 128-byte inodes. */
   born: Schema.optionalKey(Schema.String),
-  /** Linux 6.9 and later. */
-  uuid: Schema.optionalKey(Schema.String),
   /** On ext4 only, which makes it from its UUID. XFS makes it from the device number. */
   fsid: Schema.optionalKey(Schema.String),
 });
 export type DirectoryIdentity = typeof DirectoryIdentity.Type;
 
-const BEYOND_INODE = ["born", "uuid", "fsid"] as const;
+export const tokenOf = ({ inode, born = "", fsid = "" }: DirectoryIdentity) =>
+  [inode, born, fsid].join(".");
 
-/** Only a known difference counts: a newer kernel can tell more than the one that was asked first. */
-export const isSame = (a: DirectoryIdentity, b: DirectoryIdentity) =>
-  a.inode === b.inode &&
-  BEYOND_INODE.every(
-    (part) => a[part] === undefined || b[part] === undefined || a[part] === b[part],
-  );
-
-/** Whether another disk mounted there, or none, would be seen. */
-export const isTelling = (identity: DirectoryIdentity) =>
-  BEYOND_INODE.some((part) => identity[part] !== undefined);
-
-export const tokenOf = ({ inode, born = "", uuid = "", fsid = "" }: DirectoryIdentity) =>
-  [inode, born, uuid, fsid].join(".");
+export const isSame = (a: DirectoryIdentity, b: DirectoryIdentity) => tokenOf(a) === tokenOf(b);
 
 const identityOf = (fd: number): DirectoryIdentity => {
   const { ino, birthtimeNs } = NodeFS.fstatSync(fd, { bigint: true });
-  const { uuid, fsid } = Native.fileSystemIdOf(fd);
+  const fsid = Native.ext4IdOf(fd);
   return {
     inode: String(ino),
     ...(birthtimeNs > 0n ? { born: String(birthtimeNs) } : {}),
-    ...(uuid === undefined ? {} : { uuid }),
     ...(fsid === undefined ? {} : { fsid }),
   };
 };
@@ -74,6 +60,17 @@ export const look = (path: string): Effect.Effect<Option.Option<DirectoryIdentit
       () => Effect.succeedNone,
     ),
   );
+
+/** Whether both paths lead to one directory right now, also through another mount of its disk. */
+export const areOne = (used: string, now: string): Effect.Effect<boolean, HostFsError> =>
+  Effect.try({
+    try: () => {
+      const a = NodeFS.lstatSync(used, { bigint: true });
+      const b = NodeFS.lstatSync(now, { bigint: true, throwIfNoEntry: false });
+      return a.dev === b?.dev && a.ino === b.ino;
+    },
+    catch: fsError("look at", used),
+  });
 
 /**
  * The directory expected at each volume's path, `null` while nobody accepted one. One for the

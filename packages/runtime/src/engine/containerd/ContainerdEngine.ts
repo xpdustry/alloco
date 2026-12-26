@@ -752,23 +752,6 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       })),
     );
 
-  /** Marks a volume that is mounted from another directory than the one there now, if that can be read. */
-  const elsewhere = (operation: string, id: string) => (mount: LiveMounter["mounts"][number]) => {
-    const { source, destination } = mount;
-    if (mount.type !== "volume" || destination === undefined) {
-      return Effect.succeed(mount);
-    }
-    return taskOf(operation, id).pipe(
-      Effect.flatMap((process) =>
-        process === null
-          ? Effect.succeed(false)
-          : volumes.isElsewhere(process.pid, { source, destination }),
-      ),
-      Effect.orElseSucceed(() => false),
-      Effect.map((isElsewhere) => (isElsewhere ? { ...mount, isElsewhere } : mount)),
-    );
-  };
-
   const listLiveMounters: EngineShape["listLiveMounters"] = Effect.gen(function* () {
     const operation = "list containers";
     const all = yield* stored(operation);
@@ -781,14 +764,21 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
         const own = isMadeByEngine(container)
           ? (yield* readRecord(operation, container)).created
           : { name: container.id, mounts: yield* foreignMounts(operation, container) };
+        const process = yield* Effect.orElseSucceed(taskOf(operation, container.id), () => null);
         const mounter: LiveMounter = {
           id: ContainerId.make(container.id),
           name: own.name,
           state,
           labels: container.labels,
-          mounts: yield* Effect.forEach(own.mounts, elsewhere(operation, container.id), {
-            concurrency: 1,
-          }),
+          mounts: yield* Effect.forEach(
+            own.mounts,
+            Effect.fnUntraced(function* (mount: LiveMounter["mounts"][number]) {
+              if (mount.type !== "volume" || process === null) return mount;
+              const isCurrent = yield* volumes.isCurrent(process.pid, mount);
+              return isCurrent === undefined ? mount : { ...mount, isCurrent };
+            }),
+            { concurrency: 1 },
+          ),
         };
         return [mounter];
       }),
@@ -889,35 +879,29 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* etc.write(operation, id, { hostname, resolvConf });
   });
 
-  /** A task that was made while a disk was away has the directory below it, also once it is back. */
-  const hasItsVolumes = ({ created }: Found, pid: number) =>
+  /**
+   * The mounts of a task stay what they were when it was made, which can be long before its start.
+   * Its caller would take "not found" for a missing container.
+   */
+  const requireVolumes = (operation: string, { created }: Found, pid: number) =>
     Effect.forEach(
       created.mounts,
-      ({ type, source, destination }) =>
-        type === "volume" && destination !== undefined
-          ? volumes.isElsewhere(pid, { source, destination })
-          : Effect.succeed(false),
-      { concurrency: 1 },
-    ).pipe(
-      Effect.map((elsewhere) => !elsewhere.includes(true)),
-      Effect.orElseSucceed(() => false),
-    );
-
-  /** A container that was kept, or whose disk went away meanwhile, must not start on what is left. */
-  const requireVolumes = (operation: string, { created }: Found) =>
-    Effect.forEach(
-      created.mounts,
-      ({ type, name }) =>
-        type === "volume" && name !== null
-          ? volumes.locate(operation, name).pipe(
-              // Its caller would take "not found" for a missing container.
-              Effect.catchTags({
-                EngineNotFound: (error) =>
-                  EngineConflict.make({ operation, detail: error.message }),
-              }),
-            )
-          : Effect.void,
+      Effect.fnUntraced(function* (mount) {
+        if (mount.type !== "volume" || mount.name === null) return;
+        yield* volumes.locate(operation, mount.name);
+        if ((yield* volumes.isCurrent(pid, mount)) !== false) return;
+        return yield* EngineNotFound.make({
+          operation,
+          kind: "volume",
+          id: mount.name,
+          refused: "replaced",
+        });
+      }),
       { concurrency: 1, discard: true },
+    ).pipe(
+      Effect.catchTags({
+        EngineNotFound: ({ message }) => EngineConflict.make({ operation, detail: message }),
+      }),
     );
 
   const connect = Effect.fnUntraced(function* (operation: string, found: Found, pid: number) {
@@ -1013,23 +997,15 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
               return yield* keepRunning(operation, found);
             }
             const worker = isStepWorker(found.container);
-            yield* requireVolumes(operation, found);
-            const unfinished =
+            const created =
               before?.status === TaskStatus.created && (!worker || caller === "worker")
                 ? before
                 : null;
-            const isAstray = unfinished !== null && !(yield* hasItsVolumes(found, unfinished.pid));
-            if (isAstray) yield* recoverStart(operation, found, unfinished.pid);
-            const created = isAstray ? null : unfinished;
-            if (created === null) {
-              const left = isAstray ? yield* taskOf(operation, id) : before;
-              yield* free(operation, id, left, deleteTask(operation, id));
-            }
+            if (created === null) yield* free(operation, id, before, deleteTask(operation, id));
             yield* prepareStart(operation, found);
             const { pid } = created ?? (yield* createTask(operation, found));
             const at = yield* Effect.gen(function* () {
-              // Again, now that its mounts are made: they stay what they are from here on.
-              yield* requireVolumes(operation, found);
+              yield* requireVolumes(operation, found, pid);
               const settings = settingsOf(found.created);
               if (created !== null && settings !== null) yield* consoles.adopt(id, settings);
               yield* connect(operation, found, pid);

@@ -265,7 +265,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
       yield* Queue.offer(wire, UploadStep.Stored({ backupId: backupWith().id }));
       yield* pass(40);
       yield* play.expect(Locator.text("Import into world may have started")).toHaveCount(1);
-      yield* play.expect(HtmlLocator.role("link", { name: /project's activity/u })).toHaveCount(1);
+      yield* play.expect(HtmlLocator.role("link", { name: "Open activity" })).toHaveCount(1);
       yield* play.expect(button("Try again")).toBeAbsent();
     }),
   );
@@ -290,7 +290,7 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
       yield* play.expect(Locator.text("Enter a whole number from 1 to 999.")).toHaveCount(1);
       yield* play.expect(submit).toBeDisabled();
       yield* play.click(button("Remove daily tier"));
-      const never = Locator.text(/This policy would never run a backup/u);
+      const never = Locator.text(/Add an hourly, daily, weekly or monthly tier to run/u);
       yield* play.expect(never).toHaveCount(1);
       yield* play.click(button("Add latest tier"));
       yield* play.expect(never).toHaveCount(1);

@@ -1,10 +1,11 @@
-import { Bytes, Catalog, Ids, type Runtime } from "@alloco/contract";
+import { Bytes, Catalog, Ids, Runtime } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { Gate } from "../account/shared/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
+import { GetOperation } from "../api/sharedQueries.ts";
 import { ListUnitRuns } from "../api/unitRuns.ts";
 import { paths } from "../navigation/routes.ts";
 import { OperationDetail } from "../operations/OperationDetail.ts";
@@ -16,6 +17,7 @@ import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { Link } from "../ui/Link.ts";
 import { Moment, RelativeTime } from "../ui/RelativeTime.ts";
+import { stoppedRestore } from "../volumes/stoppedRestore.ts";
 import { outOfMemory } from "./runs.ts";
 import { isActive, viewOf } from "./unitView.ts";
 
@@ -48,8 +50,8 @@ const RestartNote = (h: H, note: Catalog.RestartNote) => {
   const places = conjunction.format(note.paths);
   return Callout(h, {
     tone: "info",
+    title: "The new memory limit is live",
     children: [
-      "The new memory limit is live. ",
       InfoPopover(h, {
         key: "storage",
         props: {},
@@ -113,13 +115,14 @@ interface Starting {
   readonly gates: Gates;
   readonly starting: boolean;
   readonly locked: boolean;
+  readonly blocked: ReadonlyArray<Runtime.Volume>;
 }
 
 const SetupNotice = (
   h: H,
   setup: NonNullable<ReturnType<typeof unfinishedOf>>,
   isApp: boolean,
-  { gates, starting, locked }: Starting,
+  { gates, starting, locked, blocked }: Starting,
 ) =>
   Callout(h, {
     tone: setup.tone,
@@ -142,7 +145,7 @@ const SetupNotice = (
         props: { label: "Delete", icon: "trash", size: "sm", gate: gates.remove },
         onEmit: { Pressed: () => ServerAlertsMessage.ClickedDelete() },
       }),
-      setup.stuck
+      setup.stuck || blocked.length > 0
         ? null
         : GatedButton(h, {
             key: "retry",
@@ -168,10 +171,8 @@ const MemoryNotice = (h: H, unit: Catalog.Unit, orgId: Ids.OrgId | null, mayResi
     tone: "danger",
     title: "Ran out of memory",
     children: [
-      `This server used all of its ${Bytes.format(unit.limits.memoryMiB * Bytes.MiB)} memory limit and was stopped. ${
-        mayResize
-          ? "Give it more memory in Settings."
-          : "Ask someone who manages this server to give it more memory."
+      `It reached its ${Bytes.format(unit.limits.memoryMiB * Bytes.MiB)} limit and was stopped.${
+        mayResize ? "" : " Ask someone who manages this server to give it more."
       }`,
     ],
     actions: [
@@ -187,7 +188,7 @@ const HaltedNotice = (h: H, unit: Catalog.Unit, { gates, starting, locked }: Sta
   Callout(h, {
     tone: "danger",
     title: unit.runtime.cause ?? "Halted after repeated crashes",
-    children: ["This server crashed 3 times within 10 minutes, so alloco stopped restarting it."],
+    children: ["It crashed 3 times within 10 minutes, so alloco no longer restarts it."],
     actions: [
       gates.start.allowed
         ? Button(h, {
@@ -215,6 +216,49 @@ const StoppedNotice = (h: H, { cause, observedAt }: Catalog.Unit["runtime"]) =>
             .children(RelativeTime(h, { key: "stopped", props: { at: observedAt } })),
     ],
   }).key("stopped");
+
+/** Why the node refuses to start this server. Its volume has the details and the way out. */
+const BlockedNotice = Html.component({
+  name: "BlockedNotice",
+  props: Schema.Struct({
+    unitId: Ids.UnitId,
+    orgId: Schema.NullOr(Ids.OrgId),
+    volume: Runtime.Volume,
+  }),
+  model: Schema.Null,
+  message: Schema.Never,
+  queries: {
+    operation: {
+      query: GetOperation,
+      args: ({ props }) => {
+        const operationId = props.volume.incomplete?.operation ?? null;
+        return operationId === null ? undefined : { params: { operationId } };
+      },
+    },
+  },
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  view: (h) => {
+    const { unitId, orgId, volume } = h.props;
+    const restore = stoppedRestore(volume, h.queries.operation);
+    if (restore === null) return h.div.attr("hidden", "");
+    return Callout(h, {
+      tone: "warning",
+      title: restore.title,
+      children: [
+        `This server cannot start until the files of ${volume.name} are whole again.${
+          restore.available ? " The files from before the restore are safe in a backup." : ""
+        }`,
+      ],
+      actions: [
+        Link(h, paths.server(unitId, "volumes", orgId))
+          .class(buttonLook({ size: "sm", variant: "default" }))
+          .children(Icon(h, "storage"), "Open Volumes"),
+      ],
+    });
+  },
+});
 
 const SetupSteps = (h: H, operationId: Ids.OperationId, open: boolean) =>
   Dialog(h, {
@@ -245,6 +289,7 @@ export const ServerAlerts = Html.component({
     orgId: Schema.NullOr(Ids.OrgId),
     starting: Schema.Boolean,
     locked: Schema.Boolean,
+    blocked: Schema.Array(Runtime.Volume),
     gates: Schema.Struct({
       start: Gate,
       update: Gate,
@@ -280,9 +325,15 @@ export const ServerAlerts = Html.component({
       const stopped = unit.observedState === "stopped" && viewOf(unit).label === "Unexpected stop";
       return h.div.class("flex flex-col gap-3 empty:hidden").children(
         setup === null ? null : SetupNotice(h, setup, unit.recipeId === null, h.props),
+        h.props.blocked.map((volume) =>
+          BlockedNotice(h, {
+            key: `blocked-${volume.id}`,
+            props: { unitId: unit.id, orgId, volume },
+          }),
+        ),
         !outOfMemory(runs) ? null : MemoryNotice(h, unit, orgId, gates.resize.allowed),
         unit.observedState !== "halted" ? null : HaltedNotice(h, unit, h.props),
-        !stopped ? null : StoppedNotice(h, unit.runtime),
+        !stopped || h.props.blocked.length > 0 ? null : StoppedNotice(h, unit.runtime),
         unit.observedState !== "waiting"
           ? null
           : Callout(h, {

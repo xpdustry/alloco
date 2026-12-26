@@ -157,7 +157,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           assert.include(started.message, `alloco volume accept-directory ${scene.volume.id}`);
           const backedUp = yield* ran(backups.backup(scene.admin, scene.volume.id));
           assert.strictEqual(backedUp.state, "failed");
-          assert.include(backedUp.error ?? "", "Alloco did not delete them");
+          assert.include(backedUp.error ?? "", "Nothing was deleted");
           const scheduled = yield* ran(backups.scheduled(scene.volume.id));
           assert.strictEqual(scheduled.state, "failed");
           const restored = yield* ran(
@@ -182,7 +182,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           yield* Effect.flip(TestLifecycle.startNow(unit.id));
           yield* engineBack;
           const empty = yield* Effect.flip(TestLifecycle.startNow(unit.id));
-          assert.include(empty.message, "Alloco did not delete them");
+          assert.include(empty.message, "Nothing was deleted");
           yield* Lab.host("rmdir", [directory]);
           yield* Lab.host("mv", [`${directory}.moved`, directory]);
           yield* TestLifecycle.startNow(unit.id);
@@ -202,7 +202,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           assert.deepInclude(shown, { directory, state: "refused" });
           assert.isAbove(shown.files, 0);
           yield* host.setVolumeQuota(`${directory}.old`, { projectId, bytesCap: 0, inodesCap: 0 });
-          yield* watcher.acceptDirectory(scene.volume.id, shown.identity ?? "");
+          yield* watcher.acceptDirectory(scene.volume.id, shown.identity);
           const { bytesCap } = yield* host.getVolumeQuotaUsage(directory, projectId);
           assert.isAbove(bytesCap, 0, "its disk limit is applied before its server starts");
           yield* TestLifecycle.startNow(unit.id);
@@ -217,6 +217,70 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           yield* Lab.noLockOrderViolations;
         }),
       ),
+  );
+
+  it.effect(
+    "keeps a server on its empty volume when the first version that checks takes over",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const persisted = {
+          root: yield* Lab.scratch("node-"),
+          store: yield* Lab.scratch("store-"),
+        };
+        yield* fs.chmod(persisted.store, 0o700);
+        const running = (unitId: Ids.UnitId, after?: number | null) =>
+          Lab.eventually(
+            Effect.gen(function* () {
+              const id = yield* Lab.serverOf(unitId);
+              const { state } = yield* Effect.flatMap(Engine, (engine) =>
+                engine.inspectContainer(id),
+              );
+              const { state: recorded } = yield* recordOf(unitId);
+              if (!state.running || state.pid === after || recorded[0]?.[0] !== "running") {
+                return yield* NotYet.make({ detail: String(recorded[0]) });
+              }
+              return { id, pid: state.pid };
+            }),
+          );
+        const before = yield* Lab.live(
+          () =>
+            Effect.gen(function* () {
+              const { scene, unit, directory } = yield* echo;
+              const server = yield* running(unit.id);
+              return { admin: scene.admin, unitId: unit.id, directory, server };
+            }),
+          { ...persisted, keep: true },
+        );
+        yield* Lab.host("find", [before.directory, "-mindepth", "1", "-delete"]);
+        const records = `${persisted.root}/engine/volumes`;
+        const [name] = yield* fs.readDirectory(records);
+        const path = `${records}/${name}/volume.json`;
+        const recorded = yield* fs.readFileString(path);
+        // As the versions before wrote it.
+        yield* fs.writeFileString(path, recorded.replace(/,"root":\{[^}]*\}/u, ""));
+        const readRoot = Effect.map(fs.readFileString(path), (json) => json.includes('"root":{'));
+        const isKnown = yield* readRoot;
+        assert.isFalse(isKnown);
+        yield* Lab.live(
+          () =>
+            Effect.gen(function* () {
+              const kept = yield* running(before.unitId);
+              assert.deepStrictEqual(kept, before.server, "the update left it alone");
+              const isRecorded = yield* readRoot;
+              assert.isTrue(isRecorded, "a reboot now finds which directory it is");
+              yield* TestLifecycle.stopNow(before.admin, before.unitId);
+              yield* Lab.host("find", [before.directory, "-mindepth", "1", "-delete"]);
+              yield* TestLifecycle.startNow(before.unitId);
+              const restarted = yield* running(before.unitId, kept.pid);
+              yield* Lab.host("find", [before.directory, "-mindepth", "1", "-delete"]);
+              yield* Lab.host("ctr", ["-n", "alloco", "tasks", "kill", "-s", "KILL", restarted.id]);
+              yield* running(before.unitId, restarted.pid);
+              yield* Lab.noLockOrderViolations;
+            }),
+          persisted,
+        );
+      }),
   );
 
   it.effect(

@@ -109,7 +109,7 @@ export const preparedMounts = (engine: EngineShape, inputs: ContainerSpec.SpecIn
         }),
       VolumeLost: (lost) =>
         Conflict.make({
-          code: "unit_not_startable",
+          code: "volume_unavailable",
           detail: lost.message,
         }),
     }),

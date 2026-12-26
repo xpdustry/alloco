@@ -31,7 +31,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 | Dialogs, sheets & disclosures          | `Dialog`, `FormDialog`, `ConfirmDialog`, `DialogCancel`, `Disclosure`, `Fold`, `FoldGlyph`           |
 | Fields, modes and rows that change     | `Glide` (`src/ui/Glide.ts`)                                                                          |
 | Copyable values                        | `CopyValue` (`src/ui/CopyValue.ts`)                                                                  |
-| Notices, empty & error states          | `Callout`, `EmptyState`, `ProblemBanner`, `Notices`, `Toaster`                                       |
+| Notices, empty & error states          | `Callout` (has a title), `InlineCallout` (one line), `EmptyState`, `ProblemBanner`, `Notices`        |
 | Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                              |
 | Projects, servers & permissions        | `UnitState` (`StateBadge` / `StatePill`), `PermissionOutline` (`src/account/shared/`), `FoldSection` |
 
@@ -47,6 +47,10 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 - **Bottom edge:** add the height of anything that floats there to `--floor` in `src/styles/dock.css`. A screen that needs the edge itself sets `data-dockless`.
 - **Editing:** a change in place has no Save button. Hand it to the unsaved pill with `holdUnsaved`. One item of a list is edited in a dialog.
 - **No permission:** show the plain value, not a disabled control, and leave out the add and invite buttons.
+- **Messages:** a title says what happened, in a few words. Then at most two short sentences: what it means, and what to do. Then one main action, as a button or a link. Use names and `RelativeTime`, not IDs and timestamps. A command stands in a `CopyValue` on its own line. Only the icon and the title have the tone's colour. A field error, a badge and a hint of one line need no box.
+  - Before, all in yellow: "Incomplete files from restore op_bhgsmt since 2026-12-26 16:48 UTC. Servers and backups are blocked. Restore a backup or review with `alloco volume accept-files vol_2z800p`."
+  - After: **The restore did not finish**, "Its servers stay stopped until you restore a backup.", and a "Restore a backup" button.
+- **Text from the node:** the panel shows a health check's `fix` one line at a time. Put each step, and each command in backticks, on its own line. Keep an operation's error to two short sentences.
 - **Folds:** put padding and borders inside the `Disclosure` panel, or the header row jumps.
 - **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop. Height moves only through `Fold`, `Disclosure` and `Glide`.
 - **What a press brings:** put fields and rows that come and go in a `Glide`, each with a key, and never one `Glide` inside another that changes with it. Set `reveals` on a control that should scroll to what it opens; folds already do. Give the focus a new place when the pressed button goes away. Sorts, filters, logs and errors show at once.
@@ -61,6 +65,7 @@ Add a new screen, fold, popup or state to the check that covers it:
 | Check                      | What it looks at                                                                 |
 | -------------------------- | -------------------------------------------------------------------------------- |
 | `e2e/rhythm.spec.ts`       | Alignment, headings, gaps, cut-off text                                          |
+| `e2e/messages.spec.ts`     | Messages: length, IDs, timestamps, commands, coloured text                       |
 | `e2e/motion.spec.ts`       | Folds, dialogs and what a press brings, frame by frame                           |
 | `e2e/touch.spec.ts`        | 44px targets that do not overlap, on phones                                      |
 | `e2e/fleet/popups.spec.ts` | Tooltips and popovers at the edges and the middle, on desktop, phone and Firefox |

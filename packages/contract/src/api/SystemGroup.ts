@@ -6,7 +6,7 @@ import { TooManyRequests } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import * as System from "../System.ts";
 import { Authentication } from "./Authentication.ts";
-import { Query, SharedRefusals, UpstreamRefusals, created, removed } from "./Endpoints.ts";
+import { Query, SharedRefusals, created, removed } from "./Endpoints.ts";
 
 const PersonParams = { personId: Ids.PersonId };
 
@@ -45,7 +45,7 @@ export class SystemGroup extends HttpApiGroup.make("system")
     }),
     HttpApiEndpoint.get("getSystem", "/system/status", {
       success: System.SystemStatus,
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getSystemUpdate", "/system/update", {
       success: System.SystemUpdateStatus,
@@ -53,16 +53,16 @@ export class SystemGroup extends HttpApiGroup.make("system")
     }),
     HttpApiEndpoint.post("checkSystemUpdate", "/system/update/check", {
       success: System.SystemUpdateStatus,
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("startSystemUpdate", "/system/update", {
       payload: System.SystemUpdateStart,
       success: System.SystemUpdateStarted.pipe(HttpApiSchema.status(202)),
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("restartSystem", "/system/restart", {
       success: System.SystemRestartStarted.pipe(HttpApiSchema.status(202)),
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getNodeSettings", "/system/settings", {
       success: System.NodeSettings,
@@ -130,16 +130,16 @@ export class SystemGroup extends HttpApiGroup.make("system")
     }),
     HttpApiEndpoint.get("listSystemBackups", "/system/backups", {
       success: System.SystemBackupList,
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("createSystemBackup", "/system/backups", {
       success: System.SystemBackup.pipe(HttpApiSchema.status(201)),
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.delete("deleteSystemBackup", "/system/backups/:backupId", {
       params: { backupId: Ids.SystemBackupId },
       success: HttpApiSchema.NoContent,
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getOffsiteBackups", "/system/backups/offsite", {
       success: System.OffsiteBackups,
@@ -147,7 +147,7 @@ export class SystemGroup extends HttpApiGroup.make("system")
     }),
     HttpApiEndpoint.get("listOffsiteBackups", "/system/backups/offsite/copies", {
       success: System.SystemBackupList,
-      error: UpstreamRefusals,
+      error: SharedRefusals,
     }),
     HttpApiEndpoint.post("testOffsiteBackups", "/system/backups/offsite/test", {
       success: System.OffsiteTest,
