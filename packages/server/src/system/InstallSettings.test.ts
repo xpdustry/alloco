@@ -312,3 +312,15 @@ describe("the install's closing words", () => {
     assert.notInclude(withoutCode, "#code=");
   });
 });
+
+it("names the alloco beside the data directory, as a shell takes it", () => {
+  const commands = ["/srv/alloco/data", "/opt/my edge/data/", "/data", ".alloco-data"].map(
+    InstallSettings.hostCommandOf,
+  );
+  assert.deepStrictEqual(commands, [
+    "/srv/alloco/bin/alloco",
+    "'/opt/my edge/bin/alloco'",
+    "alloco",
+    "alloco",
+  ]);
+});

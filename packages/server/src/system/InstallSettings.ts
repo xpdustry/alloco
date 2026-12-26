@@ -348,7 +348,10 @@ export const commandEnvOf = ({ name, env }: UpdateRecord.LaunchSettings) => ({
   ...Record.filter(env, (_, key) => COMMAND_ENV.has(key)),
 });
 
-const layoutAround = (dataDir: string) => layoutOf(dataDir.slice(0, dataDir.lastIndexOf("/")));
+const rootAround = (dataDir: string) => /^(.+)\/data\/*$/u.exec(dataDir)?.[1];
+
+const layoutAround = (dataDir: string) =>
+  layoutOf(rootAround(dataDir) ?? dataDir.slice(0, dataDir.lastIndexOf("/")));
 
 /** The directory of the host's `alloco`, beside the node's data directory. */
 export const binDirOf = (dataDir: string) => layoutAround(dataDir).binDir;
@@ -356,8 +359,9 @@ export const binDirOf = (dataDir: string) => layoutAround(dataDir).binDir;
 /** The host's `alloco`, which knows its node without flags and may not be on the PATH. */
 const binaryOf = (dataDir: string) => layoutAround(dataDir).binary;
 
-/** `binaryOf` as a shell takes it. */
-export const hostCommandOf = (dataDir: string) => shellQuote(binaryOf(dataDir));
+/** The host's `alloco` as a shell takes it. A node that `alloco install` did not make has none beside it. */
+export const hostCommandOf = (dataDir: string) =>
+  rootAround(dataDir) === undefined ? "alloco" : shellQuote(binaryOf(dataDir));
 
 /** Formats copy-pasteable operator commands for accessing, updating, and recovering the node. */
 export const closingWords = (

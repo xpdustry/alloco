@@ -55,6 +55,12 @@ describe("volume checks", () => {
     assert.include(fix?.at(-1), { text: "And 2 more. They show here once these are fixed." });
   });
 
+  it("promises a command only when it shows one", () => {
+    const waiting = Arr.makeBy(10, (index) => ({ ...volume(`v${index}`, index), unapplied: true }));
+    const check = volumeCapsCheck([...waiting, { ...volume("last", 11), repair: "chattr" }]);
+    assert.notInclude(stepsOf(check), "Run its command");
+  });
+
   it("shows the directories of lost and of unread volumes", () => {
     const check = lostVolumesCheck(
       Option.some({ lost: [volume("world")], unread: [volume("plugins")] }),

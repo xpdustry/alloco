@@ -326,6 +326,8 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         db.exec(`
           UPDATE health_finding SET check_json = '{"fix":"Choose a policy."}';
           UPDATE volume SET name = 'a' || char(10) || 'b';
+          UPDATE unit SET name = 'a' || char(8 + rowid) || 'b';
+          UPDATE recipe SET share_groups_json = '[{"name":"mods\\nshare","gid":2000}]';
         `);
       });
       yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
@@ -335,6 +337,14 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           .values(),
       );
       assert.deepStrictEqual(rows, [['[{"text":"Choose a policy."}]', "a\ufffdb"]]);
+      const units = withFile(file, (db) =>
+        db.prepare("SELECT name FROM unit ORDER BY name").values(),
+      );
+      assert.deepStrictEqual(units.slice(0, 2), [["a\ufffdb"], ["a\ufffdb 2"]]);
+      const groups = withFile(file, (db) =>
+        db.prepare("SELECT DISTINCT share_groups_json ->> '$[0].name' FROM recipe").values(),
+      );
+      assert.deepStrictEqual(groups, [["mods\ufffdshare"]]);
     }),
   );
 

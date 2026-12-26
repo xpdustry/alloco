@@ -172,7 +172,9 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           assert.isTrue(Option.isSome(lost));
           if (Option.isSome(lost)) {
             assert.strictEqual(lost.value.status, "degraded");
-            assert.include(lost.value.found, scene.volume.id);
+            assert.deepInclude(lost.value.fix ?? [], {
+              text: `${scene.volume.name}: ${directory}`,
+            });
           }
 
           // A directory made for the files to go back to is not the volume, even to a new recovery.

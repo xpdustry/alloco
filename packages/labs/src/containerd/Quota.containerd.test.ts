@@ -169,7 +169,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: volume caps", (it) => {
           }
           assert.strictEqual(quotas.status, "degraded");
           assert.include(quotas.found, "not mounted with project quotas");
-          assert.include(quotas.effect, "soft limits");
+          assert.include(quotas.effect, "Alloco measures disk use instead");
           assert.isNotNull(quotas.fix);
 
           const scene = yield* Lab.setUp("/etc/eula.txt");

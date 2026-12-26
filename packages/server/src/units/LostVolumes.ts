@@ -415,7 +415,7 @@ export const volumeCapsCheck = (escaped: ReadonlyArray<Escaped>): Check => {
       fix: null,
     };
   }
-  const repairable = Arr.some(escaped, ({ repair }) => repair !== undefined);
+  const repairable = Arr.some(Arr.take(escaped, NAMED), ({ repair }) => repair !== undefined);
   return {
     ...base,
     status: "degraded",

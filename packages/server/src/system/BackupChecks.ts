@@ -11,7 +11,6 @@ export const offsiteBackup = (
   configured: boolean,
   state: State | null,
   now: number,
-  alloco = "alloco",
 ): Catalog.NodeHealthCheck => {
   const base = {
     id: "offsite-database-backup",
@@ -51,7 +50,7 @@ export const offsiteBackup = (
       fix: [
         { text: "Check the bucket's address, credentials and permissions." },
         { text: "Then test it under Node → System → Off-site copies, or with:" },
-        { command: `${alloco} system backups offsite test` },
+        { command: "alloco system backups offsite test" },
       ],
     };
   }

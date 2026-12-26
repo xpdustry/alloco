@@ -1,4 +1,4 @@
-import { Catalog, Printable } from "@alloco/contract";
+import { Catalog, type Ids, Printable } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -79,24 +79,58 @@ export const asOf = (
       : check,
   );
 
+const printableVolume = (volume: Catalog.HealthVolume): Catalog.HealthVolume => ({
+  ...volume,
+  name: Printable.escape(volume.name),
+  projectName: Printable.escape(volume.projectName),
+  servers: Arr.map(volume.servers, ({ id, name }) => ({ id, name: Printable.escape(name) })),
+  ...(volume.note === undefined ? {} : { note: Printable.line(volume.note) }),
+});
+
+const printableStep = (step: Catalog.HealthStep): Catalog.HealthStep => {
+  if ("text" in step) return { text: Printable.escape(step.text) };
+  const shown = Printable.escape(step.command);
+  return shown === step.command ? step : { text: shown };
+};
+
+const printableStorage = (storage: Catalog.HealthStorage): Catalog.HealthStorage => ({
+  ...storage,
+  largestVolumes: Arr.map(storage.largestVolumes, ({ volume, bytes }) => ({
+    volume: printableVolume(volume),
+    bytes,
+  })),
+});
+
+const printableOrganisation = ({
+  id,
+  name,
+}: {
+  readonly id: Ids.OrgId;
+  readonly name: string;
+}) => ({
+  id,
+  name: Printable.escape(name),
+});
+
 /**
  * A check may quote a server, a volume, a file or a remote service: none of them may steer the
  * terminal it shows in, nor bring a command.
  */
-export const printable = (check: Catalog.NodeHealthCheck): Catalog.NodeHealthCheck => ({
-  ...check,
-  title: Printable.escape(check.title),
-  found: Printable.escape(check.found),
-  effect: Printable.escape(check.effect),
-  fix:
-    check.fix === null
-      ? null
-      : Arr.map(check.fix, (step) => {
-          if ("text" in step) return { text: Printable.escape(step.text) };
-          const shown = Printable.escape(step.command);
-          return shown === step.command ? step : { text: shown };
-        }),
-});
+export const printable = (check: Catalog.NodeHealthCheck): Catalog.NodeHealthCheck => {
+  const { volumes, organisations, storage } = check;
+  return {
+    ...check,
+    title: Printable.escape(check.title),
+    found: Printable.escape(check.found),
+    effect: Printable.escape(check.effect),
+    fix: check.fix === null ? null : Arr.map(check.fix, printableStep),
+    ...(volumes === undefined ? {} : { volumes: Arr.map(volumes, printableVolume) }),
+    ...(organisations === undefined
+      ? {}
+      : { organisations: Arr.map(organisations, printableOrganisation) }),
+    ...(storage === undefined ? {} : { storage: printableStorage(storage) }),
+  };
+};
 
 const ChecksJson = Catalog.NodeHealthCheck.pipe(Schema.Array, Schema.fromJsonString);
 const StoredRow = Schema.Struct({
@@ -132,12 +166,7 @@ const make = Effect.gen(function* () {
         ...Option.match(row, {
           onNone: (): ReadonlyArray<Catalog.NodeHealthCheck> => [],
           onSome: (found) => [
-            BackupChecks.offsiteBackup(
-              found.offsite !== null,
-              found.offsite_backups_json,
-              now,
-              alloco,
-            ),
+            BackupChecks.offsiteBackup(found.offsite !== null, found.offsite_backups_json, now),
             BackupChecks.masterKeyBackup(found.master_key_backed_up_at, now),
             ...asOf(found.health_checks_json, now),
           ],
