@@ -261,17 +261,7 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
       launched.engineStartedAt,
       clock.mono,
     );
-    const ran: Supervision.Memory = ready ? { ...started, slot: "none" } : started;
-    memories.set(
-      unitId,
-      launched.oomBaseline === null
-        ? ran
-        : Supervision.oomSampled(ran, {
-            containerId: launched.containerId,
-            generation,
-            oomKill: launched.oomBaseline,
-          }),
-    );
+    memories.set(unitId, ready ? { ...started, slot: "none" } : started);
     yield* wakeWaiting;
     if (request.reuse || request.applies === true) {
       yield* tell({ _tag: "restarted", unitId, outcome: "started" });

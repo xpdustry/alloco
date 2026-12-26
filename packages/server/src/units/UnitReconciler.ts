@@ -1,8 +1,6 @@
 import { Ids } from "@alloco/contract";
-import { Logger } from "@alloco/core/observability/Logger.ts";
 import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
 import type { Freezer } from "@alloco/runtime/engine/EngineTypes.ts";
-import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -32,7 +30,6 @@ import { makePowerIntents } from "./reconciler/PowerIntents.ts";
 import { makeReadinessChecks } from "./reconciler/ReadinessChecks.ts";
 import { makeReconcilerState } from "./reconciler/ReconcilerState.ts";
 import { type StartFailure, makeUnitStarts } from "./reconciler/StartAdmission.ts";
-import * as Supervision from "./reconciler/Supervision.ts";
 import { makeUnitLoops } from "./reconciler/UnitLoops.ts";
 import { makeUnitPasses } from "./reconciler/UnitPasses.ts";
 import type { UnitView, Activity } from "./reconciler/UnitViews.ts";
@@ -131,12 +128,6 @@ interface Shape {
     runId: Ids.RunId,
     measured: ReadonlyArray<Usage>,
   ) => Effect.Effect<void, StartFailure | OperationBusy>;
-  /** A sample of the run's cgroup `oom_kill` count. */
-  readonly oomSample: (sample: {
-    readonly containerId: string;
-    readonly generation: number;
-    readonly oomKill: number;
-  }) => Effect.Effect<void>;
   readonly view: (unitId: Ids.UnitId) => Effect.Effect<Option.Option<UnitView>>;
   readonly views: Effect.Effect<ReadonlyMap<Ids.UnitId, UnitView>>;
   /** The current views, then every change to them. */
@@ -179,7 +170,6 @@ export interface Options {
 }
 
 const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) {
-  const logger = yield* Logger;
   const {
     tell,
     memories,
@@ -194,7 +184,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     refreshView,
     takeUnseen,
     forget,
-    engineNow,
     owed,
     unitLocks,
     failures,
@@ -240,7 +229,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     pauses,
     forget,
     inspect,
-    engineNow,
     recordFor,
     spanOf,
     startFailed,
@@ -310,11 +298,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   });
   const { watchEngine } = yield* makeEngineWatch({
     tell,
-    memories,
-    memoryOf,
     unseen,
     wake,
-    engineNow,
     views,
     queue,
   });
@@ -337,26 +322,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       Effect.andThen(wakeWaiting),
     );
 
-  const oomSample: Shape["oomSample"] = Effect.fn("UnitReconciler.oomSample")(function* (sample) {
-    const current = yield* SubscriptionRef.get(views);
-    const unit = Arr.findFirst(
-      Array.from(current.values()),
-      (view) => view.run?.containerId === sample.containerId,
-    );
-    if (Option.isNone(unit)) return;
-    const unitId = unit.value.unitId;
-    const before = memoryOf(unitId);
-    const after = Supervision.oomSampled(before, sample);
-    memories.set(unitId, after);
-    const fresh =
-      !Supervision.oomCounted(before, sample.containerId, sample.generation) &&
-      Supervision.oomCounted(after, sample.containerId, sample.generation);
-    if (fresh) {
-      yield* logger.emit("unit.oom", { unitId, source: "cgroup" }, "warn");
-      yield* tell({ _tag: "oomEvidence", unitId, source: "cgroup" });
-    }
-  });
-
   return UnitReconciler.of({
     boot,
     engineBack,
@@ -374,7 +339,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     ensureNetwork: starter.ensureNetwork,
     retired,
     stopForDiskLimit,
-    oomSample,
     view: (unitId) =>
       Effect.map(SubscriptionRef.get(views), (current) =>
         Option.fromNullishOr(current.get(unitId)),

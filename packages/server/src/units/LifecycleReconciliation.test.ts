@@ -1174,6 +1174,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           awaitActivity(activity, (entry) => entry._tag === "eventsEnded"),
           { _tag: "eventsEnded", reason: "closed" },
         );
+        yield* unitIs(paper.id, (unit) => unit.state === "starting");
+        yield* TestClock.adjust("1 second");
         yield* unitIs(paper.id, (unit) => unit.run?.generation === 2);
         yield* watcher.onEngineBack;
         const passes = yield* watcher.passes;
@@ -1187,7 +1189,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         yield* recorded;
         yield* expectValue(runsOf(paper.id), [
-          [1, "unknown"],
+          [1, "crash"],
           [2, "crash"],
         ]);
       }),
@@ -1590,8 +1592,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.notStrictEqual(after, before);
 
         yield* (yield* EngineWatcher).onEngineBack;
-        // The old container ended without a `die` event, which a pass waits for.
-        yield* TestClock.adjust("5 seconds");
         yield* unitIs(paper.id, (unit) => unit.run?.generation === 2);
         yield* recorded;
         yield* expectValue(containerOf(paper.id), after);
@@ -2064,7 +2064,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
           assert.deepStrictEqual(
             Arr.map(actual, ([generation, open, cause]) => [generation, open, cause]),
             [
-              [1, 0, "unknown"],
+              [1, 0, "crash"],
               [2, 1, null],
             ],
           ),
@@ -2583,33 +2583,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         ]);
         yield* reconciler.stop(scene.admin, paper.id);
         yield* expectValue(budgetOf(paper.id), []);
-      }),
-  );
-
-  it.effect(
-    "keeps a server a person stopped outside alloco stopped, through an engine restart",
-    () =>
-      onNode(function* (scene) {
-        const watcher = yield* EngineWatcher;
-        const activity = yield* (yield* UnitReconciler).activity;
-        yield* watcher.start;
-        yield* watcher.onEngineBack;
-        const paper = yield* runningServer(scene, "paper");
-        const id = yield* containerOf(paper.id);
-        yield* awaitStarted(activity, [id]);
-        yield* TestClock.adjust("2 minutes");
-        yield* (yield* Engine).stopContainer(id);
-        yield* TestClock.adjust("5 minutes");
-        yield* expectValue(isRunning(id), false);
-        const stopped = yield* runtimeOf(paper.id);
-        assert.deepInclude(stopped, {
-          cause: "Stopped outside alloco.",
-          wanted: "stopped",
-        });
-        yield* (yield* FakeEngineControl).restartEngine();
-        yield* TestClock.adjust("1 minute");
-        yield* expectValue(isRunning(id), false);
-        assert.strictEqual((yield* runtimeOf(paper.id)).wanted, "stopped");
       }),
   );
 

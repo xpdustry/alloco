@@ -24,6 +24,7 @@ import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as StartSettings from "../StartSettings.ts";
+import { ENDED_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
 import type * as Supervision from "./Supervision.ts";
 
@@ -766,14 +767,12 @@ const notesOf = ({ plan, read }: Recording) =>
     plan.state?.state === "halted" && read.rows.state !== "halted"
       ? [{ verb: "unit.halted", detail: { crashes: plan.memory.crashes.length } }]
       : [],
-    plan.row === "restartedOutside" ? [{ verb: "unit.restarted.outside", detail: {} }] : [],
     plan.waitedOutFor.length > 0
       ? [{ verb: "unit.start.waitTimedOut", detail: { dependencies: plan.waitedOutFor.length } }]
       : [],
     plan.readyLate
       ? [{ verb: "unit.ready.timedOut", detail: { waitedMs: read.rows.readiness.timeoutMs } }]
       : [],
-    plan.row === "stoppedOutside" ? [{ verb: "unit.stopped.outside", detail: {} }] : [],
     plan.drift && plan.action._tag === "stop"
       ? [{ verb: "unit.stopped.drift", detail: { containerId: plan.action.containerId } }]
       : [],
@@ -820,9 +819,12 @@ export const record = Effect.fn("ReconcileRows.record")(function* (recording: Re
     // Readers showed it unknown since boot: confirmed, it reads as its state again.
     events.push(stateEvent({ unitId, state: before.rows.state, cause: before.rows.cause, at }));
   }
-  if (plan.wanted !== null) yield* setWanted(unitId, plan.wanted, at);
   if (plan.closeIntent) yield* endStopIntents(unitId, at);
   const open = before.rows.openRun;
+  if (plan.action._tag === "stop" && before.rows.intent === null && open !== null) {
+    const { containerId } = plan.action;
+    yield* recordStopIntent(unitId, { containerId, reason: ENDED_CAUSE["planned stop"], at });
+  }
   if (open !== null && plan.close === null && (plan.ready || plan.probe !== null)) {
     events.push(...(yield* recordReadiness(unitId, open.runId, plan, at)));
   }

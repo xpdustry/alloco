@@ -13,9 +13,12 @@ import * as EngineTime from "@alloco/server/units/EngineTime.ts";
 import * as TestLifecycle from "@alloco/server/units/TestLifecycle.ts";
 import { UnitReconciler } from "@alloco/server/units/UnitReconciler.ts";
 import { assert, layer } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as TestNode from "#TestNode.ts";
 import { volumeIn } from "#TestNode.ts";
@@ -156,6 +159,10 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: run ownership", (it) =>
         () =>
           Effect.gen(function* () {
             yield* Lab.eventually(runsNow(ended.unitId, 2));
+            yield* runsAre(ended.unitId, [
+              [1, 0, "crash", 0],
+              [2, 1, null, 0],
+            ]);
             yield* Lab.ask(ended.unitId, "back", "echo:back");
             yield* runsNow(kept.unitId, 1);
             yield* Lab.ask(kept.unitId, "after", "echo:after");
@@ -167,6 +174,71 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: run ownership", (it) =>
         persisted,
       );
     }),
+  );
+
+  it.effect("reads from containerd how each run ended when no die event comes", () =>
+    Lab.live(
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* Lab.setUp("/etc/eula.txt");
+          const image = yield* Lab.alpineRuntime;
+          const app = (name: string, script: string) =>
+            TestNode.created(scene, {
+              name,
+              kind: "app",
+              process: {
+                image,
+                user: { uid: 1000, gid: 1000 },
+                entrypoint: ["sh", "-c"],
+                cmd: [script],
+                stopGraceSeconds: 1,
+              },
+              start: true,
+            });
+          const crashing = yield* app("crashing", "sleep 1; exit 3");
+          const killed = yield* app("killed", "sleep 3600");
+          const stopped = yield* app("stopped", "sleep 3600");
+          const hog = yield* Lab.probeServer(scene, {
+            name: "hog",
+            mode: "hog",
+            limits: { cpuMillis: 1000, memoryMiB: 64, pidsLimit: 64 },
+          });
+          const endsAre = (unitId: Ids.UnitId, expected: ReadonlyArray<string>) =>
+            Lab.eventually(
+              Effect.gen(function* () {
+                const runs = yield* Lab.runsOf(scene, unitId);
+                const ends = runs.map((run) => `${run.cause ?? "open"} ${run.exitCode ?? "-"}`);
+                if (ends.join() !== expected.join()) {
+                  return yield* NotYet.make({ detail: ends.join() });
+                }
+                return runs;
+              }),
+              { within: "240 seconds" },
+            );
+
+          yield* Lab.eventually(runsNow(killed.id, 1));
+          yield* Effect.flatMap(serverOf(killed.id), Lab.kill);
+          const killedBy = yield* Clock.currentTimeMillis;
+          yield* TestNode.powered(scene, stopped.id, "stop");
+          yield* TestNode.powered(scene, stopped.id, "start");
+          yield* TestNode.powered(scene, stopped.id, "restart");
+
+          yield* endsAre(stopped.id, ["planned_stop 143", "planned_stop 143", "open -"]);
+          const [first] = yield* endsAre(killed.id, ["crash 137", "open -"]);
+          assert(first !== undefined && first.exitedAt !== null);
+          const exitedAt = DateTime.toEpochMillis(first.exitedAt);
+          assert.isBelow(exitedAt, killedBy + 2000, "when it ended, not when alloco saw it");
+          yield* endsAre(crashing.id, ["crash 3", "crash 3", "crash 3"]);
+          yield* endsAre(hog.unitId, ["oom 137", "oom 137", "oom 137"]);
+          for (const unitId of [crashing.id, hog.unitId]) {
+            assert.strictEqual((yield* Lab.unitNow(scene, unitId)).observedState, "halted");
+          }
+        }),
+      undefined,
+      {
+        heard: Stream.filter(({ action }) => action !== "die"),
+      },
+    ),
   );
 
   it.effect("pulls by its digest a pinned image containerd no longer has, on the next start", () =>
