@@ -361,7 +361,7 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
   const runWorker: StepContext["runWorker"] = Effect.fn("Steps.runWorker")(function* (request) {
     const hooks: WorkerHooks<RunWorkerFailure, never> = {
       onCreated: (containerId) => recordWorker({ phase: "created", containerId }),
-      onStarted: (containerId, deadlineAt) =>
+      beforeStart: (containerId, deadlineAt) =>
         recordWorker({ phase: "started", containerId, deadlineAt }),
       onExited: (result) =>
         recordWorker({

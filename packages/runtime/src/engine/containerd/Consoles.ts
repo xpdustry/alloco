@@ -205,14 +205,17 @@ export const make = (dependencies: {
       return run === null
         ? Effect.void
         : Deferred.succeed(run.attached, undefined).pipe(
-            Effect.andThen(Effect.timeoutOption(Deferred.await(run.drained), DRAIN_TIMEOUT)),
-            Effect.asVoid,
+            Effect.andThen(Deferred.await(run.drained)),
+            Effect.timeoutOrElse({
+              duration: DRAIN_TIMEOUT,
+              orElse: () => EngineOffline.make({ operation: "drain container logs", cause: id }),
+            }),
           );
     });
 
   /** Ends the run of a process that ended, even if a session stopped reading or a pipe stays open. */
   const release = Effect.fnUntraced(function* (id: string) {
-    yield* settled(id);
+    yield* Effect.ignore(settled(id));
     const console = consoles.get(id);
     const run = console?.run ?? null;
     if (console === undefined || run === null) return;

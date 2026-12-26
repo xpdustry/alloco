@@ -6,7 +6,7 @@ export class WorkerVanished extends Schema.TaggedError<WorkerVanished>()("Worker
   containerId: Schema.String,
 }) {
   override get message() {
-    return `worker ${this.containerId} vanished before its result was read`;
+    return `worker ${this.containerId} vanished before its result was read. Check what changed before retrying`;
   }
 }
 

@@ -5,6 +5,7 @@ import * as Engine from "@alloco/runtime/engine/Engine.ts";
 import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
+import type { WorkerRequest } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as AccessLayer from "@alloco/server/access/AccessLayer.ts";
 import * as TestAccess from "@alloco/server/access/TestAccess.ts";
 import * as Journal from "@alloco/server/ops/Journal.ts";
@@ -18,6 +19,7 @@ import { ReadSql } from "@alloco/server/store/ReadSql.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -27,21 +29,67 @@ import * as Lab from "./Lab.ts";
 
 class WorkerNotReady extends Schema.TaggedError<WorkerNotReady>()("WorkerNotReady", {}) {}
 
+const workerEngine = Effect.gen(function* () {
+  const installation = `storage-qa-${yield* Ids.make("op")}`;
+  return yield* Layer.build(
+    WorkerRunner.layer.pipe(
+      Layer.provideMerge(
+        Lab.engineIn(installation, `/srv/alloco/lab/${installation}`).pipe(
+          Layer.provide(KnownSecrets.layerNone),
+        ),
+      ),
+      Layer.provide(Lab.logged),
+    ),
+  );
+});
+
 layer(Lab.platform, { excludeTestServices: true })("Worker restart qualification", (it) => {
+  it.effect(
+    "refuses a second file change when the task disappeared before the exit was recorded",
+    () =>
+      Effect.gen(function* () {
+        const tools = yield* Lab.toolsImage;
+        const engine = yield* workerEngine;
+        const fs = yield* FileSystem.FileSystem;
+        const volume = yield* Lab.scratch("one-change-");
+        yield* fs.chown(volume, 1000, 1000);
+        const request: WorkerRequest = {
+          operationId: yield* Ids.make("op"),
+          stepIdx: 0,
+          kind: "file-helper",
+          image: tools,
+          command: ["sh", "-ec", "echo once >> /v/effects"],
+          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+          mounts: [{ type: "folder", source: volume, target: "/v" }],
+        };
+        yield* Effect.gen(function* () {
+          const runner = yield* WorkerRunner.WorkerRunner;
+          const recorded = yield* Deferred.make<WorkerRunner.WorkerCheckpoint>();
+          const lost = yield* runner
+            .run(request, {
+              beforeStart: Effect.fnUntraced(function* (containerId, deadlineAt) {
+                const phase = yield* runner.inspectPhase(containerId).pipe(Effect.orDie);
+                assert.strictEqual(phase, "created");
+                yield* Deferred.succeed(recorded, { phase: "started", containerId, deadlineAt });
+              }),
+              onExited: () => WorkerNotReady.make({}),
+            })
+            .pipe(Effect.flip);
+          assert.strictEqual(lost._tag, "WorkerNotReady");
+          const saved = yield* Deferred.await(recorded);
+          yield* Lab.ctr(["tasks", "rm", saved.containerId]);
+          const refused = yield* Effect.flip(runner.resume(request, saved));
+          assert.strictEqual(refused._tag, "WorkerVanished");
+          const effects = yield* fs.readFileString(`${volume}/effects`);
+          assert.strictEqual(effects, "once\n");
+        }).pipe(Effect.ensuring(Effect.orDie(Lab.teardown())), Effect.provideContext(engine));
+      }),
+  );
+
   it.effect("kills an overdue TERM-ignoring worker on boot and records one truthful timeout", () =>
     Effect.gen(function* () {
       const tools = yield* Lab.toolsImage;
-      const installation = `storage-qa-${yield* Ids.make("op")}`;
-      const engine = yield* Layer.build(
-        WorkerRunner.layer.pipe(
-          Layer.provideMerge(
-            Lab.engineIn(installation, `/srv/alloco/lab/${installation}`).pipe(
-              Layer.provide(KnownSecrets.layerNone),
-            ),
-          ),
-          Layer.provide(Lab.logged),
-        ),
-      );
+      const engine = yield* workerEngine;
       const live = yield* Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const volume = yield* Lab.scratch("overdue-worker-");
