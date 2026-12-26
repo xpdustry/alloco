@@ -223,9 +223,7 @@ const BackupRow = <M>(h: Html.H<M>, backup: Backup, options: TableOptions<M>) =>
           props: { what: "Volume name", text: backup.volume.name, long: "unfold" },
         }),
         backup.saveUnconfirmed
-          ? h.span
-              .class("mt-0.5 block text-2xs text-warning")
-              .children("The server did not confirm that it saved")
+          ? h.span.class("mt-0.5 block text-2xs text-warning").children("Save not confirmed")
           : null,
       ),
       h.td
