@@ -376,6 +376,10 @@
       ::-webkit-scrollbar-corner {
         background: transparent;
       }
+      /* The page's thumb, inside its 4px border, stops where the frame's corners start to round. */
+      :where([data-shell="desktop"]) [data-slot="scroll-area-viewport"]::-webkit-scrollbar-track {
+        margin-block: calc(var(--radius-xl) - 4px);
+      }
     }
     @supports not selector(::-webkit-scrollbar) {
       * {
@@ -383,6 +387,10 @@
       }
       html {
         scrollbar-color: var(--scroll-thumb) transparent;
+      }
+      /* Firefox cannot inset a scrollbar's track, so the page's scroller ends above the frame's corners. */
+      :where([data-shell="desktop"]) [data-slot="scroll-area-viewport"] {
+        margin-bottom: var(--radius-xl);
       }
     }
   }
