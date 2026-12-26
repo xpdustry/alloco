@@ -861,8 +861,11 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         }));
       }),
     ),
-    removeImage: Effect.fn("FakeEngine.removeImage")(function* (ref) {
+    removeImage: Effect.fn("FakeEngine.removeImage")(function* (ref, expectedDigest) {
       const found = yield* image("remove image", ref);
+      if (expectedDigest !== undefined && expectedDigest !== found.id) {
+        return yield* notFound("remove image", "image", ref);
+      }
       const names = Array.from(images).filter(([, each]) => each.id === found.id);
       if (images.has(ref) && names.length > 1) {
         images.delete(ref);

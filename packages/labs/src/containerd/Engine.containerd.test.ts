@@ -578,7 +578,7 @@ rm /big; echo after > /small && cat /small`,
     ),
   );
 
-  it.effect("ends a container whose start was not recorded, or adopts it on the next start", () =>
+  it.effect("adopts an unrecorded start and waits for an outstanding probe to leave", () =>
     withFaults(
       Effect.fnUntraced(function* (faults) {
         const engine = yield* Engine;
@@ -586,13 +586,12 @@ rm /big; echo after > /small && cat /small`,
         const id = yield* create(serverSpec("sleep 60", { image: ref }));
         faults.set(Containers.Update.path, "refused");
         yield* refuses(engine.startContainer(id), "EngineError");
-        yield* yields(stateFields(id), { status: "created", running: false, isDated: false });
-
-        faults.set(Tasks.Kill.path, "refused");
-        yield* refuses(engine.startContainer(id), "EngineError");
         faults.clear();
+        yield* sh(`ctr -n alloco tasks exec -d --exec-id alloco-health ${id} sleep 60`);
         yield* engine.startContainer(id);
         yield* yields(stateFields(id), { status: "running", running: true, isDated: true });
+        yield* eventually(stateOf(id), ({ health }) => health === "unhealthy");
+        yield* sh(`ctr -n alloco tasks kill --exec-id alloco-health -s SIGKILL ${id}`);
         yield* eventually(stateOf(id), ({ health }) => health === "healthy");
       }),
     ),
@@ -678,8 +677,9 @@ rm /big; echo after > /small && cat /small`,
         );
         const id = yield* create(serverSpec("sleep 60"));
         faults.clear();
-        yield* engine.startContainer(id);
         faults.set(Tasks.Start.path, "answer lost");
+        yield* engine.startContainer(id);
+        yield* yields(stateFields(id), { status: "running", running: true, isDated: true });
         yield* refuses(Effect.scoped(engine.exec(id, { cmd: ["sleep", "4321"] })), "EngineError");
         yield* yields(sh("pgrep -fx 'sleep 4321' || true"), "");
         yield* yields(sh(`ls ${FAULTY.stateDir}/io/${id}`), "stderr\nstdin\nstdout");

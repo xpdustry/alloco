@@ -11,7 +11,6 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -66,11 +65,10 @@ import {
 import * as Restarts from "./ContainerdRestarts.ts";
 import * as Volumes from "./ContainerdVolumes.ts";
 import {
-  abandoning,
-  discard,
   exitOf,
   type Process,
   processOf,
+  startTask,
   UNKNOWN_EXIT,
   untilTaskIsFree,
 } from "./ContainerdWaits.ts";
@@ -801,7 +799,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const plan = Healthcheck.planOf(created.healthcheck);
     if (plan === null) return Effect.void;
     const run = Effect.flatMap(commandOf("check health", found, { cmd: plan.command }), (process) =>
-      execs.run("check health", id, process),
+      execs.run("check health", id, process, "health"),
     );
     return Effect.asVoid(probes.watch({ id, pid, plan, run }, options));
   };
@@ -931,23 +929,25 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
             }
             yield* free(operation, id, before, deleteTask(operation, id));
             yield* prepareStart(operation, found);
-            const abandon = Effect.andThen(
-              discard(connection, { container_id: id }, ask),
-              Effect.ignore(networks.disconnect(operation, id)),
+            const { pid } = yield* createTask(operation, found);
+            yield* connect(operation, found, pid).pipe(
+              Effect.onError(() =>
+                Effect.ignore(
+                  Effect.gen(function* () {
+                    const task = yield* taskOf(operation, id);
+                    if (task?.status !== TaskStatus.created || task.pid !== pid) return;
+                    yield* connection.call(Tasks.Delete, { container_id: id }, ask);
+                    yield* networks.disconnect(operation, id);
+                  }),
+                ),
+              ),
             );
-            yield* Effect.acquireUseRelease(
-              abandoning(createTask(operation, found), abandon),
-              Effect.fnUntraced(function* ({ pid }) {
-                yield* connect(operation, found, pid);
-                const at = yield* timeNow;
-                yield* connection.call(Tasks.Start, { container_id: id }, ask);
-                yield* recordStart(operation, id, { at, pid });
-                yield* keepRunning(operation, found);
-                yield* watchHealth(found, pid);
-                yield* watchEnd(found);
-              }),
-              (_, exit) => (Exit.isSuccess(exit) ? Effect.void : abandon),
-            );
+            const at = yield* timeNow;
+            yield* startTask(connection, id, pid, ask);
+            yield* recordStart(operation, id, { at, pid });
+            yield* keepRunning(operation, found);
+            yield* watchHealth(found, pid);
+            yield* watchEnd(found);
           }),
         ),
       );

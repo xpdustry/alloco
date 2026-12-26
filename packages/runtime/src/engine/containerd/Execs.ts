@@ -38,46 +38,53 @@ export const make = (dependencies: {
    * Closing the caller's scope leaves the command running: its output is then read and dropped,
    * since a full pipe would stop it.
    */
-  const run = Effect.fnUntraced(function* (operation: string, id: string, process: Process) {
-    const exec_id = Crypto.randomHex(16);
+  const run = Effect.fnUntraced(function* (
+    operation: string,
+    id: string,
+    process: Process,
+    probe?: "health",
+  ) {
+    const ioId = Crypto.randomHex(16);
+    // The shim reserves an exec ID atomically, even across a restart of alloco.
+    const exec_id = probe === "health" ? "alloco-health" : ioId;
     const key = { container_id: id, exec_id };
     const ask: Grpc.Ask = { operation, target: { kind: "container", id } };
     const resources = yield* Scope.fork(owner);
+    const close = Scope.close(resources, Exit.void);
     const forget = Effect.andThen(
       Effect.ignore(connection.call(Tasks.DeleteProcess, key, ask)),
-      Scope.close(resources, Exit.void),
+      close,
     );
-    const abandon = Effect.andThen(
-      discard(connection, key, ask),
-      Scope.close(resources, Exit.void),
-    );
-    const start = Effect.gen(function* () {
+    // DeleteProcess refuses a running exec. A failed reservation never authorizes a kill.
+    const abandon =
+      probe === "health" ? forget : Effect.andThen(discard(connection, key, ask), close);
+    const reserve = Effect.gen(function* () {
       const { paths, output } = yield* Scope.provide(
-        consoles.command(operation, id, exec_id),
+        consoles.command(operation, id, ioId),
         resources,
       );
       const spec = yield* Records.process.pack(operation, process);
       yield* connection.call(Tasks.Exec, { ...key, ...paths, spec }, ask);
-      const { pid } = yield* connection.call(Tasks.Start, key, ask);
-      return { output, pid };
+      return output;
     });
 
     const exited = yield* Deferred.make<number, EngineFailure>();
     const released = yield* Deferred.make<void>();
     const begin = Effect.gen(function* () {
-      const begun = yield* Effect.onError(start, () => abandon);
+      const output = yield* Effect.onError(reserve, () => (probe === "health" ? forget : close));
+      const { pid } = yield* Effect.onError(connection.call(Tasks.Start, key, ask), () => abandon);
       yield* exitOf(connection, key, ask).pipe(
         Effect.exit,
         Effect.flatMap((exit) => Deferred.done(exited, exit)),
         Background.forkIn(owner),
       );
-      const unread = Effect.ignore(Bounded.drain(begun.output));
+      const unread = Effect.ignore(Bounded.drain(output));
       yield* Deferred.await(released).pipe(
         Effect.andThen(Attached.alongside(unread)(Deferred.await(exited))),
         Effect.matchEffect({ onSuccess: () => forget, onFailure: () => abandon }),
         Background.forkIn(owner),
       );
-      return begun;
+      return { output, pid };
     });
     const { output, pid } = yield* Effect.acquireRelease(begin, () =>
       Deferred.succeed(released, undefined),

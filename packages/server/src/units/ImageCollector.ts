@@ -227,7 +227,7 @@ const make = Effect.fn("ImageCollector.make")(function* (options: Options) {
       const tagged = ours.length < image.repoTags.length;
       // Remove only alloco's tags; remove by image ID only if no external tags remain.
       for (const ref of [...ours, ...(tagged ? [] : [image.id])]) {
-        yield* engine.removeImage(ref).pipe(
+        yield* engine.removeImage(ref, image.id).pipe(
           Effect.catchTags({
             EngineNotFound: () => Effect.void,
             EngineConflict: () => Effect.void,
