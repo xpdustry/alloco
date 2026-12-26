@@ -116,12 +116,6 @@ export const make = (dependencies: {
         yield* fs.chmod(pathOf(stored), DATA_DIR);
       }
     }).pipe(Effect.mapError(failed(operation)));
-    if (device !== null && !(yield* Effect.mapError(isDirectory(device), failed(operation)))) {
-      return yield* EngineBadRequest.make({
-        operation,
-        detail: `The volume's directory ${device} does not exist.`,
-      });
-    }
     yield* Effect.mapError(file.write(fs, recordOf(name), stored), failed(operation));
     return viewOf(stored);
   });

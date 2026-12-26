@@ -110,7 +110,7 @@ export const preparedMounts = (engine: EngineShape, inputs: ContainerSpec.SpecIn
       VolumeLost: (lost) =>
         Conflict.make({
           code: "unit_not_startable",
-          detail: `${lost.message}: restore it from a backup or detach it before starting the server.`,
+          detail: `${lost.message}. Put its directory back or detach the volume, then start the server.`,
         }),
     }),
   );

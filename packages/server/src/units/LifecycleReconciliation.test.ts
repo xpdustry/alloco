@@ -218,76 +218,87 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
-  it.effect("records volumes again from their directories only while their hard caps hold", () =>
-    onNode(function* (scene) {
-      const names = ["gone", "copied", "partly", "nested", "vast", "intact", "empty"] as const;
-      const volumes = yield* Effect.forEach(names, (name) => volume(scene, name), {
-        concurrency: 1,
-      });
-      const [gone, copied, partly, nested, vast, intact, empty] = volumes;
-      assert.ok(gone && copied && partly && nested && vast && intact && empty);
-      const engine = yield* Engine;
-      const host = yield* Host;
-      const readDb = yield* ReadDb;
-      const control = yield* FakeHostControl;
-      yield* write(
-        WriteSql.use(
-          (sql) =>
-            sql`UPDATE volume_allocation SET preparation_json = json_set(preparation_json, '$.quota', 'hard')`,
-        ),
-      );
-      const engineVolume = ({ id }: { readonly id: string }) => objectName(engine.installation, id);
-      yield* Effect.forEach(volumes, (each) => engine.removeVolume(engineVolume(each)), {
-        concurrency: 1,
-        discard: true,
-      });
-      yield* control.removeTree(gone.directory);
-      for (const { directory } of [copied, partly, nested, vast, intact]) {
-        yield* control.addFile(`${directory}/world.dat`);
-      }
-      const capped = yield* LostVolumes.findLost(engine, readDb);
-      for (const { directory, cap_bytes: bytesCap, hard_quota_project: projectId } of capped) {
-        if (projectId === null) continue;
-        yield* host.setVolumeQuota(directory, { projectId, bytesCap, inodesCap: 1024 });
-      }
-      const unassigned = { projectId: 0, inherit: false };
-      yield* control.setProjectOf(copied.directory, unassigned);
-      yield* control.setProjectOf(empty.directory, unassigned);
-      yield* control.setUsage(partly.directory, { bytesUsed: 0, inodesUsed: 1 });
-      yield* control.addDirectory(`${nested.directory}/plugins`);
-      yield* control.setProjectOf(`${nested.directory}/plugins`, unassigned);
-      yield* control.setUsage(nested.directory, { bytesUsed: 0, inodesUsed: 3 });
-      yield* control.setUsage(vast.directory, {
-        bytesUsed: 0,
-        inodesUsed: 2,
-        unmeasured: { reason: "entries", path: "" },
-      });
-      yield* control.setUsage(intact.directory, { bytesUsed: 0, inodesUsed: 2 });
+  it.effect(
+    "calls only a volume without a directory lost, and reports the caps it could not verify",
+    () =>
+      onNode(function* (scene) {
+        const names = ["gone", "copied", "partly", "nested", "vast", "intact", "empty"] as const;
+        const volumes = yield* Effect.forEach(names, (name) => volume(scene, name), {
+          concurrency: 1,
+        });
+        const [gone, copied, partly, nested, vast, intact, empty] = volumes;
+        assert.ok(gone && copied && partly && nested && vast && intact && empty);
+        const engine = yield* Engine;
+        const host = yield* Host;
+        const readDb = yield* ReadDb;
+        const control = yield* FakeHostControl;
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume_allocation SET preparation_json = json_set(preparation_json, '$.quota', 'hard')`,
+          ),
+        );
+        const engineVolume = ({ id }: { readonly id: string }) =>
+          objectName(engine.installation, id);
+        yield* Effect.forEach(volumes, (each) => engine.removeVolume(engineVolume(each)), {
+          concurrency: 1,
+          discard: true,
+        });
+        yield* control.removeTree(gone.directory);
+        for (const { directory } of [copied, partly, nested, vast, intact]) {
+          yield* control.addFile(`${directory}/world.dat`);
+        }
+        const capped = yield* LostVolumes.findLost(engine, readDb);
+        for (const { directory, cap_bytes: bytesCap, hard_quota_project: projectId } of capped) {
+          if (projectId === null) continue;
+          yield* host.setVolumeQuota(directory, { projectId, bytesCap, inodesCap: 1024 });
+        }
+        const unassigned = { projectId: 0, inherit: false };
+        yield* control.setProjectOf(copied.directory, unassigned);
+        yield* control.setProjectOf(empty.directory, unassigned);
+        yield* control.setUsage(partly.directory, { bytesUsed: 0, inodesUsed: 1 });
+        yield* control.addDirectory(`${nested.directory}/plugins`);
+        yield* control.setProjectOf(`${nested.directory}/plugins`, unassigned);
+        yield* control.setUsage(nested.directory, { bytesUsed: 0, inodesUsed: 3 });
+        yield* control.setUsage(vast.directory, {
+          bytesUsed: 0,
+          inodesUsed: 2,
+          unmeasured: { reason: "entries", path: "" },
+        });
+        yield* control.setUsage(intact.directory, { bytesUsed: 0, inodesUsed: 2 });
 
-      const stale: EngineShape = {
-        ...engine,
-        createVolume: (spec) =>
-          spec.device === gone.directory
-            ? EngineNotFound.make({ operation: "create volume", kind: "volume", id: spec.name })
-            : engine.createVolume(spec),
-      };
-      yield* LostVolumes.adopt(stale, host, readDb);
-      const lost = yield* LostVolumes.findLost(engine, readDb);
-      assert.sameMembers(
-        Arr.map(lost, ({ id }) => id),
-        [gone.id, copied.id, partly.id, nested.id, vast.id],
-      );
-      const project = yield* host.getVolumeProject(empty.directory);
-      assert.isTrue(project.inherit, "an empty directory joins its project");
+        const vastProject = yield* host.getVolumeProject(vast.directory);
+        yield* host.setVolumeQuota(vast.directory, {
+          projectId: vastProject.projectId,
+          bytesCap: 0,
+          inodesCap: 0,
+        });
 
-      yield* control.setQuotaUnavailable("no project quotas here");
-      yield* LostVolumes.adopt(stale, host, readDb);
-      const left = yield* LostVolumes.findLost(engine, readDb);
-      assert.deepStrictEqual(
-        Arr.map(left, ({ id }) => id),
-        [gone.id],
-      );
-    }),
+        const stale: EngineShape = {
+          ...engine,
+          inspectVolume: (name) =>
+            name === engineVolume(gone)
+              ? EngineNotFound.make({ operation: "inspect volume", kind: "volume", id: name })
+              : engine.inspectVolume(name),
+        };
+        yield* LostVolumes.adopt(stale, host, readDb);
+        const lost = yield* LostVolumes.findLost(stale, readDb);
+        assert.deepStrictEqual(
+          Arr.map(lost, ({ id }) => id),
+          [gone.id],
+        );
+        const project = yield* host.getVolumeProject(empty.directory);
+        assert.isTrue(project.inherit, "an empty directory joins its project");
+        const limits = yield* host.getVolumeQuotaUsage(vast.directory, vastProject.projectId);
+        assert.isAbove(limits.bytesCap, 0, "a volume too large to check has its limit");
+        const escaped = yield* LostVolumes.findEscaped(stale, host, readDb, () =>
+          Effect.succeed(true),
+        );
+        assert.sameMembers(
+          Arr.map(escaped, ({ id }) => id),
+          [copied.id, partly.id, nested.id, vast.id],
+        );
+      }),
   );
 
   it.effect("records every other volume again when one cannot be inspected or is not its own", () =>
@@ -331,12 +342,18 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
   );
 
   it.effect(
-    "gives up on a volume whose inspection or adoption hangs, and stops at an offline engine",
+    "records a volume whose disk hangs, and tries again when a record cannot be made at all",
     () =>
       onNode(function* (scene) {
         const hung = yield* volume(scene, "hung");
         const frozen = yield* volume(scene, "frozen");
         const fine = yield* volume(scene, "fine");
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume_allocation SET preparation_json = json_set(preparation_json, '$.quota', 'hard')`,
+          ),
+        );
         const engine = yield* Engine;
         const host = yield* Host;
         const readDb = yield* ReadDb;
@@ -351,23 +368,41 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           ...engine,
           inspectVolume: (name) =>
             name === engineVolume(hung) ? Effect.never : engine.inspectVolume(name),
-          createVolume: (spec) =>
-            spec.device === frozen.directory ? Effect.never : engine.createVolume(spec),
         };
-        const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, host, readDb));
-        yield* TestClock.adjust("3 minutes");
+        const frozenHost: typeof host = {
+          ...host,
+          getVolumeProject: (directory) =>
+            directory === frozen.directory ? Effect.never : host.getVolumeProject(directory),
+        };
+        const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, frozenHost, readDb));
+        yield* TestClock.adjust("4 minutes");
         yield* Fiber.join(adopting);
         const lost = yield* LostVolumes.findLost(engine, readDb);
-        assert.sameMembers(
+        assert.deepStrictEqual(
           Arr.map(lost, ({ id }) => id),
-          [hung.id, frozen.id],
+          [hung.id],
+          "an engine that hangs on a volume has its record, which the fake does not",
         );
+        const checkingCaps = yield* Effect.forkChild(
+          LostVolumes.findEscaped(engine, frozenHost, readDb, () => Effect.succeed(true)),
+        );
+        yield* TestClock.adjust("3 minutes");
+        const [silent] = yield* Fiber.join(checkingCaps);
+        assert.strictEqual(silent?.id, frozen.id);
+        assert.isTrue(silent?.unapplied, "it is checked again");
         const checking = yield* Effect.forkChild(
           Effect.flip(LostVolumes.findLost(stalled, readDb)),
         );
         yield* TestClock.adjust("2 minutes");
         assert.strictEqual((yield* Fiber.join(checking))._tag, "TimeoutError");
         yield* engine.removeVolume(engineVolume(fine));
+        const full: EngineShape = {
+          ...engine,
+          createVolume: () =>
+            EngineError.make({ operation: "create volume", detail: "no space left" }),
+        };
+        const failed = yield* Effect.flip(LostVolumes.adopt(full, host, readDb));
+        assert.strictEqual(failed._tag, "EngineError", "the recovery is tried again");
         yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
         const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
         assert.strictEqual(offline._tag, "EngineOffline");
