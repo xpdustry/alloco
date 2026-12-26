@@ -23,15 +23,22 @@ const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
  * Returns a boot refusal reason when an update is in progress and this container's ticket does not
  * match the active stage (`running` allows only the candidate, `rolling_back` allows none,
  * `awaiting_previous` allows only the previous node). `resume` is the command that finishes it.
+ * Once rolled back, the release that failed stays refused: containerd may still start it again.
  */
 export const refusal = (
   record: UpdateRecord.UpdateRecord | undefined,
   ticket: string | undefined,
   resume = "alloco update resume",
 ): string | undefined => {
-  if (record === undefined || UpdateRecord.isFinal(record.stage)) return undefined;
+  if (record === undefined) return undefined;
   const finish = `Finish it on the host: \`${resume}\``;
   switch (record.stage) {
+    case "done":
+      return undefined;
+    case "rolled_back":
+      return ticket === UpdateRecord.ticketOf(record.updateId, "candidate")
+        ? `update ${record.updateId} to ${record.to.version} was rolled back; this container is the release that failed. Update again to try it once more.`
+        : undefined;
     case "rolling_back":
       return `update ${record.updateId} is rolling back and restoring the store. ${finish}`;
     case "awaiting_previous":

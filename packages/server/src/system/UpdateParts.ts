@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -44,16 +45,15 @@ export const failedAs =
 export const refuse = (step: string, detail: string) =>
   Effect.fail(UpdateStepFailed.make({ step, detail }));
 
-export const OLD_NAME = "alloco-old";
-/** Stopped failed candidate retained for log inspection until the next update begins. */
-export const FAILED_NAME = "alloco-failed";
+/** Beside the logs of the nodes: the output of the last release that failed, whose container is gone. */
+export const FAILED_LOG = "alloco-failed.log";
 /** Container label carrying the update ticket so reruns identify updater-owned containers. */
 export const UPDATE_LABEL = "alloco.update";
 export const DATABASE = "alloco.db";
 export const LAUNCH_FILE = "launch.json";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const PROBE_TIMEOUT = Duration.seconds(5);
-const STOPPED_POLLS = 60;
+const REMOVE_TRIES = 10;
 
 export interface Timing {
   readonly pollEvery: Duration.Duration;
@@ -67,28 +67,21 @@ export const holdUpdaterLock = (dataDir: string) =>
 export const baseUrlOf = (settings: LaunchSettings) =>
   `http://127.0.0.1:${settings.env["ALLOCO_PORT"] ?? "4180"}`;
 
-const awaitStopped = Effect.fn("UpdateParts.awaitStopped")(function* (
+/**
+ * Ends the container for good. containerd may be starting it again from labels it read earlier, and
+ * then writes those back, which undoes a stop or a rename. Nothing brings back an ID.
+ */
+export const removeContainer = Effect.fn("UpdateParts.removeContainer")(function* (
   id: ContainerId,
   timing: Timing,
 ) {
   const containers = yield* SelfContainers;
-  for (let poll = 0; poll < STOPPED_POLLS; poll++) {
-    const found = yield* containers.inspect(id);
-    if (Option.isNone(found) || !found.value.running) return;
-    yield* Effect.sleep(timing.pollEvery);
-  }
-  return yield* refuse("stop", `container ${id} still runs after it was stopped`);
-});
-
-/** Stops the container for good: nothing restarts it, not even a reboot. */
-export const parkContainer = Effect.fn("UpdateParts.parkContainer")(function* (
-  container: SelfContainer,
-  timing: Timing,
-) {
-  const containers = yield* SelfContainers;
-  yield* containers.setRestartPolicy(container.id, "no");
-  yield* containers.stop(container.id, { timeoutSeconds: timing.stopTimeoutSeconds });
-  yield* awaitStopped(container.id, timing);
+  yield* containers.stop(id, { timeoutSeconds: timing.stopTimeoutSeconds }).pipe(
+    Effect.andThen(containers.remove(id)),
+    Effect.catchTags({ EngineNotFound: () => Effect.void }),
+    // One that started in between cannot be removed: it is stopped again first.
+    Bounded.retry({ times: REMOVE_TRIES, schedule: Schedule.spaced(timing.pollEvery) }),
+  );
 });
 
 export const copyDurably = Effect.fn("UpdateParts.copyDurably")(function* (

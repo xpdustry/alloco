@@ -46,6 +46,7 @@ interface Shape {
       /** Defaults to what a start under its policy leaves. */
       readonly watched?: boolean;
       readonly mounts?: SelfContainer["mounts"];
+      readonly logPath?: string;
     },
   ) => void;
   readonly addImage: (ref: string, image: FakeImage) => void;
@@ -62,7 +63,9 @@ interface Shape {
   readonly all: () => ReadonlyArray<FakeSelfContainer>;
   readonly byName: (name: string) => FakeSelfContainer | undefined;
   readonly onStart: (hook: (container: FakeSelfContainer) => Effect.Effect<void>) => void;
-  readonly onCall: (hook: (operation: keyof SelfContainersShape) => Effect.Effect<void>) => void;
+  readonly onCall: (
+    hook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure>,
+  ) => void;
   readonly calls: () => ReadonlyArray<string>;
 }
 
@@ -81,7 +84,8 @@ const make = Effect.sync(() => {
   const imageOf = (image: FakeImage): ImageFound => ({ ...image, labels: image.labels ?? {} });
   const log: Array<string> = [];
   let startHook: (container: FakeSelfContainer) => Effect.Effect<void> = () => Effect.void;
-  let callHook: (operation: keyof SelfContainersShape) => Effect.Effect<void> = () => Effect.void;
+  let callHook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure> = () =>
+    Effect.void;
   const hooked = <A>(
     operation: keyof SelfContainersShape,
     effect: Effect.Effect<A, EngineFailure>,
@@ -305,7 +309,7 @@ const make = Effect.sync(() => {
         restarting: container.restarting ?? false,
         watched: container.watched ?? (container.running && container.restartPolicy === "always"),
         mounts: container.mounts ?? [],
-        logPath: `/srv/alloco/logs/node/${container.id}.log`,
+        logPath: container.logPath ?? `/srv/alloco/logs/node/${container.id}.log`,
       });
     },
     addImage: (ref, image) => {
