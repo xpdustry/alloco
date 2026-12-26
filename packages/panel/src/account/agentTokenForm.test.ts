@@ -6,6 +6,7 @@ import {
   editedOn,
   EverywhereRole,
   grantsOfForm,
+  isRegranted,
   reachOf,
   shownDraftsOf,
   startOf,
@@ -14,6 +15,7 @@ import {
   type TokenForm,
   TokenRequest,
   toScopes,
+  wholeCheckOf,
   withEverywhereRole,
   withoutScope,
   withScope,
@@ -195,6 +197,10 @@ const chosenBy = (step: Step): Iterable<Permission> => {
   return step.do === "toggle" ? Permissions.closed([step.permission]) : [];
 };
 
+/** The scope a step chooses for, or `null` when it chooses for every scope. */
+const scopeOf = (step: Step) =>
+  step.do === "scopeRole" || step.do === "toggle" ? step.scope : null;
+
 const checkSteps = (start: TokenForm, taken: ReadonlyArray<Step>) => {
   let form = start;
   for (const step of taken) {
@@ -203,13 +209,17 @@ const checkSteps = (start: TokenForm, taken: ReadonlyArray<Step>) => {
     form = take(form, step);
     const chosen = new Set(chosenBy(step));
     const anywhere = new Set([...carried, ...[...before.values()].flatMap((held) => [...held])]);
+    const only = scopeOf(step);
     for (const [at, held] of reachedBy(form)) {
       const had = before.get(at) ?? anywhere;
-      const more = [...held].filter((id) => !had.has(id) && !chosen.has(id));
+      const picked = only === null || only === at;
+      const more = [...held].filter((id) => !had.has(id) && !(picked && chosen.has(id)));
       assert.deepStrictEqual(more, [], `${step.do} widened ${at}`);
     }
     if (form.access._tag !== "Scopes") continue;
     const saved = reachedBy(form);
+    const listed = form.access.drafts.map((draft) => draft.scope);
+    assert.includeMembers(listed, [...saved.keys()], `${step.do} saves a scope that is not shown`);
     for (const shown of shownDraftsOf(form.access.drafts, directory)) {
       if (shown.role !== null && shown.rolePermissions === undefined) continue;
       assert.sameMembers(
@@ -237,6 +247,44 @@ describe("token form", () => {
       }),
       { numRuns: 1500 },
     );
+  });
+
+  it("gives a scope that comes back only what is chosen on it", () => {
+    const owner = Ids.RoleId.make(OWNER_ROLE_ID);
+    const onWeb = { scope: web, roleId: owner };
+    const without = withoutScope(editing([{ scope: acme, roleId: owner }, onWeb]), acme);
+    assert.deepStrictEqual(grantsOfForm(without, directory, giving), [onWeb]);
+    const added = editedOn(withScopeAdded(without, acme), directory, acme, (shown) =>
+      refilledWith(shown, owner),
+    );
+    assert.deepStrictEqual(grantsOfForm(added, directory, giving), [
+      onWeb,
+      { scope: acme, roleId: owner },
+    ]);
+    const moved = withScope(without, giving, web, acme);
+    assert.deepStrictEqual(grantsOfForm(moved, directory, giving), [
+      { scope: acme, roleId: owner },
+    ]);
+  });
+
+  it("saves an edit's access whenever it changed, and asks about just that", () => {
+    const owner = { scope: acme, roleId: Ids.RoleId.make(OWNER_ROLE_ID) };
+    const onWeb = { ...owner, scope: web };
+    const token = testToken({ grants: [owner, onWeb] });
+    const request = TokenRequest.Edit({ token });
+    const form = editing(token.grants);
+    for (const [edited, regranted] of [
+      [form, false],
+      [{ ...form, name: "renamed" }, false],
+      [{ ...withoutScope(form, web), name: "renamed" }, true],
+    ] as const) {
+      const grants = grantsOfForm(edited, directory, giving);
+      assert.strictEqual(isRegranted(edited, grants), regranted);
+      assert.deepStrictEqual(wholeCheckOf(request, edited, grants), {
+        action: "token.update",
+        targets: { resource: token.id, ...(regranted ? { grants: [owner] } : {}) },
+      });
+    }
   });
 
   it("keeps a scope as it is when it is picked again", () => {
