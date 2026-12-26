@@ -154,8 +154,10 @@ export const Menu = Html.component({
             menu
               .popup(
                 h.div.class(
-                  "z-50 no-scrollbar max-h-(--available-height) w-auto max-w-[min(18rem,var(--available-width))] min-w-44 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-left text-popover-foreground shadow-md ring-1 ring-foreground/10 transition-none duration-(--duration-pop) outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-closed:fill-mode-forwards",
-                  h.props.popup,
+                  cn(
+                    "z-50 no-scrollbar max-h-(--available-height) w-auto max-w-[min(18rem,var(--available-width))] min-w-44 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-left text-popover-foreground shadow-md ring-1 ring-foreground/10 transition-none duration-(--duration-pop) outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none! data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards data-closed:zoom-out-95",
+                    h.props.popup,
+                  ),
                 ),
               )
               .attr("data-slot", "dropdown-menu-content")
