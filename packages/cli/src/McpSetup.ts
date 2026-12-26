@@ -6,7 +6,8 @@
  */
 import * as NodeOS from "node:os";
 
-import { Pairings } from "@alloco/contract";
+import { ClientProblems, Pairings, Refusals } from "@alloco/contract";
+import * as Loops from "@alloco/core/fibers/Loops.ts";
 import { Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -80,25 +81,40 @@ const http = Effect.fn("McpSetup.http")(function* (origin: string) {
   }
 });
 
-/** Waits until the person decided; a pairing the node no longer knows has expired. */
-const decision = (api: Client.V1, pollKey: string) =>
-  Calls.watched(
-    api.auth
-      .claimPairing({ payload: { pollKey } })
-      .pipe(Effect.catchTags({ NotFound: () => Effect.succeed({ status: "expired" } as const) })),
-    {
-      settled: (outcome) => outcome.status !== "pending",
-      waitingFor: () => "Waiting for approval…",
-      keepsGoing: "nothing was stored",
-      followUp: AGAIN,
-      unknown: "whether it was approved is unknown, and nothing was stored",
-      timedOut: () => ({
-        code: EXIT.waitTimedOut,
-        wire: { title: "wait timed out" },
-        lines: ["error: stopped waiting for approval; nothing was stored", `  ${AGAIN}`],
-      }),
-    },
+/**
+ * Waits until the person decided. The node forgets a pairing that expired, and one whose token it
+ * gave out: after a lost answer, no one can tell which.
+ */
+const decision = Effect.fn("McpSetup.decision")(function* (api: Client.V1, pollKey: string) {
+  const interval = yield* Calls.PollInterval;
+  const patience = yield* Calls.PollPatience;
+  let lost = false;
+  const claim = api.auth.claimPairing({ payload: { pollKey } }).pipe(
+    Effect.catchTags({
+      NotFound: () => Effect.succeed({ status: lost ? "unknown" : "expired" } as const),
+    }),
+    Loops.retry({
+      while: (error) =>
+        Effect.map(Refusals.read(error), ({ _tag }) => {
+          lost ||= _tag === "unanswered";
+          return _tag === "unanswered";
+        }),
+      schedule: ClientProblems.backoff(interval, patience),
+    }),
   );
+  return yield* Calls.watched(claim, {
+    settled: (outcome) => outcome.status !== "pending",
+    waitingFor: () => "Waiting for approval…",
+    keepsGoing: "nothing was stored",
+    followUp: AGAIN,
+    unknown: "whether it was approved is unknown, and nothing was stored",
+    timedOut: () => ({
+      code: EXIT.waitTimedOut,
+      wire: { title: "wait timed out" },
+      lines: ["error: stopped waiting for approval; nothing was stored", `  ${AGAIN}`],
+    }),
+  });
+});
 
 export const setup = Command.make(
   "setup",
@@ -130,10 +146,10 @@ export const setup = Command.make(
     yield* Credentials.prepare;
     const stored = yield* Credentials.read;
     const api = yield* Client.make({ server, credential: Option.none() });
-    const started = yield* Calls.call(
-      api.auth.startPairing({ payload: { name: Option.getOrElse(name, defaultName) } }),
-      { 429: "too many setups wait for approval; finish one or let it expire" },
-    );
+    const suggested = Option.getOrElse(name, defaultName);
+    const started = yield* Calls.call(api.auth.startPairing({ payload: { name: suggested } }), {
+      429: "too many setups wait for approval; finish one or let it expire",
+    });
     // On stderr, so that stdout stays one answer under --json.
     yield* Render.err(`Open  ${server.origin}${Pairings.PAIRING_PATH}`);
     yield* Render.err(`Enter ${started.code}`);
@@ -142,6 +158,16 @@ export const setup = Command.make(
       yield* Render.err(`Approving replaces the login stored here for ${stored.value.server}.`);
     }
     const outcome = yield* decision(api, started.pollKey);
+    if (outcome.status === "unknown") {
+      return yield* Calls.refuseWith({
+        code: EXIT.waitTimedOut,
+        wire: { title: "sent, end unknown", name: suggested },
+        lines: [
+          "error: an answer of the node was lost, so the token may have been created; nothing was stored",
+          `  revoke ${suggested} under Account → Agent tokens in the panel if it is listed, then ${AGAIN}`,
+        ],
+      });
+    }
     if (outcome.status !== "approved") {
       const title = outcome.status === "denied" ? "The request was denied." : "The code expired.";
       return yield* Calls.refuseWith({

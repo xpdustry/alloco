@@ -33,8 +33,6 @@ export interface EngineInfo {
   readonly forwardingRefused: ReadonlyArray<"IPv4" | "IPv6">;
   readonly ncpu: number;
   readonly memTotalBytes: number;
-  /** When the host booted (ISO 8601). Containers outlive a restart of containerd, but no reboot. */
-  readonly bootedAt: string;
 }
 
 export interface EngineEvent {
@@ -72,7 +70,10 @@ export interface ContainerInspect {
     readonly oomKilled: boolean;
     readonly exitCode: number;
     readonly startedAt: string | null;
+    /** `null` while it runs, and when the engine no longer knows how it ended. */
     readonly finishedAt: string | null;
+    /** The host rebooted since it started, so nothing knows how it ended. */
+    readonly rebooted: boolean;
     readonly pid: number;
     /** `starting`, `healthy` or `unhealthy`; `null` for an image without a `HEALTHCHECK`. */
     readonly health: string | null;
@@ -365,6 +366,7 @@ export interface EngineShape {
   readonly listNetworks: (labels?: Labels) => Call<ReadonlyArray<NetworkInspect>>;
   readonly removeNetwork: (id: NetworkId) => Call<void>;
 
+  /** Never looks at `device`: `inspectVolume` answers `EngineNotFound` for as long as it is missing. */
   readonly createVolume: (spec: VolumeCreateSpec) => Call<VolumeInspect>;
   readonly inspectVolume: (name: string) => Call<VolumeInspect>;
   readonly listVolumes: (labels?: Labels) => Call<ReadonlyArray<VolumeInspect>>;
@@ -379,7 +381,7 @@ export interface EngineShape {
     ref: string,
     archive: Stream.Stream<Uint8Array, E>,
   ) => Effect.Effect<ImageInspect, EngineFailure | E>;
-  readonly removeImage: (ref: string) => Call<void>;
+  readonly removeImage: (ref: string, expectedDigest?: string) => Call<void>;
   readonly listImageTags: (repository: string) => Call<ReadonlyArray<string>>;
   readonly listImages: Call<ReadonlyArray<ImageSummary>>;
 
@@ -388,7 +390,7 @@ export interface EngineShape {
   readonly listContainers: (labels?: Labels) => Call<ReadonlyArray<ContainerSummary>>;
   /** Lists live containers and those whose state cannot be read across all installations (unfiltered) to detect external volume mounts. */
   readonly listLiveMounters: Call<ReadonlyArray<LiveMounter>>;
-  readonly startContainer: (id: ContainerId) => Call<void>;
+  readonly startContainer: (id: ContainerId, caller?: "worker") => Call<void>;
   readonly stopContainer: (
     id: ContainerId,
     options?: { readonly timeoutSeconds?: number },

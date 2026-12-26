@@ -65,13 +65,20 @@ export const make = (dependencies: {
       JsonFile.orWhenMissing(false),
     );
 
-  /** Also `None` when the directory is gone, so that an empty one is never taken for the volume. */
+  /**
+   * Also `None` when the directory is gone. That drops the record, so that a directory made in its
+   * place is not taken for the volume until alloco has checked it and records it again.
+   */
   const read = Effect.fnUntraced(function* (operation: string, name: string) {
     if (!NAME.test(name)) return Option.none<Stored>();
     const stored = yield* Effect.mapError(file.read(fs, recordOf(name)), failed(operation));
     if (Option.isNone(stored)) return stored;
     const isThere = yield* Effect.mapError(isDirectory(pathOf(stored.value)), failed(operation));
-    return isThere ? stored : Option.none<Stored>();
+    if (isThere) return stored;
+    if (stored.value.device !== null) {
+      yield* Effect.mapError(fs.remove(recordOf(name), { force: true }), failed(operation));
+    }
+    return Option.none<Stored>();
   });
 
   const find = Effect.fnUntraced(function* (operation: string, name: string) {
@@ -116,12 +123,6 @@ export const make = (dependencies: {
         yield* fs.chmod(pathOf(stored), DATA_DIR);
       }
     }).pipe(Effect.mapError(failed(operation)));
-    if (device !== null && !(yield* Effect.mapError(isDirectory(device), failed(operation)))) {
-      return yield* EngineBadRequest.make({
-        operation,
-        detail: `The volume's directory ${device} does not exist.`,
-      });
-    }
     yield* Effect.mapError(file.write(fs, recordOf(name), stored), failed(operation));
     return viewOf(stored);
   });

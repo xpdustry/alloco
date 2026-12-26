@@ -81,12 +81,15 @@ const unreadable = (what: string): Problem => ({
   fix: "check free space and permissions on the data directory, then run `alloco recover doctor` again",
 });
 
+const reportsDamage = (error: unknown) => {
+  const code = SqlError.isSqlError(error) ? primaryResultCode(error.reason.cause) : undefined;
+  return code === 11 || code === 26; // SQLITE_CORRUPT or SQLITE_NOTADB
+};
+
 const inspect = Effect.fn("Preflight.inspect")(function* (filename: string, depth: Depth) {
   const failed = (error: unknown): Inspection | Problem => {
     const message = innermostMessage(error) ?? "no reason given";
-    const code = SqlError.isSqlError(error) ? primaryResultCode(error.reason.cause) : undefined;
-    // SQLITE_CORRUPT and SQLITE_NOTADB are the two errors that identify damage.
-    if (code !== 11 && code !== 26) {
+    if (!reportsDamage(error)) {
       return unreadable(`SQLite could not check the database: ${message}`);
     }
     return { integrity: [message], schemaVersion: 0, installationId: null, keyFingerprint: null };
@@ -198,7 +201,9 @@ export const vet = Effect.fn("Preflight.vet")(function* (options: {
 }) {
   const partial = yield* checkHeader(options.file, false).pipe(
     Effect.catch((error) =>
-      Effect.succeedSome(unreadable(innermostMessage(error) ?? error.message)),
+      reportsDamage(error)
+        ? Effect.succeedNone
+        : Effect.succeedSome(unreadable(innermostMessage(error) ?? error.message)),
     ),
   );
   if (Option.isSome(partial)) return { inspection: null, problems: [partial.value] };

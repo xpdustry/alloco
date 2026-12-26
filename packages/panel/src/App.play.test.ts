@@ -168,6 +168,34 @@ layer(PanelTest, { buildPerTest: true })("App", (it) => {
     }),
   );
 
+  it.effect("says why it cannot tell who it shows after a view, and asks again by itself", () =>
+    Effect.gen(function* () {
+      const { node, play } = yield* open;
+      const viewing = `{"by":{"id":"per_3rjwbb","username":"ada"},"until":"1970-01-01T01:00:00Z"}`;
+      const grace = yield* meAs("per_9kzmcc", "grace");
+      const asGrace = {
+        ...grace,
+        body: grace.body.replace(`"viewing":null`, `"viewing":${viewing}`),
+      };
+      yield* node.answer(ME, Effect.succeed(asGrace));
+      yield* node.answer("DELETE /v1/me/view", () =>
+        Effect.as(node.answer(ME, Effect.succeed(refusal(503, "The node is starting"))), {
+          status: 204,
+          body: "",
+        }),
+      );
+      yield* seconds(1);
+      yield* node.cutEvents;
+      yield* seconds(3);
+      yield* play.click(HtmlLocator.role("button", { name: "Exit" }));
+      yield* seconds(1);
+      yield* play.expect(Locator.text(/temporarily unreachable/u)).toHaveCount(1);
+      yield* node.answer(ME, ada);
+      yield* seconds(3);
+      yield* play.expect(account("ada")).toHaveCount(1);
+    }),
+  );
+
   it.effect("keeps nothing of the person before when the session becomes someone else's", () =>
     Effect.gen(function* () {
       const { node, play } = yield* open;

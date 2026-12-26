@@ -93,6 +93,17 @@ const json = (body: unknown): Answer => ({ status: 200, json: body });
 const PENDING = json({ status: "pending" });
 
 describe("alloco mcp setup", () => {
+  it.live("names the token to look for when the answer that had it was lost", () =>
+    Effect.gen(function* () {
+      const ran = yield* setup(["--url", NODE, "--name", "laptop"], [PENDING, { status: 0 }]);
+      assert.strictEqual(ran.code, EXIT.waitTimedOut);
+      const said = ran.err.join("\n");
+      assert.include(said, "the token may have been created");
+      assert.include(said, "revoke laptop under Account");
+      assert.notInclude(said, "expired");
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  );
+
   it.live("shows the address and code, waits, and stores the token as a login", () =>
     Effect.gen(function* () {
       const ran = yield* setup(

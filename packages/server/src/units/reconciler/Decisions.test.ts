@@ -1,7 +1,7 @@
 import { Ids } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 
-import { ENDED_CAUSE, HALTED_CAUSE, QUEUED_CAUSE, WAITING_CAUSE } from "./Causes.ts";
+import { HALTED_CAUSE, QUEUED_CAUSE, WAITING_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
 import * as Supervision from "./Supervision.ts";
 
@@ -9,15 +9,12 @@ const UNIT = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzz");
 const RUN = Ids.RunId.make("run_01hzzzzzzzzzzzzzzzzzzzzzzz");
 const CONTAINER = "c-applied";
 const SECOND = 1_000_000_000n;
-/** The engine's clock, in nanoseconds: the daemon started at 1000 s, the run at 2000 s. */
-const DAEMON = 1000n * SECOND;
+/** The engine's clock, in nanoseconds. */
 const STARTED = 2000n * SECOND;
+/** When alloco recorded a stop, in epoch milliseconds: as `exited` ends. */
+const STOPPED_AT = 2_060_000;
 const NOW: Decisions.Now = { wall: 3_000_000, mono: 50_000 };
-const WATCHING: Decisions.Engine = {
-  bootedAt: DAEMON,
-  watchedSince: DAEMON + SECOND,
-  recovering: false,
-};
+const READY: Decisions.Engine = { recovering: false };
 
 const open: Decisions.OpenRun = {
   runId: RUN,
@@ -76,6 +73,7 @@ const runningSeen = (
   finishedAt: null,
   exitCode: null,
   oomKilled: false,
+  rebooted: false,
   health: null,
   ...overrides,
 });
@@ -83,38 +81,18 @@ const runningSeen = (
 const exited = (exitCode: number, overrides: Partial<Decisions.ObservedContainer> = {}) =>
   runningSeen({ running: false, finishedAt: STARTED + 60n * SECOND, exitCode, ...overrides });
 
-const event = (
-  action: Supervision.Evidence["action"],
-  at: bigint,
-  overrides: Partial<Supervision.Evidence> = {},
-): Supervision.Evidence => ({
-  containerId: CONTAINER,
-  action,
-  at,
-  exitCode: null,
-  terminating: action === "stop",
-  ...overrides,
-});
-
-const withEvents = (...events: ReadonlyArray<Supervision.Evidence>): Supervision.Memory => ({
-  ...Supervision.EMPTY,
-  events,
-});
-
-const die = (exitCode: number, at = STARTED + 60n * SECOND) => event("die", at, { exitCode });
-
 const decide = (
   r: Decisions.Rows,
   seen: Decisions.ObservedContainer | null,
   memory: Supervision.Memory = Supervision.EMPTY,
-  engine: Decisions.Engine = WATCHING,
+  engine: Decisions.Engine = READY,
   now: Decisions.Now = NOW,
 ) => Decisions.decide(r, seen, engine, memory, now);
 
 describe("units/reconciler/Decisions table", () => {
   it("stopIntent: a recorded stop whose container runs is stopped gracefully", () => {
     const plan = decide(
-      rows({ intent: { containerId: CONTAINER, reason: "Stopped." } }),
+      rows({ intent: { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT } }),
       runningSeen(),
     );
     assert.strictEqual(plan.row, "stopIntent");
@@ -124,7 +102,10 @@ describe("units/reconciler/Decisions table", () => {
 
   it("stopEnded: a recorded stop seen through closes its run as planned", () => {
     const plan = decide(
-      rows({ wanted: "stopped", intent: { containerId: CONTAINER, reason: "Deleted." } }),
+      rows({
+        wanted: "stopped",
+        intent: { containerId: CONTAINER, reason: "Deleted.", at: STOPPED_AT },
+      }),
       exited(143),
     );
     assert.strictEqual(plan.row, "stopEnded");
@@ -137,7 +118,7 @@ describe("units/reconciler/Decisions table", () => {
 
   it("stopEnded: a restart the node died in starts on the next pass", () => {
     const plan = decide(
-      rows({ intent: { containerId: CONTAINER, reason: "Restarting." } }),
+      rows({ intent: { containerId: CONTAINER, reason: "Restarting.", at: STOPPED_AT } }),
       exited(143),
     );
     assert.strictEqual(plan.row, "stopEnded");
@@ -163,7 +144,7 @@ describe("units/reconciler/Decisions table", () => {
   });
 
   it("held: a crash is recorded, stopped, no restart scheduled", () => {
-    const plan = decide(rows({ held: true }), exited(1), withEvents(die(1)));
+    const plan = decide(rows({ held: true }), exited(1));
     assert.strictEqual(plan.close?.cause, "crash");
     assert.deepStrictEqual(plan.state, { state: "stopped", cause: "Crashed." });
     assert.deepStrictEqual(plan.action, { _tag: "none" });
@@ -203,86 +184,6 @@ describe("units/reconciler/Decisions table", () => {
     assert.strictEqual(started.action._tag, "stop");
     const paused = decide(halted, runningSeen({ startedAt: STARTED + SECOND, paused: true }));
     assert.strictEqual(paused.action._tag, "stop", "and paused, it is stopped, never unpaused");
-  });
-
-  it("restartedOutside: a restart by hand is adopted and keeps running", () => {
-    const restartedAt = STARTED + 61n * SECOND;
-    const memory = withEvents(
-      event("kill", STARTED + 59n * SECOND, { terminating: true }),
-      die(143),
-      event("start", restartedAt),
-    );
-    const plan = decide(rows(), runningSeen({ startedAt: restartedAt }), memory);
-    assert.strictEqual(plan.close?.cause, "manual stop");
-    assert.strictEqual(plan.row, "restartedOutside");
-    assert.strictEqual(plan.adopt?.engineStartedAt, restartedAt);
-    assert.deepStrictEqual(plan.action, { _tag: "none" });
-    assert.isNull(plan.wanted);
-    assert.isNull(plan.state, "running it was, running it is");
-  });
-
-  it("restartedOutside: a pass in a restart's gap waits for the start, then adopts", () => {
-    const memory = withEvents(
-      event("kill", STARTED + 59n * SECOND, { terminating: true }),
-      die(143),
-    );
-    const gap = decide(rows(), exited(143), memory);
-    assert.isNull(gap.row, "the first half of a restart is no stop yet");
-    assert.isNull(gap.close);
-    assert.strictEqual(gap.wakeAt, NOW.mono + 1000);
-    const restartedAt = STARTED + 61n * SECOND;
-    const after = decide(
-      rows(),
-      runningSeen({ startedAt: restartedAt }),
-      Supervision.noted(gap.memory, event("start", restartedAt)),
-      WATCHING,
-      { wall: NOW.wall, mono: NOW.mono + 500 },
-    );
-    assert.strictEqual(after.row, "restartedOutside");
-  });
-
-  it("restartedOutside: alloco down through the restart adopts the run it finds", () => {
-    const plan = decide(
-      rows(),
-      runningSeen({ startedAt: STARTED + 61n * SECOND }),
-      Supervision.EMPTY,
-      {
-        bootedAt: DAEMON,
-        watchedSince: STARTED + 100n * SECOND,
-        recovering: false,
-      },
-    );
-    assert.strictEqual(plan.close?.cause, "unknown");
-    assert.strictEqual(plan.row, "adopt");
-    assert.isNull(plan.wanted);
-  });
-
-  it("stoppedOutside: a stop by hand ends stopped, wanted stopped, freed", () => {
-    const memory = withEvents(
-      event("kill", STARTED + 59n * SECOND, { terminating: true }),
-      die(143),
-    );
-    const gap = decide(rows(), exited(143), memory);
-    const settled = decide(rows(), exited(143), gap.memory, WATCHING, {
-      wall: NOW.wall,
-      mono: NOW.mono + 3000,
-    });
-    assert.strictEqual(settled.row, "stoppedOutside");
-    assert.strictEqual(settled.close?.cause, "manual stop");
-    assert.strictEqual(settled.wanted, "stopped");
-    assert.deepStrictEqual(settled.state, {
-      state: "stopped",
-      cause: ENDED_CAUSE["manual stop"],
-    });
-  });
-
-  it("stoppedOutside: a container removed with its run needs no settling", () => {
-    const memory = withEvents(
-      event("kill", STARTED + 59n * SECOND, { terminating: true }),
-      die(137),
-    );
-    const plan = decide(rows(), null, memory);
-    assert.strictEqual(plan.row, "stoppedOutside");
   });
 
   it("stopped: a server never started stays new, saying nothing", () => {
@@ -355,7 +256,7 @@ describe("units/reconciler/Decisions table", () => {
     assert.deepStrictEqual(first.state, { state: "waiting", cause: WAITING_CAUSE });
     assert.strictEqual(first.wakeAt, NOW.mono + READY_WAIT_MS);
     assert.strictEqual(first.memory.slot, "none", "a unit waiting on others holds no start slot");
-    const later = decide(waiting, null, first.memory, WATCHING, at(NOW.mono + READY_WAIT_MS));
+    const later = decide(waiting, null, first.memory, READY, at(NOW.mono + READY_WAIT_MS));
     assert.strictEqual(later.row, "start");
     assert.deepStrictEqual(later.waitedOutFor, [DATABASE], "and says whom it gave up on");
     assert.isFalse(later.startAnyway);
@@ -425,7 +326,7 @@ describe("units/reconciler/Decisions table", () => {
     for (const [cause, reuse] of [
       ["crash", true],
       ["after OOM", true],
-      ["manual stop", false],
+      ["planned stop", false],
     ] as const) {
       const unchanged = decide(
         { ...pending, configPending: false, lastRun: { exitedAt: 2_060_000, cause } },
@@ -519,17 +420,14 @@ describe("units/reconciler/Decisions start queue", () => {
     const steady = decide(rows(), runningSeen(), asked);
     assert.strictEqual(steady.row, "steady");
     assert.isFalse(steady.memory.manual, "nothing was left to start");
-    const crashed = decide(rows(), exited(1), {
-      ...steady.memory,
-      events: [die(1)],
-    });
+    const crashed = decide(rows(), exited(1), steady.memory);
     assert.strictEqual(crashed.row, "backingOff");
     const due = crashed.memory.due ?? 0;
     const restart = decide(
       rows({ openRun: null, state: "starting", lastRun: { exitedAt: 2_060_000, cause: "crash" } }),
       null,
       crashed.memory,
-      WATCHING,
+      READY,
       at(due),
     );
     assert.strictEqual(restart.row, "queued");
@@ -610,7 +508,7 @@ describe("units/reconciler/Decisions start queue", () => {
   });
 
   it("a crash gives the slot back before the restart queues", () => {
-    const crashed = decide(rows(), exited(1), { ...GRANTED, events: [die(1)] });
+    const crashed = decide(rows(), exited(1), GRANTED);
     assert.strictEqual(crashed.row, "backingOff");
     assert.strictEqual(crashed.memory.slot, "none");
     assert.isNull(crashed.memory.readyBy);
@@ -628,9 +526,9 @@ describe("units/reconciler/Decisions dependencies", () => {
     assert.strictEqual(first.row, "waitingOnDependencies");
     assert.strictEqual(first.wakeAt, readyBy);
     assert.isNull(first.memory.waitingSince, "the dependent's own clock does not run");
-    const before = decide(waiting, null, first.memory, WATCHING, at(readyBy - 1));
+    const before = decide(waiting, null, first.memory, READY, at(readyBy - 1));
     assert.strictEqual(before.row, "waitingOnDependencies");
-    const after = decide(waiting, null, first.memory, WATCHING, at(readyBy));
+    const after = decide(waiting, null, first.memory, READY, at(readyBy));
     assert.strictEqual(after.row, "start");
     assert.deepStrictEqual(after.waitedOutFor, [DATABASE]);
   });
@@ -638,7 +536,7 @@ describe("units/reconciler/Decisions dependencies", () => {
   it("no clock runs while the dependency is queued, however long", () => {
     const waiting = blocked({ _tag: "queued", unitId: DATABASE });
     const first = decide(waiting, null, ASKED);
-    const muchLater = decide(waiting, null, first.memory, WATCHING, at(NOW.mono + 86_400_000));
+    const muchLater = decide(waiting, null, first.memory, READY, at(NOW.mono + 86_400_000));
     assert.strictEqual(muchLater.row, "waitingOnDependencies");
     assert.isNull(muchLater.wakeAt);
     assert.isTrue(
@@ -647,7 +545,7 @@ describe("units/reconciler/Decisions dependencies", () => {
           { ...waiting, state: "waiting", cause: WAITING_CAUSE },
           null,
           first.memory,
-          WATCHING,
+          READY,
           at(NOW.mono + 86_400_000),
         ),
       ),
@@ -663,7 +561,7 @@ describe("units/reconciler/Decisions dependencies", () => {
       unitId: DATABASE,
       readyBy: slotted + READY_WAIT_MS,
     });
-    const plan = decide(starting, null, first.memory, WATCHING, at(slotted + 1000));
+    const plan = decide(starting, null, first.memory, READY, at(slotted + 1000));
     assert.strictEqual(plan.row, "waitingOnDependencies");
     assert.strictEqual(plan.wakeAt, slotted + READY_WAIT_MS);
   });
@@ -675,12 +573,12 @@ describe("units/reconciler/Decisions dependencies", () => {
     );
     const first = decide(waiting, null, ASKED);
     assert.strictEqual(first.wakeAt, NOW.mono + 10_000);
-    const between = decide(waiting, null, first.memory, WATCHING, at(NOW.mono + 10_000));
+    const between = decide(waiting, null, first.memory, READY, at(NOW.mono + 10_000));
     assert.strictEqual(between.row, "waitingOnDependencies");
     assert.strictEqual(between.wakeAt, NOW.mono + 30_000);
     // The database became ready meanwhile: only the cache is still a blocker.
     const late = blocked({ _tag: "starting", unitId: CACHE, readyBy: NOW.mono + 30_000 });
-    const plan = decide(late, null, between.memory, WATCHING, at(NOW.mono + 30_000));
+    const plan = decide(late, null, between.memory, READY, at(NOW.mono + 30_000));
     assert.strictEqual(plan.row, "start");
     assert.deepStrictEqual(plan.waitedOutFor, [CACHE]);
   });
@@ -720,24 +618,24 @@ describe("units/reconciler/Decisions readiness", () => {
     assert.strictEqual(first.memory.slot, "held");
     assert.strictEqual(first.wakeAt, NOW.mono + 2000);
     assert.isTrue(Decisions.isQuiet(first), "a probing pass writes nothing itself");
-    const early = decide(probed, runningSeen(), first.memory, WATCHING, at(NOW.mono + 500));
+    const early = decide(probed, runningSeen(), first.memory, READY, at(NOW.mono + 500));
     assert.deepStrictEqual(early.action, { _tag: "none" }, "an event in between does not probe");
     assert.strictEqual(early.wakeAt, NOW.mono + 2000);
-    const due = decide(probed, runningSeen(), early.memory, WATCHING, at(NOW.mono + 2000));
+    const due = decide(probed, runningSeen(), early.memory, READY, at(NOW.mono + 2000));
     assert.deepStrictEqual(due.action, { _tag: "probe" });
   });
 
   it("probe: the wait running out frees the slot, says so once, and keeps probing slowly", () => {
     const deadline = NOW.mono + READY_WAIT_MS;
-    const before = decide(probed, runningSeen(), started, WATCHING, at(deadline - 1));
+    const before = decide(probed, runningSeen(), started, READY, at(deadline - 1));
     assert.isFalse(before.readyLate);
     assert.strictEqual(before.memory.slot, "held");
     assert.strictEqual(before.wakeAt, deadline - 1 + 2000 > deadline ? deadline : null);
-    const late = decide(probed, runningSeen(), before.memory, WATCHING, at(deadline));
+    const late = decide(probed, runningSeen(), before.memory, READY, at(deadline));
     assert.isTrue(late.readyLate);
     assert.strictEqual(late.memory.slot, "none");
     assert.isFalse(Decisions.isQuiet(late), "History is told");
-    const after = decide(probed, runningSeen(), late.memory, WATCHING, at(deadline + 30_000));
+    const after = decide(probed, runningSeen(), late.memory, READY, at(deadline + 30_000));
     assert.isFalse(after.readyLate, "once");
     assert.deepStrictEqual(after.action, { _tag: "probe" }, "it may still become ready");
     assert.strictEqual(after.wakeAt, deadline + 60_000);
@@ -764,7 +662,7 @@ describe("units/reconciler/Decisions readiness", () => {
       rows({ openRun: { ...unready, probe: starting.probe }, readiness: HEALTH }),
       runningSeen({ health: "starting" }),
       starting.memory,
-      WATCHING,
+      READY,
       at(NOW.mono + 5000),
     );
     assert.isNull(same.probe, "the same answer is not recorded twice");
@@ -794,7 +692,7 @@ describe("units/reconciler/Decisions readiness", () => {
 
   it("probe: the deadline a start was given does not move when its wait is changed", () => {
     const longer = { ...probed, readiness: { ...PROBED, timeoutMs: 10 * READY_WAIT_MS } };
-    const late = decide(longer, runningSeen(), started, WATCHING, at(NOW.mono + READY_WAIT_MS));
+    const late = decide(longer, runningSeen(), started, READY, at(NOW.mono + READY_WAIT_MS));
     assert.isTrue(late.readyLate);
     assert.strictEqual(late.memory.slot, "none");
   });
@@ -808,7 +706,7 @@ describe("units/reconciler/Decisions readiness", () => {
     const first = decide(recorded, runningSeen(), Supervision.EMPTY);
     assert.strictEqual(first.memory.readyBy, NOW.mono + left, "on this process's clock");
     assert.isFalse(first.readyLate);
-    const late = decide(recorded, runningSeen(), first.memory, WATCHING, {
+    const late = decide(recorded, runningSeen(), first.memory, READY, {
       wall: NOW.wall + left,
       mono: NOW.mono + left,
     });
@@ -816,7 +714,7 @@ describe("units/reconciler/Decisions readiness", () => {
   });
 
   it("a restart resets readiness: the new run is judged from its own start", () => {
-    const crashed = decide(probed, exited(1), { ...started, events: [die(1)], probedAt: 5 });
+    const crashed = decide(probed, exited(1), { ...started, probedAt: 5 });
     assert.isNull(crashed.memory.readyBy);
     assert.isNull(crashed.memory.probedAt);
     assert.isFalse(crashed.memory.readyLate);
@@ -829,206 +727,55 @@ describe("units/reconciler/Decisions readiness", () => {
     assert.isFalse(young.healthy);
     assert.strictEqual(young.wakeAt, NOW.mono + Supervision.POLICY.healthyRunMs);
     const lasted = at(NOW.mono + Supervision.POLICY.healthyRunMs);
-    const old = decide(rows(), runningSeen(), young.memory, WATCHING, lasted);
+    const old = decide(rows(), runningSeen(), young.memory, READY, lasted);
     assert.isTrue(old.healthy);
-    const again = decide(rows(), runningSeen(), old.memory, WATCHING, lasted);
+    const again = decide(rows(), runningSeen(), old.memory, READY, lasted);
     assert.isFalse(again.healthy);
     assert.isNull(again.wakeAt);
   });
 });
 
 describe("units/reconciler/Decisions judge", () => {
-  const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
-  it("engineRestart: a run that began before the daemon did and ended as it went down", () => {
-    const plan = decide(
-      rows({ openRun: old }),
-      exited(137, { startedAt: old.engineStartedAt, finishedAt: DAEMON - SECOND }),
-    );
-    assert.strictEqual(plan.close?.rule, "engineRestart");
-    assert.strictEqual(plan.row, "queued", "and the unit queues to start again");
-  });
-
-  it("engineRestart: an end heard as a stop, the daemon starting right after, is the engine's", () => {
-    // An engine may publish `kill`, `stop` and `die` for every container it stops going down.
-    const finished = DAEMON - SECOND;
-    const seen = exited(143, { startedAt: old.engineStartedAt, finishedAt: finished });
-    const heard = withEvents(
-      event("kill", finished - SECOND, { terminating: true }),
-      event("die", finished, { exitCode: 143 }),
-    );
-    const memory = { ...heard, exitSeenAt: NOW.mono };
-    const later = { wall: NOW.wall, mono: NOW.mono + 3000 };
-    const plan = decide(rows({ openRun: old }), seen, memory, WATCHING, later);
-    assert.strictEqual(plan.close?.rule, "engineRestart");
-    assert.strictEqual(plan.row, "queued");
-  });
-
-  it("engineRestart: a run that ended up to 30 s after the daemon's recorded start is the engine's", () => {
-    const endedAt = (finishedAt: bigint) =>
-      decide(
-        rows({ openRun: old }),
-        exited(137, { startedAt: old.engineStartedAt, finishedAt }),
-        withEvents(event("die", finishedAt, { exitCode: 137 })),
-      ).close?.rule;
-    assert.strictEqual(endedAt(DAEMON + 30n * SECOND), "engineRestart");
-    assert.notStrictEqual(endedAt(DAEMON + 30n * SECOND + 1n), "engineRestart");
-  });
-
-  it("engineRestart: a run whose container went with the daemon, nothing left to inspect", () => {
-    const plan = decide(rows({ openRun: old }), null);
-    assert.strictEqual(plan.close?.rule, "engineRestart");
-    assert.strictEqual(plan.row, "queued");
-  });
-
-  it("unwatched: no stream across its end is an unknown end, and the unit starts again", () => {
-    const plan = decide(rows(), exited(1), Supervision.EMPTY, {
-      bootedAt: DAEMON,
-      watchedSince: STARTED + 100n * SECOND,
-      recovering: false,
-    });
-    assert.strictEqual(plan.close?.rule, "unwatched");
-    assert.strictEqual(plan.close?.cause, "unknown");
-    assert.strictEqual(plan.row, "queued");
-  });
-
-  it("dieMissing: waits for the die a second at a time, then names the end unknown", () => {
-    const waiting = decide(rows(), exited(1));
-    assert.isNull(waiting.row);
-    assert.isNull(waiting.close);
-    assert.strictEqual(waiting.wakeAt, NOW.mono + 1000);
-    const later = { wall: NOW.wall, mono: NOW.mono + 5000 };
-    const gaveUp = decide(rows(), exited(1), waiting.memory, WATCHING, later);
-    assert.strictEqual(gaveUp.close?.rule, "dieMissing");
-  });
-
-  it("waits up to 30 s for a broken events stream to come back before judging an end", () => {
-    const down = { bootedAt: DAEMON, watchedSince: null, recovering: false };
-    const waiting = decide(rows(), exited(1), Supervision.EMPTY, down);
-    assert.isNull(waiting.close);
-    const later = { wall: NOW.wall, mono: NOW.mono + 30_000 };
-    const judged = decide(rows(), exited(1), waiting.memory, down, later);
-    assert.strictEqual(judged.close?.rule, "unwatched");
-  });
-
-  it("dieMissing: past its destroy, no die is coming: the end is unknown at once", () => {
-    const destroyed = withEvents(event("destroy", STARTED + 10n * SECOND));
-    const plan = decide(rows(), null, { ...destroyed, crashes: [1, 2], streak: 2 });
-    assert.strictEqual(plan.close?.rule, "dieMissing");
-    assert.strictEqual(plan.close?.cause, "unknown");
-    // Not a crash, and the crashes before it no longer count towards a halt.
-    assert.deepStrictEqual([plan.memory.crashes, plan.memory.streak], [[], 0]);
-  });
-
-  it("signalled: a terminating signal between start and die is a manual stop", () => {
-    const memory = withEvents(
-      event("kill", STARTED + 10n * SECOND, { terminating: true }),
-      die(143),
-    );
-    const settled = { ...memory, exitSeenAt: NOW.mono - 3000 };
-    const plan = decide(rows(), exited(143), settled);
-    assert.strictEqual(plan.close?.cause, "manual stop");
-  });
-
-  it("signalled: a die left by the container's previous run is not this run's", () => {
-    const memory = withEvents(
-      die(1, STARTED - SECOND),
-      event("kill", STARTED + 10n * SECOND, { terminating: true }),
-      die(143),
-    );
-    const settled = { ...memory, exitSeenAt: NOW.mono - 3000 };
-    assert.strictEqual(decide(rows(), exited(143), settled).close?.cause, "manual stop");
-  });
-
-  it("signalled: a signal before the run began, or that asks something, is not", () => {
-    const memory = withEvents(
-      event("kill", STARTED - SECOND, { terminating: true }),
-      event("kill", STARTED + SECOND, { terminating: false }),
-      die(1),
-    );
-    assert.strictEqual(decide(rows(), exited(1), memory).close?.cause, "crash");
-  });
-
-  it("oom: OOMKilled, or 137 with an oom event or a cgroup count past its baseline", () => {
-    const killed = decide(rows(), exited(137, { oomKilled: true }), withEvents(die(137)));
-    assert.strictEqual(killed.close?.cause, "after OOM");
-    const evented = decide(
-      rows(),
-      exited(137),
-      withEvents(event("oom", STARTED + 59n * SECOND), die(137)),
-    );
-    assert.strictEqual(evented.close?.cause, "after OOM");
-    const sampled = Supervision.oomSampled(
-      Supervision.oomSampled(withEvents(die(137)), {
-        containerId: CONTAINER,
-        generation: 1,
-        oomKill: 2,
-      }),
-      { containerId: CONTAINER, generation: 1, oomKill: 3 },
-    );
-    assert.strictEqual(decide(rows(), exited(137), sampled).close?.cause, "after OOM");
-    const child = decide(
-      rows(),
-      exited(1),
-      withEvents(event("oom", STARTED + 59n * SECOND), die(1)),
-    );
-    assert.strictEqual(child.close?.cause, "crash", "a child's OOM, then an exit of its own");
-  });
-
-  it("signalled: a SIGKILL the engine was asked for is a person's, and any other is a crash", () => {
-    const unsaid = decide(rows(), exited(137), withEvents(die(137)));
-    assert.strictEqual(unsaid.close?.cause, "crash");
-    const signalled = withEvents(
-      event("kill", STARTED + 59n * SECOND, { terminating: true }),
-      die(137),
-    );
-    const settled = { wall: NOW.wall, mono: NOW.mono + 3000 };
-    const asked = decide(
-      rows(),
-      exited(137),
-      { ...signalled, exitSeenAt: NOW.mono },
-      WATCHING,
-      settled,
-    );
-    assert.strictEqual(asked.close?.rule, "signalled");
+  it("stopEnded, halted: a run alloco stopped by itself is no crash, and the unit stays halted", () => {
+    const intent = { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT };
+    const halted = rows({ intent, state: "halted", cause: HALTED_CAUSE });
+    assert.isNull(decide(halted, runningSeen()).state);
+    const ended = decide(halted, exited(143));
+    assert.strictEqual(ended.close?.cause, "planned stop");
+    assert.isNull(ended.state);
+    assert.isTrue(ended.closeIntent);
   });
 
   it("crash: a self-exit restarts after a back-off; the third in ten minutes halts", () => {
-    const first = decide(rows(), exited(1), withEvents(die(1)));
+    const first = decide(rows(), exited(1));
     assert.strictEqual(first.close?.cause, "crash");
     assert.deepStrictEqual(first.state, { state: "starting", cause: "Crashed." });
     assert.strictEqual(first.memory.due, NOW.mono + 1000);
     assert.strictEqual(first.row, "backingOff");
-    const second = decide(rows(), exited(1), withEvents(die(1)), WATCHING, {
+    const second = decide(rows(), exited(1), Supervision.EMPTY, READY, {
       wall: NOW.wall,
       mono: NOW.mono + 2000,
     });
     const memory = { ...second.memory, crashes: [NOW.mono, NOW.mono + 1000] };
-    const third = decide(rows(), exited(1), { ...memory, events: [die(1)] }, WATCHING, {
+    const third = decide(rows(), exited(1), memory, READY, {
       wall: NOW.wall,
       mono: NOW.mono + 3000,
     });
     assert.deepStrictEqual(third.state, { state: "halted", cause: HALTED_CAUSE });
     assert.strictEqual(third.row, "halted");
   });
-
-  it("a container gone with its run: judged on its die alone", () => {
-    const memory = withEvents(die(1));
-    const plan = decide(rows(), null, memory);
-    assert.strictEqual(plan.close?.cause, "crash");
-    assert.strictEqual(plan.close?.exitCode, 1);
-  });
 });
 
 describe("units/reconciler/Supervision", () => {
   it("describes a plan as its unit.reconcile line names it", () => {
-    const crashed = decide(rows(), exited(1), withEvents(die(1)));
+    const crashed = decide(rows(), exited(1));
     assert.deepStrictEqual(Decisions.described(crashed), {
-      row: "12 backingOff",
+      row: "10 backingOff",
       rule: "crash",
       action: "none",
     });
     const stop = decide(
-      rows({ intent: { containerId: CONTAINER, reason: "Stopped." } }),
+      rows({ intent: { containerId: CONTAINER, reason: "Stopped.", at: STOPPED_AT } }),
       runningSeen(),
     );
     assert.deepStrictEqual(Decisions.described(stop), {
@@ -1036,42 +783,6 @@ describe("units/reconciler/Supervision", () => {
       rule: null,
       action: "stop",
     });
-  });
-
-  it("keeps the events a judgement reads: terminating signals, dies with their codes", () => {
-    const of = (action: string, attributes: Record<string, string> = {}) =>
-      Supervision.evidenceOf({ containerId: CONTAINER, action, timeNano: STARTED, attributes });
-    assert.isNull(of("exec_start"));
-    assert.isTrue(of("kill", { signal: "SIGTERM" })?.terminating);
-    assert.isTrue(of("kill", { signal: "9" })?.terminating);
-    // Ctrl-C and Ctrl-\ by name or number: a SIGINT stops a server as surely as TERM.
-    for (const signal of ["SIGINT", "INT", "2", "SIGQUIT", "QUIT", "3"]) {
-      assert.isTrue(of("kill", { signal })?.terminating, signal);
-    }
-    assert.isTrue(of("kill")?.terminating, "a signal the engine does not name ends the process");
-    assert.isFalse(of("kill", { signal: "SIGUSR1" })?.terminating);
-    assert.isTrue(of("stop")?.terminating);
-    assert.strictEqual(of("die", { exitCode: "137" })?.exitCode, 137);
-    assert.isNull(of("die", { exitCode: "" })?.exitCode ?? null);
-  });
-
-  it("forgets a judged run's events, keeping later runs' and other containers'", () => {
-    let memory = Supervision.EMPTY;
-    for (const evidence of [
-      die(1),
-      event("start", STARTED + 61n * SECOND),
-      event("die", STARTED + 62n * SECOND, { containerId: "other" }),
-    ]) {
-      memory = Supervision.noted(memory, evidence);
-    }
-    const judged = Supervision.judged(memory, CONTAINER, STARTED + 60n * SECOND);
-    assert.deepStrictEqual(
-      judged.events.map((kept) => [kept.containerId, kept.action]),
-      [
-        [CONTAINER, "start"],
-        ["other", "die"],
-      ],
-    );
   });
 
   it("starts what alloco counted over on a person's start", () => {

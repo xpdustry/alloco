@@ -138,7 +138,7 @@ export const recordUpdate = Effect.fn("TestSystem.recordUpdate")(function* (
     to: { image: "ghcr.io/xpdustry/alloco:1", version: "1.0.0", digest: "sha256:1" },
     imageId: SAME_IMAGE,
     settingsFile: "/data/launch.json",
-    backup: null,
+    backup: { database: "0", settings: "0" },
     failure: null,
     startedAt: 1,
     updatedAt: 1,

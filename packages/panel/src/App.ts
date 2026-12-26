@@ -11,7 +11,7 @@ import { Html } from "effect/ui/html";
 import { RetryReads } from "./api/refetch.ts";
 import { eyesOf, GetMe } from "./api/session.ts";
 import { SessionLive } from "./api/SessionLive.ts";
-import { showAs } from "./api/viewAs.ts";
+import { isBetweenEyes, showAs } from "./api/viewAs.ts";
 import { Navigation, Place } from "./navigation/Navigation.ts";
 import { parseRoute } from "./navigation/routes.ts";
 import { scrollToTop } from "./shell/screenMotion.ts";
@@ -111,6 +111,7 @@ const contentOf = (
       ? SignedOutInvite(h, { key: "invite", fallback })
       : SignInPage(h, { key: "sign-in", fallback });
   }
+  if (AsyncResult.isFailure(me) && isBetweenEyes()) return banner(me.cause);
   const known = AsyncResult.value(me);
   if (Option.isSome(known))
     return Shell(h, {

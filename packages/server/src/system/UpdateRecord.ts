@@ -125,10 +125,36 @@ export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
   return Option.some(record);
 });
 
-/** Returns true when an update is in progress or `update.json` is unreadable (matching `BootGuard`). */
+/**
+ * Whether nothing can roll the store back any more. Anyone can read `done` before it is on disk,
+ * and a power cut then brings the unfinished record back. A second fsync does not tell: Linux
+ * reports a failed one once, and the next succeeds with the rename still lost. The updater removes
+ * its copy of the database only after its own fsync succeeded, so a copy that is gone does tell.
+ * `rolled_back` may fall back to `awaiting_previous`, which restores nothing.
+ */
+export const isSettled = Effect.fn("UpdateRecord.isSettled")(function* (
+  dataDir: string,
+  { stage, backup }: UpdateRecord,
+) {
+  if (stage !== "done" || backup === null) return isFinal(stage);
+  const host = yield* Host;
+  return yield* host.statPath(dataDir, DATABASE_COPY).pipe(
+    Effect.map(Option.isNone),
+    Effect.catch((error) =>
+      Effect.as(Effect.logWarning(`cannot tell whether ${DATABASE_COPY} is gone`, error), false),
+    ),
+  );
+});
+
+/** Returns true when an update is not settled or `update.json` is unreadable (matching `BootGuard`). */
 export const unsettled = (dataDir: string) =>
   read(dataDir).pipe(
-    Effect.map(Option.exists((record) => !isFinal(record.stage))),
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed(false),
+        onSome: (record) => Effect.map(isSettled(dataDir, record), (settled) => !settled),
+      }),
+    ),
     Effect.catchTags({
       UpdateRecordUnreadable: (error) =>
         Effect.as(Effect.logWarning("update record unreadable", error.message), true),

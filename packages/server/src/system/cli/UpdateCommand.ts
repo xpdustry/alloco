@@ -45,7 +45,12 @@ const describe = (
         [record.kind === "restart" ? "restart" : "update", record.updateId],
         ["stage", record.stage],
         ["means", STAGES[record.stage].means],
-        ["next", STAGES[record.stage].next],
+        [
+          "next",
+          record.stage === "done" && resume !== undefined
+            ? "unless an updater still runs, resume it: the new version stays, and the node takes no changes until then"
+            : STAGES[record.stage].next,
+        ],
         ...(resume === undefined ? [] : [["resume", resume] as const]),
         ["from", `${record.from.image} (${record.from.name}, ${record.from.containerId})`],
         ["to", `${record.to.version} (${record.to.image})`],
@@ -173,7 +178,11 @@ const report = Effect.fn("UpdateCommand.report")(function* (
 });
 
 /** What resuming `record` is about to do, said before the wait for a node to answer. */
-const resuming = ({ updateId, stage, to, backup, startedAt }: UpdateRecord.UpdateRecord) => {
+const resuming = (
+  { updateId, stage, to, backup, startedAt }: UpdateRecord.UpdateRecord,
+  isSettled: boolean,
+) => {
+  if (isSettled) return `update ${updateId} already finished: nothing to resume`;
   switch (stage) {
     case "running":
       return backup === null
@@ -181,10 +190,10 @@ const resuming = ({ updateId, stage, to, backup, startedAt }: UpdateRecord.Updat
         : `resuming update ${updateId}: checking ${to.version}. If it does not stay ready, the previous version comes back with its database from before the update (${when(startedAt)}), without any change made since`;
     case "rolling_back":
     case "awaiting_previous":
+    case "rolled_back":
       return `resuming update ${updateId}: bringing the previous version back`;
     case "done":
-    case "rolled_back":
-      return `update ${updateId} already finished: nothing to resume`;
+      return `finishing update ${updateId}: ${to.version} stays`;
   }
 };
 
@@ -234,7 +243,8 @@ const resumeUpdate = Effect.fn("UpdateCommand.resumeUpdate")(function* (
   }
   const left = found.value;
   yield* refuseInsideNode("update resume");
-  yield* Console.error(resuming(left));
+  const isSettled = yield* UpdateRecord.isSettled(args.dataDir, left);
+  yield* Console.error(resuming(left, isSettled));
   const record = yield* Updater.run({
     dataDir: args.dataDir,
     settingsFile: `${args.dataDir}/launch.json`,
@@ -250,8 +260,8 @@ const showStatus = Effect.fn("UpdateCommand.showStatus")(function* (
 ) {
   const found = yield* UpdateRecord.read(directory);
   const record = Option.getOrNull(found);
-  const resume =
-    record === null || UpdateRecord.isFinal(record.stage) ? undefined : "alloco update resume";
+  const isSettled = record === null || (yield* UpdateRecord.isSettled(directory, record));
+  const resume = isSettled ? undefined : "alloco update resume";
   yield* print(json, record, (shown) => describe(shown, resume));
 });
 

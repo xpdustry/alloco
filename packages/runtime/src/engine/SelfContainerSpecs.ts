@@ -1,4 +1,4 @@
-/** Alloco's own containers, such as `alloco` and `alloco-old`. `Engine` never lists or changes them. */
+/** Alloco's own containers, such as `alloco` and `alloco-updater`. `Engine` never lists or changes them. */
 import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import * as Context from "effect/Context";

@@ -110,7 +110,7 @@ export const preparedMounts = (engine: EngineShape, inputs: ContainerSpec.SpecIn
       VolumeLost: (lost) =>
         Conflict.make({
           code: "unit_not_startable",
-          detail: `${lost.message}: restore it from a backup or detach it before starting the server.`,
+          detail: `${lost.message}. Put its directory back with its files and restart Alloco, or detach the volume.`,
         }),
     }),
   );
@@ -343,6 +343,7 @@ export const make = Effect.fn("StartContainer.make")(function* () {
       }
       return Option.some({ inputs, containerId: String(containerId), running: true });
     }
+    yield* readDb.read(ReconcileRows.requireEndRead(facts.unitId));
     const built = yield* desired;
     const kept = Option.filter(found, (container) => keeps(container, built));
     if (Option.isNone(kept)) {

@@ -542,24 +542,6 @@ const apiCases: ReadonlyArray<Case> = [
     ),
   },
   {
-    name: "says when the host booted, which is before any run",
-    mustPass: EVERYWHERE,
-    run: scoped("boot", (made) =>
-      Effect.gen(function* () {
-        const engine = yield* Engine;
-        const before = yield* engine.info;
-        const id = yield* running(made, "c");
-        const state = yield* stateIs(id, { running: true });
-        assert.isTrue(
-          nanosOf(before.bootedAt) < nanosOf(state.startedAt),
-          "a run starts after the boot",
-        );
-        const after = yield* engine.info;
-        assert.strictEqual(after.bootedAt, before.bootedAt);
-      }),
-    ),
-  },
-  {
     name: "reports a stop as create, start, kill, die and stop, then destroy, in that order",
     mustPass: EVERYWHERE,
     run: scoped("events", (made) =>

@@ -46,6 +46,7 @@ interface Shape {
       /** Defaults to what a start under its policy leaves. */
       readonly watched?: boolean;
       readonly mounts?: SelfContainer["mounts"];
+      readonly logPath?: string;
     },
   ) => void;
   readonly addImage: (ref: string, image: FakeImage) => void;
@@ -61,8 +62,12 @@ interface Shape {
   readonly addGateway: (name: string) => void;
   readonly all: () => ReadonlyArray<FakeSelfContainer>;
   readonly byName: (name: string) => FakeSelfContainer | undefined;
-  readonly onStart: (hook: (container: FakeSelfContainer) => Effect.Effect<void>) => void;
-  readonly onCall: (hook: (operation: keyof SelfContainersShape) => Effect.Effect<void>) => void;
+  readonly onStart: (
+    hook: (container: FakeSelfContainer) => Effect.Effect<void, EngineFailure>,
+  ) => void;
+  readonly onCall: (
+    hook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure>,
+  ) => void;
   readonly calls: () => ReadonlyArray<string>;
 }
 
@@ -80,8 +85,10 @@ const make = Effect.sync(() => {
   const gateways: Array<string> = [];
   const imageOf = (image: FakeImage): ImageFound => ({ ...image, labels: image.labels ?? {} });
   const log: Array<string> = [];
-  let startHook: (container: FakeSelfContainer) => Effect.Effect<void> = () => Effect.void;
-  let callHook: (operation: keyof SelfContainersShape) => Effect.Effect<void> = () => Effect.void;
+  let startHook: (container: FakeSelfContainer) => Effect.Effect<void, EngineFailure> = () =>
+    Effect.void;
+  let callHook: (operation: keyof SelfContainersShape) => Effect.Effect<void, EngineFailure> = () =>
+    Effect.void;
   const hooked = <A>(
     operation: keyof SelfContainersShape,
     effect: Effect.Effect<A, EngineFailure>,
@@ -250,14 +257,14 @@ const make = Effect.sync(() => {
           (container) => `stop:${container.name}`,
         ),
       ),
-    remove: (id) =>
+    remove: (id, { keepLog = false } = {}) =>
       hooked(
         "remove",
         change(
           "remove",
           id,
           (container) => container,
-          (container) => `remove:${container.name}`,
+          (container) => `remove:${container.name}${keepLog ? " without its log" : ""}`,
         ).pipe(Effect.andThen(Effect.sync(() => containers.delete(id)))),
       ),
     rename: (id, name) =>
@@ -305,7 +312,7 @@ const make = Effect.sync(() => {
         restarting: container.restarting ?? false,
         watched: container.watched ?? (container.running && container.restartPolicy === "always"),
         mounts: container.mounts ?? [],
-        logPath: `/srv/alloco/logs/node/${container.id}.log`,
+        logPath: container.logPath ?? `/srv/alloco/logs/node/${container.id}.log`,
       });
     },
     addImage: (ref, image) => {

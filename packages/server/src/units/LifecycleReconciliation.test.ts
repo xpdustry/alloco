@@ -3,11 +3,7 @@ import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as Cgroups from "@alloco/runtime/engine/Cgroups.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import {
-  EngineConflict,
-  EngineError,
-  EngineNotFound,
-} from "@alloco/runtime/engine/EngineErrors.ts";
+import { EngineConflict, EngineError } from "@alloco/runtime/engine/EngineErrors.ts";
 import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
@@ -218,76 +214,100 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
-  it.effect("records volumes again from their directories only while their hard caps hold", () =>
-    onNode(function* (scene) {
-      const names = ["gone", "copied", "partly", "nested", "vast", "intact", "empty"] as const;
-      const volumes = yield* Effect.forEach(names, (name) => volume(scene, name), {
-        concurrency: 1,
-      });
-      const [gone, copied, partly, nested, vast, intact, empty] = volumes;
-      assert.ok(gone && copied && partly && nested && vast && intact && empty);
-      const engine = yield* Engine;
-      const host = yield* Host;
-      const readDb = yield* ReadDb;
-      const control = yield* FakeHostControl;
-      yield* write(
-        WriteSql.use(
-          (sql) =>
-            sql`UPDATE volume_allocation SET preparation_json = json_set(preparation_json, '$.quota', 'hard')`,
-        ),
-      );
-      const engineVolume = ({ id }: { readonly id: string }) => objectName(engine.installation, id);
-      yield* Effect.forEach(volumes, (each) => engine.removeVolume(engineVolume(each)), {
-        concurrency: 1,
-        discard: true,
-      });
-      yield* control.removeTree(gone.directory);
-      for (const { directory } of [copied, partly, nested, vast, intact]) {
-        yield* control.addFile(`${directory}/world.dat`);
-      }
-      const capped = yield* LostVolumes.findLost(engine, readDb);
-      for (const { directory, cap_bytes: bytesCap, hard_quota_project: projectId } of capped) {
-        if (projectId === null) continue;
-        yield* host.setVolumeQuota(directory, { projectId, bytesCap, inodesCap: 1024 });
-      }
-      const unassigned = { projectId: 0, inherit: false };
-      yield* control.setProjectOf(copied.directory, unassigned);
-      yield* control.setProjectOf(empty.directory, unassigned);
-      yield* control.setUsage(partly.directory, { bytesUsed: 0, inodesUsed: 1 });
-      yield* control.addDirectory(`${nested.directory}/plugins`);
-      yield* control.setProjectOf(`${nested.directory}/plugins`, unassigned);
-      yield* control.setUsage(nested.directory, { bytesUsed: 0, inodesUsed: 3 });
-      yield* control.setUsage(vast.directory, {
-        bytesUsed: 0,
-        inodesUsed: 2,
-        unmeasured: { reason: "entries", path: "" },
-      });
-      yield* control.setUsage(intact.directory, { bytesUsed: 0, inodesUsed: 2 });
+  it.effect(
+    "calls a volume without files lost until it has some, and reports the caps it could not verify",
+    () =>
+      onNode(function* (scene) {
+        const names = ["gone", "copied", "partly", "nested", "vast", "intact", "empty"] as const;
+        const volumes = yield* Effect.forEach(names, (name) => volume(scene, name), {
+          concurrency: 1,
+        });
+        const [gone, copied, partly, nested, vast, intact, empty] = volumes;
+        assert.ok(gone && copied && partly && nested && vast && intact && empty);
+        const engine = yield* Engine;
+        const host = yield* Host;
+        const readDb = yield* ReadDb;
+        const control = yield* FakeHostControl;
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume_allocation SET preparation_json = json_set(preparation_json, '$.quota', 'hard')`,
+          ),
+        );
+        const engineVolume = ({ id }: { readonly id: string }) =>
+          objectName(engine.installation, id);
+        yield* Effect.forEach(volumes, (each) => engine.removeVolume(engineVolume(each)), {
+          concurrency: 1,
+          discard: true,
+        });
+        yield* control.removeTree(gone.directory);
+        for (const { directory } of [copied, partly, nested, vast, intact]) {
+          yield* control.addFile(`${directory}/world.dat`);
+        }
+        const capped = yield* LostVolumes.findLost(engine, readDb);
+        for (const {
+          directory,
+          cap_bytes: bytesCap,
+          hard_quota_project: projectId,
+        } of capped.lost) {
+          if (projectId === null) continue;
+          yield* host.setVolumeQuota(directory, { projectId, bytesCap, inodesCap: 1024 });
+        }
+        const unassigned = { projectId: 0, inherit: false };
+        yield* control.setProjectOf(copied.directory, unassigned);
+        yield* control.setUsage(partly.directory, { bytesUsed: 0, inodesUsed: 1 });
+        yield* control.addDirectory(`${nested.directory}/plugins`);
+        yield* control.setProjectOf(`${nested.directory}/plugins`, unassigned);
+        yield* control.setUsage(nested.directory, { bytesUsed: 0, inodesUsed: 3 });
+        yield* control.setUsage(vast.directory, {
+          bytesUsed: 0,
+          inodesUsed: 2,
+          unmeasured: { reason: "entries", path: "" },
+        });
+        yield* control.setUsage(intact.directory, { bytesUsed: 0, inodesUsed: 2 });
 
-      const stale: EngineShape = {
-        ...engine,
-        createVolume: (spec) =>
-          spec.device === gone.directory
-            ? EngineNotFound.make({ operation: "create volume", kind: "volume", id: spec.name })
-            : engine.createVolume(spec),
-      };
-      yield* LostVolumes.adopt(stale, host, readDb);
-      const lost = yield* LostVolumes.findLost(engine, readDb);
-      assert.sameMembers(
-        Arr.map(lost, ({ id }) => id),
-        [gone.id, copied.id, partly.id, nested.id, vast.id],
-      );
-      const project = yield* host.getVolumeProject(empty.directory);
-      assert.isTrue(project.inherit, "an empty directory joins its project");
+        const vastProject = yield* host.getVolumeProject(vast.directory);
+        yield* host.setVolumeQuota(vast.directory, {
+          projectId: vastProject.projectId,
+          bytesCap: 0,
+          inodesCap: 0,
+        });
 
-      yield* control.setQuotaUnavailable("no project quotas here");
-      yield* LostVolumes.adopt(stale, host, readDb);
-      const left = yield* LostVolumes.findLost(engine, readDb);
-      assert.deepStrictEqual(
-        Arr.map(left, ({ id }) => id),
-        [gone.id],
-      );
-    }),
+        yield* LostVolumes.adopt(engine, host, readDb);
+        // A mount point for its disk, or for files about to be copied back.
+        yield* control.addDirectory(gone.directory);
+        const { lost } = yield* LostVolumes.findLost(engine, readDb);
+        assert.sameMembers(
+          Arr.map(lost, ({ id }) => id),
+          [gone.id, empty.id],
+        );
+        yield* control.addDirectory(`${gone.directory}/lost+found`);
+        yield* control.addFile(`${empty.directory}/start-empty`);
+        yield* control.setUsage(empty.directory, { bytesUsed: 0, inodesUsed: 2 });
+        yield* LostVolumes.adopt(engine, host, readDb);
+        const left = yield* LostVolumes.findLost(engine, readDb);
+        assert.deepStrictEqual(
+          Arr.map(left.lost, ({ id }) => id),
+          [gone.id],
+        );
+        const limits = yield* host.getVolumeQuotaUsage(vast.directory, vastProject.projectId);
+        assert.isAbove(limits.bytesCap, 0, "a volume too large to check has its limit");
+        const unreadable: EngineShape = {
+          ...engine,
+          inspectVolume: (name) =>
+            name === engineVolume(intact)
+              ? EngineError.make({ operation: "inspect volume", detail: "unreadable record" })
+              : engine.inspectVolume(name),
+        };
+        const escaped = yield* LostVolumes.findEscaped(unreadable, host, readDb, () =>
+          Effect.succeed(true),
+        );
+        assert.sameMembers(
+          Arr.map(escaped, ({ id }) => id),
+          [copied.id, partly.id, nested.id, vast.id, intact.id],
+          "a volume whose record cannot be read hides no other",
+        );
+      }),
   );
 
   it.effect("records every other volume again when one cannot be inspected or is not its own", () =>
@@ -299,9 +319,14 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const host = yield* Host;
       const readDb = yield* ReadDb;
       const engineVolume = ({ id }: { readonly id: string }) => objectName(engine.installation, id);
+      const control = yield* FakeHostControl;
       yield* Effect.forEach(
         [broken, foreign, fine],
-        (each) => engine.removeVolume(engineVolume(each)),
+        (each) =>
+          Effect.andThen(
+            engine.removeVolume(engineVolume(each)),
+            control.addFile(`${each.directory}/world.dat`),
+          ),
         {
           concurrency: 1,
           discard: true,
@@ -322,56 +347,187 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
             : engine.createVolume(spec),
       };
       yield* LostVolumes.adopt(stale, host, readDb);
-      const lost = yield* LostVolumes.findLost(engine, readDb);
+      const { lost } = yield* LostVolumes.findLost(engine, readDb);
       assert.sameMembers(
         Arr.map(lost, ({ id }) => id),
         [broken.id, foreign.id],
+      );
+      const found = yield* LostVolumes.findLost(stale, readDb);
+      assert.deepStrictEqual(
+        Arr.map([...found.lost, ...found.unread], ({ id }) => id),
+        [foreign.id, broken.id],
+        "a volume that cannot be inspected is not called lost, and hides no other",
       );
     }),
   );
 
   it.effect(
-    "gives up on a volume whose inspection or adoption hangs, and stops at an offline engine",
+    "looks again at a volume whose disk hangs, and tries again when a record cannot be made at all",
     () =>
       onNode(function* (scene) {
         const hung = yield* volume(scene, "hung");
         const frozen = yield* volume(scene, "frozen");
         const fine = yield* volume(scene, "fine");
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume_allocation SET preparation_json = json_set(preparation_json, '$.quota', 'hard')`,
+          ),
+        );
         const engine = yield* Engine;
         const host = yield* Host;
         const readDb = yield* ReadDb;
         const engineVolume = ({ id }: { readonly id: string }) =>
           objectName(engine.installation, id);
+        const control = yield* FakeHostControl;
         yield* Effect.forEach(
           [hung, frozen, fine],
-          (each) => engine.removeVolume(engineVolume(each)),
+          (each) =>
+            Effect.andThen(
+              engine.removeVolume(engineVolume(each)),
+              control.addFile(`${each.directory}/world.dat`),
+            ),
           { concurrency: 1, discard: true },
         );
         const stalled: EngineShape = {
           ...engine,
           inspectVolume: (name) =>
             name === engineVolume(hung) ? Effect.never : engine.inspectVolume(name),
-          createVolume: (spec) =>
-            spec.device === frozen.directory ? Effect.never : engine.createVolume(spec),
         };
-        const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, host, readDb));
-        yield* TestClock.adjust("3 minutes");
-        yield* Fiber.join(adopting);
-        const lost = yield* LostVolumes.findLost(engine, readDb);
+        const frozenHost: typeof host = {
+          ...host,
+          listDir: (directory, path, options) =>
+            directory === frozen.directory ? Effect.never : host.listDir(directory, path, options),
+          getVolumeProject: (directory) =>
+            directory === frozen.directory ? Effect.never : host.getVolumeProject(directory),
+        };
+        const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, frozenHost, readDb));
+        yield* TestClock.adjust("5 minutes");
+        const unanswered = yield* Fiber.join(adopting);
+        assert.deepStrictEqual([...unanswered], [frozen.id]);
+        const { lost } = yield* LostVolumes.findLost(engine, readDb);
         assert.sameMembers(
           Arr.map(lost, ({ id }) => id),
           [hung.id, frozen.id],
+          "an engine that hangs on a volume has its record, which the fake does not",
         );
-        const checking = yield* Effect.forkChild(
-          Effect.flip(LostVolumes.findLost(stalled, readDb)),
+        const world = `${frozen.directory}/world.dat`;
+        yield* control.removeTree(world);
+        const stillEmpty = yield* LostVolumes.adopt(engine, host, readDb, unanswered);
+        assert.strictEqual(stillEmpty.size, 0, "its disk answered, that it is empty");
+        const refused = yield* LostVolumes.findLost(engine, readDb);
+        assert.sameMembers(
+          Arr.map(refused.lost, ({ id }) => id),
+          [hung.id, frozen.id],
         );
+        yield* control.addFile(world);
+        yield* LostVolumes.adopt(engine, host, readDb, unanswered);
+        const left = yield* LostVolumes.findLost(engine, readDb);
+        assert.deepStrictEqual(
+          Arr.map(left.lost, ({ id }) => id),
+          [hung.id],
+          "a volume not asked for is not looked at",
+        );
+        const checkingCaps = yield* Effect.forkChild(
+          LostVolumes.findEscaped(engine, frozenHost, readDb, () => Effect.succeed(true)),
+        );
+        yield* TestClock.adjust("3 minutes");
+        const silent = Arr.findFirst(yield* Fiber.join(checkingCaps), ({ id }) => id === frozen.id);
+        assert.isTrue(Option.getOrThrow(silent).unapplied, "it is checked again");
+        const checking = yield* Effect.forkChild(LostVolumes.findLost(stalled, readDb));
         yield* TestClock.adjust("2 minutes");
-        assert.strictEqual((yield* Fiber.join(checking))._tag, "TimeoutError");
+        const { unread } = yield* Fiber.join(checking);
+        assert.deepStrictEqual(
+          Arr.map(unread, ({ id }) => id),
+          [hung.id],
+        );
         yield* engine.removeVolume(engineVolume(fine));
+        const full: EngineShape = {
+          ...engine,
+          createVolume: () =>
+            EngineError.make({ operation: "create volume", detail: "no space left" }),
+        };
+        const failed = yield* Effect.flip(LostVolumes.adopt(full, host, readDb));
+        assert.strictEqual(failed._tag, "EngineError", "the recovery is tried again");
         yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
         const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
         assert.strictEqual(offline._tag, "EngineOffline");
       }),
+  );
+
+  it.effect("starts a server once the disk that hung at recovery shows its files", () =>
+    onNode(function* (scene) {
+      const paper = yield* server(scene, "paper");
+      const data = yield* volume(scene, "paper-data");
+      yield* mount(paper.id, data.id, "/data");
+      const engine = yield* Engine;
+      const host = yield* FakeHostControl;
+      const watcher = yield* EngineWatcher;
+      yield* engine.removeVolume(objectName(engine.installation, data.id));
+      yield* host.addFile(`${data.directory}/world.dat`);
+      yield* host.interceptOnce("listDir", `${data.directory}/`, Effect.never);
+      yield* write(
+        WriteSql.use((sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${paper.id}`),
+      );
+      const recovering = yield* Effect.forkChild(watcher.onEngineBack);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(recovering);
+      const waiting = yield* LostVolumes.findLost(engine, yield* ReadDb);
+      assert.strictEqual(waiting.lost.length, 1, "nobody saw its files yet");
+      yield* watcher.start;
+      yield* TestClock.adjust("30 seconds");
+      yield* TestClock.adjust("5 minutes");
+      yield* expectRuntime(paper.id, { state: "running" });
+    }),
+  );
+
+  it.effect("checks the disk limit of a volume that returns while a check is running", () =>
+    onNode(function* (scene) {
+      const made = [yield* volume(scene, "one"), yield* volume(scene, "two")];
+      // The check goes by ID: it has passed the one that returns when it waits for the other.
+      const [back, slow] = Arr.sortWith(made, ({ id }) => id, Order.String);
+      assert.ok(back && slow);
+      yield* write(
+        WriteSql.use(
+          (sql) => sql`
+            UPDATE volume_allocation SET preparation_json = json_set(preparation_json,
+              '$.quota', 'hard', '$.appliedCapBytes', v.cap_bytes, '$.appliedCapRevision', v.revision)
+            FROM volume v WHERE v.id = volume_id
+          `,
+        ),
+      );
+      const engine = yield* Engine;
+      const readDb = yield* ReadDb;
+      const host = yield* FakeHostControl;
+      const watcher = yield* EngineWatcher;
+      const probe = yield* NodeProbe;
+      yield* engine.removeVolume(objectName(engine.installation, back.id));
+      yield* host.addFile(`${back.directory}/world.dat`);
+      yield* host.setProjectOf(back.directory, { projectId: 0, inherit: false });
+      const waits = yield* Deferred.make<void>();
+      const resumes = yield* Deferred.make<void>();
+      yield* host.interceptOnce("listDir", `${back.directory}/`, Effect.never);
+      yield* host.interceptOnce(
+        "setVolumeQuota",
+        slow.directory,
+        Effect.andThen(Deferred.succeed(waits, undefined), Deferred.await(resumes)),
+      );
+      const recovering = yield* Effect.forkChild(watcher.onEngineBack);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(recovering);
+      yield* Deferred.await(waits);
+      yield* watcher.reconcile;
+      yield* LostVolumes.findLost(engine, readDb).pipe(
+        Effect.repeat({ until: ({ lost }) => lost.length === 0 }),
+      );
+      yield* Deferred.succeed(resumes, undefined);
+      const found = yield* watcher.reconcile.pipe(
+        Effect.andThen(probe.runSystem),
+        Effect.map(({ checks }) => checks.find(({ id }) => id === "volume-caps")?.found ?? ""),
+        Effect.repeat({ until: (text) => text.includes(back.id), times: 50 }),
+      );
+      assert.include(found, back.id);
+    }),
   );
 
   it.effect("stays offline when its recovery fails, then recovers on the next tick", () =>
@@ -385,6 +541,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         (events) => events.filter((event) => event === "engine.recovered").length,
       );
       yield* engine.removeVolume(objectName(engine.installation, lost.id));
+      yield* (yield* FakeHostControl).addFile(`${lost.directory}/world.dat`);
       yield* (yield* EnginePhase).tell("lost");
       yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
       const health = yield* NodeHealth;
@@ -398,7 +555,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       yield* watcher.start;
       yield* TestClock.adjust("5 seconds");
       yield* check(watcher.status, (status) => assert.strictEqual(status, "ready"));
-      yield* expectValue(LostVolumes.findLost(engine, readDb), []);
+      yield* expectValue(LostVolumes.findLost(engine, readDb), { lost: [], unread: [] });
       yield* expectValue(recovered, 1);
       yield* expectValue(recovery, []);
     }),
@@ -1174,6 +1331,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           awaitActivity(activity, (entry) => entry._tag === "eventsEnded"),
           { _tag: "eventsEnded", reason: "closed" },
         );
+        yield* unitIs(paper.id, (unit) => unit.state === "starting");
+        yield* TestClock.adjust("1 second");
         yield* unitIs(paper.id, (unit) => unit.run?.generation === 2);
         yield* watcher.onEngineBack;
         const passes = yield* watcher.passes;
@@ -1187,7 +1346,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         yield* recorded;
         yield* expectValue(runsOf(paper.id), [
-          [1, "unknown"],
+          [1, "crash"],
           [2, "crash"],
         ]);
       }),
@@ -1590,8 +1749,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.notStrictEqual(after, before);
 
         yield* (yield* EngineWatcher).onEngineBack;
-        // The old container ended without a `die` event, which a pass waits for.
-        yield* TestClock.adjust("5 seconds");
         yield* unitIs(paper.id, (unit) => unit.run?.generation === 2);
         yield* recorded;
         yield* expectValue(containerOf(paper.id), after);
@@ -2064,7 +2221,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
           assert.deepStrictEqual(
             Arr.map(actual, ([generation, open, cause]) => [generation, open, cause]),
             [
-              [1, 0, "unknown"],
+              [1, 0, "crash"],
               [2, 1, null],
             ],
           ),
@@ -2583,33 +2740,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         ]);
         yield* reconciler.stop(scene.admin, paper.id);
         yield* expectValue(budgetOf(paper.id), []);
-      }),
-  );
-
-  it.effect(
-    "keeps a server a person stopped outside alloco stopped, through an engine restart",
-    () =>
-      onNode(function* (scene) {
-        const watcher = yield* EngineWatcher;
-        const activity = yield* (yield* UnitReconciler).activity;
-        yield* watcher.start;
-        yield* watcher.onEngineBack;
-        const paper = yield* runningServer(scene, "paper");
-        const id = yield* containerOf(paper.id);
-        yield* awaitStarted(activity, [id]);
-        yield* TestClock.adjust("2 minutes");
-        yield* (yield* Engine).stopContainer(id);
-        yield* TestClock.adjust("5 minutes");
-        yield* expectValue(isRunning(id), false);
-        const stopped = yield* runtimeOf(paper.id);
-        assert.deepInclude(stopped, {
-          cause: "Stopped outside alloco.",
-          wanted: "stopped",
-        });
-        yield* (yield* FakeEngineControl).restartEngine();
-        yield* TestClock.adjust("1 minute");
-        yield* expectValue(isRunning(id), false);
-        assert.strictEqual((yield* runtimeOf(paper.id)).wanted, "stopped");
       }),
   );
 

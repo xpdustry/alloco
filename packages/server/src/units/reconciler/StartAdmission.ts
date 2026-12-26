@@ -207,7 +207,11 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
         generation,
         starting: setStarting,
       });
-    }).pipe(Effect.tapError((error) => startFailed(unitId, request, error)));
+    }).pipe(
+      Effect.tapError((error) =>
+        error._tag === "RunEndUnread" ? Effect.void : startFailed(unitId, request, error),
+      ),
+    );
     if (launched._tag === "alreadyRunning") return { _tag: "alreadyRunning" } as const;
     const reserved = admittedRuns.get(unitId);
     admittedRuns.delete(unitId);
@@ -261,17 +265,7 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
       launched.engineStartedAt,
       clock.mono,
     );
-    const ran: Supervision.Memory = ready ? { ...started, slot: "none" } : started;
-    memories.set(
-      unitId,
-      launched.oomBaseline === null
-        ? ran
-        : Supervision.oomSampled(ran, {
-            containerId: launched.containerId,
-            generation,
-            oomKill: launched.oomBaseline,
-          }),
-    );
+    memories.set(unitId, ready ? { ...started, slot: "none" } : started);
     yield* wakeWaiting;
     if (request.reuse || request.applies === true) {
       yield* tell({ _tag: "restarted", unitId, outcome: "started" });

@@ -69,7 +69,6 @@ type Property =
   | "counted"
   | "announced"
   | "recorded"
-  | "respected"
   | "ready"
   | "freed"
   | "settles";
@@ -275,11 +274,8 @@ const act = Effect.fn("act")(function* (
     address: unit.bridgeIp,
     roll,
   });
-  return { ended, handStopped: step === "handStop" && running !== null };
+  return ended;
 });
-
-/** A person's power action after a stop by hand takes over from it. */
-const POWER: ReadonlySet<Step> = new Set(["start", "stop", "restart", "handRestart"]);
 
 /**
  * Lets restarts, back-offs, drift stops, the five minutes a start waits for what it starts after
@@ -301,8 +297,6 @@ interface Ending {
   readonly view: UnitView | null;
   readonly recorded: Recorded;
   readonly states: ReadonlyArray<{ readonly state: string; readonly cause: string | null }>;
-  /** The last power event was a stop by hand, of a running container. */
-  readonly handStopped: boolean;
   /** What its readiness check answers: `always` for a server that is ready once it runs. */
   readonly port: "always" | "now" | "never" | "before";
 }
@@ -348,11 +342,6 @@ const PROPERTIES: {
     const idle = ending.recorded.wanted_state === "stopped" && !runsIn(ending);
     return idle && ending.recorded.counted ? "wanted stopped, stopped, still counted" : null;
   },
-  // A stop by hand is a person's stop: it stays stopped, and wanted stopped.
-  respected: (ending) =>
-    !ending.handStopped || (!runsIn(ending) && ending.recorded.wanted_state === "stopped")
-      ? null
-      : `stopped by hand, then wanted ${ending.recorded.wanted_state}, the engine running: ${runsIn(ending)}`,
   // Never running with a container it did not record: what "restart needed" compares against.
   recorded: (ending) =>
     !runsIn(ending) || ending.recorded.applied_container_id === ending.shown?.id
@@ -393,7 +382,6 @@ const CHECKED = [
   "counted",
   "announced",
   "recorded",
-  "respected",
   "ready",
 ] as const;
 
@@ -401,7 +389,6 @@ const CHECKED = [
 const judgeSeed = Effect.fn("judgeSeed")(function* (
   unitId: Ids.UnitId,
   states: Ending["states"],
-  handStopped: boolean,
   port: Ending["port"],
 ) {
   const reconciler = yield* UnitReconciler;
@@ -413,7 +400,6 @@ const judgeSeed = Effect.fn("judgeSeed")(function* (
     view: Option.getOrNull(view),
     recorded,
     states,
-    handStopped,
     port,
   };
   return Arr.flatMap(CHECKED, (property) => {
@@ -561,13 +547,10 @@ const runSchedule = Effect.fn("runSchedule")(function* (
     Effect.gen(function* () {
       const events = yield* bus.subscribe({});
       const failures = new Map<Property, string>();
-      let handStopped = false;
       for (const [step, roll] of schedule.steps) {
-        const done = yield* act(world, unit, step, roll);
+        const ended = yield* act(world, unit, step, roll);
         answered ||= step === "open";
-        if (done.handStopped) handStopped = true;
-        else if (POWER.has(step)) handStopped = false;
-        if (!done.ended) {
+        if (!ended) {
           failures.set("settles", `${step} never ended`);
           break;
         }
@@ -588,7 +571,7 @@ const runSchedule = Effect.fn("runSchedule")(function* (
           : answered
             ? "before"
             : "never";
-      const broken = yield* judgeSeed(unit.id, states, handStopped, port);
+      const broken = yield* judgeSeed(unit.id, states, port);
       for (const [property, why] of broken) failures.set(property, why);
       const held = yield* rivalStarts(world, project, unit.id, `r${made}`);
       if (held !== null) failures.set("freed", held);

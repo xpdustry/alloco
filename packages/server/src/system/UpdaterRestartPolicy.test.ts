@@ -16,7 +16,6 @@ import {
   layer as world,
   UpdateWorld,
 } from "./TestUpdater.ts";
-import { FAILED_NAME } from "./UpdateParts.ts";
 import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -77,7 +76,7 @@ describe("the node an update leaves", () => {
       yield* finishedAt("rolled_back");
       const containers = yield* FakeSelfContainersControl;
       assert.deepInclude(containers.byName("alloco"), { running: true, restartPolicy: "always" });
-      assert.deepInclude(containers.byName(FAILED_NAME), { running: false, restartPolicy: "no" });
+      assert.lengthOf(containers.all(), 1);
     }).pipe(Effect.provide(world)),
   );
 });

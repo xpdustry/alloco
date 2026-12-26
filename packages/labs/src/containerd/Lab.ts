@@ -10,7 +10,8 @@ import * as Client from "@alloco/core/http/HttpClientConfig.ts";
 import { logAt, Logger } from "@alloco/core/observability/Logger.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as Engine from "@alloco/runtime/engine/Engine.ts";
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
+import { ContainerId, type EngineEvent } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import * as EngineLive from "@alloco/runtime/engine/LiveEngine.ts";
@@ -563,7 +564,25 @@ export interface Overrides {
    * IPv6 and published ports are also published on IPv6. The lab's own host has none.
    */
   readonly publicIpv6?: boolean;
+  /** What alloco hears of containerd's events, for a lab that loses or delays some. */
+  readonly heard?: (events: Events) => Events;
 }
+
+type Events = Stream.Stream<EngineEvent, EngineFailure>;
+
+const hearing = <E, R>(
+  heard: (events: Events) => Events,
+  layer: Layer.Layer<Engine.Engine, E, R>,
+) =>
+  Layer.effect(
+    Engine.Engine,
+    Effect.map(Engine.Engine, (engine) =>
+      Engine.Engine.of({
+        ...engine,
+        events: (filters) => Effect.map(engine.events(filters), heard),
+      }),
+    ),
+  ).pipe(Layer.provideMerge(layer));
 
 const PUBLIC_IPV6: Ipv6Probe = { addresses: ["2001:db8::1"], defaultRoute: true };
 
@@ -644,7 +663,9 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
         }),
       );
       return Layer.merge(WorkerRunner.layer, emptied).pipe(
-        Layer.provideMerge(engineIn(installation, root, gatewayPorts)),
+        Layer.provideMerge(
+          hearing(overrides.heard ?? identity, engineIn(installation, root, gatewayPorts)),
+        ),
       );
     }),
   ).pipe(Layer.provide(ServerSecrets.layer), Layer.provide(stored), Layer.provide(logged));

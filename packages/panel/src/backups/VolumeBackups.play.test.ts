@@ -23,6 +23,7 @@ import {
   json,
   operationWith,
 } from "../operations/TestOperations.ts";
+import { LOST_ANSWER } from "../ui/problem.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { ArchiveTransport, archiveUploadLayer, UploadStep } from "./archiveUpload.ts";
@@ -248,6 +249,24 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
       const asked = yield* node.asked;
       assert.include(asked, RESTORE);
       yield* play.expect(Locator.text("Importing into world…")).toHaveCount(1);
+    }),
+  );
+
+  it.effect("sends to the operation, not to another try, when an import may have started", () =>
+    Effect.gen(function* () {
+      const node = yield* signedIn;
+      yield* node.answer(RESTORE, Effect.succeed({ status: LOST_ANSWER, body: "" }));
+      const wire = yield* Wire;
+      const play = yield* HtmlPlay.make(ImportStage, {});
+      yield* pass(60);
+      yield* play.drop(button("Choose archive…"), { files: [new File(["x"], "world.zip")] });
+      yield* pass(10);
+      yield* play.click(button("Replace and import"));
+      yield* Queue.offer(wire, UploadStep.Stored({ backupId: backupWith().id }));
+      yield* pass(40);
+      yield* play.expect(Locator.text("Import into world may have started")).toHaveCount(1);
+      yield* play.expect(HtmlLocator.role("link", { name: /project's activity/u })).toHaveCount(1);
+      yield* play.expect(button("Try again")).toBeAbsent();
     }),
   );
 
