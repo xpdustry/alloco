@@ -2,6 +2,8 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { pressEach } from "./appear.ts";
 import {
+  holdForever,
+  holdLonger,
   holdRoute,
   isCompactViewport,
   manageKeys,
@@ -867,16 +869,6 @@ const watchScreens = async (page: Page) => {
     looks: () => page.evaluate(() => (globalThis as Seen).seen.looks),
   };
 };
-
-/** Holds the screen for as long as it takes (`HOLD` in src/shell/arrivals.ts), however slow this machine. */
-const holdLonger = () => {
-  const wait = globalThis.setTimeout.bind(globalThis);
-  Object.assign(globalThis, {
-    setTimeout: (act: TimerHandler, ms?: number, ...args: ReadonlyArray<unknown>) =>
-      ms === 500 ? 0 : wait(act, ms, ...args),
-  });
-};
-const holdForever = (page: Page) => page.addInitScript(holdLonger);
 
 const blanksIn = (looks: ReadonlyArray<Look>) =>
   looks.filter(({ heading, placeholder }) => heading === null || placeholder);

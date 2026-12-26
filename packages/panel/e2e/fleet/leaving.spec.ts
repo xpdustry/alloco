@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import { holdRoute, isCompactViewport } from "../harness.ts";
+import { holdForever, holdRoute, isCompactViewport } from "../harness.ts";
 import { type FleetNode, test } from "./harness.ts";
 import { fileRow, openTab } from "./screens.ts";
 
@@ -135,6 +135,7 @@ for (const [ends, says] of [
     node,
     refusals,
   }, { project }) => {
+    await holdForever(page);
     const file = `${ends}-${project.name}.yaml`;
     const { id } = await editFile(page, node, file);
     if (ends === "refuse")
@@ -150,6 +151,7 @@ for (const [ends, says] of [
     await answered;
     await expect(page.locator("[data-going]")).toBeAttached();
     letGo();
+    await expect(page.getByRole("heading", { level: 1, name: "Recipes" })).toBeVisible();
     await expect(
       page.getByRole("region", { name: "Notifications" }).getByText(says).first(),
     ).toBeVisible();
