@@ -263,6 +263,7 @@ export const HealthVolumes = Html.component({
               ? "Alloco will not back them up, and stops the warning."
               : `${summaryOf(policy.tiers)}.`,
           confirmLabel: `Set all ${together.length}`,
+          harmless: true,
           pending: false,
           problem: null,
         },

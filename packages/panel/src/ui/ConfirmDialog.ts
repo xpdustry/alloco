@@ -55,6 +55,8 @@ export const ConfirmDialog = Html.component({
     warning: Schema.optionalKey(Schema.String),
     confirmDisabled: Schema.optionalKey(Schema.Boolean),
     confirmLabel: Schema.String,
+    /** For a choice that takes nothing away: the button is not red. */
+    harmless: Schema.optionalKey(Schema.Boolean),
     cancelLabel: Schema.optionalKey(Schema.String),
     pending: Schema.Boolean,
     typeToConfirm: Schema.optionalKey(Schema.String),
@@ -140,7 +142,7 @@ export const ConfirmDialog = Html.component({
       footer: (dialog) => [
         DialogCancel(h, dialog, { label: h.props.cancelLabel ?? "Cancel", disabled: pending }),
         Button(h, {
-          variant: "destructive",
+          variant: h.props.harmless === true ? "default" : "destructive",
           loading: pending,
           disabled:
             h.props.confirmDisabled === true ||
