@@ -48,12 +48,16 @@ export const newestFirst = Order.flip(
 export const readLocal = Effect.fn("BackupManifests.readLocal")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  if (!(yield* fs.exists(dir))) return [];
+  if (!(yield* fs.exists(dir))) return { manifests: [], unreadable: [] };
   const entries = yield* fs.readDirectory(dir);
-  const found = yield* Effect.forEach(
+  const [manifests, unreadable] = yield* Effect.partition(
     Arr.filter(entries, isManifestKey),
-    (name) => fs.readFileString(path.join(dir, name)).pipe(Effect.flatMap(decode), Effect.option),
+    (name) =>
+      fs.readFileString(path.join(dir, name)).pipe(
+        Effect.flatMap(decode),
+        Effect.mapError(() => name),
+      ),
     { concurrency: 4 },
   );
-  return Arr.sort(Arr.getSomes(found), newestFirst);
+  return { manifests: Arr.sort(manifests, newestFirst), unreadable };
 });

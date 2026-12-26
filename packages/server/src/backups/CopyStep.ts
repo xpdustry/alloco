@@ -14,7 +14,6 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as Alerts from "#ops/AlertService.ts";
 import type * as Journal from "#ops/Journal.ts";
-import * as Locks from "#ops/Locks.ts";
 import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { holdsInstallerScratch } from "#recipes/RecipeRevisions.ts";
@@ -450,15 +449,12 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
       checkpoint,
     );
     const { volume, managedFiles, unsaved, snapshot } = yield* copying;
-    const release =
-      input.kind === "safety" ? Effect.void : Locks.releaseForOperation(context.operationId);
     // The copy takes its place in the order here, with the locks it lets go: a slow upload after
     // it can never land as newer than a copy taken since.
     yield* checkpoint.commit(
       Effect.gen(function* () {
         const seq = yield* takeCaptureSeq;
         const capturedAt = yield* Clock.currentTimeMillis;
-        yield* release;
         const source: CopySource = {
           id: volume.id,
           name: volume.name,
@@ -473,7 +469,11 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
             onSome: (taken) => ({ snapshot: { ...taken, workerImage: input.workerImage } }),
           }),
         };
-        return { result: undefined, checkpoint: { phase: "copied" as const, source } };
+        return {
+          result: undefined,
+          checkpoint: { phase: "copied" as const, source },
+          releasesLocks: !safety,
+        };
       }),
     );
   });

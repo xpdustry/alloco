@@ -13,7 +13,7 @@ import * as Str from "effect/String";
 
 import { logsCommand } from "../DoctorNode.ts";
 import * as NodeEngine from "../NodeEngine.ts";
-import * as Recovery from "../Recovery.ts";
+import * as NodeStopped from "../NodeStopped.ts";
 import { UPDATER_LABEL } from "../SelfUpdate.ts";
 import { OfflineFailed } from "./Failure.ts";
 import { container, dataDir, engineDir, socket, valued } from "./Flags.ts";
@@ -192,16 +192,15 @@ export const nodeCommand = (platform: Platform) => {
           socket,
         },
         (args) =>
-          Effect.scoped(Effect.andThen(Recovery.holdStore(args.dataDir), clear())).pipe(
+          clear().pipe(
             // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the installation is a flag.
             Effect.provide(
-              NodeEngine.layer(args.installation, {
-                socketPath: args.socket,
-                onlyRemoves: true,
-              }).pipe(Layer.provide(KnownSecrets.layerNone)),
+              NodeEngine.removing(args.installation, args.socket).pipe(
+                // The engine runs these tools when it starts.
+                Layer.provide(Layer.effectDiscard(requireNetworkTools)),
+                Layer.provide([KnownSecrets.layerNone, NodeStopped.layer(args.dataDir)]),
+              ),
             ),
-            // First, as the engine itself runs these tools when it starts.
-            (cleared) => Effect.andThen(requireNetworkTools, cleared),
             (effect) => onHost(args.socket, effect),
           ),
       ).pipe(

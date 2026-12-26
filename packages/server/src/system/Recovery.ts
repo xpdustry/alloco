@@ -62,19 +62,20 @@ const holdUpdater = (dataDir: string) =>
   );
 
 /** Holds `store.lock`: no node runs on `dataDir`. */
-export const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
+const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
   const host = yield* Host;
   const path = yield* Path.Path;
   const lock = path.join(dataDir, "store.lock");
   yield* host.acquireStoreLock(lock).pipe(
     Effect.catchTags({
-      LockHeld: () => refuse(`alloco is using ${lock}. Stop it before recovering ${dataDir}.`),
+      LockHeld: () => refuse(`alloco is using ${lock}. Stop it first.`),
     }),
   );
 });
 
 /** Holds `updater.lock`, then `store.lock`, in the updater's order: no update or node runs alongside. */
-const exclusively = (dataDir: string) => Effect.andThen(holdUpdater(dataDir), holdStore(dataDir));
+export const exclusively = (dataDir: string) =>
+  Effect.andThen(holdUpdater(dataDir), holdStore(dataDir));
 
 /**
  * Refuses while `update.json` records an update not yet settled: its rollback would put the

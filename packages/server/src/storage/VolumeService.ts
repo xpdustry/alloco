@@ -74,7 +74,7 @@ export interface VolumeCreate {
   readonly shareGroupGid?: number | null | undefined;
 }
 
-interface Usage {
+export interface Usage {
   readonly volumeId: Ids.VolumeId;
   readonly name: string;
   readonly bytesUsed: number;
@@ -194,6 +194,37 @@ interface Shape {
 }
 
 export class Volumes extends Context.Service<Volumes, Shape>()("alloco/storage/Volumes") {}
+
+const usageOverCap = (usage: Usage) =>
+  usage.unmeasured !== undefined ||
+  usage.bytesUsed > usage.capBytes ||
+  usage.inodesUsed > inodeCapOf(usage.capBytes);
+
+const CapRow = Schema.Struct({ id: Ids.VolumeId, cap_bytes: Schema.Int });
+
+/**
+ * Which of the `measured` volumes are over the caps saved now. The saved mounts have no say: a
+ * running container keeps a mount removed since until it restarts.
+ */
+export const stillOverCap = (measured: ReadonlyArray<Usage>) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT id, cap_bytes FROM volume
+      WHERE deleted_at IS NULL AND ${sql.in(
+        "id",
+        Arr.map(measured, (usage) => usage.volumeId),
+      )}
+    `.pipe(
+      Rows.all(CapRow),
+      Effect.map((volumes) => {
+        const caps = new Map(Arr.map(volumes, (volume) => [volume.id, volume.cap_bytes]));
+        return Arr.filter(measured, (usage) => {
+          const capBytes = caps.get(usage.volumeId);
+          return capBytes !== undefined && usageOverCap({ ...usage, capBytes });
+        });
+      }),
+    ),
+  );
 
 const VolumeIdRow = Schema.Struct({ id: Ids.VolumeId });
 
@@ -448,11 +479,6 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       return tally.bytes();
     },
   );
-
-  const usageOverCap = (usage: Usage) =>
-    usage.unmeasured !== undefined ||
-    usage.bytesUsed > usage.capBytes ||
-    usage.inodesUsed > inodeCapOf(usage.capBytes);
 
   const isOverCap: Shape["isOverCap"] = (id) => Effect.map(measureUsage(id), usageOverCap);
 

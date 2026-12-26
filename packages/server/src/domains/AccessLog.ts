@@ -82,11 +82,6 @@ const ROLLED_BYTES = 32 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
 /** Reads at once: each holds a chunk, or a rolled file's compressed bytes, at a time. */
 const READS = 2;
-/**
- * Caddy takes a line's time before it waits to write it: lines may be out of order by this
- * much, and land on either side of a roll.
- */
-const SLACK_MS = 2000;
 
 const SECRETS: ReadonlySet<string> = new Set(
   Arr.map(SECRET_QUERY_PARAMS, (name) => name.toLowerCase()),
@@ -241,10 +236,8 @@ interface Source {
   readonly gzip: boolean;
   /** How a cursor names it: `L` and the roll before it, or `R` and its own roll. */
   readonly key: Pick<Cursor, "file" | "at">;
-  /** No line in it was logged before this, give or take `SLACK_MS`; `0` if unknown. */
+  /** The preceding roll, or zero for the oldest file. */
   readonly from: number;
-  /** Nor after this; `Infinity` for the live file. */
-  readonly to: number;
 }
 
 /** Caddy's (lumberjack's) rolled name: `<stem>-2006-01-02T15-04-05.000<ext>[.gz]`, in UTC. */
@@ -293,12 +286,11 @@ type Verdict = "go" | "stop";
 /** How a plain file's scan ended: stopped by its visitor, read through, or not there to read. */
 type Ending = "stopped" | "through" | "gone";
 
-/** A page as it is read: what it holds, what it may still scan, and whether it is past `since`. */
+/** A page as it is read: what it holds, what it may still scan. */
 interface Scan {
   readonly requests: Array<Request>;
   readonly limit: number;
   budget: number;
-  ended: boolean;
   /** The request a line holds, if it is the unit's and passes the filters. */
   readonly take: (line: Line) => Request | undefined;
 }
@@ -311,31 +303,20 @@ const scanOf = (
 ): Scan => {
   // A pre-filter only: the parsed line must name the unit too.
   const tag = `"${GatewayConfig.UNIT_FIELD}":"${unitId}"`;
-  const scan: Scan = {
+  return {
     requests: [],
     limit: query.limit,
     // Spent on every line looked at, whatever becomes of it.
     budget,
-    ended: false,
     take: (line) => {
       const ms = msOf(line.text);
       if (ms === undefined || (query.until !== undefined && ms > query.until)) return undefined;
-      if (query.since !== undefined && ms < query.since) {
-        scan.ended ||= ms < query.since - SLACK_MS;
-        return undefined;
-      }
+      if (query.since !== undefined && ms < query.since) return undefined;
       if (!line.text.includes(tag)) return undefined;
       const request = requestOf(line.text, unitId, maskText);
       return request !== undefined && matches(request, query) ? request : undefined;
     },
   };
-  return scan;
-};
-
-/** Whether a whole file lies after `until` or before `since`, give or take the slack. */
-const outside = (source: Source, query: Query): "newer" | "older" | undefined => {
-  if (query.since !== undefined && source.to + SLACK_MS < query.since) return "older";
-  return query.until !== undefined && source.from - SLACK_MS > query.until ? "newer" : undefined;
 };
 
 /** Where the next read starts: before `offset` in this file, or the whole of the one before. */
@@ -389,7 +370,6 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
       gzip: false,
       key: { file: "L", at: newest },
       from: newest,
-      to: Infinity,
     };
     return [
       live,
@@ -398,7 +378,6 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
         gzip: each.gzip,
         key: { file: "R", at: each.at },
         from: rolled[index + 1]?.at ?? 0,
-        to: each.at,
       })),
     ];
   });
@@ -506,10 +485,10 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
       scan.budget -= line.bytes;
       const request = scan.take(line);
       if (request !== undefined) scan.requests.push(request);
-      return scan.ended || scan.requests.length >= scan.limit || scan.budget <= 0 ? "stop" : "go";
+      return scan.requests.length >= scan.limit || scan.budget <= 0 ? "stop" : "go";
     });
     if (ending === "gone") return ending;
-    return ending === "stopped" && !scan.ended ? oldest : undefined;
+    return ending === "stopped" ? oldest : undefined;
   });
 
   /**
@@ -564,14 +543,12 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
     const scan = scanOf(unitId, query, scanBytes, mask.text);
     for (let index = from.index; index < sources.length; index += 1) {
       const source = sources[index];
-      if (source === undefined || outside(source, query) === "older") break;
-      if (outside(source, query) === "newer") continue;
+      if (source === undefined) break;
       const stop = yield* readSource(scan, source, index === from.index ? from.end : Infinity);
       if (stop === "rolled") return stop;
       if (stop !== undefined) {
         return { requests: scan.requests, next: nextOf(sources, index, stop) };
       }
-      if (scan.ended) break;
     }
     return { requests: scan.requests, next: null };
   });

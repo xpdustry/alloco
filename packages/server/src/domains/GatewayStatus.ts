@@ -134,7 +134,7 @@ export const makeGatewayStatus = Effect.gen(function* () {
       }),
     );
 
-  const forget: Shape["forget"] = Effect.sync(() => {
+  const invalidate = () => {
     MutableRef.update(gateways.ref, (gateway) => gateway + 1);
     MutableRef.set(lastRead.ref, Option.none());
     MutableRef.update(state.ref, (current) => ({
@@ -142,9 +142,19 @@ export const makeGatewayStatus = Effect.gen(function* () {
       appliedHash: null,
       appliedRevision: null,
       checkedAt: null,
+      unreachableSince: null,
+      answeringSince: null,
       failures: 0,
     }));
-  });
+  };
+
+  const forget: Shape["forget"] = Effect.sync(invalidate);
+  const claimRestart: Shape["claimRestart"] = (since) =>
+    Effect.sync(() => {
+      if (Ref.getUnsafe(state).unreachableSince !== since) return false;
+      invalidate();
+      return true;
+    });
 
   const recordSynced = (pushed: boolean) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -195,6 +205,7 @@ export const makeGatewayStatus = Effect.gen(function* () {
     rendered,
     recordError,
     recordSynced,
+    claimRestart,
     forget,
   };
 });

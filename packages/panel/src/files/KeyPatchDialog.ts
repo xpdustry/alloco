@@ -4,6 +4,7 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { expecting, withReceipts } from "../api/Receipts.ts";
 import { Button } from "../ui/Button.ts";
 import { InlineCallout, ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
@@ -51,7 +52,7 @@ const draftOf = (patch: Runtime.KeyPatch | null, target: string) =>
         revision: patch.revision,
       };
 
-export const KeyPatchDialog = Html.component({
+const KeyPatchDialogNoDeps = Html.component({
   name: "KeyPatchDialog",
   props: Schema.Struct({
     open: Schema.Boolean,
@@ -110,6 +111,7 @@ export const KeyPatchDialog = Html.component({
     Failed: ($, { problem }) => $.evolve({ pending: false, problem }),
     ClickedClose: ($) => $.emit(KeyPatchEvents.Closed()),
   },
+  subscriptions: ({ model }) => expecting([model.pending], () => model.pending),
   view: (h, { draft, pending, problem }) => {
     const { open, patch, fixed } = h.props;
     const moved = patch !== null && patch.revision !== draft.revision;
@@ -211,3 +213,5 @@ export const KeyPatchDialog = Html.component({
     });
   },
 });
+
+export const KeyPatchDialog = KeyPatchDialogNoDeps.pipe(withReceipts);

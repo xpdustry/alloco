@@ -68,7 +68,6 @@ import { EngineWatcher } from "./EngineWatcher.ts";
 import type { UnitView } from "./reconciler/UnitViews.ts";
 import * as RunLines from "./RunLines.ts";
 import * as StartSettings from "./StartSettings.ts";
-import * as UnitContainers from "./UnitContainers.ts";
 import * as UnitProbes from "./UnitProbes.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 import * as UnitsLayer from "./UnitsLayer.ts";
@@ -156,7 +155,6 @@ const zone = (directory: string, options: Options) => {
       ),
     ),
     Layer.provideMerge(UnitSteps.layer),
-    Layer.provideMerge(UnitContainers.layer),
     Layer.provideMerge(UnitsLayer.core(lifecycle)),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES })),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
@@ -634,8 +632,7 @@ const answer = Effect.fn("TestLifecycle.answer")(function* (
   options: { readonly saves: boolean; readonly exits: boolean },
 ) {
   yield* toldOnStdin(container, "save alloco\n", from);
-  if (!options.saves) return;
-  yield* print(container, "Saved to world\n");
+  if (options.saves) yield* print(container, "Saved to world\n");
   yield* toldOnStdin(container, "exit\n", from);
   if (options.exits) yield* exits(container, { exitCode: 0 });
 });

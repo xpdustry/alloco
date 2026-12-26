@@ -81,7 +81,7 @@ const MESSAGES: Readonly<Record<Refusal, string>> = {
   forbidden: `Sending to this console needs “${Permissions.permissionOf("console.send").label}”.`,
   not_attached: "The server is not running, so its console takes nothing.",
   write_failed: "The server's console did not take the command.",
-  invalid_frame: `Send {"type":"command","line":"…"}, one line of at most ${Console.MAX_COMMAND_CHARS} characters.`,
+  invalid_frame: `Send {"type":"command","line":"…"}, with one command per line.`,
   frame_too_large: `A message holds at most ${MAX_INBOUND_BYTES} bytes.`,
 };
 
@@ -243,6 +243,8 @@ export const serve = Effect.fnUntraced(function* (
       }),
       Effect.catchTags({
         ConsoleNotAttached: () => Effect.succeed(refusal("not_attached")),
+        ConsoleCommandTooLong: (error) =>
+          Effect.succeed({ ...refusal("write_failed"), message: error.message }),
         ConsoleWriteFailed: () => Effect.succeed(refusal("write_failed")),
         Refused: () => Effect.succeed(refusal("forbidden")),
       }),
