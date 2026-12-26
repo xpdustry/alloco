@@ -57,22 +57,19 @@ const StepInput = Schema.Struct({
   workerImage: Schema.String,
 });
 const RestartInput = Schema.Struct({ unitId: Ids.UnitId });
-/** Secret versions handed to a worker so resumed attempts can scrub those values from worker logs. */
-const StepState = Schema.Struct({ sealed: Schema.Array(Ids.SecretVersionId) });
-
 const StopState = Schema.Struct({ writers: Schema.Array(Journal.WriterState) });
 
 export const specs = {
   stopWriters: StepDefinitions.spec(RECIPE_STEPS.stopWriters, WritersInput, StopState),
   check: StepDefinitions.spec(RECIPE_STEPS.check, UnitInput, Schema.Never),
-  step: StepDefinitions.spec(RECIPE_STEPS.step, StepInput, StepState),
+  step: StepDefinitions.spec(RECIPE_STEPS.step, StepInput, Schema.Never),
   wipe: StepDefinitions.spec(RECIPE_STEPS.wipe, UnitInput, Schema.Never),
   restartWriters: StepDefinitions.spec(RECIPE_STEPS.restartWriters, RestartInput, Schema.Never),
 };
 
 const failed = (reason: string) => StepFailed.make({ reason });
 
-/** Resolves recipe variables from unit rows, returning opened secrets alongside their version IDs for log scrubbing. */
+/** Resolves recipe variables from unit rows. */
 export const recipeValues = Effect.fn("RecipeSteps.recipeValues")(function* (
   recipe: Recipe,
   rows: ReadonlyArray<Environment.Entry>,
@@ -85,17 +82,10 @@ export const recipeValues = Effect.fn("RecipeSteps.recipeValues")(function* (
   );
   const resolved = yield* Effect.fromResult(RecipeCompile.resolveValues(recipe, given, "unset"));
   // Preserve secret status by version even if the recipe itself does not mark the variable secret.
-  const values = Record.map(resolved, (value, key): EnvValue => {
+  return Record.map(resolved, (value, key): EnvValue => {
     const from = stored.get(key);
     return from === undefined || typeof from === "string" ? value : from;
   });
-  const opened = [
-    ...Arr.filterMap(Record.values(values), (value) =>
-      typeof value === "string" ? Result.failVoid : Result.succeed(value.secret),
-    ),
-    ...Arr.filter([...openedById.values()], (secret) => Redacted.value(secret) !== ""),
-  ];
-  return { values, opened };
 });
 
 interface Shape {
@@ -247,32 +237,12 @@ const make = Effect.gen(function* () {
     inputs: ContainerSpec.SpecInputs,
   ) {
     const rows = Arr.filter(inputs.variables, (row) => variableOf(recipe, row.key) !== undefined);
-    const sealed = Arr.map(Environment.secretsOf(rows), (secret) => secret.version);
     const openedById = new Map<Ids.SecretVersionId, Redacted.Redacted<string>>();
-    for (const version of sealed) {
+    for (const { version } of Environment.secretsOf(rows)) {
       const opened = yield* secrets.decryptVersion(version);
       openedById.set(version, opened);
     }
-    return { ...(yield* recipeValues(recipe, rows, openedById)), sealed };
-  });
-
-  /** Decrypts secret versions handed to an earlier attempt's still-running worker for log scrubbing. */
-  const openEarlier = Effect.fn("RecipeSteps.openEarlier")(function* (
-    earlier: ReadonlyArray<Ids.SecretVersionId>,
-  ) {
-    const opened: Array<Redacted.Redacted<string>> = [];
-    for (const version of earlier) {
-      const one = yield* secrets.decryptVersion(version).pipe(
-        Effect.asSome,
-        Effect.catchTags({
-          SecretNotFound: () => Effect.succeedNone,
-          SecretDecryptError: () => Effect.succeedNone,
-        }),
-      );
-      if (Option.isNone(one)) return Option.none<ReadonlyArray<Redacted.Redacted<string>>>();
-      opened.push(one.value);
-    }
-    return Option.some<ReadonlyArray<Redacted.Redacted<string>>>(opened);
+    return yield* recipeValues(recipe, rows, openedById);
   });
 
   const loaded = Effect.fn("RecipeSteps.loaded")(function* (
@@ -296,17 +266,9 @@ const make = Effect.gen(function* () {
 
   const step = StepDefinitions.define(specs.step, {
     destructive: true,
-    run: Effect.fn("RecipeSteps.step")(function* (context, input, checkpoint) {
+    run: Effect.fn("RecipeSteps.step")(function* (context, input) {
       const { recipe, inputs, volumes } = yield* loaded(input.unitId, input.recipeRevisionId);
-      const { values, opened, sealed } = yield* valuesOf(recipe, inputs);
-      const recorded = yield* checkpoint.read;
-      const saved = Option.isSome(recorded) ? recorded.value.sealed : [];
-      const pinned = Arr.dedupe([...saved, ...sealed]);
-      // Persist sealed version IDs before launching the worker in case secrets rotate before resume.
-      if (Option.isNone(recorded) || pinned.length > saved.length) {
-        yield* checkpoint.write({ sealed: pinned });
-      }
-      const earlier = yield* openEarlier(Arr.filter(saved, (version) => !sealed.includes(version)));
+      const values = yield* valuesOf(recipe, inputs);
       const compiled = yield* Effect.fromResult(
         RecipeCompile.compile(recipe, input.phase, {
           images: { installer: input.workerImage, runtime: inputs.imageDigest },
@@ -332,12 +294,7 @@ const make = Effect.gen(function* () {
         volumes,
         RecipeRunner.runSteps(
           {
-            run: (compiledStep) =>
-              context.runWorker({
-                ...compiledStep.request,
-                redact: [...opened, ...Option.getOrElse(earlier, () => [])],
-                withholdLogs: Option.isNone(earlier),
-              }),
+            run: (compiledStep) => context.runWorker(compiledStep.request),
           },
           [one],
         ),

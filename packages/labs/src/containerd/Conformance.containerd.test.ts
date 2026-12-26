@@ -4,6 +4,7 @@ import * as Logger from "@alloco/core/observability/Logger.ts";
 import * as TestRegistry from "@alloco/runtime/engine/containerd/TestRegistry.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import * as EngineLive from "@alloco/runtime/engine/LiveEngine.ts";
 import * as TestConformance from "@alloco/runtime/engine/TestConformance.ts";
 import { NodeArchitecture } from "@alloco/runtime/host/Architecture.ts";
@@ -133,6 +134,7 @@ const cleanUp = Effect.gen(function* () {
 const required = TestConformance.casesOn("containerd");
 
 const Live = EngineLive.layer(OPTIONS).pipe(
+  Layer.provide(KnownSecrets.layerNone),
   Layer.provideMerge(Logger.silent),
   Layer.provideMerge(BunServices.layer),
 );

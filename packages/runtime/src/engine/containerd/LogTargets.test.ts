@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 
 import * as BuildOutput from "../BuildOutput.ts";
+import * as Masking from "../Masking.ts";
 import * as LogTargets from "./LogTargets.ts";
 
 const ID = {
@@ -42,13 +43,18 @@ it.live("keeps a build's output for a day, through a restart", () =>
     const engineDir = yield* fs.makeTempDirectoryScoped();
     const { dir } = LogTargets.make({ fs, engineDir });
     const logs = `${engineDir}/logs`;
-    const build = { id: "bld_1", organisation: "xpdustry", project: "auth", firstLine: "first" };
+    const build = {
+      id: "bld_1",
+      organisation: "xpdustry",
+      project: "auth",
+      firstLine: Masking.ownText("first"),
+    };
     const onNode = <A, E>(use: Effect.Effect<A, E, BuildOutput.BuildOutput>) =>
       Effect.provide(use, BuildOutput.layer({ engineDir }));
 
     yield* onNode(
       BuildOutput.BuildOutput.use((output) =>
-        Effect.all([output.append("bld_1", ["too early"]), output.open(build)], {
+        Effect.all([output.append("bld_1", [Masking.ownText("too early")]), output.open(build)], {
           concurrency: 1,
           discard: true,
         }),
@@ -56,10 +62,13 @@ it.live("keeps a build's output for a day, through a restart", () =>
     );
     yield* onNode(
       BuildOutput.BuildOutput.use((output) =>
-        Effect.all([output.open(build), output.append("bld_1", ["one", "two"])], {
-          concurrency: 1,
-          discard: true,
-        }),
+        Effect.all(
+          [output.open(build), output.append("bld_1", ["one", "two"].map(Masking.ownText))],
+          {
+            concurrency: 1,
+            discard: true,
+          },
+        ),
       ),
     );
     const log = yield* fs.readFileString(`${logs}/bld_1/output.log`);

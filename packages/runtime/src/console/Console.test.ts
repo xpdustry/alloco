@@ -21,6 +21,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { Engine } from "#engine/Engine.ts";
 import type { ContainerId } from "#engine/EngineTypes.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
+import * as Masking from "#engine/Masking.ts";
 
 import * as ConsoleBroker from "./ConsoleBroker.ts";
 import * as Lines from "./ConsoleLines.ts";
@@ -38,7 +39,7 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
 const ringIn = (dir: string, options: Omit<Ring.RingOptions, "dir"> = {}) =>
   Ring.make({ dir, ...options });
 
-const draft = (text: string): Ring.LineDraft => ({ stream: "stdout", text });
+const draft = (text: string): Ring.LineDraft => ({ stream: "stdout", text: Masking.ownText(text) });
 
 const texts = (lines: ReadonlyArray<Ring.ConsoleLine>) => Arr.map(lines, (line) => line.text);
 
@@ -404,7 +405,7 @@ const endingAttach = Effect.fn("endingAttach")(function* (
         output: Stream.fromIterable(
           Arr.map(chunks(n), (text) => ({
             stream: "stdout" as const,
-            chunk: encoder.encode(text),
+            chunk: Masking.encode(Masking.ownText(text)),
           })),
         ),
         write: () => Effect.void,
@@ -565,7 +566,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroke
             "stop",
             Deferred.succeed(weighing, undefined).pipe(
               Effect.andThen(Deferred.await(weighed)),
-              Effect.as(Ref.set(filed, true)),
+              Effect.as(() => Ref.set(filed, true)),
             ),
           )
           .pipe(Effect.flip, Effect.forkChild);

@@ -9,7 +9,8 @@ import { TestClock } from "effect/testing";
 
 import * as Fifo from "../../host/Fifo.ts";
 import * as Native from "../../host/Native.ts";
-import type { OutputChunk } from "../EngineTypes.ts";
+import type { RawChunk } from "../EngineTypes.ts";
+import * as Masking from "../Masking.ts";
 import * as Consoles from "./Consoles.ts";
 import * as Logs from "./Logs.ts";
 import * as TestConnection from "./TestConnection.ts";
@@ -31,6 +32,7 @@ it.effect("removes the first pipe when the second cannot be made", () =>
       }),
       dir: "/run/io",
       logs: Logs.make({ fs: FileSystem.makeNoop({}), dir: "/logs" }),
+      maskOf: () => Effect.succeed(Masking.make([])),
       owner: yield* Effect.scope,
     });
     const error = yield* Effect.flip(Effect.scoped(consoles.command("exec", "c", "e")));
@@ -40,12 +42,19 @@ it.effect("removes the first pipe when the second cannot be made", () =>
 );
 
 /** The pipes of a container that an earlier alloco started and whose process wrote `text`. */
-const leftRunning = Effect.fnUntraced(function* (text: string) {
+const leftRunning = Effect.fnUntraced(function* (text: string, mask = Masking.make([])) {
   const fs = yield* FileSystem.FileSystem;
   const libc = yield* Native.loadContainers;
   const dir = yield* fs.makeTempDirectoryScoped();
   const logs = Logs.make({ fs, dir: `${dir}/logs` });
-  const consoles = Consoles.make({ libc, fs, dir, logs, owner: yield* Effect.scope });
+  const consoles = Consoles.make({
+    libc,
+    fs,
+    dir,
+    logs,
+    maskOf: () => Effect.succeed(mask),
+    owner: yield* Effect.scope,
+  });
   yield* fs.makeDirectory(`${dir}/c`);
   const shim = yield* Scope.make();
   const ends = yield* Effect.forEach(
@@ -63,7 +72,7 @@ const leftRunning = Effect.fnUntraced(function* (text: string) {
   return { consoles, logs, exit: Scope.close(shim, Exit.void) };
 });
 
-const textOf = (chunks: ReadonlyArray<OutputChunk>) =>
+const textOf = (chunks: ReadonlyArray<RawChunk>) =>
   chunks.map(({ chunk }) => decoder.decode(chunk)).join("");
 
 layer(BunServices.layer, { buildPerTest: true })("consoles after a restart", (it) => {

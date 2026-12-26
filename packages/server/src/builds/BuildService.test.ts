@@ -865,7 +865,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           ]);
           const log = yield* builds.log(admin, first.id, undefined);
           const lines = Arr.map(log.entries, (entry) => entry.text);
-          assert.include(lines, "#5 0.1 token is [REDACTED]");
+          assert.include(lines, "#5 0.1 token is [secret]");
           assert.isFalse(Arr.some(lines, Str.includes(secret)));
           const journal = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
           assert.isFalse(Arr.some(journal.flat(), (cell) => String(cell).includes(secret)));
@@ -943,7 +943,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const log = yield* builds.log(admin, ended.id, undefined);
           assert.include(
             Arr.map(log.entries, (entry) => entry.text),
-            "#2 auth [REDACTED] for robot",
+            "#2 auth [secret] for robot",
           );
         }),
       (body) =>
@@ -1529,7 +1529,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               `;
             const written = canonicalJson(journal);
             assert.notInclude(written, "hunter2");
-            assert.include(written, "[REDACTED]");
+            assert.include(written, "[secret]");
             const log = yield* builds.log(admin, id, undefined);
             assert.notInclude(canonicalJson(log), "hunter2");
           }),

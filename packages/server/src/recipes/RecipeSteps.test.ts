@@ -1,19 +1,14 @@
 import { Ownership, Ids } from "@alloco/contract";
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { assert, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import type { SqlError } from "effect/sql";
 
 import { Projects } from "#catalog/ProjectService.ts";
 import { Units } from "#catalog/UnitService.ts";
-import { Variables } from "#catalog/VariableService.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/VolumeService.ts";
@@ -48,10 +43,6 @@ install:
   - name: Download
     shell: { script: "echo installing" }
 `;
-
-const Pinned = Schema.Struct({ sealed: Schema.Array(Ids.SecretVersionId) });
-type Pinned = typeof Pinned.Type;
-const isPinned = Schema.is(Pinned);
 
 const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
 
@@ -204,7 +195,7 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
       const parsed = Parser.parse(`${RECIPE}\nvariables:\n  DATABASE_URL: {}\n  MODE: {}\n`);
       if (Result.isFailure(parsed)) return assert.fail(parsed.failure.message);
       const password = Ids.SecretVersionId.make("scv_00000000000000000000000001");
-      const { values, opened } = yield* RecipeSteps.recipeValues(
+      const values = yield* RecipeSteps.recipeValues(
         parsed.success.recipe,
         [
           { key: "DATABASE_URL", value: { kind: "secret", version: password } },
@@ -216,102 +207,6 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
       assert.isTrue(url !== undefined && typeof url !== "string", "it stays a secret");
       assert.strictEqual(typeof url === "string" ? undefined : url?.version, password);
       assert.strictEqual(values["MODE"], "survival");
-      assert.deepStrictEqual(Arr.map(opened, Redacted.value), [
-        "pg://u:hunter2@db/app",
-        "pg://u:hunter2@db/app",
-      ]);
     }),
-  );
-
-  it.effect(
-    "pins the versions a recipe worker ran with, scrubbing a resumed one's logs of them",
-    () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const game = yield* recipeGame(
-            world,
-            `${RECIPE}\nvariables:\n  RCON_PASSWORD: { secret: true }\n`,
-          );
-          const rotate = (value: string) =>
-            Effect.flatMap(Variables, (variables) =>
-              variables.edit(world.admin, { kind: "unit", id: game.unit }, [
-                { op: "set", key: "RCON_PASSWORD", kind: "secret", value },
-              ]),
-            );
-          const steps = yield* Effect.provide(
-            Effect.service(RecipeSteps.RecipeSteps),
-            RecipeSteps.layer,
-          );
-          const step = steps.steps[RecipeSteps.RECIPE_STEPS.step];
-          assert.isDefined(step);
-          const commits = yield* CommitCoordinator;
-          const operation = yield* TestLifecycle.stuckOperation(world.admin, game.unit);
-          const input = {
-            unitId: game.unit,
-            recipeRevisionId: game.revision,
-            phase: "install",
-            index: 0,
-            workerImage: IMAGE,
-          };
-
-          /** One attempt at the step from `recorded`: what it pinned, and what its worker was handed. */
-          const attempt = Effect.fn("attempt")(function* (recorded: Pinned | undefined) {
-            let state: unknown = recorded;
-            const events: Array<string> = [];
-            const requests: Array<StepDefinitions.StepWorkerRequest> = [];
-            const context: StepDefinitions.StepContext = {
-              ...contextOf(operation),
-              commitStepData: <A, E>(body: StepDefinitions.StepBody<A, never, E>) =>
-                commits.commit<A, E | SqlError.SqlError>(body),
-              runWorker: (request) =>
-                Effect.sync(() => {
-                  events.push("worker");
-                  requests.push(request);
-                  return { containerId: ContainerId.make("worker"), exitCode: 0, logs: "" };
-                }),
-            };
-            const journaled: StepDefinitions.JournaledState = {
-              input,
-              read: Effect.sync(() => Option.fromUndefinedOr(state)),
-              commit: <A, E>(body: StepDefinitions.StepBody<A, unknown, E>) =>
-                commits.commit<A, E | SqlError.SqlError>(
-                  Effect.map(body, (committed) => {
-                    events.push("checkpoint");
-                    state = committed.checkpoint;
-                    return { result: committed.result };
-                  }),
-                ),
-            };
-            yield* step.run(context, journaled);
-            const [request] = requests;
-            return {
-              pinned: isPinned(state) ? state.sealed : [],
-              events,
-              redact: Arr.map(request?.redact ?? [], Redacted.value),
-              withholdLogs: request?.withholdLogs === true,
-            };
-          });
-
-          yield* rotate("first-password");
-          const first = yield* attempt(undefined);
-          assert.deepStrictEqual(first.events, ["checkpoint", "worker"], "pinned before it runs");
-          assert.strictEqual(first.pinned.length, 1);
-          assert.include(first.redact, "first-password");
-
-          yield* rotate("second-password");
-          const resumed = yield* attempt({ sealed: first.pinned });
-          assert.strictEqual(resumed.pinned.length, 2, "the new version pinned beside the old");
-          assert.includeMembers(resumed.redact, ["first-password", "second-password"]);
-          assert.isFalse(resumed.withholdLogs);
-
-          const again = yield* attempt({ sealed: resumed.pinned });
-          assert.deepStrictEqual(again.events, ["worker"], "nothing new to pin");
-
-          const lost = yield* attempt({
-            sealed: [Ids.SecretVersionId.make("scv_0000000000000000000000000z")],
-          });
-          assert.isTrue(lost.withholdLogs, "a version that cannot be opened withholds its logs");
-        }),
-      ),
   );
 });

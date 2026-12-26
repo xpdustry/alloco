@@ -132,6 +132,8 @@ export interface Resolved {
   readonly console: boolean;
   readonly imageHealthcheck: boolean;
   readonly process: Process;
+  /** Masked in the container's output. */
+  readonly secrets: ReadonlyArray<Redacted.Redacted<string>>;
 }
 
 // Only the gateway restarts by itself; the supervisor restarts all other containers.
@@ -233,6 +235,7 @@ export const specHash = (spec: ContainerCreateSpec): string =>
     canonicalJson({
       ...spec,
       name: hashedName(spec),
+      alsoSecret: undefined,
       ...(spec.labels === undefined ? {} : { labels: hashedLabels(spec.labels) }),
       tmpfsPolicy: TMPFS_POLICY_VERSION,
       ...(runsInit(spec.kind) ? { init: true } : {}),
@@ -274,6 +277,18 @@ export const envLines = (process: Process): ReadonlyArray<string> =>
     ([name, value]) =>
       `${name}=${typeof value === "string" ? value : Redacted.value(value.secret)}`,
   );
+
+/** What the output of a container made from `spec` must not show. */
+export const secretsOf = ({
+  env = {},
+  alsoSecret = [],
+}: {
+  readonly env?: ContainerCreateSpec["env"] | undefined;
+  readonly alsoSecret?: ContainerCreateSpec["alsoSecret"] | undefined;
+}) => [
+  ...Arr.flatMap(Object.values(env), (value) => (typeof value === "string" ? [] : [value.secret])),
+  ...alsoSecret,
+];
 
 /** Decides what `spec` runs under on `node`. Pure: the same spec on the same node resolves the same. */
 export const resolve = (spec: ContainerCreateSpec, node: NodeContext): Resolved => {
@@ -317,5 +332,6 @@ export const resolve = (spec: ContainerCreateSpec, node: NodeContext): Resolved 
     console: spec.console === true,
     imageHealthcheck: !UNPROBED_KINDS.has(spec.kind),
     process: processOf(spec),
+    secrets: secretsOf(spec),
   };
 };

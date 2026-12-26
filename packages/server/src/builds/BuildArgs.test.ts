@@ -55,20 +55,4 @@ describe("builds/BuildArgs", () => {
       assert.strictEqual(over.code, "invalid_build_args");
     }),
   );
-
-  it("masks a multi-line secret whole and line by line, however short a line", () => {
-    const version = sealed;
-    const masked = BuildArgs.redactions([
-      { name: "PLAIN", plain: "visible" },
-      { name: "ONE", secret: Redacted.make("one-line"), version },
-      { name: "PEM", secret: Redacted.make("-----BEGIN-----\nAAAAAAAA\n }\n\n"), version },
-    ]);
-    assert.deepStrictEqual(Arr.map(masked, Redacted.value), [
-      "one-line",
-      "-----BEGIN-----\nAAAAAAAA\n }\n\n",
-      "-----BEGIN-----",
-      "AAAAAAAA",
-      "}",
-    ]);
-  });
 });

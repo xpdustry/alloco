@@ -144,6 +144,7 @@
         "effect": "4.2.2",
       },
       "devDependencies": {
+        "fast-check": "4.10.3",
         "tar-stream": "3.3.0",
       },
     },

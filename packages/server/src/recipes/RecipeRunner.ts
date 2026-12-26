@@ -10,7 +10,6 @@ import type { ConsoleLine } from "@alloco/runtime/console/ConsoleRingBuffer.ts";
 import type { Host } from "@alloco/runtime/host/Host.ts";
 import type {
   WorkerError,
-  WorkerHooks,
   WorkerResult,
   WorkerRunner,
 } from "@alloco/runtime/worker/WorkerRunner.ts";
@@ -44,22 +43,15 @@ export interface StepReport {
 export const workerPort = (
   runner: WorkerRunner["Service"],
   operationId: Ids.OperationId,
-  options: {
-    readonly lender?: WorkerLimits;
-    readonly firstStepIdx?: number;
-    readonly redact?: WorkerHooks<never, never>["redact"];
-  } = {},
+  options: { readonly lender?: WorkerLimits; readonly firstStepIdx?: number } = {},
 ): StepPort<WorkerError> => ({
   run: (step) =>
-    runner.run(
-      {
-        ...step.request,
-        operationId,
-        stepIdx: (options.firstStepIdx ?? 0) + step.index,
-        lender: options.lender,
-      },
-      options.redact === undefined ? {} : { redact: options.redact },
-    ),
+    runner.run({
+      ...step.request,
+      operationId,
+      stepIdx: (options.firstStepIdx ?? 0) + step.index,
+      lender: options.lender,
+    }),
 });
 
 interface Failure {

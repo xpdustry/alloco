@@ -1,6 +1,7 @@
 import { type Ids, Ownership } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
@@ -12,6 +13,7 @@ import type {
   TmpfsMount,
 } from "#engine/EngineTypes.ts";
 import { type Kind, Label, type Labels, objectName } from "#engine/Labels.ts";
+import type { MaskedText } from "#engine/Masking.ts";
 
 import { resultOf } from "./AllocoWorker.ts";
 import { WorkerDiskCapReached, WorkerFailed, WorkerInvalidSpec } from "./WorkerErrors.ts";
@@ -144,6 +146,8 @@ export interface WorkerRequest {
   readonly command: ReadonlyArray<string>;
   readonly entrypoint?: ReadonlyArray<string> | undefined;
   readonly env?: Readonly<Record<string, EnvValue>> | undefined;
+  /** Secrets besides those in `env` that its output must not show. */
+  readonly alsoSecret?: ReadonlyArray<Redacted.Redacted<string>> | undefined;
   readonly workingDir?: string | undefined;
   readonly user?:
     | { readonly uid: Ownership.ContainerUid; readonly gid: Ownership.ContainerGid }
@@ -263,6 +267,7 @@ export const buildWorkerCreateSpec = (
             ...(request.entrypoint === undefined ? {} : { entrypoint: request.entrypoint }),
             ...(request.workingDir === undefined ? {} : { workingDir: request.workingDir }),
             ...(request.env === undefined ? {} : { env: request.env }),
+            ...(request.alsoSecret === undefined ? {} : { alsoSecret: request.alsoSecret }),
           };
           const spec: ContainerCreateSpec<KindDefaults["engineKind"]> =
             defaults.engineKind === "builder"
@@ -281,7 +286,7 @@ const DISK_CAP =
 /** Classifies a non-zero worker exit as `WorkerDiskCapReached` or `WorkerFailed`; trusts the contained worker's result line when present. */
 export const classifyFailure = (
   exitCode: number,
-  logs: string,
+  logs: MaskedText,
 ): WorkerDiskCapReached | WorkerFailed | undefined => {
   if (exitCode === 0) return undefined;
   const said = resultOf(logs);

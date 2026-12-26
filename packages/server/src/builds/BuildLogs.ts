@@ -4,6 +4,7 @@
  */
 import type { Ids } from "@alloco/contract";
 import { randomHex } from "@alloco/core/crypto/Crypto.ts";
+import type { MaskedText } from "@alloco/runtime/engine/Masking.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -42,7 +43,7 @@ export const JOURNAL_EPOCH = "journal";
 interface Shape {
   /** Per-process sequence epoch so clients reset cursors across restarts. */
   readonly epoch: string;
-  readonly append: (build: Ids.BuildId, lines: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly append: (build: Ids.BuildId, lines: ReadonlyArray<MaskedText>) => Effect.Effect<void>;
   readonly read: (build: Ids.BuildId, after: number) => Effect.Effect<Option.Option<Page>>;
 }
 

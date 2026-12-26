@@ -1,4 +1,5 @@
 import { Ids } from "@alloco/contract";
+import * as Masking from "@alloco/runtime/engine/Masking.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -28,7 +29,9 @@ describe("BuildLogs", () => {
       for (let chunk = 0; chunk < 25; chunk++) {
         yield* logs.append(
           build(1),
-          Array.from({ length: 1000 }, (_, index) => `line ${chunk * 1000 + index + 1}`),
+          Array.from({ length: 1000 }, (_, index) =>
+            Masking.ownText(`line ${chunk * 1000 + index + 1}`),
+          ),
         );
       }
       const lines = (yield* all(build(1))) ?? [];
@@ -43,7 +46,8 @@ describe("BuildLogs", () => {
       const logs = yield* BuildLogs;
       // 1,000 characters of 3 UTF-8 bytes each: 700 such lines fit in 2 MiB, 699 of them whole.
       const wide = "€".repeat(1000);
-      for (let index = 0; index < 800; index++) yield* logs.append(build(1), [wide]);
+      for (let index = 0; index < 800; index++)
+        yield* logs.append(build(1), [Masking.ownText(wide)]);
       const lines = (yield* all(build(1))) ?? [];
       assert.strictEqual(lines.length, Math.floor((2 * 1024 * 1024) / 3000));
       assert.strictEqual(lines.at(-1)?.seq, 800);
@@ -53,9 +57,9 @@ describe("BuildLogs", () => {
   it.effect("holds the eight builds appended to last", () =>
     Effect.gen(function* () {
       const logs = yield* BuildLogs;
-      for (let n = 1; n <= 9; n++) yield* logs.append(build(n), [`build ${n}`]);
-      yield* logs.append(build(2), ["again"]);
-      yield* logs.append(build(10), ["build 10"]);
+      for (let n = 1; n <= 9; n++) yield* logs.append(build(n), [Masking.ownText(`build ${n}`)]);
+      yield* logs.append(build(2), [Masking.ownText("again")]);
+      yield* logs.append(build(10), [Masking.ownText("build 10")]);
       const first = yield* all(build(1));
       const third = yield* all(build(3));
       const again = yield* all(build(2));

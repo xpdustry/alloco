@@ -9,7 +9,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -18,9 +17,9 @@ import { Engine } from "#engine/Engine.ts";
 import { type EngineFailure, EngineOffline } from "#engine/EngineErrors.ts";
 import { ContainerId } from "#engine/EngineTypes.ts";
 import { isStepWorker } from "#engine/Labels.ts";
+import * as Masking from "#engine/Masking.ts";
 import { workerMounts } from "#engine/VolumePresence.ts";
 
-import * as Masker from "./LogSecretMasker.ts";
 import {
   WorkerInvalidSpec,
   type WorkerOutcomeFailure,
@@ -41,14 +40,14 @@ type WorkerPhase = "created" | "running" | "exited";
 export interface WorkerResult {
   readonly containerId: ContainerId;
   readonly exitCode: number;
-  readonly logs: string;
+  readonly logs: Masking.MaskedText;
 }
 
 export interface WorkerTimeoutRecord {
   readonly containerId: ContainerId;
   readonly deadlineAt: number;
   readonly durationMs: number;
-  readonly logs: string;
+  readonly logs: Masking.MaskedText;
 }
 
 export type WorkerError =
@@ -68,14 +67,14 @@ export const WorkerCheckpoint = Schema.Union([
     phase: Schema.Literal("exited"),
     containerId: ContainerId,
     exitCode: Schema.Int,
-    logs: Schema.String,
+    logs: Masking.MaskedText,
   }),
   Schema.Struct({
     phase: Schema.Literal("timed_out"),
     containerId: ContainerId,
     deadlineAt: Schema.Int,
     durationMs: Schema.Int,
-    logs: Schema.String,
+    logs: Masking.MaskedText,
   }),
 ]);
 export type WorkerCheckpoint = typeof WorkerCheckpoint.Type;
@@ -83,8 +82,6 @@ export type WorkerCheckpoint = typeof WorkerCheckpoint.Type;
 export type WorkerResume = { readonly phase: "fresh" } | WorkerCheckpoint;
 
 export interface WorkerHooks<E, R> {
-  /** Secrets masked from the logs before their tail is cut, so a cut never splits one. */
-  readonly redact?: ReadonlyArray<Redacted.Redacted<string>>;
   readonly onCreated?: (containerId: ContainerId) => Effect.Effect<void, E, R>;
   readonly onStarted?: (containerId: ContainerId, deadlineAt: number) => Effect.Effect<void, E, R>;
   readonly onExited?: (result: WorkerResult) => Effect.Effect<void, E, R>;
@@ -125,11 +122,10 @@ interface Shape {
   ) => Effect.Effect<ContainerId, WorkerInvalidSpec | EngineFailure>;
   readonly start: (containerId: ContainerId) => Effect.Effect<void, WorkerVanished | EngineFailure>;
   readonly stopAndKill: (containerId: ContainerId) => Effect.Effect<void, EngineFailure>;
-  /** Reads exit code and the last `maxLogBytes` of UTF-8 logs, `redact` masked from them. */
+  /** Reads exit code and the last `maxLogBytes` of UTF-8 logs. */
   readonly harvest: (
     containerId: ContainerId,
     maxLogBytes?: number,
-    redact?: ReadonlyArray<Redacted.Redacted<string>>,
   ) => Effect.Effect<WorkerResult, WorkerVanished | EngineFailure>;
   /** Force-removes the container; succeeds if already gone. */
   readonly remove: (containerId: ContainerId) => Effect.Effect<void, EngineFailure>;
@@ -156,40 +152,6 @@ const epochMillis = (iso: string | null): number | undefined =>
   iso === null
     ? undefined
     : Option.getOrUndefined(Option.map(DateTime.make(iso), DateTime.toEpochMillis));
-
-interface LogTail {
-  readonly bytes: Uint8Array;
-  readonly truncated: boolean;
-}
-
-const emptyTail: LogTail = { bytes: new Uint8Array(0), truncated: false };
-
-const appendTail =
-  (max: number) =>
-  (kept: LogTail, chunk: Uint8Array): LogTail => {
-    if (max <= 0) {
-      return { bytes: new Uint8Array(0), truncated: kept.truncated || chunk.length > 0 };
-    }
-    const total = kept.bytes.length + chunk.length;
-    const joined = new Uint8Array(total);
-    joined.set(kept.bytes);
-    joined.set(chunk, kept.bytes.length);
-    return total > max
-      ? { bytes: joined.slice(total - max), truncated: true }
-      : { bytes: joined, truncated: kept.truncated };
-  };
-
-/** Advances past orphaned UTF-8 continuation bytes (10xxxxxx) at the front of a truncated tail. */
-const decodeTail = ({ bytes, truncated }: LogTail): string => {
-  if (!truncated || bytes.length === 0) return decoder.decode(bytes);
-  let start = 0;
-  while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) {
-    start += 1;
-  }
-  return decoder.decode(bytes.subarray(start));
-};
-
-const decoder = new TextDecoder("utf-8");
 
 const noHooks: WorkerHooks<never, never> = {};
 
@@ -249,7 +211,6 @@ const make = Effect.gen(function* () {
   const harvest: Shape["harvest"] = Effect.fn("WorkerRunner.harvest")(function* (
     containerId,
     maxLogBytes = DEFAULT_MAX_LOG_BYTES,
-    redact = [],
   ) {
     const inspect = yield* engine
       .inspectContainer(containerId)
@@ -257,20 +218,12 @@ const make = Effect.gen(function* () {
     if (inspect.state.status === "removing" || inspect.state.status === "dead") {
       return yield* vanished(containerId)();
     }
-    const masker = Masker.masker(redact);
-    const chunks = new TextDecoder("utf-8");
-    const encoder = new TextEncoder();
-    const kept = (tail: LogTail, text: string) =>
-      appendTail(maxLogBytes)(tail, encoder.encode(masker.push(text)));
+    const none: ReadonlyArray<Masking.MaskedBytes> = [];
     const tail = yield* engine.logs(containerId).pipe(
       Stream.runFold(
-        () => emptyTail,
-        (tail, output) => kept(tail, chunks.decode(output.chunk, { stream: true })),
+        () => none,
+        (kept, { chunk }) => [Masking.tailOf([...kept, chunk], maxLogBytes)],
       ),
-      Effect.map((tail) => {
-        const last = kept(tail, chunks.decode());
-        return appendTail(maxLogBytes)(last, encoder.encode(masker.flush()));
-      }),
       Effect.catchTags({
         EngineNotFound: vanished(containerId),
       }),
@@ -282,7 +235,11 @@ const make = Effect.gen(function* () {
           ),
       }),
     );
-    return { containerId, exitCode: inspect.state.exitCode, logs: decodeTail(tail) };
+    return {
+      containerId,
+      exitCode: inspect.state.exitCode,
+      logs: Masking.decode(Masking.tailOf(tail, maxLogBytes)),
+    };
   });
 
   const stopAndKill: Shape["stopAndKill"] = Effect.fn("WorkerRunner.stopAndKill")(
@@ -332,7 +289,7 @@ const make = Effect.gen(function* () {
     yield* stopAndKill(containerId);
     const confirmed = yield* inspectPhase(containerId);
     if (confirmed === "running") return yield* WorkerUnstoppable.make({ containerId });
-    const result = yield* harvest(containerId, DEFAULT_MAX_LOG_BYTES, hooks.redact);
+    const result = yield* harvest(containerId);
     const now = yield* Clock.currentTimeMillis;
     const timeout: WorkerTimeoutRecord = {
       containerId,
@@ -374,7 +331,7 @@ const make = Effect.gen(function* () {
     containerId: ContainerId,
     hooks: WorkerHooks<E, R>,
   ) {
-    const result = yield* harvest(containerId, DEFAULT_MAX_LOG_BYTES, hooks.redact);
+    const result = yield* harvest(containerId);
     if (hooks.onExited !== undefined) yield* hooks.onExited(result);
     return yield* finish(result);
   });

@@ -33,7 +33,7 @@ interface Target {
   readonly serverId?: string | undefined;
 }
 
-/** None for short-lived workers: a builder's own log can contain secrets. */
+/** None for short-lived workers. */
 export const ofContainer = (id: string, labels: Labels): Option.Option<Target> => {
   const kind = labels[Label.kind];
   if (kind === "gateway") {

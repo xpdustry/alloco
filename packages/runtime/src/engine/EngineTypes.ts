@@ -8,6 +8,7 @@ import type * as Stream from "effect/Stream";
 import type { Lsm } from "../host/HostResults.ts";
 import type { EngineError, EngineFailure, EngineOffline } from "./EngineErrors.ts";
 import type { Kind, Labels } from "./Labels.ts";
+import type { MaskedBytes, MaskedText } from "./Masking.ts";
 import type { OtherMount, PreparedMount, PresentVolume, VolumeMount } from "./VolumePresence.ts";
 
 export const ContainerId = Schema.String.pipe(Schema.brand("ContainerId"));
@@ -131,9 +132,15 @@ export interface ImageSummary {
   readonly layers: ReadonlyArray<readonly [digest: string, bytes: number]>;
 }
 
-export interface OutputChunk {
+/** Output as a process wrote it. */
+export interface RawChunk {
   readonly stream: "stdout" | "stderr";
   readonly chunk: Uint8Array;
+}
+
+/** Output that may be stored and sent: its secrets are masked. */
+export interface OutputChunk extends RawChunk {
+  readonly chunk: MaskedBytes;
 }
 
 export interface AttachSession {
@@ -265,6 +272,8 @@ interface ContainerCreateBase {
   /** Sent to stop the container; the image's `STOPSIGNAL` without one. */
   readonly stopSignal?: string;
   readonly env?: Readonly<Record<string, EnvValue>>;
+  /** Secrets it can read elsewhere, such as in a file. Masked in its output, as those of `env` are. */
+  readonly alsoSecret?: ReadonlyArray<Redacted.Redacted<string>>;
   readonly resources: LiveResourceUpdate;
   readonly tmpfs?: ReadonlyArray<TmpfsMount>;
   readonly shmSizeBytes?: number;
@@ -390,6 +399,8 @@ export interface EngineShape {
     options?: LogOptions,
   ) => Stream.Stream<OutputChunk, EngineFailure>;
   readonly attach: (id: ContainerId) => Effect.Effect<AttachSession, EngineFailure, Scope.Scope>;
+  /** Masks text made from the container's output, such as a line without its terminal codes. */
+  readonly maskText: (id: ContainerId) => Call<(text: string) => MaskedText>;
   /** Fails `EngineConflict` unless the container runs. Closing the scope leaves the command running. */
   readonly exec: (
     id: ContainerId,

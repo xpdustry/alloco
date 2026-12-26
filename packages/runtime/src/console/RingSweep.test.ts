@@ -9,6 +9,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as Masking from "#engine/Masking.ts";
+
 import * as Ring from "./ConsoleRingBuffer.ts";
 
 const IDLE = "unt_01jz0000000000000000000001";
@@ -42,7 +44,10 @@ layer(BunFileSystem.layer, { buildPerTest: true })("console ring sweep", (it) =>
       Effect.gen(function* () {
         const dir = yield* tempDir;
         const ring = yield* Ring.make({ dir, segmentBytes: 128 });
-        const lines = Arr.makeBy(20, (n) => ({ stream: "stdout" as const, text: `line ${n}` }));
+        const lines = Arr.makeBy(20, (n) => ({
+          stream: "stdout" as const,
+          text: Masking.ownText(`line ${n}`),
+        }));
         for (const unitId of [IDLE, DELETED, LIVE]) yield* ring.append(unitId, lines);
         const written = yield* bytesOf(dir, IDLE);
         assert.isAbove(written, 0);
@@ -57,7 +62,9 @@ layer(BunFileSystem.layer, { buildPerTest: true })("console ring sweep", (it) =>
         assert.deepStrictEqual(deleted, []);
 
         // Numbering carries on past the sweep: a seq is never reused.
-        const next = yield* ring.append(IDLE, [{ stream: "stdout", text: "back" }]);
+        const next = yield* ring.append(IDLE, [
+          { stream: "stdout", text: Masking.ownText("back") },
+        ]);
         assert.deepStrictEqual(
           Arr.map(next.lines, (line) => line.seq),
           [21],

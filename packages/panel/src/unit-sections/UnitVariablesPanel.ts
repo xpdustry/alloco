@@ -88,10 +88,17 @@ const SOURCES = {
 
 const RowValue = (h: H, { variable, owner }: VariableRow, mayReveal: boolean) => {
   if (variable.kind === "secret")
-    return UnitSecretValue(h, {
-      key: `${variable.id}-${variable.revision}-secret`,
-      props: { owner, name: variable.key, mayReveal },
-    });
+    return h.div.class("grid min-w-0 gap-1").children(
+      UnitSecretValue(h, {
+        key: `${variable.id}-${variable.revision}-secret`,
+        props: { owner, name: variable.key, mayReveal },
+      }),
+      variable.unmasked === true
+        ? h.span
+            .class("text-xs text-muted-foreground")
+            .children("Too short or simple to hide in logs")
+        : null,
+    );
   return variable.value === null || variable.value === ""
     ? h.span
         .class(

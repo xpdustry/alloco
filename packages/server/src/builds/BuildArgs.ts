@@ -6,7 +6,6 @@ import { Builds as Wire, type Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
-import * as Str from "effect/String";
 
 import type { Secrets } from "#store/Secrets.ts";
 import { Invalid } from "#store/StoreErrors.ts";
@@ -87,18 +86,3 @@ export const insert = Effect.fn("BuildArgs.insert")(function* (
     `;
   }
 });
-
-/**
- * Every value a log could leak of `args`' secrets: each whole, and each non-empty line of a
- * multi-line one, however short, since BuildKit prefixes every line it prints. A one-character
- * line masks that character all through the log: the price of the secret the user chose.
- */
-export const redactions = (args: ReadonlyArray<Opened>): ReadonlyArray<Redacted.Redacted<string>> =>
-  Arr.flatMap(args, (arg): ReadonlyArray<Redacted.Redacted<string>> => {
-    if (!("secret" in arg)) return [];
-    const value = Redacted.value(arg.secret);
-    const lines = value.includes("\n")
-      ? Arr.filter(Arr.map(value.split("\n"), Str.trim), Str.isNonEmpty)
-      : [];
-    return [arg.secret, ...Arr.map(lines, (line) => Redacted.make(line))];
-  });

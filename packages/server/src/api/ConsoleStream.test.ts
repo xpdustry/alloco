@@ -437,7 +437,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
             "save-all",
             Deferred.succeed(stalled, undefined).pipe(
               Effect.andThen(Deferred.await(release)),
-              Effect.as(Effect.void),
+              Effect.as(() => Effect.void),
             ),
           )
           .pipe(Effect.forkScoped);

@@ -11,7 +11,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { EngineError } from "../EngineErrors.ts";
-import type { LogOptions, OutputChunk } from "../EngineTypes.ts";
+import type { LogOptions, OutputChunk, RawChunk } from "../EngineTypes.ts";
 import * as JsonFile from "./JsonFile.ts";
 
 const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
@@ -49,7 +49,7 @@ export const recordsOf = (at: string, { stream, chunk }: OutputChunk): Uint8Arra
 };
 
 /** `null` for a record that a crash or a full disk cut short. */
-const chunkOf = (line: Uint8Array): OutputChunk | null => {
+const chunkOf = (line: Uint8Array): RawChunk | null => {
   const header = HEADER.exec(decoder.decode(line.subarray(0, HEADER_BYTES)))?.groups;
   if (header === undefined) return null;
   const stream = header["stream"] === "out" ? "stdout" : "stderr";
@@ -60,7 +60,7 @@ const chunkOf = (line: Uint8Array): OutputChunk | null => {
 
 /** The complete records in `bytes`, and how many bytes they take. */
 const parse = (bytes: Uint8Array) => {
-  const chunks: Array<OutputChunk> = [];
+  const chunks: Array<RawChunk> = [];
   let from = 0;
   for (let end = bytes.indexOf(NEWLINE); end !== -1; end = bytes.indexOf(NEWLINE, from)) {
     const chunk = chunkOf(bytes.subarray(from, end + 1));
@@ -267,7 +267,7 @@ export const make = (dependencies: {
         const isPast = (end: Position) =>
           position.seq > end.seq || (position.seq === end.seq && position.offset >= end.offset);
 
-        const next: Effect.Effect<ReadonlyArray<OutputChunk> | null, PlatformError.PlatformError> =
+        const next: Effect.Effect<ReadonlyArray<RawChunk> | null, PlatformError.PlatformError> =
           Effect.gen(function* () {
             if (!follow && isPast(until)) return null;
             const isWritten = follow && log !== undefined && log.isWritten;

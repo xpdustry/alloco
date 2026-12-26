@@ -58,7 +58,9 @@ const holderOf = (
 };
 
 const valueText = (variable: Catalog.Variable) =>
-  variable.value === null ? "(secret)" : variable.value;
+  variable.unmasked === true
+    ? "(secret, too short or simple to mask in output)"
+    : (variable.value ?? "(secret)");
 
 const variableRows = (variables: ReadonlyArray<Catalog.Variable>) =>
   Render.table(

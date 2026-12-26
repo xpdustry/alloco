@@ -428,6 +428,10 @@ export const Variable = Schema.Struct({
   key: VariableKey,
   kind: VariableKind,
   value: Schema.NullOr(VariableValue),
+  unmasked: Schema.optionalKey(Schema.Literal(true)).annotate({
+    description:
+      "Set on a secret that logs and console output can show. Its value is too short, or repeats too few characters, to be masked.",
+  }),
   revision: Revision,
   createdAt: Schema.DateTimeUtcFromString,
 }).annotate({

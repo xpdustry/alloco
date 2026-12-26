@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as PubSub from "effect/PubSub";
 import * as Record from "effect/Record";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
@@ -42,12 +43,15 @@ import {
   type ContainerInspect,
   type LogOptions,
   type OutputChunk,
+  type RawChunk,
   type EngineShape,
   type LiveMounter,
   type LiveResourceUpdate,
 } from "../EngineTypes.ts";
 import { createRefusal } from "../Hardening.ts";
+import * as KnownSecrets from "../KnownSecrets.ts";
 import { carries, isOwned, Label, type Labels } from "../Labels.ts";
+import type * as Masking from "../Masking.ts";
 import { backendSpec } from "../VolumePresence.ts";
 import * as AppArmor from "./AppArmor.ts";
 import * as Consoles from "./Consoles.ts";
@@ -196,12 +200,10 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     fs,
     engineDir,
   });
-  const consoles = Consoles.make({ libc, fs, dir: `${stateDir}/io`, logs, owner });
   const etc = EtcFiles.make({ fs, dir: `${stateDir}/etc` });
   const networks = Networks.make({ fs, dir: `${engineDir}/networks`, installation, runtime });
   const initPath =
     options.onlyRemoves === true ? options.initPath : yield* installInit(fs, options);
-  const execs = Execs.make({ connection, consoles, owner });
   const creating = yield* Lease.mutex(LockOrder.Locks.containerCreate);
   const tasks = Lease.keyed(LockOrder.Locks.containerTask);
   const local = yield* PubSub.unbounded<Events.LocalEvent>();
@@ -233,6 +235,25 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     }
     return yield* readRecord(operation, container);
   });
+
+  const knownSecrets = yield* KnownSecrets.KnownSecrets;
+  const masks = new Map<string, Masking.Mask>();
+
+  /** One for as long as the container exists, so that it learns every value its server ever has. */
+  const maskOf = Effect.fnUntraced(function* (operation: string, id: string) {
+    const known = masks.get(id);
+    if (known !== undefined) return known;
+    const { container, created } = yield* find(operation, id);
+    const started = Arr.map(created.secrets ?? [], (secret) => Redacted.make(secret));
+    const made = yield* KnownSecrets.maskOf(knownSecrets, container.labels, started);
+    const raced = masks.get(id);
+    if (raced !== undefined) return raced;
+    masks.set(id, made);
+    return made;
+  });
+
+  const consoles = Consoles.make({ libc, fs, dir: `${stateDir}/io`, logs, maskOf, owner });
+  const execs = Execs.make({ connection, consoles, owner });
 
   /** The node, or a command an operator runs in its image: both mount every volume's directory. */
   const isNode = ({ extensions, labels }: Container) =>
@@ -512,6 +533,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
               ],
               hostBase,
               projectId: limitedBy,
+              secrets: Arr.map(resolved.secrets, Redacted.value),
             });
             const container = {
               id,
@@ -1012,6 +1034,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
           yield* logs.remove(id);
           yield* etc.remove(operation, id);
           yield* connection.call(Containers.Delete, { id }, askOf(operation, id));
+          masks.delete(id);
         }),
       );
     },
@@ -1132,13 +1155,31 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       JsonFile.orWhenMissing(""),
       Effect.mapBoth({
         onSuccess: (text) =>
-          Arr.map(LogFiles.linesOf(text, tail), (line): OutputChunk => ({
+          Arr.map(LogFiles.linesOf(text, tail), (line): RawChunk => ({
             stream: "stdout",
             chunk: encoder.encode(line),
           })),
         onFailure: (error) => EngineError.make({ operation: "logs", detail: error.message }),
       }),
     );
+
+  /** Covers what was written before a value was a secret, and files that containerd writes. */
+  const maskedAgain = <E>(mask: Masking.Mask, chunks: Stream.Stream<RawChunk, E>) => {
+    const maskers = { stdout: mask.masker(), stderr: mask.masker() };
+    const pushed = Stream.map(chunks, ({ stream, chunk }): OutputChunk => ({
+      stream,
+      chunk: maskers[stream].push(chunk),
+    }));
+    const rest = Stream.suspend(() =>
+      Stream.fromIterable(
+        (["stdout", "stderr"] as const).map((stream): OutputChunk => ({
+          stream,
+          chunk: maskers[stream].flush(),
+        })),
+      ),
+    );
+    return Stream.filter(Stream.concat(pushed, rest), ({ chunk }) => chunk.length > 0);
+  };
 
   /** Reads a live container's output again after a restart, for a follower that came first. */
   const readOn = Effect.fnUntraced(function* (operation: string, id: string) {
@@ -1153,13 +1194,19 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
         const operation = "logs";
         const { created } = yield* find(operation, id);
         if (created.output === "streamed") return Stream.empty;
-        if (created.output === "file") return Stream.fromIterableEffect(fileLines(id, given));
+        const mask = yield* maskOf(operation, id);
+        if (created.output === "file") {
+          return maskedAgain(mask, Stream.fromIterableEffect(fileLines(id, given)));
+        }
         const process = yield* taskOf(operation, id);
         if (!isLive(process)) yield* consoles.settled(id);
         else if (given.follow === true) yield* tasks.withKey(id, readOn(operation, id));
-        return logs.read(id, given);
+        return maskedAgain(mask, logs.read(id, given));
       }),
     );
+
+  const maskText: EngineShape["maskText"] = (id) =>
+    Effect.map(maskOf("mask text", id), (mask) => mask.text);
 
   const exec: EngineShape["exec"] = Effect.fn("Engine.exec")(function* (id, command) {
     const operation = "exec";
@@ -1313,6 +1360,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     traffic,
     logs: readLogs,
     attach,
+    maskText,
     exec,
   } satisfies EngineShape;
 });

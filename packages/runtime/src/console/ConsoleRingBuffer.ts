@@ -15,6 +15,8 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
+import type { MaskedText } from "#engine/Masking.ts";
+
 import { ConsoleRingError } from "./ConsoleErrors.ts";
 
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
@@ -36,7 +38,7 @@ const decodeLine = Schema.decodeUnknownResult(LineJson);
 
 export interface LineDraft {
   readonly stream: LineStream;
-  readonly text: string;
+  readonly text: MaskedText;
 }
 
 export interface Appended {

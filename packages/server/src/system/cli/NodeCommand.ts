@@ -1,4 +1,5 @@
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
+import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import * as Arr from "effect/Array";
@@ -6,6 +7,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
@@ -193,7 +195,10 @@ export const nodeCommand = (platform: Platform) => {
           Effect.scoped(Effect.andThen(Recovery.holdStore(args.dataDir), clear())).pipe(
             // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the installation is a flag.
             Effect.provide(
-              NodeEngine.layer(args.installation, { socketPath: args.socket, onlyRemoves: true }),
+              NodeEngine.layer(args.installation, {
+                socketPath: args.socket,
+                onlyRemoves: true,
+              }).pipe(Layer.provide(KnownSecrets.layerNone)),
             ),
             // First, as the engine itself runs these tools when it starts.
             (cleared) => Effect.andThen(requireNetworkTools, cleared),

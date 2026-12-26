@@ -20,6 +20,7 @@ import * as Str from "effect/String";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/EngineErrors.ts";
 import type { AttachSession, ContainerId, OutputChunk } from "#engine/EngineTypes.ts";
+import type { MaskedText } from "#engine/Masking.ts";
 
 import {
   ConsoleNotAttached,
@@ -71,13 +72,13 @@ interface Shape {
    * returns its `seq`. `onSend` is weighed once the line's turn at stdin comes, against the run
    * attached then: its failure keeps the line from stdin, as a sender may lose the right while
    * queued. It holds up every line after, so it must not wait on more than a read. What it answers
-   * runs just before the write, whatever then becomes of it, and not for a caller gone before
+   * gets the line as the console shows it, and runs just before the write, whatever then becomes of it, and not for a caller gone before
    * that: their line never reaches the server. It must not wait.
    */
   readonly write: <E = never>(
     unitId: string,
     line: string,
-    onSend?: Effect.Effect<Effect.Effect<void>, E>,
+    onSend?: Effect.Effect<(echo: MaskedText) => Effect.Effect<void>, E>,
   ) => Effect.Effect<number, ConsoleNotAttached | ConsoleWriteFailed | E>;
   /** Resolves with the first stdout/stderr line containing `text`, scanning ring history after `afterSeq` before watching live output. */
   readonly waitForLine: (
@@ -135,6 +136,7 @@ const KEPT_SPANS = 8;
 interface Run extends ActiveRun {
   readonly scope: Scope.Closeable;
   readonly session: AttachSession;
+  readonly maskText: (text: string) => MaskedText;
   readonly span: RunSpan;
   ended: boolean;
   drained: boolean;
@@ -294,7 +296,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
               unitId,
               state,
               run,
-              texts.map((text) => ({ stream, text })),
+              texts.map((text) => ({ stream, text: run.maskText(text) })),
             ),
           );
     const flush = Effect.suspend(() =>
@@ -352,12 +354,16 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
       Scope.provide(scope),
       Effect.onError(() => Scope.close(scope, Exit.void)),
     );
+    const maskText = yield* engine
+      .maskText(containerId)
+      .pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
     const span = yield* openSpan(unitId, containerId, generation);
     const run: Run = {
       containerId,
       generation,
       scope,
       session,
+      maskText,
       span,
       ended: false,
       drained: false,
@@ -420,7 +426,9 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
   const write: Shape["write"] = <E>(
     unitId: string,
     line: string,
-    onSend: Effect.Effect<Effect.Effect<void>, E> = Effect.succeed(Effect.void),
+    onSend: Effect.Effect<(echo: MaskedText) => Effect.Effect<void>, E> = Effect.succeed(
+      () => Effect.void,
+    ),
   ) =>
     Effect.suspend(() => {
       const state = units.get(unitId);
@@ -432,8 +440,9 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
           const run = state.run;
           if (run === undefined || run.ended) return yield* ConsoleNotAttached.make({ unitId });
           const text = Str.endsWith("\n")(line) ? line.slice(0, -1) : line;
-          const [echo] = yield* record(unitId, state, run, [{ stream: "stdin", text }]);
-          yield* sent;
+          const shown = run.maskText(text);
+          const [echo] = yield* record(unitId, state, run, [{ stream: "stdin", text: shown }]);
+          yield* sent(shown);
           yield* run.session.write(encoder.encode(`${text}\n`)).pipe(
             Effect.mapError((error) => ConsoleWriteFailed.make({ unitId, detail: error.message })),
             Effect.timeoutOrElse({

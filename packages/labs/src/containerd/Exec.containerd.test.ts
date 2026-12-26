@@ -7,6 +7,7 @@
 import { Ownership } from "@alloco/contract";
 import * as Engine from "@alloco/runtime/engine/Engine.ts";
 import type { ContainerId, ExecSpec } from "@alloco/runtime/engine/EngineTypes.ts";
+import * as KnownSecrets from "@alloco/runtime/engine/KnownSecrets.ts";
 import * as UnitExec from "@alloco/server/units/UnitExec.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -71,6 +72,7 @@ const run = (id: ContainerId, spec: ExecSpec) =>
   );
 
 const engine = Lab.engineIn(INSTALLATION, "/srv/alloco/lab/exec").pipe(
+  Layer.provide(KnownSecrets.layerNone),
   Layer.provideMerge(Lab.platform),
   Layer.provide(Lab.logged),
 );
