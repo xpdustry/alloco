@@ -1129,9 +1129,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           ],
           { concurrency: 1 },
         );
+        const beforeRemove = yield* world.published;
         yield* memberships.removeInvite(mia, org, revoked.invite.id);
+        const afterRemove = yield* world.published;
         const again = yield* refusal(memberships.removeInvite(mia, org, revoked.invite.id));
         const cleared = yield* memberships.clearInvites(mia, org);
+        const afterClear = yield* world.published;
         const { value: after } = yield* memberships.invites(mia, org);
         const stillGood = yield* memberships.previewInvite(Redacted.make(pending.code));
         const filed = yield* TestAccess.select`
@@ -1150,6 +1153,15 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           cleared,
           { removed: 4 },
           "with the two that brought Lena and Mia in",
+        );
+        assert.deepStrictEqual(TestAccess.accessChanges(beforeRemove, afterRemove), [
+          "resource.changed:null",
+          "history.appended",
+        ]);
+        assert.deepStrictEqual(
+          TestAccess.accessChanges(afterRemove, afterClear),
+          ["resource.changed:null", "history.appended"],
+          "one event for the whole list, however long",
         );
         assert.deepStrictEqual(
           Arr.map(after, ({ id, state }) => `${id} ${state}`),

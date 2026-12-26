@@ -21,7 +21,7 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   disk_limit_exceeded: "A volume has exceeded its disk limit.",
   hostname_taken: "This hostname is already in use on this node.",
   integration_in_use: "This integration is still in use. Remove what uses it first.",
-  invite_pending: "This invite is still pending. Withdraw it before removing it.",
+  invite_pending: "This invite is still pending. Revoke it before removing it.",
   key_patch_conflict: "This file's managed keys changed since you loaded it. Reload and try again.",
   last_node_admin:
     "At least one active person must keep every Node and Access permission on the node. Give someone else Node Admin first.",

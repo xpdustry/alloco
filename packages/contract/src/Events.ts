@@ -191,6 +191,7 @@ export const ResourceKind = Schema.Literals([
   "build",
   "domain",
   "pins",
+  "invites",
 ]).annotate({ identifier: "ResourceKind" });
 export type ResourceKind = typeof ResourceKind.Type;
 

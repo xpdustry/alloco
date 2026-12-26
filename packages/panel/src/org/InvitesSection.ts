@@ -130,24 +130,26 @@ const InviteRow = (h: Html.H<Message>, options: RowOptions) => {
         InviteHeadline(h, { roleId: invite.roleId, roleName, scopes, choices }),
         scopes.length > 1 ? InviteScopeList(h, scopes, choices, "mt-1.5") : null,
         h.div
-          .class("mt-1 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground")
+          .class("mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground")
           .children(
-            "Created by ",
-            author === null
-              ? CopyValue(h, {
-                  key: `author:${invite.id}`,
-                  props: { text: invite.createdBy, what: "Creator ID" },
-                })
-              : h.span.class("max-w-full truncate").children(author),
-            h.span
-              .class("ml-1")
-              .children(
-                RelativeTime(h, { key: `created:${invite.id}`, props: { at: invite.createdAt } }),
-              ),
+            h.span.class("flex max-w-full min-w-0 flex-wrap items-center gap-x-1").children(
+              "Created by ",
+              author === null
+                ? CopyValue(h, {
+                    key: `author:${invite.id}`,
+                    props: { text: invite.createdBy, what: "Creator ID" },
+                  })
+                : h.span.class("max-w-full truncate").children(author),
+              h.span
+                .class("ml-1")
+                .children(
+                  RelativeTime(h, { key: `created:${invite.id}`, props: { at: invite.createdAt } }),
+                ),
+            ),
             usedBy === null
               ? null
               : h.span
-                  .class("ml-2 max-w-full truncate")
+                  .class("max-w-full truncate")
                   .children("Used by ", h.span.class("text-foreground").children(usedBy)),
           ),
       ),
@@ -293,7 +295,7 @@ const InvitesSectionNoDeps = Html.component({
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
     ToggledFinished: ($, { open }) => $.evolve({ finishedOpen: open }),
     ClickedRemove: ($, { inviteId }) =>
-      $.model.removing.includes(inviteId)
+      $.model.clearing || $.model.removing.includes(inviteId)
         ? $.model
         : $.evolve({ removing: [...$.model.removing, inviteId] }).run(
             RemoveInvite.make({ home: $.props.home, inviteId }).pipe(
@@ -305,7 +307,15 @@ const InvitesSectionNoDeps = Html.component({
             ),
           ),
     SettledRemove: ($, { inviteId, problem }) => {
-      const next = $.evolve({ removing: $.model.removing.filter((each) => each !== inviteId) });
+      const left = visibleInvites(
+        retainedQueryValue($.queries.invites)?.invites ?? [],
+        $.props.scope,
+        $.model.now,
+      ).filter(({ id, state }) => id !== inviteId && state !== "pending");
+      const next = $.evolve({
+        removing: $.model.removing.filter((each) => each !== inviteId),
+        finishedOpen: $.model.finishedOpen && (problem !== null || left.length > 0),
+      });
       return problem === null
         ? next
         : next.send(ToastProvider, failureNotice("Could not remove the invite", problem));
@@ -373,7 +383,7 @@ const InvitesSectionNoDeps = Html.component({
           invite.state === "pending"
             ? gateOf(queries.withdrawals, withdrawCheck(invite))
             : removeGate,
-        removing: removing.includes(invite.id),
+        removing: clearing || removing.includes(invite.id),
       });
     return h.div.class("contents").children(
       links.length === 0 && !failed

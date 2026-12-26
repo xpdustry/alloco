@@ -170,6 +170,7 @@ const GRANTS_ON_NODE: ReadonlyArray<Access.Action> = [
   "member.remove",
   "invite.create",
   "invite.withdraw",
+  "invite.remove",
 ];
 
 type Where = "target" | "project" | "mounters";

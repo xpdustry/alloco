@@ -338,7 +338,7 @@ const InviteDialogNoDeps = Html.component({
           ? h.p
               .class("text-xs text-muted-foreground")
               .children(
-                "You cannot view this list of invites. After closing, ask an owner to withdraw this link.",
+                "You cannot view this list of invites. After closing, ask an owner to revoke this link.",
               )
           : null,
         failed,

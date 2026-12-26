@@ -140,7 +140,7 @@ export class ListInvites extends Query.Service<ListInvites>()("panel/ListInvites
   );
   static readonly layerLive = tracked(ListInvites, {
     shape: "list",
-    topics: ["access"],
+    topics: ["access", "invites"],
     ids: ({ invites }, { home }) => [home, ...idsOf(invites)],
     cursor: ({ cursor }) => cursor,
   }).pipe(Layer.provide(ListInvites.layer));

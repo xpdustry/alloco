@@ -60,6 +60,14 @@ layer(TestStore.platform, { buildPerTest: true })("access/AccessHistory", (it) =
             "access.invite.withdrawn",
           ],
         );
+        for (const word of ["revoked", "withdrawn"]) {
+          const found = yield* changes(admin, scope, word);
+          assert.deepStrictEqual(
+            found.map((row) => row.verb),
+            ["access.invite.withdrawn"],
+            word,
+          );
+        }
         const accepted = rows.find((row) => row.verb === "access.invite.accepted");
         assert.strictEqual(accepted?.actor, `person:${first.person.id}`);
         assert.strictEqual(accepted?.detail["inviteId"], invite.id);

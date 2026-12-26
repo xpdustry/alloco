@@ -414,7 +414,7 @@ const RoleDialogNoDeps = Html.component({
                 ? h.p
                     .class("text-xs text-muted-foreground")
                     .children(
-                      `To delete this role, first reassign its ${plural(role.holders, "holder")} and withdraw pending invites.`,
+                      `To delete this role, first reassign its ${plural(role.holders, "holder")} and revoke pending invites.`,
                     )
                 : null,
               lost

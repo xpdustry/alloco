@@ -1,5 +1,5 @@
 import { Access, Ids, Permissions } from "@alloco/contract";
-import { resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -306,6 +306,15 @@ const heldIn = (sql: Query, home: Roles.Home) =>
 
 const homeScopeOf = (home: Roles.Home): Access.Scope =>
   home === Access.NODE_SCOPE ? Access.NODE_SCOPE : Access.orgScope(home);
+
+const invitesChanged = (home: Roles.Home, now: number) =>
+  resourceChanged({
+    scope: homeScopeOf(home),
+    resourceId: null,
+    revision: null,
+    kind: "invites",
+    now,
+  });
 
 const finished = (sql: Query, now: number) =>
   sql`(used_at IS NOT NULL OR withdrawn_at IS NOT NULL OR expires_at <= ${now})`;
@@ -934,7 +943,7 @@ const make = Effect.gen(function* () {
           return yield* Option.isSome(pending)
             ? Conflict.make({
                 code: "invite_pending",
-                detail: "This invite is still pending. Withdraw it before removing it.",
+                detail: "This invite is still pending. Revoke it before removing it.",
               })
             : NotFound.make({ resource: invite });
         }
@@ -947,8 +956,7 @@ const make = Effect.gen(function* () {
           additional: row.additional_scopes_json,
           subject: { verb: "access.invite.removed", inviteId: invite },
         });
-        const gone = resourceDeleted({ scope: homeScopeOf(home), resourceId: invite, now });
-        return { result: undefined, events: [gone, filed] };
+        return { result: undefined, events: [invitesChanged(home, now), filed] };
       }),
     );
 
@@ -971,10 +979,7 @@ const make = Effect.gen(function* () {
           verb: "access.invites.cleared",
           detail: { count: `${removed.length}` },
         });
-        const gone = Arr.map(removed, ({ id }) =>
-          resourceDeleted({ scope: homeScopeOf(home), resourceId: id, now }),
-        );
-        return { result: { removed: removed.length }, events: [...gone, filed] };
+        return { result: { removed: removed.length }, events: [invitesChanged(home, now), filed] };
       }),
     );
 
