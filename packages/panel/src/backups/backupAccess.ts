@@ -9,7 +9,7 @@ export interface NamedCheck {
   readonly check: Access.Check;
 }
 
-/** A backup stops or pauses the servers that write to the volume, so it needs their restart right. */
+/** A backup pauses the servers that write to the volume, so it needs their restart right. */
 export const backUpChecks = ({ id, mounters }: Runtime.Volume): ReadonlyArray<NamedCheck> => [
   { name: `back-up:${id}`, check: { action: "backup.create", targets: { volume: id } } },
   ...[...new Set(mounters.filter(({ readOnly }) => !readOnly).map(({ unitId }) => unitId))].map(

@@ -9,6 +9,7 @@ import * as Str from "effect/String";
 import * as CgroupParse from "./CgroupParse.ts";
 import { CgroupNotFound, fsError } from "./HostErrors.ts";
 import type { HostShape, Lsm, NodeProbe } from "./HostResults.ts";
+import { clonesIn } from "./Native.ts";
 import * as Proc from "./Proc.ts";
 
 /** `statfs` magic numbers of the filesystems that live in memory: tmpfs and ramfs. */
@@ -152,6 +153,20 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
       catch: fsError("statfs", target),
     }).pipe(Effect.map((stats) => MEMORY_FILESYSTEMS.has(stats.type)));
 
+  const canClone: HostShape["canClone"] = Effect.fn("Host.canClone")(function* (from, into) {
+    const [source, scratch] = yield* Effect.all([storageOf(from), storageOf(into)], {
+      concurrency: 1,
+    });
+    if (source.device !== scratch.device) return false;
+    // A filesystem without unnamed files is none that clones.
+    return yield* Effect.try({ try: () => clonesIn(into), catch: fsError("clone", into) }).pipe(
+      Effect.catchIf(
+        ({ detail }) => /EOPNOTSUPP|ENOTSUP|EISDIR/u.test(detail),
+        () => Effect.succeed(false),
+      ),
+    );
+  });
+
   const probeIpv6: HostShape["probeIpv6"] = Effect.gen(function* () {
     const addresses = yield* readText(host("proc/net/if_inet6"));
     const routes = yield* readText(host("proc/net/ipv6_route"));
@@ -225,9 +240,16 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
     portsInUse,
     storageOf,
     inMemory,
+    canClone,
     readCgroupMetrics,
   } satisfies Pick<
     HostShape,
-    "probeNode" | "probeIpv6" | "portsInUse" | "storageOf" | "inMemory" | "readCgroupMetrics"
+    | "probeNode"
+    | "probeIpv6"
+    | "portsInUse"
+    | "storageOf"
+    | "inMemory"
+    | "canClone"
+    | "readCgroupMetrics"
   >;
 };

@@ -503,15 +503,15 @@ const Save = Schema.Struct({
   }),
   timeoutMs: Timeout.annotate({
     title: "Timeout",
-    description: "In milliseconds.",
+    description: "In milliseconds. A backup waits at most one minute.",
     default: 60 * 1000,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(60 * 1000))),
 }).annotate({
   title: "Save",
-  description: "Console command used to flush server state before stopping for a backup.",
+  description:
+    "Console command that writes the server's state to disk. Alloco sends it before a stop and before a backup. Without it, a backup holds what the server last saved by itself.",
 });
-
-export const HIDDEN = "x-alloco-hidden";
+export type Save = typeof Save.Type;
 
 const Lifecycle = Schema.Struct({
   save: Schema.optionalKey(Save),
@@ -521,9 +521,6 @@ const Lifecycle = Schema.Struct({
       description: "Commands written to the server console in order before stopping.",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-  backup: Schema.Literals(["stop", "pause"])
-    .annotate({ [HIDDEN]: true })
-    .pipe(Schema.withDecodingDefaultKey(Effect.succeed("stop"))),
 }).annotate({
   title: "Lifecycle",
   description: "Console commands for saving and stopping. Both require `runtime.console: true`.",
@@ -579,7 +576,7 @@ export const Recipe = Schema.Struct({
     .annotate({
       title: "Kind",
       description:
-        "For backups, alloco stops `game` servers so they can save and pauses `app` servers. Games start with empty volumes. Apps start with the image's files in volumes declared by the image. A server can only switch to revisions of the same kind.",
+        "Games start with empty volumes. Apps start with the image's files in volumes declared by the image. A server can only switch to revisions of the same kind.",
       default: "game",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("game"))),
@@ -630,40 +627,16 @@ export const Recipe = Schema.Struct({
 });
 export type Recipe = typeof Recipe.Type;
 
-const withoutHidden = (node: unknown): unknown => {
-  if (Arr.isArray(node)) return Arr.map(node, withoutHidden);
-  if (!Predicate.isObject(node)) return node;
-  const properties = node["properties"];
-  const hidden = Predicate.isObject(properties)
-    ? Object.keys(properties).filter((key) => {
-        const property = properties[key];
-        return Predicate.isObject(property) && property[HIDDEN] === true;
-      })
-    : [];
-  return Object.fromEntries(
-    Object.entries(node).flatMap(([key, value]): ReadonlyArray<readonly [string, unknown]> => {
-      if (key === "properties" && Predicate.isObject(value)) {
-        const kept = Object.entries(value).filter(([name]) => !hidden.includes(name));
-        return [[key, withoutHidden(Object.fromEntries(kept))]];
-      }
-      if (key === "required" && Arr.isArray(value)) {
-        return [[key, value.filter((name) => !hidden.includes(String(name)))]];
-      }
-      return [[key, withoutHidden(value)]];
-    }),
-  );
-};
-
 export const jsonSchema = () => {
   const document = Schema.toJsonSchemaDocument(Recipe, {
     onExcessProperty: "error",
-    includeAnnotationKey: (key) => key === "deprecated" || key === HIDDEN,
+    includeAnnotationKey: (key) => key === "deprecated",
   });
-  return withoutHidden({
+  return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     ...document.schema,
     $defs: document.definitions,
-  });
+  };
 };
 
 export const stepsOf = (recipe: Recipe, phase: Phase): ReadonlyArray<Step> =>
@@ -999,6 +972,13 @@ const schemaIssues = (raw: unknown, issue: SchemaIssue.Issue): ReadonlyArray<Iss
     seen.add(text);
     return true;
   });
+};
+
+/** A saved recipe may still set `lifecycle.backup`, which never had an effect. New ones may not. */
+export const withoutRetired = (raw: unknown): unknown => {
+  if (!Predicate.isObject(raw) || !Predicate.isObject(raw["lifecycle"])) return raw;
+  const { backup: _backup, ...lifecycle } = raw["lifecycle"];
+  return { ...raw, lifecycle };
 };
 
 export const validate = (raw: unknown): Result.Result<Recipe, ReadonlyArray<Issue>> => {

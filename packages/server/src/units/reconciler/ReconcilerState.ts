@@ -32,6 +32,12 @@ export const now = Clock.clockWith((clock) =>
   })),
 );
 
+/** In monotonic milliseconds; `until` is `null` while the container is still paused. */
+interface Pause {
+  readonly since: number;
+  readonly until: number | null;
+}
+
 interface ReconcilerStateDependencies {
   readonly wake: (unitId: Ids.UnitId) => Effect.Effect<void>;
 }
@@ -55,6 +61,9 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
   const refusing = new Map<Ids.UnitId, string>();
 
   const failures = new Map<Ids.UnitId, number>();
+
+  /** The units `whilePaused` holds, until each unready run is given the time it lost back. */
+  const pauses = new Map<Ids.UnitId, Pause>();
 
   const startedBy = new Map<Ids.UnitId, string>();
 
@@ -87,6 +96,11 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
   const tell = (entry: Activity) => Effect.asVoid(PubSub.publish(activity, entry));
 
   const memoryOf = (unitId: Ids.UnitId) => memories.get(unitId) ?? Supervision.EMPTY;
+
+  const startOf: ReconcileRows.StartOf = (unitId) => ({
+    readyBy: memoryOf(unitId).readyBy,
+    pausedSince: pauses.get(unitId)?.since ?? null,
+  });
 
   const putView = (unitId: Ids.UnitId, row: ReconcileRows.ViewRow | undefined) =>
     SubscriptionRef.update(views, (current) => {
@@ -160,6 +174,7 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
         starting.delete(unitId);
         refusing.delete(unitId);
         failures.delete(unitId);
+        pauses.delete(unitId);
         startedBy.delete(unitId);
         admittedRuns.delete(unitId);
         wakes.delete(unitId);
@@ -203,6 +218,8 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
     tell,
     memories,
     memoryOf,
+    startOf,
+    pauses,
     admittedRuns,
     startedBy,
     recordFor,

@@ -78,7 +78,7 @@ export class NoDiskRoom extends Schema.TaggedError<NoDiskRoom>()("NoDiskRoom", {
 }
 
 /** The refusal as told to anyone who may not read Node Health, and of the node's own work. */
-export const refusedInGeneral = (refusal: NoDiskRoom) =>
+const refusedInGeneral = (refusal: NoDiskRoom) =>
   Conflict.make({ code: "node_disk_full", detail: refusal.general });
 
 /** The refusal as `principal` is told it: in full only to a reader of Node Health. */

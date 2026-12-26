@@ -12,13 +12,18 @@ export interface ScheduledBackups {
   readonly paced: number;
   /** Paced volumes with no successful scheduled backup yet. */
   readonly waiting: ReadonlyArray<string>;
-  readonly overdue: ReadonlyArray<Catalog.HealthVolume>;
+  /** Late volumes whose last scheduled backup failed. Their note says why. */
+  readonly failed: ReadonlyArray<Catalog.HealthVolume>;
+  /** The other late volumes. */
+  readonly late: ReadonlyArray<Catalog.HealthVolume>;
   /** Volumes whose policy has no tier that schedules a backup. */
   readonly unscheduled: ReadonlyArray<Catalog.HealthVolume>;
 }
 
+const FAILED_FIX =
+  "Open the failed backup of each volume. Check the destination, its credentials and the free space.";
 const LATE_FIX =
-  "Open the backups of each late volume to see why they fail. Check the destination and the free space.";
+  "A late volume whose last backup did not fail waits for its turn. Open the running operations: one of them may keep it busy.";
 const UNSCHEDULED_FIX =
   "Choose a policy with a schedule, or add an hourly, daily, weekly or monthly tier to this one.";
 const NAMED = 3;
@@ -51,24 +56,25 @@ export const scheduledBackups = (
   volumes: ScheduledBackups,
   wall: number,
 ): Catalog.NodeHealthCheck => {
-  const { overdue, unscheduled } = volumes;
+  const { failed, late, unscheduled } = volumes;
   const base = {
     id: SCHEDULED_BACKUPS,
     title: "Scheduled backups",
     ranAt: DateTime.makeUnsafe(wall),
   };
-  if (overdue.length === 0 && unscheduled.length === 0) {
+  const listed = [...failed, ...late, ...unscheduled];
+  if (listed.length === 0) {
     return { ...base, status: "pass", ...passing(volumes), fix: null };
   }
-  const listed = [...overdue, ...unscheduled];
   const fixes = [
-    ...(overdue.length === 0 ? [] : [LATE_FIX]),
+    ...(failed.length === 0 ? [] : [FAILED_FIX]),
+    ...(late.length === 0 ? [] : [LATE_FIX]),
     ...(unscheduled.length === 0 ? [] : [UNSCHEDULED_FIX]),
   ];
   return {
     ...base,
     status: "degraded",
-    title: overdue.length === 0 ? "Backups never run" : "Backups are late",
+    title: listed.length === unscheduled.length ? "Backups never run" : "Backups are late",
     found: `No recent scheduled backup of ${namesOf(listed)}.`,
     effect: "A restore of these volumes brings back older data, or none.",
     fix: Arr.join(fixes, " "),

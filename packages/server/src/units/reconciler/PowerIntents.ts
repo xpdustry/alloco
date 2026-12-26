@@ -41,6 +41,7 @@ interface PowerIntentsDependencies {
   readonly admittedRuns: ReconcilerState["admittedRuns"];
   readonly memories: ReconcilerState["memories"];
   readonly memoryOf: ReconcilerState["memoryOf"];
+  readonly startOf: ReconcilerState["startOf"];
   readonly startedBy: ReconcilerState["startedBy"];
   readonly refreshView: ReconcilerState["refreshView"];
   readonly stopContainer: UnitContainers["stopContainer"];
@@ -54,6 +55,7 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
   admittedRuns,
   memories,
   memoryOf,
+  startOf,
   startedBy,
   refreshView,
   stopContainer,
@@ -216,7 +218,7 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
     );
     yield* refreshView(unitId);
     const readAt = yield* now;
-    const found = yield* readDb.read(ReconcileRows.read(unitId, memoryOf, readAt));
+    const found = yield* readDb.read(ReconcileRows.read(unitId, startOf, readAt));
     if (Option.isNone(found)) {
       return yield* Conflict.make({
         code: "unit_not_startable",

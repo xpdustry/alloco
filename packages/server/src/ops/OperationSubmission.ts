@@ -3,6 +3,7 @@ import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -17,6 +18,7 @@ import * as Initiated from "./InitiatedOperations.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
 import type { OperationDriver } from "./OperationDriver.ts";
+import { OperationBusy } from "./OperationErrors.ts";
 import { fileHistory } from "./OperationHistory.ts";
 import type { Shape as Runner } from "./OperationRunner.ts";
 import type { OperationTransitions } from "./OperationTransitions.ts";
@@ -136,17 +138,11 @@ export const makeOperationSubmission = Effect.fnUntraced(function* ({
     };
   });
 
-  const barred = <A, E, R>(
-    submission: Submission<unknown, StepDefinitions.Spec>,
-    effect: Effect.Effect<A, E, R>,
-  ) =>
-    startLocks.withVolumes(
-      Arr.filterMap(submission.locks ?? [], (key) =>
-        Str.startsWith(VOLUME_PREFIX)(key)
-          ? Result.succeed(key.slice(VOLUME_PREFIX.length))
-          : Result.failVoid,
-      ),
-      effect,
+  const volumesOf = (submission: Submission<unknown, StepDefinitions.Spec>) =>
+    Arr.filterMap(submission.locks ?? [], (key) =>
+      Str.startsWith(VOLUME_PREFIX)(key)
+        ? Result.succeed(key.slice(VOLUME_PREFIX.length))
+        : Result.failVoid,
     );
 
   const submit: Shape["submit"] = (principal, action, targets, submission, underStartBarrier) => {
@@ -158,17 +154,26 @@ export const makeOperationSubmission = Effect.fnUntraced(function* ({
       (proof) => create(proof.actor, requiredChecks, submission),
       { additionalChecks: submission.requiredChecks },
     );
-    return barred(submission, underStartBarrier?.(commit) ?? commit);
+    return startLocks.withVolumes(volumesOf(submission), underStartBarrier?.(commit) ?? commit);
   };
 
   const submitSystem: Shape["submitSystem"] = (reason, action, targets, submission) => {
     const requiredChecks = checksForSubmit(action, targets, submission);
-    return barred(
-      submission,
-      authorizer.runSystem(reason, action, targets, (proof) =>
-        create(proof.actor, requiredChecks, submission),
-      ),
-    );
+    return startLocks
+      .tryVolumes(
+        volumesOf(submission),
+        authorizer.runSystem(reason, action, targets, (proof) =>
+          create(proof.actor, requiredChecks, submission),
+        ),
+      )
+      .pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => OperationBusy.make({ locks: [...(submission.locks ?? [])] }),
+            onSome: Effect.succeed,
+          }),
+        ),
+      );
   };
 
   return { submit, submitSystem };

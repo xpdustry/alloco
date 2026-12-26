@@ -164,6 +164,7 @@ describe("archiveTally", () => {
           exclude: [],
           leaveOut: [],
           maxBytes: tally.bytes(),
+          maxReadBytes: null,
           snapshot: null,
         })
           .then(() => "")

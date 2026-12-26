@@ -16,9 +16,12 @@ import * as Parents from "./ResourceParentClient.ts";
 
 const sizeText = (bytes: number | null) => (bytes === null ? "-" : Bytes.format(bytes));
 
+const noteOf = ({ saveUnconfirmed }: Backups.Backup) =>
+  saveUnconfirmed ? "The server did not confirm that it saved" : "-";
+
 const showBackups = Render.answer(Backups.BackupList, (list) =>
   Render.table(
-    ["BACKUP", "KIND", "STATE", "VOLUME", "SIZE", "MANAGED FILES", "CREATED", "EXPIRES"],
+    ["BACKUP", "KIND", "STATE", "VOLUME", "SIZE", "MANAGED FILES", "CREATED", "EXPIRES", "NOTE"],
     Arr.map(list.backups, (backup) => [
       backup.id,
       backup.kind,
@@ -28,6 +31,7 @@ const showBackups = Render.answer(Backups.BackupList, (list) =>
       backup.includesManagedFiles ? "included" : "-",
       Render.when(backup.createdAt),
       Render.when(backup.expiresAt),
+      noteOf(backup),
     ]),
   ),
 );
@@ -53,6 +57,7 @@ const showBackup = Render.answer(Backups.BackupSnapshot, ({ backup }) =>
     ["created", Render.when(backup.createdAt)],
     ["finished", Render.when(backup.finishedAt)],
     ["expires", Render.when(backup.expiresAt)],
+    ["note", noteOf(backup)],
   ]),
 );
 
@@ -76,7 +81,11 @@ const backupCreate = Command.make("create", { volume: Args.volume }, ({ volume }
   Calls.sendFollowed((api) =>
     api.backups.backUpVolume({ params: { volumeId: volume }, query: {} }),
   ).pipe(Effect.flatMap(showBackedUp)),
-).pipe(Command.withDescription("Back up a volume now, and wait until the backup is stored"));
+).pipe(
+  Command.withDescription(
+    `Back up a volume now, and wait until the backup is stored. ${Backups.PAUSES}`,
+  ),
+);
 
 const showRestored = (backup: Ids.BackupId) =>
   Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [

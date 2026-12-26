@@ -21,7 +21,15 @@ export const measured = Effect.fn("measured")(function* (root: string) {
   const archive = NodePath.join(NodePath.dirname(root), "archive.tar.zst");
   const maxBytes = zstdBound(tally.bytes());
   yield* Effect.promise(() =>
-    backup({ volume: root, archive, exclude: [], leaveOut: [], maxBytes, snapshot: null }),
+    backup({
+      volume: root,
+      archive,
+      exclude: [],
+      leaveOut: [],
+      maxBytes,
+      maxReadBytes: null,
+      snapshot: null,
+    }),
   );
   assert.isAtMost(NodeFS.statSync(archive).size, maxBytes);
   const written = NodeZlib.zstdDecompressSync(NodeFS.readFileSync(archive)).byteLength;

@@ -32,6 +32,10 @@ interface State {
   readonly at: number;
   /** The engine came back and alloco has not recorded its volumes again yet. */
   readonly recovering: boolean;
+  /** Since when an operation of this process holds the run paused. */
+  readonly pausedAt: number | null;
+  /** When that operation resumed it. */
+  readonly resumedAt: number | null;
 }
 
 const exited = (state: State, cause: "crash" | "oom" | "stop"): State => {
@@ -117,8 +121,18 @@ const initial = function* (readiness: Decisions.Readiness): Generator<State> {
     };
     const crashes = [now - 5000, now - 2500].slice(0, streak);
     const memory = { ...Supervision.EMPTY, crashes, streak };
-    const state = { rows, seen: live, memory, at: now, recovering };
+    const state = {
+      rows,
+      seen: live,
+      memory,
+      at: now,
+      recovering,
+      pausedAt: null,
+      resumedAt: null,
+    };
     yield state;
+    // Its readiness wait would have run out during the pause.
+    if (held) yield { ...state, seen: { ...live, paused: true }, at: now + 50, pausedAt: now };
     const replacement = { ...live, containerId: "c2" };
     yield {
       ...state,
@@ -189,6 +203,16 @@ const checkReadiness = (
       );
     else assert.strictEqual(rows.readiness.kind, "probe");
   }
+};
+
+const checkPaused = ({ rows, seen, at, memory, resumedAt }: State, plan: Decisions.Plan) => {
+  if (rows.held && seen?.paused === true && plan.adopt === null && plan.close === null) {
+    assert.strictEqual(plan.action._tag, "none", "a paused run is not probed");
+    assert.isFalse(plan.readyLate, "a paused run is not late");
+    assert.strictEqual(plan.memory.readyBy, memory.readyBy, "a pause leaves the deadline alone");
+  }
+  if (plan.readyLate && resumedAt !== null)
+    assert.isAtLeast(at, resumedAt + 20, "a resumed run gets the rest of its wait");
 };
 
 const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
@@ -309,7 +333,7 @@ const checkBackoff = ({ rows, memory, at }: State, plan: Decisions.Plan) => {
 };
 
 const openRun = (
-  { rows, seen, at, memory, recovering }: State,
+  { rows, seen, at, memory, recovering, pausedAt, resumedAt }: State,
   { action, adopt }: Decisions.Plan,
 ): State[] => {
   const fresh = action._tag === "start" && !action.reuse;
@@ -346,8 +370,29 @@ const openRun = (
       seen: adopt === null ? { ...live, startedAt } : seen,
       memory: ready ? { ...started, slot: "none" } : started,
       recovering,
+      pausedAt,
+      resumedAt,
     },
   ];
+};
+
+/** What `unpauseFor` does to the unit an operation paused, before it lets go of it. */
+const resumed = (state: State, pausedAt: number): State => {
+  const { rows, seen, memory, at } = state;
+  const open = rows.openRun;
+  const pausedMs = at - pausedAt;
+  const readyBy = open === null || open.readyBy === null ? null : open.readyBy + pausedMs;
+  return {
+    ...state,
+    rows: {
+      ...rows,
+      openRun: open === null || open.readyAt !== null ? open : { ...open, readyBy },
+    },
+    seen: seen === null ? null : { ...seen, paused: false },
+    memory: Supervision.extended(memory, pausedMs),
+    pausedAt: null,
+    resumedAt: at,
+  };
 };
 
 const advance = (state: State, plan: Decisions.Plan): State[] => {
@@ -365,8 +410,9 @@ const advance = (state: State, plan: Decisions.Plan): State[] => {
         ? null
         : { ...open, readyAt: plan.ready ? at : open.readyAt, probe: plan.probe ?? open.probe },
   };
-  const next = { rows: after, seen, at, memory, recovering: state.recovering };
+  const next = { ...state, rows: after, memory };
   if (adopt !== null || action._tag === "start") return openRun(next, plan);
+  if (rows.held && state.pausedAt !== null) return [resumed(next, state.pausedAt)];
   if (rows.held) return [{ ...next, rows: { ...after, held: false } }];
   if (action._tag === "stop") return [exited(next, "stop")];
   if (action._tag === "unpause" && seen !== null)
@@ -426,9 +472,9 @@ const decided = ({ rows, seen, memory, at, recovering }: State) =>
   Decisions.decide(rows, seen, { ...watching, recovering }, memory, { mono: at, wall: at });
 
 const describe = (state: State) => {
-  const { rows, seen, memory, at, recovering } = state;
+  const { rows, seen, memory, at, recovering, pausedAt } = state;
   const plan = decided(state);
-  return `${at} ${rows.readiness.kind} recovering=${recovering} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag} ${rows.wanted}/${rows.state} held=${rows.held} intent=${rows.intent?.containerId ?? "-"} seen=${seen?.containerId ?? "-"}:${seen === null ? "missing" : seen.paused ? "paused" : seen.running ? "running" : seen.exitCode} open=${rows.openRun?.containerId ?? "-"} crashes=${memory.streak} -> ${plan.row}/${plan.action._tag}`;
+  return `${at} ${rows.readiness.kind} recovering=${recovering} pausedAt=${pausedAt ?? "-"} pending=${rows.configPending} blocker=${rows.blockers[0]?._tag} ${rows.wanted}/${rows.state} held=${rows.held} intent=${rows.intent?.containerId ?? "-"} seen=${seen?.containerId ?? "-"}:${seen === null ? "missing" : seen.paused ? "paused" : seen.running ? "running" : seen.exitCode} open=${rows.openRun?.containerId ?? "-"} crashes=${memory.streak} -> ${plan.row}/${plan.action._tag}`;
 };
 
 const reached = new Set<Decisions.Row | null>();
@@ -440,6 +486,7 @@ const next = (state: State) => {
   checkPower(state, plan);
   checkStart(state, plan);
   checkRecovering(state, plan);
+  checkPaused(state, plan);
   checkCause(state, plan);
   checkBackoff(state, plan);
   return advance(state, plan);

@@ -94,10 +94,11 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
           sql`
           INSERT INTO backup
             (id, project_id, backup_policy_id, volume_id, volume_name, destination_json,
-              kind, format, object_key, state, managed_files, seq, created_at, expires_at)
+              kind, format, object_key, state, managed_files, unsaved, seq, created_at,
+              expires_at)
           VALUES (${input.backupId}, ${volume.projectId}, ${input.policyId}, ${volume.id},
             ${volume.name}, ${destination}, ${input.kind}, 'tar.zst',
-            ${key}, 'running', ${volume.managedFiles ? 1 : 0},
+            ${key}, 'running', ${volume.managedFiles ? 1 : 0}, ${volume.unsaved === true ? 1 : 0},
             ${volume.seq}, ${volume.capturedAt}, ${expiresAt})
           ON CONFLICT (id) DO UPDATE SET state = 'running', finished_at = NULL
         `,
@@ -195,6 +196,7 @@ export const makeStoreStep = Effect.fnUntraced(function* ({
       id: row.id,
       kind: row.kind,
       state: row.state,
+      unsaved: row.unsaved === 1,
       seq: row.seq,
       createdAt: row.created_at,
     }));

@@ -26,6 +26,7 @@ import {
   tiersIn,
 } from "./backupPolicyDraft.ts";
 import { CreateBackupPolicy, ListBackupIntegrations, UpdateBackupPolicy } from "./backupsApi.ts";
+import { PAUSES } from "./backupWording.ts";
 import { KeepPolicyDraft, KeptPolicy } from "./keptPolicyDraft.ts";
 import { RetentionLadder } from "./RetentionLadder.ts";
 
@@ -208,6 +209,7 @@ export const BackupPolicyForm = Html.component({
         key: "form",
         open,
         title: policy === null ? "New backup policy" : `Edit ${policy.name}`,
+        description: PAUSES,
         dismissible: !saving,
         closeLabel: "Cancel",
         onClose: BackupPolicyFormMessage.ClickedClose(),

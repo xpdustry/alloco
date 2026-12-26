@@ -302,11 +302,8 @@ describe("RecipeFormat", () => {
     assert.strictEqual(field(field(field(variable, "properties"), "default"), "title"), "Default");
   });
 
-  it("leaves out of the shared JSON Schema what only old documents hold, and marks the old readiness", () => {
+  it("marks the old readiness deprecated in the shared JSON Schema", () => {
     const schema = RecipeFormat.jsonSchema();
-    assert.notNestedProperty(schema, "$defs.Recipe.properties.lifecycle.properties.backup");
     assert.nestedPropertyVal(schema, "$defs.Recipe.properties.readiness.anyOf[1].deprecated", true);
-    const old = RecipeFormat.validate({ ...BASE, lifecycle: { backup: "pause" } });
-    assert.isTrue(Result.isSuccess(old), "still read");
   });
 });

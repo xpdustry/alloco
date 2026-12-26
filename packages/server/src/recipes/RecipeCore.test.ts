@@ -178,13 +178,12 @@ describe("recipes/format/Parser", () => {
     assert.deepStrictEqual(paper.ports, [
       { name: "game", containerPort: 25565, protocol: "tcp", http: false },
     ]);
-    assert.deepStrictEqual(paper.lifecycle.backup, "stop");
     assert.strictEqual(paper.install.length, 2);
     assert.strictEqual(paper.variables["RCON_PASSWORD"]?.secret, true);
 
     const mindustry = parsed(MINDUSTRY).recipe;
     assert.deepStrictEqual(mindustry.limits, { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 });
-    assert.deepStrictEqual(mindustry.lifecycle, { stop: [], backup: "stop" });
+    assert.deepStrictEqual(mindustry.lifecycle, { stop: [] });
     assert.deepStrictEqual(mindustry.tmpfs, []);
 
     const valheim = parsed(VALHEIM).recipe;
@@ -242,6 +241,16 @@ tmpfs: [{ path: /run/nginx }, { path: /run/nginx, sizeMiB: 16 }]
 install: [{ shell: { script: "true" } }]
 `);
     assert.isTrue(Result.isFailure(dupTmpfs));
+  });
+
+  it("reads a saved recipe that sets the retired lifecycle.backup, and refuses a new one", () => {
+    const retired = `${PAPER.trimEnd()}\n`.replace("lifecycle:\n", "lifecycle:\n  backup: pause\n");
+    const read = Parser.parse(retired);
+    assert.deepStrictEqual(Result.getOrThrow(read).recipe, paper);
+    assert.deepStrictEqual(
+      Parser.problemsOf(retired).map(({ path }) => path),
+      [["lifecycle", "backup"]],
+    );
   });
 
   it("hashes the decoded recipe: formatting and key order never make a new revision", () => {

@@ -37,6 +37,7 @@ describe("Run", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: null,
+      maxReadBytes: null,
       snapshot: null,
     });
     expectRan(await runWorker("backup", `${good}\n `), 0, "ok");
@@ -55,6 +56,7 @@ describe("Run", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: null,
+      maxReadBytes: null,
       snapshot: null,
     });
     expectRan(
@@ -104,6 +106,7 @@ describe("Run", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: null,
+      maxReadBytes: null,
       snapshot: null,
     });
     expectRan(backup, 0, "ok");

@@ -30,6 +30,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -39,6 +40,7 @@ import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -58,12 +60,14 @@ import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as Volumes from "#storage/VolumeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
+import { FailpointsControl } from "#store/FailpointsControl.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as ConsoleAttach from "#units/ConsoleAttach.ts";
 import { EngineWatcher } from "#units/EngineWatcher.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 import { desire } from "#units/TestLifecycle.ts";
@@ -105,6 +109,7 @@ interface Machine {
   /** The bucket scheduled backups go to, if the scenario has one. */
   readonly bucket: TestS3.Stub | undefined;
   readonly unsafe: () => ReadonlyArray<string>;
+  readonly forgiveUnsafe: () => void;
   readonly violations: () => ReadonlyArray<string>;
 }
 
@@ -306,6 +311,9 @@ const machineFor = Effect.fn("machineFor")(function* (
     bucket,
     restores: () => seen.restores,
     unsafe: () => [...seen.unsafe],
+    forgiveUnsafe: () => {
+      seen.unsafe.length = 0;
+    },
     violations: () => [...violations],
   };
   return { machine: found, loggers: new Set([recorder]) };
@@ -321,18 +329,35 @@ const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Defer
   const { directory, volumesDir, backupsDir, outside, starts } = machine;
   const lifecycle = { volumesDir };
   const engine = Context.get(outside, Engine);
+  const control = Context.get(outside, FakeEngineControl);
+  /** The game does what its console is told. */
+  const obey = (id: ContainerId, bytes: Uint8Array) => {
+    const line = new TextDecoder().decode(bytes);
+    if (line === "exit\n") return control.exit(id, { exitCode: 0 });
+    if (line !== "save alloco\n") return Effect.void;
+    const chunk = new TextEncoder().encode("Saved to world\n");
+    return control.writeOutput(id, { stream: "stdout", chunk });
+  };
   const starting = Engine.of({
     ...engine,
+    attach: (id) =>
+      Effect.map(engine.attach(id), (session) => ({
+        ...session,
+        write: (bytes) => Effect.tap(session.write(bytes), () => obey(id, bytes)),
+      })),
     startContainer: (id) => Effect.tap(engine.startContainer(id), () => Queue.offer(starts, id)),
     events: (filters) =>
       Effect.tap(engine.events(filters), () => Deferred.succeed(watching, undefined)),
   });
   const wrapped = crash.wrap("engine", starting);
-  // Exclude read-only engine calls from crash points since they leave no partial state.
+  // Exclude read-only engine calls from crash points since they leave no partial state, and
+  // attaches, which the node makes on its own.
   const engineCounted = Engine.of({
     ...wrapped,
+    attach: starting.attach,
     inspectContainer: starting.inspectContainer,
     listContainers: starting.listContainers,
+    waitContainer: starting.waitContainer,
   });
   const counted = outside.pipe(
     Context.add(Host, crash.wrap("host", Context.get(outside, Host))),
@@ -342,6 +367,7 @@ const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Defer
   return Layer.mergeAll(
     BackupsLayer.layer({ workerImage: WORKER, backupsDir, volumesDir }),
     BackupPoliciesLayer.layer,
+    ConsoleAttach.layerWith({ recheckEvery: null }),
   ).pipe(
     Layer.provideMerge(UnitsLayer.top(lifecycle)),
     Layer.provideMerge(
@@ -437,7 +463,7 @@ const server = Effect.fn("server")(function* (
     kind,
     limits: { cpuMillis: 500, memoryMiB: 512, pidsLimit: 256 },
   });
-  yield* desire(unit.id);
+  yield* desire(unit.id, kind === "game" ? yield* TestLifecycle.recipeRevision() : null);
   const commits = yield* CommitCoordinator;
   yield* commits.commit(
     Effect.as(
@@ -454,6 +480,7 @@ const server = Effect.fn("server")(function* (
   );
   yield* TestLifecycle.startNow(unit.id);
   yield* TestLifecycle.started(unit.id);
+  if (kind === "game") yield* TestLifecycle.consoleAttached(unit.id);
   return unit.id;
 });
 
@@ -461,7 +488,12 @@ const BackupIdRow = Schema.Struct({ id: Ids.BackupId });
 
 const budgetHeld = TestOps.budgetHolds;
 
-const arrange = Effect.fn("arrange")(function* (bucket: TestS3.Stub | undefined) {
+const SERVERS = [
+  ["paper", "game"],
+  ["web", "app"],
+] as const;
+
+const arrange = Effect.fn("arrange")(function* (bucket: TestS3.Stub | undefined, count: number) {
   const control = yield* FakeEngineControl;
   yield* control.addImage(IMAGE);
   yield* control.addImage(WORKER);
@@ -481,10 +513,7 @@ const arrange = Effect.fn("arrange")(function* (bucket: TestS3.Stub | undefined)
   });
   yield* operationRunner.awaitOperation(preparing);
   const servers = yield* Effect.forEach(
-    [
-      ["paper", "game"],
-      ["web", "app"],
-    ] as const,
+    Arr.take(SERVERS, count),
     (spec) => server(admin, project.id, created.id, spec),
     { concurrency: 1 },
   );
@@ -665,7 +694,10 @@ const converged = Effect.fn("converged")(function* (
   const budget = yield* budgetHeld;
   assert.deepStrictEqual(budget, scene.budget);
   const states = yield* statesOf(scene.servers);
-  assert.deepStrictEqual(states, ["running", "running"]);
+  assert.deepStrictEqual(
+    states,
+    Arr.map(scene.servers, () => "running"),
+  );
   const left = yield* helpersLeft;
   assert.deepStrictEqual(left, []);
   // Uploads are counted on their own: a crash during one leaves another to send.
@@ -712,7 +744,7 @@ const converged = Effect.fn("converged")(function* (
       yield* TestAccess.select`SELECT count(*) FROM backup WHERE kind = 'export' AND expires_at > ${now}`;
     assert.deepStrictEqual(kept, [[1]], "a volume keeps only its latest export");
   }
-  assert.deepStrictEqual(machine.unsafe(), []);
+  assert.deepStrictEqual(machine.unsafe(), [], "a copy or restore ran beside running servers");
   assert.deepStrictEqual(machine.violations(), []);
 });
 
@@ -721,14 +753,64 @@ interface Shard {
   readonly of: number;
 }
 
-const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, shard: Shard) {
+/**
+ * What happens at a call: the node dies there and does nothing more, it is stopped there as
+ * `alloco node stop` does, or its disk is full from there on until it is stopped a minute later.
+ */
+type Fate = "dies" | "stops" | "fills";
+
+const PAUSED_AT_MOST = "20 seconds";
+
+/** Whatever a node that ends in order leaves, no server of it is paused. */
+const nonePaused = (node: Machine, when: string) =>
+  Effect.map(Effect.provideContext(serversOutside(["running"], when), node.outside), (left) =>
+    assert.deepStrictEqual(left, []),
+  );
+
+/** Submits the scenario's operation on a node whose `fate` comes at `call`. */
+const fated = Effect.fn("fated")(function* (
+  crash: TestCrash.Crash,
+  fate: Exclude<Fate, "dies">,
+  call: number,
+  node: Machine,
+  submitting: ReturnType<typeof submitted>,
+) {
+  const reached = yield* Deferred.make<void>();
+  const failpoints = yield* FailpointsControl;
+  const arrive = Effect.asVoid(Deferred.succeed(reached, undefined));
+  crash.watch(
+    call,
+    fate === "stops"
+      ? arrive
+      : Effect.andThen(failpoints.arm("sqliteFull", Number.POSITIVE_INFINITY), arrive),
+  );
+  const submission = yield* Effect.forkChild(Effect.exit(submitting));
+  yield* Effect.raceFirst(Fiber.join(submission), Deferred.await(reached));
+  assert.isTrue(Deferred.isDoneUnsafe(reached), `call ${call} never came`);
+  if (fate === "stops") return;
+  yield* Effect.replicateEffect(Effect.yieldNow, 200);
+  yield* TestClock.adjust(PAUSED_AT_MOST);
+  yield* Effect.replicateEffect(Effect.yieldNow, 200);
+  yield* nonePaused(node, `full disk from call ${call}`);
+});
+
+interface Sweep {
+  readonly fate: Fate;
+  readonly servers: number;
+}
+
+const sweep = Effect.fn("TestBackupCrash.sweep")(function* (
+  scenario: Scenario,
+  shard: Shard,
+  { fate, servers }: Sweep,
+) {
   const { machine: node, loggers } = yield* machineFor(
     scenario === "importRefused",
     scenario === "snapshot" || scenario === "offsite",
     scenario === "offsite" ? yield* TestS3.stubServer : undefined,
   );
   return yield* Effect.gen(function* () {
-    const scene = yield* run(node, TestCrash.make(), arrange(node.bucket));
+    const scene = yield* run(node, TestCrash.make(), arrange(node.bucket, servers));
     const counted = Effect.fn("counted")(function* () {
       const crash = TestCrash.make();
       const operation = yield* run(
@@ -761,6 +843,9 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, 
           }
           yield* converged(scenario, scene, node, done + 1);
           known = yield* operationsOf(scenario);
+          if (fate !== "dies") {
+            return yield* fated(crash, fate, call, node, submitted(scenario, scene));
+          }
           yield* crash.attempt(
             Effect.andThen(
               Effect.sync(() => crash.arm(call)),
@@ -775,7 +860,14 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, 
           ),
         ),
       );
-      assert.isTrue(crash.crashed(), `${scenario}: call ${call} of ${total} never came`);
+      if (fate === "dies") {
+        assert.isTrue(crash.crashed(), `${scenario}: call ${call} of ${total} never came`);
+      } else {
+        yield* nonePaused(node, `stop at call ${call} of ${total}`);
+        yield* Effect.replicateEffect(Effect.yieldNow, 200);
+        // A worker the stopped node left reads on beside running servers: its copy is never used.
+        node.forgiveUnsafe();
+      }
       last = call;
     }
     yield* run(
@@ -803,12 +895,14 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, 
 /** Per-shard timeout (boots ~20 crash points; up to ~26s under CPU contention). */
 const SWEEP_BUDGET = 120_000;
 
-export const suite = (scenario: Scenario, shard: Shard) =>
+const CRASHES: Sweep = { fate: "dies", servers: SERVERS.length };
+
+export const suite = (scenario: Scenario, shard: Shard, how: Sweep = CRASHES) =>
   layer(TestStore.platform)(`${scenario} crash sweep`, (it) => {
     it.effect(
-      `converges after a crash at any one call, every ${shard.of} from call ${shard.index + 1}`,
+      `converges, leaving none of ${how.servers} paused, where the node ${how.fate} at any one call, every ${shard.of} from call ${shard.index + 1}`,
       () =>
-        Effect.map(sweep(scenario, shard), (total) => {
+        Effect.map(sweep(scenario, shard, how), (total) => {
           assert.isAbove(total, 40);
         }),
       SWEEP_BUDGET,

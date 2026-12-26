@@ -163,6 +163,10 @@ export const slotted = (memory: Memory, now: number, withinMs: number): Memory =
     ? { ...idle(memory), slot: "held", readyBy: memory.readyBy }
     : { ...idle(memory), readyBy: now + withinMs };
 
+/** An unready run was paused for `pausedMs`: it gets that time back. */
+export const extended = (memory: Memory, pausedMs: number): Memory =>
+  memory.readyBy === null ? memory : { ...memory, readyBy: memory.readyBy + pausedMs };
+
 /** Bounds buffered engine events per unit (covers several `kill`/`stop`/`die`/`start` bursts). */
 const EVIDENCE_KEPT = 64;
 

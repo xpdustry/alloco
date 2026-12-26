@@ -578,7 +578,7 @@ export const stdinOf = (container: ContainerId) =>
     ),
   );
 
-const GRACEFUL_RECIPE = `
+export const GRACEFUL_RECIPE = `
 slug: graceful
 name: Graceful
 runtime:

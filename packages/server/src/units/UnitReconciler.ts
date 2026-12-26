@@ -1,8 +1,10 @@
 import { Ids } from "@alloco/contract";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
+import type { Freezer } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
@@ -98,6 +100,17 @@ interface Shape {
     options: { readonly reason: string; readonly wanted?: "stopped" },
   ) => Effect.Effect<void, StartFailure>;
   readonly restartFor: (hold: OperationUnitHold) => Effect.Effect<void, StartFailure>;
+  /**
+   * Runs `use` with the given runs of the held units paused, for `atMost` in all: `None` once
+   * that is over. However it ends, interrupted too, each container runs again before anything else
+   * happens, and an unready run gets the time it lost back.
+   */
+  readonly whilePaused: <A, E, R>(
+    holds: ReadonlyArray<{ readonly hold: OperationUnitHold; readonly freezer: Freezer }>,
+    atMost: Duration.Input,
+    use: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<Option.Option<A>, E | EngineFailure | StoreFailure | OperationBusy, R>;
+  /** Pauses the unit for good, as whoever had paused it before the operation left it. */
   readonly pauseFor: (
     hold: OperationUnitHold,
   ) => Effect.Effect<void, EngineFailure | StoreFailure | OperationBusy>;
@@ -166,6 +179,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     tell,
     memories,
     memoryOf,
+    startOf,
+    pauses,
     admittedRuns,
     startedBy,
     recordFor,
@@ -216,6 +231,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     probing,
     takeUnseen,
     memoryOf,
+    startOf,
+    pauses,
     forget,
     inspect,
     engineNow,
@@ -240,6 +257,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     admittedRuns,
     memories,
     memoryOf,
+    startOf,
     startedBy,
     refreshView,
     stopContainer,
@@ -261,20 +279,30 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     settleStop,
     startNow,
   });
-  const { startFor, startAllFor, stopFor, restartFor, pauseFor, unpauseFor, stopForDiskLimit } =
-    yield* makeOperationPower({
-      quiesced,
-      startNow,
-      unitContainer,
-      unitLocks,
-      memories,
-      memoryOf,
-      recordFor,
-      wake,
-      runningContainer,
-      prepareStop,
-      settleStop,
-    });
+  const {
+    startFor,
+    startAllFor,
+    stopFor,
+    restartFor,
+    whilePaused,
+    pauseFor,
+    unpauseFor,
+    stopForDiskLimit,
+  } = yield* makeOperationPower({
+    quiesced,
+    startNow,
+    unitContainer,
+    unitLocks,
+    memories,
+    memoryOf,
+    pauses,
+    recordFor,
+    wakeWaiting,
+    wake,
+    runningContainer,
+    prepareStop,
+    settleStop,
+  });
   const { watchEngine } = yield* makeEngineWatch({
     tell,
     memories,
@@ -335,6 +363,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     startAllFor,
     stopFor,
     restartFor,
+    whilePaused,
     pauseFor,
     unpauseFor,
     ensureNetwork: starter.ensureNetwork,

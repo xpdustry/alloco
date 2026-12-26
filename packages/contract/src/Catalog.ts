@@ -74,7 +74,7 @@ export const UnitKind = Schema.Literals(["app", "game"])
   .annotate({
     identifier: "UnitKind",
     description:
-      "Workload kind. Backups pause `app` units and stop `game` units so games can flush state cleanly.",
+      "Workload kind. The volumes of an `app` unit start with the files its image declares there. The volumes of a `game` unit start empty.",
   })
   .pipe(listingChoices);
 export type UnitKind = typeof UnitKind.Type;

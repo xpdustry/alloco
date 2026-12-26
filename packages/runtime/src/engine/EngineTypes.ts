@@ -14,6 +14,14 @@ import type { OtherMount, PreparedMount, PresentVolume, VolumeMount } from "./Vo
 export const ContainerId = Schema.String.pipe(Schema.brand("ContainerId"));
 export type ContainerId = typeof ContainerId.Type;
 
+/** What pauses one run of a container: a later run of it has another `inode`. */
+export const Freezer = Schema.Struct({
+  id: ContainerId,
+  cgroup: Schema.String,
+  inode: Schema.String,
+});
+export type Freezer = typeof Freezer.Type;
+
 export const NetworkId = Schema.String.pipe(Schema.brand("NetworkId"));
 export type NetworkId = typeof NetworkId.Type;
 
@@ -386,6 +394,12 @@ export interface EngineShape {
     options?: { readonly timeoutSeconds?: number },
   ) => Call<void>;
   readonly killContainer: (id: ContainerId, signal?: string) => Call<void>;
+  /** Fails for a container that does not run, and on a node that cannot pause one. */
+  readonly freezerOf: (id: ContainerId) => Call<Freezer>;
+  /** Pauses the run. `freeze` and `thaw` work while the engine does not answer. */
+  readonly freeze: (freezer: Freezer) => Call<void>;
+  /** Succeeds once the run is confirmed to go on, or if it is over. */
+  readonly thaw: (freezer: Freezer) => Call<void>;
   readonly pauseContainer: (id: ContainerId) => Call<void>;
   readonly unpauseContainer: (id: ContainerId) => Call<void>;
   readonly removeContainer: (id: ContainerId, options?: { readonly force?: boolean }) => Call<void>;

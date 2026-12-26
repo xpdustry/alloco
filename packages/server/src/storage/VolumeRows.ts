@@ -195,6 +195,13 @@ export const writersOf = (volume: Ids.VolumeId) => mountersOf(volume, true);
 
 export const affectedMountersOf = (volume: Ids.VolumeId) => mountersOf(volume, false);
 
+/** Until when a server that writes to `volume` may still be starting; null if none is. */
+export const startingUntil = (sql: Query, volume: Statement.Fragment) => sql`(
+  SELECT max(r.ready_by) FROM mount m JOIN run r ON r.unit_id = m.unit_id
+  WHERE m.volume_id = ${volume} AND m.read_only = 0
+    AND r.exited_at IS NULL AND r.ready_at IS NULL
+)`;
+
 const MountingUnitRow = Schema.Struct({ unit_id: Ids.UnitId });
 
 /**

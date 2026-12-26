@@ -72,6 +72,31 @@ layer(VolumeStartLocks.layer, { buildPerTest: true })("core/locks/VolumeStartLoc
     }),
   );
 
+  it.effect("tries volumes without waiting: all of them, or none", () =>
+    Effect.gen(function* () {
+      const locks = yield* VolumeStartLocks.VolumeStartLocks;
+      const holding = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const first = yield* locks
+        .withVolumes(
+          [V2],
+          Effect.andThen(Deferred.succeed(holding, undefined), Deferred.await(release)),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(holding);
+      const refused = yield* locks.tryVolumes([V1, V2], Effect.die("ran beside a start"));
+      assert.isTrue(Option.isNone(refused));
+      const held = yield* locks.held;
+      assert.deepStrictEqual(held, [V2], "none of them stays taken");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(first);
+      const during = yield* locks.tryVolumes([V2, V1], locks.held);
+      assert.deepStrictEqual(Option.getOrThrow(during), [V1, V2]);
+      const after = yield* locks.held;
+      assert.deepStrictEqual(after, []);
+    }),
+  );
+
   it.effect("takes locks in sorted order, so opposite requests never deadlock", () =>
     Effect.gen(function* () {
       const locks = yield* VolumeStartLocks.VolumeStartLocks;

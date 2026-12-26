@@ -25,12 +25,12 @@ import {
 export const definitions = [
   tool("alloco_backups_list", READS, {
     description:
-      "List backups of a project's volumes, newest first. Entries of kind `export` and `uploaded` are temporary transfers that expire on their own, not restore points.",
+      "List backups of a project's volumes, newest first. Entries of kind `export` and `uploaded` are temporary transfers that expire on their own, not restore points. `saveUnconfirmed` means that the server did not confirm that it saved, so the backup holds what was on disk.",
     parameters: Schema.Struct({ projectId: ProjectId }),
     success: Backups.BackupList,
   }),
   tool("alloco_backup_create", CREATES, {
-    description: `Start a volume backup now. If managed files are included, the backup may contain secret values that anyone who downloads it can read. Returns \`operationId\`. ${WAITS}`,
+    description: `Start a volume backup now. ${Backups.PAUSES} If managed files are included, the backup may contain secret values that anyone who downloads it can read. Returns \`operationId\`. ${WAITS}`,
     parameters: awaitable({ volumeId: VolumeId }),
     success: started(Backups.OperationAccepted),
   }),

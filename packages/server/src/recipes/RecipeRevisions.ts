@@ -113,12 +113,7 @@ const revisionOfSpec = (spec: Ids.SpecId) =>
 
 export const recipeOfSpec = (spec: Ids.SpecId) =>
   Effect.flatMap(revisionOfSpec(spec), (revision) =>
-    Option.isNone(revision)
-      ? Effect.succeedNone
-      : recipeAt(revision.value).pipe(
-          Effect.asSome,
-          Effect.catchTags({ RecipeInvalid: () => Effect.succeedNone }),
-        ),
+    Option.isNone(revision) ? Effect.succeedNone : Effect.asSome(recipeAt(revision.value)),
   );
 
 const InstallerRow = Schema.Struct({

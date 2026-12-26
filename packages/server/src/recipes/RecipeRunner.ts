@@ -3,6 +3,7 @@ import {
   type Lifecycle,
   type Readiness,
   RelativePath,
+  type Save,
   type WipeEntry,
 } from "@alloco/contract/recipe-format";
 import type { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
@@ -16,6 +17,7 @@ import type {
 import type { WorkerLimits } from "@alloco/runtime/worker/WorkerSpecs.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -96,25 +98,39 @@ export const runSteps = Effect.fn("RecipeRunner.runSteps")(function* <E extends 
 
 type Broker = ConsoleBroker["Service"];
 
-/** Sends the save command and waits for its done line before sending stop commands; fails before stopping if the save is unconfirmed. */
+/** Sends the save command and waits for its done line, `timeoutMs` at most for both. */
+export const save = Effect.fn("RecipeRunner.save")(function* (
+  broker: Broker,
+  unitId: string,
+  { command, doneLine, timeoutMs }: Save,
+) {
+  const failed = (reason: string) => RecipeSaveFailed.make({ unitId, reason });
+  const saving = Effect.flatMap(broker.write(unitId, command), (sent) =>
+    broker.waitForLine(unitId, doneLine, { timeoutMs, afterSeq: sent }),
+  );
+  yield* saving.pipe(
+    Effect.mapError((error) => failed(error.message)),
+    Effect.timeoutOrElse({
+      duration: Duration.millis(timeoutMs),
+      orElse: () =>
+        Effect.fail(
+          failed(
+            `it did not print "${doneLine}" within ${Duration.format(Duration.millis(timeoutMs))}`,
+          ),
+        ),
+    }),
+  );
+});
+
+/** Saves, then sends the stop commands; fails before stopping if the save is unconfirmed. */
 export const saveAndStop = Effect.fn("RecipeRunner.saveAndStop")(function* (
   broker: Broker,
   unitId: string,
   lifecycle: Lifecycle,
 ) {
-  const save = lifecycle.save;
-  if (save !== undefined) {
-    const failed = (error: Failure) => RecipeSaveFailed.make({ unitId, reason: error.message });
-    const sent = yield* broker.write(unitId, save.command).pipe(Effect.mapError(failed));
-    yield* broker
-      .waitForLine(unitId, save.doneLine, {
-        timeoutMs: save.timeoutMs,
-        afterSeq: sent,
-      })
-      .pipe(Effect.mapError(failed));
-  }
+  if (lifecycle.save !== undefined) yield* save(broker, unitId, lifecycle.save);
   for (const command of lifecycle.stop) yield* broker.write(unitId, command);
-  return { saved: save !== undefined };
+  return { saved: lifecycle.save !== undefined };
 });
 
 export interface ReadinessOptions {

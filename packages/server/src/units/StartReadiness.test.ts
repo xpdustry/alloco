@@ -1,14 +1,21 @@
 import type { Ids } from "@alloco/contract";
 import * as EventBus from "@alloco/core/events/EventBus.ts";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
+import { holdUnit, type OperationUnitHold } from "#ops/Holds.ts";
 import * as TestOps from "#ops/TestOps.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -26,6 +33,7 @@ import {
   desire,
   doors,
   historyOf,
+  holdByOperation,
   IMAGE,
   onNode,
   recorded,
@@ -47,6 +55,13 @@ const PORT = 5432;
 const LISTENS: ContainerSpec.UnitSpec = { ...SPEC, readiness: { type: "tcp", port: PORT } };
 const PROBE_EVERY_MS = 2000;
 const LATE_PROBE_EVERY_MS = 30_000;
+
+/** What `whilePaused` pauses of the unit that `hold` is on. */
+const frozenBy = Effect.fn("frozenBy")(function* (hold: OperationUnitHold) {
+  const engine = yield* Engine;
+  const container = yield* TestLifecycle.containerOf(hold.unitId);
+  return { hold, freezer: yield* engine.freezerOf(container) };
+});
 
 const readinessOf = (unitId: Ids.UnitId) =>
   TestAccess.select`
@@ -446,6 +461,124 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
       yield* TestClock.adjust(PROBE_EVERY_MS);
       yield* unitIs(paper.id, (unit) => unit.readyAt !== null);
       yield* expectValue(readinessOf(paper.id), [[1, 1, 'The console printed "Done (".']]);
+    }),
+  );
+
+  it.effect("does not run a server's readiness wait while alloco holds it paused", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const paper = yield* server(scene, "paper");
+      yield* desire(paper.id, { ...SPEC, readiness: { type: "console", doneLine: "Done (" } });
+      yield* startNow(paper.id);
+      const readyBy = Effect.map(
+        TestAccess.select`SELECT ready_by FROM run WHERE unit_id = ${paper.id}`,
+        (rows) => Number(rows[0]?.[0]),
+      );
+      const before = yield* readyBy;
+      yield* TestClock.adjust(WAIT_MS - 10_000);
+      const operation = yield* holdByOperation(paper.id);
+      const hold = yield* holdUnit(yield* ReadDb, operation)(paper.id);
+      const paused = yield* supervisor
+        .whilePaused([yield* frozenBy(hold)], "30 seconds", Effect.never)
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(paused);
+      yield* recorded;
+      assert.strictEqual(yield* readyBy, before + 30_000);
+      yield* TestClock.adjust("8 seconds");
+      yield* recorded;
+      yield* check(historyOf(paper.id), (verbs) => assert.notInclude(verbs, "unit.ready.timedOut"));
+      yield* TestClock.adjust("4 seconds");
+      yield* recorded;
+      yield* check(historyOf(paper.id), (verbs) => assert.include(verbs, "unit.ready.timedOut"));
+    }),
+  );
+
+  it.effect("resumes a server in time while an engine that hangs keeps its calls from ending", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const paper = yield* server(scene, "paper");
+      yield* desire(paper.id, SPEC);
+      yield* startNow(paper.id);
+      const hold = yield* holdUnit(yield* ReadDb, yield* holdByOperation(paper.id))(paper.id);
+      const freezer = yield* frozenBy(hold);
+      const hung = yield* Deferred.make<void>();
+      const pausing = supervisor.whilePaused(
+        [freezer],
+        "20 seconds",
+        Effect.uninterruptible(Deferred.await(hung)),
+      );
+      const state = Effect.gen(function* () {
+        yield* Effect.replicateEffect(Effect.yieldNow, 100);
+        const engine = yield* Engine;
+        const { state: seen } = yield* engine.inspectContainer(freezer.freezer.id);
+        return seen.status;
+      });
+      const late = yield* Effect.forkChild(pausing);
+      yield* check(state, (status) => assert.strictEqual(status, "paused"));
+      yield* TestClock.adjust("20 seconds");
+      yield* check(state, (status) => assert.strictEqual(status, "running"));
+
+      const cut = yield* Effect.forkChild(pausing);
+      yield* check(state, (status) => assert.strictEqual(status, "paused"));
+      const cutting = yield* Effect.forkChild(Fiber.interrupt(cut));
+      yield* check(state, (status) => assert.strictEqual(status, "running", "as alloco stops"));
+      yield* Deferred.succeed(hung, undefined);
+      yield* Fiber.join(cutting);
+      assert.isTrue(Option.isNone(yield* Fiber.join(late)));
+    }),
+  );
+
+  it.effect("goes on with a server's readiness wait once a resume that failed is made good", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const control = yield* FakeEngineControl;
+      const paper = yield* server(scene, "paper");
+      yield* desire(paper.id, { ...SPEC, readiness: { type: "console", doneLine: "Done (" } });
+      yield* startNow(paper.id);
+      const hold = yield* holdUnit(yield* ReadDb, yield* holdByOperation(paper.id))(paper.id);
+      yield* control.failNext("unpause container", 2);
+      const failed = yield* Effect.exit(
+        supervisor.whilePaused([yield* frozenBy(hold)], "20 seconds", Effect.void),
+      );
+      assert.isTrue(Exit.isFailure(failed));
+      yield* TestClock.adjust("10 seconds");
+      yield* supervisor.unpauseFor(paper.id);
+      yield* TestClock.adjust(WAIT_MS - 1000);
+      yield* recorded;
+      yield* check(historyOf(paper.id), (verbs) => assert.notInclude(verbs, "unit.ready.timedOut"));
+      yield* TestClock.adjust("2 seconds");
+      yield* recorded;
+      yield* check(historyOf(paper.id), (verbs) => assert.include(verbs, "unit.ready.timedOut"));
+    }),
+  );
+
+  it.effect("keeps a dependent waiting while alloco holds its dependency paused", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const db = yield* server(scene, "db");
+      yield* desire(db.id, { ...SPEC, readiness: { type: "console", doneLine: "Done (" } });
+      const web = yield* server(scene, "web", { startsAfter: [db.id] });
+      yield* startNow(db.id);
+      yield* supervisor.start(scene.admin, web.id);
+      yield* unitIs(web.id, (unit) => unit.state === "waiting");
+      yield* TestClock.adjust(WAIT_MS - 5000);
+      const hold = yield* holdUnit(yield* ReadDb, yield* holdByOperation(db.id))(db.id);
+      const paused = yield* supervisor
+        .whilePaused([yield* frozenBy(hold)], "20 seconds", Effect.never)
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("19 seconds");
+      yield* recorded;
+      yield* expectRuntime(web.id, { state: "waiting" });
+      yield* TestClock.adjust("1 second");
+      assert.isTrue(Option.isNone(yield* Fiber.join(paused)));
+      yield* TestClock.adjust("4 seconds");
+      yield* recorded;
+      yield* expectRuntime(web.id, { state: "waiting" });
+      yield* expectValue(openWaits(web.id), 0);
+      yield* TestClock.adjust("2 seconds");
+      yield* unitIs(web.id, (unit) => unit.state === "running");
+      yield* expectValue(openWaits(web.id), 1);
     }),
   );
 

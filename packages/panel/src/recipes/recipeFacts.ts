@@ -10,7 +10,9 @@ const parseRecipeYaml = (yaml: string): Result.Result<ParsedRecipe, ReadonlyArra
   Yaml.parse(yaml).pipe(
     Result.mapError(({ message }) => [message]),
     Result.flatMap((raw) =>
-      Result.mapError(RecipeFormat.validate(raw), (issues) => issues.map(RecipeFormat.issueText)),
+      Result.mapError(RecipeFormat.validate(RecipeFormat.withoutRetired(raw)), (issues) =>
+        issues.map(RecipeFormat.issueText),
+      ),
     ),
   );
 

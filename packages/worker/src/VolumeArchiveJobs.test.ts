@@ -59,6 +59,7 @@ const backupOf = async (
     exclude,
     leaveOut,
     maxBytes: null,
+    maxReadBytes: null,
     snapshot: null,
   });
   return { archive, fields };
@@ -697,6 +698,7 @@ describe("Volume", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: 1024 * 1024,
+      maxReadBytes: null,
       snapshot: null,
     }).then(
       () => undefined,
@@ -708,6 +710,55 @@ describe("Volume", () => {
       "The volume outgrew the 1048576 bytes measured for its backup while it was copied. Try the backup again.",
     );
     assert.isFalse(NodeFS.existsSync(archive));
+  });
+
+  it("stops a snapshot that outgrows what was measured for it, leaving none", async () => {
+    const source = NodePath.join(scratch(), "grown-vol");
+    // Compressible: only the snapshot holds more than the archive may take.
+    put(source, "region.mca", Buffer.alloc(2 * 1024 * 1024));
+    const out = scratch();
+    const failed = await backup({
+      volume: source,
+      archive: NodePath.join(out, "archive.tar"),
+      exclude: [],
+      leaveOut: [],
+      maxBytes: 1024 * 1024,
+      maxReadBytes: null,
+      snapshot: NodePath.join(out, "snapshot"),
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    assert.instanceOf(failed, Refused);
+    assert.deepStrictEqual(NodeFS.readdirSync(out), []);
+  });
+
+  it.each([
+    { how: "archives directly", clones: false },
+    { how: "falls back from a snapshot the filesystem cannot take", clones: true },
+  ])("reads no more than a paused server may wait for when it $how", async ({ clones }) => {
+    const source = NodePath.join(scratch(), "grown-vol");
+    // Sparse: what it holds compresses to nothing, and still takes its time to read.
+    put(source, "region.mca", "");
+    NodeFS.truncateSync(NodePath.join(source, "region.mca"), 2 * 1024 * 1024);
+    const out = scratch();
+    const copy = (maxReadBytes: number) =>
+      backup({
+        volume: source,
+        archive: NodePath.join(out, "archive.tar"),
+        exclude: [],
+        leaveOut: [],
+        maxBytes: null,
+        maxReadBytes,
+        snapshot: clones ? NodePath.join(out, "snapshot") : null,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    const refused = await copy(2 * 1024 * 1024 - 1);
+    assert.instanceOf(refused, Refused);
+    assert.deepStrictEqual(NodeFS.readdirSync(out), []);
+    assert.isUndefined(await copy(2 * 1024 * 1024), "exactly as much is read");
   });
 
   it("refuses a backup holding a name that is not UTF-8, naming it as `ls -b` does", async () => {
@@ -724,6 +775,7 @@ describe("Volume", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: null,
+      maxReadBytes: null,
       snapshot: null,
     }).then(
       () => undefined,

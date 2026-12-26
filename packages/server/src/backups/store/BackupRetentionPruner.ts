@@ -5,6 +5,7 @@
  */
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
@@ -25,6 +26,8 @@ export interface Candidate {
   readonly id: string;
   readonly kind: BackupKind;
   readonly state: "running" | "done" | "failed" | "deleting" | "missing";
+  /** A server that saves for backups ran and did not confirm that it had. */
+  readonly unsaved: boolean;
   readonly seq: number;
   readonly createdAt: number;
 }
@@ -66,7 +69,11 @@ const keptBy = (newestFirst: ReadonlyArray<Candidate>, count: number, bucket: Bu
 const configured = (tiers: Tiers) =>
   (tiers.last ?? 0) > 0 || Arr.some(BUCKETS, ([tier]) => (tiers[tier] ?? 0) > 0);
 
-/** Returns backup IDs to delete, oldest first. Deletes nothing if all tiers are zero/omitted. */
+/**
+ * Returns backup IDs to delete, oldest first. The newest backup not `unsaved` is kept beside what
+ * the tiers keep, however many unsaved ones came after it.
+ * Deletes nothing if all tiers are zero/omitted.
+ */
 export const prunable = (
   backups: ReadonlyArray<Candidate>,
   tiers: Tiers,
@@ -80,6 +87,8 @@ export const prunable = (
   for (const [tier, bucket] of BUCKETS) {
     for (const id of keptBy(eligible, tiers[tier] ?? 0, bucket)) kept.add(id);
   }
+  const confirmed = Arr.findFirst(eligible, (backup) => !backup.unsaved);
+  if (Option.isSome(confirmed)) kept.add(confirmed.value.id);
   return Arr.map(
     Arr.reverse(Arr.filter(eligible, (backup) => !kept.has(backup.id))),
     (backup) => backup.id,

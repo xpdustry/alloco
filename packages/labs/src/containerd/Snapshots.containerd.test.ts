@@ -1,15 +1,16 @@
 /**
  * How long a backup pauses an app, against the live engine on the filesystems a node runs on. On
  * XFS, whose files clone, the server pauses only while its volume is snapshotted and runs again
- * while the archive is written; on ext4 it stays paused while the archive is written. Either way,
- * a restore gives back every byte the volume held when the server paused.
+ * while the archive is written; on ext4 it stays paused while the archive is written, which only a
+ * small volume may ask of it. Either way, a restore gives back every byte the volume held when the
+ * server paused.
  *
- * `ALLOCO_LAB_SNAPSHOT_MIB` sizes the volume (256 MiB by default); set, it also has the lab write
+ * `ALLOCO_LAB_SNAPSHOT_MIB` sizes the XFS volume (256 MiB by default); set, it also has the lab write
  * what it measured to `snapshot-<filesystem>.json` in `ALLOCO_LAB_DIR`.
  */
 import type { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import type { EngineEvent } from "@alloco/runtime/engine/EngineTypes.ts";
+import type { ContainerId, EngineEvent } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Backups } from "@alloco/server/backups/BackupService.ts";
 import { STEPS as BACKUP_STEPS } from "@alloco/server/backups/BackupStepStates.ts";
 import * as Journal from "@alloco/server/ops/Journal.ts";
@@ -17,6 +18,7 @@ import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import * as VolumeRows from "@alloco/server/storage/VolumeRows.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
+import { UnitReconciler } from "@alloco/server/units/UnitReconciler.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
@@ -106,9 +108,42 @@ const archived = Effect.fn("archived")(function* (operation: Ids.OperationId) {
   return { snapshot, archivingAt: Option.getOrNull(store)?.startedAt ?? 0 };
 });
 
+/** Grows the volume past what a running server is paused for: refused unpaused, copied once it stops. */
+const refusedOnceLarge = Effect.fn("refusedOnceLarge")(function* (
+  signed: Effect.Success<ReturnType<typeof signedIn>>,
+  volume: Ids.VolumeId,
+  unit: Ids.UnitId,
+  server: ContainerId,
+  as: ReturnType<typeof shellIn>,
+) {
+  const backups = yield* Backups;
+  const operationRunner = yield* OperationRunner;
+  const engine = yield* Engine;
+  const reconciler = yield* UnitReconciler;
+  const backup = Effect.flatMap(backups.backup(signed.admin, volume), ({ operationId }) =>
+    operationRunner.awaitOperation(operationId),
+  );
+  yield* as("1000:1000", "dd if=/dev/urandom of=/v/large bs=1M count=200 2>/dev/null");
+  const events = yield* engine.events({ type: ["container"], event: ["pause"] });
+  const pauses: Array<EngineEvent> = [];
+  yield* events.pipe(
+    Stream.filter((event) => event.id === server),
+    Stream.runForEach((event) => Effect.sync(() => pauses.push(event))),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  const refused = yield* backup;
+  assert.strictEqual(refused.state, "failed");
+  assert.include(refused.error ?? "", "cannot make instant snapshots");
+  assert.lengthOf(pauses, 0);
+  yield* reconciler.stop(signed.admin, unit);
+  const copied = yield* backup;
+  assert.strictEqual(copied.state, "done", copied.error ?? "");
+  yield* as("1000:1000", "rm /v/large");
+}, Effect.scoped);
+
 const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs" | "ext4") {
   const given = yield* SIZE_MIB;
-  const mib = Option.getOrElse(given, () => 256);
+  const mib = filesystem === "ext4" ? 128 : Option.getOrElse(given, () => 256);
   const size = `${mib * 5 + 2048}M`;
   const root = yield* filesystem === "xfs" ? xfsWithProjectQuotas(ctx, size) : ext4(ctx, size);
   const store = yield* TestStore.dataDir;
@@ -118,7 +153,7 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
         const worker = yield* Lab.workerImage;
         const signed = yield* signedIn("snapshots");
         const volume = yield* volumeIn(signed, signed.project.id, "db", worker, {
-          capBytes: Math.ceil(mib * 1.25) * MiB + 128 * MiB,
+          capBytes: Math.ceil(mib * 1.25) * MiB + 256 * MiB,
         });
         const readDb = yield* ReadDb;
         const record = yield* readDb.read(VolumeRows.fetchVolume(volume.id));
@@ -166,6 +201,8 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
         const backup = yield* Effect.fromOption(
           Arr.findFirst(listed.value, (found) => found.kind === "manual"),
         );
+        if (filesystem === "ext4") yield* refusedOnceLarge(signed, volume.id, unit.id, server, as);
+
         yield* as("1000:1000", "cd /v && rm -rf db && printf junk > stray.txt");
         const restoring = yield* backups.restore(signed.admin, backup.id, { keepStopped: true });
         const restored = yield* operationRunner.awaitOperation(restoring);

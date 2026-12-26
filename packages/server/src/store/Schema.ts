@@ -13,6 +13,7 @@ import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Migration0037 from "./migrations/0037_baseline.ts";
 import * as Migration0038 from "./migrations/0038_unit_source.ts";
 import * as Migration0039 from "./migrations/0039_backups_elsewhere.ts";
+import * as Migration0040 from "./migrations/0040_unsaved_backups.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -29,6 +30,7 @@ const MIGRATIONS = {
   "0037_baseline": Migration0037.migration,
   "0038_unit_source": Migration0038.migration,
   "0039_backups_elsewhere": Migration0039.migration,
+  "0040_unsaved_backups": Migration0040.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

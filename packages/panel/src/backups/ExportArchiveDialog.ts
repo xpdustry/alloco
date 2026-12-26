@@ -17,6 +17,7 @@ import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { BackUpVolume, ListProjectBackups } from "./backupsApi.ts";
+import { PAUSES } from "./backupWording.ts";
 import { DownloadArchiveLink } from "./DownloadArchiveLink.ts";
 
 const ExportArchiveMessage = UiSchema.TaggedEnum({
@@ -141,7 +142,7 @@ export const ExportArchiveDialog = Html.component({
         : {
             description:
               ready === null
-                ? `Alloco archives ${volume.name} on the node, then offers it as a download. You can close this. The export keeps running.`
+                ? `Alloco archives ${volume.name} on the node, then offers it as a download. ${PAUSES} You can close this. The export keeps running.`
                 : `The archive of ${volume.name} is ready to download. Managed files are left out.`,
           }),
       onClose: ExportArchiveMessage.ClickedClose(),

@@ -2,6 +2,7 @@
 import * as NodeHttp from "node:http";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a client reaching Caddy as the internet does: SNI, its test issuer, any Host.
 import * as NodeHttps from "node:https";
+import * as NodeNet from "node:net";
 
 import { Catalog, Ids, Runtime } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
@@ -1041,6 +1042,35 @@ export const reach = (
     container === undefined ? Effect.succeed(NETWORK_OF_HOST) : networkOf(container),
     (network) => probed(network, REACH, [host, String(port), protocol, payload]),
   );
+
+/**
+ * A TCP connection to `port` on 127.0.0.1, open until the scope closes: `closed` tells whether the
+ * server ended it, and `exchange` sends `bytes` and gives what the server says next on it.
+ */
+export const connected = Effect.fn("Lab.connected")(function* (port: number) {
+  const socket = yield* Effect.acquireRelease(
+    Effect.callback<NodeNet.Socket>((resume) => {
+      const opened = NodeNet.connect({ host: "127.0.0.1", port }, () =>
+        resume(Effect.succeed(opened)),
+      );
+      opened.on("error", (error) => resume(Effect.die(error)));
+    }),
+    (opened) => Effect.sync(() => opened.destroy()),
+  );
+  let ended = false;
+  for (const event of ["end", "close"] as const) {
+    socket.on(event, () => {
+      ended = true;
+    });
+  }
+  const closed = Effect.sync(() => ended);
+  const exchange = (bytes: ReadonlyArray<number>) =>
+    Effect.callback<ReadonlyArray<number>>((resume) => {
+      socket.once("data", (chunk) => resume(Effect.succeed([...Buffer.from(chunk)])));
+      socket.write(Uint8Array.from(bytes));
+    }).pipe(Effect.timeout("20 seconds"), Effect.orDie);
+  return { closed, exchange };
+});
 
 /**
  * What `program` prints as Python, given `args`, from a probe on the host's network: a client that reaches the

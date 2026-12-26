@@ -1,8 +1,12 @@
+import { Ownership } from "@alloco/contract";
+import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { ADMIN } from "@alloco/server/access/TestAccess.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -11,6 +15,9 @@ import * as Str from "effect/String";
 import * as Installed from "./Installed.ts";
 import { Installation, NAME, PORT, PROJECT } from "./Installed.ts";
 import * as Lab from "./Lab.ts";
+
+const MANY_FILES =
+  "cd /data; for d in $(seq 1 60); do mkdir $d; head -c 2048000 /dev/urandom | split -b 2048 -a 4 - $d/f; done";
 
 const platform = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer);
 
@@ -157,6 +164,114 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         const api = yield* Installed.v1(node.cookie);
         yield* api.auth.me();
         yield* Installed.doctorFindsNothing(node);
+      }),
+    );
+
+    it.effect("leaves no server paused, whatever stops during a backup's copy", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const api = yield* Installed.v1(node.cookie);
+        const { projects } = yield* api.catalog.listProjects({ params: { orgId: node.org } });
+        const [project] = projects;
+        if (project === undefined) return yield* Effect.die("the install made no project");
+        const params = { projectId: project.id };
+        const image = yield* Lab.alpineRuntime;
+        const { unit } = yield* api.catalog.createUnit({
+          params,
+          payload: {
+            name: "world",
+            kind: "app",
+            process: {
+              image,
+              user: {
+                uid: Ownership.containerUid(1000),
+                gid: Ownership.containerGid(1000),
+              },
+              // Many small files, which take a copy seconds.
+              cmd: ["sh", "-c", `${MANY_FILES}; touch /data/written; sleep 3600`],
+            },
+            mounts: [{ create: { name: "world", capBytes: 1024 * 1024 * 1024 }, target: "/data" }],
+            start: true,
+          },
+        });
+        const server = `labels."${Label.unit}"==${unit.id}`;
+        const container = yield* Lab.eventually(
+          Lab.ctr(["containers", "ls", "-q", server]).pipe(
+            Effect.map(Str.trim),
+            Effect.filterOrFail(Str.isNonEmpty),
+          ),
+        );
+        yield* Lab.eventually(Lab.exec(container, ["test", "-e", "/data/written"]), {
+          within: "2 minutes",
+        });
+        const fs = yield* FileSystem.FileSystem;
+        const frozen = Effect.map(
+          fs.readFileString(`/sys/fs/cgroup/alloco/${container}/cgroup.events`),
+          Str.includes("frozen 1"),
+        );
+        const once = (wanted: boolean, within: Duration.Input) =>
+          Lab.eventually(
+            Effect.filterOrFail(frozen, (now) => now === wanted),
+            { every: "10 millis", within },
+          );
+        const { volumes } = yield* api.storage.listVolumes({ params });
+        const [volume] = volumes;
+        if (volume === undefined) return yield* Effect.die("the server has no volume");
+        const nodePid = Effect.map(
+          Effect.flatMap(Installed.nodeContainer, (id) =>
+            Lab.host("sh", ["-c", `ctr tasks ls | awk '$1 == "${id}" { print $2 }'`]),
+          ),
+          Str.trim,
+        );
+        const containerd = (signal: string) =>
+          Lab.host("systemctl", ["kill", `--signal=${signal}`, "--kill-whom=main", "containerd"]);
+        const fates = [
+          {
+            what: "the node",
+            stop: Installed.stop(node),
+            back: Installed.start(node),
+          },
+          {
+            what: "a containerd that hangs",
+            stop: containerd("SIGSTOP"),
+            back: containerd("SIGCONT"),
+          },
+          {
+            what: "containerd, then the node",
+            stop: Effect.flatMap(nodePid, (pid) =>
+              Lab.host("sh", ["-c", `systemctl stop containerd; kill -TERM ${pid}`]),
+            ),
+            back: Lab.host("systemctl", ["start", "containerd"]),
+          },
+        ];
+        for (const { what, stop, back } of fates) {
+          const { operationId } = yield* api.backups.backUpVolume({
+            params: { volumeId: volume.id },
+            query: {},
+          });
+          yield* once(true, "1 minute");
+          const [resumed] = yield* Effect.all(
+            [Effect.timed(Effect.exit(once(false, "30 seconds"))), Effect.exit(stop)],
+            { concurrency: "unbounded" },
+          );
+          yield* back;
+          yield* Installed.ready;
+          const [paused, exit] = resumed;
+          yield* Effect.logInfo(
+            `without ${what}, the server was paused ${Duration.format(paused)}`,
+          );
+          assert.isTrue(Exit.isSuccess(exit), what);
+          assert.isBelow(Duration.toSeconds(paused), 21, what);
+          yield* Lab.eventually(
+            Effect.filterOrFail(
+              api.operations.getOperation({ params: { operationId } }),
+              ({ operation: { state } }) => state !== "running",
+            ),
+            { within: "2 minutes" },
+          );
+          const after = yield* frozen;
+          assert.isFalse(after, what);
+        }
       }),
     );
 

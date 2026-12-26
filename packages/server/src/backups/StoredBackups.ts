@@ -28,6 +28,7 @@ export const BackupRow = Schema.Struct({
   destination_json: Schema.fromJsonString(StoredDestination),
   size_bytes: Schema.NullOr(Schema.Int),
   sha256: Schema.NullOr(Schema.String),
+  unsaved: Schema.Literals([0, 1]),
   seq: Schema.Int,
   created_at: Schema.Int,
 });
@@ -35,7 +36,7 @@ export const BackupRow = Schema.Struct({
 type BackupRow = typeof BackupRow.Type;
 
 const BACKUP_COLUMNS = `id, project_id, kind, state, object_key, destination_json, size_bytes, sha256,
-  seq, created_at`;
+  unsaved, seq, created_at`;
 
 export const encodeDestination = Schema.encodeEffect(Schema.fromJsonString(StoredDestination));
 

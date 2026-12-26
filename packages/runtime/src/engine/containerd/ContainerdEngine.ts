@@ -70,6 +70,7 @@ import { abandoning, discard, exitOf, UNKNOWN_EXIT, untilTaskIsFree } from "./Co
 import * as Records from "./ContainerExtensionCodecs.ts";
 import * as EtcFiles from "./EtcFiles.ts";
 import * as Execs from "./Execs.ts";
+import * as Freezer from "./Freezer.ts";
 import * as Grpc from "./Grpc.ts";
 import * as Healthcheck from "./Healthcheck.ts";
 import * as HostFacts from "./HostFacts.ts";
@@ -157,6 +158,12 @@ const isLive = (process: Process | null) =>
   (process.status === TaskStatus.running ||
     process.status === TaskStatus.paused ||
     process.status === TaskStatus.pausing);
+
+/** containerd reports a run that alloco paused as running. */
+const withFreezer = (process: Process): Process =>
+  process.status === TaskStatus.running && Freezer.isFrozen(process.pid)
+    ? { ...process, status: TaskStatus.paused }
+    : process;
 
 const isPaused = (process: Process | null) =>
   process?.status === TaskStatus.paused || process?.status === TaskStatus.pausing;
@@ -293,13 +300,16 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       ),
   });
 
-  /** Its process, running or ended; `null` before its first start and after a reboot. */
-  const taskOf = Effect.fnUntraced(function* (operation: string, id: string) {
+  const containerdTask = Effect.fnUntraced(function* (operation: string, id: string) {
     const answer = yield* connection
       .call(Tasks.Get, { container_id: id }, askOf(operation, id))
       .pipe(Effect.catchTags({ EngineNotFound: () => Effect.succeed({ process: undefined }) }));
     return answer.process ?? null;
   });
+
+  /** Its process, running or ended; `null` before its first start and after a reboot. */
+  const taskOf = (operation: string, id: string) =>
+    Effect.map(containerdTask(operation, id), (process) => process && withFreezer(process));
 
   const probes = yield* Probes.make({
     livenessOf: (id) =>
@@ -687,7 +697,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   const processes = (operation: string) =>
     Effect.map(
       connection.call(Tasks.List, {}, { operation }),
-      (answer) => new Map(Arr.map(answer.tasks, (process) => [process.id, process] as const)),
+      (answer) =>
+        new Map(Arr.map(answer.tasks, (process) => [process.id, withFreezer(process)] as const)),
     );
 
   const listContainers: EngineShape["listContainers"] = Effect.fn("Engine.listContainers")(
@@ -951,8 +962,35 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* publish(id, "kill", { signal: String(number) }, sent);
   });
 
-  const resume = (operation: string, id: string) =>
-    Effect.asVoid(connection.call(Tasks.Resume, { container_id: id }, askOf(operation, id)));
+  const locateFreezer = Effect.fnUntraced(function* (operation: string, id: ContainerId) {
+    const { container } = yield* find(operation, id);
+    const { pid } = yield* requireLive(operation, id);
+    const { linux } = yield* Records.spec.unpack(operation, container.spec);
+    return yield* Freezer.locate(operation, { id, pid, cgroup: linux.cgroupsPath });
+  });
+
+  const freezerOf: EngineShape["freezerOf"] = Effect.fn("Engine.freezerOf")((id) =>
+    locateFreezer("pause container", id),
+  );
+  const freeze: EngineShape["freeze"] = Effect.fn("Engine.freeze")((freezer) =>
+    Effect.andThen(Freezer.freeze("pause container", freezer), publish(freezer.id, "pause")),
+  );
+  const thaw: EngineShape["thaw"] = Effect.fn("Engine.thaw")((freezer) =>
+    Effect.flatMap(Freezer.thaw("unpause container", freezer), (runs) =>
+      runs ? publish(freezer.id, "unpause") : Effect.void,
+    ),
+  );
+
+  /** containerd only lets go of a run paused through it, by hand, when it resumes it itself. */
+  const resume = Effect.fnUntraced(function* (operation: string, id: ContainerId) {
+    const task = yield* containerdTask(operation, id);
+    if (isPaused(task)) {
+      yield* connection.call(Tasks.Resume, { container_id: id }, askOf(operation, id));
+      return;
+    }
+    const freezer = yield* locateFreezer(operation, id);
+    yield* thaw(freezer);
+  });
 
   const killNow = Effect.fnUntraced(function* (operation: string, id: string) {
     yield* Effect.catchTags(signal(operation, id, Signals.SIGKILL), {
@@ -1094,7 +1132,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
           detail: `Container ${id} is already paused.`,
         });
       }
-      yield* connection.call(Tasks.Pause, { container_id: id }, askOf(operation, id));
+      const freezer = yield* freezerOf(id);
+      yield* freeze(freezer);
     },
   );
 
@@ -1333,6 +1372,9 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     startContainer: fenced("Engine.startContainer", startContainer),
     stopContainer: fenced("Engine.stopContainer", stopContainer),
     killContainer,
+    freezerOf,
+    freeze,
+    thaw,
     pauseContainer,
     unpauseContainer,
     removeContainer: fenced("Engine.removeContainer", removeContainer),

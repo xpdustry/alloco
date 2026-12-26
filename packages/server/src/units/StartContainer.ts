@@ -50,7 +50,9 @@ import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
   inputs: ContainerSpec.SpecInputs,
 ) {
-  const recipe = yield* recipeOfSpec(inputs.specId);
+  const recipe = yield* recipeOfSpec(inputs.specId).pipe(
+    Effect.catchTags({ RecipeInvalid: () => Effect.succeedNone }),
+  );
   const unsealed = Option.flatMap(recipe, (found) => unsealedSecret(found, inputs.variables));
   if (Option.isSome(unsealed)) {
     return yield* Conflict.make({

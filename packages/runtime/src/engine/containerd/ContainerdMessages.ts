@@ -282,7 +282,6 @@ export const Tasks = {
     }),
     Empty,
   ),
-  Pause: tasks("Pause", TaskKey, Empty),
   Resume: tasks("Resume", TaskKey, Empty),
   Update: tasks(
     "Update",

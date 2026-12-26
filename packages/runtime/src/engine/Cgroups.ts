@@ -1,4 +1,4 @@
-const ROOT = "/sys/fs/cgroup";
+export const ROOT = "/sys/fs/cgroup";
 
 /** The cgroups an OCI spec asks for, below the host's cgroup root. */
 export const containerCgroup = (id: string) => `/alloco/${id}`;

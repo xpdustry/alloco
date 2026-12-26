@@ -1,4 +1,5 @@
 import { Access, Events, Ids, Runtime } from "@alloco/contract";
+import { Freezer } from "@alloco/runtime/engine/EngineTypes.ts";
 import { WorkerCheckpoint } from "@alloco/runtime/worker/WorkerRunner.ts";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -16,6 +17,8 @@ export const WriterState = Schema.Struct({
   writer: Ids.UnitId,
   quiesced: Schema.Literals(["stopped", "paused"]),
   resumeTo: Schema.Literals(["running", "paused", "stopped"]),
+  /** What the step pauses: thawed as alloco starts, before the engine answers. */
+  freezer: Schema.optionalKey(Freezer),
 });
 export type WriterState = typeof WriterState.Type;
 
@@ -24,6 +27,8 @@ const StepCheckpoint = Schema.Struct({
   state: Schema.optionalKey(Schema.Unknown),
   worker: Schema.optionalKey(WorkerCheckpoint),
   failure: Schema.optionalKey(Schema.String),
+  /** What the step has to tell whoever reads its output. */
+  note: Schema.optionalKey(Schema.String),
   /** The encoded `Runtime.OperationProblem` of a refusal. */
   problem: Schema.optionalKey(Schema.Unknown),
 });
@@ -142,6 +147,25 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
 export const listActive = ReadSql.use(
   (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY created_at, id`,
 ).pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id)));
+
+const WritersRow = Schema.Struct({ writer_states_json: WritersJson });
+
+/** The freezers of every operation that has not ended. */
+export const listFreezers = ReadSql.use(
+  (sql) => sql`
+    SELECT s.writer_states_json FROM operation_step s JOIN operation o ON o.id = s.operation_id
+    WHERE o.finished_at IS NULL
+  `,
+).pipe(
+  Rows.all(WritersRow),
+  Effect.map(
+    Arr.flatMap((row) =>
+      Arr.flatMap(row.writer_states_json, ({ freezer }) =>
+        freezer === undefined ? [] : [freezer],
+      ),
+    ),
+  ),
+);
 
 export interface OperationRefs {
   readonly volumeId?: Ids.VolumeId | undefined;

@@ -695,7 +695,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/App recipes", (it) 
     ),
   );
 
-  it.effect("pauses an app recipe's server for a backup, and stops a game's", () =>
+  it.effect("pauses a server for a backup, an app or a game", () =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
@@ -706,8 +706,8 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/App recipes", (it) 
 
         const world = yield* volumeIn(node, node.project.id, "world2");
         yield* created(node, { ...game(node), mounts: [{ volumeId: world.id, target: "/data" }] });
-        const stopped = yield* quiescedBy(node, world.id);
-        assert.deepStrictEqual(stopped, ["stop container"]);
+        const paused = yield* quiescedBy(node, world.id);
+        assert.deepStrictEqual(paused, ["pause container"]);
       }),
     ),
   );

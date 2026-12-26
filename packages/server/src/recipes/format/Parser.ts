@@ -153,7 +153,7 @@ const decoded = (raw: unknown): Result.Result<ParsedRecipe, RecipeInvalid> =>
 
 /** Reads a saved revision: every one an earlier version took still parses. */
 export const parse = (text: string): Result.Result<ParsedRecipe, RecipeInvalid> =>
-  Result.flatMap(yamlOf(text, MAX_ALIASES), decoded);
+  Result.flatMap(yamlOf(text, MAX_ALIASES), (raw) => decoded(RecipeFormat.withoutRetired(raw)));
 
 /**
  * Reads a recipe about to be saved, refusing what would be slow to check: too many tokens, or an

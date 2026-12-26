@@ -123,6 +123,7 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
         sizeBytes: ARCHIVE.byteLength,
         sha256: sha256Hex(ARCHIVE),
         includesManagedFiles: false,
+        saveUnconfirmed: false,
       });
       const key = yield* keyOf(record.id);
       assert.match(

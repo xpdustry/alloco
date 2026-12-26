@@ -114,6 +114,8 @@ interface Shape {
   ) => Effect.Effect<void>;
   /** Puts `path` and what is below it on a disk (`false`) or back in memory; memory by default. */
   readonly setInMemory: (path: string, inMemory: boolean) => Effect.Effect<void>;
+  /** Whether files below `path` can be cloned; they can by default. */
+  readonly setClones: (path: string, clones: boolean) => Effect.Effect<void>;
   readonly setQuotaUnavailable: (reason: string | undefined) => Effect.Effect<void>;
   readonly quotaOf: (dir: string) => Effect.Effect<Quota | undefined>;
   /** Overrides `dir`'s inode project attributes without changing quota records. */
@@ -256,6 +258,7 @@ const make = Effect.gen(function* () {
   const heldPorts = { tcp: new Set<number>(), udp: new Set<number>() };
   const storages = new Map<string, Option.Option<Omit<Storage, "device">>>();
   const memory = new Map<string, boolean>();
+  const uncloneable = new Set<string>();
   let quotaUnavailable: string | undefined;
 
   const UNASSIGNED: ProjectAttr = { projectId: 0, inherit: false };
@@ -524,6 +527,8 @@ const make = Effect.gen(function* () {
           .find((each) => each === "/" || path === each || path.startsWith(`${each}/`));
         return at === undefined || memory.get(at) === true;
       }),
+    canClone: (from) =>
+      Effect.sync(() => !Arr.some([...uncloneable], (path) => from.startsWith(`${path}/`))),
     ensureVolumeDir: (path, owner) =>
       Effect.suspend((): Effect.Effect<void, HostFsError | SymlinkRefused> => {
         const found = entries.get(path);
@@ -824,6 +829,11 @@ const make = Effect.gen(function* () {
     setInMemory: (path, inMemory) =>
       Effect.sync(() => {
         memory.set(path, inMemory);
+      }),
+    setClones: (path, clones) =>
+      Effect.sync(() => {
+        if (clones) uncloneable.delete(path);
+        else uncloneable.add(path);
       }),
     setQuotaUnavailable: (reason) =>
       Effect.sync(() => {

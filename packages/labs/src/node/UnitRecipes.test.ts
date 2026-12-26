@@ -824,7 +824,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Unit recipes", (it)
           assert.deepStrictEqual(after, [[1]], "never stopped, so never started again");
           const now = yield* unitOf(node, reader.id);
           assert.strictEqual(now.observedState, "running");
-          // Nor paused for the copy: the game is the only writer, and a game is stopped instead.
+          // Nor paused for the copy: the run had stopped the game, the only writer, before it.
           const calls = yield* (yield* FakeEngine.FakeEngineControl).calls;
           assert.notInclude(calls, "pause container");
         }),

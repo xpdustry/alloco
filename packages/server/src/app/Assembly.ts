@@ -66,6 +66,7 @@ import type * as UnitProbes from "#units/UnitProbes.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 import * as UnitsLayer from "#units/UnitsLayer.ts";
 import * as UnitSteps from "#units/UnitSteps.ts";
+import * as VolumeMounters from "#units/VolumeMounters.ts";
 import * as VolumeWatch from "#units/VolumeWatch.ts";
 
 import * as StepRegistry from "./StepRegistry.ts";
@@ -353,6 +354,7 @@ export const background = Layer.effectDiscard(
     const metrics = yield* MetricsLoop;
     const scheduler = yield* BackupScheduler.BackupScheduler;
     const systemBackups = yield* SystemBackups;
+    yield* VolumeMounters.thawInterrupted;
     yield* reconciler.boot;
     yield* watcher.start;
     yield* metrics.start;

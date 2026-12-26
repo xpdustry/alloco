@@ -24,7 +24,7 @@ const BackupParams = { backupId: Ids.BackupId };
 const BackupQuery = {
   kind: Schema.optional(
     Schema.Literals(["manual", "export"]).annotate({
-      description: `Backup kind. \`manual\` (default) stays until deleted. \`export\` creates a downloadable copy without managed files, stored locally for ${Retention.EXPORT_KEPT_HOURS} hours (only the latest export is kept per volume).`,
+      description: `Backup kind. \`manual\` (default) stays until deleted. \`export\` creates a downloadable copy without managed files, stored locally for ${Retention.EXPORT_KEPT_HOURS} hours (only the latest export is kept per volume). ${Backups.PAUSES}`,
     }),
   ),
 };

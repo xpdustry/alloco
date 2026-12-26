@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -36,6 +37,7 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import { expectValue } from "#units/TestLifecycle.ts";
+import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import { BackupPolicies } from "./BackupPolicies.ts";
 import { pinBeforeRestore } from "./BackupRecords.ts";
@@ -90,6 +92,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         state: "done",
         format: "tar.zst",
         includesManagedFiles: false,
+        saveUnconfirmed: false,
       });
       assert.strictEqual(
         record?.expiresAt?.epochMilliseconds,
@@ -356,6 +359,93 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         [newer.id],
         "the older copy, uploaded last, is the one its policy lets go",
       );
+    }),
+  );
+
+  it.effect("copies two volumes at once at most, and no upload waits for a copy", () =>
+    onNode(function* (scene, backups, operationRunner) {
+      const volumes = yield* Volumes.Volumes;
+      const others = yield* Effect.forEach(
+        ["nether", "end"],
+        Effect.fnUntraced(function* (name) {
+          const made = yield* volumes.create(scene.admin, scene.project.id, {
+            name,
+            capBytes: 64 * MiB,
+            ownerUid: 1000,
+            ownerGid: 1000,
+          });
+          yield* TestLifecycle.prepare(scene.admin, made.id);
+          return made.id;
+        }),
+        { concurrency: 1 },
+      );
+      const copying = yield* Queue.unbounded<Deferred.Deferred<void>>();
+      yield* Ref.set(scene.script.duringCopy, () =>
+        Effect.flatMap(Deferred.make<void>(), (end) =>
+          Effect.andThen(Queue.offer(copying, end), Deferred.await(end)),
+        ),
+      );
+      const taken = yield* Effect.forEach(
+        [scene.volume.id, ...others],
+        (volume) => backups.backup(scene.admin, volume),
+        { concurrency: 1 },
+      );
+      const first = yield* Queue.take(copying);
+      const second = yield* Queue.take(copying);
+      yield* Effect.replicateEffect(Effect.yieldNow, 200);
+      assert.strictEqual(yield* Queue.size(copying), 0, "the third waits for its turn");
+      yield* Deferred.succeed(first, undefined);
+      const third = yield* Queue.take(copying);
+      const stored = yield* Effect.raceAll(
+        Arr.map(taken, ({ operationId }) => operationRunner.awaitOperation(operationId)),
+      );
+      assert.strictEqual(stored.state, "done", "one is stored while two others still copy");
+      yield* Deferred.succeed(second, undefined);
+      yield* Deferred.succeed(third, undefined);
+      for (const { operationId } of taken) {
+        assert.strictEqual((yield* operationRunner.awaitOperation(operationId)).state, "done");
+      }
+    }),
+  );
+
+  it.effect("copies a volume while others wait for their servers to save", () =>
+    onNode(function* (scene, backups, operationRunner) {
+      const volumes = yield* Volumes.Volumes;
+      const recipeRevision = yield* TestLifecycle.recipeRevision();
+      const made = yield* Effect.forEach(
+        ["nether", "end", "quiet"],
+        (name) =>
+          volumes.create(scene.admin, scene.project.id, {
+            name,
+            capBytes: 64 * MiB,
+            ownerUid: 1000,
+            ownerGid: 1000,
+          }),
+        { concurrency: 1 },
+      );
+      const [nether, end, quiet] = made;
+      if (nether === undefined || end === undefined || quiet === undefined) return;
+      yield* TestLifecycle.prepare(scene.admin, quiet.id);
+      const saving = yield* Effect.forEach(
+        [nether, end],
+        Effect.fnUntraced(function* ({ id, name }) {
+          yield* TestLifecycle.prepare(scene.admin, id);
+          const game = yield* server(scene, name, "game", { recipeRevision, volume: id });
+          const container = yield* TestLifecycle.started(game);
+          yield* TestLifecycle.consoleAttached(game);
+          const { operationId } = yield* backups.backup(scene.admin, id);
+          yield* TestLifecycle.toldOnStdin(container, "save alloco\n");
+          return operationId;
+        }),
+        { concurrency: 1 },
+      );
+      const copied = yield* ran(backups.backup(scene.admin, quiet.id));
+      assert.strictEqual(copied.state, "done", copied.error ?? "");
+      yield* Effect.replicateEffect(Effect.yieldNow, 100);
+      yield* TestClock.adjust("5 seconds");
+      for (const operation of saving) {
+        assert.strictEqual((yield* operationRunner.awaitOperation(operation)).state, "done");
+      }
     }),
   );
 
@@ -734,14 +824,18 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       );
       // The volume's root, the file's header and contents, and the archive's end.
       assert.strictEqual(tar, 512 + 512 + 6 * MiB + 1024);
-      // What zstd can grow that tar to, incompressible.
-      const claim = zstdBound(tar);
-      assert.strictEqual(claim, tar + Math.floor(tar / 256));
+      // What zstd can grow that tar to, incompressible, and half the room left for what servers add.
+      const bound = zstdBound(tar);
+      assert.strictEqual(bound, tar + Math.floor(tar / 256));
+      const claimed = yield* Ref.make(0);
       const scratch = BackupScratch.scratchRootOf(scene.volumesDir);
       const second = yield* Ref.make<unknown>(undefined);
       yield* Ref.set(scene.script.duringCopy, (job) =>
         Effect.gen(function* () {
-          assert.include(job, { maxBytes: claim });
+          const claim = Predicate.hasProperty(job, "maxBytes") ? Number(job.maxBytes) : 0;
+          yield* Ref.set(claimed, claim);
+          assert.isAbove(claim, bound + MiB);
+          assert.isBelow(claim, 9 * MiB);
           const refused = yield* Effect.flip(
             room.check("another backup", [{ path: scratch, bytes: 6 * MiB }]),
           );
@@ -754,7 +848,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       assert.include(refused, {
         _tag: "NoDiskRoom",
         neededBytes: 6 * MiB,
-        freeBytes: 10 * MiB - claim,
+        freeBytes: 10 * MiB - (yield* Ref.get(claimed)),
       });
     }),
   );
@@ -790,8 +884,11 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         const archived = yield* ran(backups.backup(scene.admin, scene.volume.id));
         assert.strictEqual(archived.state, "done", archived.error ?? "");
         yield* free(20 * MiB);
+        yield* Ref.set(scene.script.copyResult, { status: "ok", snapshotted: true });
         const snapshotted = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        // The room the volume may grow by leaves enough to archive the snapshot.
         assert.strictEqual(snapshotted.state, "done", snapshotted.error ?? "");
+        yield* Ref.set(scene.script.copyResult, undefined);
         // A restore's safety copy keeps its mounters stopped anyway, so it never snapshots.
         const record = yield* firstRecord(scene);
         const restored = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));

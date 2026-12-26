@@ -4,13 +4,15 @@ import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
+import { OperationBusy } from "#ops/OperationErrors.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import type { ReadDb } from "#store/ReadDb.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { type Tx, WriteSql } from "#store/WriteSql.ts";
 import * as NodeHealth from "#system/NodeHealth.ts";
@@ -29,6 +31,8 @@ interface Script {
   readonly submitted: Ref.Ref<number>;
   readonly settles: Ref.Ref<number>;
   readonly checks: Ref.Ref<number>;
+  /** Volumes another operation has locked. */
+  readonly busy: Ref.Ref<ReadonlyArray<Ids.VolumeId>>;
 }
 
 const write = <E>(statement: Effect.Effect<unknown, E, Tx>) =>
@@ -95,8 +99,13 @@ const fakeBackups = (script: Script) =>
             found: [],
           },
         ),
-        scheduled: (volume) =>
-          submit(script, volume).pipe(Effect.provideContext(context), Effect.orDie),
+        scheduled: Effect.fn("fakeBackups.scheduled")(function* (volume) {
+          const busy = yield* Ref.get(script.busy);
+          if (busy.includes(volume)) {
+            return yield* OperationBusy.make({ locks: [`vol:${volume}`] });
+          }
+          return yield* Effect.orDie(submit(script, volume));
+        }, Effect.provideContext(context)),
       }),
     ),
   );
@@ -140,9 +149,9 @@ const failed = Effect.fn("failed")(function* (volume: Ids.VolumeId, operation: I
     WriteSql.use(
       (sql) => sql`
         INSERT INTO operation
-          (id, kind, actor, state, scope, volume_id, input_json, created_at, finished_at)
+          (id, kind, actor, state, scope, volume_id, input_json, error, created_at, finished_at)
         VALUES (${operation}, 'volume.backup', 'system', 'failed', 'node', ${volume}, ${input},
-          ${now}, ${now})
+          'The bucket refused it.', ${now}, ${now})
       `,
     ),
   );
@@ -200,6 +209,7 @@ const onNode = <A, E>(
         submitted: yield* Ref.make(0),
         settles: yield* Ref.make(0),
         checks: yield* Ref.make(0),
+        busy: yield* Ref.make<ReadonlyArray<Ids.VolumeId>>([]),
       };
       const held = yield* Ref.make(false);
       const starting = yield* Ref.make(false);
@@ -282,6 +292,102 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
     ),
   );
 
+  it.effect("submits two backups a pass, the oldest due first, past volumes that are busy", () =>
+    onNode(({ project, volume, script, scheduler }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(100 * HOUR);
+        const others = yield* Effect.forEach(
+          [3, 4, 5, 6],
+          Effect.fnUntraced(function* (hours) {
+            const other = yield* TestAccess.volume(project, `${hours} hours`, []);
+            yield* prepared(other);
+            yield* write(
+              WriteSql.use(
+                (sql) => sql`
+                  UPDATE volume SET backup_policy_id =
+                    (SELECT backup_policy_id FROM volume WHERE id = ${volume})
+                  WHERE id = ${other}
+                `,
+              ),
+            );
+            yield* backedUp(other, (100 - hours) * HOUR);
+            return other;
+          }),
+          { concurrency: 1 },
+        );
+        const [three, four, five, six] = others;
+        yield* Ref.set(script.busy, Arr.filter([six], Predicate.isNotUndefined));
+        const running = yield* scheduler();
+        yield* ticks(running, Arr.filter([volume, five], Predicate.isNotUndefined));
+        yield* Ref.set(script.busy, []);
+        yield* TestClock.adjust("1 hour");
+        yield* ticks(running, Arr.filter([six, four], Predicate.isNotUndefined));
+        yield* TestClock.adjust("1 minute");
+        const [first] = yield* running.tickOnce;
+        assert.strictEqual(first, three, "one that waited goes before those backed up since");
+      }),
+    ),
+  );
+
+  it.effect("gives every volume its turn while some always fail", () =>
+    onNode(({ project, volume, script, scheduler }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(100 * HOUR);
+        yield* Effect.forEach(
+          Arr.range(2, 33),
+          Effect.fnUntraced(function* (index) {
+            const other = yield* TestAccess.volume(project, `world${index}`, []);
+            yield* prepared(other);
+            yield* write(
+              WriteSql.use(
+                (sql) => sql`
+                  UPDATE volume SET backup_policy_id =
+                    (SELECT backup_policy_id FROM volume WHERE id = ${volume})
+                  WHERE id = ${other}
+                `,
+              ),
+            );
+          }),
+          { concurrency: 1 },
+        );
+        yield* Ref.set(script.behaviour, "fail");
+        const running = yield* scheduler();
+        const tried = new Set<string>();
+        for (let minute = 0; minute < 60; minute += 1) {
+          for (const each of yield* running.tickOnce) tried.add(each);
+          yield* TestClock.adjust("1 minute");
+        }
+        assert.strictEqual(tried.size, 33);
+      }),
+    ),
+  );
+
+  it.effect("submits no second backup between a copy's end and its backup's record", () =>
+    onNode(({ volume, script, scheduler }) =>
+      Effect.gen(function* () {
+        const operation = yield* Ids.make("op");
+        yield* write(
+          WriteSql.use(
+            (sql) => sql`
+              INSERT INTO operation (id, kind, actor, state, scope, volume_id, input_json, created_at)
+              VALUES (${operation}, 'volume.backup', 'system', 'running', 'node', ${volume}, '{}', 0)
+            `,
+          ),
+        );
+        const running = yield* scheduler();
+        yield* ticks(running, [], "its operation still runs, as after a restart");
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE operation SET state = 'done', finished_at = 1 WHERE id = ${operation}`,
+          ),
+        );
+        yield* ticks(running, [volume]);
+        yield* counted(script.submitted, 1);
+      }),
+    ),
+  );
+
   it.effect("retries a failed scheduled backup after its full delay, never every pass", () =>
     onNode(({ volume, script, scheduler }) =>
       Effect.gen(function* () {
@@ -313,6 +419,58 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
     ),
   );
 
+  it.effect("waits a failure's full delay after the wall clock went back", () =>
+    onNode(({ volume, script, scheduler }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(100 * HOUR);
+        yield* Ref.set(script.behaviour, "fail");
+        const running = yield* scheduler();
+        yield* ticks(running, [volume]);
+        yield* ticks(running, []);
+        yield* TestClock.setTime(98 * HOUR);
+        yield* TestClock.adjust("15 minutes");
+        yield* ticks(running, [volume]);
+        for (const pass of [1, 2, 3]) yield* ticks(running, [], `pass ${pass}, no time gone by`);
+        yield* TestClock.adjust("15 minutes");
+        yield* ticks(running, [volume]);
+        yield* counted(script.submitted, 3);
+      }),
+    ),
+  );
+
+  it.effect("says on Node Health why the last scheduled backup failed, if one did since", () =>
+    onNode(({ volume, script, scheduler }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(100 * HOUR);
+        yield* Ref.set(script.behaviour, "fail");
+        const running = yield* scheduler();
+        yield* running.tickOnce;
+        yield* TestClock.adjust("2 hours");
+        yield* running.tickOnce;
+        const failing = yield* finding;
+        assert.strictEqual(
+          failing.volumes?.[0]?.note,
+          "No scheduled backup has succeeded yet. The latest one failed: The bucket refused it.",
+        );
+        assert.include(failing.fix ?? "", "Open the failed backup");
+        assert.notInclude(failing.fix ?? "", "waits for its turn");
+
+        // Backed up since, then kept busy: that failure explains nothing any more.
+        yield* Ref.set(script.behaviour, "succeed");
+        yield* TestClock.adjust("15 minutes");
+        yield* ticks(running, [volume]);
+        yield* Ref.set(script.busy, [volume]);
+        yield* TestClock.adjust("2 hours");
+        yield* ticks(running, []);
+        const waiting = yield* finding;
+        assert.strictEqual(waiting.status, "degraded");
+        assert.strictEqual(waiting.volumes?.[0]?.note, "Last scheduled backup 2 hours ago");
+        assert.include(waiting.fix ?? "", "waits for its turn");
+        assert.notInclude(waiting.fix ?? "", "Open the failed backup");
+      }),
+    ),
+  );
+
   it.effect("says on Node Health which volume went intervals without a successful backup", () =>
     onNode(({ volume, script, scheduler }) =>
       Effect.gen(function* () {
@@ -333,7 +491,7 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
           id: volume,
           name: "world",
           action: "check_backups",
-          note: "No scheduled backup has succeeded yet",
+          note: "No scheduled backup has succeeded yet. The latest one failed: The bucket refused it.",
         });
         yield* Ref.set(script.behaviour, "succeed");
         yield* TestClock.adjust("15 minutes");
@@ -455,6 +613,40 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
       ),
   );
 
+  it.effect("waits for a server until it is ready, or its start time is over", () =>
+    onNode(({ project, volume, scheduler }) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(100 * HOUR);
+        const unit = yield* TestAccess.unit(project, "paper");
+        const run = yield* Ids.make("run");
+        const readyBy = 100 * HOUR + 10 * 60 * 1000;
+        yield* write(
+          WriteSql.use((sql) =>
+            Effect.andThen(
+              sql`INSERT INTO mount (unit_id, volume_id, target) VALUES (${unit}, ${volume}, '/data')`,
+              sql`
+                INSERT INTO run (id, unit_id, container_id, generation, started_at,
+                  engine_started_at, ready_by)
+                VALUES (${run}, ${unit}, 'c1', 1, 0, '1', ${readyBy})
+              `,
+            ),
+          ),
+        );
+        const running = yield* scheduler();
+        yield* ticks(running, [], "it would not be asked to save");
+        yield* TestClock.adjust("9 minutes");
+        yield* ticks(running, []);
+        yield* TestClock.adjust("1 minute");
+        yield* ticks(running, [volume], "its start time is over");
+        yield* TestClock.adjust("1 hour");
+        yield* write(WriteSql.use((sql) => sql`UPDATE run SET ready_by = ready_by + ${2 * HOUR}`));
+        yield* ticks(running, []);
+        yield* write(WriteSql.use((sql) => sql`UPDATE run SET ready_at = 1`));
+        yield* ticks(running, [volume], "ready");
+      }),
+    ),
+  );
+
   it.effect("waits for a boot's starts half an hour at most, however long they take", () =>
     onNode(({ volume, script, starting, scheduler }) =>
       Effect.gen(function* () {
@@ -489,7 +681,6 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
               yield* Ref.set(script.behaviour, "die");
               yield* TestClock.adjust("6 minutes");
               yield* counted(script.submitted, 2);
-              // Both passes went on to their deletion sweep, the hung one once it was cut off.
               yield* counted(script.settles, 2);
               yield* Ref.set(script.behaviour, "succeed");
               yield* TestClock.adjust("1 minute");

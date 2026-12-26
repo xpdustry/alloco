@@ -243,12 +243,16 @@ const unready = (unitId: Ids.UnitId) =>
   );
 
 /** What the reconciler remembers of a unit's start, as a pass over a unit that starts after it sees it. */
-export type StartOf = (unitId: Ids.UnitId) => Pick<Supervision.Memory, "readyBy">;
+export type StartOf = (unitId: Ids.UnitId) => Pick<Supervision.Memory, "readyBy"> & {
+  /** Since when an operation holds it paused: its deadline has not moved past that yet. */
+  readonly pausedSince: number | null;
+};
 
 /**
  * Why each unready dependency still counts. One whose start has its turn is given up on at the
  * deadline that turn set: the one this process remembers, else the one its open run recorded. One
- * that already starts after `unitId` is left out: the catalog refuses such a cycle, and a
+ * whose deadline an operation's pause holds still counts as queued: no clock runs for it. One that
+ * already starts after `unitId` is left out: the catalog refuses such a cycle, and a
  * corrupted one must not keep both from starting.
  */
 const blockersOf = Effect.fn("ReconcileRows.blockersOf")(function* (
@@ -263,7 +267,11 @@ const blockersOf = Effect.fn("ReconcileRows.blockersOf")(function* (
     if (Deps.wouldCreateCycle(all, unitId, [dependency.id]) !== undefined) return Result.failVoid;
     const recorded =
       dependency.ready_by === null ? null : now.mono + dependency.ready_by - now.wall;
-    const readyBy = startOf(dependency.id).readyBy ?? recorded;
+    const start = startOf(dependency.id);
+    const readyBy = start.readyBy ?? recorded;
+    if (readyBy !== null && start.pausedSince !== null && start.pausedSince < readyBy) {
+      return Result.succeed({ _tag: "queued", unitId: dependency.id });
+    }
     if (readyBy !== null) {
       return Result.succeed({ _tag: "starting", unitId: dependency.id, readyBy });
     }
@@ -491,6 +499,19 @@ export const recordReadiness = Effect.fn("ReconcileRows.recordReadiness")(functi
   // A run now ready may be the last a unit that started without it was missing.
   const settled = seen.ready ? yield* Alerts.settleWaits(at) : [];
   return [unitChanged(unitId, at), ...settled];
+});
+
+/** Moves the open run's readiness deadline, for as long as it is not ready. */
+export const extendReadiness = Effect.fn("ReconcileRows.extendReadiness")(function* (
+  unitId: Ids.UnitId,
+  byMs: number,
+) {
+  const sql = yield* WriteSql;
+  yield* sql`
+    UPDATE run SET ready_by = ready_by + ${byMs}
+    WHERE unit_id = ${unitId} AND exited_at IS NULL AND ready_at IS NULL
+  `;
+  return [];
 });
 
 const closeRun = (close: Decisions.Closing, span: RunSpan | null) =>

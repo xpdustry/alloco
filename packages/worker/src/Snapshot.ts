@@ -141,7 +141,6 @@ export const snapshot = async <A>(
     });
     write(JSON.stringify({ end: count }));
     writeFully(out, pending);
-    NodeFS.fsyncSync(out);
     return produced;
   } catch (error) {
     NodeFS.rmSync(directory, { recursive: true, force: true });

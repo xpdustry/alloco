@@ -258,7 +258,7 @@
             "game"
           ],
           "title": "Kind",
-          "description": "For backups, alloco stops `game` servers so they can save and pauses `app` servers. Games start with empty volumes. Apps start with the image's files in volumes declared by the image. A server can only switch to revisions of the same kind.",
+          "description": "Games start with empty volumes. Apps start with the image's files in volumes declared by the image. A server can only switch to revisions of the same kind.",
           "default": "game"
         },
         "version": {
@@ -752,7 +752,7 @@
                   "minimum": 1,
                   "maximum": 21600000,
                   "title": "Timeout",
-                  "description": "In milliseconds.",
+                  "description": "In milliseconds. A backup waits at most one minute.",
                   "default": 60000
                 }
               },
@@ -762,7 +762,7 @@
               ],
               "additionalProperties": false,
               "title": "Save",
-              "description": "Console command used to flush server state before stopping for a backup."
+              "description": "Console command that writes the server's state to disk. Alloco sends it before a stop and before a backup. Without it, a backup holds what the server last saved by itself."
             },
             "stop": {
               "type": "array",
