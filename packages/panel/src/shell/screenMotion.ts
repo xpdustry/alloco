@@ -50,9 +50,9 @@ const SCREEN = "[data-screen]";
 /** Without tabs to go on with, the whole screen. */
 const SECTION = `${SCREEN}:not(:has([data-section-nav])), [data-page-content]`;
 
-const attach = (
+export const attach = (
   view: HTMLElement,
-  { onLeave, onMove, location }: (typeof Navigation)["Service"],
+  { onLeave, onMove, setArriving, location }: (typeof Navigation)["Service"],
 ) => {
   const scrolled = new Map<string, number>();
   let shown: Place | undefined;
@@ -69,9 +69,11 @@ const attach = (
     if (left !== null) left.inert = false;
     left = null;
   };
+  const headed = () => ({ path: pathOf(location()), search: searchOf(location()) });
   const release = onMove(() => {
     free();
-    const to = { path: pathOf(location()), search: searchOf(location()) };
+    const to = headed();
+    setArriving(shown !== undefined && isElsewhere(shown, to));
     if (shown === undefined || !isHeld(shown, to, readShell())) return;
     stopFocus();
     left = view.querySelector(screenIn(to) === screenIn(shown) ? SECTION : SCREEN);
@@ -84,6 +86,7 @@ const attach = (
     const from = shown;
     shown = to;
     free();
+    setArriving(isElsewhere(to, headed()));
     if (from === undefined || !isElsewhere(from, to)) return;
     if (from.path !== to.path || tabIn(from) !== tabIn(to)) {
       stopScroll();
@@ -97,6 +100,7 @@ const attach = (
   const detach = () => {
     forget();
     release();
+    setArriving(false);
     stopScroll();
     stopFocus();
   };
