@@ -40,8 +40,8 @@ const work = (good: boolean) => ({
   HandingOver: () => Effect.succeed(copied),
   Starting: () =>
     Effect.succeed(good ? started : ({ _tag: "Refused", reason: "the image is broken" } as const)),
-  Checking: () => Effect.succeed(ready),
-  Unsure: () => Effect.succeed(ready),
+  Awaiting: () => Effect.succeed(ready),
+  Settling: () => Effect.succeed({ _tag: "Stayed" } as const),
   Accepted: () => Effect.succeed({ _tag: "Kept" } as const),
   Clearing: () => Effect.succeed({ _tag: "Dropped" } as const),
   RollingBack: () => Effect.succeed({ _tag: "Restored" } as const),
@@ -120,7 +120,7 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
           const ended = yield* walk(readers);
           yield* readers(ended);
         }
-        for (const state of ["Starting", "Checking", "Accepted", "Clearing", "Done"]) {
+        for (const state of ["Starting", "Awaiting", "Settling", "Accepted", "Clearing", "Done"]) {
           assert.include(seen, state);
         }
         for (const state of ["RollingBack", "AwaitingPrevious", "CheckingPrevious", "RolledBack"]) {
