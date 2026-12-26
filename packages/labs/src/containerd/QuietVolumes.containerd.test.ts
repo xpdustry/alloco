@@ -4,6 +4,7 @@
  * restores beside a container it does not own.
  */
 import type { Ids } from "@alloco/contract";
+import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Backups } from "@alloco/server/backups/BackupService.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { ReadDb } from "@alloco/server/store/ReadDb.ts";
@@ -17,7 +18,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { unitNamed } from "#TestNode.ts";
+import { unitNamed, volumeIn } from "#TestNode.ts";
 
 import * as Lab from "./Lab.ts";
 
@@ -63,6 +64,47 @@ const listed = (scene: Lab.Scene) =>
   Effect.flatMap(Backups, (backups) => backups.list(scene.admin, scene.project.id));
 
 layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volumes", (it) => {
+  it.effect("backs up and restores beside an unreadable shim on another volume", () =>
+    Lab.live(() =>
+      Effect.gen(function* () {
+        const { scene } = yield* echo;
+        const volume = yield* volumeIn(scene, scene.project.id, "other", scene.worker);
+        const other = yield* Lab.created(scene, {
+          ...Lab.echoGame({ ...scene, volume }),
+          name: "other",
+        });
+        const engine = yield* Engine;
+        const id = yield* Lab.serverOf(other.id);
+        const { state } = yield* engine.inspectContainer(id);
+        const shim = yield* Lab.host("ps", ["-o", "ppid=", "-p", String(state.pid)]);
+        const command = yield* Lab.host("ps", ["-o", "args=", "-p", shim]);
+        assert.include(command, "containerd-shim");
+        yield* Effect.acquireUseRelease(
+          Lab.host("kill", ["-STOP", shim]),
+          () =>
+            Effect.gen(function* () {
+              const report = yield* (yield* NodeProbe).runSystem;
+              assert.isTrue(
+                report.checks.some(
+                  (check) => check.id === "stray-servers" && check.status === "pass",
+                ),
+              );
+              const backups = yield* Backups;
+              const saved = yield* ran(backups.backup(scene.admin, scene.volume.id));
+              assert.strictEqual(saved.state, "done", saved.error ?? "");
+              const [backup] = (yield* listed(scene)).value;
+              assert.isDefined(backup);
+              const restored = yield* ran(
+                backups.restore(scene.admin, backup.id, { keepStopped: false }),
+              );
+              assert.strictEqual(restored.state, "done", restored.error ?? "");
+            }),
+          () => Lab.host("kill", ["-CONT", shim]).pipe(Effect.orDie),
+        );
+      }),
+    ),
+  );
+
   it.effect(
     "refuses a volume a hand-made container mounts, then one whose directory someone moved",
     () =>

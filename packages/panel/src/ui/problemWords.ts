@@ -74,6 +74,7 @@ const UNAVAILABLE: Readonly<Record<Errors.Unavailable["service"], string>> = {
   backup_store: "The backup store is unavailable.",
   updater: "The update could not go ahead.",
   node: "alloco is finishing a restart or update.",
+  container: "Alloco cannot read this server's state.",
   engine: "The engine is back, and alloco is recording its volumes again.",
 };
 

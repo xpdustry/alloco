@@ -5,8 +5,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
-import { EngineConflict, type EngineFailure } from "../EngineErrors.ts";
-import { Tasks, TaskStatus } from "./ContainerdMessages.ts";
+import { EngineConflict, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
+import { Tasks, TaskStatus, type Timestamp } from "./ContainerdMessages.ts";
 import type * as Grpc from "./Grpc.ts";
 import { SIGKILL } from "./Signals.ts";
 
@@ -19,6 +19,51 @@ interface ProcessKey {
   readonly exec_id?: string;
 }
 
+type Status = (typeof TaskStatus)[keyof typeof TaskStatus];
+type Stopped = typeof TaskStatus.stopped;
+export type Process =
+  | { readonly status: Exclude<Status, Stopped>; readonly pid: number }
+  | {
+      readonly status: Stopped;
+      readonly pid: number;
+      readonly exitCode: number;
+      readonly exitedAt: Timestamp | undefined;
+    };
+
+/** Tasks.List skips failed reads. Even Get can return UNKNOWN when the shim times out. */
+export const processOf = Effect.fnUntraced(function* (
+  connection: Grpc.Connection,
+  key: ProcessKey,
+  ask: Grpc.Ask,
+): Effect.fn.Return<Process | null, EngineFailure> {
+  const answer = yield* connection
+    .call(Tasks.Get, key, ask)
+    .pipe(Effect.catchTags({ EngineNotFound: () => Effect.succeed(null) }));
+  if (answer === null) return null;
+  const process = answer.process;
+  switch (process?.status) {
+    case TaskStatus.created:
+    case TaskStatus.running:
+    case TaskStatus.paused:
+    case TaskStatus.pausing:
+      return { status: process.status, pid: process.pid };
+    case TaskStatus.stopped:
+      return {
+        status: process.status,
+        pid: process.pid,
+        exitCode: process.exit_status,
+        exitedAt: process.exited_at,
+      };
+    case undefined:
+    default:
+      return yield* EngineOffline.make({
+        operation: ask.operation,
+        cause: `containerd returned status ${process?.status}`,
+        containerId: key.container_id,
+      });
+  }
+});
+
 /**
  * The exit code of a container's process, or of a command in it. The shim outlives containerd, so
  * a wait that a restart of containerd cut short is asked again. When the shim itself died, containerd
@@ -30,10 +75,12 @@ export const exitOf = (
   ask: Grpc.Ask,
 ): Effect.Effect<number, EngineFailure> => {
   const recorded = (failure: EngineFailure) =>
-    Effect.flatMap(connection.call(Tasks.Get, process, ask), ({ process: found }) =>
-      found?.status === TaskStatus.stopped
-        ? Effect.succeed(found.exit_status)
-        : Effect.fail(failure),
+    Effect.flatMap(processOf(connection, process, ask), (found) =>
+      found === null
+        ? Effect.succeed(UNKNOWN_EXIT)
+        : found.status === TaskStatus.stopped
+          ? Effect.succeed(found.exitCode)
+          : Effect.fail(failure),
     );
   return connection.call(Tasks.Wait, process, { ...ask, timeout: "unbounded" }).pipe(
     Effect.map(({ exit_status }) => exit_status),
