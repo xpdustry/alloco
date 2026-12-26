@@ -35,7 +35,7 @@ export const Overview = <M, const S extends View.Children<M>>(
     readonly pinned: boolean;
     /** Whether every volume that the server mounts is within reach. */
     readonly readsMounts: boolean;
-    /** The mounted volumes whose files a restore or install left unfinished. */
+    /** The mounted volumes whose files a restore left unfinished. */
     readonly blocked: ReadonlyArray<Runtime.Volume>;
     /** Shown at the top on a phone, whose header has no room for it. */
     readonly subtitle: S;

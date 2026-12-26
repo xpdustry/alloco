@@ -77,14 +77,6 @@ type OperationDetailMessage = typeof OperationDetailMessage.Type;
 
 type H = Html.H<OperationDetailMessage>;
 
-/** What can leave the files of a volume half replaced. */
-const WRITES: ReadonlySet<string> = new Set([
-  "volume.restore",
-  "unit.install",
-  "unit.update",
-  "unit.reinstall",
-]);
-
 const problemWith = (error: string): Problem => ({
   title: error,
   detail: null,
@@ -312,9 +304,10 @@ export const OperationDetail = Html.component({
         props: {
           open: model.abandoning,
           title: "Abandon operation?",
-          description: WRITES.has(operation.kind)
-            ? "Abandon does not undo changes. If files were already replaced, their volume stays locked until you restore a backup."
-            : "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
+          description:
+            operation.kind === "volume.restore"
+              ? "Abandon does not undo changes. If files were already replaced, the volume stays locked until you restore a backup."
+              : "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
           confirmLabel: "Abandon",
           pending: model.pending === "abandon",
           problem: model.problem,

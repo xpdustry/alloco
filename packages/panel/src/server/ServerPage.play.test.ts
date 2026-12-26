@@ -214,9 +214,6 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       });
       const incomplete = {
         operation: null,
-        kind: "restore",
-        source: null,
-        since: null,
         safety: Ids.BackupId.make("bak_3rjwbb"),
         available: true,
       } as const;

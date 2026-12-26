@@ -17,7 +17,7 @@ import { Icon } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
 import { Link } from "../ui/Link.ts";
 import { Moment, RelativeTime } from "../ui/RelativeTime.ts";
-import { stoppedWrite } from "../volumes/stoppedWrite.ts";
+import { stoppedRestore } from "../volumes/stoppedRestore.ts";
 import { outOfMemory } from "./runs.ts";
 import { isActive, viewOf } from "./unitView.ts";
 
@@ -243,17 +243,14 @@ const BlockedNotice = Html.component({
   update: ($) => $.model,
   view: (h) => {
     const { unitId, orgId, volume } = h.props;
-    const { incomplete } = volume;
-    const write = incomplete === undefined ? null : stoppedWrite(incomplete, h.queries.operation);
-    if (incomplete === undefined || write === null) return h.div.attr("hidden", "");
+    const restore = stoppedRestore(volume, h.queries.operation);
+    if (restore === null) return h.div.attr("hidden", "");
     return Callout(h, {
       tone: "warning",
-      title: write.title,
+      title: restore.title,
       children: [
         `This server cannot start until the files of ${volume.name} are whole again.${
-          incomplete.available
-            ? ` The files from before the ${write.what} are safe in a backup.`
-            : ""
+          incomplete.available ? " The files from before the restore are safe in a backup." : ""
         }`,
       ],
       actions: [
@@ -330,14 +327,12 @@ export const ServerAlerts = Html.component({
       const stopped = unit.observedState === "stopped" && viewOf(unit).label === "Unexpected stop";
       return h.div.class("flex flex-col gap-3 empty:hidden").children(
         setup === null ? null : SetupNotice(h, setup, unit.recipeId === null, h.props),
-        unit.setup !== null && setup?.stuck === true
-          ? null
-          : h.props.blocked.map((volume) =>
-              BlockedNotice(h, {
-                key: `blocked-${volume.id}`,
-                props: { unitId: unit.id, orgId, volume },
-              }),
-            ),
+        h.props.blocked.map((volume) =>
+          BlockedNotice(h, {
+            key: `blocked-${volume.id}`,
+            props: { unitId: unit.id, orgId, volume },
+          }),
+        ),
         !outOfMemory(runs) ? null : MemoryNotice(h, unit, orgId, gates.resize.allowed),
         unit.observedState !== "halted" ? null : HaltedNotice(h, unit, h.props),
         !stopped ? null : StoppedNotice(h, unit.runtime),
