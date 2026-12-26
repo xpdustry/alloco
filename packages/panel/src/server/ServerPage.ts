@@ -564,6 +564,15 @@ const MissingServer = (h: H, shell: ShellKind, up: ReturnType<typeof upOf>, read
   });
 };
 
+const Heading = (h: H, unit: Catalog.Unit) =>
+  h.span
+    .class("flex flex-wrap items-center gap-x-2 gap-y-1")
+    .children(
+      unit.name,
+      StateBadge(h, unit, { uptime: true }),
+      isRunning(unit) ? null : LastSeen(h, unit.runtime),
+    );
+
 export const ServerPage = Html.component({
   name: "ServerPage",
   props: Schema.Struct({
@@ -825,15 +834,7 @@ export const ServerPage = Html.component({
       up: opensFile ? home : up,
       title: name,
       stacks: true,
-      heading: [
-        h.span
-          .class("flex flex-wrap items-center gap-x-2 gap-y-1")
-          .children(
-            name,
-            StateBadge(h, unit, { uptime: true }),
-            isRunning(unit) ? null : LastSeen(h, unit.runtime),
-          ),
-      ],
+      heading: [Heading(h, unit)],
       phoneHeading: [SwitchHeading(h, unit)],
       artwork,
       leading: [
