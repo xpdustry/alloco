@@ -190,11 +190,13 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
   // Walks every volume, so it runs beside the passes: servers do not wait for it.
   const checkingCaps = yield* FiberHandle.make<void, never>();
   const checkCaps = Effect.gen(function* () {
-    const escaped = yield* LostVolumes.findEscaped(engine, host, readDb, volumes.reapplyQuota);
-    const hadUnapplied = yield* Ref.getAndSet(
-      capsUnapplied,
-      escaped.some((row) => row.unapplied === true),
+    // Taken as it starts: what is set while it runs is about volumes it may not have looked at.
+    const hadUnapplied = yield* Ref.getAndSet(capsUnapplied, false);
+    const escaped = yield* LostVolumes.findEscaped(engine, host, readDb, volumes.reapplyQuota).pipe(
+      Effect.onError(() => Ref.set(capsUnapplied, true)),
     );
+    if (yield* Ref.get(capsUnapplied)) yield* Ref.set(healthAt, null);
+    if (escaped.some((row) => row.unapplied === true)) yield* Ref.set(capsUnapplied, true);
     yield* probe.reportEscaped(escaped);
     if (escaped.length > 0 || hadUnapplied) yield* nodeHealth;
   });

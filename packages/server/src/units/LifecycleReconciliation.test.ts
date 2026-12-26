@@ -481,6 +481,55 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
+  it.effect("checks the disk limit of a volume that returns while a check is running", () =>
+    onNode(function* (scene) {
+      const made = [yield* volume(scene, "one"), yield* volume(scene, "two")];
+      // The check goes by ID: it has passed the one that returns when it waits for the other.
+      const [back, slow] = Arr.sortWith(made, ({ id }) => id, Order.String);
+      assert.ok(back && slow);
+      yield* write(
+        WriteSql.use(
+          (sql) => sql`
+            UPDATE volume_allocation SET preparation_json = json_set(preparation_json,
+              '$.quota', 'hard', '$.appliedCapBytes', v.cap_bytes, '$.appliedCapRevision', v.revision)
+            FROM volume v WHERE v.id = volume_id
+          `,
+        ),
+      );
+      const engine = yield* Engine;
+      const readDb = yield* ReadDb;
+      const host = yield* FakeHostControl;
+      const watcher = yield* EngineWatcher;
+      const probe = yield* NodeProbe;
+      yield* engine.removeVolume(objectName(engine.installation, back.id));
+      yield* host.addFile(`${back.directory}/world.dat`);
+      yield* host.setProjectOf(back.directory, { projectId: 0, inherit: false });
+      const waits = yield* Deferred.make<void>();
+      const resumes = yield* Deferred.make<void>();
+      yield* host.interceptOnce("listDir", `${back.directory}/`, Effect.never);
+      yield* host.interceptOnce(
+        "setVolumeQuota",
+        slow.directory,
+        Effect.andThen(Deferred.succeed(waits, undefined), Deferred.await(resumes)),
+      );
+      const recovering = yield* Effect.forkChild(watcher.onEngineBack);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(recovering);
+      yield* Deferred.await(waits);
+      yield* watcher.reconcile;
+      yield* LostVolumes.findLost(engine, readDb).pipe(
+        Effect.repeat({ until: ({ lost }) => lost.length === 0 }),
+      );
+      yield* Deferred.succeed(resumes, undefined);
+      const found = yield* watcher.reconcile.pipe(
+        Effect.andThen(probe.runSystem),
+        Effect.map(({ checks }) => checks.find(({ id }) => id === "volume-caps")?.found ?? ""),
+        Effect.repeat({ until: (text) => text.includes(back.id), times: 50 }),
+      );
+      assert.include(found, back.id);
+    }),
+  );
+
   it.effect("stays offline when its recovery fails, then recovers on the next tick", () =>
     onNode(function* (scene) {
       const lost = yield* volume(scene, "lost");
