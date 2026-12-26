@@ -207,8 +207,15 @@ interface Options<M extends Machine.Untyped, W extends Work<M, unknown, unknown>
 }
 
 interface Driving<State, Initial, Signal, R> {
-  /** Stores the first state, unless a record is stored already: then that one is the state. */
-  readonly start: (id: string, initial: Initial) => Effect.Effect<State, Stopped>;
+  /**
+   * Stores the first state. A record that is there stays, and its state is returned, unless its
+   * machine has ended and `replaces` says that this start takes its place.
+   */
+  readonly start: (
+    id: string,
+    initial: Initial,
+    replaces?: (ended: State) => boolean,
+  ) => Effect.Effect<State, Stopped>;
   /** One step. Two at once on one record are a defect. */
   readonly step: (id: string) => Effect.Effect<Step<State>, Stopped, R>;
   /**
@@ -513,18 +520,36 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
     );
   });
 
-  const start = Effect.fn("Machine.start")(function* (id: string, initial: object) {
-    const state = yield* Effect.orDie(machine.encode({ ...initial, _tag: machine.table.initial }));
+  const start = Effect.fn("Machine.start")(function* (
+    id: string,
+    initial: object,
+    replaces?: (ended: State) => boolean,
+  ) {
+    const found = yield* confirmed(id);
+    const before = Option.getOrUndefined(found);
+    if (before !== undefined) {
+      const there = yield* decoded(id, found);
+      const ended = machine.table.states[there.state._tag]?.final === true;
+      if (!ended || replaces?.(there.state) !== true) return there.state;
+    }
     const next: Stored = {
-      revision: 0,
+      revision: before === undefined ? 0 : before.revision + 1,
       write: named(),
       holder: epoch,
       owner: self,
-      moves: 0,
-      state,
+      moves: before === undefined ? 0 : before.moves + 1,
+      state: yield* Effect.orDie(machine.encode({ ...initial, _tag: machine.table.initial })),
     };
-    const landed = yield* put({ id, expected: null, next, cause: { _tag: "Started" } });
-    if (landed) mine.add(id);
+    const landed = yield* put({
+      id,
+      expected: before?.write ?? null,
+      next,
+      cause: { _tag: "Started" },
+    });
+    if (landed) {
+      mine.add(id);
+      looked.delete(id);
+    }
     const stored = yield* current(id);
     return stored.state;
   });

@@ -1,33 +1,57 @@
 /**
- * Keeps a machine's record in a file outside SQLite, so boot can read it before it opens the
- * store. A write is a new file that is synced and renamed over the record, then a receipt that
- * names that write. Only the writer makes the receipt, after its own sync succeeded: a record
- * without its receipt is visible, and may not survive a power cut.
+ * Keeps the updater's record in `update.json`, outside SQLite, so boot can read it before it
+ * opens the store. The file holds what every release reads there, and the machine's record
+ * beside it under `machine`: one file, replaced whole. A write is a new file that is synced and
+ * renamed, then a receipt that names that write. Only the writer makes the receipt, after its own
+ * sync succeeded: a record without its receipt is visible, and may not survive a power cut.
  */
 import { FileMode } from "@alloco/contract";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import type * as Driver from "@alloco/core/machines/Driver.ts";
+import * as Machine from "@alloco/core/machines/Machine.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import * as UpdateRecord from "./UpdateRecord.ts";
+import { stageOf, Updater } from "./UpdaterMachine.ts";
+
+/** The record of the update: its files are `update.json`, `update.receipt` and `update.lock`. */
+export const ID = "update";
+
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+/** What `UpdateRecord.read` takes, in every release. A longer file would not be read again. */
 const MAX_BYTES = 1024 * 1024;
 
-const Record = Schema.fromJsonString(
-  Schema.Struct({
-    revision: Schema.Int,
-    write: Schema.NonEmptyString,
-    holder: Schema.Int,
-    owner: Schema.String,
-    moves: Schema.Int,
-    state: Schema.Unknown,
-  }),
+const Stored = Schema.Struct({
+  revision: Schema.Int,
+  write: Schema.NonEmptyString,
+  holder: Schema.Int,
+  owner: Schema.String,
+  moves: Schema.Int,
+  state: Schema.Unknown,
+});
+const File = Schema.fromJsonString(
+  Schema.Struct({ ...UpdateRecord.UpdateRecord.fields, machine: Stored.pipe(Schema.optionalKey) }),
 );
-const decodeRecord = Schema.decodeUnknownEffect(Record);
-const encodeRecord = Schema.encodeEffect(Record);
+const decodeFile = Schema.decodeUnknownEffect(File);
+const encodeFile = Schema.encodeEffect(File);
+
+class UpdateRecordRefused extends Schema.TaggedError<UpdateRecordRefused>()("UpdateRecordRefused", {
+  path: Schema.String,
+  /** `legacy`: an update of a release without the machine has not ended. `large`: too long. */
+  why: Schema.Literals(["legacy", "large"]),
+  detail: Schema.String,
+}) {
+  override get message() {
+    return this.why === "legacy"
+      ? `${this.path} holds ${this.detail}, which a release before this one started and has not finished. Finish it with that release: \`alloco update resume\`.`
+      : `The update record would be ${this.detail} long, and ${this.path} is read up to ${MAX_BYTES} bytes. Nothing was written.`;
+  }
+}
 
 /** Another writer holds the lock for the time of one write: a few tries outlast it. */
 const waiting = {
@@ -36,54 +60,97 @@ const waiting = {
   while: (error: { readonly _tag: string }) => error._tag === "LockHeld",
 };
 
-/** The records of `dir`, each in `<id>.json` with `<id>.receipt` and `<id>.lock` beside it. */
 export const make = Effect.fnUntraced(function* (dir: string) {
   const host = yield* Host;
+  const path = `${dir}/${ID}.json`;
 
   const text = Effect.fnUntraced(function* (file: string) {
     const found = yield* host.readFile(dir, file, { maxBytes: MAX_BYTES });
     return Option.map(found, ({ content }) => new TextDecoder().decode(content));
   });
 
-  const stored = Effect.fnUntraced(function* (id: string) {
-    const found = yield* text(`${id}.json`);
-    if (Option.isNone(found)) return Option.none<Driver.Stored>();
-    const record: Driver.Stored = yield* decodeRecord(found.value);
-    return Option.some(record);
+  /**
+   * The file as it is, and the machine's record in it. A file without one is of a release before
+   * the machine: once its update is settled nothing is in the way, until then it is not ours.
+   */
+  const stored = Effect.fnUntraced(function* () {
+    const found = yield* text(`${ID}.json`);
+    if (Option.isNone(found)) return undefined;
+    const { machine, ...legacy } = yield* decodeFile(found.value);
+    if (machine !== undefined) return { content: found.value, machine };
+    const settled = yield* Effect.provideService(UpdateRecord.isSettled(dir, legacy), Host, host);
+    if (settled) return undefined;
+    return yield* UpdateRecordRefused.make({
+      path,
+      why: "legacy",
+      detail: `update ${legacy.updateId} to ${legacy.to.version}`,
+    });
   });
 
-  const put = Effect.fnUntraced(function* (id: string, record: Driver.Stored) {
-    const encoded = yield* encodeRecord(record);
-    const bytes = (content: string) => new TextEncoder().encode(content);
-    // Each call is a new file, synced, renamed, and its directory synced.
-    yield* host.writeFileAt(dir, `${id}.json`, bytes(`${encoded}\n`), { mode: PRIVATE_FILE });
-    yield* host.writeFileAt(dir, `${id}.receipt`, bytes(record.write), { mode: PRIVATE_FILE });
+  /** What every release reads, from the state of the machine. */
+  const encoded = Effect.fnUntraced(function* (machine: Driver.Stored) {
+    const state = yield* Machine.decode(Updater, machine.state);
+    const { updateId, from, to, imageId, settingsFile, deadlineSeconds, startedAt } = state;
+    const content = yield* encodeFile({
+      updateId,
+      ...(state.kind === undefined ? {} : { kind: state.kind }),
+      stage: stageOf(state),
+      from,
+      to,
+      imageId,
+      settingsFile,
+      backup: "backup" in state ? state.backup : null,
+      failure: "failure" in state ? state.failure : null,
+      deadlineSeconds,
+      startedAt,
+      updatedAt: yield* Clock.currentTimeMillis,
+      machine,
+    });
+    const bytes = new TextEncoder().encode(`${content}\n`);
+    if (bytes.length <= MAX_BYTES) return bytes;
+    return yield* UpdateRecordRefused.make({
+      path,
+      why: "large",
+      detail: `${bytes.length} bytes`,
+    });
   });
 
-  /** Writes `next` when the record is still the write `expected`, under the lock of the record. */
+  /** Under the lock: writes what `next` gives when the record is still the write `expected`. */
   const replace = Effect.fn("UpdaterStorage.replace")(function* (
-    id: string,
     expected: string | null,
-    next: Driver.Stored,
+    write: string,
+    next: (
+      content: string | undefined,
+    ) => Effect.Effect<Uint8Array, Schema.SchemaError | UpdateRecordRefused>,
   ) {
-    yield* Bounded.retry(host.acquireStoreLock(`${dir}/${id}.lock`), waiting);
-    const now = yield* stored(id);
-    if ((Option.getOrUndefined(now)?.write ?? null) !== expected) return false;
-    yield* put(id, next);
+    yield* Bounded.retry(host.acquireStoreLock(`${dir}/${ID}.lock`), waiting);
+    const now = yield* stored();
+    if ((now?.machine.write ?? null) !== expected) return false;
+    const bytes = yield* next(now?.content);
+    // Each call is a new file, synced, renamed, and its directory synced.
+    yield* host.writeFileAt(dir, `${ID}.json`, bytes, { mode: PRIVATE_FILE });
+    yield* host.writeFileAt(dir, `${ID}.receipt`, new TextEncoder().encode(write), {
+      mode: PRIVATE_FILE,
+    });
     return true;
   }, Effect.scoped);
 
-  const read = Effect.fnUntraced(function* (id: string) {
-    const record = yield* stored(id);
-    if (Option.isNone(record)) return Option.none<Driver.Found>();
-    const receipt = yield* text(`${id}.receipt`);
-    const durable = Option.getOrUndefined(receipt) === record.value.write;
-    return Option.some({ ...record.value, durable });
+  const read = Effect.fnUntraced(function* () {
+    const now = yield* stored();
+    if (now === undefined) return Option.none<Driver.Found>();
+    const receipt = yield* text(`${ID}.receipt`);
+    const durable = Option.getOrUndefined(receipt) === now.machine.write;
+    return Option.some({ ...now.machine, durable });
   });
 
   return {
     read,
-    apply: ({ id, expected, next }: Driver.Proposal) => replace(id, expected, next),
-    confirm: (id: string, record: Driver.Stored) => replace(id, record.write, record),
+    apply: ({ expected, next }: Driver.Proposal) =>
+      replace(expected, next.write, () => encoded(next)),
+    // The same bytes again: nothing of the record changes, its time of writing neither.
+    confirm: (_: string, record: Driver.Stored) =>
+      replace(record.write, record.write, (content) =>
+        content === undefined ? encoded(record) : Effect.succeed(new TextEncoder().encode(content)),
+      ),
   } satisfies Driver.Storage<unknown>;
 });
