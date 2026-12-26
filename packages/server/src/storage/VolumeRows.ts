@@ -281,7 +281,9 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
       v.share_group_gid, v.backup_policy_id, CASE
         WHEN v.backups_elsewhere THEN 'elsewhere' WHEN v.backups_not_needed THEN 'not_needed'
       END AS backups_skipped, v.backup_managed_files,
-      v.interrupted_write, v.restore_safety_id,
+      iif(v.interrupted_write IS NULL, NULL, json_object('operation',
+        (SELECT id FROM operation WHERE id = v.interrupted_write ->> '$.operation')
+      )) AS interrupted_write, v.restore_safety_id,
       (SELECT created_at FROM backup WHERE id = v.restore_safety_id AND state = 'done') AS safety_at,
       (SELECT o.id FROM operation_lock l JOIN operation o ON o.id = l.operation_id
         WHERE l.resource_key = 'vol:' || v.id AND o.kind = 'volume.restore') AS restoring,

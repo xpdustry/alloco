@@ -1,4 +1,5 @@
-import { Ids } from "@alloco/contract";
+import { Events, Ids } from "@alloco/contract";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -12,6 +13,11 @@ import { OperationBusy } from "./OperationErrors.ts";
 
 const HolderRow = Schema.Struct({ id: Ids.OperationId });
 const UnitRow = Schema.Struct({ id: Ids.UnitId });
+const RestoredRow = Schema.Struct({
+  id: Ids.VolumeId,
+  revision: Schema.Int,
+  scope: Events.EventScope,
+});
 
 const lockerOf = (unitId: Ids.UnitId) =>
   ReadSql.use((sql) =>
@@ -91,4 +97,22 @@ export const unitsOf = (operationId: Ids.OperationId) =>
       FROM operation_step s, json_each(s.writer_states_json) w
       WHERE s.operation_id = ${operationId}
     `.pipe(Rows.all(UnitRow), Effect.map(Arr.map((row) => row.id))),
+  );
+
+/** A volume names the restore that holds it, so taking and letting go of its lock changes it. */
+export const restoredVolumes = (operationId: Ids.OperationId, now: number) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT v.id, v.revision, o.scope FROM operation o
+      JOIN operation_lock l ON l.operation_id = o.id
+      JOIN volume v ON l.resource_key = 'vol:' || v.id
+      WHERE o.id = ${operationId} AND o.kind = 'volume.restore'
+    `.pipe(
+      Rows.all(RestoredRow),
+      Effect.map(
+        Arr.map(({ id, revision, scope }) =>
+          resourceChanged({ scope, resourceId: id, revision, kind: "volume", now }),
+        ),
+      ),
+    ),
   );

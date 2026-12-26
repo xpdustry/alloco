@@ -14,6 +14,7 @@ import { type Check, Authorizer } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Tx } from "#store/WriteSql.ts";
 
+import * as Holds from "./Holds.ts";
 import * as Initiated from "./InitiatedOperations.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
@@ -127,9 +128,10 @@ export const makeOperationSubmission = Effect.fnUntraced(function* ({
           ];
     const { events } = yield* announced(id, now);
     const held = yield* unitsHeldBy(id);
+    const restored = yield* Holds.restoredVolumes(id, now);
     return {
       result: id,
-      events: [...written, ...filed, ...events],
+      events: [...written, ...filed, ...events, ...restored],
       hotUpdates: [
         announceHolds(held),
         Initiated.started(id),

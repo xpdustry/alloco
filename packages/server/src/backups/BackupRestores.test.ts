@@ -1696,8 +1696,14 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         detail: "full",
         mutated: false,
       });
+      const live = yield* (yield* EventBus).subscribe({});
       const refused = yield* into(fresh.id);
       assert.strictEqual(refused.state, "failed");
+      const heard = Arr.filter(
+        yield* Queue.takeAll(live),
+        (signal) => signal._tag === "event" && signal.event.resourceId === fresh.id,
+      );
+      assert.strictEqual(heard.length, 3, "it took the volume, marked it and let go of it");
       const still = (yield* volumes.get(scene.admin, fresh.id)).value;
       assert.strictEqual(still.incomplete?.operation, once.id);
       assert.isNull(still.restoring);

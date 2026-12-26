@@ -1,13 +1,13 @@
-import { Access, Backups, Runtime } from "@alloco/contract";
-import { layer } from "@effect/vitest";
+import { Access, Backups, Ids, Runtime } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { TestNode } from "../api/TestNode.ts";
+import { refusal, TestNode } from "../api/TestNode.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { backupWith } from "../backups/TestBackups.ts";
-import { answerOperation, AT, operationWith } from "../operations/TestOperations.ts";
+import { answerOperation, AT, json, operationWith } from "../operations/TestOperations.ts";
 import {
   button,
   configuredUnit,
@@ -36,11 +36,61 @@ const restore = operationWith({ kind: "volume.restore", state: "cancelled", fini
 
 type Incomplete = NonNullable<Runtime.Volume["incomplete"]>;
 
+const MOUNTERS = [{ unitId: unit.id, unitName: "survival", target: "/data", readOnly: false }];
+const ACCEPT = `/v1/volumes/${testVolume().id}/accept-files`;
+
 const HALF: Incomplete = {
   operation: restore.id,
   safety: safety.id,
   available: true,
 };
+
+const LATER = Ids.OperationId.make("op_4rjwbb");
+const LATER_SAFETY = Ids.BackupId.make("bak_4rjwbb");
+const MOVED = "The volume changed meanwhile";
+
+const denied: Access.CapabilityDecision = {
+  status: "deny",
+  reason: "Permission denied.",
+  missing: [],
+  extendUrl: null,
+};
+
+const denyAll = Effect.flatMap(TestNode, ({ answer }) =>
+  answer(
+    "POST /v1/checks",
+    replyJson({ cursor: "boot:1", decisions: Array.from({ length: 24 }, () => denied) }),
+  ),
+);
+
+/** Someone else changes the volume while this page stays open. */
+const moveOn = Effect.fn("moveOn")(function* (rest: Partial<Runtime.Volume>) {
+  const node = yield* TestNode;
+  yield* node.answer(
+    `GET /v1/projects/${testProject.id}/volumes`,
+    replyWith(Runtime.VolumeList, {
+      cursor: "boot:9",
+      volumes: [testVolume({ mounters: MOUNTERS, ...rest })],
+    }),
+  );
+  yield* node.changedOnNode("volume");
+  yield* pass(300);
+});
+
+const previewed = Effect.fn("previewed")(function* (
+  revision: number,
+  incomplete: Incomplete,
+  cursor = "boot:1",
+) {
+  const node = yield* TestNode;
+  yield* node.answer(
+    `GET ${ACCEPT}`,
+    replyWith(Runtime.VolumeSnapshot, {
+      cursor,
+      volume: testVolume({ revision, incomplete }),
+    }),
+  );
+});
 
 const serve = Effect.fn("serve")(function* (
   incomplete: Partial<Incomplete> = {},
@@ -49,7 +99,7 @@ const serve = Effect.fn("serve")(function* (
   const node = yield* TestNode;
   const volume = testVolume({
     incomplete: { ...HALF, ...incomplete },
-    mounters: [{ unitId: unit.id, unitName: "survival", target: "/data", readOnly: false }],
+    mounters: MOUNTERS,
   });
   yield* serveVolumes(unit, [volume]);
   yield* answerOperation(operation);
@@ -92,7 +142,6 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* serve();
       const path = `/v1/volumes/${testVolume().id}/accept-files`;
       const seen = testVolume({
-        revision: 9,
         incomplete: { ...HALF, files: 412, safetyAt: 0, starts: ["survival", "map"] },
       });
       yield* node.answer(
@@ -163,17 +212,7 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
   it.effect("offers nothing to someone who may not restore", () =>
     Effect.gen(function* () {
       yield* serve();
-      const denied: Access.CapabilityDecision = {
-        status: "deny",
-        reason: "Permission denied.",
-        missing: [],
-        extendUrl: null,
-      };
-      const node = yield* TestNode;
-      yield* node.answer(
-        "POST /v1/checks",
-        replyJson({ cursor: "boot:1", decisions: Array.from({ length: 24 }, () => denied) }),
-      );
+      yield* denyAll;
       const play = yield* shown;
       yield* play
         .expect(
@@ -181,6 +220,129 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
             "The files from before the restore are safe, but you do not have permission to restore them.",
           ),
         )
+        .toHaveCount(1);
+      yield* play.expect(RESTORE).toBeAbsent();
+      yield* play.expect(KEEP).toBeAbsent();
+    }),
+  );
+
+  it.effect("never keeps files that nobody looked at", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* serve();
+      const { revision } = testVolume();
+      yield* previewed(revision, { ...HALF, files: 412 });
+      const play = yield* shown;
+      yield* play.click(KEEP);
+      yield* pass(100);
+      yield* play.expect(words("412 files are there now")).toHaveCount(1);
+      const next = { ...HALF, operation: LATER };
+      yield* answerOperation({ ...restore, id: LATER });
+      yield* previewed(revision + 1, { ...next, files: 1 }, "boot:9");
+      yield* moveOn({ revision: revision + 1, incomplete: next });
+      yield* play.expect(button("Keep the files")).toBeAbsent();
+      yield* play.expect(toast(MOVED)).toHaveCount(1);
+      const kept = yield* node.bodiesOf(`POST ${ACCEPT}`);
+      assert.deepStrictEqual(kept, []);
+      yield* play.click(KEEP);
+      yield* pass(100);
+      yield* play.expect(words("1 file is there now")).toHaveCount(1);
+    }),
+  );
+
+  it.effect("closes the restore of a safety backup once another restore took a new one", () =>
+    Effect.gen(function* () {
+      const play = yield* opened();
+      yield* play.click(RESTORE);
+      yield* pass(100);
+      yield* play.expect(words("Restore world?")).toHaveCount(1);
+      yield* answerOperation({ ...restore, id: LATER });
+      yield* moveOn({
+        revision: testVolume().revision + 1,
+        incomplete: { ...HALF, operation: LATER, safety: LATER_SAFETY },
+      });
+      yield* play.expect(words("Restore world?")).toBeAbsent();
+      yield* play.expect(toast(MOVED)).toHaveCount(1);
+    }),
+  );
+
+  it.effect("goes on showing a restore that was sent", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* serve();
+      const sent = operationWith({ id: LATER, kind: "volume.restore" });
+      const path = `POST /v1/backups/${safety.id}/restore`;
+      const accepted = yield* json(Backups.OperationAccepted, { operationId: LATER });
+      yield* node.answer(path, Effect.succeed({ ...accepted, status: 202 }));
+      yield* answerOperation(sent);
+      const play = yield* shown;
+      yield* play.click(RESTORE);
+      yield* pass(100);
+      yield* play.click(button("Restore"));
+      yield* pass(100);
+      yield* moveOn({
+        revision: testVolume().revision + 1,
+        incomplete: { ...HALF, operation: LATER },
+      });
+      yield* play.expect(Locator.text(/^Restoring backup from/u)).toHaveCount(1);
+      yield* play.expect(toast(MOVED)).toBeAbsent();
+    }),
+  );
+
+  it.effect("does not call the files safe once the archive is gone", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* serve();
+      yield* node.answer(
+        `GET /v1/projects/${testProject.id}/backups`,
+        replyWith(Backups.BackupList, {
+          cursor: "boot:1",
+          backups: [{ ...safety, state: "missing" }],
+        }),
+      );
+      const play = yield* shown;
+      yield* play.expect(Locator.text(/are safe/u)).toBeAbsent();
+      yield* play.expect(RESTORE).toBeAbsent();
+      yield* play.expect(HtmlLocator.role("link", { name: "Open Backups" })).toHaveCount(1);
+    }),
+  );
+
+  it.effect("sends someone who may not restore to who may", () =>
+    Effect.gen(function* () {
+      const waiting = {
+        ...restore,
+        volumeId: testVolume().id,
+        state: "needs_attention",
+        finishedAt: null,
+      } as const;
+      yield* serve({}, waiting);
+      yield* denyAll;
+      const play = yield* shown;
+      yield* play
+        .expect(words("Ask someone who may restore this volume to finish the restore."))
+        .toHaveCount(1);
+      yield* play.expect(button("Resolve")).toBeAbsent();
+      yield* play.click(button("View steps"));
+      yield* pass(100);
+      yield* play
+        .expect(words("Ask someone who may restore this volume to retry or abandon this."))
+        .toHaveCount(1);
+      yield* play.expect(button("Retry")).toBeAbsent();
+      yield* play.expect(button("Abandon")).toBeAbsent();
+    }),
+  );
+
+  it.effect("does not take a restore it may not read for an abandoned one", () =>
+    Effect.gen(function* () {
+      const node = yield* TestNode;
+      yield* serve();
+      yield* node.answer(
+        `GET /v1/operations/${restore.id}`,
+        Effect.succeed(refusal(404, "Not found")),
+      );
+      const play = yield* shown;
+      yield* play
+        .expect(words("Ask someone who can see the project's activity to finish it."))
         .toHaveCount(1);
       yield* play.expect(RESTORE).toBeAbsent();
       yield* play.expect(KEEP).toBeAbsent();

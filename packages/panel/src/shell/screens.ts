@@ -160,12 +160,12 @@ export const screenOf = <M>(h: Html.H<M>, frame: Frame) => {
       );
   return Route.match(route, {
     Fleet: () => Fleet(h, { key: `fleet:${orgId ?? ""}`, props: { orgId, waiting } }),
-    Feed: ({ orgId: of, feed }) => {
+    Feed: ({ orgId: of, feed, search }) => {
       const props = { scope: `org:${of}` } as const;
       const key = `${feed}:${of}`;
       if (feed === "operations") return OperationsFeedScreen(h, { key, props, fallback });
       if (feed === "alerts") return AlertsCenterScreen(h, { key, props, fallback });
-      if (feed === "backups") return BackupsScreen(h, { key, props: {}, fallback });
+      if (feed === "backups") return BackupsScreen(h, { key, props: { search }, fallback });
       return AuditHistoryScreen(h, { key, props, fallback });
     },
     Project: ({ projectId, tab }) =>

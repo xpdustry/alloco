@@ -1,47 +1,33 @@
 import { type Access, Backups, Ids, Runtime } from "@alloco/contract";
-import * as DateTime from "effect/DateTime";
-import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { Command, type Query, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
 import { ALLOWED, deniedBecause } from "../account/shared/accessGates.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, decisionsOf, GetOperation } from "../api/sharedQueries.ts";
 import { withSecrets } from "../backups/backupAccess.ts";
-import {
-  AcceptVolumeFiles,
-  ListProjectBackups,
-  PreviewVolumeFiles,
-} from "../backups/backupsApi.ts";
+import { ListProjectBackups } from "../backups/backupsApi.ts";
 import { serversOf, theServers } from "../backups/backupWording.ts";
 import { paths } from "../navigation/routes.ts";
 import { gatesOf } from "../operations/accessChecks.ts";
 import { Button, buttonLook } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
-import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { plural } from "../ui/format.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
-import { notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
-import { formatRelative, nowStream, RelativeTime } from "../ui/RelativeTime.ts";
+import { RelativeTime } from "../ui/RelativeTime.ts";
 import { stoppedRestore } from "./stoppedRestore.ts";
 
 const HalfRestoredEvents = UiSchema.TaggedEnum({
   AskedRestore: { backup: Backups.Backup },
   AskedSteps: { operationId: Ids.OperationId },
+  AskedKeep: {},
 });
 const HalfRestoredMessage = UiSchema.TaggedEnum({
   ClickedRestore: { backup: Backups.Backup },
   ClickedSteps: { operationId: Ids.OperationId },
-  ToggledKeep: { keeping: Schema.Boolean },
-  ConfirmedKeep: {},
-  SucceededKeep: {},
-  FailedKeep: { problem: Problem },
-  Ticked: { now: Schema.DateTimeUtc },
+  ClickedKeep: {},
 });
 type H = Html.H<typeof HalfRestoredMessage.Type>;
 
@@ -89,45 +75,16 @@ const Safety = (
       );
 };
 
-const OpenBackups = (h: H, orgId: Ids.OrgId, { mounters: [mounter] }: Runtime.Volume) =>
-  Link(
-    h,
-    mounter === undefined
-      ? paths.feed(orgId, "backups")
-      : paths.server(mounter.unitId, "backups", orgId),
-  )
+const OpenBackups = (h: H, orgId: Ids.OrgId, { id, projectId, mounters }: Runtime.Volume) =>
+  Link(h, paths.restoreInto({ volumeId: id, projectId, unitId: mounters[0]?.unitId }, orgId))
     .class(buttonLook({ size: "sm", variant: "default" }))
     .children(Icon(h, "archive"), "Open Backups");
-
-const keepingLines = ({ incomplete }: Runtime.Volume, now: DateTime.Utc) => {
-  if (incomplete === undefined) return [];
-  const { files, safetyAt, starts = [] } = incomplete;
-  return [
-    files === undefined
-      ? "The files there now could not be counted"
-      : `${plural(files, "file")} ${files === 1 ? "is" : "are"} there now`,
-    safetyAt == null
-      ? "There is no safety backup to go back to"
-      : `Alloco may later delete the safety backup taken ${formatRelative(DateTime.makeUnsafe(safetyAt), now)}`,
-    starts.length === 0
-      ? "No server starts"
-      : `The ${theServers(starts)} ${starts.length === 1 ? "starts" : "start"}`,
-  ];
-};
-
-const previewOf = (read: Query.Result<typeof PreviewVolumeFiles>) =>
-  retainedQueryValue(read)?.volume ?? null;
 
 /** Why a volume is locked after a restore that did not finish, and the way out. */
 export const HalfRestored = Html.component({
   name: "HalfRestored",
   props: Schema.Struct({ orgId: Ids.OrgId, volume: Runtime.Volume }),
-  model: Schema.Struct({
-    keeping: Schema.Boolean,
-    pending: Schema.Boolean,
-    problem: Schema.NullOr(Problem),
-    now: Schema.NullOr(Schema.DateTimeUtc),
-  }),
+  model: Schema.Null,
   message: HalfRestoredMessage,
   events: HalfRestoredEvents,
   queries: {
@@ -149,57 +106,40 @@ export const HalfRestored = Html.component({
       query: CheckAccess,
       args: ({ props }) => ({ checks: checksOf(props.volume) }),
     },
-    preview: {
-      query: PreviewVolumeFiles,
-      args: ({ props, model }) =>
-        model.keeping ? { params: { volumeId: props.volume.id } } : undefined,
-    },
   },
 }).make({
-  init: () => ({ keeping: false, pending: false, problem: null, now: null }),
-  subscriptions: ({ model }) =>
-    model.keeping ? [nowStream((now) => HalfRestoredMessage.Ticked({ now }))] : [],
+  init: () => null,
   update: {
-    Ticked: ($, { now }) => $.evolve({ now }),
     ClickedRestore: ($, { backup }) => $.emit(HalfRestoredEvents.AskedRestore({ backup })),
     ClickedSteps: ($, { operationId }) => $.emit(HalfRestoredEvents.AskedSteps({ operationId })),
-    ToggledKeep: ($, { keeping }) => $.evolve({ keeping, problem: null }),
-    ConfirmedKeep: ($) => {
-      const seen = previewOf($.queries.preview);
-      return seen === null || $.model.pending
-        ? $.model
-        : $.evolve({ pending: true, problem: null }).run(
-            AcceptVolumeFiles.make({
-              params: { volumeId: seen.id },
-              payload: { revision: seen.revision },
-            }).pipe(
-              Command.match({
-                onSuccess: () => HalfRestoredMessage.SucceededKeep(),
-                onFailure: (error) => HalfRestoredMessage.FailedKeep({ problem: problemOf(error) }),
-              }),
-            ),
-          );
-    },
-    SucceededKeep: ($) =>
-      $.evolve({ keeping: false, pending: false }).send(
-        ToastProvider,
-        notice("success", "Files kept"),
-      ),
-    FailedKeep: ($, { problem }) => $.evolve({ pending: false, problem }),
+    ClickedKeep: ($) => $.emit(HalfRestoredEvents.AskedKeep()),
   },
-  view: (h, { keeping, pending, problem, now }) => {
+  view: (h) => {
     const { orgId, volume } = h.props;
-    const stopped = stoppedRestore(volume, h.queries.operation);
-    if (stopped === null) return h.div.attr("hidden", "");
+    const found = stoppedRestore(volume, h.queries.operation);
+    if (found === null) return h.div.attr("hidden", "");
+    if (found.hidden !== null)
+      return h.div.children(
+        Callout(h, {
+          tone: "warning",
+          title: found.title,
+          children: [h.p(statusOf(volume, false)), h.p(found.hidden)],
+        }),
+      );
+    const listed =
+      retainedQueryValue(h.queries.backups)?.backups.find(({ id }) => id === found.safety) ?? null;
+    /** The list of backups can hear of a lost archive before the volume does. */
+    const stopped = {
+      ...found,
+      available: found.available && (listed === null || listed.state === "done"),
+    };
     const { operationId, waits } = stopped;
     const gate = gatesOf(h.queries.access);
     const own = gate(0);
-    const backup = stopped.available
-      ? (retainedQueryValue(h.queries.backups)?.backups.find(({ id }) => id === stopped.safety) ??
-        null)
-      : null;
+    const backup = stopped.available ? listed : null;
     const restore = backup === null ? own : withSecrets(backup, own, gate(1), "restore");
-    const denied = decisionsOf(h.queries.access) !== null && !restore.allowed;
+    const checked = decisionsOf(h.queries.access) !== null;
+    const denied = checked && !restore.allowed;
     const act = () => {
       if (waits || denied) return null;
       return backup === null
@@ -219,23 +159,27 @@ export const HalfRestored = Html.component({
             onEmit: { Pressed: () => HalfRestoredMessage.ClickedRestore({ backup }) },
           });
     };
-    const { preview } = h.queries;
-    const seen = previewOf(preview);
+    const resolves = waits && own.allowed;
     return h.div.children(
       Callout(h, {
         tone: "warning",
         title: stopped.title,
-        children: [h.p(statusOf(volume, waits)), Safety(h, stopped, { backup, denied })],
+        children: [
+          h.p(statusOf(volume, resolves)),
+          waits && checked && !own.allowed
+            ? h.p("Ask someone who may restore this volume to finish the restore.")
+            : Safety(h, stopped, { backup, denied }),
+        ],
         actions: [
           act(),
           operationId === null
             ? null
             : Button(h, {
                 size: "sm",
-                variant: waits ? "default" : "ghost",
+                variant: resolves ? "default" : "ghost",
                 opensDialog: true,
                 onPress: HalfRestoredMessage.ClickedSteps({ operationId }),
-                children: [waits ? "Resolve" : "View steps"],
+                children: [resolves ? "Resolve" : "View steps"],
               }),
           waits || !own.allowed
             ? null
@@ -243,27 +187,10 @@ export const HalfRestored = Html.component({
                 size: "sm",
                 variant: "ghost",
                 opensDialog: true,
-                onPress: HalfRestoredMessage.ToggledKeep({ keeping: true }),
+                onPress: HalfRestoredMessage.ClickedKeep(),
                 children: ["Keep the files as they are"],
               }),
         ],
-      }),
-      ConfirmDialog(h, {
-        key: "keep",
-        props: {
-          open: keeping,
-          title: "Keep the files as they are?",
-          description: "Some files may be missing or from before the restore.",
-          lines: seen === null || now === null ? [] : keepingLines(seen, now),
-          confirmLabel: "Keep the files",
-          confirmDisabled: seen === null,
-          pending,
-          problem: problem ?? (AsyncResult.isFailure(preview) ? problemOf(preview.cause) : null),
-        },
-        onEmit: {
-          Confirmed: () => HalfRestoredMessage.ConfirmedKeep(),
-          Closed: () => HalfRestoredMessage.ToggledKeep({ keeping: false }),
-        },
       }),
     );
   },

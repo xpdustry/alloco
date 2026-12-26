@@ -46,6 +46,7 @@ import {
 import { UnitVolumesApiLive } from "../unit-sections/unitVolumesApi.ts";
 import { DeleteVolumeDialog } from "./DeleteVolumeDialog.ts";
 import { HalfRestored } from "./HalfRestored.ts";
+import { KeepFilesDialog } from "./KeepFilesDialog.ts";
 import { VolumeRow } from "./VolumeRow.ts";
 
 const VolumeStep = Schema.Literals([
@@ -68,6 +69,7 @@ const VolumesMessage = UiSchema.TaggedEnum({
   Picked: { volumeId: Ids.VolumeId, value: Schema.String },
   AskedRestore: { backup: Backups.Backup },
   AskedSteps: { operationId: Ids.OperationId },
+  AskedKeep: { volumeId: Ids.VolumeId },
   ClosedAsked: {},
   ClosedDialog: {},
   ClosedCreate: {},
@@ -171,9 +173,10 @@ const VolumesModel = Schema.Struct({
   search: Schema.String,
   step: Schema.NullOr(VolumeStep),
   volumeId: Schema.NullOr(Ids.VolumeId),
-  asked: Schema.NullOr(Schema.Literals(["restore", "steps"])),
+  asked: Schema.NullOr(Schema.Literals(["restore", "steps", "keep"])),
   backup: Schema.NullOr(Backups.Backup),
   operationId: Schema.NullOr(Ids.OperationId),
+  keepId: Schema.NullOr(Ids.VolumeId),
 });
 type VolumesModel = typeof VolumesModel.Type;
 type Budget = Runtime.OrganisationUsage | null;
@@ -260,7 +263,7 @@ const VolumeDialogs = (
 /** These outlive the notice that opened them, which goes once the files are whole. */
 const AskedDialogs = (
   h: H,
-  { asked, backup, operationId }: VolumesModel,
+  { asked, backup, operationId, keepId }: VolumesModel,
   volumes: ReadonlyArray<Runtime.Volume>,
 ) => [
   backup === null
@@ -272,6 +275,13 @@ const AskedDialogs = (
           backup,
           volume: volumes.find(({ id }) => id === backup.volume.id) ?? null,
         },
+        onEmit: { Closed: () => VolumesMessage.ClosedAsked() },
+      }),
+  keepId === null
+    ? null
+    : KeepFilesDialog(h, {
+        key: "keep",
+        props: { open: asked === "keep", volume: volumes.find(({ id }) => id === keepId) ?? null },
         onEmit: { Closed: () => VolumesMessage.ClosedAsked() },
       }),
   operationId === null
@@ -316,6 +326,7 @@ const VolumeList = (h: H, inProject: boolean, rows: ReadonlyArray<RowProps>) =>
                     onEmit: {
                       AskedRestore: ({ backup }) => VolumesMessage.AskedRestore({ backup }),
                       AskedSteps: ({ operationId }) => VolumesMessage.AskedSteps({ operationId }),
+                      AskedKeep: () => VolumesMessage.AskedKeep({ volumeId: id }),
                     },
                   }),
                 ),
@@ -532,6 +543,7 @@ const VolumesPanelNoDeps = Html.component({
     asked: null,
     backup: null,
     operationId: null,
+    keepId: null,
   }),
   update: {
     Resized: ($, { compact }) => $.evolve({ compact }),
@@ -552,6 +564,7 @@ const VolumesPanelNoDeps = Html.component({
     },
     AskedRestore: ($, { backup }) => $.evolve({ asked: "restore", backup }),
     AskedSteps: ($, { operationId }) => $.evolve({ asked: "steps", operationId }),
+    AskedKeep: ($, { volumeId }) => $.evolve({ asked: "keep", keepId: volumeId }),
     ClosedAsked: ($) => $.evolve({ asked: null }),
     ClosedDialog: ($) => $.evolve({ step: null }),
     ClosedCreate: ($) => $.evolve({ step: $.props.unitId === null ? null : "mount" }),
