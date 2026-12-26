@@ -3321,3 +3321,33 @@ test("starts the project at its top when Up takes a scrolled server's place @pho
   await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
   await expect.poll(top).toBe(0);
 });
+
+test("says to check the disk when the node cannot read it, on a screen and on a fresh load @mobile", async ({
+  page,
+  refusals,
+}) => {
+  const problem = {
+    type: "https://alloco.dev/problems/unavailable",
+    title: "Service unavailable",
+    status: 503,
+    service: "disk",
+    detail: "from the node",
+  };
+  const words = page.getByText("Check the disk and reboot the host.");
+  await openHome(page);
+  await page.route("**/v1/**", (route) => {
+    const request = route.request();
+    refusals.push({ method: request.method(), path: pathOf(request.url()), status: 503 });
+    return route.fulfill({
+      status: 503,
+      contentType: "application/problem+json",
+      body: JSON.stringify(problem),
+    });
+  });
+  await page.getByRole("link", { name: "Activity" }).first().click();
+  await expect(words).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("alloco cannot read its data disk.")).toBeVisible();
+  const box = await boxOf(words);
+  expect(box.width, "a line, not a column of letters").toBeGreaterThan(200);
+});

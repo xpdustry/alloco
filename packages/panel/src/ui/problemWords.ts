@@ -71,6 +71,7 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
 };
 
 const UNAVAILABLE: Readonly<Record<Errors.Unavailable["service"], string>> = {
+  disk: "alloco cannot read its data disk.",
   gateway: "The gateway is unavailable.",
   backup_store: "The backup store is unavailable.",
   updater: "The update could not go ahead.",
@@ -184,8 +185,18 @@ const decode = Schema.decodeUnknownOption(
   ]),
 );
 
+const RETRY = "Try again in a moment.";
+
+/** What to do about a service that does not come back by itself. */
+const REMEDIES: Partial<Record<Errors.Unavailable["service"], string>> = {
+  disk: "Check the disk and reboot the host. If an update was under way, run “alloco update resume” on the host after that.",
+  node: `${RETRY} If it does not finish, run “alloco update resume” on the host.`,
+};
+
 interface Words {
   readonly title: string;
+  /** Leaves out what the node says, where the panel says all of it. */
+  readonly detail?: null;
   readonly points: ReadonlyArray<string>;
 }
 
@@ -210,7 +221,10 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
     case "https://alloco.dev/problems/unauthenticated":
       return words("Your session has expired. Please sign in again.");
     case "https://alloco.dev/problems/unavailable":
-      return words(UNAVAILABLE[problem.service], ["Try again in a moment."]);
+      return {
+        ...words(UNAVAILABLE[problem.service], [REMEDIES[problem.service] ?? RETRY]),
+        ...(problem.service === "disk" ? { detail: null } : {}),
+      };
     case "https://alloco.dev/problems/engine-offline":
       return words("The container engine is offline.", ["alloco will reconnect automatically."]);
     case "https://alloco.dev/problems/payload-too-large":

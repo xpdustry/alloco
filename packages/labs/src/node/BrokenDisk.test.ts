@@ -39,12 +39,20 @@ const flakey = Effect.fn("flakey")(function* (dir: string) {
   const load = (feature: string) => {
     // Neither may flush: what is not on disk yet must stay so.
     run("dmsetup", "suspend", "--noflush", "--nolockfs", NAME);
-    run("dmsetup", "load", NAME, "--table", table(feature));
-    run("dmsetup", "resume", NAME);
+    try {
+      run("dmsetup", "load", NAME, "--table", table(feature));
+    } finally {
+      // Whoever touches a suspended device hangs, this process and its cleanup too.
+      run("dmsetup", "resume", NAME);
+    }
   };
   run("mkfs.ext4", "-q", `/dev/mapper/${NAME}`);
   const mount = () => run("mount", `/dev/mapper/${NAME}`, at);
-  yield* Effect.acquireRelease(Effect.sync(mount), () => Effect.sync(() => run("umount", at)));
+  const unmount = () => {
+    if (NodeChildProcess.spawnSync("mountpoint", ["--quiet", at]).status !== 0) return;
+    if (NodeChildProcess.spawnSync("umount", [at]).status !== 0) run("umount", "--lazy", at);
+  };
+  yield* Effect.acquireRelease(Effect.sync(mount), () => Effect.sync(unmount));
   return {
     at,
     breaks: () => load("error_writes"),

@@ -90,7 +90,7 @@ const contentOf = (
   const banner = (error: unknown) =>
     h.main
       .key("unreachable")
-      .class("visible-frame grid w-full place-items-center p-4")
+      .class("visible-frame grid w-full grid-cols-[minmax(0,32rem)] place-content-center p-4")
       .children(
         ProblemBanner(h, {
           error,
@@ -101,7 +101,7 @@ const contentOf = (
     result._tag === "Failure"
       ? h.main
           .key("lost")
-          .class("visible-frame grid w-full place-items-center p-4")
+          .class("visible-frame grid w-full grid-cols-[minmax(0,32rem)] place-content-center p-4")
           .children(LazyPending(h, result))
       : splash;
   if (AsyncResult.isFailure(me) && problemOf(me.cause).status === 401) {

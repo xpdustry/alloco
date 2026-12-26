@@ -221,11 +221,13 @@ describe("api problems", () => {
           headers: { authorization: "Bearer alo_x" },
         });
         assert.strictEqual(sent.status, 503);
-        assert.deepInclude(sent.json, { service: "node", detail: DISK_FAILED });
+        assert.deepInclude(sent.json, { service: "disk", detail: DISK_FAILED });
+        assert.notProperty(sent.headers, "retry-after");
         const lines = yield* logged;
         const failed = lines.filter((line) => line.includes('"http.failed"'));
         assert.lengthOf(failed, 1);
         assert.include(failed[0], "disk I/O error");
+        assert.notInclude(failed[0], "    at ", "no stack: anyone can ask");
       }),
     ).pipe(Effect.provide(TestStore.platform)),
   );

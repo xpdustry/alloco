@@ -286,10 +286,8 @@ const changes = (request: HttpServerRequest.HttpServerRequest) => {
     : WRITING_STREAMS.has(routeOf(request.method, path));
 };
 
-const settlingDetail = (kind: Settling) => {
+const settlingDetail = (kind: Exclude<Settling, "disk">) => {
   switch (kind) {
-    case "disk":
-      return DISK_FAILED;
     case "unreadable":
       return `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`;
     case "restart":
@@ -298,43 +296,57 @@ const settlingDetail = (kind: Settling) => {
   }
 };
 
-const unavailable = (detail: string) =>
+const unavailable = (service: "node" | "disk", detail: string) =>
   HttpServerResponse.jsonUnsafe(
     {
       type: `${PROBLEM_BASE}/unavailable`,
       title: "Service unavailable",
       status: 503,
-      service: "node",
+      service,
       detail,
     },
     {
       status: 503,
       contentType: PROBLEM_CONTENT_TYPE,
-      headers: { ...NO_STORE, "retry-after": String(SETTLING_RETRY_SECONDS) },
+      headers: {
+        ...NO_STORE,
+        ...(service === "node" ? { "retry-after": String(SETTLING_RETRY_SECONDS) } : {}),
+      },
     },
   );
+
+/** Trying again does not help here: a person has to. */
+const diskFailed = unavailable("disk", DISK_FAILED);
 
 /**
  * Refuses a change while a restart or update has not settled: if it rolls back, the store goes
  * back to its copy from before, and the change, and the record of any operation it began, with it.
  */
-const settlingResponse = (kind: Settling) => unavailable(settlingDetail(kind));
+const settlingResponse = (kind: Settling) =>
+  kind === "disk" ? diskFailed : unavailable("node", settlingDetail(kind));
 
 const isDiskDefect = (reason: Cause.Reason<unknown>) =>
   Cause.isDieReason(reason) && isStoreError(reason.defect) && isDiskFailure(reason.defect);
 
-/** Logs why a request died, and answers what the operator can do when the disk failed. */
+/**
+ * Logs why a request died, and answers what the operator can do when the disk failed. Anyone can
+ * ask while the disk is down, so that is one line each, without the stack.
+ */
 const answerDefects =
   (logger: Logger["Service"]) =>
   <E, R>(answered: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
-    Effect.catchCauseIf(answered, Cause.hasDies, (cause) =>
-      Effect.andThen(
-        logger.emit("http.failed", { cause: Cause.pretty(cause) }, "error"),
-        cause.reasons.some(isDiskDefect)
-          ? Effect.succeed(unavailable(DISK_FAILED))
-          : Effect.failCause(cause),
-      ),
-    );
+    Effect.catchCauseIf(answered, Cause.hasDies, (cause) => {
+      const isDisk = cause.reasons.some(isDiskDefect);
+      const [reason = "", ...stack] = Cause.pretty(cause).split("\n");
+      return Effect.andThen(
+        logger.emit(
+          "http.failed",
+          { cause: [reason, ...(isDisk ? [] : stack)].join("\n") },
+          "error",
+        ),
+        isDisk ? Effect.succeed(diskFailed) : Effect.failCause(cause),
+      );
+    });
 
 const PROBES = new Set(["/v1/ready", "/v1/live"]);
 

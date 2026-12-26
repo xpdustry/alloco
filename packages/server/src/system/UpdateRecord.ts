@@ -126,7 +126,14 @@ export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
     UpdateRecordUnreadable.make({ path: `${dataDir}/${FILE}`, detail, isDiskError });
   const found = yield* host
     .readFile(dataDir, FILE, { maxBytes: MAX_BYTES })
-    .pipe(Effect.mapError((error) => unreadable(error.message, error._tag === "HostFsError")));
+    .pipe(
+      Effect.mapError((error) =>
+        unreadable(
+          error.message,
+          error._tag === "HostFsError" && !/\b(?:EACCES|EPERM)\b/u.test(error.detail),
+        ),
+      ),
+    );
   if (Option.isNone(found)) return Option.none<UpdateRecord>();
   const text = new TextDecoder().decode(found.value.content);
   const record = yield* decodeRecord(text).pipe(

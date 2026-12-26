@@ -487,7 +487,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           yield* disk.failReads(data, "EIO");
           const down = yield* change();
           assert.strictEqual(down.status, 503);
-          assert.deepInclude(down.json, { detail: DISK_FAILED });
+          assert.deepInclude(down.json, { service: "disk", detail: DISK_FAILED });
           yield* disk.failReads(data, undefined);
 
           // While the updater keeps its copy of the database, `done` may not be on disk yet.
