@@ -34,7 +34,7 @@ CI picks the suites a PR needs in `.github/scripts/plan-ci.mjs`.
 | Anything                                             | `bun run check:static`                                                        |                                                                 |
 | Code                                                 | `bun run test`                                                                |                                                                 |
 | The recipe format                                    | `bun run gen:api`                                                             |                                                                 |
-| A `*Machine.ts`                                      | `bun run gen:machines`, and its test with `TestPlanner` and `TestWorld`       |                                                                 |
+| A `*Machine.ts`                                      | `bun run gen:machines`. List a new machine in `scripts/Machines.ts`           |                                                                 |
 | When a server starts or stops, or how a restore ends | `bun run test formal`. Add a new state to the model in `*.formal.test.ts` too |                                                                 |
 | Reconciler, crash recovery, archives                 | `bun run test:deep`                                                           |                                                                 |
 | Quotas, firewall, file ownership                     | `sudo env "PATH=$PATH" bun run test:root`                                     | Root on a throwaway Linux VM                                    |

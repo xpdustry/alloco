@@ -1,5 +1,3 @@
-import * as NodePath from "node:path";
-
 import { describe } from "vitest";
 
 import { machineModule } from "./machineModule.ts";
@@ -16,14 +14,9 @@ describe("alloco/machine-module", () => {
     [/file named \*Machine\.ts/u],
   );
 
-  at(
-    NodePath.resolve(import.meta.dirname, "../packages/server/src/system/UpdaterMachine.ts"),
-  ).valid("allows a machine whose test checks its table and explores a world", DEFINE);
-
-  at("packages/server/src/system/NoSuchMachine.ts").invalid(
-    "reports a machine without such a test",
+  at("packages/server/src/system/UpdaterMachine.ts").valid(
+    "allows a machine in a *Machine.ts file",
     DEFINE,
-    [/TestPlanner\.check\( and TestWorld\.explore\( on this machine in NoSuchMachine\.test\.ts/u],
   );
 
   at("packages/core/src/machines/TestMachines.ts").valid("allows a machine of the tests", DEFINE);

@@ -1,5 +1,3 @@
-import * as NodeFS from "node:fs";
-
 import { defineRule } from "@oxlint/plugins";
 
 import { posixFilename } from "./utils.ts";
@@ -7,14 +5,13 @@ import { posixFilename } from "./utils.ts";
 const MACHINE_MODULE = /(?:^|[/#])machines\/Machine\.ts$/u;
 const DEFINITION = /Machine\.ts$/u;
 const TEST_CODE = /(?:\.test\.ts|\/Test[A-Z]\w*\.ts)$/u;
-const PROOFS = ["TestPlanner.check(", "TestWorld.explore("];
 
 export const machineModule = defineRule({
   meta: {
     type: "problem",
     docs: {
       description:
-        "A machine is defined in a file named *Machine.ts, whose test checks its table and runs it in a test world.",
+        "A machine is defined in a file named *Machine.ts: those are the files whose machines must be in the registry.",
     },
   },
   create: (context) => {
@@ -40,21 +37,11 @@ export const machineModule = defineRule({
         ) {
           return;
         }
-        if (!DEFINITION.test(filename)) {
-          context.report({
-            node,
-            message:
-              "Define a machine in a file named *Machine.ts: `bun run gen:machines` exports the machines of those files.",
-          });
-          return;
-        }
-        const test = context.physicalFilename.replace(/\.ts$/u, ".test.ts");
-        const text = NodeFS.existsSync(test) ? NodeFS.readFileSync(test, "utf8") : "";
-        const missing = PROOFS.filter((proof) => !text.includes(proof));
-        if (missing.length === 0) return;
+        if (DEFINITION.test(filename)) return;
         context.report({
           node,
-          message: `Call ${missing.join(" and ")} on this machine in ${test.replace(/^.*\//u, "")}: a machine ships with its table checked and with a run of its real handlers against a test world.`,
+          message:
+            "Define a machine in a file named *Machine.ts: the check of scripts/Machines.ts finds the machines of those files, and refuses one that is not in its list.",
         });
       },
     };

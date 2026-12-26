@@ -1,7 +1,7 @@
 /**
  * Writes every machine of the repository to `machines.json`, as data a tool can draw: its states,
- * questions, signals, facts and what every event does in every state. A machine is an export of a
- * file named `*Machine.ts`.
+ * questions, signals, facts and what every event does in every state. The machines are those of
+ * `Machines.ts`.
  */
 import * as Machine from "@alloco/core/machines/Machine.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
@@ -9,37 +9,31 @@ import * as BunPath from "@effect/platform-bun/BunPath";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as Machines from "./Machines.ts";
+
 const TARGET = "machines.json";
-const MODULE = /Machine\.ts$/u;
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
 
-const isMachine = (value: unknown): value is Machine.Untyped =>
-  typeof value === "object" && value !== null && "table" in value && "plan" in value;
-
 const main = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const machines: Array<ReturnType<typeof Machine.describe> & { readonly file: string }> = [];
-  for (const name of yield* fs.readDirectory("packages")) {
-    const src = path.join("packages", name, "src");
-    if (!(yield* fs.exists(src))) continue;
-    const files = (yield* fs.readDirectory(src, { recursive: true })).filter(
-      (file) => MODULE.test(file) && path.basename(file) !== "Machine.ts",
-    );
-    for (const file of files.toSorted()) {
-      const exported: Record<string, unknown> = yield* Effect.promise(
-        () => import(path.resolve(src, file)),
-      );
-      for (const value of Object.values(exported)) {
-        if (isMachine(value))
-          machines.push({ file: path.join(src, file), ...Machine.describe(value) });
-      }
-    }
-  }
+  const listed = yield* Machines.listed;
+  const machines = yield* Effect.forEach(
+    listed,
+    Effect.fnUntraced(function* ({ machine, file, table }) {
+      const described = Machine.describe(machine);
+      const { holds } = yield* table;
+      return {
+        file,
+        ...described,
+        /** `holds`: the facts that are true in every value of the state that its table reaches. */
+        states: described.states.map((state) => ({ ...state, holds: holds[state.name] ?? [] })),
+      };
+    }),
+    { concurrency: 1 },
+  );
   const expected = `${yield* encodeJson({ machines })}\n`;
   if (!process.argv.includes("--check")) return yield* fs.writeFileString(TARGET, expected);
   const actual = yield* fs.readFileString(TARGET).pipe(Effect.orElseSucceed(() => ""));
