@@ -30,6 +30,7 @@ import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
+import { EnginePhase } from "#units/EnginePhase.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import {
@@ -1039,6 +1040,28 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const report = yield* recheck().pipe(bodyAs(Catalog.NodeHealthReport));
         assert.isNotEmpty(report.checks);
         yield* answers(start(), 200);
+      }),
+    );
+
+    it.effect(
+      "answers a retryable 503 for a start while the engine recovers, and still stops",
+      withSeed(function* ({ send, cookie, first }) {
+        yield* TestLifecycle.desire(first.id);
+        const act = (verb: string) => send.post(`/v1/units/${first.id}/actions/${verb}`, cookie);
+        yield* answers(act("start"), 200);
+        const phase = yield* EnginePhase;
+        yield* phase.tell("answered");
+        const refused = yield* act("start");
+        const recovering = yield* answersProblem(Effect.succeed(refused), 503);
+        assert.strictEqual(recovering.type, "https://alloco.dev/problems/unavailable");
+        assert.deepInclude(refused.json, {
+          service: "node",
+          detail:
+            "The engine is back, and alloco is still recording its volumes again. Try again in a moment.",
+        });
+        yield* answers(act("stop"), 200);
+        yield* phase.tell("recovered");
+        yield* answers(act("start"), 200);
       }),
     );
 

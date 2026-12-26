@@ -5,6 +5,7 @@ import type { Unmeasured } from "@alloco/runtime/host/DirectoryWalks.ts";
 import type { HostShape } from "@alloco/runtime/host/HostResults.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -156,7 +157,8 @@ const explain = (escape: Escape, projectId: number, directory: string) =>
  * Records the volumes the engine does not know, from their directories. A database restored on a
  * new host has their files but none of the engine's records. The engine refuses a missing
  * directory, so a volume whose files are gone stays lost, and so does one whose files escape its
- * hard cap.
+ * hard cap or whose name another installation holds. A volume that fails stays lost and does not
+ * stop the others.
  */
 export const adopt = Effect.fn("LostVolumes.adopt")(function* (
   engine: EngineShape,
@@ -183,7 +185,7 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
         Effect.asVoid,
         Effect.catchTags({
           EngineBadRequest: () => Effect.void,
-          EngineConflict: () => Effect.void,
+          EngineConflict: (conflict) => kept(row, conflict.detail),
           EngineNotFound: () => Effect.void,
           EngineError: (error) => kept(row, error.message),
         }),
@@ -216,8 +218,22 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
     );
     if (admitted) yield* record(row);
   });
-  const lost = yield* findLost(engine, readDb);
-  yield* Effect.forEach(lost, adoptOne, { concurrency: 1, discard: true });
+  const recorded = yield* readDb.read(recordedVolumes);
+  yield* Effect.forEach(
+    recorded,
+    (row) =>
+      knows(engine, row).pipe(
+        Effect.flatMap((present) => (present ? Effect.void : adoptOne(row))),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("volume.adoption.failed", cause).pipe(
+              Effect.annotateLogs({ volumeId: row.id, directory: row.directory }),
+            ),
+        ),
+      ),
+    { concurrency: 1, discard: true },
+  );
 });
 
 export interface Escaped extends Recorded {

@@ -257,7 +257,7 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     service: Schema.Literals(["gateway", "backup_store", "updater", "node"]),
     detail: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "Reason the service is unavailable, such as a system backup error or an update failure. When `service` is `node`, alloco is completing a restart or update and temporarily rejects mutations; retry after the `Retry-After` delay.",
+        "Reason the service is unavailable, such as a system backup error or an update failure. When `service` is `node`, alloco is completing a restart or update, or recording the engine's volumes again after it came back, and temporarily rejects the request; retry after the `Retry-After` delay when there is one, otherwise in a moment.",
     }),
   },
 ) {}

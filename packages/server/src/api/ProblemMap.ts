@@ -48,6 +48,7 @@ export type Known =
   | OpsErrors.OperationNotRecoverable
   | OpsErrors.BudgetExceeded
   | UnitErrors.DiskLimitExceeded
+  | UnitErrors.EngineRecovering
   | EngineErrors.EngineOffline
   | EngineErrors.EngineError
   | EngineErrors.EngineBadRequest
@@ -201,6 +202,8 @@ const handlers = {
   FilesPathRefused: filesProblem,
   FilesHelperFailed: filesProblem,
   EngineOffline: engineOffline,
+  EngineRecovering: (recovering) =>
+    Errors.Unavailable.make({ service: "node", detail: recovering.message }),
   BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),
   BackupDestinationInvalid: (bad) => conflict("backup_destination_invalid", bad.detail),
   UploadTooLarge: (big) =>

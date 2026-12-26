@@ -138,6 +138,11 @@ export interface Options {
    * writers, so the overdue ones wait until the node is up, or `STARTS_WAIT` at most.
    */
   readonly starting?: Effect.Effect<boolean> | undefined;
+  /**
+   * Whether the engine is ready. Before alloco has recorded its volumes again, a backup could
+   * find one missing and refuse it as lost.
+   */
+  readonly engineReady?: Effect.Effect<boolean> | undefined;
 }
 
 export class BackupScheduler extends Context.Service<BackupScheduler, Shape>()(
@@ -318,6 +323,10 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     yield* report(BackupHealth.unprotectedVolumes(uncovered, current.wall), current);
     if (options.held !== undefined && (yield* options.held)) {
       yield* Effect.logInfo("scheduled backups held: an update is still settling");
+      return [];
+    }
+    if (options.engineReady !== undefined && !(yield* options.engineReady)) {
+      yield* Effect.logInfo("scheduled backups held: the engine is not ready");
       return [];
     }
     if (yield* awaitingStarts(current)) return [];

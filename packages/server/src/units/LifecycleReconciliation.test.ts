@@ -3,7 +3,11 @@ import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { ConsoleBroker } from "@alloco/runtime/console/ConsoleBroker.ts";
 import * as Cgroups from "@alloco/runtime/engine/Cgroups.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { EngineNotFound } from "@alloco/runtime/engine/EngineErrors.ts";
+import {
+  EngineConflict,
+  EngineError,
+  EngineNotFound,
+} from "@alloco/runtime/engine/EngineErrors.ts";
 import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
@@ -60,6 +64,7 @@ import { asOf, NodeHealth, STALE_AFTER_MS } from "#system/NodeHealth.ts";
 import { NodeProbe } from "#system/NodeProbe.ts";
 import { parseSeccompGuardOutput, seccomp, SECCOMP_GUARD_OK_LINE } from "#system/SeccompGuard.ts";
 
+import { EnginePhase } from "./EnginePhase.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import * as LostVolumes from "./LostVolumes.ts";
 import { NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
@@ -275,6 +280,46 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       assert.deepStrictEqual(
         Arr.map(left, ({ id }) => id),
         [gone.id],
+      );
+    }),
+  );
+
+  it.effect("records every other volume again when one cannot be inspected or is not its own", () =>
+    onNode(function* (scene) {
+      const broken = yield* volume(scene, "broken");
+      const foreign = yield* volume(scene, "foreign");
+      const fine = yield* volume(scene, "fine");
+      const engine = yield* Engine;
+      const host = yield* Host;
+      const readDb = yield* ReadDb;
+      const engineVolume = ({ id }: { readonly id: string }) => objectName(engine.installation, id);
+      yield* Effect.forEach(
+        [broken, foreign, fine],
+        (each) => engine.removeVolume(engineVolume(each)),
+        {
+          concurrency: 1,
+          discard: true,
+        },
+      );
+      const stale: EngineShape = {
+        ...engine,
+        inspectVolume: (name) =>
+          name === engineVolume(broken)
+            ? EngineError.make({ operation: "inspect volume", detail: "unreadable record" })
+            : engine.inspectVolume(name),
+        createVolume: (spec) =>
+          spec.device === foreign.directory
+            ? EngineConflict.make({
+                operation: "create volume",
+                detail: `The volume ${spec.name} belongs to a different installation.`,
+              })
+            : engine.createVolume(spec),
+      };
+      yield* LostVolumes.adopt(stale, host, readDb);
+      const lost = yield* LostVolumes.findLost(engine, readDb);
+      assert.sameMembers(
+        Arr.map(lost, ({ id }) => id),
+        [broken.id, foreign.id],
       );
     }),
   );
@@ -1946,6 +1991,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       yield* write(
         WriteSql.use((sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${web.id}`),
       );
+      yield* (yield* EnginePhase).tell("lost");
       yield* watcher.start;
       yield* unitIs(web.id, (unit) => unit.state === "waiting");
       yield* control.disconnect;

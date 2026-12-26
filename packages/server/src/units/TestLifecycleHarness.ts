@@ -247,6 +247,7 @@ const arrived = Effect.fn("arrived")(function* (
   const project = yield* projects.create(admin, org, { name: "games" });
   const control = yield* FakeEngineControl;
   yield* control.addImage(IMAGE);
+  yield* TestLifecycle.recovered;
   const supervisor = yield* UnitReconciler;
   yield* supervisor.boot;
   const scene: Scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };

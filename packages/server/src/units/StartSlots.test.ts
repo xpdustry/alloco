@@ -229,6 +229,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
         // The engine and the unready run stayed up: only alloco restarted.
         yield* Effect.gen(function* () {
           const reconciler = yield* UnitReconciler;
+          yield* TestLifecycle.recovered;
           yield* reconciler.boot;
           yield* recorded;
           yield* expectValue(statesOf([db, web]), ["running", `waiting: ${WAITING_CAUSE}`]);
@@ -410,6 +411,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           yield* expectValue(reconciler.startsPending, true, "a pass that failed started nothing");
 
           yield* control.reconnect;
+          yield* TestLifecycle.recovered;
           yield* reconciler.boot;
           yield* recorded;
           yield* expectValue(statesOf([db.id, web.id]), ["running", "running"]);

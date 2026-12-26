@@ -85,6 +85,8 @@ export const layer = HttpApiBuilder.group(
               Effect.flatMap(run(principal, params.unitId), (runId) =>
                 resultOf(params.unitId, action, runId),
               ),
+              [],
+              action === "stop",
             )
             .pipe(concealed(params.unitId)),
         );

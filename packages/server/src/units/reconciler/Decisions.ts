@@ -11,7 +11,13 @@ import type { Events, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 
-import { ENDED_CAUSE, HALTED_CAUSE, QUEUED_CAUSE, WAITING_CAUSE } from "./Causes.ts";
+import {
+  ENDED_CAUSE,
+  HALTED_CAUSE,
+  QUEUED_CAUSE,
+  RECOVERING_CAUSE,
+  WAITING_CAUSE,
+} from "./Causes.ts";
 import * as Supervision from "./Supervision.ts";
 
 /** Why a run ended. Only `crash` and `after OOM` count toward a halt. */
@@ -130,6 +136,11 @@ export interface Engine {
   readonly bootedAt: bigint | null;
   /** Since when the events stream has been continuously open; `null` while it is disconnected. */
   readonly watchedSince: bigint | null;
+  /**
+   * The engine is not ready: alloco has not finished recording its volumes again since it came
+   * back, so a volume it lacks may not be lost.
+   */
+  readonly recovering: boolean;
 }
 
 export interface Now {
@@ -199,6 +210,7 @@ const ROWS = [
   "adopt",
   "steady",
   "backingOff",
+  "recovering",
   "waitingOnDependencies",
   "queued",
   "start",
@@ -763,6 +775,11 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
     const due = pass.after.memory.due;
     return due !== null && due > pass.now.mono ? plan(pass, "backingOff", { wakeAt: due }) : null;
   },
+  // The engine watcher wakes every unit once the engine is ready.
+  recovering: (pass) =>
+    pass.engine.recovering
+      ? plan(pass, "recovering", { state: changed(pass.rows, "waiting", RECOVERING_CAUSE) })
+      : null,
   waitingOnDependencies: (pass) => {
     if (pass.after.memory.startAnyway !== null) return null;
     const wait = waitOf(pass);
@@ -848,7 +865,7 @@ const isAdmitted = (state: Events.UnitState) => state === "running" || state ===
  */
 const settled = (decided: Plan, rows: Rows): Plan => {
   if (decided.row === null || STARTED.has(decided.row)) return decided;
-  const waits = decided.row === "queued" || decided.row === "waitingOnDependencies";
+  const waits = decided.row !== null && awaitsStart(decided);
   const idle = Supervision.idle(decided.memory);
   const queued = decided.row === "queued";
   const slot: Supervision.Memory["slot"] = queued ? "queued" : "none";
@@ -872,10 +889,14 @@ const asked = (decided: Plan, pass: Pass): Plan =>
 
 /**
  * Whether the plan leaves a unit wanted running short of its start: its last run's end is not
- * judged yet, or it waits for the units it starts after or for a start slot.
+ * judged yet, or it waits for the engine to recover, for the units it starts after or for a start
+ * slot.
  */
 export const awaitsStart = (plan: Plan) =>
-  plan.row === null || plan.row === "waitingOnDependencies" || plan.row === "queued";
+  plan.row === null ||
+  plan.row === "recovering" ||
+  plan.row === "waitingOnDependencies" ||
+  plan.row === "queued";
 
 const rowNumber = (row: Row) => ROWS.indexOf(row) + 1;
 
