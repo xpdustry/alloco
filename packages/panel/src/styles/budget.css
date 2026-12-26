@@ -156,7 +156,7 @@
   }
 }
 
-@media (pointer: coarse) {
+@variant pointer-coarse {
   [data-budget-row],
   [data-budget="unlimited"] {
     --control: 2.75rem;

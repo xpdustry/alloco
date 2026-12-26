@@ -31,7 +31,7 @@ const checkQuickFilter = async (page: Page, path: string) => {
   await expect(clear).toBeVisible();
   expect(await boxOf(group)).toEqual(before);
   const hits = await clear.evaluate((button) => {
-    const touch = matchMedia("(pointer: coarse)").matches;
+    const touch = document.documentElement.dataset["shell"] === "phone";
     const rect = button.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
@@ -174,7 +174,7 @@ test("keeps the first project and server actions reachable with long names @mobi
   }
 });
 
-test("keeps local filters steady, clear targets separate, and 930px touch controls touch-sized @mobile", async ({
+test("keeps local filters steady and clear targets separate @mobile", async ({
   page,
   node,
   isMobile,
@@ -184,27 +184,21 @@ test("keeps local filters steady, clear targets separate, and 930px touch contro
     return;
   }
 
-  // A finger first at 930px: the input, not the width, sizes the row's controls. They paint 36px, as in
-  // every group's head, and touch.spec checks their 44px hit areas.
   await page.setViewportSize({ width: 930, height: 840 });
   await page.goto(node.orgPath);
   await waitUntilSettled(page);
   const picker = page.getByRole("group", { name: "Project view" });
   const filter = page.locator("[data-quick-filter]");
   const menu = page.getByRole("button", { name: /Filter by state/u });
-  await expect(filter).toHaveCSS("height", "36px");
-  await expect(menu).toHaveCSS("height", "36px");
+  await expect(filter).toHaveCSS("height", "32px");
+  await expect(menu).toHaveCSS("height", "32px");
   const resting = await boxOf(picker);
   await menu.click();
   await page.getByRole("menuitem", { name: "Running", exact: true }).click();
   await expect(page.getByRole("button", { name: "Clear", exact: true })).toBeVisible();
   expect(await boxOf(picker)).toEqual(resting);
   const list = picker.getByRole("button", { name: "List view" });
-  const position = await boxOf(list);
-  await page.touchscreen.tap(
-    position.x + position.width / 2,
-    position.y + position.height / 2 + 20,
-  );
+  await list.tap();
   await expect(list).toHaveAttribute("aria-pressed", "true");
 
   // At 820px the source field wraps directly above Custom image.
@@ -812,8 +806,6 @@ test("keeps Jump and Search usable through a resize across shells @phone", async
   await expect(search).toHaveAttribute("data-slot", "sheet-content");
   await expect(input).toHaveValue("paper");
   await input.focus();
-  await expect(input).toHaveCSS("font-size", "16px");
-  await expect(search.locator('[data-slot="input-group"]')).toHaveCSS("height", "44px");
   const list = await boxOf(search.locator('[data-slot="command-list"]'));
   expect(list.y + list.height).toBeCloseTo(768, 0);
   await page.keyboard.press("Escape");

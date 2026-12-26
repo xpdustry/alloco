@@ -43,6 +43,7 @@ describe("how a screen comes in", () => {
 
   it("tells a recipe's sections apart, but not a choice within one", () => {
     expect(isHeld(at(1, recipe), at(1, recipe, "?tab=revisions"), "phone")).toBe(true);
+    expect(isHeld(at(1, recipe), at(1, recipe, "?tab=revisions"), "desktop")).toBe(true);
     expect(isHeld(at(1, files), at(1, files, "?run=run_3rjwbb"), "phone")).toBe(false);
   });
 

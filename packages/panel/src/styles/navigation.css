@@ -1,4 +1,4 @@
-/* Only a phone's screen changes hands. Everything around it stays live and is never captured. */
+/* Only the screen changes hands. Everything around it stays live and is never captured. */
 :root {
   view-transition-name: none;
 }
@@ -30,11 +30,30 @@
 ::view-transition-new(screen) {
   animation: screen-in 200ms var(--ease-panel) both;
 }
-:root:active-view-transition-type(forward)::view-transition-new(screen) {
+[data-shell="phone"]:active-view-transition-type(forward)::view-transition-new(screen) {
   animation-name: screen-in, screen-from-right;
 }
-:root:active-view-transition-type(back)::view-transition-new(screen) {
+[data-shell="phone"]:active-view-transition-type(back)::view-transition-new(screen) {
   animation-name: screen-in, screen-from-left;
+}
+/* On a desktop the next screen fades in over the one before, so that a heading both have stays still. */
+[data-shell="desktop"] {
+  & main > [data-slot="scroll-area"] {
+    background: var(--background);
+  }
+  &::view-transition-old(screen) {
+    animation: screen-stays 160ms;
+  }
+  &::view-transition-new(screen) {
+    animation: screen-in 160ms ease-out both;
+    mix-blend-mode: normal;
+  }
+}
+@keyframes screen-stays {
+  from,
+  to {
+    opacity: 1;
+  }
 }
 @keyframes screen-out {
   to {

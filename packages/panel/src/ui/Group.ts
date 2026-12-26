@@ -37,7 +37,7 @@ export const CountBadge = <M>(h: Html.H<M>, count: string | Count) => {
     );
 };
 
-interface Head<Tools, Actions, About> {
+interface Head<Tools, Actions, About, Note> {
   readonly id: string;
   readonly title?: string;
   /** Lets a button that disappears hand its focus to the title. */
@@ -45,6 +45,8 @@ interface Head<Tools, Actions, About> {
   readonly icon?: IconName;
   readonly count?: string | Count | undefined;
   readonly description?: string;
+  /** A short fact beside the title, for a list whose place must not depend on it. */
+  readonly note?: Note;
   /** A description that needs more than text. */
   readonly about?: About;
   readonly toolbar?: Tools;
@@ -56,9 +58,10 @@ export const GroupHead = <
   const Tools extends View.Children<M> = [],
   const Actions extends View.Children<M> = [],
   const About extends View.Children<M> = [],
+  const Note extends View.Children<M> = [],
 >(
   h: Html.H<M>,
-  head: Head<Tools, Actions, About>,
+  head: Head<Tools, Actions, About, Note>,
 ) =>
   h.div
     .class("flex min-w-0 flex-wrap items-center gap-2")
@@ -69,7 +72,7 @@ export const GroupHead = <
         : h.span
             .class(
               "mr-1 grid size-8 shrink-0 place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
-              (head.description ?? head.about) !== undefined && "mt-1 self-start",
+              (head.description ?? head.about) !== undefined && "self-start",
             )
             .attrs({ "data-slot": "tile", "aria-hidden": "true" })
             .children(Icon(h, head.icon)),
@@ -77,17 +80,31 @@ export const GroupHead = <
         ? null
         : h.div
             .class(
-              "mr-auto flex min-w-0 flex-1 flex-col gap-0.5",
-              (head.description ?? head.about) === undefined ? "basis-auto" : "basis-28 pr-2",
+              "mr-auto flex min-w-0 flex-1 flex-col",
+              (head.description ?? head.about ?? head.note) === undefined
+                ? "basis-auto"
+                : "basis-28 pr-2",
             )
             .children(
-              h.h2
-                .class(
-                  "flex min-w-0 items-center gap-2 font-heading text-base leading-6 font-semibold wrap-anywhere outline-none",
-                )
-                .id(head.id)
-                .attr("tabindex", head.focusable === true ? "-1" : undefined)
-                .children(head.title, head.count === undefined ? null : CountBadge(h, head.count)),
+              h.div.class("flex min-h-8 min-w-0 items-center gap-x-3").children(
+                h.h2
+                  .class(
+                    "flex min-w-0 items-center gap-2 font-heading text-base leading-6 font-semibold wrap-anywhere outline-none",
+                  )
+                  .id(head.id)
+                  .attr("tabindex", head.focusable === true ? "-1" : undefined)
+                  .children(
+                    head.title,
+                    head.count === undefined ? null : CountBadge(h, head.count),
+                  ),
+                head.note === undefined
+                  ? null
+                  : h.div
+                      .class(
+                        "hidden min-w-0 flex-1 truncate text-xs text-muted-foreground @md/group:block",
+                      )
+                      .children(head.note),
+              ),
               head.description === undefined
                 ? null
                 : h.div
@@ -119,9 +136,10 @@ export const Group = <
   const Tools extends View.Children<M> = [],
   const Actions extends View.Children<M> = [],
   const About extends View.Children<M> = [],
+  const Note extends View.Children<M> = [],
 >(
   h: Html.H<M>,
-  options: Head<Tools, Actions, About> & {
+  options: Head<Tools, Actions, About, Note> & {
     readonly label?: string;
     readonly tone?: "danger";
     readonly className?: string;

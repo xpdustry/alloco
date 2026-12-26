@@ -1146,8 +1146,8 @@ const StepFields = (h: H, editor: EditorView, index: number) => {
               : h.span
                   .class("flex gap-1")
                   .children(
-                    mover("Earlier", "arrowUp", index - 1),
-                    mover("Later", "arrowDown", index + 1),
+                    mover("Move up", "arrowUp", index - 1),
+                    mover("Move down", "arrowDown", index + 1),
                   ),
           ),
     TextPart(h, editor, {

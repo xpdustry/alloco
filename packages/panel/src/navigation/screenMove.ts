@@ -28,9 +28,10 @@ export const screenIn = ({ path, search }: Spot) => screenKey(parseRoute(path + 
 export const isElsewhere = (from: Spot, to: Spot) =>
   screenIn(from) !== screenIn(to) || folderIn(from) !== folderIn(to) || tabIn(from) !== tabIn(to);
 
-/** Whether a screen stays until the next is ready. On the same path, only a phone changes screens. */
+/** Whether a screen stays until the next is ready. A desktop shows a folder and its file side by side. */
 export const isHeld = (from: Spot, to: Spot, shell: ShellKind) =>
-  isElsewhere(from, to) && (shell === "phone" || from.path !== to.path);
+  isElsewhere(from, to) &&
+  (shell === "phone" || from.path !== to.path || tabIn(from) !== tabIn(to));
 
 export const moveBetween = (from: Place, to: Place): ScreenMove => {
   const steps = to.idx - from.idx;

@@ -525,6 +525,7 @@
                   "Input",
                   "Meter",
                   "Progress",
+                  "ScrollArea",
                   "Toaster",
                   "ToastProvider",
                   "VirtualList",

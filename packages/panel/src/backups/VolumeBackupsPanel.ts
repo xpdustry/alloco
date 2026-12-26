@@ -431,7 +431,7 @@ export const VolumeBackupsPanel = Html.component({
         ...(empty
           ? {}
           : {
-              about: [
+              note: [
                 total.bytes === null
                   ? null
                   : DataSize(h, { key: "stored", props: { bytes: total.bytes } }),
