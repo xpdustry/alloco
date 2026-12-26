@@ -24,6 +24,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
@@ -664,7 +665,6 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
   return placed;
 });
 
-/** Verifies the placed container is still running without restarting so readiness probes cannot match another process on the port. */
 const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, placed: Placed) {
   const containers = yield* SelfContainers;
   const found = yield* containers.inspect(placed.id);
@@ -672,10 +672,36 @@ const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, plac
   if (Option.isNone(found) || found.value.name !== run.name) {
     return yield* refuse(`container ${run.name} (${placed.id}) is gone: ${logs}`);
   }
-  if (found.value.restarting || found.value.restartCount > placed.restarts) {
-    return yield* refuse(`container ${run.name} restarted: ${logs}`);
-  }
   if (!found.value.running) return yield* refuse(`container ${run.name} exited: ${logs}`);
+  return found.value;
+});
+
+const bootRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      message: Schema.Literal("boot.refused"),
+      annotations: Schema.Struct({ reason: Schema.String }),
+    }),
+  ),
+);
+
+const lastRefusal = Effect.fn("Installer.lastRefusal")(function* (
+  node: SelfContainer,
+  placed: Placed,
+) {
+  if (!node.restarting && node.restartCount <= placed.restarts) return "";
+  const file = node.logPath;
+  const host = yield* Host;
+  const path = yield* Path.Path;
+  const log = yield* host
+    .readFile(path.dirname(file), path.basename(file), { maxBytes: 1024 * 1024 })
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  if (Option.isNone(log)) return "";
+  for (const line of new TextDecoder().decode(log.value.content).split("\n").reverse()) {
+    const refusal = bootRefusal(line);
+    if (Option.isSome(refusal)) return `. Last boot refusal: ${refusal.value.annotations.reason}`;
+  }
+  return "";
 });
 
 const bootstrapCodeOf = Effect.fn("Installer.bootstrapCodeOf")(function* (run: Run) {
@@ -695,12 +721,22 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
   yield* say("waiting for the node to answer ready");
   // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
   for (;;) {
-    yield* checkPlaced(run, placed);
+    const before = yield* checkPlaced(run, placed);
     const left = deadline - (yield* Clock.currentTimeMillis);
-    if (left <= 0) break;
-    const answer = yield* probeReady(`http://127.0.0.1:${run.port}`, Duration.millis(left));
-    if (Option.isSome(answer) && answer.value.ready) return yield* checkPlaced(run, placed);
-    if (Option.isSome(answer)) seen = lacking(answer.value);
+    if (left <= 0) {
+      seen += yield* lastRefusal(before, placed);
+      break;
+    }
+    if (before.restarting) {
+      seen = "the container is restarting";
+    } else {
+      const answer = yield* probeReady(`http://127.0.0.1:${run.port}`, Duration.millis(left));
+      if (Option.isSome(answer) && answer.value.ready) {
+        const after = yield* checkPlaced(run, placed);
+        if (!after.restarting && before.restartCount === after.restartCount) return;
+        seen = "the container restarted during the readiness check";
+      } else if (Option.isSome(answer)) seen = lacking(answer.value);
+    }
     yield* Effect.sleep(run.pollEvery ?? DEFAULT_POLL);
   }
   return yield* refuse(

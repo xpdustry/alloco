@@ -108,11 +108,12 @@ const world = Effect.gen(function* () {
   const operations: Array<string> = [];
   control.onCall((operation) => Effect.sync(() => operations.push(operation)));
   /** `engine`: the node reaches the engine, so it is ready. */
-  const health = { engine: true };
+  const health: { engine: boolean; onProbe?: () => void } = { engine: true };
   const probed = yield* Queue.unbounded<void>();
   const http = HttpClient.make((request) =>
     Effect.sync(() => {
       Queue.offerUnsafe(probed, undefined);
+      health.onProbe?.();
       const node = control.all().find((container) => container.running);
       if (node === undefined) {
         return HttpClientResponse.fromWeb(request, new Response("", { status: 503 }));
@@ -522,7 +523,7 @@ describe("alloco install", () => {
       ),
   );
 
-  it.effect("fails on its own container stopping or restarting, whatever else answers", () =>
+  it.effect("fails on its own container stopping, whatever else answers", () =>
     run(
       Effect.fn(function* (w) {
         // Something else on the port answers healthy throughout.
@@ -545,27 +546,6 @@ describe("alloco install", () => {
           `container alloco exited: see \`${w.root}/bin/alloco node logs alloco\``,
         );
         assert.notInclude(exited.err, "alloco runs as container");
-
-        w.control.onStart((started) =>
-          Effect.sync(() => w.control.seed({ ...started, restartCount: 1 })),
-        );
-        const restarted = yield* w.alloco(["--image", IMAGE]);
-        expect(restarted, 1);
-        assert.include(
-          restarted.err,
-          `container alloco restarted: see \`${w.root}/bin/alloco node logs alloco\``,
-        );
-
-        // A start by hand counts restarts afresh: a crash after it reads below the count before.
-        const node = w.control.byName("alloco");
-        if (node === undefined) return assert.fail("the node was made");
-        w.control.seed({ ...node, running: false, restartCount: 3 });
-        w.control.onStart((started) =>
-          Effect.sync(() => w.control.seed({ ...started, restartCount: 1 })),
-        );
-        const crashed = yield* w.alloco(["--image", IMAGE]);
-        expect(crashed, 1);
-        assert.include(crashed.err, "container alloco restarted");
       }),
     ),
   );
@@ -1189,6 +1169,49 @@ describe("alloco install", () => {
     }
     return yield* Fiber.join(fiber);
   });
+
+  it.effect("asks again when the node restarts during a successful readiness probe", () =>
+    run(
+      Effect.fn(function* (w) {
+        let probes = 0;
+        w.health.onProbe = () => {
+          probes += 1;
+          const node = w.control.byName("alloco");
+          if (node === undefined) return assert.fail("the node was made");
+          if (probes === 1) w.control.seed({ ...node, restartCount: 1 });
+        };
+        const result = yield* waitsOut(w);
+        expect(result, 0);
+        assert.strictEqual(probes, 2);
+      }),
+    ),
+  );
+
+  it.effect("reports a boot loop at the deadline even if something else answers ready", () =>
+    run(
+      Effect.fn(function* (w) {
+        const fs = yield* FileSystem.FileSystem;
+        const reason = "The store is already in use.";
+        const line = `{"message":"boot.refused","annotations":{"reason":"${reason}"}}`;
+        const restarting = yield* Deferred.make<void>();
+        w.control.onStart((started) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(started.logPath, line).pipe(Effect.orDie);
+            w.control.seed({ ...started, restarting: true });
+            w.control.onCall(() => Deferred.succeed(restarting, undefined).pipe(Effect.asVoid));
+          }),
+        );
+        const fiber = yield* Effect.forkChild(w.alloco(["--image", IMAGE]));
+        yield* Deferred.await(restarting);
+        yield* TestClock.adjust("90 seconds");
+        const result = yield* Fiber.join(fiber);
+        expect(result, 1);
+        assert.include(result.err, "The node is not ready after 1m 30s");
+        assert.include(result.err, reason);
+        assert.include(result.err, "node logs alloco");
+      }),
+    ),
+  );
 
   it.effect("gives up on a node that serves but cannot reach the engine, saying so", () =>
     run(
