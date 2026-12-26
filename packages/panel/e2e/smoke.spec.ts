@@ -2344,15 +2344,15 @@ test("confirms the domains released when removing a port", async ({ page, node, 
     expect(sent).toHaveLength(0);
     // A previous list of domains cannot stand in for a failed check.
     refusals.push({ method: "GET", path: `${unit}/domains`, status: 403 });
-    await page.route(
-      `**${unit}/domains`,
-      (route) => route.fulfill({ status: 403, json: { title: "Access denied" } }),
-      { times: 1 },
+    const domainsRead = `**${unit}/domains`;
+    await page.route(domainsRead, (route) =>
+      route.fulfill({ status: 403, json: { title: "Access denied" } }),
     );
     await ask();
     const confirm = dialog.getByRole("button", { name: "Remove port" });
     await expect(dialog.getByRole("alert")).toContainText("Could not check the port");
     await expect(confirm).toBeDisabled();
+    await page.unroute(domainsRead);
     await dialog.getByRole("button", { name: "Try again" }).click();
     await expect(dialog).toContainText(hostname);
     await confirm.click();
