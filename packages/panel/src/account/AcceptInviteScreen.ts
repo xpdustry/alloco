@@ -6,6 +6,7 @@ import { Command, Component, Head, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { SignIn } from "../api/session.ts";
+import { followRemember, keepRemember, RememberMe } from "../auth/remember.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
@@ -40,6 +41,8 @@ const Field = Schema.Literals(["username", "password", "confirm"]);
 const AcceptInviteMessage = UiSchema.TaggedEnum({
   LearnedQuery: { query: PageQuery },
   UpdatedField: { field: Field, value: Schema.String },
+  FoundRemember: { remember: Schema.Boolean },
+  ToggledRemember: { remember: Schema.Boolean },
   ClickedSwitch: {},
   Submitted: {},
   SucceededSignUp: { scope: Access.Scope },
@@ -140,6 +143,7 @@ const AcceptInviteScreenNoDeps = Html.component({
     code: Schema.NullOr(Schema.String),
     existing: Schema.Boolean,
     account: NewAccount,
+    remember: Schema.Boolean,
     tried: Schema.Boolean,
     pending: Schema.Boolean,
     problem: Schema.NullOr(Problem),
@@ -159,6 +163,7 @@ const AcceptInviteScreenNoDeps = Html.component({
     code: null,
     existing: false,
     account: EMPTY,
+    remember: true,
     tried: false,
     pending: false,
     problem: null,
@@ -172,6 +177,9 @@ const AcceptInviteScreenNoDeps = Html.component({
       $.model.pending
         ? $.model
         : $.evolve({ account: (account) => ({ ...account, [field]: value }), problem: null }),
+    FoundRemember: ($, { remember }) => $.evolve({ remember }),
+    ToggledRemember: ($, { remember }) =>
+      $.evolve({ remember }).run(keepRemember(remember).pipe(Command.asNoop)),
     ClickedSwitch: ($) =>
       $.model.pending
         ? $.model
@@ -182,7 +190,7 @@ const AcceptInviteScreenNoDeps = Html.component({
             problem: null,
           }),
     Submitted: ($) => {
-      const { code, account, existing, pending } = $.model;
+      const { code, account, existing, remember, pending } = $.model;
       if (pending || code === null || Str.isEmpty(code)) return $.model;
       const onFailure = (error: unknown) => Message.Failed({ problem: problemOf(error) });
       const sending = $.evolve({ pending: true, problem: null });
@@ -200,7 +208,7 @@ const AcceptInviteScreenNoDeps = Html.component({
         return Str.isEmpty(username) || Str.isEmpty(account.password)
           ? $.model
           : sending.run(
-              SignIn.make({ payload: { username, password: account.password } }).pipe(
+              SignIn.make({ payload: { username, password: account.password, remember } }).pipe(
                 Command.match({ onSuccess: () => Message.SucceededSignIn(), onFailure }),
               ),
             );
@@ -221,6 +229,7 @@ const AcceptInviteScreenNoDeps = Html.component({
           payload: {
             username: $.model.account.username.trim(),
             password: $.model.account.password,
+            remember: $.model.remember,
           },
         }).pipe(
           Command.match({
@@ -240,10 +249,13 @@ const AcceptInviteScreenNoDeps = Html.component({
       return code === null ? $.model : $.run(PreviewAgain.make({ code }).pipe(Command.asNoop));
     },
   },
-  subscriptions: () => [queryStream((query) => Message.LearnedQuery({ query }))],
+  subscriptions: () => [
+    queryStream((query) => Message.LearnedQuery({ query })),
+    followRemember((remember) => Message.FoundRemember({ remember })),
+  ],
   head: () => [Head.title("You are invited - alloco")],
   view: (h, model) => {
-    const { code, existing, account, tried, pending, problem } = model;
+    const { code, existing, account, remember, tried, pending, problem } = model;
     const { signedIn } = h.props;
     const errors = errorsOf(account);
     const shown = (error: string | null) => (tried ? error : null);
@@ -314,6 +326,11 @@ const AcceptInviteScreenNoDeps = Html.component({
                 Updated: ({ value }) => Message.UpdatedField({ field: "confirm", value }),
               },
             }),
+        RememberMe(h, {
+          checked: remember,
+          disabled: pending,
+          onToggle: (next) => Message.ToggledRemember({ remember: next }),
+        }),
         failed,
         Button(h, {
           variant: "brand",
