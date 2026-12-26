@@ -6,6 +6,8 @@
 import { Ids } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as ImageReference from "@alloco/core/images/ImageReference.ts";
+import * as Lease from "@alloco/core/locks/Lease.ts";
+import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import * as ByHand from "@alloco/runtime/engine/ByHand.ts";
 import { canonicalJson } from "@alloco/runtime/engine/CanonicalJson.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
@@ -15,8 +17,10 @@ import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { holdingOf } from "@alloco/runtime/engine/UnitContainer.ts";
 import type { HostFsError, SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -25,9 +29,12 @@ import * as Schema from "effect/Schema";
 import * as BuildRows from "#builds/BuildRows.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Registries } from "#catalog/Registries.ts";
+import * as UnitConfig from "#catalog/UnitConfig.ts";
 import type { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import type * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
+import { unitChanged } from "#storage/UnitConfigAccess.ts";
+import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import type { StoreFailure } from "#store/StoreErrors.ts";
@@ -107,8 +114,11 @@ interface Shape {
     ImageUser.AppUser,
     EngineFailure | StoreFailure | StepDefinitions.RunWorkerFailure | StepFailed | StepRefused
   >;
-  /** Applies the unit's saved resource limits to its running container in place. */
-  readonly applyLimits: (unitId: Ids.UnitId) => Effect.Effect<void, EngineFailure | StoreFailure>;
+  /**
+   * Applies the unit's saved resource limits to its running container in place and records them as
+   * applied, one caller at a time: each reads the limits saved by then, so none puts older ones back.
+   */
+  readonly applyLimits: (unitId: Ids.UnitId) => Effect.Effect<void, EngineFailure | CommitFailure>;
   /** Removes all containers labeled for the unit (once stopped) and then its managed-file bind sources; safe to retry. */
   readonly discard: (
     unitId: Ids.UnitId,
@@ -122,6 +132,8 @@ export class UnitContainers extends Context.Service<UnitContainers, Shape>()(
 const make = Effect.gen(function* () {
   const engine = yield* Engine;
   const readDb = yield* ReadDb;
+  const commits = yield* CommitCoordinator;
+  const applying = Lease.keyed(LockOrder.Locks.unitLimits);
   const managed = yield* ManagedFiles;
   const registries = yield* Registries;
   const { runtimeOf } = yield* VolumeMounters.make;
@@ -176,12 +188,32 @@ const make = Effect.gen(function* () {
 
   const applyLimits: Shape["applyLimits"] = Effect.fn("UnitContainers.applyLimits")(
     function* (unitId) {
-      const runtime = yield* runtimeOf(unitId);
-      if (runtime.state === "stopped" || runtime.container === null) return;
       const row = yield* readDb.read(ReconcileRows.readUnit(unitId));
       if (Option.isNone(row)) return;
-      yield* engine.updateContainer(runtime.container, ContainerSpec.liveLimits(row.value.limits));
+      const { facts, limits } = row.value;
+      const runtime = yield* runtimeOf(unitId);
+      if (runtime.state !== "stopped" && runtime.container !== null) {
+        yield* engine.updateContainer(runtime.container, ContainerSpec.liveLimits(limits));
+      }
+      yield* commits.commit(
+        Effect.gen(function* () {
+          const now = yield* ReconcileRows.readUnit(unitId);
+          const still = Option.exists(
+            now,
+            (found) =>
+              found.facts.appliedContainerId === facts.appliedContainerId &&
+              Equal.equals(found.limits, limits),
+          );
+          if (!still) return { result: undefined };
+          // Limits that had failed to apply now have: the server's page stops saying otherwise.
+          const behind = yield* UnitConfig.limitsBehind(unitId);
+          yield* UnitConfig.recordAppliedLimits(unitId);
+          const at = yield* Clock.currentTimeMillis;
+          return { result: undefined, events: behind ? [unitChanged(unitId, at)] : [] };
+        }),
+      );
     },
+    (effect, unitId) => applying.withKey(unitId, effect),
   );
 
   const discard: Shape["discard"] = Effect.fn("UnitContainers.discard")(function* (unitId) {

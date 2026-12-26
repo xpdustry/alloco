@@ -20,12 +20,13 @@ import type { ReadFailure, RunFailure } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { OperationUnitHold } from "#ops/Holds.ts";
 import { OperationBusy } from "#ops/OperationErrors.ts";
+import type { Usage } from "#storage/VolumeService.ts";
 import { Conflict, type NotFound, type StoreFailure } from "#store/StoreErrors.ts";
 
 import { type Strays, makeAdoption } from "./reconciler/Adoption.ts";
 import { makeUnitContainers } from "./reconciler/ContainerInspection.ts";
 import { makeEngineWatch } from "./reconciler/EngineEvents.ts";
-import { type OverCap, makeOperationPower } from "./reconciler/OperationPower.ts";
+import { makeOperationPower } from "./reconciler/OperationPower.ts";
 import { makePowerActions } from "./reconciler/PowerActions.ts";
 import { makePowerIntents } from "./reconciler/PowerIntents.ts";
 import { makeReadinessChecks } from "./reconciler/ReadinessChecks.ts";
@@ -121,10 +122,14 @@ interface Shape {
     unitId: Ids.UnitId,
   ) => Effect.Effect<void, Conflict | EngineFailure | StoreFailure>;
   readonly retired: (unitId: Ids.UnitId) => Effect.Effect<void>;
-  /** Stops a unit over its soft disk limit with that reason, leaving it wanted running. */
+  /**
+   * Stops a unit over its soft disk limit with that reason, leaving it wanted running. Does nothing
+   * once the `measured` run has ended or no volume is over the cap it has now.
+   */
   readonly stopForDiskLimit: (
     unitId: Ids.UnitId,
-    overCap: ReadonlyArray<OverCap>,
+    runId: Ids.RunId,
+    measured: ReadonlyArray<Usage>,
   ) => Effect.Effect<void, StartFailure | OperationBusy>;
   /** A sample of the run's cgroup `oom_kill` count. */
   readonly oomSample: (sample: {

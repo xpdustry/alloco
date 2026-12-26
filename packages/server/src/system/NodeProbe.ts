@@ -141,7 +141,7 @@ interface Found {
   readonly seccompGuard: SeccompGuardVerdict;
   readonly quotaVerdict: Option.Option<boolean>;
   readonly serving: boolean;
-  readonly foreignGateways: ReadonlyArray<ForeignGateway>;
+  readonly foreignGateways: ReadonlyArray<ForeignGateway> | null;
   readonly overlay: OverlayStatus;
   readonly pool: AddressPool.Pool;
   readonly projectSubnets: ReadonlyArray<string>;

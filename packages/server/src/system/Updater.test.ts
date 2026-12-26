@@ -1,3 +1,4 @@
+import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
@@ -424,6 +425,33 @@ describe("Updater", () => {
       node.script.crashLoop = true;
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(record.failure ?? "", "restarted 2 time(s)");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("keeps checking a starting candidate when its shim misses one inspection", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const containers = yield* SelfContainers;
+      node.script.newNode = "no-engine";
+      const slow = SelfContainers.of({
+        ...containers,
+        inspect: (id) =>
+          Effect.flatMap(containers.inspect(id), (found) => {
+            if (
+              node.script.newNode === "no-engine" &&
+              Option.exists(
+                found,
+                (node) => node.env["ALLOCO_UPDATE_ID"] === UPDATE_ID && node.running,
+              )
+            ) {
+              node.script.newNode = "ready";
+              return EngineOffline.make({ operation: "inspect", cause: "slow shim" });
+            }
+            return Effect.succeed(found);
+          }),
+      });
+      yield* finishes(runOnce().pipe(Effect.provideService(SelfContainers, slow)), "done");
+      assert.strictEqual(node.script.newNode, "ready");
     }).pipe(Effect.provide(world)),
   );
 

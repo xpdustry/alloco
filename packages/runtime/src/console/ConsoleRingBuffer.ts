@@ -118,8 +118,13 @@ export interface Ring {
   readonly lastSeq: (unitId: string) => Effect.Effect<number>;
   /** Drops expired or over-quota segments. */
   readonly prune: (unitId: string) => Effect.Effect<void, ConsoleRingError>;
-  /** Prunes rings where `keep(unitId)` is true and deletes all other unit ring directories on disk. */
-  readonly sweep: (keep: (unitId: string) => boolean) => Effect.Effect<Swept, ConsoleRingError>;
+  /**
+   * Prunes the rings of the units `live` answers and deletes every other one. It asks `live` only
+   * after listing them, so a unit made meanwhile keeps its ring.
+   */
+  readonly sweep: <E, R>(
+    live: Effect.Effect<ReadonlySet<string>, E, R>,
+  ) => Effect.Effect<Swept, ConsoleRingError | E, R>;
 }
 
 export interface Swept {
@@ -538,16 +543,17 @@ export const make = Effect.fn("ConsoleRing.make")(function* (options: RingOption
       }),
     );
 
-  const sweep: Ring["sweep"] = Effect.fnUntraced(function* (keep) {
+  const sweep: Ring["sweep"] = Effect.fnUntraced(function* (live) {
     const exists = yield* fs.exists(options.dir).pipe(Effect.mapError(failure("console", "prune")));
     if (!exists) return { pruned: 0, removed: 0 };
     const names = yield* fs
       .readDirectory(options.dir)
       .pipe(Effect.mapError(failure("console", "prune")));
+    const keep = yield* live;
     let pruned = 0;
     let removed = 0;
     for (const unitId of Arr.filter(names, (name) => UNIT_DIR.test(name))) {
-      if (keep(unitId)) {
+      if (keep.has(unitId)) {
         yield* prune(unitId);
         pruned += 1;
       } else {

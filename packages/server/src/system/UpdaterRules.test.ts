@@ -3,13 +3,16 @@
  * settings only while each copy is still the bytes it recorded, no candidate starts beside an old
  * node that outlived its stop, and only the previous build answering ends a rollback.
  */
+import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import { drive, liveUntil, layer as world, POLL, TARGET, UpdateWorld } from "./TestUpdater.ts";
@@ -94,6 +97,40 @@ describe("Updater rules", () => {
           ["rolling_back", database, settings],
         );
       }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("retries removing both nodes when each shim misses one stop and one look", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const containers = yield* SelfContainers;
+      const missed = new Set<string>();
+      const missOnce = <A, E, R>(what: string, call: Effect.Effect<A, E, R>) =>
+        Effect.suspend((): Effect.Effect<A, E | EngineOffline, R> => {
+          if (missed.has(what)) return call;
+          missed.add(what);
+          return Effect.andThen(
+            Queue.offer(node.answered, { url: what, pending: new Set() }),
+            EngineOffline.make({ operation: what, cause: "slow shim" }),
+          );
+        });
+      let isRollingBack = false;
+      const slow = SelfContainers.of({
+        ...containers,
+        stop: (id, options) => missOnce(`stop ${id}`, containers.stop(id, options)),
+        inspect: (ref) =>
+          isRollingBack ? missOnce("look", containers.inspect(ref)) : containers.inspect(ref),
+      });
+      node.script.newNode = "other-build";
+      node.script.dieAfterRecording = (record) => record.stage === "rolling_back";
+      yield* runOnce(TARGET).pipe(Effect.provideService(SelfContainers, slow));
+      node.script.dieAfterRecording = undefined;
+      isRollingBack = true;
+      const exit = yield* runOnce(undefined).pipe(Effect.provideService(SelfContainers, slow));
+      assert.isTrue(Exit.isSuccess(exit), String(exit));
+      assert.deepStrictEqual([...missed], ["stop old-1", "look", "stop new-1"]);
+      const stage = yield* stageOf(node.dataDir);
+      assert.strictEqual(stage, "rolled_back");
+    }).pipe(Effect.provide(world)),
   );
 
   it.effect("starts no candidate while the old node still runs after its stop", () =>

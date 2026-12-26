@@ -295,9 +295,14 @@ const begin = Effect.fn("Updater.begin")(function* (
   return record;
 });
 
+const LOOK_TRIES = 5;
+
+/** Asks containerd again for a while: that it does not answer says nothing about the container. */
 const atName = Effect.fn("Updater.atName")(function* (run: Run) {
   const containers = yield* SelfContainers;
-  return yield* containers.inspect(run.settings.name);
+  return yield* containers
+    .inspect(run.settings.name)
+    .pipe(Bounded.retry({ times: LOOK_TRIES, schedule: Schedule.spaced(run.timing.pollEvery) }));
 });
 
 const isMadeBy = (run: Run, record: Record, role: UpdateRecord.Role) => {
@@ -389,7 +394,8 @@ const exited = Effect.fn("Updater.exited")(function* (run: Run, role: UpdateReco
   const containers = yield* SelfContainers;
   const found = yield* containers
     .inspect(run.settings.name)
-    .pipe(Effect.orElseSucceed(Option.none));
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (found === undefined) return undefined;
   if (Option.isNone(found)) return "the new container is missing";
   const { running, restarting, restartCount } = found.value;
   if (restartCount > 0 && role === "candidate") {

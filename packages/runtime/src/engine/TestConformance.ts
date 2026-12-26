@@ -320,17 +320,17 @@ const mountOptions = Effect.fnUntraced(function* (id: ContainerId, path: string)
 });
 
 /**
- * Starts 64 sleeps in a subshell, since ash gives up on a fork it cannot make, then counts and
- * kills them with builtins alone: past the pids limit, a `pgrep` or `pkill` could not fork either.
+ * ash exits when it cannot fork. Collect each successful fork's pid in the parent shell so
+ * it can count and kill the children with builtins even at the limit.
  */
-const PAST_PIDS = `(for i in $(seq 64); do sleep 30 & done) 2>/dev/null
-sleep 1
-n=0; pids=
-for f in /proc/[0-9]*/comm; do
-  read -r c < "$f" 2>/dev/null && [ "$c" = sleep ] && n=$((n + 1)) && pids="$pids \${f#/proc/}"
-done
-echo "$n"
-for p in $pids; do kill "\${p%/comm}" 2>/dev/null; done; true`;
+const PAST_PIDS = `set -- $(
+  for i in $(seq 64); do
+    sleep infinity >/dev/null &
+    echo "$!"
+  done 2>/dev/null
+)
+echo "$#"
+kill "$@"`;
 
 /** `0750`: a tmpfs mode no default has. */
 const OWNER_AND_GROUP = {
@@ -1210,8 +1210,14 @@ const runtimeCases: ReadonlyArray<Case> = [
           assert.notStrictEqual(unshare.exitCode, 0, `${what}: a nested user namespace`);
         }
         // Past its pids limit a fork fails inside, and the container lives on.
-        const id = yield* running(made, "pids", { pidsLimit: 32 });
+        // PROGRAM forks on every loop and can itself die at the limit, taking the exec with it.
+        const id = yield* create(made, "pids", {
+          entrypoint: ["sleep", "infinity"],
+          pidsLimit: 32,
+        });
+        yield* engine.startContainer(id);
         const forked = yield* shell(id, PAST_PIDS);
+        assert.strictEqual(forked.exitCode, 0, `forking sleeps: ${forked.stderr}`);
         const sleeps = Str.trim(forked.stdout);
         assert.match(sleeps, /^\d+$/u, `a count of sleeps: ${forked.stdout}${forked.stderr}`);
         assert.isAbove(Number(sleeps), 0, "some forks ran");

@@ -88,12 +88,28 @@ const lostDataDir = Effect.fn("BootGuard.lostDataDir")(function* (
     Effect.orElseSucceed(() => false),
   );
   if (present) return undefined;
-  const backups = yield* BackupManifests.readLocal(systemBackupsDir).pipe(
-    Effect.orElseSucceed((): ReadonlyArray<BackupManifests.Manifest> => []),
+  const missing = `${dataDir} does not contain ${Preflight.DATABASE}`;
+  const { manifests, unreadable } = yield* BackupManifests.readLocal(systemBackupsDir).pipe(
+    Effect.mapError((error) =>
+      BootRefused.make({
+        reason: `${missing}, and alloco cannot tell whether ${systemBackupsDir} has backups from a previous installation: ${error.message}. Make that directory readable, then start alloco again.`,
+      }),
+    ),
   );
-  const [newest] = backups;
-  if (newest === undefined) return undefined;
-  return `${dataDir} does not contain ${Preflight.DATABASE}, but ${systemBackupsDir} has ${backups.length} backup(s) from a previous installation. The data directory is not mounted or is empty, and starting fresh would orphan existing containers and volumes. Mount the data directory at ${dataDir}. Only if it is lost, restore ${Preflight.KEY_FILE} and run \`alloco recover restore-db --backup ${newest.id}\`. To start a brand-new installation instead, move ${systemBackupsDir} aside first.`;
+  const [newest] = manifests;
+  const [damaged] = unreadable;
+  if (newest === undefined && damaged === undefined) return undefined;
+  const found = [
+    ...(newest === undefined ? [] : [`${manifests.length} backup(s)`]),
+    ...(damaged === undefined
+      ? []
+      : [`${unreadable.length} backup manifest(s) it cannot read (${unreadable.join(", ")})`]),
+  ].join(" and ");
+  const restore =
+    newest === undefined
+      ? `make the manifests readable. If they are damaged, move them out of ${systemBackupsDir} and run \`alloco recover restore-db --backup ${systemBackupsDir}/<id>.db\``
+      : `run \`alloco recover restore-db --backup ${newest.id}\``;
+  return `${missing}, but alloco found ${found} from a previous installation in ${systemBackupsDir}. The data directory is not mounted or is empty, and starting fresh would orphan existing containers and volumes. Mount the data directory at ${dataDir}. Only if it is lost, restore ${Preflight.KEY_FILE} and ${restore}. To start a brand-new installation instead, move ${systemBackupsDir} aside first.`;
 });
 
 /** Holds `store.lock` for the layer scope; a boot refusal closes the scope and releases the lock. */

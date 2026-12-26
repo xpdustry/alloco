@@ -101,7 +101,7 @@ export const stopWorkers = (engine: EngineShape, operation: Ids.OperationId) =>
                   // Started between list and remove: kill instead of force-removing before log harvest.
                   Effect.catchTags({ EngineConflict: () => engine.killContainer(container.id) }),
                 )
-              : container.state === "running"
+              : container.state !== "exited"
                 ? engine.killContainer(container.id)
                 : Effect.void;
           return stopped.pipe(

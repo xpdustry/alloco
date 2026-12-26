@@ -212,7 +212,6 @@ const makeSession = Effect.fn("DnsCheck.session")(function* (
   const aliasOf = (resolver: Resolver, name: string) =>
     ask(name, () => resolver.resolveCname(name)).pipe(
       Effect.map(([target]) => (target === undefined ? undefined : canonical(target))),
-      Effect.orElseSucceed(() => undefined),
     );
 
   /** The zone whose nameservers answer for `name`: the closest name at or above it with NS records. */
@@ -322,8 +321,14 @@ const makeSession = Effect.fn("DnsCheck.session")(function* (
         continue;
       }
       const empty = Arr.every(got.success, (records) => records.length === 0);
-      const alias = empty && hops < MAX_CNAME_HOPS ? yield* aliasOf(resolver, name) : undefined;
-      if (alias !== undefined) return yield* lookup(alias, queries, hops + 1);
+      if (empty && hops < MAX_CNAME_HOPS) {
+        const alias = yield* Effect.result(aliasOf(resolver, name));
+        if (Result.isFailure(alias)) {
+          last = `${server.name} failed: ${alias.failure.detail}`;
+          continue;
+        }
+        if (alias.success !== undefined) return yield* lookup(alias.success, queries, hops + 1);
+      }
       const looked: Looked<A> = {
         resolver: {
           kind: "authoritative",

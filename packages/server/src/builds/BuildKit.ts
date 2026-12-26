@@ -296,7 +296,10 @@ const stepWorker = (engine: EngineShape, context: StepDefinitions.StepContext) =
       [Label.kind]: "builder",
     })
     .pipe(
-      Effect.map((containers) => containers.find(({ state }) => state !== "created")?.id),
+      Effect.map(
+        (containers) =>
+          containers.find(({ state }) => state !== "created" && state !== "unknown")?.id,
+      ),
       Effect.tap((found) => (found === undefined ? Effect.sleep(FOLLOW_EVERY) : Effect.void)),
       Effect.withTracerEnabled(false),
       Loops.repeat({

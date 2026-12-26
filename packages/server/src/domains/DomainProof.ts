@@ -187,8 +187,6 @@ const ACTIVE_FRESH_MS = 5 * 60_000;
  * organisation's token whatever came of the last question.
  */
 const RECHECK_MS = 60_000;
-/** Most rivals one check asks Cloudflare about: the rest are asked by the next. */
-const MAX_RIVALS_ASKED = 4;
 
 /** Whether what Cloudflare last said of `rival`'s zone still stands at `now`, without asking again. */
 const stands = (rival: Rival, now: number) =>
@@ -241,11 +239,7 @@ export const hindrance = (facts: Facts) => {
 
 const bySeen = Order.mapInput(Order.Number, (rival: Rival) => rival.seenAt ?? -1);
 
-/**
- * The rivals whose zone Cloudflare is asked about before `facts` decide whether a waiting approved
- * claim goes without its DNS or a proof of its own, even inside a zone its organisation proved: a few of those whose last answer no longer stands, the
- * longest unanswered first, leaving out any asked less than `RECHECK_MS` before `now` (`askedAt`).
- */
+/** All stale rivals, longest unanswered first, except tokens used in the past minute. */
 export const unsettled = (
   facts: Facts,
   now: number,
@@ -256,7 +250,7 @@ export const unsettled = (
     const asked = askedAt.get(rival.id);
     return !stands(rival, now) && (asked === undefined || now - asked >= RECHECK_MS);
   });
-  return Arr.take(Arr.sort(open, bySeen), MAX_RIVALS_ASKED);
+  return Arr.sort(open, bySeen);
 };
 
 /**
