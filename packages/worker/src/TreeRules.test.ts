@@ -13,7 +13,7 @@ import type { Entry } from "./ArchiveChecker.ts";
 import { extract } from "./Extract.ts";
 import { EXTRACT_PREFIX } from "./Leftovers.ts";
 import { Root, walk, Writer } from "./SafeDirectoryTree.ts";
-import { put, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
+import { put, scratch, tarOf, tree } from "./TestTrees.ts";
 import { RESTORE_TOOLS, restore } from "./VolumeArchiveJobs.ts";
 import { Refused, Stopped } from "./WorkerRefusals.ts";
 
@@ -123,19 +123,16 @@ describe("Tree rules", () => {
       const into = `${EXTRACT_PREFIX}someone-else`;
       NodeFS.mkdirSync(NodePath.join(path, into));
       const failed = await failureOf(
-        extract(
-          {
-            volume: path,
-            archive: "a.tar",
-            into: `${into}`,
-            staging: `${EXTRACT_PREFIX}op`,
-            room: null,
-            shared: false,
-            exclude: [],
-            replace: true,
-          },
-          TEST_KEY,
-        ),
+        extract({
+          volume: path,
+          archive: "a.tar",
+          into: `${into}`,
+          staging: `${EXTRACT_PREFIX}op`,
+          room: null,
+          shared: false,
+          exclude: [],
+          replace: true,
+        }),
       );
       assert.instanceOf(failed, Refused);
       assert.deepStrictEqual(tree(NodePath.join(path, into)), {});

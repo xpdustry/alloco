@@ -11,9 +11,9 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { compress } from "./Compress.ts";
 import { extract } from "./Extract.ts";
-import { put, scratch, TEST_KEY } from "./TestTrees.ts";
+import { put, scratch } from "./TestTrees.ts";
 import { COMPRESS_FORMATS } from "./WorkerJobs.ts";
-import { EXIT_FAILED, JOURNAL_KEY_ENV, RESULT_PREFIX } from "./WorkerProtocol.ts";
+import { EXIT_FAILED, RESULT_PREFIX } from "./WorkerProtocol.ts";
 
 const STOPPED = `${RESULT_PREFIX}{"status":"stopped"}`;
 
@@ -65,36 +65,30 @@ const serverTree = (root: string) => {
 };
 
 const extractInto = (volume: string, archive: string, into: string) =>
-  extract(
-    {
-      exclude: [],
-      replace: true,
-      volume,
-      archive,
-      into,
-      staging: ".alloco-extract-op",
-      room: null,
-      shared: false,
-    },
-    TEST_KEY,
-  );
+  extract({
+    exclude: [],
+    replace: true,
+    volume,
+    archive,
+    into,
+    staging: ".alloco-extract-op",
+    room: null,
+    shared: false,
+  });
 
 describe("Compress then Extract", () => {
   it.each(COMPRESS_FORMATS)("lands again everything it packs as %s", async (format) => {
     const root = NodePath.join(scratch(), "v");
     serverTree(root);
-    await compress(
-      {
-        exclude: [],
-        replace: true,
-        volume: root,
-        sources: ["srv"],
-        archive: `srv.${format}`,
-        format,
-        maxBytes: null,
-      },
-      TEST_KEY,
-    );
+    await compress({
+      exclude: [],
+      replace: true,
+      volume: root,
+      sources: ["srv"],
+      archive: `srv.${format}`,
+      format,
+      maxBytes: null,
+    });
     NodeFS.mkdirSync(NodePath.join(root, "out"));
     await extractInto(root, `srv.${format}`, "out");
     assert.deepStrictEqual(
@@ -107,18 +101,15 @@ describe("Compress then Extract", () => {
     const root = NodePath.join(scratch(), "v");
     put(root, "srv/a", "same");
     NodeFS.linkSync(NodePath.join(root, "srv/a"), NodePath.join(root, "srv/b"));
-    await compress(
-      {
-        exclude: [],
-        replace: true,
-        volume: root,
-        sources: ["srv"],
-        archive: "s.tar.zst",
-        format: "tar.zst",
-        maxBytes: null,
-      },
-      TEST_KEY,
-    );
+    await compress({
+      exclude: [],
+      replace: true,
+      volume: root,
+      sources: ["srv"],
+      archive: "s.tar.zst",
+      format: "tar.zst",
+      maxBytes: null,
+    });
     NodeFS.mkdirSync(NodePath.join(root, "out"));
     await extractInto(root, "s.tar.zst", "out");
     const [a, b] = ["a", "b"].map((name) => NodeFS.statSync(NodePath.join(root, "out/srv", name)));
@@ -131,18 +122,15 @@ describe("Compress then Extract", () => {
     put(root, "map2/level.dat", "map2");
     put(root, "map.bak", "backup");
     for (const format of COMPRESS_FORMATS) {
-      await compress(
-        {
-          exclude: [],
-          replace: true,
-          volume: root,
-          sources: ["map"],
-          archive: `m.${format}`,
-          format,
-          maxBytes: null,
-        },
-        TEST_KEY,
-      );
+      await compress({
+        exclude: [],
+        replace: true,
+        volume: root,
+        sources: ["map"],
+        archive: `m.${format}`,
+        format,
+        maxBytes: null,
+      });
       const out = NodePath.join(root, `out-${format}`);
       NodeFS.mkdirSync(out);
       await extractInto(root, `m.${format}`, `out-${format}`);
@@ -176,10 +164,7 @@ describe("Compress then Extract", () => {
     put(root, "plugins/Foo\\config.yml", "written by a buggy plugin");
     put(root, "restore/plugins/Foo/config.yml", "the owner's real config");
     const job = { volume: root, sources: ["plugins"], maxBytes: null } as const;
-    await compress(
-      { exclude: [], replace: true, ...job, archive: "p.zip", format: "zip" },
-      TEST_KEY,
-    ).then(
+    await compress({ exclude: [], replace: true, ...job, archive: "p.zip", format: "zip" }).then(
       () => assert.fail("a zip would land it as plugins/Foo/config.yml"),
       (error: unknown) =>
         assert.include(
@@ -188,10 +173,7 @@ describe("Compress then Extract", () => {
         ),
     );
     assert.isFalse(NodeFS.existsSync(NodePath.join(root, "p.zip")));
-    await compress(
-      { exclude: [], replace: true, ...job, archive: "p.tar.gz", format: "tar.gz" },
-      TEST_KEY,
-    );
+    await compress({ exclude: [], replace: true, ...job, archive: "p.tar.gz", format: "tar.gz" });
     await extractInto(root, "p.tar.gz", "restore");
     const restored = NodePath.join(root, "restore/plugins");
     assert.deepStrictEqual(NodeFS.readdirSync(restored).toSorted(), ["Foo", "Foo\\config.yml"]);
@@ -205,7 +187,7 @@ describe("Compress then Extract", () => {
     const root = NodePath.join(scratch(), "v");
     put(root, "C:/boot.ini", "a folder a server named C:");
     const job = { volume: root, sources: ["C:"], maxBytes: null, replace: true } as const;
-    await compress({ exclude: [], ...job, archive: "c.zip", format: "zip" }, TEST_KEY).then(
+    await compress({ exclude: [], ...job, archive: "c.zip", format: "zip" }).then(
       () => assert.fail("a zip would land it at a drive's root"),
       (error: unknown) =>
         assert.include(String(error), "C:: ZIP treats names like C: as drive paths"),
@@ -230,18 +212,15 @@ describe("Compress then Extract", () => {
       );
       put(root, "srv/left.txt", "not picked");
       const archive = `srv/picked.${format}`;
-      await compress(
-        {
-          exclude: ["srv/plugins/managed.yml"],
-          replace: false,
-          volume: root,
-          sources: ["srv/a.txt", "srv/world", "srv/plugins"],
-          archive,
-          format,
-          maxBytes: null,
-        },
-        TEST_KEY,
-      );
+      await compress({
+        exclude: ["srv/plugins/managed.yml"],
+        replace: false,
+        volume: root,
+        sources: ["srv/a.txt", "srv/world", "srv/plugins"],
+        archive,
+        format,
+        maxBytes: null,
+      });
       NodeFS.mkdirSync(NodePath.join(root, "out"));
       await extractInto(root, archive, "out");
       assert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(root, "out")).toSorted(), [
@@ -260,11 +239,11 @@ describe("Compress then Extract", () => {
 
   /** The worker as its container runs it: a process of its own, saying how it ended. */
   const spawned = (job: object) => {
-    const worker = NodeChildProcess.spawn(
-      process.execPath,
-      [NodePath.join(import.meta.dirname, "Main.ts"), "compress", JSON.stringify(job)],
-      { env: { ...process.env, [JOURNAL_KEY_ENV]: TEST_KEY.toString("hex") } },
-    );
+    const worker = NodeChildProcess.spawn(process.execPath, [
+      NodePath.join(import.meta.dirname, "Main.ts"),
+      "compress",
+      JSON.stringify(job),
+    ]);
     let said = "";
     worker.stderr.on("data", (chunk: Buffer) => (said += chunk.toString()));
     const ended = new Promise<{ code: number | null; said: string }>((resolve) =>
@@ -334,18 +313,15 @@ describe("Compress then Extract", () => {
       put(root, "srv/dir/a", "shared");
       NodeFS.linkSync(NodePath.join(root, "srv/dir/a"), NodePath.join(root, "srv/b"));
       const archive = `srv/x.${format}`;
-      await compress(
-        {
-          exclude: [],
-          replace: false,
-          volume: root,
-          sources: ["srv/dir", "srv/b"],
-          archive,
-          format,
-          maxBytes: null,
-        },
-        TEST_KEY,
-      );
+      await compress({
+        exclude: [],
+        replace: false,
+        volume: root,
+        sources: ["srv/dir", "srv/b"],
+        archive,
+        format,
+        maxBytes: null,
+      });
       NodeFS.mkdirSync(NodePath.join(root, "out"));
       await extractInto(root, archive, "out");
       const stats = ["out/dir/a", "out/b"].map((path) =>
@@ -375,7 +351,6 @@ describe("Compress then Extract", () => {
           format,
           maxBytes: null,
         },
-        TEST_KEY,
         undefined,
         (progress) => told.push(progress),
       );
@@ -410,7 +385,6 @@ describe("Compress then Extract", () => {
           format,
           maxBytes: null,
         },
-        TEST_KEY,
         undefined,
         ({ done }) => {
           if (done === 0 || swapped) return;

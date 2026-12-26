@@ -1064,6 +1064,23 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     ),
   );
 
+  it.effect.each([
+    { replace: true, says: /originals are in a folder named alloco-unrestored-op_\w+ at the top/u },
+    { replace: false, says: /No existing file was replaced/u },
+  ])("says what a killed extraction left (replace: $replace)", ({ replace, says }) =>
+    onNode(({ admin, unit, behaviour }) =>
+      Effect.gen(function* () {
+        const files = yield* TestFiles.settling;
+        yield* Ref.set(behaviour, () => ({ exitCode: 137, logs: "" }));
+        const killed = yield* Effect.flip(
+          files.extractArchive(admin, unit, "/data/pack.zip", "/data", replace),
+        );
+        assert.match(killed.message, says);
+        assert.include(killed.message, "may be only partly unpacked");
+      }),
+    ),
+  );
+
   it.effect("runs archive jobs beside the volume's running servers, never pausing them", () =>
     onNode(({ admin, unit, volume, behaviour, beforeWorker }) =>
       Effect.gen(function* () {

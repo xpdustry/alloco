@@ -4208,7 +4208,7 @@
     }
   },
   "file helper (apparmor)": {
-    "specHash": "e8c931a93ae53475ece5530d3ee587f66b50d1a81217918765c25da7ae158e49",
+    "specHash": "818c201fd1648c655f63337e433cb14387e853eadbfc85292c2f674be85a0d87",
     "config": {
       "ociVersion": "1.2.0",
       "process": {
@@ -4224,7 +4224,7 @@
           "compress",
           "{\"archive\":\"world.zip\",\"exclude\":[],\"format\":\"zip\",\"maxBytes\":null,\"replace\":false,\"sources\":[\"world\"],\"volume\":\"/v\"}"
         ],
-        "env": ["PATH=/image/bin", "HOSTNAME=0123456789ab", "ALLOCO_JOURNAL_KEY=00ff"],
+        "env": ["PATH=/image/bin", "HOSTNAME=0123456789ab", "TOKEN=00ff"],
         "cwd": "/",
         "capabilities": {
           "bounding": [],

@@ -40,20 +40,20 @@ const verdictOf = (name: string, error: unknown): unknown => {
   }
 };
 
-const inVolume = <A>(job: RenameJob | RemoveJob, key: Buffer, use: (root: Root) => A): A => {
+const inVolume = <A>(job: RenameJob | RemoveJob, use: (root: Root) => A): A => {
   const root = Root.open(job.volume);
   try {
-    sweep(root, { key, keep: job.exclude });
+    sweep(root, job.exclude);
     return use(root);
   } finally {
     root.close();
   }
 };
 
-export const rename = (job: RenameJob, key: Buffer) => {
+export const rename = (job: RenameJob) => {
   const from = entryPath(job.from, "source");
   const to = entryPath(job.to, "target");
-  return inVolume(job, key, (root) => {
+  return inVolume(job, (root) => {
     try {
       root.rename(from, to, RENAME_NOREPLACE);
     } catch (error) {
@@ -63,9 +63,9 @@ export const rename = (job: RenameJob, key: Buffer) => {
   });
 };
 
-export const remove = (job: RemoveJob, key: Buffer) => {
+export const remove = (job: RemoveJob) => {
   const path = entryPath(job.path, "path");
-  return inVolume(job, key, (root) => {
+  return inVolume(job, (root) => {
     try {
       root.removeAll(path);
     } catch (error) {

@@ -3,7 +3,6 @@ import {
   EXIT_DISK_FULL,
   EXIT_REFUSED,
   Footprint,
-  JOURNAL_KEY_ENV,
   PROGRESS_PREFIX,
   RESULT_PREFIX,
   WorkerResult,
@@ -21,7 +20,7 @@ export const isWorker = (entrypoint: ReadonlyArray<string> | null | undefined) =
   entrypoint?.length === WORKER_ENTRYPOINT.length &&
   WORKER_ENTRYPOINT.every((part, index) => entrypoint[index] === part);
 
-export { EXIT_DISK_FULL, EXIT_REFUSED, Footprint, JOURNAL_KEY_ENV, PROGRESS_PREFIX, RESULT_PREFIX };
+export { EXIT_DISK_FULL, EXIT_REFUSED, Footprint, PROGRESS_PREFIX, RESULT_PREFIX };
 
 const GiB = 1024 * 1024 * 1024;
 

@@ -166,7 +166,7 @@ describe("Check", () => {
     const reserved = { ...base, reserved: isReserved };
     for (const name of [
       ".alloco-extract-op/x",
-      ".alloco-extract-op.journal",
+      ".alloco-merge-op",
       ".alloco-pack-1.tmp",
       ".alloco-flat-1",
       ".alloco-notes",

@@ -11,7 +11,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { compress } from "./Compress.ts";
 import { extract, mergeInto } from "./Extract.ts";
 import { Root } from "./SafeDirectoryTree.ts";
-import { put, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
+import { put, scratch, tarOf, tree } from "./TestTrees.ts";
 import { Exists } from "./WorkerRefusals.ts";
 
 const STAGING = ".alloco-extract-op";
@@ -49,13 +49,13 @@ describe("an archive job not asked to replace", () => {
       ),
     );
     const before = tree(root);
-    const error = await failureOf(extract(extractJob(root, false), TEST_KEY));
+    const error = await failureOf(extract(extractJob(root, false)));
     assert.instanceOf(error, Exists);
     assert.strictEqual(error instanceof Exists ? error.entries : undefined, 2);
     assert.include(String(error), "2 entries of the archive already exist in out");
     assert.deepStrictEqual(tree(root), before);
 
-    await extract(extractJob(root, true), TEST_KEY);
+    await extract(extractJob(root, true));
     assert.strictEqual(tree(root)["out/f"], "mine");
   });
 
@@ -63,7 +63,7 @@ describe("an archive job not asked to replace", () => {
     const root = NodePath.join(scratch(), "v");
     put(root, "out/pre/x", "theirs");
     put(root, "a.tar", await tarOf({ name: "pre/new", content: "mine" }));
-    await extract(extractJob(root, false), TEST_KEY);
+    await extract(extractJob(root, false));
     const out = tree(NodePath.join(root, "out"));
     assert.deepStrictEqual([out["pre/x"], out["pre/new"]], ["theirs", "mine"]);
   });
@@ -79,7 +79,6 @@ describe("an archive job not asked to replace", () => {
     try {
       const stopped = mergeInto(pinned, STAGING, "out", {
         replace: false,
-        key: TEST_KEY,
         rename: (from, to, flags) => {
           call += 1;
           // Another process writes `zz-late` once the first entry moved in.
@@ -99,18 +98,15 @@ describe("an archive job not asked to replace", () => {
     const root = NodePath.join(scratch(), "v");
     put(root, "src/a", "data");
     const packing = failureOf(
-      compress(
-        {
-          volume: root,
-          sources: ["src"],
-          archive: "src.tar",
-          format: "tar",
-          maxBytes: null,
-          exclude: [],
-          replace: false,
-        },
-        TEST_KEY,
-      ),
+      compress({
+        volume: root,
+        sources: ["src"],
+        archive: "src.tar",
+        format: "tar",
+        maxBytes: null,
+        exclude: [],
+        replace: false,
+      }),
     );
     // The job checked the name and started packing; someone writes it meanwhile.
     put(root, "src.tar", "theirs");

@@ -12,17 +12,16 @@ import { Host } from "@alloco/runtime/host/Host.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as AllocoWorker from "@alloco/runtime/worker/AllocoWorker.ts";
 import { archiveDeadlineMs } from "@alloco/runtime/worker/WorkerSpecs.ts";
+import { EXTRACT_PREFIX, UNRESTORED_PREFIX } from "@alloco/worker/Leftovers.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
-import { StepRefused } from "#ops/OperationErrors.ts";
+import { StepFailed, StepRefused } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
-import { KeyRing } from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
 import * as QuietVolume from "../QuietVolume.ts";
@@ -223,8 +222,6 @@ export const compressionOutcomeOf = (
 
 type Contained = Omit<HelperInput, "helper" | "shown"> & {
   readonly command: ReadonlyArray<string>;
-  /** Hex-encoded HMAC key for merge journals; see `AllocoWorker.JOURNAL_KEY_ENV`. */
-  readonly key: string;
   readonly limits?: typeof AllocoWorker.ARCHIVE_LIMITS;
   readonly deadlineMs?: number;
   /** Whether what the worker said while its deadline stopped it still counts. */
@@ -241,9 +238,6 @@ const runContained = (context: StepDefinitions.StepContext, spec: Contained) =>
       image: spec.image,
       entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
       command: spec.command,
-      env: {
-        [AllocoWorker.JOURNAL_KEY_ENV]: { secret: Redacted.make(spec.key), version: "1" },
-      },
       user: { uid: spec.uid, gid: spec.gid },
       groupAdd: spec.groupAdd.length === 0 ? undefined : spec.groupAdd,
       mounts: [{ type: "volume", name: spec.engineVolume, target: "/v", readOnly: false }],
@@ -266,6 +260,12 @@ const runContained = (context: StepDefinitions.StepContext, spec: Contained) =>
           }),
       }),
     );
+
+/** What an extraction whose worker was killed leaves, for the person who reads why it failed. */
+const interruptedExtract = (operationId: Ids.OperationId, replaces: boolean) =>
+  replaces
+    ? `The folder may be only partly unpacked. If files were being replaced, their originals are in a folder named ${UNRESTORED_PREFIX}${operationId} at the top of the volume. It appears there with the next file change on the volume, and can also hold new files that were not moved yet. Move back what you need, then extract the archive again.`
+    : "The folder may be only partly unpacked. No existing file was replaced. Extract the archive again, with replace on.";
 
 const workerJobOf = (
   input: ArchiveInput,
@@ -304,8 +304,6 @@ const helperJobOf = (helper: HelperInput["helper"], managed: ReadonlyArray<strin
       })
     : AllocoWorker.commandOf("remove", { volume: "/v", path: helper.path, exclude: managed });
 
-const JOURNAL_KEY_DOMAIN = "merge-journal";
-
 /** Ends the operation `failed` with the problem a client acts on (replace, chmod, free space). */
 const refuse = (refusal: FilesRefusal | undefined) =>
   refusal === undefined
@@ -324,7 +322,6 @@ export const steps = Effect.gen(function* () {
   const compressions = yield* Compressions;
   const host = yield* Host;
   const readDb = yield* ReadDb;
-  const keyRing = yield* KeyRing;
   const engine = yield* Engine;
 
   /**
@@ -357,14 +354,12 @@ export const steps = Effect.gen(function* () {
     return yield* Effect.tap(work, () => check);
   });
 
-  const sweepOf = Effect.fn("Files.sweepOf")(function* (volume: Ids.VolumeId) {
-    // Read under the job's locks so no unit start can render a new managed file concurrently.
-    const managed = yield* readDb.read(Managed.managedIn(volume));
-    return {
-      managed: Arr.map(managed, (path) => path.relPath),
-      key: yield* keyRing.hmac(JOURNAL_KEY_DOMAIN, volume),
-    };
-  });
+  /** Read under the job's locks so no unit start can render a new managed file concurrently. */
+  const managedPaths = (volume: Ids.VolumeId) =>
+    Effect.map(
+      readDb.read(Managed.managedIn(volume)),
+      Arr.map((path) => path.relPath),
+    );
 
   const archive = Effect.fn("Files.archive")(function* (
     context: StepDefinitions.StepContext,
@@ -420,8 +415,8 @@ export const steps = Effect.gen(function* () {
             : (yield* replacedFileAt(host, input.directory, input.archive.archive).pipe(
                 Effect.catchTags({ SymlinkRefused: () => Effect.succeed({ bytes: 0 }) }),
               )).bytes;
-        const { managed, key } = yield* sweepOf(input.volumeId);
-        const staging = `.alloco-extract-${context.operationId}`;
+        const managed = yield* managedPaths(input.volumeId);
+        const staging = `${EXTRACT_PREFIX}${context.operationId}`;
         const command = workerJobOf(input, staging, room, managed);
         if (Arr.some(command, (part) => Buffer.byteLength(part) > MAX_ARGUMENT_BYTES)) {
           return {
@@ -429,17 +424,32 @@ export const steps = Effect.gen(function* () {
             detail: "the job names too many items and managed files to start",
           } as const;
         }
+        const interrupted =
+          input.archive.job === "extract"
+            ? ` ${interruptedExtract(context.operationId, input.archive.replace)}`
+            : "";
         const exited = yield* runContained(context, {
           ...input,
-          key,
           command,
           limits: AllocoWorker.ARCHIVE_LIMITS,
           deadlineMs: archiveDeadlineMs(handles),
           heardLate: input.archive.job === "compress",
-        });
+        }).pipe(
+          Effect.catchTags({
+            WorkerVanished: (gone) =>
+              Effect.fail(StepFailed.make({ reason: `${gone.message}.${interrupted}` })),
+          }),
+        );
         const outcomeOf =
           input.archive.job === "compress" ? compressionOutcomeOf : archiveOutcomeOf;
         const said = Option.getOrUndefined(AllocoWorker.resultOf(exited.output));
+        if (said === undefined && input.archive.job === "extract") {
+          return {
+            outcome: "failed",
+            exitCode: exited.exitCode,
+            output: `${sanitizeWorkerOutput(exited.output)}.${interrupted}`,
+          } as const;
+        }
         if (said?.status === "disk_full" && !hasFootprint(said.footprint)) {
           yield* host.invalidateDiskUsageCache(input.directory);
           const current = yield* volumes.measureUsage(input.volumeId);
@@ -463,10 +473,9 @@ export const steps = Effect.gen(function* () {
               beside(
                 context,
                 targetOf(input),
-                Effect.flatMap(sweepOf(input.volumeId), ({ managed, key }) =>
+                Effect.flatMap(managedPaths(input.volumeId), (managed) =>
                   runContained(context, {
                     ...input,
-                    key,
                     command: helperJobOf(input.helper, managed),
                   }),
                 ),
