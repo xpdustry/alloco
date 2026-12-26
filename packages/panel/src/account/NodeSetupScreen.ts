@@ -10,9 +10,11 @@ import { paths } from "../navigation/routes.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
+import { FoldPanel } from "../ui/Fold.ts";
 import { FormField } from "../ui/FormField.ts";
 import { Pills } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
+import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { Link } from "../ui/Link.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { Toaster } from "../ui/toasts.ts";
@@ -262,6 +264,7 @@ export const NodeSetupScreenNoDeps = Html.component({
             Pills(h, {
               key: "budget",
               label: "Budget",
+              reveals: true,
               value: unlimited ? "unlimited" : "limited",
               items: [
                 { value: "unlimited", label: "Unlimited resources" },
@@ -277,14 +280,22 @@ export const NodeSetupScreenNoDeps = Html.component({
                   ? "Only individual server limits apply."
                   : "Limit total CPU, memory and disk.",
               ),
-          ),
-        unlimited
-          ? null
-          : BudgetFields(h, {
+            FoldPanel(h, {
               key: "limits",
-              props: { draft: budget, disabled: pending },
-              onEmit: { Changed: ({ draft: next }) => Message.ChangedBudget({ draft: next }) },
+              open: !unlimited,
+              children: [
+                h.div.class("pt-2").children(
+                  BudgetFields(h, {
+                    key: "limits",
+                    props: { draft: budget, disabled: pending },
+                    onEmit: {
+                      Changed: ({ draft: next }) => Message.ChangedBudget({ draft: next }),
+                    },
+                  }),
+                ),
+              ],
             }),
+          ),
       ],
     } as const;
     return Toaster(h, [
@@ -297,6 +308,7 @@ export const NodeSetupScreenNoDeps = Html.component({
             .class("flex flex-col gap-4")
             .attr("novalidate", "")
             .on("submit", Message.Submitted(), { preventDefault: true })
+            .onMount(FocusFirstInput())
             .children(
               h.div.class("flex flex-col gap-4").children(fields[step]()),
               problem === null ? null : ProblemBanner(h, { error: problem }),

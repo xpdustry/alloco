@@ -11,6 +11,7 @@ import type { DialogParts } from "../ui/Dialog.ts";
 import { exactLabel } from "../ui/exactLabel.ts";
 import { Fold } from "../ui/Fold.ts";
 import { LabelledCheckbox, Pills } from "../ui/FormRows.ts";
+import { Glide } from "../ui/Glide.ts";
 import { ICON_FACE, IconRadio } from "../ui/IconRadio.ts";
 import { Icon } from "../ui/Icons.ts";
 import { RECIPE_GLYPHS, RECIPE_MARKS, RecipeTile } from "../ui/recipeIcons.ts";
@@ -345,7 +346,7 @@ const RemovePart = (h: H, editor: EditorView, label: string) =>
       );
 
 const Fields = <const C extends View.Children<Message>>(h: H, key: string, children: C) =>
-  h.div.key(key).class("flex flex-col gap-4").children(children);
+  Glide(h, { key, content: h.div.class("flex flex-col gap-4"), children });
 
 const Pair = <const C extends View.Children<Message>>(h: H, key: string, children: C) =>
   h.div.key(key).class(GRID).children(children);

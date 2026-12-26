@@ -1,7 +1,7 @@
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
-import { cn } from "../ui/cn.ts";
+import { Glide } from "../ui/Glide.ts";
 
 export const StepHeading = <M, const C extends View.Children<M>>(
   h: Html.H<M>,
@@ -16,7 +16,12 @@ export const StepList = <M, const C extends View.Children<M>>(
   h: Html.H<M>,
   options: { readonly label: string; readonly className?: string; readonly children: C },
 ) =>
-  h.ul
-    .class(cn("divide-y", options.className))
-    .attr("aria-label", options.label)
-    .children(options.children);
+  Glide(h, {
+    // An empty list adds no gap.
+    className: "-mt-3",
+    content: h.ul
+      .class("not-empty:pt-3", options.className ?? "divide-y")
+      .attr("aria-label", options.label),
+    rows: true,
+    children: options.children,
+  });

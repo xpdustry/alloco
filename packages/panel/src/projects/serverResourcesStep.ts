@@ -7,6 +7,7 @@ import { ceilingIn, freeIn } from "../org/resourceBudget.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { Pills } from "../ui/FormRows.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Icon } from "../ui/Icons.ts";
 import type { Problem } from "../ui/problem.ts";
 import { ResourceSlider } from "../ui/ResourceSlider.ts";
@@ -145,40 +146,47 @@ export const ServerResourcesStep = <M>(
     const target = mount.target.trim();
     return h.li
       .key(`mount-${mount.id}`)
-      .class("flex flex-col gap-3 py-4 first:pt-0 last:pb-0")
+      .class("py-4 first:pt-0 last:pb-0")
       .children(
-        h.div.class("flex flex-wrap items-center justify-between gap-2").children(
-          Pills(h, {
-            key: `mode-${mount.id}`,
-            label: "Volume source",
-            value: mount.mode,
-            items: [
-              { value: "create", label: "New volume" },
-              { value: "existing", label: "Use existing" },
-            ],
-            disabled,
-            onPick: (mode) => change(mount.id, { mode: mode === "create" ? "create" : "existing" }),
-          }),
-          Button(h, {
-            variant: "ghost",
-            size: "icon-sm",
-            className: "text-muted-foreground",
-            label: target === "" ? "Remove mount" : `Remove mount at ${target}`,
-            disabled,
-            onPress: options.onRemove(mount.id),
-            children: [Icon(h, "trash")],
-          }).ref(removeRowRef("mounts", mount.id)),
-        ),
-        mount.mode === "create" ? NewVolume(mount) : ExistingVolume(mount),
-        mount.mode === "create" && !mayCreate
-          ? h.p
-              .key("refused")
-              .class("text-xs text-destructive")
-              .attr("role", "alert")
-              .children(
-                `${createVolume.reason ?? "You cannot create volumes in this project."} Use an existing volume instead.`,
-              )
-          : null,
+        Glide(h, {
+          content: h.div.class("flex flex-col gap-3"),
+          children: [
+            h.div.class("flex flex-wrap items-center justify-between gap-2").children(
+              Pills(h, {
+                key: `mode-${mount.id}`,
+                label: "Volume source",
+                reveals: true,
+                value: mount.mode,
+                items: [
+                  { value: "create", label: "New volume" },
+                  { value: "existing", label: "Use existing" },
+                ],
+                disabled,
+                onPick: (mode) =>
+                  change(mount.id, { mode: mode === "create" ? "create" : "existing" }),
+              }),
+              Button(h, {
+                variant: "ghost",
+                size: "icon-sm",
+                className: "text-muted-foreground",
+                label: target === "" ? "Remove mount" : `Remove mount at ${target}`,
+                disabled,
+                onPress: options.onRemove(mount.id),
+                children: [Icon(h, "trash")],
+              }).ref(removeRowRef("mounts", mount.id)),
+            ),
+            mount.mode === "create" ? NewVolume(mount) : ExistingVolume(mount),
+            mount.mode === "create" && !mayCreate
+              ? h.p
+                  .key("refused")
+                  .class("text-xs text-destructive")
+                  .attr("role", "alert")
+                  .children(
+                    `${createVolume.reason ?? "You cannot create volumes in this project."} Use an existing volume instead.`,
+                  )
+              : null,
+          ],
+        }),
       );
   };
 
@@ -208,6 +216,7 @@ export const ServerResourcesStep = <M>(
               size: "sm",
               className: "w-fit",
               disabled: disabled || (!mayCreate && volumes.length === 0),
+              reveals: true,
               onPress: onEdit({
                 mounts: addMount(draft.mounts, mayCreate ? "create" : "existing"),
               }),
@@ -227,9 +236,7 @@ export const ServerResourcesStep = <M>(
                 retry: { onPress: options.onRetry, pending: false },
               }),
             ),
-        draft.mounts.length === 0
-          ? null
-          : StepList(h, { label: "Mounts", children: draft.mounts.map(MountRow) }),
+        StepList(h, { label: "Mounts", children: draft.mounts.map(MountRow) }),
       ),
   );
 };

@@ -12,8 +12,10 @@ import { Button } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
 import { Card } from "../ui/Card.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
+import { FoldPanel } from "../ui/Fold.ts";
 import { plural } from "../ui/format.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
+import { Glide } from "../ui/Glide.ts";
 import { GroupHead } from "../ui/Group.ts";
 import { fileInputRef, HiddenFileInput, openFileInput } from "../ui/HiddenFileInput.ts";
 import { Icon } from "../ui/Icons.ts";
@@ -401,28 +403,17 @@ const formGate = ({ draft, formable }: ReturnType<typeof stateOf>, unshown: bool
   return unshown ? denied("The form cannot show this recipe. Edit it as YAML.") : ALLOWED;
 };
 
-const ToForm = (h: H, gate: Gate) =>
+const ModeToggle = (h: H, yaml: boolean, toForm: Gate) =>
   GatedButton(h, {
-    key: "to-form",
+    key: "mode",
     props: {
-      label: "Form",
+      label: yaml ? "Form" : "YAML",
       labelClass: "@max-sm/group:sr-only",
-      icon: "sliders",
-      gate,
+      icon: yaml ? "sliders" : "code",
+      gate: yaml ? toForm : ALLOWED,
     },
-    onEmit: { Pressed: () => Message.PickedMode({ mode: "form" }) },
+    onEmit: { Pressed: () => Message.PickedMode({ mode: yaml ? "form" : "yaml" }) },
   });
-
-const ToYaml = (h: H) =>
-  h.span
-    .key("to-yaml")
-    .class("contents")
-    .children(
-      Button(h, {
-        onPress: Message.PickedMode({ mode: "yaml" }),
-        children: [Icon(h, "code"), h.span.class("@max-sm/group:sr-only").children("YAML")],
-      }),
-    );
 
 const YamlCard = (
   h: H,
@@ -498,13 +489,15 @@ const EditorHead = (
     ...(yaml ? YAML : FORM),
     about: [
       readOnly ? "Read-only" : Status(h, { created, edited, check, problems: visible.length }),
-      yaml && !readOnly
-        ? h.p("Form edits rewrite the YAML. Only the comment at the top is kept.")
-        : null,
+      FoldPanel(h, {
+        key: "yaml",
+        open: yaml && !readOnly,
+        children: [h.p("Form edits rewrite the YAML. Only the comment at the top is kept.")],
+      }),
     ],
     actions: [
       yaml && created && !readOnly ? OpenRecipeFile(h, unreadable) : null,
-      yaml ? ToForm(h, formGate(state, unshown)) : ToYaml(h),
+      ModeToggle(h, yaml, formGate(state, unshown)),
       edited && !created && !readOnly
         ? Button(h, {
             variant: "ghost",
@@ -893,7 +886,13 @@ export const RecipeEditor = Html.component({
               { state, yaml, unshown, edited, unreadable: model.unreadable },
               props,
             ),
-            shown === null ? YamlCard(h, draft, props, h.id("yaml-problem")) : shown.outline,
+            Glide(h, {
+              className: "flex flex-col phone:grow",
+              content: h.div.class("flex min-w-0 flex-col phone:grow"),
+              children: [
+                shown === null ? YamlCard(h, draft, props, h.id("yaml-problem")) : shown.outline,
+              ],
+            }),
           ),
         shown?.sheet ?? null,
         readOnly ? null : RecipeReview(h, reviewOf(model, props, state, overtaken)),

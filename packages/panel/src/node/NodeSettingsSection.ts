@@ -16,6 +16,7 @@ import { Button } from "../ui/Button.ts";
 import { cores } from "../ui/format.ts";
 import { SelectRow, TextRow, ValueRow, WideRow } from "../ui/FormRows.ts";
 import { Icon } from "../ui/Icons.ts";
+import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
 import { parseAmount } from "../ui/sliderStops.ts";
 import { firstOf } from "../ui/valueRows.ts";
@@ -61,7 +62,7 @@ const HeaderRow = <M>(
   if (headers._tag === "Replace") {
     const label = stored ? "New OTLP headers" : "OTLP headers";
     return WideRow(h, {
-      key: "headers",
+      key: "headers-edited",
       children: [
         h.div.class("flex items-start justify-between gap-3").children(
           h.div
@@ -91,7 +92,7 @@ const HeaderRow = <M>(
           onEmit: { Changed: ({ rows }) => onChange(HeadersDraft.Replace({ rows })) },
         }),
       ],
-    });
+    }).onMount(FocusFirstInput());
   }
   const removing = headers._tag === "Remove";
   return ValueRow(h, {
@@ -114,6 +115,7 @@ const HeaderRow = <M>(
       Button(h, {
         size: "sm",
         disabled,
+        reveals: true,
         onPress: onChange(HeadersDraft.Replace({ rows: [] })),
         children: [stored ? "Replace" : "Add headers"],
       }),

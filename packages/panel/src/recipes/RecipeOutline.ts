@@ -6,6 +6,7 @@ import { Badge } from "../ui/Badge.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { Dialog, type DialogParts } from "../ui/Dialog.ts";
 import { plural } from "../ui/format.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Group } from "../ui/Group.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
 import {
@@ -182,21 +183,25 @@ const Rows = <const C extends View.Children<Message>>(
   lists: ReadonlyArray<string>,
   children: C,
 ) =>
-  h.ul.class("flex flex-col divide-y").children(
-    ...lists
-      .flatMap((list) => editor.problemsUnder([list]).filter(({ path }) => path.length === 1))
-      .map(({ path, message }) =>
-        h.li
-          .key(`problem:${keyOf(path)}:${message}`)
-          .id(recipeFieldId(path))
-          .attr("tabindex", "-1")
-          .class(
-            "bg-destructive/5 px-4 py-2.5 text-sm text-destructive-foreground focus-ring-inset",
-          )
-          .children(message),
-      ),
-    ...children,
-  );
+  Glide(h, {
+    content: h.ul.class("flex flex-col divide-y"),
+    rows: true,
+    children: [
+      ...lists
+        .flatMap((list) => editor.problemsUnder([list]).filter(({ path }) => path.length === 1))
+        .map(({ path, message }) =>
+          h.li
+            .key(`problem:${keyOf(path)}:${message}`)
+            .id(recipeFieldId(path))
+            .attr("tabindex", "-1")
+            .class(
+              "bg-destructive/5 px-4 py-2.5 text-sm text-destructive-foreground focus-ring-inset",
+            )
+            .children(message),
+        ),
+      ...children,
+    ],
+  });
 
 const add = (kind: NewItem) => Message.AddedItem({ kind });
 const open = (sheet: Sheet) => Message.OpenedSheet({ sheet });

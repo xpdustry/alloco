@@ -1,13 +1,14 @@
 import { Backups } from "@alloco/contract";
 import * as Schema from "effect/Schema";
-import { UiSchema } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Command, UiSchema } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { Field, Input } from "effect/ui/kit";
 
 import { Badge } from "../ui/Badge.ts";
 import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
 import { plural } from "../ui/format.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Hint } from "../ui/Hint.ts";
 import { Icon } from "../ui/Icons.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
@@ -28,6 +29,7 @@ import {
 } from "./backupPolicyDraft.ts";
 
 const LadderMessage = UiSchema.TaggedEnum({
+  Added: { tier: Tier, keep: Schema.Int },
   Typed: { tier: Tier, text: Schema.String },
   Removed: { tier: Tier },
   Ignored: {},
@@ -38,6 +40,11 @@ const LadderEvents = UiSchema.TaggedEnum({
   Typed: { tier: Tier, text: Schema.String },
   Removed: { tier: Tier },
 });
+
+const LaneInput = Html.ref("RetentionLane", "input");
+const LadderRef = Html.ref("RetentionLadder", "div");
+const focus = (ref: Parameters<typeof HtmlCommand.Focus.make>[0]["ref"]) =>
+  HtmlCommand.Focus.make({ ref, options: { preventScroll: true } }).pipe(Command.asNoop);
 
 type LadderH = Html.H<LadderMessage>;
 
@@ -195,6 +202,7 @@ const Lane = (
           Input(h, {
             element: field.control(
               h.input
+                .ref(LaneInput.at(tier))
                 .class(cn(INPUT, "h-7 w-16 text-right font-mono tabular-nums desk:text-xs"))
                 .attrs({
                   "data-slot": "input",
@@ -238,63 +246,72 @@ export const RetentionLadder = Html.component({
 }).make({
   init: () => ({}),
   update: {
+    Added: ($, { tier, keep }) =>
+      $.emit(LadderEvents.Typed({ tier, text: `${keep}` })).run(focus(LaneInput.at(tier))),
     Typed: ($, { tier, text }) => $.emit(LadderEvents.Typed({ tier, text })),
-    Removed: ($, { tier }) => $.emit(LadderEvents.Removed({ tier })),
+    Removed: ($, { tier }) => $.emit(LadderEvents.Removed({ tier })).run(focus(LadderRef)),
     Ignored: ($) => $.model,
   },
   view: (h) => {
     const { tiers, typed, disabled } = h.props;
     const lanes = present(tiers);
     const free = TIERS.filter(({ tier }) => typed[tier] === undefined);
-    return h.div.class("flex flex-col gap-3").children(
-      Timeline(h, tiers),
-      Backups.schedules(tiers)
-        ? null
-        : h.p
-            .class("py-1 text-sm text-destructive")
-            .children(
-              "This policy would never run a backup. Add an hourly, daily, weekly or monthly tier.",
-            ),
-      lanes.length === 0
-        ? null
-        : h.ol
-            .class("flex flex-col gap-4 sm:gap-3 pointer-coarse:gap-1")
-            .children(
-              lanes.map(({ view, keep }) =>
-                Lane(h, view, { keep, typed: typed[view.tier] ?? `${keep}`, disabled }),
+    return h.div
+      .ref(LadderRef)
+      .class("flex flex-col gap-3 outline-none")
+      .attr("tabindex", "-1")
+      .children(
+        Timeline(h, tiers),
+        Backups.schedules(tiers)
+          ? null
+          : h.p
+              .class("py-1 text-sm text-destructive")
+              .attr("data-instant", "Says at once what is wrong.")
+              .children(
+                "This policy would never run a backup. Add an hourly, daily, weekly or monthly tier.",
               ),
-            ),
-      free.length === 0
-        ? null
-        : h.div.class("flex flex-wrap items-center gap-1.5 pointer-coarse:gap-y-5").children(
-            free.map(({ tier, label, ink, keep }) => {
-              const hint = hintOf(tier);
-              const face = [
-                Icon(h, "plus"),
-                h.span.class("size-1.5 rounded-full", ink).attr("aria-hidden", "true"),
-                label,
-              ] as const;
-              return hint === null
-                ? Button(h, {
-                    size: "xs",
-                    className: "rounded-full",
-                    label: `Add ${label.toLowerCase()} tier`,
-                    disabled,
-                    onPress: kept(tier, keep),
-                    children: face,
-                  })
-                : Hint(h, {
-                    key: `add:${tier}`,
-                    props: {
-                      text: hint,
-                      label: `Add ${label.toLowerCase()} tier`,
-                      look: buttonLook({ size: "xs", className: "rounded-full" }),
-                    },
-                    onEmit: { Pressed: () => kept(tier, keep) },
-                    slots: { content: face },
-                  });
-            }),
+        Glide(h, {
+          content: h.ol.class("flex flex-col gap-4 sm:gap-3 pointer-coarse:gap-1"),
+          rows: true,
+          children: lanes.map(({ view, keep }) =>
+            Lane(h, view, { keep, typed: typed[view.tier] ?? `${keep}`, disabled }),
           ),
-    );
+        }),
+        free.length === 0
+          ? h.p
+              .class("text-xs leading-6 text-muted-foreground pointer-coarse:leading-11")
+              .children("Every tier is added.")
+          : h.div.class("flex flex-wrap items-center gap-1.5 pointer-coarse:gap-y-5").children(
+              free.map(({ tier, label, ink, keep }) => {
+                const hint = hintOf(tier);
+                const face = [
+                  Icon(h, "plus"),
+                  h.span.class("size-1.5 rounded-full", ink).attr("aria-hidden", "true"),
+                  label,
+                ] as const;
+                return hint === null
+                  ? Button(h, {
+                      size: "xs",
+                      className: "rounded-full",
+                      label: `Add ${label.toLowerCase()} tier`,
+                      disabled,
+                      reveals: true,
+                      onPress: LadderMessage.Added({ tier, keep }),
+                      children: face,
+                    })
+                  : Hint(h, {
+                      key: `add:${tier}`,
+                      props: {
+                        text: hint,
+                        label: `Add ${label.toLowerCase()} tier`,
+                        look: buttonLook({ size: "xs", className: "rounded-full" }),
+                        attrs: { "data-reveals": "" },
+                      },
+                      onEmit: { Pressed: () => LadderMessage.Added({ tier, keep }) },
+                      slots: { content: face },
+                    });
+              }),
+            ),
+      );
   },
 });

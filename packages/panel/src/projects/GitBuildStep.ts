@@ -3,13 +3,14 @@ import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Html, HtmlCommand } from "effect/ui/html";
 
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { Problem } from "../ui/problem.ts";
@@ -35,6 +36,12 @@ const GitBuildEvents = UiSchema.TaggedEnum({
 });
 
 /** Builds an image from a repository inside the wizard. Its arguments may be secrets, so they stay in memory. */
+const EditBuild = Html.ref("GitBuildEdit", "button");
+const StartBuildButton = Html.ref("GitBuildStart", "button");
+
+const focus = (ref: typeof EditBuild) =>
+  HtmlCommand.Focus.make({ ref, options: { preventScroll: true } }).pipe(Command.asNoop);
+
 export const GitBuildStep = Html.component({
   name: "GitBuildStep",
   props: Schema.Struct({
@@ -84,11 +91,14 @@ export const GitBuildStep = Html.component({
       );
     },
     SucceededStart: ($, { buildId }) =>
-      $.evolve({ pending: false, started: { ...$.model.source, buildId } }).emit(
-        GitBuildEvents.Started({ buildId }),
-      ),
+      $.evolve({ pending: false, started: { ...$.model.source, buildId } })
+        .emit(GitBuildEvents.Started({ buildId }))
+        .run(focus(EditBuild)),
     FailedStart: ($, { problem }) => $.evolve({ pending: false, problem }),
-    ClickedEdit: ($) => $.evolve({ started: null }).emit(GitBuildEvents.Started({ buildId: null })),
+    ClickedEdit: ($) =>
+      $.evolve({ started: null })
+        .emit(GitBuildEvents.Started({ buildId: null }))
+        .run(focus(StartBuildButton)),
     ClickedUse: ($, { build }) => $.emit(GitBuildEvents.Picked({ build })),
     ClickedBack: ($) => $.emit(GitBuildEvents.Left()),
   },
@@ -105,10 +115,10 @@ export const GitBuildStep = Html.component({
       return Badge(h, { variant: state.variant }).children(usable ? "Image ready" : state.label);
     };
     return h.div.class("flex min-w-0 flex-1 flex-col").children(
-      h.div
-        .key("body")
-        .class("wizard-fields")
-        .children(
+      Glide(h, {
+        key: "body",
+        content: h.div.class("wizard-fields"),
+        children: [
           h.div
             .key("source")
             .attr("hidden", started === null ? undefined : "")
@@ -167,7 +177,7 @@ export const GitBuildStep = Html.component({
                         size: "toolbar",
                         onPress: GitBuildMessage.ClickedEdit(),
                         children: ["Edit build"],
-                      }),
+                      }).ref(EditBuild),
                       Link(h, paths.project(h.props.projectId, "builds", h.props.orgId))
                         .class(
                           "touch-target relative w-fit rounded text-brand focus-ring hover:underline",
@@ -175,7 +185,8 @@ export const GitBuildStep = Html.component({
                         .children("View project builds"),
                     ),
                 ),
-        ),
+        ],
+      }),
       h.div
         .key("footer")
         .class("wizard-footer")
@@ -196,7 +207,9 @@ export const GitBuildStep = Html.component({
                 disabled: !ready,
                 loading: pending,
                 children: ["Start build"],
-              }).key("start")
+              })
+                .key("start")
+                .ref(StartBuildButton)
             : usable
               ? Button(h, {
                   variant: "default",

@@ -1,7 +1,7 @@
 import { type Access, Ids } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { FormDialog } from "../account/shared/FormDialog.ts";
@@ -14,8 +14,11 @@ import { notice } from "../ui/notices.ts";
 import { NumberPicker } from "../ui/NumberPicker.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { AddPortRange } from "./orgCommands.ts";
+import { LimitReason } from "./PortLanes.ts";
 import { addDraft, type Neighbour, obstaclesOf, roomFrom, sizeLimits } from "./portLayout.ts";
 import { countOf, numberOf, portOf, type PortSpan, rangeLabel, sizeOf } from "./portRanges.ts";
+
+const StartPort = Html.ref("AddPortsStart", "input");
 
 const AddPortsMessage = UiSchema.TaggedEnum({
   ClickedSuggestion: { start: Schema.Int },
@@ -66,7 +69,9 @@ export const AddPortsDialog = Html.component({
   init: () => ({ start: null, size: "1", toldUp: null, saving: false, problem: null }),
   update: {
     ClickedSuggestion: ($, { start }) =>
-      $.evolve({ start: `${start}`, toldUp: null, problem: null }),
+      $.evolve({ start: `${start}`, toldUp: null, problem: null }).run(
+        HtmlCommand.Focus.make({ ref: StartPort }).pipe(Command.asNoop),
+      ),
     UpdatedStart: ($, { value }) => $.evolve({ start: value, toldUp: null, problem: null }),
     UpdatedSize: ($, { value }) => $.evolve({ size: value, toldUp: null, problem: null }),
     PressedBound: ($, { up }) => $.evolve({ toldUp: up }),
@@ -134,12 +139,13 @@ export const AddPortsDialog = Html.component({
               placeholder: suggestion === null ? "25565" : `${suggestion.fromPort}`,
               disabled: saving,
               onValue: (value) => Message.UpdatedStart({ value: value === null ? "" : `${value}` }),
-              decorate: (input) => dialog.initialFocus(input),
+              decorate: (input) => dialog.initialFocus(input).ref(StartPort),
             }),
-            suggestion === null || suggestion.fromPort === from
+            suggestion === null
               ? null
               : PlainButton(h)
                   .class(
+                    suggestion.fromPort === from && "invisible",
                     "touch-target relative w-fit rounded-sm text-xs text-muted-foreground underline underline-offset-4 focus-ring hover:text-foreground pointer-coarse:min-h-11",
                   )
                   .on("click", Message.ClickedSuggestion({ start: suggestion.fromPort }))
@@ -147,34 +153,35 @@ export const AddPortsDialog = Html.component({
           ),
           h.div.class("flex min-w-0 flex-col gap-2").children(
             h.label.class(FIELD_LABEL).attr("for", h.id("size")).children("Number of ports"),
-            NumberPicker(h, {
-              key: "size",
-              id: h.id("size"),
-              label: "Number of ports",
-              value: numberOf(size),
-              min: 1,
-              max:
-                limits.max === undefined || amount === null
-                  ? limits.max
-                  : Math.max(limits.max, amount),
-              disabled: saving,
-              className: "w-36",
-              describedBy: h.id("limits"),
-              decreaseLabel: "Remove a port",
-              increaseLabel: "Add a port",
-              onValue: (value) => Message.UpdatedSize({ value: value === null ? "" : `${value}` }),
-              onBound: (direction) => Message.PressedBound({ up: direction === 1 }),
-            }),
+            h.div.children(
+              NumberPicker(h, {
+                key: "size",
+                id: h.id("size"),
+                label: "Number of ports",
+                value: numberOf(size),
+                min: 1,
+                max:
+                  limits.max === undefined || amount === null
+                    ? limits.max
+                    : Math.max(limits.max, amount),
+                disabled: saving,
+                className: "w-36",
+                describedBy: h.id("limits"),
+                decreaseLabel: "Remove a port",
+                increaseLabel: "Add a port",
+                onValue: (value) =>
+                  Message.UpdatedSize({ value: value === null ? "" : `${value}` }),
+                onBound: (direction) => Message.PressedBound({ up: direction === 1 }),
+              }),
+              LimitReason(
+                h,
+                model.toldUp === null ? null : model.toldUp ? limits.grow : limits.shrink,
+              ),
+            ),
             h.span
               .class("sr-only")
               .id(h.id("limits"))
               .children(limits.grow ?? ""),
-            model.toldUp === null
-              ? null
-              : h.p
-                  .class("text-xs text-muted-foreground")
-                  .attr("role", "status")
-                  .children(model.toldUp ? (limits.grow ?? "") : limits.shrink),
           ),
         ),
         h.p
