@@ -64,7 +64,7 @@ Nodes on `v2026.12.12` or older ran on Docker. Move them with [the `v2026.12.13`
 
 #### Shipping server logs
 
-Grafana Alloy can read the output of every server, of the gateway and of Git builds, with the builds' secrets masked. Alloco tells it where each log is, and labels it with `service_name` (`organisation/project/server`, `organisation/project/build` or `alloco/gateway`), `kind` (`server`, `build` or `gateway`), `organisation`, `project`, `server` and `server_id`. Names are the ones from when the container was made. Use `server_id` in queries that must survive a rename:
+Grafana Alloy can read the output of every server, of the gateway and of Git builds. Alloco tells it where each log is, and labels it with `service_name` (`organisation/project/server`, `organisation/project/build` or `alloco/gateway`), `kind` (`server`, `build` or `gateway`), `organisation`, `project`, `server` and `server_id`. Names are the ones from when the container was made. Use `server_id` in queries that must survive a rename:
 
 ```alloy
 discovery.file "alloco" {
@@ -86,7 +86,7 @@ loki.process "alloco" {
 }
 ```
 
-Server output can contain secrets, so only root can read it. If Alloy runs as another user, run `systemctl edit alloy` and add `AmbientCapabilities=CAP_DAC_READ_SEARCH` under `[Service]`. Alloy can then read every file on the host, but not change any.
+Alloco [masks secrets](docs/secret-masking.md) in the output of servers and builds, but not in the gateway's log files. Only root can read any of them. If Alloy runs as another user, run `systemctl edit alloy` and add `AmbientCapabilities=CAP_DAC_READ_SEARCH` under `[Service]`. Alloy can then read every file on the host, but not change any.
 
 ### CLI
 

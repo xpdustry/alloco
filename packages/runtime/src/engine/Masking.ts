@@ -17,7 +17,8 @@ import * as Stream from "effect/Stream";
 import { Matcher } from "./SecretMatcher.ts";
 import * as SecretPatterns from "./SecretPatterns.ts";
 
-export const { MARKER, isMaskable } = SecretPatterns;
+const { MARKER } = SecretPatterns;
+export const { isMaskable } = SecretPatterns;
 
 export type MaskedBytes = Uint8Array & Brand.Brand<"MaskedBytes">;
 export const MaskedText = Schema.String.pipe(Schema.brand("MaskedText"));

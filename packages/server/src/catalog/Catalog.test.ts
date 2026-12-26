@@ -1,5 +1,6 @@
 import { Access, Catalog, Ids } from "@alloco/contract";
 import { EventBus } from "@alloco/core/events/EventBus.ts";
+import { KnownSecrets } from "@alloco/runtime/engine/KnownSecrets.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -24,6 +25,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 import * as AddressPool from "./AddressPool.ts";
 import { Projects } from "./ProjectService.ts";
 import * as ProjectsLayer from "./ProjectService.ts";
+import * as ServerSecrets from "./ServerSecrets.ts";
 import { catalogTest, retire } from "./TestCatalog.ts";
 import { TestHostPorts } from "./TestHostPorts.ts";
 import { Units } from "./UnitService.ts";
@@ -995,6 +997,59 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           ]),
           "Invalid",
         );
+      }),
+    );
+  });
+
+  describe("catalog/ServerSecrets", () => {
+    it.effect(
+      "follows the secrets of a server and its project, and says which cannot be masked",
+      catalogTest(function* ({ admin, org }) {
+        const variables = yield* Variables;
+        const project = yield* (yield* Projects).create(admin, org, { name: "main" });
+        const unit = yield* (yield* Units).create(admin, project.id, {
+          name: "game",
+          kind: "game",
+        });
+        const shared = { kind: "project", id: project.id } as const;
+        const own = { kind: "unit", id: unit.id } as const;
+        const secret = (key: string, value: string) =>
+          ({ op: "set", key, kind: "secret", value }) as const;
+        yield* variables.edit(admin, shared, [secret("TOKEN", "of-the-project")]);
+        const edited = yield* variables.edit(admin, own, [
+          secret("TOKEN", "of-the-server"),
+          secret("PIN", "1234"),
+          { op: "set", key: "MODE", kind: "value", value: "survival" },
+        ]);
+        assert.deepStrictEqual(
+          Arr.map(edited, ({ key, unmasked }) => [key, unmasked]),
+          [
+            ["MODE", undefined],
+            ["PIN", true],
+            ["TOKEN", undefined],
+          ],
+        );
+        const listed = yield* variables.listUnit(admin, unit.id);
+        assert.deepStrictEqual(listed.value.variables, edited);
+
+        const context = yield* Layer.build(ServerSecrets.layer);
+        const current = yield* Context.get(context, KnownSecrets).of(unit.id);
+        const values = () => Arr.map(current(), Redacted.value).toSorted();
+        assert.deepStrictEqual(values(), ["1234", "of-the-project", "of-the-server"]);
+        const before = current();
+
+        const settled = (expected: string) =>
+          Effect.yieldNow.pipe(
+            Effect.repeat({ until: () => values().includes(expected) }),
+            Effect.andThen(Effect.sync(values)),
+          );
+        yield* variables.edit(admin, own, [secret("TOKEN", "replaced")]);
+        const replaced = yield* settled("replaced");
+        assert.deepStrictEqual(replaced, ["1234", "of-the-project", "replaced"]);
+        assert.notStrictEqual(current(), before);
+        yield* variables.edit(admin, shared, [secret("TOKEN", "replaced-too")]);
+        const both = yield* settled("replaced-too");
+        assert.deepStrictEqual(both, ["1234", "replaced", "replaced-too"]);
       }),
     );
   });

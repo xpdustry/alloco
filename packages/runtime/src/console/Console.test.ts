@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -340,7 +341,10 @@ const withBroker = Effect.fn("withBroker")(function* <A, E, R>(test: Effect.Effe
   return yield* Effect.provideContext(test, Context.merge(engine, broker));
 });
 
-const container = Effect.fn("container")(function* (name: string) {
+const container = Effect.fn("container")(function* (
+  name: string,
+  secrets: ReadonlyArray<string> = [],
+) {
   const control = yield* FakeEngine.FakeEngineControl;
   const engine = yield* Engine;
   yield* control.addImage(IMAGE);
@@ -352,6 +356,7 @@ const container = Effect.fn("container")(function* (name: string) {
     resources: { cpuMillis: 1000, memoryBytes: 512 * 1024 * 1024 },
     network: { mode: "none" },
     console: true,
+    alsoSecret: Arr.map(secrets, (secret) => Redacted.make(secret)),
   });
   yield* engine.startContainer(id);
   return id;
@@ -545,6 +550,33 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroke
             ["stdin", "say hi"],
             ["stdin", "save-all"],
           ],
+        );
+      }),
+    ),
+  );
+
+  it.effect("masks a typed secret, and one whose parts terminal codes kept apart", () =>
+    withBroker(
+      Effect.gen(function* () {
+        const broker = yield* ConsoleBroker.ConsoleBroker;
+        const control = yield* FakeEngine.FakeEngineControl;
+        const id = yield* container("game", ["s3cr3t-value"]);
+        yield* broker.attach(UNIT, id, 1);
+        const told: Array<string> = [];
+        yield* broker.write(
+          UNIT,
+          "s3cr3t-value now",
+          Effect.succeed((echo) => Effect.sync(() => told.push(echo))),
+        );
+        yield* output(id, "key s3c\u001B[Kr3t-value\n");
+        yield* broker.waitForLine(UNIT, "key", { afterSeq: 0, timeoutMs: 1000 });
+        const ring = yield* broker.readAfter(UNIT, 0);
+        assert.deepStrictEqual(texts(ring.lines), ["[secret] now", "key [secret]"]);
+        assert.deepStrictEqual(told, ["[secret] now"]);
+        const stdin = yield* control.stdinOf(id);
+        assert.deepStrictEqual(
+          Arr.map(stdin, (bytes) => decoder.decode(bytes)),
+          ["s3cr3t-value now\n"],
         );
       }),
     ),

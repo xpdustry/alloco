@@ -3,6 +3,7 @@ import { assert, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Redacted from "effect/Redacted";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
@@ -42,7 +43,11 @@ it.effect("removes the first pipe when the second cannot be made", () =>
 );
 
 /** The pipes of a container that an earlier alloco started and whose process wrote `text`. */
-const leftRunning = Effect.fnUntraced(function* (text: string, mask = Masking.make([])) {
+const leftRunning = Effect.fnUntraced(function* (
+  text: string,
+  mask = Masking.make([]),
+  owner?: Scope.Scope,
+) {
   const fs = yield* FileSystem.FileSystem;
   const libc = yield* Native.loadContainers;
   const dir = yield* fs.makeTempDirectoryScoped();
@@ -53,7 +58,7 @@ const leftRunning = Effect.fnUntraced(function* (text: string, mask = Masking.ma
     dir,
     logs,
     maskOf: () => Effect.succeed(mask),
-    owner: yield* Effect.scope,
+    owner: owner ?? (yield* Effect.scope),
   });
   yield* fs.makeDirectory(`${dir}/c`);
   const shim = yield* Scope.make();
@@ -69,7 +74,7 @@ const leftRunning = Effect.fnUntraced(function* (text: string, mask = Masking.ma
   yield* Effect.forEach(ends.slice(0, 1), (stdout) => stdout.writeAll(encoder.encode(text)), {
     concurrency: 1,
   });
-  return { consoles, logs, exit: Scope.close(shim, Exit.void) };
+  return { consoles, logs, dir, exit: Scope.close(shim, Exit.void) };
 });
 
 const textOf = (chunks: ReadonlyArray<RawChunk>) =>
@@ -84,6 +89,36 @@ layer(BunServices.layer, { buildPerTest: true })("consoles after a restart", (it
       yield* consoles.settled("c");
       const logged = yield* Stream.runCollect(logs.read("c"));
       assert.strictEqual(textOf(logged), "result\n");
+    }),
+  );
+
+  it.effect("has nothing of a secret on disk, and loses no output that only looked like one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const mask = Masking.make([Redacted.make("s3cr3t-value")]);
+      const { consoles, logs, exit, dir } = yield* leftRunning("a s3cr3t-value b\nends s3c", mask);
+      yield* consoles.adopt("c", { console: false, output: "logged" });
+      yield* exit;
+      yield* consoles.settled("c");
+      const file = yield* fs.readFileString(`${dir}/logs/c/00000001.log`);
+      assert.include(file, " stdout F a [secret] b\n");
+      assert.notInclude(file, "s3cr3t");
+      const logged = yield* Stream.runCollect(logs.read("c"));
+      assert.strictEqual(textOf(logged), "a [secret] b\nends s3c");
+    }),
+  );
+
+  it.effect("writes what it still holds back when alloco stops", () =>
+    Effect.gen(function* () {
+      const owner = yield* Scope.make();
+      const mask = Masking.make([Redacted.make("s3cr3t-value")]);
+      const { consoles, logs } = yield* leftRunning("ends s3c", mask, owner);
+      yield* consoles.adopt("c", { console: false, output: "logged" });
+      const early = yield* logs.read("c", { follow: true }).pipe(Stream.take(1), Stream.runCollect);
+      assert.strictEqual(textOf(early), "ends ");
+      yield* Scope.close(owner, Exit.void);
+      const logged = yield* Stream.runCollect(logs.read("c"));
+      assert.strictEqual(textOf(logged), "ends s3c");
     }),
   );
 

@@ -2,10 +2,10 @@
 import * as Arr from "effect/Array";
 
 export const MARKER = "[secret]";
-export const MIN_CHARS = 6;
+const MIN_CHARS = 6;
 const MIN_DIFFERENT = 3;
 /** Longer patterns are cut into pieces of this size, so output is never held back for longer ones. */
-export const PIECE_BYTES = 64;
+const PIECE_BYTES = 64;
 /** Encodings of more secrets than this are left out: the patterns of a server stay in memory. */
 const MAX_ENCODED_BYTES = 1024 * 1024;
 

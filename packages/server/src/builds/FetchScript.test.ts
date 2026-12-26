@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 
 import { Ids } from "@alloco/contract";
+import * as Policy from "@alloco/runtime/engine/ContainerPolicy.ts";
 import { afterEach, assert, describe, it } from "@effect/vitest";
 import * as Redacted from "effect/Redacted";
 
@@ -116,12 +117,17 @@ const run = (
     },
   );
   const calls = NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8") : "";
-  return { ...ran, work, calls };
+  return { ...ran, work, calls, secrets: Policy.secretsOf(request).map(Redacted.value) };
 };
 
 const modeOf = (path: string) => NodeFS.statSync(path).mode & 0o777;
 
 describe("builds/FetchScript", () => {
+  it("has its credential masked, whole and as a token", () => {
+    assert.deepStrictEqual(run({ git: FAKE_GIT }, { token: true }).secrets, [TOKEN, `ci:${TOKEN}`]);
+    assert.deepStrictEqual(run({ git: FAKE_GIT }).secrets, []);
+  });
+
   it("checks the commit out readable by every user, with its .git", () => {
     const ran = run({ git: FAKE_GIT });
     assert.strictEqual(ran.status, 0, ran.stderr);

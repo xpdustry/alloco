@@ -52,6 +52,53 @@ describe("engine/Masking", () => {
     }
   });
 
+  it("knows the stricter and looser ways to write a secret in a URL or in base64", () => {
+    const secret = "a/b!c'd(e)f*g~~~???>>>";
+    const component = encodeURIComponent(secret);
+    const strict = "a%2Fb%21c%27d%28e%29f%2Ag~~~%3F%3F%3F%3E%3E%3E";
+    for (const text of [encodeURI(secret), component, strict, strict.replace("%2F", "/")]) {
+      assert.strictEqual(masked([secret], `x=${text}&`), "x=[secret]&", text);
+    }
+    const encoded = Buffer.from(secret).toString("base64");
+    assert.match(encoded, /[+/]/u);
+    assert.notInclude(masked([secret], encoded), encoded.slice(0, 8));
+    const urlSafe = Buffer.from(secret).toString("base64url");
+    assert.match(masked([secret], urlSafe), /^\[secret\].?$/u);
+  });
+
+  it("ignores the space and line ends around a value and its lines", () => {
+    assert.strictEqual(masked(["  s3cr3t-value\r\n"], "<s3cr3t-value>"), "<[secret]>");
+    assert.strictEqual(masked(["first one\r\nsecond one\r\n"], "<second one>"), "<[secret]>");
+  });
+
+  it("does not wait for the rest of a long secret", () => {
+    const long = Array.from({ length: 200 }, (_, index) => `${index}k`).join("");
+    const masker = maskOf(long).masker();
+    assert.strictEqual(textOf([masker.push(bytesOf(`x ${long.slice(0, 500)}`))]), "x [secret]");
+    assert.strictEqual(textOf([masker.push(bytesOf(`${long.slice(500)} y`))]), " y");
+    assert.isFalse(masker.isHolding());
+  });
+
+  it("shows the marker as soon as a secret is complete", () => {
+    const masker = maskOf("s3cr3t-value").masker();
+    assert.strictEqual(textOf([masker.push(bytesOf("is s3cr3t-value"))]), "is [secret]");
+    assert.isFalse(masker.isHolding());
+  });
+
+  it("masks the start of a secret at the end of the output once it is half of it", () => {
+    const end = (text: string) => masked(["s3cr3t-value", "abcdef"], text);
+    assert.strictEqual(end("is s3cr3"), "is s3cr3");
+    assert.strictEqual(end("is s3cr3t"), "is [secret]");
+    assert.strictEqual(end("is s3cr3t-valu"), "is [secret]");
+    assert.strictEqual(end("is abc"), "is abc");
+    assert.strictEqual(end("is abcd"), "is [secret]");
+  });
+
+  it("splits masked text into lines without the last line end", () => {
+    const text = masked(["s3cr3t-value"], "one s3cr3t-value\ntwo\n");
+    assert.deepStrictEqual(Masking.splitLines(text), ["one [secret]", "two"]);
+  });
+
   it("masks every line of a long key, with its lines apart too", () => {
     assert.strictEqual(masked([PEM], `key: ${PEM}.`), "key: [secret].");
     assert.strictEqual(masked([PEM], PEM.replaceAll("\n", "\\n")), "[secret]");
@@ -68,11 +115,21 @@ describe("engine/Masking", () => {
   });
 
   it("leaves values alone that ordinary text contains", () => {
-    for (const value of ["", "1234", "true", "      ", "000000000", "secret"]) {
+    for (const value of [
+      "",
+      "1234",
+      "true",
+      "      ",
+      "  1234  ",
+      "000000000",
+      "ababab",
+      "secret",
+    ]) {
       assert.isFalse(Masking.isMaskable(value), value);
       assert.strictEqual(masked([value], `x ${value} y`), `x ${value} y`);
     }
     assert.isTrue(Masking.isMaskable("abc123"));
+    assert.isTrue(Masking.isMaskable("aabbcc"));
   });
 
   it("masks a value that a rotation replaced", () => {
@@ -174,6 +231,25 @@ describe("engine/Masking", () => {
       yield* says("-value, done\n", ", done\n", ", done\n");
       yield* says("first line\n", "", "[secret]\n");
       yield* says("other\n", "other\n", "other\n");
+    }),
+  );
+
+  it.effect("joins a secret whose pieces come quickly, and shows each piece once", () =>
+    Effect.gen(function* () {
+      const pieces = Stream.make(
+        "one s3",
+        "cr3t-",
+        "value two ",
+        "s3cr3",
+        "t-value",
+        " three",
+      ).pipe(Stream.mapEffect((text) => Effect.delay(Effect.succeed(bytesOf(text)), "10 millis")));
+      const fiber = yield* Effect.forkChild(
+        Stream.runCollect(Masking.through(pieces, maskOf("s3cr3t-value").masker())),
+      );
+      yield* TestClock.adjust("1 second");
+      const shown = yield* Fiber.join(fiber);
+      assert.strictEqual(textOf(shown), "one [secret] two [secret] three");
     }),
   );
 
