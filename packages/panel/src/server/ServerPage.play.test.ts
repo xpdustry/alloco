@@ -215,6 +215,7 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
         config: { ...testConfig, mounts: [testMount()] },
       });
       const incomplete = {
+        held: false,
         operation: null,
         safety: Ids.BackupId.make("bak_3rjwbb"),
         available: true,

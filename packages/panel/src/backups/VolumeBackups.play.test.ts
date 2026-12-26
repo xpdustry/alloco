@@ -71,7 +71,7 @@ const half = volumeWith({
   id: Ids.VolumeId.make("vol_4rjwbb"),
   name: "world-copy",
   allocation: used.allocation,
-  incomplete: { operation: null, safety: null, available: false },
+  incomplete: { operation: null, held: false, safety: null, available: false },
 });
 
 const Stage = Html.component({
@@ -252,6 +252,27 @@ layer(Layer.provideMerge(PanelTest, Wire.layer), { buildPerTest: true })("Backup
       yield* pass(40);
       const [sent] = yield* node.bodiesOf(RESTORE);
       assert.include(sent ?? "", `"volumeId":"${half.id}"`);
+    }),
+  );
+
+  it.effect("restores nowhere else once the volume it was sent to repair is whole", () =>
+    Effect.gen(function* () {
+      const node = yield* signedIn;
+      const { incomplete: _, ...whole } = half;
+      yield* node.answer(
+        `GET /v1/projects/${PROJECT}/volumes`,
+        json(Runtime.VolumeList, { cursor: "boot:1", volumes: [used, whole] }),
+      );
+      const play = yield* HtmlPlay.make(Stage, { into: half.id });
+      yield* pass(60);
+      yield* play
+        .expect(Locator.text("The volume world-copy no longer needs a restore"))
+        .toHaveCount(1);
+      yield* play.click(button(/Backup actions for world/u));
+      yield* pass(20);
+      yield* play
+        .expect(HtmlLocator.role("menuitem", { name: /Restore/u }))
+        .toHaveAttribute("aria-disabled", "true");
     }),
   );
 

@@ -462,7 +462,7 @@ const LogButton = (
           look: buttonLook({
             variant: "ghost",
             size: "icon-sm",
-            className: cn("-my-1 text-muted-foreground pointer-coarse:my-0", last && "ends-row"),
+            className: cn("-my-1 text-muted-foreground pointer-coarse:-my-2", last && "ends-row"),
           }),
           attrs: { "aria-expanded": `${open}` },
         },
@@ -507,15 +507,21 @@ const StepRow = (
           h.div
             .class("min-w-0 flex-1 wrap-anywhere")
             .children(
-              h.p
-                .class("leading-5")
+              h.div
+                .class("flex items-center", timeline ? "gap-2" : "gap-3")
                 .children(
-                  stepLabel(step.tag),
-                  step.attempts > 1
-                    ? h.span
-                        .class("ml-2 text-xs text-muted-foreground")
-                        .children(`(attempt ${step.attempts})`)
-                    : null,
+                  h.p
+                    .class("min-w-0 flex-1 leading-5")
+                    .children(
+                      stepLabel(step.tag),
+                      step.attempts > 1
+                        ? h.span
+                            .class("ml-2 text-xs text-muted-foreground")
+                            .children(`(attempt ${step.attempts})`)
+                        : null,
+                    ),
+                  issue ? null : button,
+                  timeline ? StepDuration(h, step) : null,
                 ),
               h.div
                 .class("flex flex-wrap items-center gap-x-1.5 gap-y-1")
@@ -528,8 +534,6 @@ const StepRow = (
                   issue ? button : null,
                 ),
             ),
-          issue ? null : button,
-          timeline ? StepDuration(h, step) : null,
         ),
       error === null
         ? null

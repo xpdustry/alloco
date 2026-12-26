@@ -13,9 +13,11 @@ const SECOND = "op_4rjwbb";
 const MOVED = "The volume changed meanwhile";
 
 /** The fake node finishes every restore, so the page is told that one stopped halfway. */
-const stopHalfway = async (page: Page, volumeId: string, half: () => Half) => {
+const stopHalfway = async (page: Page, volumeId: string, half: () => Half | null) => {
   await patchJson<Schemas["VolumeList"]>(page, "**/v1/projects/*/volumes", ({ volumes }) => {
-    for (const volume of volumes) if (volume.id === volumeId) volume.incomplete = half();
+    const incomplete = half();
+    if (incomplete === null) return;
+    for (const volume of volumes) if (volume.id === volumeId) volume.incomplete = incomplete;
   });
   await page.route(/\/v1\/operations\/op_[34]rjwbb$/u, (route) =>
     route.fulfill({
@@ -61,7 +63,7 @@ const backUp = async (node: WorkerNode) => {
 };
 
 test("never keeps files that nobody looked at @mobile", async ({ page, node }) => {
-  let half: Half = { operation: FIRST, safety: null, available: false };
+  let half: Half = { operation: FIRST, held: false, safety: null, available: false };
   let files = 412;
   await stopHalfway(page, node.world, () => half);
   await page.route("**/v1/volumes/*/accept-files", async (route) => {
@@ -92,13 +94,13 @@ test("closes the restore of a safety backup that is not the latest @mobile", asy
 }) => {
   const safety = await backUp(node);
   try {
-    let half: Half = { operation: FIRST, safety, available: true };
+    let half: Half = { operation: FIRST, held: false, safety, available: true };
     await stopHalfway(page, node.world, () => half);
     await page.goto(`${node.paperPath}/volumes`);
     await page.getByRole("button", { name: "Restore the safety backup" }).click();
     const dialog = page.getByRole("dialog", { name: "Restore world?" });
     await expect(dialog.getByRole("button", { name: "Restore", exact: true })).toBeEnabled();
-    half = { operation: SECOND, safety: "bak_4rjwbb", available: true };
+    half = { operation: SECOND, held: false, safety: "bak_4rjwbb", available: true };
     await change(node);
     await expect(dialog).toBeHidden();
     await expect(page.getByText(MOVED).first()).toBeVisible();
@@ -116,7 +118,9 @@ test("restores into the volume it was sent to repair @mobile", async ({ page, no
     ownerGid: 1000,
   });
   try {
-    await stopHalfway(page, copy.id, () => ({ operation: FIRST, safety: null, available: false }));
+    let broken = true;
+    const half: Half = { operation: FIRST, held: false, safety: null, available: false };
+    await stopHalfway(page, copy.id, () => (broken ? half : null));
     const sent: Array<unknown> = [];
     await page.route(`**/v1/backups/${backup}/restore`, async (route) => {
       sent.push(route.request().postDataJSON());
@@ -140,6 +144,20 @@ test("restores into the volume it was sent to repair @mobile", async ({ page, no
     await expect(dialog.getByText("Alloco keeps no copy of those.")).toBeVisible();
     await dialog.getByRole("button", { name: "Restore", exact: true }).click();
     await expect.poll(() => sent).toEqual([{ keepStopped: false, volumeId: copy.id }]);
+    await page.keyboard.press("Escape");
+    // Someone else repairs it while the menu is open: the backup does not go to its own volume.
+    await page
+      .getByRole("button", { name: /^Backup actions for world/u })
+      .first()
+      .click();
+    const restore = page.getByRole("menuitem", { name: /^Restore/u });
+    await expect(restore).toBeEnabled();
+    broken = false;
+    await change({ ...node, world: copy.id });
+    await expect(restore).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("The volume world-copy no longer needs a restore")).toBeVisible();
+    expect(sent).toHaveLength(1);
   } finally {
     await node.call("DELETE", `/v1/volumes/${copy.id}`);
     await node.call("DELETE", `/v1/backups/${backup}`);

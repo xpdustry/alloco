@@ -41,6 +41,7 @@ const ACCEPT = `/v1/volumes/${testVolume().id}/accept-files`;
 
 const HALF: Incomplete = {
   operation: restore.id,
+  held: false,
   safety: safety.id,
   available: true,
 };
@@ -97,8 +98,9 @@ const serve = Effect.fn("serve")(function* (
   operation: Runtime.Operation = restore,
 ) {
   const node = yield* TestNode;
+  const held = operation.finishedAt === null;
   const volume = testVolume({
-    incomplete: { ...HALF, ...incomplete },
+    incomplete: { ...HALF, held, ...incomplete },
     mounters: MOUNTERS,
   });
   yield* serveVolumes(unit, [volume]);
@@ -332,20 +334,23 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
     }),
   );
 
-  it.effect("does not take a restore it may not read for an abandoned one", () =>
-    Effect.gen(function* () {
-      const node = yield* TestNode;
-      yield* serve();
-      yield* node.answer(
-        `GET /v1/operations/${restore.id}`,
-        Effect.succeed(refusal(404, "Not found")),
-      );
-      const play = yield* shown;
-      yield* play
-        .expect(words("Ask someone who can see the project's activity to finish it."))
-        .toHaveCount(1);
-      yield* play.expect(RESTORE).toBeAbsent();
-      yield* play.expect(KEEP).toBeAbsent();
-    }),
+  it.effect.each([true, false])(
+    "asks for help with a restore it may not read only while that holds the volume (%s)",
+    (held) =>
+      Effect.gen(function* () {
+        const node = yield* TestNode;
+        yield* serve({ held });
+        yield* node.answer(
+          `GET /v1/operations/${restore.id}`,
+          Effect.succeed(refusal(404, "Not found")),
+        );
+        const play = yield* shown;
+        const actions = held ? 0 : 1;
+        yield* play
+          .expect(words("Ask someone who can see the project's activity to finish it."))
+          .toHaveCount(1 - actions);
+        yield* play.expect(RESTORE).toHaveCount(actions);
+        yield* play.expect(KEEP).toHaveCount(actions);
+      }),
   );
 });

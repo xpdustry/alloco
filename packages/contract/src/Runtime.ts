@@ -63,6 +63,9 @@ export const Volume = Schema.Struct({
   incomplete: Schema.optionalKey(
     Schema.Struct({
       operation: Schema.NullOr(Ids.OperationId),
+      held: Schema.Boolean.annotate({
+        description: "Whether a restore still holds the volume, so nothing else can change it.",
+      }),
       safetyAt: Schema.optionalKey(Schema.NullOr(Schema.Int)),
       starts: Schema.optionalKey(Schema.Array(Name)),
       safety: Schema.NullOr(Ids.BackupId),
