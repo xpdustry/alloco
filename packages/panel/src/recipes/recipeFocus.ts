@@ -1,26 +1,8 @@
 import * as Effect from "effect/Effect";
 import { Command } from "effect/ui";
 
+import { appeared } from "../browser/appeared.ts";
 import { keyOf, Path } from "./recipeText.ts";
-
-/** A closing or opening dialog places focus in an animation frame of its own. */
-const SETTLES_AFTER = 2;
-/** A list behind a new address takes a moment to appear. */
-const GIVES_UP_AFTER = 60;
-
-const appeared = (find: () => HTMLElement | null) =>
-  Effect.callback<HTMLElement | null>((resume) => {
-    let frames = 0;
-    let frame = 0;
-    const look = () => {
-      frames += 1;
-      const found = frames < SETTLES_AFTER ? null : find();
-      if (found !== null || frames === GIVES_UP_AFTER) resume(Effect.succeed(found));
-      else frame = requestAnimationFrame(look);
-    };
-    frame = requestAnimationFrame(look);
-    return Effect.sync(() => cancelAnimationFrame(frame));
-  });
 
 export const recipeFieldId = (path: Path) =>
   `recipe-field-${keyOf(path).replace(/[^A-Za-z0-9_-]/gu, "_")}`;

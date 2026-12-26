@@ -28,7 +28,7 @@ export const TitledGroup = <
   },
 ) =>
   h.section
-    .class("@container/group flex min-w-0 flex-col gap-3")
+    .class("@container/group flex min-w-0 scroll-mt-screen flex-col gap-3")
     .attrs({ "data-slot": "group", "aria-labelledby": options.id })
     .children(
       h.div

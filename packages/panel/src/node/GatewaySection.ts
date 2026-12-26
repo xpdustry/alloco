@@ -1,39 +1,28 @@
-import type { Access, Gateway } from "@alloco/contract";
-import { Gateway as Gateways } from "@alloco/contract";
+import type { Gateway } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { ToastProvider } from "effect/ui/kit";
 
-import { gateOf } from "../account/shared/accessGates.ts";
 import { GetGateway, GetSystem } from "../account/shared/accountOrgNodeApi.ts";
 import { ReadState } from "../account/shared/ReadState.ts";
 import { TitledGroup } from "../account/shared/TitledGroup.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { CheckAccess, GetNodeIdentity } from "../api/sharedQueries.ts";
+import { GetNodeIdentity } from "../api/sharedQueries.ts";
 import { StatusDot } from "../ui/Badge.ts";
 import { Callout, InlineCallout } from "../ui/Callout.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { ValueRow, WideRow } from "../ui/FormRows.ts";
-import { GatedButton } from "../ui/GatedButton.ts";
-import { failureNotice, notice } from "../ui/notices.ts";
-import { Problem, problemOf } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
-import { ReconcileGateway } from "./nodeCommands.ts";
-import { asSentence, gatewayFailure, isDetached, NOT_SYNCED, syncOf } from "./nodeHealthReport.ts";
+import { asSentence, gatewayFailure, isDetached, syncOf } from "./nodeHealthReport.ts";
 import { PanelHostnameForm } from "./PanelHostnameForm.ts";
+import { SyncGatewayButton } from "./SyncGatewayButton.ts";
 
 const GatewayMessage = UiSchema.TaggedEnum({
-  ClickedSync: {},
-  SucceededSync: { status: Gateways.GatewayStatus },
-  FailedSync: { problem: Problem },
   ClickedRetry: {},
 });
 const Message = GatewayMessage;
 type Message = typeof Message.Type;
-
-const SYNC: Access.Check = { action: "gateway.reconcile", targets: {} };
 
 const StateRows = (h: Html.H<Message>, gateway: Gateway.GatewayStatus, detached: boolean) => {
   const { tone, label } = syncOf(gateway, detached);
@@ -109,7 +98,7 @@ const FailureRow = (
 export const GatewaySection = Html.component({
   name: "GatewaySection",
   props: Schema.Struct({ manages: Schema.Boolean }),
-  model: Schema.Struct({ syncing: Schema.Boolean }),
+  model: Schema.Struct({}),
   message: Message,
   queries: {
     gateway: {
@@ -118,39 +107,15 @@ export const GatewaySection = Html.component({
     },
     system: { query: GetSystem, args: () => ({}) },
     identity: { query: GetNodeIdentity, args: () => ({}) },
-    gates: { query: CheckAccess, args: () => ({ checks: [SYNC] }) },
   },
 }).make({
-  init: () => ({ syncing: false }),
+  init: () => ({}),
   update: {
-    ClickedSync: ($) =>
-      $.model.syncing
-        ? $.model
-        : $.evolve({ syncing: true }).run(
-            ReconcileGateway.make({}).pipe(
-              Command.match({
-                onSuccess: (status) => Message.SucceededSync({ status }),
-                onFailure: (error) => Message.FailedSync({ problem: problemOf(error) }),
-              }),
-            ),
-          ),
-    SucceededSync: ($, { status: { state, lastError } }) =>
-      $.evolve({ syncing: false }).send(
-        ToastProvider,
-        state === "synced"
-          ? notice("success", "Gateway configuration updated")
-          : notice("danger", NOT_SYNCED[state], lastError?.detail),
-      ),
-    FailedSync: ($, { problem }) =>
-      $.evolve({ syncing: false }).send(
-        ToastProvider,
-        failureNotice("Could not sync the gateway", problem),
-      ),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
-  view: (h, { syncing }) => {
+  view: (h) => {
     const { manages } = h.props;
-    const { gateway, system, identity, gates } = h.queries;
+    const { gateway, system, identity } = h.queries;
     const status = retainedQueryValue(system)?.gateway ?? null;
     const known = manages ? retainedQueryValue(gateway) : (status?.config ?? null);
     const addresses = retainedQueryValue(identity)?.node.addresses ?? [];
@@ -160,18 +125,7 @@ export const GatewaySection = Html.component({
         id: h.id("gateway"),
         icon: "gateway",
         title: "Gateway",
-        actions: [
-          GatedButton(h, {
-            key: "sync",
-            props: {
-              label: "Sync gateway",
-              icon: "refresh",
-              gate: gateOf(gates, SYNC),
-              loading: syncing,
-            },
-            onEmit: { Pressed: () => Message.ClickedSync() },
-          }),
-        ],
+        actions: [SyncGatewayButton(h, { key: "sync", props: { size: "default" } })],
         children: [
           h.div.class("contents").children(
             ReadState<unknown, unknown, Message, ReadonlyArray<never>>(h, {

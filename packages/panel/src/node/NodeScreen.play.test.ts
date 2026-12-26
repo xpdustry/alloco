@@ -348,10 +348,8 @@ layer(PanelTest, { buildPerTest: true })("NodeScreen", (it) => {
       );
       const play = yield* HtmlPlay.make(screen("health"), {});
       yield* pass(100);
-      yield* play.expect(Locator.text("1 check needs a look")).toHaveCount(1);
-      yield* play.expect(Locator.text(/^Disk quotas/u)).toHaveCount(1);
-      yield* play.click(button("How to fix"));
-      yield* pass(20);
+      yield* play.expect(Locator.text("1 thing to fix")).toHaveCount(1);
+      yield* play.expect(Locator.text("Disk quotas")).toHaveCount(1);
       yield* play.expect(Locator.text(/prjquota/u)).toHaveCount(1);
     }),
   );
