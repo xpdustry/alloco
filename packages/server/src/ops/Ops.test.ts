@@ -2070,6 +2070,52 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     ),
   );
 
+  it.effect("checks the done steps again when a retry lands during the failed step's cleanup", () =>
+    onNode((node0) =>
+      Effect.gen(function* () {
+        const inCleanup = yield* Deferred.make<void>();
+        const finishCleanup = yield* Deferred.make<void>();
+        const runs: Array<string> = [];
+        let prepared = false;
+        const steps = {
+          prepare: {
+            run: () =>
+              Effect.sync(() => {
+                runs.push("prepare");
+                prepared = true;
+              }),
+            postcondition: () =>
+              prepared ? Effect.void : StepFailed.make({ reason: "what it prepared is gone" }),
+          },
+          use: {
+            destructive: true,
+            run: () =>
+              Effect.suspend(() => {
+                runs.push(prepared ? "use" : "use without prepare");
+                return runs.length === 2 ? StepFailed.make({ reason: "transient" }) : Effect.void;
+              }),
+            cleanup: () =>
+              Effect.andThen(Deferred.succeed(inCleanup, undefined), Deferred.await(finishCleanup)),
+          },
+        } satisfies Record<string, StepDefinitions.StepHandler>;
+        yield* node0.boot(registry(steps))(
+          Effect.gen(function* () {
+            const { admin, paper } = yield* scene();
+            const operationRunner = yield* OperationRunner;
+            const id = yield* submit(admin, paper, ["prepare", "use"]);
+            yield* Deferred.await(inCleanup);
+            prepared = false;
+            yield* operationRunner.recover(admin, id, "retry");
+            yield* Deferred.succeed(finishCleanup, undefined);
+            const ended = yield* operationRunner.awaitOperation(id);
+            assert.strictEqual(ended.state, "done");
+            assert.deepStrictEqual(runs, ["prepare", "use", "prepare", "use"]);
+          }),
+        );
+      }),
+    ),
+  );
+
   it.effect("serializes resumeAll writer cleanup ahead of a concurrent retry", () =>
     onNode((node0) =>
       Effect.gen(function* () {
