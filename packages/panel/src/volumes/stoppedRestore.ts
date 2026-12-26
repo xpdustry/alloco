@@ -13,20 +13,21 @@ export const stoppedRestore = (
 ) => {
   if (incomplete === undefined) return null;
   const operation = retainedQueryValue(read)?.operation ?? null;
-  const hidden = incomplete.operation !== null && operation === null;
-  if (operation?.state === "running" || (hidden && !AsyncResult.isFailure(read))) return null;
+  const waits = incomplete.held && operation?.state === "needs_attention";
+  const hidden = incomplete.held && operation === null;
+  if (incomplete.held && !waits && !(hidden && AsyncResult.isFailure(read))) return null;
   const status = AsyncResult.isFailure(read) ? problemOf(read.cause).status : null;
   return {
     ...incomplete,
     title: hidden ? "A restore has not finished" : "A restore stopped halfway",
     operationId: operation?.id ?? null,
-    /** Nobody can tell from here whether it still holds the volume. */
+    /** It still holds the volume, and this person may not read it. */
     hidden: hidden
       ? status === 403 || status === 404
         ? "Ask someone who can see the project's activity to finish it."
         : "Alloco could not read what the restore is doing."
       : null,
     /** Its operation still holds the volume, so another restore would be refused. */
-    waits: operation?.state === "needs_attention",
+    waits,
   };
 };

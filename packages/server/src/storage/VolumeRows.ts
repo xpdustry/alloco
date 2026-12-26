@@ -312,6 +312,7 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
               ? undefined
               : {
                   ...row.interrupted_write,
+                  held: row.restoring !== null,
                   safety: row.restore_safety_id,
                   available: row.safety_at !== null,
                   ...(preview && {

@@ -1370,6 +1370,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       const { incomplete } = (yield* (yield* Volumes.Volumes).get(scene.admin, volume)).value;
       assert.deepStrictEqual(incomplete, {
         operation: null,
+        held: false,
         safety: source.id,
         available: false,
       });

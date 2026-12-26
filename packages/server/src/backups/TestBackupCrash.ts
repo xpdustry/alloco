@@ -652,6 +652,10 @@ const finished = Effect.fn("finished")(function* (
   return { operation, retried: true };
 });
 
+/** The node attaches to its running servers after it boots, on its own time, and a stop goes by it. */
+const consolesAttached = ({ servers }: Scene) =>
+  Effect.forEach(servers, TestLifecycle.consoleAttached, { concurrency: 1, discard: true });
+
 const statesOf = Effect.fn("statesOf")(function* (units: ReadonlyArray<Ids.UnitId>) {
   const engine = yield* Engine;
   return yield* Effect.forEach(
@@ -836,9 +840,9 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (
       const operation = yield* run(
         node,
         crash,
-        Effect.andThen(
-          Effect.sync(() => crash.arm(undefined)),
-          submitted(scenario, scene),
+        consolesAttached(scene).pipe(
+          Effect.andThen(Effect.sync(() => crash.arm(undefined))),
+          Effect.andThen(submitted(scenario, scene)),
         ),
       );
       assert.strictEqual(operation.state, ENDS[scenario], operation.error ?? "");
@@ -863,6 +867,7 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (
           }
           yield* converged(scenario, scene, node, done + 1);
           known = yield* operationsOf(scenario);
+          yield* consolesAttached(scene);
           if (fate !== "dies") {
             return yield* fated(crash, how, call, node, submitted(scenario, scene));
           }

@@ -1688,6 +1688,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const again = yield* into(fresh.id);
       const held = (yield* volumes.get(scene.admin, fresh.id)).value;
       assert.strictEqual(held.incomplete?.operation, once.id);
+      assert.isTrue(held.incomplete?.held);
       assert.strictEqual(held.restoring, again.id, "the restore that waits now, not the first");
       yield* runner.recover(scene.admin, again.id, "abandon");
       yield* runner.recover(scene.admin, over.id, "abandon");
@@ -1706,6 +1707,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       assert.strictEqual(heard.length, 3, "it took the volume, marked it and let go of it");
       const still = (yield* volumes.get(scene.admin, fresh.id)).value;
       assert.strictEqual(still.incomplete?.operation, once.id);
+      assert.isFalse(still.incomplete?.held);
       assert.isNull(still.restoring);
       const stale = yield* Effect.flip(accept);
       assert.include(stale, { code: "stale_revision" });
