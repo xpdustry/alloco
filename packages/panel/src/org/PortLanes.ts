@@ -23,7 +23,15 @@ import {
   splitLane,
   strandedBy,
 } from "./portLayout.ts";
-import { countOf, portOf, type PortSpan, rangeLabel, sizeOf, usedIn } from "./portRanges.ts";
+import {
+  countOf,
+  numberOf,
+  portOf,
+  type PortSpan,
+  rangeLabel,
+  sizeOf,
+  usedIn,
+} from "./portRanges.ts";
 
 export interface Told {
   readonly key: number;
@@ -140,7 +148,7 @@ export const PortLanes = <M>(
       );
   const LaneRow = (lane: Lane, index: number) => {
     const span = spanOf(lane);
-    const problem = laneProblem(lanes, index, neighbours);
+    const problem = laneProblem(lanes, index, neighbours, used);
     const lost = stranded.find(({ key }) => key === lane.key);
     const invalid = problem !== null || lost !== undefined;
     const named = span === null ? `range ${index + 1}` : rangeLabel(span);
@@ -160,7 +168,7 @@ export const PortLanes = <M>(
           NumberPicker(h, {
             key: `start:${lane.key}`,
             label: `Start port of ${named}`,
-            value: start,
+            value: numberOf(lane.start),
             min: 1,
             max: 65_535,
             buttons: false,
@@ -173,7 +181,7 @@ export const PortLanes = <M>(
           NumberPicker(h, {
             key: `size:${lane.key}`,
             label: `Number of ports in ${named}`,
-            value: size,
+            value: numberOf(lane.size),
             min: size === null ? 1 : Math.min(limits.min, size),
             max:
               limits.max === undefined || size === null ? limits.max : Math.max(limits.max, size),

@@ -19,6 +19,11 @@ export const countOf = (value: string) => {
   return Str.isNonEmpty(value.trim()) && Number.isInteger(count) && count >= 1 ? count : null;
 };
 
+export const numberOf = (value: string) => {
+  const number = Number(value);
+  return Str.isNonEmpty(value.trim()) && Number.isFinite(number) ? number : null;
+};
+
 export const sizedSpan = (start: string, size: string): PortSpan | null => {
   const fromPort = portOf(start);
   const count = countOf(size);
@@ -36,7 +41,7 @@ export const sizeProblem = (start: string, size: string): string | null => {
   const count = countOf(size);
   if (count === null) return "Enter a whole number of ports, 1 or more.";
   return fromPort + count - 1 > MAX_PORT
-    ? `That ends at ${fromPort + count - 1}, past ${MAX_PORT}. From ${fromPort}, ${roomToMax(fromPort)} ports fit.`
+    ? `That ends at ${fromPort + count - 1}, past ${MAX_PORT}.`
     : null;
 };
 

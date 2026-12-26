@@ -1,5 +1,6 @@
 import { plural } from "../ui/format.ts";
 import {
+  countOf,
   MAX_PORT,
   portOf,
   type PortSpan as Span,
@@ -165,7 +166,7 @@ export const laneOf = (span: Span, key: number): Lane => ({
 export const spanOf = (lane: Lane): Span | null => sizedSpan(lane.start, lane.size);
 
 export interface Neighbour {
-  readonly name: string | null;
+  readonly name: string;
   readonly span: Span;
 }
 
@@ -179,19 +180,11 @@ export const obstaclesOf = (
   own: ReadonlyArray<Span>,
   neighbours: ReadonlyArray<Neighbour>,
 ): ReadonlyArray<Obstacle> => [
-  ...neighbours.map(({ name, span }) =>
-    name === null
-      ? {
-          span,
-          overlap: "Overlaps another organisation's port range.",
-          why: (port: number) => `port ${port} belongs to another organisation`,
-        }
-      : {
-          span,
-          overlap: `Overlaps ${possessive(name)} range ${rangeLabel(span)}.`,
-          why: (port: number) => `port ${port} belongs to ${possessive(name)} range`,
-        },
-  ),
+  ...neighbours.map(({ name, span }) => ({
+    span,
+    overlap: `Overlaps ${possessive(name)} range ${rangeLabel(span)}.`,
+    why: (port: number) => `port ${port} belongs to ${possessive(name)} range`,
+  })),
   ...own.map((span) => ({
     span,
     overlap: `Overlaps your range ${rangeLabel(span)}.`,
@@ -204,7 +197,7 @@ export const obstaclesOf = (
   })),
 ];
 
-export const clashOf = (span: Span, obstacles: ReadonlyArray<Obstacle>) =>
+const clashOf = (span: Span, obstacles: ReadonlyArray<Obstacle>) =>
   obstacles.find((obstacle) => overlaps(obstacle.span, span));
 
 const othersOf = (lanes: ReadonlyArray<Lane>, index: number) =>
@@ -260,7 +253,7 @@ export const sizeLimits = (
   return {
     min: least,
     max: Math.max(room.size, 1),
-    grow: `Up to ${plural(room.size, "port")} fit from ${fromPort}: ${room.why}.`,
+    grow: `${room.size === 1 ? "Only 1 port fits" : `Up to ${room.size} ports fit`} from ${fromPort}: ${room.why}.`,
     shrink:
       least === 1
         ? LEAST
@@ -288,24 +281,35 @@ const shrinkFix = (fromPort: number, room: Room): ReadonlyArray<LaneFix> =>
       ]
     : [];
 
+const keeping = (fixes: ReadonlyArray<LaneFix>, kept: ReadonlyArray<number>) =>
+  fixes.filter(({ span }) => kept.every((port) => holds(span, port)));
+
 export const laneProblem = (
   lanes: ReadonlyArray<Lane>,
   index: number,
   neighbours: ReadonlyArray<Neighbour>,
+  used: ReadonlyArray<number>,
 ): LaneProblem | null => {
   const lane = lanes[index];
   if (lane === undefined) return null;
   const others = othersOf(lanes, index);
   const obstacles = obstaclesOf(others, neighbours);
+  const start = portOf(lane.start);
+  const count = countOf(lane.size);
+  const kept =
+    start === null || count === null
+      ? []
+      : used.filter((port) => port >= start && port < start + count && !covers(others, port));
   const span = spanOf(lane);
   if (span === null) {
     const message = sizeProblem(lane.start, lane.size) ?? "Enter a start port.";
-    const start = portOf(lane.start);
-    const count = Number(lane.size);
-    const pastMax = start !== null && Number.isInteger(count) && count > roomToMax(start);
+    const pastMax = start !== null && count !== null && count > roomToMax(start);
     return {
       message,
-      fixes: pastMax && start !== null ? shrinkFix(start, roomFrom(start, obstacles)) : [],
+      fixes:
+        pastMax && start !== null
+          ? keeping(shrinkFix(start, roomFrom(start, obstacles)), kept)
+          : [],
     };
   }
   const clash = clashOf(span, obstacles);
@@ -317,10 +321,13 @@ export const laneProblem = (
   );
   return {
     message: clash.overlap,
-    fixes: [
-      ...shrinkFix(span.fromPort, roomFrom(span.fromPort, obstacles)),
-      ...(move === null ? [] : [{ label: `Move to ${rangeLabel(move)}`, span: move }]),
-    ],
+    fixes: keeping(
+      [
+        ...shrinkFix(span.fromPort, roomFrom(span.fromPort, obstacles)),
+        ...(move === null ? [] : [{ label: `Move to ${rangeLabel(move)}`, span: move }]),
+      ],
+      kept,
+    ),
   };
 };
 
@@ -402,3 +409,27 @@ export const putBack = (
 
 export const nextKey = (lanes: ReadonlyArray<Lane>, original: ReadonlyArray<Span>) =>
   Math.max(original.length - 1, ...lanes.map((lane) => lane.key)) + 1;
+
+export interface AddDraft {
+  readonly start: string;
+  readonly span: Span | null;
+  readonly next: Span | null;
+  readonly problem: string | null;
+}
+
+export const addDraft = (
+  typed: string | null,
+  size: string,
+  own: ReadonlyArray<Span>,
+  neighbours: ReadonlyArray<Neighbour>,
+): AddDraft => {
+  const after = Math.max(POOL_START, ...own.map(({ toPort }) => toPort + 1));
+  const held = [...own, ...neighbours.map(({ span }) => span)];
+  const next = freeBlock(held, countOf(size) ?? 1, after) ?? freeBlock(held, 1, after);
+  const start = typed ?? (next === null ? "" : `${next.fromPort}`);
+  const span = sizedSpan(start, size);
+  const clash = span === null ? undefined : clashOf(span, obstaclesOf(own, neighbours));
+  const problem =
+    typed === null && start === "" ? null : (sizeProblem(start, size) ?? clash?.overlap ?? null);
+  return { start, span, next, problem };
+};

@@ -14,24 +14,8 @@ import { notice } from "../ui/notices.ts";
 import { NumberPicker } from "../ui/NumberPicker.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { AddPortRange } from "./orgCommands.ts";
-import {
-  clashOf,
-  freeBlock,
-  type Neighbour,
-  obstaclesOf,
-  POOL_START,
-  roomFrom,
-  sizeLimits,
-} from "./portLayout.ts";
-import {
-  countOf,
-  portOf,
-  type PortSpan,
-  rangeLabel,
-  sizedSpan,
-  sizeOf,
-  sizeProblem,
-} from "./portRanges.ts";
+import { addDraft, type Neighbour, obstaclesOf, roomFrom, sizeLimits } from "./portLayout.ts";
+import { countOf, numberOf, portOf, type PortSpan, rangeLabel, sizeOf } from "./portRanges.ts";
 
 const AddPortsMessage = UiSchema.TaggedEnum({
   ClickedSuggestion: { start: Schema.Int },
@@ -48,7 +32,7 @@ const Message = AddPortsMessage;
 const AddPortsEvents = UiSchema.TaggedEnum({ Closed: {} });
 
 const Model = Schema.Struct({
-  start: Schema.String,
+  start: Schema.NullOr(Schema.String),
   size: Schema.String,
   toldUp: Schema.NullOr(Schema.Boolean),
   saving: Schema.Boolean,
@@ -67,18 +51,8 @@ const takenOf = (orgId: Ids.OrgId, listed: ReadonlyArray<Access.Organisation>): 
   ),
 });
 
-const problemIn = ({ start, size }: typeof Model.Type, { own, neighbours }: Taken) => {
-  const typed = sizeProblem(start, size);
-  if (typed !== null) return typed;
-  const span = sizedSpan(start, size);
-  if (span === null) return null;
-  return clashOf(span, obstaclesOf(own, neighbours))?.overlap ?? null;
-};
-
-const firstFree = ({ own, neighbours }: Taken) => {
-  const after = Math.max(POOL_START, ...own.map(({ toPort }) => toPort + 1));
-  return freeBlock([...own, ...neighbours.map(({ span }) => span)], 1, after);
-};
+const draftIn = ({ start, size }: typeof Model.Type, { own, neighbours }: Taken) =>
+  addDraft(start, size, own, neighbours);
 
 /** Assigns public ports to an organisation. Rendered only while it is open. */
 export const AddPortsDialog = Html.component({
@@ -89,7 +63,7 @@ export const AddPortsDialog = Html.component({
   events: AddPortsEvents,
   queries: { organisations: { query: ListOrganisations, args: () => ({}) } },
 }).make({
-  init: () => ({ start: "", size: "1", toldUp: null, saving: false, problem: null }),
+  init: () => ({ start: null, size: "1", toldUp: null, saving: false, problem: null }),
   update: {
     ClickedSuggestion: ($, { start }) =>
       $.evolve({ start: `${start}`, toldUp: null, problem: null }),
@@ -97,12 +71,11 @@ export const AddPortsDialog = Html.component({
     UpdatedSize: ($, { value }) => $.evolve({ size: value, toldUp: null, problem: null }),
     PressedBound: ($, { up }) => $.evolve({ toldUp: up }),
     Submitted: ($) => {
-      const range = sizedSpan($.model.start, $.model.size);
-      const taken = takenOf(
-        $.props.orgId,
-        retainedQueryValue($.queries.organisations)?.organisations ?? [],
+      const { span: range, problem } = draftIn(
+        $.model,
+        takenOf($.props.orgId, retainedQueryValue($.queries.organisations)?.organisations ?? []),
       );
-      return range === null || problemIn($.model, taken) !== null || $.model.saving
+      return range === null || problem !== null || $.model.saving
         ? $.model
         : $.evolve({ saving: true, problem: null }).run(
             AddPortRange.make({ params: { orgId: $.props.orgId }, payload: range }).pipe(
@@ -121,15 +94,13 @@ export const AddPortsDialog = Html.component({
     ClickedClose: ($) => $.emit(AddPortsEvents.Closed()),
   },
   view: (h, model) => {
-    const { start, size, saving } = model;
+    const { size, saving } = model;
     const taken = takenOf(
       h.props.orgId,
       retainedQueryValue(h.queries.organisations)?.organisations ?? [],
     );
     const { own, neighbours } = taken;
-    const span = sizedSpan(start, size);
-    const problem = problemIn(model, taken);
-    const suggestion = firstFree(taken);
+    const { start, span, problem, next: suggestion } = draftIn(model, taken);
     const from = portOf(start);
     const room = from === null ? null : roomFrom(from, obstaclesOf(own, neighbours));
     const count = span === null ? null : sizeOf(span);
@@ -156,7 +127,7 @@ export const AddPortsDialog = Html.component({
               key: "start",
               id: h.id("start"),
               label: "Start port",
-              value: from,
+              value: numberOf(start),
               min: 1,
               max: 65_535,
               buttons: false,
@@ -180,7 +151,7 @@ export const AddPortsDialog = Html.component({
               key: "size",
               id: h.id("size"),
               label: "Number of ports",
-              value: amount,
+              value: numberOf(size),
               min: 1,
               max:
                 limits.max === undefined || amount === null

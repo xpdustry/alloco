@@ -109,9 +109,10 @@ const editOf = (
   const { base, lanes } = editing;
   const dirty = draftChanged(lanes, base.portRanges);
   const neighbours = neighboursOf(organisation, queries.organisations);
+  const used = publishedOf(queries.ports);
   const sound =
-    lanes.every((_, index) => laneProblem(lanes, index, neighbours) === null) &&
-    strandedPorts(lanes, publishedOf(queries.ports)).length === 0;
+    lanes.every((_, index) => laneProblem(lanes, index, neighbours, used) === null) &&
+    strandedPorts(lanes, used).length === 0;
   return {
     dirty,
     moved: !Equal.equals(base.revision, organisation.revision),
