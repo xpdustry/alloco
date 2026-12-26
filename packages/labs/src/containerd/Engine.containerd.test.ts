@@ -650,7 +650,7 @@ rm /big; echo after > /small && cat /small`,
                 yield* refuses(engine.ping, "EngineOffline");
                 yield* Fiber.interrupt(starting);
                 yield* yields(listening, true);
-              }).pipe(Effect.ensuring(sh("systemctl start containerd")));
+              }).pipe(Effect.ensuring(sh("systemctl start containerd buildkitd")));
               faults.clear();
               yield* eventually(engine.ping, () => true);
               yield* eventually(
