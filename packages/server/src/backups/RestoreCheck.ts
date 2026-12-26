@@ -126,7 +126,7 @@ export const makeRestoreCheck = Effect.fnUntraced(function* ({
     ) {
       yield* host.removeTree(directory);
       return yield* StepFailed.make({
-        reason: `backup ${input.backupId} no longer matches what was recorded`,
+        reason: `backup ${input.backupId} no longer matches what was recorded. Choose another backup.`,
       });
     }
   }, Effect.scoped);

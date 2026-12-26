@@ -34,7 +34,7 @@ import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import { checkedBy } from "#recipes/RecipeRevisions.ts";
 import { mutateInTx, refuseSharedPlaces } from "#storage/ManagedPlaces.ts";
 import { settleOwnership } from "#storage/VolumeMounts.ts";
-import { fetchVolume } from "#storage/VolumeRows.ts";
+import { fetchVolume, incompleteFiles } from "#storage/VolumeRows.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
@@ -156,6 +156,7 @@ export const projectVolume = Effect.fn("UnitEdits.projectVolume")(function* (
       `${volume.id} belongs to another project; a server mounts only its own project's volumes.`,
     );
   }
+  if (volume.incomplete !== undefined) return yield* incompleteFiles(volumeId);
   return volume;
 });
 

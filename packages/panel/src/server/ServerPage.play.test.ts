@@ -1,4 +1,4 @@
-import { Ids, Sources } from "@alloco/contract";
+import { Catalog, Ids, Sources } from "@alloco/contract";
 import { assert, layer, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -33,7 +33,11 @@ import {
   replyWith,
   serveSource,
   serveUnit,
+  serveVolumes,
+  testConfig,
+  testMount,
   testSource,
+  testVolume,
   unitPath,
 } from "../unit-sections/TestUnitSections.ts";
 import { DeployUnit, GetUnitSource } from "../unit-sections/unitSourceApi.ts";
@@ -199,6 +203,34 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       const { unit } = yield* node.served;
       assert.strictEqual(unit.name, "creative");
       yield* play.expect(HtmlLocator.role("dialog")).toBeAbsent();
+    }),
+  );
+
+  it.effect("says why it cannot start on half restored files, and where to go", () =>
+    Effect.gen(function* () {
+      const unit = configuredUnit({
+        observedState: "stopped",
+        wantedState: "running",
+        runtime: { ...unitWith().runtime, cause: Catalog.STOPPED_FOR_RESTORE },
+        config: { ...testConfig, mounts: [testMount()] },
+      });
+      const incomplete = {
+        held: false,
+        operation: null,
+        safety: Ids.BackupId.make("bak_3rjwbb"),
+        available: true,
+      } as const;
+      yield* serveVolumes(unit, [testVolume({ incomplete })]);
+      const play = yield* HtmlPlay.make(Stage, { unitId });
+      yield* pass(300);
+      yield* play.expect(Locator.text("A restore stopped halfway")).toHaveCount(1);
+      yield* play.expect(Locator.text("Stopped unexpectedly")).toBeAbsent();
+      yield* play.expect(title).toHaveText(/^survivalWaiting/u);
+      yield* play
+        .expect(HtmlLocator.role("button", { name: "Start" }))
+        .toHaveAttribute("aria-disabled", "true");
+      const link = HtmlLocator.role("link", { name: "Open Volumes" });
+      yield* play.expect(link).toHaveAttribute("href", /\/volumes$/u);
     }),
   );
 

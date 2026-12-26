@@ -1307,7 +1307,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(restore.state, "failed");
         assert.include(
           restore.error ?? "",
-          `backup ${record.id} was refused: dev: character devices are refused; nothing was changed`,
+          `The restore was refused: dev: character devices are refused; nothing was changed`,
         );
         yield* expectValue(statesOf([writer]), ["running"]);
         const safety = yield* TestAccess.select`SELECT state FROM backup WHERE kind = 'safety'`;
@@ -1334,7 +1334,17 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             const failed = StepFailed.make({ reason: `${tag} failed` });
             return after ? Effect.andThen(run, failed) : failed;
           });
+        const engine = yield* FakeEngineControl;
         const cases = [
+          {
+            arrange: Ref.set(scene.script.aroundRun, (tag, run) =>
+              tag === BackupStepStates.STEPS.replace
+                ? Effect.andThen(engine.failNext("create container"), run)
+                : run,
+            ),
+            error: "create container",
+            steps: ["done", "done", "done", "done", "failed", "cancelled"],
+          },
           {
             // The safety backup's worker refuses the volume.
             arrange: Effect.andThen(
@@ -1647,8 +1657,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     }),
   );
 
-  it.effect("points to a safety backup only when a failed restore took one", () =>
-    onNode(function* (scene, backups) {
+  it.effect("protects a fresh volume without a safety copy until a restore succeeds", () =>
+    onNode(function* (scene, backups, runner) {
       const record = yield* takeBackup(scene);
       const volumes = yield* Volumes.Volumes;
       const fresh = yield* volumes.create(scene.admin, scene.project.id, {
@@ -1666,9 +1676,47 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const into = (volumeId: Ids.VolumeId) =>
         ran(backups.restore(scene.admin, record.id, { keepStopped: true, volumeId }));
       const [once, over] = [yield* into(fresh.id), yield* into(scene.volume.id)];
-      assert.include(once.error ?? "", "The volume was new, so there is no safety backup.");
-      assert.notInclude(once.error ?? "", "Restore the retained");
-      assert.include(over.error ?? "", "Restore the retained safety backup.");
+      assert.notInclude(once.error ?? "", "Safety backup");
+      assert.include(over.error ?? "", "Safety backup: ");
+      const blocked = (yield* volumes.get(scene.admin, fresh.id)).value;
+      assert.strictEqual(blocked.incomplete?.safety, null);
+      const { wake } = yield* UnitReconciler;
+      const accept = volumes.acceptFiles(scene.admin, fresh.id, blocked.revision, wake);
+      const busy = yield* Effect.flip(accept);
+      assert.strictEqual(busy._tag, "OperationBusy");
+      yield* runner.recover(scene.admin, once.id, "abandon");
+      const again = yield* into(fresh.id);
+      const held = (yield* volumes.get(scene.admin, fresh.id)).value;
+      assert.strictEqual(held.incomplete?.operation, once.id);
+      assert.isTrue(held.incomplete?.held);
+      assert.strictEqual(held.restoring, again.id, "the restore that waits now, not the first");
+      yield* runner.recover(scene.admin, again.id, "abandon");
+      yield* runner.recover(scene.admin, over.id, "abandon");
+      yield* Ref.set(scene.script.restoreResult, {
+        status: "disk_full",
+        detail: "full",
+        mutated: false,
+      });
+      const live = yield* (yield* EventBus).subscribe({});
+      const refused = yield* into(fresh.id);
+      assert.strictEqual(refused.state, "failed");
+      const heard = Arr.filter(
+        yield* Queue.takeAll(live),
+        (signal) => signal._tag === "event" && signal.event.resourceId === fresh.id,
+      );
+      assert.strictEqual(heard.length, 3, "it took the volume, marked it and let go of it");
+      const still = (yield* volumes.get(scene.admin, fresh.id)).value;
+      assert.strictEqual(still.incomplete?.operation, once.id);
+      assert.isFalse(still.incomplete?.held);
+      assert.isNull(still.restoring);
+      const stale = yield* Effect.flip(accept);
+      assert.include(stale, { code: "stale_revision" });
+      yield* Ref.set(scene.script.restoreExit, 0);
+      yield* Ref.set(scene.script.restoreResult, { status: "ok" });
+      const recovered = yield* into(fresh.id);
+      assert.strictEqual(recovered.state, "done", recovered.error ?? "");
+      const after = (yield* volumes.get(scene.admin, fresh.id)).value;
+      assert.isUndefined(after.incomplete);
     }),
   );
 
@@ -1740,7 +1788,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(partial.state, "needs_attention");
         assert.include(
           partial.error ?? "",
-          "does not fit the volume: large: write /v/large: no space left on device. The volume was partially overwritten. Restore the retained safety backup.",
+          "does not fit the volume: large: write /v/large: no space left on device",
         );
       }),
   );
@@ -1903,6 +1951,50 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       }
     }),
   );
+
+  it.effect.each(["restore", "accept"] as const)("wakes a waiting server after %s", (action) =>
+    onNode(function* (scene, backups) {
+      const unit = yield* server(scene, "paper", "game");
+      const halted = yield* server(scene, "halted", "app");
+      yield* TestLifecycle.stopNow(scene.admin, halted);
+      const source = yield* takeBackup(scene);
+      yield* TestLifecycle.stopNow(scene.admin, unit);
+      const supervisor = yield* UnitReconciler;
+      const volumes = yield* Volumes.Volumes;
+      const id = scene.volume.id;
+      yield* write(
+        WriteSql.use(
+          (sql) => sql`UPDATE volume SET interrupted_write = '{"operation":null}' WHERE id = ${id}`,
+        ),
+      );
+      yield* write(
+        WriteSql.use((sql) => sql`UPDATE unit SET wanted_state='running' WHERE id = ${unit}`),
+      );
+      yield* write(
+        WriteSql.use(
+          (sql) =>
+            sql`UPDATE unit SET wanted_state='running', observed_state='halted' WHERE id = ${halted}`,
+        ),
+      );
+      yield* (yield* EngineWatcher).start;
+      yield* TestLifecycle.recorded;
+      const { value } = yield* volumes.get(scene.admin, id, true);
+      assert.deepStrictEqual(value.incomplete?.starts, ["paper"]);
+      if (action === "accept") {
+        yield* volumes.acceptFiles(scene.admin, id, value.revision, supervisor.wake);
+        const history =
+          yield* TestAccess.select`SELECT actor FROM history_entry WHERE verb='volume.acceptFiles'`;
+        assert.match(String(history[0]?.[0]), /^person:/u);
+      } else {
+        const restored = yield* ran(
+          backups.restore(scene.admin, source.id, { keepStopped: false }),
+        );
+        assert.strictEqual(restored.state, "done", restored.error ?? "");
+      }
+      yield* TestLifecycle.unitIs(unit, (view) => view.state === "running");
+    }),
+  );
+
   it.effect(
     "pins the copy from before a later failed restore once its server ran since an earlier one",
     () =>
@@ -1930,6 +2022,15 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const old = yield* safeties;
         assert.lengthOf(old, 1);
         yield* TestClock.adjust("1 hour");
+        const blocked = yield* Effect.flip(supervisor.start(scene.admin, game));
+        assert.include(blocked, { code: "volume_incomplete" });
+        const volumes = yield* Volumes.Volumes;
+        const { value } = yield* volumes.get(scene.admin, scene.volume.id);
+        assert.isUndefined(value.incomplete?.files);
+        const preview = (yield* volumes.get(scene.admin, value.id, true)).value.incomplete;
+        assert.isNumber(preview?.safetyAt);
+        assert.isNumber(preview?.files);
+        yield* volumes.acceptFiles(scene.admin, value.id, value.revision, supervisor.wake);
         yield* supervisor.start(scene.admin, game);
         yield* TestLifecycle.started(game);
         yield* expectValue(statesOf([game]), ["running"]);
@@ -1937,7 +2038,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         // Episode two, any time later: another restore overwrites part of the volume and fails.
         // Its safety backup is the only copy of what the server wrote since.
         const second = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
-        assert.include(second.error ?? "", "Restore the retained safety backup");
+        assert.include(second.error ?? "", "Retry to restore the whole backup.");
         const current = (yield* safeties).filter((id) => !old.includes(id));
         assert.lengthOf(current, 1);
         yield* operationRunner.recover(scene.admin, second.id, "abandon");

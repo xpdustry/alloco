@@ -360,6 +360,7 @@ const describe = Effect.fn("OperationQueries.describe")(function* (
     actor: operation.actor,
     state: operation.state,
     scope: operation.scope,
+    ...(operation.volumeId !== null && { volumeId: operation.volumeId }),
     error: hidden ? DEPLOY_ERROR_HIDDEN : operation.error,
     problem: hidden ? null : problemOf(operation),
     steps: Arr.map(operation.steps, (step) => ({

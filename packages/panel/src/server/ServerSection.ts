@@ -3,7 +3,7 @@ import { Component } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
 import type { FilesProps } from "../files/filesProtocol.ts";
-import type { ServerTab } from "../navigation/routes.ts";
+import { restoreTargetOf, type ServerTab } from "../navigation/routes.ts";
 import { LazyPending, preloadAll } from "../ui/LazyPending.ts";
 
 const AccessSection = Component.lazy("AccessSection", () =>
@@ -71,7 +71,12 @@ export const ServerSection = <M>(
     backups: () => [
       VolumeBackupsPanel(h, {
         key: "backups",
-        props: { organisationId: orgId, projectId, unitId },
+        props: {
+          organisationId: orgId,
+          projectId,
+          unitId,
+          into: restoreTargetOf(files.search)?.volumeId ?? null,
+        },
         fallback,
       }),
     ],

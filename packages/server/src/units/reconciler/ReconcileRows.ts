@@ -113,6 +113,7 @@ const SpecReadiness = {
 };
 
 const PassRow = Schema.Struct({
+  incomplete: Schema.Int,
   wanted_state: Catalog.WantedState,
   observed_state: Schema.NullOr(Events.UnitState),
   observed_cause: Schema.NullOr(Schema.String),
@@ -336,6 +337,8 @@ export const read = Effect.fn("ReconcileRows.read")(function* (
   const sql = yield* ReadSql;
   const found = yield* sql`
     SELECT u.wanted_state, u.observed_state, u.observed_cause, u.observed_unconfirmed,
+      EXISTS(SELECT 1 FROM mount m JOIN volume v ON v.id = m.volume_id
+        WHERE m.unit_id = u.id AND v.interrupted_write IS NOT NULL) AS incomplete,
       u.applied_container_id, u.applied_config, u.bridge_ip,
       coalesce((SELECT max(generation) FROM run r WHERE r.unit_id = u.id), 0) AS generation,
       json_extract(s.spec_json, '$.readiness') AS readiness, s.recipe_revision_id,
@@ -414,7 +417,7 @@ export const read = Effect.fn("ReconcileRows.read")(function* (
           at: found.recorded_at,
         })),
       ),
-      held: holder !== null,
+      held: holder !== null || (row.incomplete === 1 && row.wanted_state === "running"),
       readiness: pacingOf(readiness, settings),
       savedReadiness: pacingOf(saved, settings),
       blockers: yield* blockersOf(unitId, startOf, now),

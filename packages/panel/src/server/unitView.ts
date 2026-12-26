@@ -1,4 +1,4 @@
-import type { Catalog } from "@alloco/contract";
+import { Catalog } from "@alloco/contract";
 
 import type { Verb } from "../api/serverCommands.ts";
 import type { Tone } from "../ui/Badge.ts";
@@ -35,13 +35,17 @@ const SETUPS: Readonly<Record<NonNullable<Unit["setup"]>["state"], UnitView>> = 
 
 const UNKNOWN: UnitView = { label: "Unknown", tone: "idle", icon: "pending" };
 
-const stoppedUnexpectedly = (unit: Unit) =>
-  unit.observedState === "stopped" && unit.wantedState === "running" && unit.runtime.cause !== null;
+const UNEXPECTED: UnitView = { label: "Unexpected stop", tone: "warn", icon: "alert" };
+
+/** A server that should run but does not: a restore stopped it on purpose, or something else did. */
+const heldUp = ({ observedState, wantedState, runtime: { cause } }: Unit) => {
+  if (observedState !== "stopped" || wantedState !== "running" || cause === null) return null;
+  return cause === Catalog.STOPPED_FOR_RESTORE ? STATES.waiting : UNEXPECTED;
+};
 
 export const viewOf = (unit: Unit): UnitView => {
   if (unit.setup !== null) return SETUPS[unit.setup.state];
-  if (stoppedUnexpectedly(unit)) return { label: "Unexpected stop", tone: "warn", icon: "alert" };
-  return unit.observedState === null ? UNKNOWN : STATES[unit.observedState];
+  return heldUp(unit) ?? (unit.observedState === null ? UNKNOWN : STATES[unit.observedState]);
 };
 
 export const isRunning = (unit: Unit) => unit.setup === null && unit.observedState === "running";

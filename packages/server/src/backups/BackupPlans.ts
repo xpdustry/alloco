@@ -252,7 +252,10 @@ export const restoreSteps = Effect.fn("Backups.restoreSteps")(function* (
   const mounters = yield* affectedMountersOf(volume.id);
   const units = Arr.dedupe(Arr.map(mounters, (mounter) => mounter.unitId));
   const scope = yield* workScopeOf(volume.id, volume.projectId);
-  const safety = fresh ? undefined : yield* backupSteps(volume.id, "safety", workerImage);
+  const safety =
+    fresh || volume.incomplete !== undefined
+      ? undefined
+      : yield* backupSteps(volume.id, "safety", workerImage);
   const steps: ReadonlyArray<StepDefinitions.StepDefinition> = [
     ...(fresh ? preparationSteps(volume.id, { workerImage }) : []),
     { tag: STEPS.check, input: { volumeId: volume.id, backupId, workerImage } },
@@ -286,6 +289,12 @@ export const refuseIfPreparedSince = Effect.fn("Backups.refuseIfPreparedSince")(
 ) {
   const volume = yield* fetchVolume(planned.id);
   const now = volume.allocation === null || !isPrepared(volume.allocation.preparation);
+  if (planned.incomplete?.operation !== volume.incomplete?.operation) {
+    return yield* Conflict.make({
+      code: "volume_changed",
+      detail: "The volume changed. Start the restore again.",
+    });
+  }
   if (now === fresh) return;
   return yield* Conflict.make({
     code: "volume_changed",

@@ -1,14 +1,14 @@
-import { Bytes, Ids, Runtime } from "@alloco/contract";
+import { type Access, Bytes, Ids, Runtime } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { Command, UiSchema } from "effect/ui";
+import { Command, type Query, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Progress, ToastProvider } from "effect/ui/kit";
 
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { GetOperation } from "../api/sharedQueries.ts";
+import { CheckAccess, decisionsOf, GetOperation } from "../api/sharedQueries.ts";
 import { OutputLine } from "../console/LogLines.ts";
 import {
   applyLog,
@@ -32,6 +32,7 @@ import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { ToolbarToggle } from "../ui/ToolbarToggle.ts";
+import { checking, gatesOf } from "./accessChecks.ts";
 import { CancelOperation, ReadOperationLog, RecoverOperation } from "./operationsApi.ts";
 import {
   hasIssue,
@@ -77,9 +78,15 @@ type OperationDetailMessage = typeof OperationDetailMessage.Type;
 
 type H = Html.H<OperationDetailMessage>;
 
+/** The node says what happened on the first line, and what to do on the rest. */
+const linesOf = (error: string) => {
+  const [what = "", ...rest] = error.split("\n").filter((line) => line.trim() !== "");
+  return { what, rest };
+};
+
 const problemWith = (error: string): Problem => ({
-  title: error,
-  detail: null,
+  title: linesOf(error).what,
+  detail: linesOf(error).rest.join(" ") || null,
   requestId: null,
   status: null,
 });
@@ -111,6 +118,14 @@ export const OperationProgressBar = <M>(
         ),
   });
 
+/** The node asks for the same right again before a restore goes on. */
+const recoveryChecks = (operation: Runtime.Operation | null): ReadonlyArray<Access.Check> =>
+  operation?.state === "needs_attention" &&
+  operation.kind === "volume.restore" &&
+  operation.volumeId !== undefined
+    ? [{ action: "volume.restore", targets: { volume: operation.volumeId } }]
+    : [];
+
 export const OperationDetail = Html.component({
   name: "OperationDetail",
   props: Schema.Struct({
@@ -130,6 +145,11 @@ export const OperationDetail = Html.component({
     operation: {
       query: GetOperation,
       args: ({ props }) => ({ params: { operationId: props.operationId } }),
+    },
+    access: {
+      query: CheckAccess,
+      args: ({ queries }) =>
+        checking(recoveryChecks(retainedQueryValue(queries.operation)?.operation ?? null)),
     },
     log: {
       query: ReadOperationLog,
@@ -282,22 +302,9 @@ export const OperationDetail = Html.component({
           )
         : null,
       operation.state === "needs_attention"
-        ? h.div.class("flex flex-wrap items-center gap-2", timeline && "my-2 ml-5").children(
-            Button(h, {
-              size: "sm",
-              loading: model.pending === "retry",
-              disabled: model.pending !== null,
-              onPress: OperationDetailMessage.ClickedRetryStep(),
-              children: ["Retry"],
-            }),
-            Button(h, {
-              size: "sm",
-              variant: "destructive",
-              disabled: model.pending !== null,
-              onPress: OperationDetailMessage.ClickedAbandon(),
-              children: ["Abandon"],
-            }),
-          )
+        ? h.div
+            .class("flex flex-wrap items-center gap-2", timeline && "my-2 ml-5")
+            .children(Recovery(h, operation, model.pending, h.queries.access))
         : null,
       ConfirmDialog(h, {
         key: "abandon",
@@ -305,7 +312,9 @@ export const OperationDetail = Html.component({
           open: model.abandoning,
           title: "Abandon operation?",
           description:
-            "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
+            operation.kind === "volume.restore"
+              ? "Abandon can leave half of the files, and the volume locked. Retry first, as that can still finish the restore."
+              : "Alloco will stop active workers, skip the remaining steps, and mark this operation as cancelled. Start the change again if you still want to apply it.",
           confirmLabel: "Abandon",
           pending: model.pending === "abandon",
           problem: model.problem,
@@ -318,6 +327,39 @@ export const OperationDetail = Html.component({
     );
   },
 });
+
+const Recovery = (
+  h: H,
+  operation: Runtime.Operation,
+  pending: Pending | null,
+  access: Query.Result<typeof CheckAccess>,
+) => {
+  if (recoveryChecks(operation).length > 0 && !gatesOf(access)(0).allowed)
+    return decisionsOf(access) === null
+      ? null
+      : [
+          h.p
+            .class("text-sm text-muted-foreground")
+            .children("Ask someone who may restore this volume to retry or abandon this."),
+        ];
+  return [
+    Button(h, {
+      size: "sm",
+      variant: operation.kind === "volume.restore" ? "default" : "outline",
+      loading: pending === "retry",
+      disabled: pending !== null,
+      onPress: OperationDetailMessage.ClickedRetryStep(),
+      children: ["Retry"],
+    }),
+    Button(h, {
+      size: "sm",
+      variant: "destructive",
+      disabled: pending !== null,
+      onPress: OperationDetailMessage.ClickedAbandon(),
+      children: ["Abandon"],
+    }),
+  ];
+};
 
 const StepTiming = (h: H, step: Runtime.OperationStep) => {
   if (step.startedAt === null) return ["Not started"];
@@ -420,7 +462,7 @@ const LogButton = (
           look: buttonLook({
             variant: "ghost",
             size: "icon-sm",
-            className: cn("-my-1 text-muted-foreground pointer-coarse:my-0", last && "ends-row"),
+            className: cn("-my-1 text-muted-foreground pointer-coarse:-my-2", last && "ends-row"),
           }),
           attrs: { "aria-expanded": `${open}` },
         },
@@ -465,15 +507,21 @@ const StepRow = (
           h.div
             .class("min-w-0 flex-1 wrap-anywhere")
             .children(
-              h.p
-                .class("leading-5")
+              h.div
+                .class("flex items-center", timeline ? "gap-2" : "gap-3")
                 .children(
-                  stepLabel(step.tag),
-                  step.attempts > 1
-                    ? h.span
-                        .class("ml-2 text-xs text-muted-foreground")
-                        .children(`(attempt ${step.attempts})`)
-                    : null,
+                  h.p
+                    .class("min-w-0 flex-1 leading-5")
+                    .children(
+                      stepLabel(step.tag),
+                      step.attempts > 1
+                        ? h.span
+                            .class("ml-2 text-xs text-muted-foreground")
+                            .children(`(attempt ${step.attempts})`)
+                        : null,
+                    ),
+                  issue ? null : button,
+                  timeline ? StepDuration(h, step) : null,
                 ),
               h.div
                 .class("flex flex-wrap items-center gap-x-1.5 gap-y-1")
@@ -486,21 +534,22 @@ const StepRow = (
                   issue ? button : null,
                 ),
             ),
-          issue ? null : button,
-          timeline ? StepDuration(h, step) : null,
         ),
       error === null
         ? null
-        : h.p
-            .class(
-              "mt-1 max-w-prose text-xs leading-4.5 wrap-anywhere",
-              timeline ? "ml-4" : "ml-5",
-              step.state === "needs_attention"
-                ? "text-warning-foreground"
-                : "text-destructive-foreground",
-            )
+        : h.div
+            .class("mt-1 max-w-prose text-xs leading-4.5 wrap-anywhere", timeline ? "ml-4" : "ml-5")
             .attr("role", "alert")
-            .children(error),
+            .children(
+              h.p
+                .class(
+                  step.state === "needs_attention"
+                    ? "text-warning-foreground"
+                    : "text-destructive-foreground",
+                )
+                .children(linesOf(error).what),
+              linesOf(error).rest.map((line) => h.p.key(line).children(line)),
+            ),
       step.hasLogs === true
         ? FoldPanel(h, {
             key: `log-panel-${step.index}`,

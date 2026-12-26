@@ -4,13 +4,14 @@
  */
 import { Access, type Events, Ids } from "@alloco/contract";
 import { resourceDeleted } from "@alloco/core/events/EventDrafts.ts";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { type Statement } from "effect/sql";
 
-import { workScopeOf } from "#storage/VolumeRows.ts";
+import { volumeChanged, workScopeOf } from "#storage/VolumeRows.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
@@ -29,49 +30,17 @@ export const restoringFrom = (sql: Query, backup: Statement.Fragment) => sql`
 
 /**
  * Checks whether `backup` is pinned as a volume's pre-restore recovery point. Retention never
- * deletes a pinned backup; only manual deletion or a subsequent successful restore releases it.
+ * deletes a pinned backup; restore or explicit acceptance releases it.
  */
 export const pinnedBeforeRestore = (sql: Query, backup: Statement.Fragment) => sql`
   EXISTS (
     SELECT 1 FROM volume v WHERE v.restore_safety_id = ${backup} AND v.deleted_at IS NULL
+    UNION ALL
+    SELECT 1 FROM operation_step s JOIN operation o ON o.id = s.operation_id
+    WHERE o.finished_at IS NULL AND s.checkpoint_json ->> '$.input.kind' = 'safety'
+      AND s.checkpoint_json ->> '$.input.backupId' = ${backup}
   )
 `;
-
-/**
- * Pins `safety` as `volume`'s pre-restore recovery point before a restore modifies the volume.
- * Keeps any existing pin from an earlier failed restore unless a unit mounting the volume started
- * afterward (retries never start a unit, so they preserve the original pin).
- */
-export const pinBeforeRestore = (volume: Ids.VolumeId, safety: Ids.BackupId) =>
-  WriteSql.use((sql) =>
-    sql`
-      UPDATE volume SET restore_safety_id = ${safety}
-      WHERE id = ${volume} AND (restore_safety_id IS NULL OR NOT EXISTS (
-        SELECT 1 FROM backup b
-        WHERE b.id = volume.restore_safety_id AND b.state IN ('done', 'missing')
-      ) OR EXISTS (
-        SELECT 1 FROM backup b
-        JOIN mount m ON m.volume_id = volume.id
-        JOIN run r ON r.unit_id = m.unit_id AND r.started_at > b.created_at
-        WHERE b.id = volume.restore_safety_id
-      ))
-    `.pipe(Effect.asVoid),
-  );
-
-/** Releases the pre-restore pin after a restore succeeds. */
-export const unpinAfterRestore = (volume: Ids.VolumeId) =>
-  WriteSql.use((sql) =>
-    sql`UPDATE volume SET restore_safety_id = NULL WHERE id = ${volume}`.pipe(Effect.asVoid),
-  );
-
-/** Releases `safety`'s pin if the restore aborted before modifying the volume. */
-export const unpinUnchanged = (volume: Ids.VolumeId, safety: Ids.BackupId) =>
-  WriteSql.use((sql) =>
-    sql`
-      UPDATE volume SET restore_safety_id = NULL
-      WHERE id = ${volume} AND restore_safety_id = ${safety}
-    `.pipe(Effect.asVoid),
-  );
 
 const SeqRow = Schema.Struct({ backup_seq: Schema.Int });
 
@@ -128,6 +97,29 @@ export const backupChanged = (
     }),
   );
 
+const PinningRow = Schema.Struct({ id: Ids.VolumeId, revision: Schema.Int });
+
+/** A volume says whether its safety backup is there, so losing or finding the archive changes it. */
+export const archiveChanged = Effect.fnUntraced(function* (
+  row: {
+    readonly id: Ids.BackupId;
+    readonly project_id: Ids.ProjectId;
+    readonly size_bytes: number | null;
+  },
+  state: "done" | "missing",
+  now: number,
+) {
+  const sql = yield* ReadSql;
+  const pinning = yield* sql`
+    SELECT id, revision FROM volume
+    WHERE restore_safety_id = ${row.id} AND interrupted_write IS NOT NULL AND deleted_at IS NULL
+  `.pipe(Rows.all(PinningRow));
+  return [
+    yield* backupChanged(row.project_id, row.id, state, row.size_bytes, now),
+    ...Arr.map(pinning, ({ id, revision }) => volumeChanged(row.project_id, id, revision, now)),
+  ];
+});
+
 interface Named {
   readonly id: Ids.BackupId;
   readonly project_id: Ids.ProjectId;
@@ -160,6 +152,7 @@ export const claimDeletion = (backup: Named, now: number) =>
       const rows = yield* sql`
         UPDATE backup SET state = 'deleting'
         WHERE id = ${backup.id} AND state <> 'running' AND NOT ${restoringFrom(sql, sql`${backup.id}`)}
+          AND NOT ${pinnedBeforeRestore(sql, sql`${backup.id}`)}
         RETURNING id
       `;
       return {

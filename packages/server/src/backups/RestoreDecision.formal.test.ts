@@ -14,6 +14,7 @@ interface State extends Server {
   readonly before: Server;
   readonly keepStopped: boolean;
   readonly recorded: Server["observed"] | null;
+  readonly blocked: boolean;
   readonly data: "original" | "partial" | "restored";
   readonly phase: RestoreDecision.Ending["phase"];
   readonly at:
@@ -24,7 +25,8 @@ interface State extends Server {
     | "start"
     | "startFailed"
     | "released"
-    | "settled";
+    | "settled"
+    | "accepted";
 }
 
 const initial = pipe(
@@ -39,6 +41,7 @@ const initial = pipe(
     keepStopped,
     recorded: null,
     data: "original",
+    blocked: false,
     phase: null,
     at: "stop",
   })),
@@ -76,16 +79,24 @@ const following = (state: State): ReadonlyArray<State> => {
       return [
         released(state, true),
         released(fetched, true),
-        { ...state, phase: "writing", at: "writing" },
+        { ...state, phase: "writing", at: "writing", blocked: true },
       ];
     }
     case "writing": {
-      const replaced: State = { ...state, data: "restored", phase: "replaced", at: "start" };
+      const replaced: State = {
+        ...state,
+        data: "restored",
+        blocked: false,
+        phase: "replaced",
+        at: "start",
+      };
       return [
         replaced,
         { ...replaced, at: "replaceFailed" },
         { ...state, data: "partial", at: "replaceFailed" },
-        ...(data === "original" ? [released({ ...state, phase: "fetched" }, true)] : []),
+        ...(data === "original"
+          ? [released({ ...state, blocked: false, phase: "fetched" }, true)]
+          : []),
       ];
     }
     case "replaceFailed":
@@ -101,13 +112,18 @@ const following = (state: State): ReadonlyArray<State> => {
     case "released":
       return [{ ...state, observed: wanted, at: "settled" }];
     case "settled":
+      // Abandon and history pruning do not authorize a new start or backup.
+      return state.blocked ? [{ ...state, blocked: false, at: "accepted" }] : [];
+    case "accepted":
       return [];
   }
 };
 
 const check = (state: State) => {
   const { before, wanted, observed, data } = state;
-  if (data === "partial") assert.strictEqual(observed, "stopped", "runs on partial data");
+  if (data === "partial" && state.at !== "accepted") assert.isTrue(state.blocked);
+  if (state.blocked) assert.strictEqual(observed, "stopped", "runs on partial data");
+  if (data === "restored") assert.isFalse(state.blocked);
   if (before.wanted === "stopped" && state.at !== "stop") {
     assert.deepStrictEqual([wanted, observed], ["stopped", "stopped"], "nobody wanted it running");
   }

@@ -47,7 +47,7 @@ const ancestryOf = Effect.fn("OperationRunner.ancestryOf")(function* (scope: Eve
 
 export const fileHistory = Effect.fn("OperationRunner.fileHistory")(function* (
   actor: PrincipalLoader.Actor,
-  operation: { readonly id: Ids.OperationId; readonly scope: Events.EventScope },
+  operation: { readonly id: Ids.OperationId | null; readonly scope: Events.EventScope },
   verb: HistoryVerbs.Verb,
   detailJson: string,
   now: number,

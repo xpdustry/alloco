@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
+import { restoreTargetOf } from "../navigation/routes.ts";
 import { ChoiceField } from "../operations/ChoiceField.ts";
 import { placeQueries, placesOf } from "../operations/placeChoices.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
@@ -20,7 +21,7 @@ const BackupsScreenMessage = UiSchema.TaggedEnum({
 
 export const BackupsScreen = Html.component({
   name: "BackupsScreen",
-  props: Schema.Struct({}),
+  props: Schema.Struct({ search: Schema.String }),
   model: Schema.Struct({ projectId: Schema.String }),
   message: BackupsScreenMessage,
   reads: { viewport: Viewport },
@@ -40,7 +41,9 @@ export const BackupsScreen = Html.component({
         ? [{ id, organisationId: org, name }]
         : [],
     );
-    const project = projects.find(({ id }) => id === model.projectId) ?? projects[0] ?? null;
+    const target = restoreTargetOf(h.props.search);
+    const picked = model.projectId === "" ? target?.projectId : model.projectId;
+    const project = projects.find(({ id }) => id === picked) ?? projects[0] ?? null;
     return Page(h, {
       shell: h.reads.viewport.shell,
       title: "Backups",
@@ -69,6 +72,7 @@ export const BackupsScreen = Html.component({
                   organisationId: project.organisationId,
                   projectId: project.id,
                   unitId: null,
+                  into: project.id === target?.projectId ? target.volumeId : null,
                 },
               }),
               BackupPoliciesTab(h, {

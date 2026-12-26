@@ -1,4 +1,4 @@
-import { Catalog, Ids, type Runtime } from "@alloco/contract";
+import { Backups, Catalog, Ids, type Runtime } from "@alloco/contract";
 import * as Layer from "effect/Layer";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -19,8 +19,10 @@ import { BackupContentsDialog } from "../backups/BackupContentsDialog.ts";
 import { ListBackupPolicies } from "../backups/backupsApi.ts";
 import { ExportArchiveDialog } from "../backups/ExportArchiveDialog.ts";
 import { ImportArchiveDialog } from "../backups/ImportArchiveDialog.ts";
+import { RestoreBackupDialog } from "../backups/RestoreBackupDialog.ts";
 import { AskToLeave, OpenPath } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
+import { OperationDetail } from "../operations/OperationDetail.ts";
 import { isRunning } from "../server/unitView.ts";
 import { Button } from "../ui/Button.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
@@ -43,6 +45,8 @@ import {
 } from "../unit-sections/unitVolumeDialogs.ts";
 import { UnitVolumesApiLive } from "../unit-sections/unitVolumesApi.ts";
 import { DeleteVolumeDialog } from "./DeleteVolumeDialog.ts";
+import { HalfRestored } from "./HalfRestored.ts";
+import { KeepFilesDialog } from "./KeepFilesDialog.ts";
 import { VolumeRow } from "./VolumeRow.ts";
 
 const VolumeStep = Schema.Literals([
@@ -63,6 +67,10 @@ const VolumesMessage = UiSchema.TaggedEnum({
   UpdatedSearch: { search: Schema.String },
   ClickedStep: { step: VolumeStep },
   Picked: { volumeId: Ids.VolumeId, value: Schema.String },
+  AskedRestore: { backup: Backups.Backup },
+  AskedSteps: { operationId: Ids.OperationId },
+  AskedKeep: { volumeId: Ids.VolumeId },
+  ClosedAsked: {},
   ClosedDialog: {},
   ClosedCreate: {},
   ClosedMount: { toMake: Schema.Boolean },
@@ -165,6 +173,10 @@ const VolumesModel = Schema.Struct({
   search: Schema.String,
   step: Schema.NullOr(VolumeStep),
   volumeId: Schema.NullOr(Ids.VolumeId),
+  asked: Schema.NullOr(Schema.Literals(["restore", "steps", "keep"])),
+  backup: Schema.NullOr(Backups.Backup),
+  operationId: Schema.NullOr(Ids.OperationId),
+  keepId: Schema.NullOr(Ids.VolumeId),
 });
 type VolumesModel = typeof VolumesModel.Type;
 type Budget = Runtime.OrganisationUsage | null;
@@ -248,6 +260,43 @@ const VolumeDialogs = (
       }),
 ];
 
+/** These outlive the notice that opened them, which goes once the files are whole. */
+const AskedDialogs = (
+  h: H,
+  { asked, backup, operationId, keepId }: VolumesModel,
+  volumes: ReadonlyArray<Runtime.Volume>,
+) => [
+  backup === null
+    ? null
+    : RestoreBackupDialog(h, {
+        key: "restore",
+        props: {
+          open: asked === "restore",
+          backup,
+          volume: volumes.find(({ id }) => id === backup.volume.id) ?? null,
+        },
+        onEmit: { Closed: () => VolumesMessage.ClosedAsked() },
+      }),
+  keepId === null
+    ? null
+    : KeepFilesDialog(h, {
+        key: "keep",
+        props: { open: asked === "keep", volume: volumes.find(({ id }) => id === keepId) ?? null },
+        onEmit: { Closed: () => VolumesMessage.ClosedAsked() },
+      }),
+  operationId === null
+    ? null
+    : Dialog(h, {
+        key: "steps",
+        side: "right",
+        open: asked === "steps",
+        title: "What happened",
+        onClose: VolumesMessage.ClosedAsked(),
+        body: () => [OperationDetail(h, { key: operationId, props: { operationId } })],
+        footer: () => [Button(h, { onPress: VolumesMessage.ClosedAsked(), children: ["Close"] })],
+      }),
+];
+
 type RowProps = Parameters<typeof VolumeRow>[1]["props"];
 
 const VolumeList = (h: H, inProject: boolean, rows: ReadonlyArray<RowProps>) =>
@@ -268,6 +317,19 @@ const VolumeList = (h: H, inProject: boolean, rows: ReadonlyArray<RowProps>) =>
                 ClickedRetry: () => VolumesMessage.ClickedRetry(),
               },
             }),
+            props.volume.incomplete === undefined
+              ? null
+              : h.div.class("px-4 pb-4 has-[>[hidden]]:hidden").children(
+                  HalfRestored(h, {
+                    key: "half",
+                    props: { orgId: props.orgId, volume: props.volume },
+                    onEmit: {
+                      AskedRestore: ({ backup }) => VolumesMessage.AskedRestore({ backup }),
+                      AskedSteps: ({ operationId }) => VolumesMessage.AskedSteps({ operationId }),
+                      AskedKeep: () => VolumesMessage.AskedKeep({ volumeId: id }),
+                    },
+                  }),
+                ),
           );
         }),
       ),
@@ -473,7 +535,16 @@ const VolumesPanelNoDeps = Html.component({
     },
   },
 }).make({
-  init: () => ({ compact: false, search: "", step: null, volumeId: null }),
+  init: () => ({
+    compact: false,
+    search: "",
+    step: null,
+    volumeId: null,
+    asked: null,
+    backup: null,
+    operationId: null,
+    keepId: null,
+  }),
   update: {
     Resized: ($, { compact }) => $.evolve({ compact }),
     UpdatedSearch: ($, { search }) => $.evolve({ search }),
@@ -491,6 +562,10 @@ const VolumesPanelNoDeps = Html.component({
         );
       return isStep(value) ? $.evolve({ step: value, volumeId }) : $.model;
     },
+    AskedRestore: ($, { backup }) => $.evolve({ asked: "restore", backup }),
+    AskedSteps: ($, { operationId }) => $.evolve({ asked: "steps", operationId }),
+    AskedKeep: ($, { volumeId }) => $.evolve({ asked: "keep", keepId: volumeId }),
+    ClosedAsked: ($) => $.evolve({ asked: null }),
     ClosedDialog: ($) => $.evolve({ step: null }),
     ClosedCreate: ($) => $.evolve({ step: $.props.unitId === null ? null : "mount" }),
     ClosedMount: ($, { toMake }) => $.evolve({ step: toMake ? "create" : null }),
@@ -602,6 +677,7 @@ const VolumesPanelNoDeps = Html.component({
         },
         onEmit: { Closed: () => VolumesMessage.ClosedCreate() },
       }),
+      ...AskedDialogs(h, model, volumes),
       ...(volume === undefined
         ? []
         : VolumeDialogs(h, volume, model.step, {

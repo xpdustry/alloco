@@ -53,6 +53,30 @@ export class ListProjectBackups extends UiHttpApi.QueryService<ListProjectBackup
   }).pipe(Layer.provide(ListProjectBackups.layer));
 }
 
+/** What someone sees before they keep the files of a restore that stopped halfway. */
+export class PreviewVolumeFiles extends UiHttpApi.QueryService<PreviewVolumeFiles>()(
+  "panel/PreviewVolumeFiles",
+  { ...contract, group: "storage", endpoint: "previewVolumeFiles", ...live },
+) {
+  static readonly layerLive = tracked(PreviewVolumeFiles, {
+    shape: "one",
+    topics: ["volume"],
+    ids: (_, { params }) => [params.volumeId],
+    cursor: ({ cursor }) => cursor,
+  }).pipe(Layer.provide(PreviewVolumeFiles.layer));
+}
+
+export class AcceptVolumeFiles extends UiHttpApi.CommandService<AcceptVolumeFiles>()(
+  "panel/AcceptVolumeFiles",
+  { ...contract, group: "storage", endpoint: "acceptVolumeFiles" },
+) {
+  static readonly layerLasting = lasting(AcceptVolumeFiles, () => ({
+    done: "Files kept",
+    refused: "Could not keep the files",
+    invalidates: [ListVolumes],
+  })).pipe(Layer.provide(AcceptVolumeFiles.layer));
+}
+
 export class ListBackupPolicies extends UiHttpApi.QueryService<ListBackupPolicies>()(
   "panel/ListBackupPolicies",
   { ...contract, group: "backups", endpoint: "listBackupPolicies", ...live },
@@ -97,7 +121,7 @@ export class RestoreBackup extends UiHttpApi.CommandService<RestoreBackup>()(
   static readonly layerLasting = lasting(RestoreBackup, () => ({
     done: "Restore started",
     refused: "Could not restore the backup",
-    invalidates: [ListProjectBackups, ListOperations],
+    invalidates: [ListProjectBackups, ListOperations, ListVolumes],
   })).pipe(Layer.provide(RestoreBackup.layer));
 }
 
@@ -211,6 +235,8 @@ export class SetBackupPolicies extends Command.Service<SetBackupPolicies>()(
 export const backupRecordsLayer = Layer.mergeAll(
   ListProjectBackups.layerLive,
   ListVolumes.layerLive,
+  PreviewVolumeFiles.layerLive,
+  AcceptVolumeFiles.layerLasting,
   ListBackupPolicies.layerLive,
   ListBackupIntegrations.layerLive,
   BackUpVolume.layerLasting,

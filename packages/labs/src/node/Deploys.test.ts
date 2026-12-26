@@ -180,6 +180,34 @@ const commitOf = ({ buildId }: Sources.DeployResult) =>
   buildId === null ? assert.fail("the deploy builds") : FakeBuildKit.fakeCommit(buildId);
 
 layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
+  it.effect("leaves the current run alone when a blocked volume prevents a deploy restart", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const buildId = yield* buildOnce(node);
+        const unit = yield* created(node, {
+          name: "web",
+          kind: "app",
+          process: { buildId, user: { uid: 1000, gid: 1000 }, cmd: ["serve"] },
+          mounts: [{ volumeId: node.volume.id, target: "/data" }],
+          start: true,
+        });
+        yield* TestStore.write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE volume SET interrupted_write = '{"operation":null}' WHERE id = ${node.volume.id}`,
+          ),
+        );
+        const asked = yield* deploy(node, unit.id);
+        const outcome = yield* ended(asked.operationId);
+        assert.include(outcome.error ?? "", "incomplete files");
+        const after = yield* unitOf(node, unit.id);
+        assert.strictEqual(after.observedState, "running");
+        assert.strictEqual(after.runtime.runId, unit.runtime.runId);
+      }),
+    ),
+  );
+
   it.effect.each(["app", "game"] as const)(
     "builds the followed branch and restarts an existing %s on it, then goes back one step",
     (kind) =>

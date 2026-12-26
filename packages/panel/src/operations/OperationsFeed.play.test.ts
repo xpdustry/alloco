@@ -15,6 +15,7 @@ import { PanelTest, pass } from "../api/TestPanel.ts";
 import { PanelLive } from "../api/TestPanel.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
+import { accessLayer } from "./accessChecks.ts";
 import { operationsLayer } from "./operationsApi.ts";
 import { OperationsFeed } from "./OperationsFeedScreen.ts";
 import {
@@ -44,7 +45,9 @@ const Stage = Html.component({
         view: () => Toaster(h, [OperationsFeed(h, { key: "feed", props: { scope: null } })]),
       }),
   })
-  .pipe(Component.provide(Layer.provideMerge(operationsLayer, PanelLive)));
+  .pipe(
+    Component.provide(Layer.provideMerge(Layer.merge(operationsLayer, accessLayer), PanelLive)),
+  );
 
 const older = operationWith({ id: Ids.OperationId.make("op_4rjwbb"), kind: "unit.create" });
 const listed = (
