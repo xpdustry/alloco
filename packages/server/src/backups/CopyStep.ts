@@ -116,7 +116,7 @@ interface CopyStepDependencies {
   readonly unitsOf: BackupScratch["unitsOf"];
   readonly resumeAll: Effect.Success<typeof VolumeMounters.make>["resumeAll"];
   readonly discardAbandonedScratch: BackupScratch["discardAbandonedScratch"];
-  readonly putBackUnreplaced: RestoreMounters["putBackUnreplaced"];
+  readonly putBack: RestoreMounters["putBack"];
 }
 
 export const makeCopyStep = Effect.fnUntraced(function* ({
@@ -126,7 +126,7 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
   unitsOf,
   resumeAll,
   discardAbandonedScratch,
-  putBackUnreplaced,
+  putBack,
 }: CopyStepDependencies) {
   const volumes = yield* Volumes;
   const room = yield* DiskRoom.DiskRoom;
@@ -361,9 +361,7 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
     failed: backupFailed,
     cleanupContext: (context) => resumeAll(context.operationId, context.writers),
     cleanup: (context, input) =>
-      discardAbandonedScratch(context, input).pipe(
-        Effect.andThen(putBackUnreplaced(context, input)),
-      ),
+      discardAbandonedScratch(context, input).pipe(Effect.andThen(putBack(context, input))),
   });
 
   return { copy };

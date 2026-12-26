@@ -82,19 +82,7 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
       }
       yield* writers.quiesceAll(context.holdUnit, found, options.reason);
     }),
-    cleanup: (context, input) => putBackUnreplaced(context, input),
-  });
-
-  const stoppedBy = Effect.fn("BackupSteps.stoppedBy")(function* (
-    context: { readonly operationId: Ids.OperationId; readonly stepIdx: number },
-    volumeId: Ids.VolumeId,
-  ) {
-    const state = yield* VolumeMounters.earlierState(readDb, specs.stop, {
-      operationId: context.operationId,
-      beforeIdx: context.stepIdx,
-      matches: (input) => input.volumeId === volumeId,
-    });
-    return Option.isSome(state) ? state.value.mounters : [];
+    cleanup: (context, input) => putBack(context, input),
   });
 
   type Placement = Pick<StepDefinitions.CleanupContext, "operationId" | "holdUnit">;
@@ -102,9 +90,9 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
   const place = Effect.fn("BackupSteps.place")(function* (
     context: Placement,
     mounter: Mounter,
-    outcome: RestoreDecision.Outcome,
+    ending: RestoreDecision.Ending,
   ) {
-    const placement = RestoreDecision.placementOf(mounter.state, outcome);
+    const placement = RestoreDecision.placementOf(mounter.state, ending);
     if (placement === "leave") return;
     if (placement === "keepStopped") {
       const hold = yield* context.holdUnit(mounter.unit);
@@ -113,7 +101,10 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
         wanted: "stopped",
       });
     }
-    yield* reconciler.startFor(mounter.unit, { operationId: context.operationId });
+    const by = { operationId: context.operationId };
+    yield* ending.abandoned
+      ? reconciler.startAllFor([mounter.unit], by)
+      : reconciler.startFor(mounter.unit, by);
     if (placement === "startPaused") {
       const hold = yield* context.holdUnit(mounter.unit);
       yield* reconciler.pauseFor(hold);
@@ -121,58 +112,53 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
   });
 
   const placeAll = Effect.fn("BackupSteps.placeAll")(function* (
-    context: Placement & { readonly stepIdx: number },
+    context: Placement,
     volumeId: Ids.VolumeId,
-    outcome: RestoreDecision.Outcome,
+    abandoned: boolean,
   ) {
-    const mounters = yield* stoppedBy(context, volumeId);
-    yield* Effect.forEach(mounters, (mounter) => place(context, mounter, outcome), {
+    const { operationId } = context;
+    const where = {
+      operationId,
+      beforeIdx: Number.POSITIVE_INFINITY,
+      matches: (input: { readonly volumeId: Ids.VolumeId }) => input.volumeId === volumeId,
+    };
+    const stopped = yield* VolumeMounters.earlierState(readDb, specs.stop, where);
+    if (Option.isNone(stopped)) return;
+    const starting = yield* VolumeMounters.earlierStep(readDb, specs.start, where);
+    const ending: RestoreDecision.Ending = {
+      phase: yield* phaseOf(where),
+      keepStopped: Option.exists(starting, ({ input }) => input.keepStopped),
+      abandoned,
+    };
+    yield* Effect.forEach(stopped.value.mounters, (mounter) => place(context, mounter, ending), {
       concurrency: 1,
       discard: true,
     });
   });
 
-  /**
-   * If the restore ends before `replace` started writing, nothing changed: whichever step ended it
-   * and why (failure or abandon), the mounters `stop` stopped are restored to how they were. Once
-   * `replace` may have written, the volume no longer holds what they ran on, so they stay stopped
-   * for a person. Restoring a mounter twice is harmless, so every step's cleanup does it.
-   */
-  const putBackUnreplaced = Effect.fn("BackupSteps.putBackUnreplaced")(function* (
+  /** A record that cannot be read counts as `writing`: the volume may hold anything. */
+  const phaseOf = (where: {
+    readonly operationId: Ids.OperationId;
+    readonly beforeIdx: number;
+    readonly matches: (input: { readonly volumeId: Ids.VolumeId }) => boolean;
+  }) =>
+    VolumeMounters.earlierState(readDb, specs.replace, where).pipe(
+      Effect.map(Option.match({ onNone: () => null, onSome: (found) => found.phase })),
+      Effect.catchTags({ StepFailed: () => Effect.succeed("writing" as const) }),
+    );
+
+  /** Placing a mounter twice is harmless, so every step's cleanup does it. */
+  const putBack = (
     context: StepDefinitions.CleanupContext,
     input: { readonly volumeId: Ids.VolumeId },
-  ) {
-    if (context.reason !== "abandon") return;
-    const wrote = yield* replaceWrote(context.operationId, input.volumeId);
-    yield* placeAll({ ...context, stepIdx: context.stepIdx + 1 }, input.volumeId, {
-      _tag: wrote ? "partial" : "untouched",
-    });
-  });
-
-  const replaceWrote = Effect.fn("BackupSteps.replaceWrote")(function* (
-    operationId: Ids.OperationId,
-    volumeId: Ids.VolumeId,
-  ) {
-    return yield* VolumeMounters.earlierState(readDb, specs.replace, {
-      operationId,
-      beforeIdx: Number.POSITIVE_INFINITY,
-      matches: (input) => input.volumeId === volumeId,
-    }).pipe(
-      Effect.map(Option.exists((found) => found.phase !== "fetched")),
-      Effect.catchTags({ StepFailed: () => Effect.succeed(true) }),
-    );
-  });
+  ) => (context.reason === "abandon" ? placeAll(context, input.volumeId, true) : Effect.void);
 
   const start = StepDefinitions.define(specs.start, {
-    run: (context, { volumeId, keepStopped }) =>
-      placeAll(context, volumeId, { _tag: "replaced", keepStopped, abandoned: false }),
-    cleanup: (context, { volumeId, keepStopped }) =>
-      context.reason === "abandon"
-        ? placeAll(context, volumeId, { _tag: "replaced", keepStopped, abandoned: true })
-        : Effect.void,
+    run: (context, input) => placeAll(context, input.volumeId, false),
+    cleanup: putBack,
   });
 
-  return { putBackUnreplaced, restoreQuiet, stop, start };
+  return { putBack, restoreQuiet, stop, start };
 });
 
 export type RestoreMounters = Effect.Success<ReturnType<typeof makeRestoreMounters>>;

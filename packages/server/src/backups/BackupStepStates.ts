@@ -95,6 +95,8 @@ const ReplaceState = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("writing"), attempt: Schema.Int }),
 ]);
 
+export type ReplacePhase = (typeof ReplaceState.Type)["phase"];
+
 const CheckState = Schema.Struct({ phase: Schema.Literal("checked") });
 
 export const specs = {

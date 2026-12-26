@@ -15,6 +15,7 @@ interface State extends Server {
   readonly keepStopped: boolean;
   readonly recorded: Server["observed"] | null;
   readonly data: "original" | "partial" | "restored";
+  readonly phase: RestoreDecision.Ending["phase"];
   readonly at:
     | "stop"
     | "replace"
@@ -38,13 +39,14 @@ const initial = pipe(
     keepStopped,
     recorded: null,
     data: "original",
+    phase: null,
     at: "stop",
   })),
 );
 
-const placed = (state: State, outcome: RestoreDecision.Outcome): State => {
+const placed = (state: State, abandoned: boolean): State => {
   if (state.recorded === null) return state;
-  switch (RestoreDecision.placementOf(state.recorded, outcome)) {
+  switch (RestoreDecision.placementOf(state.recorded, { ...state, abandoned })) {
     case "leave":
       return state;
     case "keepStopped":
@@ -56,40 +58,46 @@ const placed = (state: State, outcome: RestoreDecision.Outcome): State => {
   }
 };
 
-const released = (state: State, outcome: RestoreDecision.Outcome): State => ({
-  ...placed(state, outcome),
+const released = (state: State, abandoned: boolean): State => ({
+  ...placed(state, abandoned),
   at: "released",
 });
 
 const following = (state: State): ReadonlyArray<State> => {
-  const { wanted, observed, keepStopped, data } = state;
-  const replaced = { _tag: "replaced", keepStopped } as const;
+  const { wanted, observed, data } = state;
   switch (state.at) {
     case "stop": {
       const recorded = RestoreDecision.recorded(wanted, observed);
       const stopped: State = { ...state, recorded, observed: "stopped", at: "replace" };
-      return [stopped, released(stopped, { _tag: "untouched" })];
+      return [stopped, released(stopped, true)];
     }
-    case "replace":
-      return [released(state, { _tag: "untouched" }), { ...state, at: "writing" }];
-    case "writing":
+    case "replace": {
+      const fetched: State = { ...state, phase: "fetched" };
       return [
-        { ...state, data: "restored", at: "start" },
+        released(state, true),
+        released(fetched, true),
+        { ...state, phase: "writing", at: "writing" },
+      ];
+    }
+    case "writing": {
+      const replaced: State = { ...state, data: "restored", phase: "replaced", at: "start" };
+      return [
+        replaced,
+        { ...replaced, at: "replaceFailed" },
         { ...state, data: "partial", at: "replaceFailed" },
-        ...(data === "original" ? [released(state, { _tag: "untouched" })] : []),
-      ];
-    case "replaceFailed":
-      return [{ ...state, at: "writing" }, released(state, { _tag: "partial" })];
-    case "start": {
-      const done = { ...replaced, abandoned: false };
-      return [
-        released(state, done),
-        { ...state, at: "startFailed" },
-        { ...placed(state, done), at: "startFailed" },
+        ...(data === "original" ? [released({ ...state, phase: "fetched" }, true)] : []),
       ];
     }
+    case "replaceFailed":
+      return [{ ...state, at: data === "restored" ? "start" : "writing" }, released(state, true)];
+    case "start":
+      return [
+        released(state, false),
+        { ...state, at: "startFailed" },
+        { ...placed(state, false), at: "startFailed" },
+      ];
     case "startFailed":
-      return [{ ...state, at: "start" }, released(state, { ...replaced, abandoned: true })];
+      return [{ ...state, at: "start" }, released(state, true)];
     case "released":
       return [{ ...state, observed: wanted, at: "settled" }];
     case "settled":

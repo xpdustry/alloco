@@ -52,7 +52,7 @@ interface ReplaceStepDependencies {
   readonly fetch: RestoreCheck["fetch"];
   readonly finished: RestoreCheck["finished"];
   readonly discardAbandonedScratch: BackupScratch["discardAbandonedScratch"];
-  readonly putBackUnreplaced: RestoreMounters["putBackUnreplaced"];
+  readonly putBack: RestoreMounters["putBack"];
 }
 
 export const makeReplaceStep = Effect.fnUntraced(function* ({
@@ -66,7 +66,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
   fetch,
   finished,
   discardAbandonedScratch,
-  putBackUnreplaced,
+  putBack,
 }: ReplaceStepDependencies) {
   const host = yield* Host;
   const writes = yield* VolumeWrites;
@@ -269,9 +269,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
       );
     }),
     cleanup: (context, input) =>
-      discardAbandonedScratch(context, input).pipe(
-        Effect.andThen(putBackUnreplaced(context, input)),
-      ),
+      discardAbandonedScratch(context, input).pipe(Effect.andThen(putBack(context, input))),
   });
 
   const safetyOf = Effect.fn("BackupSteps.safetyOf")(function* (

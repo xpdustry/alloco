@@ -30,13 +30,16 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { Units } from "#catalog/UnitService.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
+import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/VolumeService.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 import { EngineWatcher } from "#units/EngineWatcher.ts";
+import { NOT_ENOUGH_BUDGET } from "#units/reconciler/Causes.ts";
 import { expectValue } from "#units/TestLifecycle.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 import { awaitActivity } from "#units/TestLifecycleHarness.ts";
@@ -1030,7 +1033,9 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
 
         // Once `replace` may have written, the volume no longer holds what they ran on: a
         // person's abandon leaves every server stopped.
-        yield* failing(BackupStepStates.STEPS.replace, true);
+        yield* Ref.set(scene.script.aroundRun, (_tag, run) => run);
+        yield* Ref.set(scene.script.restoreExit, 137);
+        yield* Ref.set(scene.script.restoreResult, null);
         const halfway = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
         assert.strictEqual(halfway.state, "needs_attention");
         yield* operationRunner.recover(scene.admin, halfway.id, "abandon");
@@ -1141,6 +1146,79 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         yield* expectValue(statesOf(all), [status, status, status]);
         yield* expectValue(wantedOf(all), [wanted, wanted, wanted]);
       }),
+  );
+
+  it.effect.each([true, false])(
+    "abandons a restore that failed once the volume was replaced as it was asked (keep stopped: %s)",
+    (keepStopped) =>
+      onNode(function* (scene, backups, operationRunner) {
+        const writer = yield* server(scene, "paper", "game");
+        const { record, later } = yield* startingLater(scene);
+        yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+          tag === BackupStepStates.STEPS.replace
+            ? Effect.andThen(run, StepFailed.make({ reason: "scratch stays" }))
+            : run,
+        );
+        const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped }));
+        assert.strictEqual(restore.state, "needs_attention");
+        yield* operationRunner.recover(scene.admin, restore.id, "abandon");
+        yield* waitOut;
+        const all = [writer, ...later];
+        const [status, wanted] = keepStopped ? ["exited", "stopped"] : ["running", "running"];
+        yield* expectValue(statesOf(all), [status, status, status]);
+        yield* expectValue(wantedOf(all), [wanted, wanted, wanted]);
+      }),
+  );
+
+  it.effect(
+    "ends an unwritten restore whose server no longer fits the budget, and retries it",
+    () =>
+      onNode(function* (scene, backups) {
+        const writer = yield* server(scene, "paper", "game");
+        const record = yield* takeBackup(scene);
+        const commits = yield* CommitCoordinator;
+        const budgetCpu = (cpuMillis: number) =>
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE organisation SET budget_cpu_millis = ${cpuMillis} WHERE id = ${scene.org}`,
+          ).pipe(write, Effect.provideService(CommitCoordinator, commits));
+        const before = yield* TestAccess.select`SELECT budget_cpu_millis FROM organisation`;
+        yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+          tag === BackupStepStates.STEPS.copy
+            ? Effect.andThen(budgetCpu(100), StepFailed.make({ reason: "copy failed" }))
+            : run,
+        );
+        const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+        assert.strictEqual(restore.state, "failed", restore.error ?? "");
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
+        assert.deepStrictEqual(locks, []);
+        yield* TestLifecycle.recorded;
+        const shown =
+          yield* TestAccess.select`SELECT wanted_state, observed_state, observed_cause FROM unit`;
+        assert.deepStrictEqual(shown, [["running", "stopped", NOT_ENOUGH_BUDGET]]);
+        yield* budgetCpu(Number(before[0]?.[0]));
+        yield* waitOut;
+        yield* expectValue(statesOf([writer]), ["running"]);
+      }),
+  );
+
+  it.effect("refuses to restore under a server that still reads a volume it no longer mounts", () =>
+    onNode(function* (scene, backups) {
+      const writer = yield* server(scene, "paper", "game");
+      const reader = yield* server(scene, "viewer", "app", { readOnly: true });
+      yield* write(VolumeMounts.detachMount(reader, scene.volume.id));
+      const record = yield* takeBackup(scene);
+      const refused = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+      assert.strictEqual(refused.state, "failed", "it read the volume while it was replaced");
+      assert.include(refused.error ?? "", "viewer still reads this volume");
+      assert.include(refused.error ?? "", "Restart or stop it");
+      yield* expectValue(Ref.get(scene.script.restores), 0);
+      yield* expectValue(statesOf([writer, reader]), ["running", "running"]);
+      const reconciler = yield* UnitReconciler;
+      yield* reconciler.restart(scene.admin, reader);
+      const restored = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
+      assert.strictEqual(restored.state, "done", restored.error ?? "");
+    }),
   );
 
   it.effect(
