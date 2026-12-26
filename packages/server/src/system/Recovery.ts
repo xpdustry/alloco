@@ -37,7 +37,7 @@ import { WriteSql, provideSql } from "#store/WriteSql.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as IdGuard from "./IdGuard.ts";
-import { OLD_NAME, copyDurably, holdUpdaterLock } from "./UpdateParts.ts";
+import { OLD_NAME, copyDurably, dropSidecars, holdUpdaterLock } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", {
@@ -504,6 +504,7 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
         ),
       );
       const fs = yield* FileSystem.FileSystem;
+      yield* dropSidecars(dataDir, STAGED);
       const sha256 = yield* copyDurably(file, dataDir, STAGED);
       if (Option.isNone(manifest) && (yield* fs.exists(`${file}-wal`))) {
         yield* copyDurably(`${file}-wal`, dataDir, `${STAGED}-wal`);

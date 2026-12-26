@@ -21,7 +21,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as BootGuard from "./BootGuard.ts";
 import * as Doctor from "./Doctor.ts";
 import * as Recovery from "./Recovery.ts";
-import { seeded } from "./TestRecovery.ts";
+import { seeded, USERNAME } from "./TestRecovery.ts";
 import { sha256Of } from "./UpdateParts.ts";
 
 const platform = Layer.mergeAll(HostLayer.layer(), TestStore.platform);
@@ -182,6 +182,26 @@ describe("store preflight", () => {
       const report = yield* Preflight.check({ dataDir, depth: "quick" });
       assert.deepStrictEqual(codesOf(report.problems), ["database-unreadable"]);
       assert.include(report.problems[0]?.fix ?? "", "free space");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("never replays a previous restore's WAL onto a verified backup", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const staged = `${dataDir}/${Preflight.STAGED}`;
+      NodeFS.copyFileSync(`${backupsDir}/${backupId}.db`, staged);
+      leaveWal(staged, "UPDATE person SET username = 'leftover'");
+      NodeFS.unlinkSync(staged);
+      yield* Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
+      const rows = yield* TestStore.boot(TestStore.layer(dataDir))(
+        ReadDb.use((db) => db.read(ReadSql.use((sql) => sql`SELECT username FROM person`))),
+      );
+      assert.deepStrictEqual(rows, [{ username: USERNAME }]);
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
