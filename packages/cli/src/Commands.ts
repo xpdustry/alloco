@@ -12,6 +12,7 @@ import { gateway, port } from "./GatewayCommands.ts";
 import { health } from "./HealthCommands.ts";
 import { integration } from "./IntegrationCommands.ts";
 import { keyPatch, managed } from "./ManagedFileCommands.ts";
+import { mod } from "./ModCommands.ts";
 import { history, operation } from "./OperationCommands.ts";
 import { org, project } from "./OrgCommands.ts";
 import { overview } from "./OverviewCommand.ts";
@@ -36,6 +37,7 @@ const commands = [
   volume,
   file,
   managed,
+  mod,
   keyPatch,
   backup,
   variable,
