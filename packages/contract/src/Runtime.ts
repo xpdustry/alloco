@@ -67,6 +67,7 @@ export const AcceptVolumeFiles = Schema.Struct({ revision: Revision }).annotate(
   identifier: "AcceptVolumeFiles",
 });
 export const Volume = Schema.Struct({
+  earlierRestoreSafety: Schema.optionalKey(Ids.BackupId),
   incomplete: Schema.optionalKey(
     Schema.Struct({
       ...InterruptedWrite.fields,

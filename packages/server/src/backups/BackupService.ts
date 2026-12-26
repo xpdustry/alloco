@@ -5,13 +5,16 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import { volumeChanged } from "#storage/VolumeRows.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict } from "#store/StoreErrors.ts";
+import { WriteSql } from "#store/WriteSql.ts";
 
 import { makeBackupDownloads } from "./BackupDownloads.ts";
 import { claimDeletion } from "./BackupRecords.ts";
@@ -126,6 +129,13 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           });
         }
         const now = yield* Clock.currentTimeMillis;
+        const sql = yield* WriteSql;
+        const released = yield* sql`
+          UPDATE volume SET restore_safety_id = NULL, revision = revision + 1, updated_at = ${now}
+          WHERE id = ${current.volume_id} AND restore_safety_id = ${backup}
+            AND interrupted_write IS NULL AND deleted_at IS NULL
+          RETURNING revision
+        `.pipe(Rows.all(Schema.Struct({ revision: Schema.Int })));
         const claimed = yield* claimDeletion(current, now);
         if (!claimed.result) {
           return yield* Conflict.make({
@@ -134,7 +144,15 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
               "A restore is still reading this backup or it protects incomplete files. Finish the restore or explicitly accept the files before deleting it.",
           });
         }
-        return { result: undefined, events: claimed.events };
+        return {
+          result: undefined,
+          events: [
+            ...claimed.events,
+            ...released.map((row) =>
+              volumeChanged(current.project_id, current.volume_id, row.revision, now),
+            ),
+          ],
+        };
       }),
     );
     yield* deletion.finish(commits.commit, row, org, backupsDir);

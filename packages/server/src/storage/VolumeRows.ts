@@ -99,6 +99,7 @@ export interface VolumeOwner {
 
 export interface VolumeRecord {
   readonly incomplete: Runtime.Volume["incomplete"];
+  readonly earlierRestoreSafety: Ids.BackupId | null;
   readonly id: Ids.VolumeId;
   readonly projectId: Ids.ProjectId;
   readonly organisationId: Ids.OrgId;
@@ -293,6 +294,7 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
               ? null
               : { uid: containerUid(row.owner_uid), gid: containerGid(row.owner_gid) },
           shareGroupGid: row.share_group_gid === null ? null : containerGid(row.share_group_gid),
+          earlierRestoreSafety: row.interrupted_write === null ? row.restore_safety_id : null,
           incomplete:
             row.interrupted_write === null
               ? undefined
@@ -343,11 +345,11 @@ export const recordWrite = Effect.fn("Volumes.recordWrite")(function* (
   const mark = sql`json_object('operation',${operation},'kind',${kind},'source',${source},'since',${now})`;
   const rows = yield* sql`
     UPDATE volume SET interrupted_write = coalesce(interrupted_write, ${mark}),
-      restore_safety_id = coalesce(restore_safety_id, (
+      restore_safety_id = CASE WHEN interrupted_write IS NULL THEN (
         SELECT checkpoint_json ->> '$.input.backupId' FROM operation_step
         WHERE operation_id = ${operation} AND tag = ${OperationSteps.BACKUP.store} AND state = 'done'
           AND checkpoint_json ->> '$.input.kind' = 'safety' AND checkpoint_json ->> '$.input.volumeId' = ${volume}
-      )),
+      ) ELSE restore_safety_id END,
       revision = revision + 1, updated_at = ${now}
     WHERE id = ${volume} AND (interrupted_write IS NULL OR ${kind} = 'restore')
     RETURNING project_id, revision
