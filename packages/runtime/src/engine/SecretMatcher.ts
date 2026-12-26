@@ -5,19 +5,21 @@ export interface Pattern {
   readonly step: number;
 }
 
-interface Span {
+export interface Span {
   readonly start: number;
   readonly end: number;
 }
 
-interface Scan {
-  readonly spans: ReadonlyArray<Span>;
-  /** Where the first pattern starts that the end of the text cuts short, else the text's length. */
-  readonly open: number;
-  /** From where on the text has to wait for what follows it. A pattern can also start before. */
-  readonly wait: number;
-  /** How much of a pattern the end of the text has at most, terminal codes left out. */
-  readonly rest: number;
+/** The start of a pattern, whose rest can still come. */
+export interface Partial {
+  /** Where it is in the trie. */
+  readonly node: number;
+  /** Where it starts at the earliest and at the latest: a code can have another start inside. */
+  readonly start: number;
+  readonly latest: number;
+  /** Where the last of its bytes ends, before a code that may still go on. */
+  readonly end: number;
+  readonly length: number;
 }
 
 const PAIRS = 65_536;
@@ -27,10 +29,15 @@ const WAITS = 2;
 const END = 4;
 const NEWLINE = 0x0a;
 const ESCAPE = 0x1b;
-/** The first byte of the other characters that can start a code. */
+const BELL = 0x07;
+const CSI = 0x5b;
+/** The first byte of the C1 controls, and of characters such as a no-break space. */
 const C1 = 0xc2;
 /** The most bytes that a secret and the codes between its characters take up. */
 const SPREAD = 4096;
+/** How many partial matches may go on at each byte on average, and how many can be saved up. */
+const STEPS = 8;
+const MOST_STEPS = 4096;
 /** Every text ends with the first bytes of one of many overlapping pieces. */
 const QUIET_BYTES = 4;
 
@@ -46,6 +53,10 @@ class Trie {
   readonly #shift: number;
   /** What each node is: `END`, and `QUIET` or `WAITS` if longer pieces go through it. */
   readonly flags: Uint8Array;
+  /** Where a list of partial matches has each node, if it has it. */
+  readonly #places: Uint16Array;
+  /** How much work all searches did. */
+  lookups = 0;
   readonly root: number;
 
   constructor(most: number) {
@@ -54,9 +65,11 @@ class Trie {
     this.#keys = new Int32Array(this.root).fill(FREE);
     this.#shift = 32 - bits;
     this.flags = new Uint8Array(this.root + 1);
+    this.#places = new Uint16Array(this.root + 1);
   }
 
   child(node: number, byte: number, isNew = false) {
+    this.lookups += 1;
     const key = node * 256 + byte;
     let slot = Math.imul(key, 0x9e3779b1) >>> this.#shift;
     for (;;) {
@@ -69,56 +82,79 @@ class Trie {
     this.#keys[slot] = key;
     return slot;
   }
-}
 
-/* oxlint-disable no-control-regex -- these characters are what starts and ends a code. */
-/** A code as terminals read it, up to where it breaks off: a string, a CSI or a short one. */
-const CODE =
-  /(?:\x1b[\]PX^_]|\xc2[\x90\x98\x9d-\x9f])(?:[^\x07\x1b\n\xc2]|\xc2[^\x07\x1b\n\x9c]){0,4096}\x07?|(?:\x1b\[|\xc2\x9b)[0-?]*[ -/]*[@-~]?|\x1b[ -/]*[0-~]?|\xc2(?:\x9c|$)/y;
-/**
- * At least what `stripVTControlCharacters` removes, as clients show text without it. That depends on
- * how the code ends, which can come later, so this also has the rest of a word right after a code.
- */
-const STRIPPED = /(?:\x1b|\xc2\x9b)[[\]()#;?]{0,8}[-\w/#&.:=?%@~;]*[<>\x07]?/y;
-/* oxlint-enable no-control-regex */
-
-/** Where `code` ends if it is at `at`, else `at`. */
-const endOf = (code: RegExp, text: string, at: number) => {
-  code.lastIndex = at;
-  return code.test(text) ? code.lastIndex : at;
-};
-
-const latinOf = (text: Uint8Array) =>
-  Buffer.from(text.buffer, text.byteOffset, text.length).toString("latin1");
-
-/** Where a code may start in `text`. */
-const codesIn = (text: Uint8Array) => {
-  const starts: Array<number> = [];
-  if (!text.includes(ESCAPE) && !text.includes(C1)) return starts;
-  for (let at = 0; at < text.length; at += 1) {
-    if (text[at] === ESCAPE) starts.push(at);
-    // Not the other characters that share this byte, such as a no-break space.
-    else if (text[at] === C1 && (text[at + 1] ?? 0x9f) < 0xa0) starts.push(at);
+  /**
+   * Adds `one` to `all`. Those with the same node need the same bytes next, so they count as one.
+   * Only for the list that was last empty or given to `list`.
+   */
+  keep(all: Array<Partial>, one: Partial) {
+    const place = this.#places[one.node] ?? 0;
+    const same = all[place];
+    if (same?.node !== one.node) {
+      this.#places[one.node] = all.length;
+      all.push(one);
+      return;
+    }
+    all[place] = {
+      ...one,
+      start: Math.min(same.start, one.start),
+      latest: Math.max(same.latest, one.latest),
+      end: Math.max(same.end, one.end),
+    };
   }
-  return starts;
-};
 
-/** The start of a pattern: `node` is where it is in the trie, and `length` how much of it is there. */
-interface Partial {
-  readonly node: number;
-  readonly start: number;
-  readonly length: number;
+  list(all: ReadonlyArray<Partial>) {
+    for (const [place, { node }] of all.entries()) this.#places[node] = place;
+  }
 }
 
-/** Of those that need the same bytes next, only the last to start is kept. */
-const keep = (all: Array<Partial>, one: Partial) => {
-  const same = all.findIndex(({ node }) => node === one.node);
-  if (same === -1) all.push(one);
-  else if ((all[same]?.start ?? 0) < one.start) all[same] = one;
+/** Where in a terminal code the text is. */
+const Place = {
+  out: 0,
+  word: 1,
+  parameters: 2,
+  string: 3,
+  escape: 4,
+  c1: 5,
+  c1InString: 6,
+} as const;
+type Place = (typeof Place)[keyof typeof Place];
+
+const STRINGS = new Set(Buffer.from("]PX^_"));
+
+const isPrintable = (byte: number) => byte >= 0x20 && byte <= 0x7e;
+
+const placeAfterEscape = (byte: number): Place => {
+  if (!isPrintable(byte)) return Place.out;
+  if (STRINGS.has(byte)) return Place.string;
+  return byte < 0x40 || byte === CSI ? Place.parameters : Place.word;
 };
+
+/**
+ * Terminals and clients disagree on where a code ends, so this takes the longest: a string, such as
+ * a title, up to its end or the end of the line, and any other code up to the end of the word that
+ * its last letter is in.
+ */
+const placeAfter = (place: Place, byte: number): Place => {
+  const isInString = place === Place.string || place === Place.c1InString;
+  if (byte === ESCAPE) return Place.escape;
+  if (byte === C1) return isInString ? Place.c1InString : Place.c1;
+  if (byte === BELL) return Place.word;
+  if (place === Place.escape) return placeAfterEscape(byte);
+  // Each C1 control stands for ESC and the character 64 before it.
+  if (place >= Place.c1 && byte >= 0x80 && byte < 0xa0) return placeAfterEscape(byte - 0x40);
+  if (isInString) return Place.string;
+  if (place === Place.c1 || !isPrintable(byte)) return Place.out;
+  if (place === Place.word) return byte === 0x20 ? Place.out : Place.word;
+  return byte < 0x40 ? Place.parameters : Place.word;
+};
+
+/** Where `one` starts when the text goes up to `to`: not too far back, or `Infinity`. */
+const startOf = ({ start, latest }: Partial, to: number) =>
+  to - start <= SPREAD ? start : to - latest <= SPREAD ? latest : Infinity;
 
 /** In order, with those that overlap as one. */
-const joined = (spans: ReadonlyArray<Span>) => {
+export const joined = (spans: ReadonlyArray<Span>) => {
   const all: Array<{ start: number; end: number }> = [];
   for (const { start, end } of spans.toSorted((a, b) => a.start - b.start)) {
     const before = all.at(-1);
@@ -134,12 +170,13 @@ const joined = (spans: ReadonlyArray<Span>) => {
  */
 export class Matcher {
   readonly isEmpty: boolean;
-  readonly #longest: number;
+  /** The most bytes of a text that a pattern can start in without being over. */
+  readonly reach: number;
   readonly #window: number;
   readonly #shifts: Uint8Array;
   /** The pairs that a pattern starts with. */
   readonly #firsts: Uint8Array;
-  readonly #trie: Trie;
+  readonly trie: Trie;
 
   constructor(patterns: ReadonlyArray<Pattern>) {
     let total = 0;
@@ -152,11 +189,11 @@ export class Matcher {
       window = Math.min(window, length);
     }
     this.isEmpty = patterns.length === 0;
-    this.#longest = longest;
+    this.reach = Math.max(0, longest - 1);
     this.#window = window;
     this.#shifts = new Uint8Array(this.isEmpty ? 0 : PAIRS).fill(window - 1);
     this.#firsts = new Uint8Array(this.#shifts.length);
-    this.#trie = new Trie(total);
+    this.trie = new Trie(total);
     for (const pattern of patterns) {
       const { bytes, piece, step } = pattern;
       const last = Math.max(0, bytes.length - piece);
@@ -175,91 +212,30 @@ export class Matcher {
       this.#shifts[pair] = Math.min(this.#shifts[pair] ?? 0, shift);
     }
     this.#firsts[(bytes[from] ?? 0) * 256 + (bytes[from + 1] ?? 0)] = 1;
-    const { flags, root } = this.#trie;
+    const { flags, root } = this.trie;
     let node = root;
     for (let at = from; at < to; at += 1) {
       flags[node] = (flags[node] ?? 0) | (at - from < quiet ? QUIET : WAITS);
-      node = this.#trie.child(node, bytes[at] ?? 0, true);
+      node = this.trie.child(node, bytes[at] ?? 0, true);
     }
     flags[node] = (flags[node] ?? 0) | END;
   }
 
   /** Where the longest pattern at `start` ends, or `start` without one. */
   #matchAt(text: Uint8Array, start: number) {
-    const { flags, root } = this.#trie;
+    const { flags, root } = this.trie;
     let end = start;
     let node = root;
     for (let at = start; at < text.length; at += 1) {
-      node = this.#trie.child(node, text[at] ?? 0);
+      node = this.trie.child(node, text[at] ?? 0);
       if (node === FREE) return end;
       if (((flags[node] ?? 0) & END) !== 0) end = at + 1;
     }
     return end;
   }
 
-  /** What `one` is at `stop` if it goes on at `from`. Adds the patterns that end before to `spans`. */
-  #follow(text: Uint8Array, one: Partial, from: number, stop: number, spans: Array<Span>) {
-    const { start, length } = one;
-    const { flags, root } = this.#trie;
-    let { node } = one;
-    for (let at = from; at < stop; at += 1) {
-      node = this.#trie.child(node, text[at] ?? 0);
-      if (node === FREE || at - start >= SPREAD) return undefined;
-      if (one.node === root || ((flags[node] ?? 0) & END) === 0) continue;
-      // One that ends here without a code in it is found already, and hides less.
-      const end = at + 1;
-      if (this.#matchAt(text.subarray(0, end), from - length) < end) spans.push({ start, end });
-    }
-    return { node, start, length: length + stop - from };
-  }
-
-  /** Adds what starts between `from` and `stop`, and is not over at `stop`, to `alive`. */
-  #begin(text: Uint8Array, from: number, stop: number, alive: Array<Partial>) {
-    for (let at = Math.max(from, stop - this.#longest); at < stop; at += 1) {
-      const pair = (text[at] ?? 0) * 256 + (text[at + 1] ?? 0);
-      if (at + 1 < stop && this.#firsts[pair] === 0) continue;
-      const one = this.#follow(text, { node: this.#trie.root, start: at, length: 0 }, at, stop, []);
-      if (one !== undefined) keep(alive, one);
-    }
-  }
-
-  /**
-   * Adds the patterns that codes interrupt to `spans`, and returns those that the end of `text` cuts
-   * short. Programs, terminals and cuts disagree on where a code ends, so a pattern may go on
-   * anywhere in one or right after it.
-   */
-  #searchAcross(text: Uint8Array, spans: Array<Span>) {
-    const codes = codesIn(text);
-    const latin = codes.length === 0 ? "" : latinOf(text);
-    let alive: Array<Partial> = [];
-    let parked: Array<Partial> = [];
-    let parkedTo = 0;
-    let before = 0;
-    for (const [index, code] of codes.entries()) {
-      this.#begin(text, before, code, alive);
-      before = code;
-      if (code > parkedTo) parked = [];
-      for (const one of alive) keep(parked, one);
-      alive = [];
-      if (parked.length === 0) continue;
-      parkedTo = Math.max(parkedTo, endOf(CODE, latin, code), endOf(STRIPPED, latin, code));
-      const next = codes[index + 1] ?? text.length;
-      for (let at = code; at <= parkedTo && at < next; at += 1) {
-        for (const each of parked) {
-          const one = this.#follow(text, each, at, next, spans);
-          if (one !== undefined) keep(alive, one);
-        }
-      }
-    }
-    // No pattern has a line break.
-    this.#begin(text, Math.max(before, text.lastIndexOf(NEWLINE) + 1), text.length, alive);
-    const open = parkedTo === text.length ? [...parked, ...alive] : alive;
-    return open.filter(({ start }) => text.length - start <= SPREAD);
-  }
-
-  /** `isWhole`: nothing follows `text`, so its end is not the start of anything. */
-  scan(text: Uint8Array, isWhole = false): Scan {
-    if (this.isEmpty) return { spans: [], open: text.length, wait: text.length, rest: 0 };
+  /** Every pattern in `text` that no code interrupts. */
+  search(text: Uint8Array) {
     const spans: Array<Span> = [];
     const window = this.#window;
     let at = 0;
@@ -274,17 +250,173 @@ export class Matcher {
       if (end > at) spans.push({ start: at, end });
       at += 1;
     }
-    let open = text.length;
-    let wait = text.length;
-    let rest = 0;
-    const cut = this.#searchAcross(text, spans);
-    for (const { node, start, length } of isWhole ? [] : cut) {
-      const kinds = this.#trie.flags[node] ?? 0;
-      if ((kinds & (QUIET | WAITS)) === 0) continue;
-      open = Math.min(open, start);
-      if ((kinds & WAITS) !== 0) wait = Math.min(wait, start);
-      rest = Math.max(rest, length);
+    return spans;
+  }
+
+  /** The patterns that start in `text` from `from` on, and are not over at `stop`. */
+  startsIn(text: Uint8Array, from: number, stop: number) {
+    const all: Array<{ readonly node: number; readonly start: number }> = [];
+    for (let start = Math.max(0, from, stop - this.reach); start < stop; start += 1) {
+      const pair = (text[start] ?? 0) * 256 + (text[start + 1] ?? 0);
+      if (start + 1 < stop && this.#firsts[pair] === 0) continue;
+      let node = this.trie.root;
+      for (let at = start; at < stop && node !== FREE; at += 1) {
+        node = this.trie.child(node, text[at] ?? 0);
+      }
+      if (node !== FREE) all.push({ node, start });
     }
-    return { spans: joined(spans), open, wait, rest };
+    return all;
+  }
+}
+
+/**
+ * Finds the patterns in a stream, codes between their bytes or not. It goes over each byte once. The
+ * partial matches it follows are limited, so that no secret and no output can block the node: past
+ * the limit, it hides the rest of the line. Places count from the start of the stream.
+ */
+export class Scanner {
+  readonly #matcher: Matcher;
+  /** The last bytes, in which a pattern can start. */
+  #before: Uint8Array = new Uint8Array();
+  #at: number;
+  #code: number;
+  #place: Place = Place.out;
+  /** What a code interrupted: it can go on at any byte of the code, or right after it. */
+  #parked: Array<Partial> = [];
+  /** What went on after a code, and needs the very next byte. */
+  #running: Array<Partial> = [];
+  #isHiding = false;
+  #steps = MOST_STEPS;
+  #counted: number;
+
+  constructor(matcher: Matcher, at = 0) {
+    this.#matcher = matcher;
+    this.#at = at;
+    this.#code = at;
+    this.#counted = at;
+  }
+
+  /** The matches that end in `bytes`, and what the end of `bytes` leaves open. */
+  push(bytes: Uint8Array) {
+    const text = this.#before.length === 0 ? bytes : Buffer.concat([this.#before, bytes]);
+    const base = this.#at - this.#before.length;
+    const spans = this.#matcher
+      .search(text)
+      .map(({ start, end }): Span => ({ start: base + start, end: base + end }));
+    const nextOf = (byte: number, from: number) => {
+      const at = text.indexOf(byte, from);
+      return at === -1 ? text.length : at;
+    };
+    let escape = -1;
+    let c1 = -1;
+    for (let at = this.#before.length; at < text.length; at += 1) {
+      if (this.#isHiding) {
+        const end = nextOf(NEWLINE, at);
+        spans.push({ start: base + at, end: base + end });
+        at = end;
+      } else if (this.#parked.length === 0 && this.#running.length === 0) {
+        if (escape < at) escape = nextOf(ESCAPE, at);
+        if (c1 < at) c1 = nextOf(C1, at);
+        at = Math.min(escape, c1);
+        this.#place = Place.out;
+      }
+      if (at < text.length) this.#step(text, at, base, spans);
+    }
+    this.#at += bytes.length;
+    const partials = this.#startsAt(text, text.length, base);
+    for (const one of [...this.#parked, ...this.#running]) {
+      const start = startOf(one, this.#at);
+      if (start !== Infinity) partials.push({ ...one, start });
+    }
+    this.#before = text.slice(Math.max(0, text.length - this.#matcher.reach));
+    const { flags } = this.#matcher.trie;
+    return {
+      spans,
+      open: partials.filter(({ node }) => ((flags[node] ?? 0) & (QUIET | WAITS)) !== 0),
+      wait: this.#waitOf(partials, this.#at),
+    };
+  }
+
+  /** From where on the text up to `to` has to wait for what follows it. */
+  #waitOf(partials: ReadonlyArray<Partial>, to: number) {
+    const { flags } = this.#matcher.trie;
+    return partials.reduce(
+      (first, one) =>
+        ((flags[one.node] ?? 0) & WAITS) === 0 ? first : Math.min(first, startOf(one, to)),
+      to,
+    );
+  }
+
+  #startsAt(text: Uint8Array, stop: number, base: number) {
+    if (this.#isHiding) return [];
+    const end = base + stop;
+    return this.#matcher.startsIn(text, this.#code - base, stop).map(({ node, start }): Partial => {
+      const from = base + start;
+      return { node, start: from, latest: from, end, length: stop - start };
+    });
+  }
+
+  #step(text: Uint8Array, index: number, base: number, spans: Array<Span>) {
+    const byte = text[index] ?? 0;
+    const at = base + index;
+    if (byte === NEWLINE) {
+      // No pattern and no code has a line break.
+      this.#isHiding = false;
+      this.#forget();
+      return;
+    }
+    if (byte === ESCAPE || byte === C1) {
+      const { trie } = this.#matcher;
+      trie.list(this.#parked);
+      for (const one of this.#startsAt(text, index, base)) trie.keep(this.#parked, one);
+      for (const one of this.#running) trie.keep(this.#parked, one);
+      this.#running = [];
+      this.#code = at;
+    }
+    const steps = this.#parked.length + this.#running.length;
+    this.#steps = Math.min(MOST_STEPS, this.#steps + STEPS * (at - this.#counted)) - steps;
+    this.#counted = at;
+    if (this.#steps < 0) {
+      const all = [...this.#parked, ...this.#running, ...this.#startsAt(text, index, base)];
+      const start = this.#waitOf(all, at);
+      spans.push({ start, end: at + 1 });
+      this.#steps = 0;
+      this.#forget();
+      this.#isHiding = true;
+      return;
+    }
+    const next: Array<Partial> = [];
+    const first = Math.min(
+      this.#advance(this.#parked, next, byte, at),
+      this.#advance(this.#running, next, byte, at),
+    );
+    if (first < at) spans.push({ start: first, end: at + 1 });
+    this.#running = next;
+    this.#place = placeAfter(this.#place, byte);
+    const [oldest] = this.#parked;
+    if (this.#place === Place.out) this.#parked = [];
+    else if (oldest !== undefined && startOf(oldest, at + 1) === Infinity) {
+      this.#parked = this.#parked.filter((one) => startOf(one, at + 1) !== Infinity);
+    }
+  }
+
+  /** Adds what `byte` lets go on to `next`. Returns where the first of those starts that it completes. */
+  #advance(from: ReadonlyArray<Partial>, next: Array<Partial>, byte: number, at: number) {
+    const { trie } = this.#matcher;
+    let first = Infinity;
+    for (const one of from) {
+      const node = trie.child(one.node, byte);
+      const start = node === FREE ? Infinity : startOf(one, at + 1);
+      if (start === Infinity) continue;
+      trie.keep(next, { node, start, latest: one.latest, end: at + 1, length: one.length + 1 });
+      if (((trie.flags[node] ?? 0) & END) !== 0) first = Math.min(first, start);
+    }
+    return first;
+  }
+
+  #forget() {
+    this.#parked = [];
+    this.#running = [];
+    this.#place = Place.out;
   }
 }

@@ -12,6 +12,8 @@ import * as FastCheck from "fast-check";
 
 import type { RawChunk } from "./EngineTypes.ts";
 import * as Masking from "./Masking.ts";
+import { Matcher, Scanner } from "./SecretMatcher.ts";
+import * as SecretPatterns from "./SecretPatterns.ts";
 
 const KEY = "tr0ub4dor&3/é zz";
 const PEM = [
@@ -38,11 +40,14 @@ const masked = (values: ReadonlyArray<string>, text: string) => maskOf(...values
 const ESC = "\u001b";
 const BEL = "\u0007";
 const ST = `${ESC}\\`;
+/** What starts a terminal code, without its end. */
 const openers = ["[", "]", "P", "_", "^", "X", "(", ""].map((kind) => `${ESC}${kind}`);
 const strings = ["]", "P", "_", "^", "X"].map((kind) => `${ESC}${kind}`);
 /** Terminal codes of every kind, finished or not. */
 const code = FastCheck.oneof(
   FastCheck.constantFrom(`${ESC}[31m`, `${ESC}[2K`, `${ESC}(B`, `${ESC}7`, "\u009b1m"),
+  // A terminal obeys these alone, and shows nothing for them.
+  FastCheck.constantFrom("\u0084", "\u0085", "\u008e", "\u008f", "\u009a", "\u009c"),
   FastCheck.constantFrom(...openers, `${ESC}[31`, `${ESC}[?25`, "\u009b", "\u009b0;"),
   FastCheck.tuple(
     FastCheck.constantFrom(...strings, "\u0090", "\u0098", "\u009d", "\u009e", "\u009f"),
@@ -249,9 +254,9 @@ describe("engine/Masking", () => {
 
   it("masks a secret after an unfinished code that follows the start of another", () => {
     const mask = maskOf("Lorem-1", "cabcabc-long");
-    for (const kind of openers) {
-      const text = `L${kind}cabcabc-long`;
-      const shown = `L${kind}[alloco_secret]`;
+    for (const opener of openers) {
+      const text = `L${opener}cabcabc-long`;
+      const shown = `L${opener}[alloco_secret]`;
       assert.strictEqual(pushed(mask, [bytesOf(text)]).toString(), shown);
       assert.strictEqual(mask.text(text), shown);
     }
@@ -282,6 +287,132 @@ describe("engine/Masking", () => {
       ),
       { numRuns: 1000 },
     );
+  });
+
+  it("shows no secret after unfinished codes, wherever the input is cut", () => {
+    const secrets = ["Lorem-1", "cabcabc-long", "hunter22"];
+    const mask = maskOf(...secrets);
+    const piece = FastCheck.tuple(
+      FastCheck.constantFrom("", "L", "c", "h", "hun", "x "),
+      FastCheck.constantFrom(...openers),
+      FastCheck.constantFrom("", "0;", " "),
+      FastCheck.constantFrom(...secrets),
+    ).map((parts) => parts.join(""));
+    FastCheck.assert(
+      FastCheck.property(
+        FastCheck.array(piece, { minLength: 1, maxLength: 3 }),
+        FastCheck.nat(60),
+        (pieces, cut) => {
+          const bytes = bytesOf(pieces.join(""));
+          const cuts = [[bytes], [bytes.subarray(0, cut), bytes.subarray(cut)]];
+          for (const chunks of [...cuts, Array.from(bytes, (byte) => Uint8Array.of(byte))]) {
+            const shown = pushed(mask, chunks).toString();
+            for (const secret of secrets) assert.notInclude(shown, secret);
+          }
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+
+  /** What a mask shows of `text`, which has to be the same wherever it is cut. */
+  const everyCut = (mask: Masking.Mask, text: string | Uint8Array) => {
+    const bytes = typeof text === "string" ? bytesOf(text) : text;
+    const whole = pushed(mask, [bytes]).toString();
+    for (let cut = 1; cut < bytes.length; cut += 1) {
+      const parts = [bytes.subarray(0, cut), bytes.subarray(cut)];
+      assert.strictEqual(pushed(mask, parts).toString(), whole, String(cut));
+    }
+    const single = Array.from(bytes, (byte) => Uint8Array.of(byte));
+    assert.strictEqual(pushed(mask, single).toString(), whole, "one by one");
+    return whole;
+  };
+
+  it("hides a secret from its first start on when its code has another start inside", () => {
+    const text = `s3cr3t-valu${ESC}]0;s3cr3t-valu${ST}e.`;
+    assert.strictEqual(everyCut(maskOf("s3cr3t-value"), text), "[alloco_secret].");
+    const nested = everyCut(maskOf("000bam]a"), "00\u009b\u009b1m00bam]a and 00bam]a");
+    assert.strictEqual(nested, "[alloco_secret] and 00bam]a");
+  });
+
+  it("goes on after a byte in a title that is not text", () => {
+    for (const end of [[7], [27, 92], [0xc2, 0x9c], []]) {
+      const title = Buffer.concat([bytesOf(`${ESC}]0;x`), Uint8Array.of(0xc2, ...end)]);
+      const text = Buffer.concat([bytesOf("hun"), title, bytesOf("ter22.")]);
+      assert.strictEqual(everyCut(maskOf("hunter22"), text), "[alloco_secret].", String(end));
+    }
+  });
+
+  it("hides only the start of a secret at a pause, and not what follows its colour", () => {
+    const masker = maskOf("s3cr3t-value").masker();
+    const rest = `${ESC}[0mstatus=ok&mode=fast`;
+    const shown = [masker.push(bytesOf(`s3cr${rest}`)), masker.settle()];
+    assert.strictEqual(textOf(shown), `[alloco_secret]${rest}`);
+  });
+
+  /** Characters that look random, the same for each seed. */
+  const varied = (seed: number, length: number) =>
+    Array.from({ length }, (_, at) => {
+      const mixed = Math.imul(seed * 65_537 + at + 1, 0x9e3779b1);
+      const again = Math.imul(mixed ^ (mixed >>> 15), 0x85ebca6b);
+      return ALPHABET[(again ^ (again >>> 13)) & 63];
+    }).join("");
+
+  it("hides nothing in coloured logs, whatever the secrets", () => {
+    const secrets = Array.from({ length: 50 }, (_, at) =>
+      at % 2 === 0 ? varied(at, 24 + at) : `postgres://user${at}:${varied(at, 16)}@db.internal/app`,
+    );
+    const lines = Array.from({ length: 1500 }, (_, at) =>
+      [
+        `${ESC}[32m[12:00:${at % 60}]${ESC}[0m ${ESC}[1;34mINFO${ESC}[0m`,
+        `Player ${ESC}[38;5;${at % 256}m${varied(at + 900, 9)}${ESC}[0m joined, id=${at * 7919}`,
+        `${ESC}]8;;https://example.com/p/${varied(at + 5000, 30)}${ST}open${ESC}]8;;${ST}`,
+        `${ESC}[2K${ESC}[1mDownloading${ESC}[0m [=====>    ] ${at % 100}%\n`,
+      ].join(" "),
+    ).join("");
+    assert.strictEqual(pushed(maskOf(...secrets), [bytesOf(lines)]).toString(), lines);
+  });
+
+  it("does not block the node, whatever the secrets and the output", () => {
+    // Of three letters only, so that nearly every way to go on is the start of some piece.
+    const long = Array.from(varied(1, 61 * 1024), (char) => "abc"[char.charCodeAt(0) % 3]).join("");
+    const repeated = `${"a".repeat(62)}bc`;
+    const brackets = `${"]".repeat(40)}ab`;
+    const attacks = [
+      [long, `${ESC}]a${ESC}]b${ESC}]c`],
+      [repeated, `${ESC}]${"a".repeat(50)}`],
+      [repeated, `a${ESC}]${"a".repeat(3000)}\n`],
+      [repeated, `a${ESC}[0m`],
+      [brackets, `]]]${ESC}]]]]]]]]]]]]]]\n`],
+      [`${"a\u00a0".repeat(20)}bc`, "a\u00a0"],
+    ] as const;
+    for (const [secret, part] of attacks) {
+      const bytes = bytesOf(part.repeat(Math.ceil(65_536 / part.length)));
+      for (const size of [bytes.length, 16]) {
+        const matcher = new Matcher(SecretPatterns.ofAll([secret]).patterns);
+        const before = matcher.trie.lookups;
+        const scanner = new Scanner(matcher);
+        let chunks = 0;
+        for (let at = 0; at < bytes.length; at += size) {
+          scanner.push(bytes.subarray(at, at + size));
+          chunks += 1;
+        }
+        const work = matcher.trie.lookups - before;
+        // A chunk looks again at the 63 bytes before it, and never at more.
+        assert.isBelow(
+          work,
+          4096 + 100 * bytes.length + 5000 * chunks,
+          `${part.slice(0, 20)} ${size}`,
+        );
+      }
+    }
+  });
+
+  it("hides the rest of the line when a secret could go on in too many ways", () => {
+    const secret = `${"]".repeat(40)}ab`;
+    const text = `x ]]]${ESC}${"]".repeat(3000)} ${secret} end\nnext line`;
+    const shown = everyCut(maskOf(secret), text);
+    assert.strictEqual(shown, "x [alloco_secret]\nnext line");
   });
 
   it("splits masked text into lines without the last line end", () => {

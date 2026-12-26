@@ -7,7 +7,7 @@ const MIN_CHARS = 6;
 const MIN_DIFFERENT = 3;
 /** Longer lines match in pieces of this size, so output is never held back for longer ones. */
 const PIECE = 64;
-/** What the patterns of one container may add up to: at most 15 bytes of memory for each of these. */
+/** What the patterns of one container may add up to: at most 21 bytes of memory for each of these. */
 const MAX_BYTES = 336 * 1024;
 
 const encoder = new TextEncoder();

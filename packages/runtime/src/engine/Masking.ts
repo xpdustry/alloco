@@ -12,7 +12,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import type { OutputChunk, RawChunk } from "./EngineTypes.ts";
-import { Matcher } from "./SecretMatcher.ts";
+import { joined, Matcher, type Partial, Scanner, type Span } from "./SecretMatcher.ts";
 import * as SecretPatterns from "./SecretPatterns.ts";
 
 export const { gapsIn } = SecretPatterns;
@@ -57,8 +57,6 @@ export const tailOf = (chunks: ReadonlyArray<MaskedBytes>, max: number): MaskedB
 
 export const encode = (text: MaskedText): MaskedBytes => maskedBytes(encoder.encode(text));
 
-type Span = ReturnType<Matcher["scan"]>["spans"][number];
-
 /** `text` between `from` and `to` with a marker for `spans`. `isMarked`: so did what came before. */
 const cover = (
   text: Uint8Array,
@@ -96,39 +94,66 @@ interface Masker {
 }
 
 const maskerOf = (matcherNow: () => Matcher): Masker => {
-  /** The end of the input that may begin a secret, of which the first `shown` bytes are already out. */
+  let matcher: Matcher | undefined;
+  let scanner: Scanner | undefined;
+  /** The end of the input that may begin a secret, from `from` on, and shown up to `shown`. */
   let held: Uint8Array = NOTHING;
+  let from = 0;
   let shown = 0;
   let isMarked = false;
-  let taken = 0;
-  let telling = 0;
+  let spans: ReadonlyArray<Span> = [];
+  let open: ReadonlyArray<Partial> = [];
+
+  /** The scan goes on where it was, but starts over with what is held after a secret changed. */
+  const scan = (bytes: Uint8Array) => {
+    const now = matcherNow();
+    if (scanner !== undefined && now === matcher) return scanner.push(bytes);
+    matcher = now;
+    scanner = new Scanner(now, from);
+    return scanner.push(Buffer.concat([held, bytes]));
+  };
+
+  /** Whether the start of a secret says enough to hide it: a long one, or right after another. */
+  const isTelling = ({ start, length }: Partial) =>
+    length >= TELLING ||
+    (isMarked && shown >= start) ||
+    spans.some((span) => span.start < start && span.end >= start);
 
   const run = (bytes: Uint8Array, isLate: boolean) => {
-    const matcher = matcherNow();
-    if (held.length === 0 && matcher.isEmpty) return maskedBytes(bytes);
+    if (held.length === 0 && matcherNow().isEmpty) {
+      from += bytes.length;
+      shown = from;
+      return maskedBytes(bytes);
+    }
+    const found = scan(bytes);
     const text = held.length === 0 ? bytes : Buffer.concat([held, bytes]);
-    const { spans, open, wait, rest } = matcher.scan(text);
-    const before = spans.filter(({ start }) => start < open);
-    const hidden = Math.max(before.at(-1)?.end ?? -1, isMarked ? shown : -1);
-    const isCut = isLate && rest > 0 && (rest >= TELLING || hidden >= open);
-    const to = isLate ? text.length : wait;
-    // What is shown after `open` can have whole secrets too.
-    const covered = isCut
-      ? [...before, { start: open, end: text.length }]
-      : spans.filter(({ start }) => start < to);
-    const out = cover(text, covered, { from: shown, to, isMarked });
-    held = text.slice(open);
-    taken += bytes.length;
-    telling = rest;
-    shown = Math.max(0, out.at - open);
+    const to = from + text.length;
+    open = found.open;
+    spans = joined([...spans, ...found.spans]);
+    if (isLate) spans = joined([...spans, ...open.filter(isTelling)]);
+    const until = isLate ? to : found.wait;
+    const base = from;
+    const out = cover(
+      text,
+      spans
+        .filter(({ start }) => start < until)
+        .map(({ start, end }) => ({ start: start - base, end: end - base })),
+      { from: shown - base, to: until - base, isMarked },
+    );
+    shown = base + out.at;
     isMarked = out.isMarked;
+    from = open.reduce((first, { start }) => Math.min(first, start), to);
+    held = text.slice(from - base);
+    spans = spans.filter(({ end }) => end > shown);
     return out.bytes;
   };
 
   return {
     push: (bytes) => run(bytes, false),
     held: () =>
-      held.length > shown ? { from: taken - held.length, ms: waitOf(telling) } : undefined,
+      from + held.length > shown
+        ? { from, ms: waitOf(open.reduce((most, { length }) => Math.max(most, length), 0)) }
+        : undefined,
     settle: () => run(NOTHING, true),
   };
 };
@@ -166,7 +191,9 @@ export const make = (started: Secrets, current: () => Secrets = () => started): 
     masker: () => maskerOf(matcherNow),
     text: (text) => {
       const bytes = encoder.encode(text);
-      const { spans } = matcherNow().scan(bytes, true);
+      const now = matcherNow();
+      if (now.isEmpty) return maskedText(text);
+      const spans = joined(new Scanner(now).push(bytes).spans);
       return maskedText(spans.length === 0 ? text : decoder.decode(cover(bytes, spans).bytes));
     },
   };
