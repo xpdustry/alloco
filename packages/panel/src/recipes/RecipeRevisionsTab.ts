@@ -2,7 +2,7 @@ import { Catalog, Ids } from "@alloco/contract";
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, type Component, UiSchema } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Html, HtmlSubscription } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
@@ -379,6 +379,14 @@ export const RecipeRevisionsTab = Html.component({
         ),
     FailedRevert: ($, { problem }) => $.evolve({ pending: false, problem }),
   },
+  subscriptions: ({ model, props }) =>
+    props.revisionId !== null && !model.asking
+      ? [
+          HtmlSubscription.shortcuts([
+            { key: "Escape", whileTyping: true, message: RecipeRevisionsMessage.ClosedRevision() },
+          ]),
+        ]
+      : [],
   view: (h, model) => {
     const { recipe, revisionId, mayWrite, dirty } = h.props;
     const read = h.queries.revisions;
@@ -411,54 +419,49 @@ export const RecipeRevisionsTab = Html.component({
         ? PendingBlock(h, "Loading the previous revision")
         : DiffView(h, previous, revision);
     };
-    return h.div
-      .class("contents")
-      .on("keydown", ({ key }) =>
-        key === "Escape" && !model.asking ? RecipeRevisionsMessage.ClosedRevision() : undefined,
-      )
-      .children(
-        Group(h, {
-          id: h.id("revision"),
-          title: summary === null ? "Revision" : `Revision #${summary.number}`,
-          icon: "history",
-          ...(summary === null ? {} : { about: [RevisionFacts(h, summary, isLatest)] }),
-          actions: [
-            mayWrite && !isLatest && !same && summary !== null
-              ? Button(h, {
-                  disabled: revision === null,
-                  onPress: RecipeRevisionsMessage.ClickedRevert(),
-                  children: [Icon(h, "history"), `Revert to revision #${summary.number}`],
-                })
-              : null,
-            h.span
-              .key("close")
-              .class("contents")
-              .children(
-                Button(h, {
-                  size: "icon",
-                  variant: "ghost",
-                  label: "Close revision",
-                  attrs: { "data-row": "close" },
-                  onPress: RecipeRevisionsMessage.ClosedRevision(),
-                  children: [Icon(h, "close")],
-                }),
-              ),
-          ],
-          children: [
-            h.div
-              .class("flex flex-col gap-3 p-3 @lg:p-4")
-              .children(
-                ViewPicker(h, { view, to, isLatest, hasPrevious }),
-                same
-                  ? h.p
-                      .class("text-xs text-muted-foreground")
-                      .children("Identical to the latest revision.")
-                  : null,
-                content(),
-              ),
-          ],
-        }),
-        revision === null ? null : RevertDialog(h, model, { revision, latest, dirty }),
-      );
+    return h.div.class("contents").children(
+      Group(h, {
+        id: h.id("revision"),
+        title: summary === null ? "Revision" : `Revision #${summary.number}`,
+        icon: "history",
+        ...(summary === null ? {} : { about: [RevisionFacts(h, summary, isLatest)] }),
+        actions: [
+          mayWrite && !isLatest && !same && summary !== null
+            ? Button(h, {
+                disabled: revision === null,
+                onPress: RecipeRevisionsMessage.ClickedRevert(),
+                children: [Icon(h, "history"), `Revert to revision #${summary.number}`],
+              })
+            : null,
+          h.span
+            .key("close")
+            .class("contents")
+            .children(
+              Button(h, {
+                size: "icon",
+                variant: "ghost",
+                label: "Close revision",
+                attrs: { "data-row": "close" },
+                onPress: RecipeRevisionsMessage.ClosedRevision(),
+                children: [Icon(h, "close")],
+              }),
+            ),
+        ],
+        children: [
+          h.div
+            .class("flex flex-col gap-3 p-3 @lg:p-4")
+            .children(
+              ViewPicker(h, { view, to, isLatest, hasPrevious }),
+              same
+                ? h.p
+                    .class("text-xs text-muted-foreground")
+                    .children("Identical to the latest revision.")
+                : null,
+              content(),
+            ),
+        ],
+      }),
+      revision === null ? null : RevertDialog(h, model, { revision, latest, dirty }),
+    );
   },
 });
