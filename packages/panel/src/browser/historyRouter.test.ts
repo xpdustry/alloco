@@ -353,6 +353,15 @@ describe("a step undone while others are queued", () => {
     expect(fake.beneath()).toBe(0);
   });
 
+  it("still leaves for home when the browser takes a second to step back", () => {
+    const { fake, router } = open(LOBBY);
+    router.navigate(`${LOBBY}/files`);
+    router.leave((place) => place.startsWith(LOBBY), FLEET, { unguarded: true });
+    vi.advanceTimersByTime(1_100);
+    fake.flushPops();
+    expect(router.getSnapshot()).toBe(FLEET);
+  });
+
   it("asks about the draft beneath once the one over it is discarded", () => {
     const { fake, router, settle } = openFiles();
     const file = makeBlocker();

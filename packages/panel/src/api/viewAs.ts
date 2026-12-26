@@ -1,5 +1,6 @@
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 
@@ -26,10 +27,11 @@ const REFUSAL = {
 } as const;
 
 let viewing = false;
-let changing: Deferred.Deferred<void> | null = null;
+/** A view that starts or ends: `made` once the node has done it, and until the tab learns who it shows. */
+let changing: { readonly held: Deferred.Deferred<void>; readonly made: boolean } | null = null;
 
 const settle = () => {
-  if (changing !== null) Deferred.doneUnsafe(changing, Effect.void);
+  if (changing !== null) Deferred.doneUnsafe(changing.held, Effect.void);
   changing = null;
 };
 
@@ -39,23 +41,24 @@ const settle = () => {
  */
 export const showAs = (inView: boolean) => {
   viewing = inView;
-  settle();
+  if (changing?.made === true) settle();
 };
-
-const SETTLES_WITHIN = "5 seconds";
 
 /**
  * Holds reads back while a view starts or ends: the screens on show would ask for what only the
  * person before may read.
  */
 export const changeEyes = <A, E, R>(change: Effect.Effect<A, E, R>) =>
-  Effect.sync(() => {
-    changing ??= Deferred.makeUnsafe<void>();
-  }).pipe(
-    Effect.andThen(change),
-    Effect.tapError(() => Effect.sync(settle)),
-    Effect.tap(Effect.forkDetach(Effect.delay(Effect.sync(settle), SETTLES_WITHIN))),
-  );
+  Effect.suspend(() => {
+    const { held } = changing ?? { held: Deferred.makeUnsafe<void>() };
+    changing = { held, made: false };
+    return Effect.onExit(change, (exit) =>
+      Effect.sync(() => {
+        if (Exit.isSuccess(exit)) changing = { held, made: true };
+        else settle();
+      }),
+    );
+  });
 
 /** The refusal for a change that does not go through `layerFetch`, or null outside a view. */
 export const refusalOfView = () => (viewing ? REFUSAL : null);
@@ -89,7 +92,7 @@ export const layerFetch = Layer.effect(
             ),
           );
         return changing !== null && method === "GET" && !isAboutSession(path)
-          ? Effect.andThen(Deferred.await(changing), response)
+          ? Effect.andThen(Deferred.await(changing.held), response)
           : response;
       }),
     ),

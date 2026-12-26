@@ -1,4 +1,4 @@
-import { Access } from "@alloco/contract";
+import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -66,6 +66,21 @@ layer(SessionLive.pipe(Layer.provideMerge(Layer.merge(TestNode.layer, Notices.la
       const attempts = yield* Ref.get(opened);
       assert.isAtLeast(attempts.length, 6);
       assert.isAtMost(attempts.length, 12);
+    }),
+  );
+
+  it.effect("goes on when a view ended again before the panel learned of it", () =>
+    Effect.gen(function* () {
+      const { node, opened, serve } = yield* following;
+      const me = testMe();
+      const viewed = { ...me, person: { ...me.person, id: Ids.PersonId.make("per_4rjwbb") } };
+      const answers = [me, viewed].map((each) => bodyOf(Access.Me, each));
+      const last = bodyOf(Access.Me, me);
+      yield* node.answer("GET /v1/me", () => answers.shift() ?? last);
+      yield* serve({ status: 200, body: RESET });
+      yield* seconds(20);
+      const attempts = yield* Ref.get(opened);
+      assert.isAbove(attempts.length, 1);
     }),
   );
 });
