@@ -21,14 +21,10 @@ const STORED = "http://127.0.0.1:4180";
 /** `Credentials.resolve` with these flags and this whole environment. */
 const resolved = (
   env: Readonly<Record<string, string>>,
-  flags: { readonly server?: string; readonly token?: string } = {},
+  flags: { readonly server?: string } = {},
 ) =>
   Credentials.resolve.pipe(
     Effect.provideService(Settings.Server, Option.fromUndefinedOr(flags.server)),
-    Effect.provideService(
-      Settings.Token,
-      Option.map(Option.fromUndefinedOr(flags.token), Redacted.make),
-    ),
     Effect.provideService(Console.Console, capturing().console),
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
   );
@@ -114,11 +110,6 @@ describe("cli/Credentials", () => {
         server: STORED,
         credential: "token:from-env",
       });
-      const seen3 = yield* resolved(fromEnv, { token: "from-flag" });
-      assert.deepStrictEqual(shown(seen3), {
-        server: STORED,
-        credential: "token:from-flag",
-      });
       const seen4 = yield* resolved({ HOME: env.HOME });
       assert.deepStrictEqual(shown(seen4), {
         server: "http://127.0.0.1:4180",
@@ -173,7 +164,7 @@ describe("cli/Credentials", () => {
       yield* resolved(elsewhere);
       const outside = yield* Credentials.loginElsewhere;
       assert.isTrue(Option.isNone(outside), "outside any run");
-      const tokenGiven = yield* one(resolved(elsewhere, { token: "tok" }));
+      const tokenGiven = yield* one(resolved({ ...elsewhere, ALLOCO_TOKEN: "tok" }));
       assert.isTrue(Option.isNone(tokenGiven));
       const sameNode = yield* one(resolved(env));
       assert.isTrue(Option.isNone(sameNode));
@@ -187,13 +178,13 @@ describe("cli/Credentials", () => {
         server: STORED,
         credential: { kind: "session", secret: "s3cret" },
       }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
-      const advised = (flags: { readonly token?: string }) =>
+      const advised = (extra: Readonly<Record<string, string>>) =>
         Effect.andThen(
-          resolved(env, flags),
+          resolved({ ...env, ...extra }),
           Credentials.adviceOn([{ kind: "permission", permission: "node.orgs", scope: "node" }]),
         ).pipe(Effect.provideService(Settings.Resolved, {}));
       const person = yield* advised({});
-      const token = yield* advised({ token: "tok" });
+      const token = yield* advised({ ALLOCO_TOKEN: "tok" });
       assert.match(person, /to give them to you\.$/u);
       assert.match(token, /to give them to the owner first\.$/u);
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
@@ -216,7 +207,11 @@ describe("cli/Credentials", () => {
           Effect.provideService(Console.Console, printed.console),
           Effect.provide([
             ConfigProvider.layer(
-              ConfigProvider.fromEnvRecord({ ...env, ALLOCO_URL: "http://localhost:4180" }),
+              ConfigProvider.fromEnvRecord({
+                ...env,
+                ALLOCO_URL: "http://localhost:4180",
+                ALLOCO_PASSWORD: "wrong",
+              }),
             ),
             fake.layer,
           ]),
@@ -224,7 +219,7 @@ describe("cli/Credentials", () => {
           Effect.map((exit) => ({ code: exitCode(exit), err: printed.err.join("\n") })),
         );
       };
-      const login = yield* cli(["auth", "login", "--username", "u", "--password", "wrong"]);
+      const login = yield* cli(["auth", "login", "--username", "u"]);
       assert.strictEqual(login.code, EXIT.denied);
       assert.notInclude(login.err, "note:");
       const other = yield* cli(["auth", "whoami"]);

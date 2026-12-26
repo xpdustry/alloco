@@ -112,6 +112,9 @@ const buildGet = Command.make("get", { id: buildId }, ({ id }) =>
 const decodeName = Schema.decodeUnknownOption(Wire.BuildArgName);
 const decodeValue = Schema.decodeUnknownOption(Wire.BuildArgValue);
 
+const NO_RAW_SECRET =
+  "--secret-arg: a secret never goes on the command line. Pass NAME to read $NAME, or NAME=@FILE (- for stdin)";
+
 /** Where one `--arg` or `--secret-arg` takes its value from. */
 type Source =
   | { readonly from: "given"; readonly value: string }
@@ -134,6 +137,9 @@ const argSourceOf = Effect.fn("Builds.argSourceOf")(function* (flag: string, giv
     return yield* usage(`--${flag} ${given}: give NAME=VALUE or NAME=@FILE`);
   }
   const rest = given.slice(eq + 1);
+  if (eq !== -1 && flag === "secret-arg" && !rest.startsWith("@")) {
+    return yield* usage(NO_RAW_SECRET);
+  }
   const source: Source =
     eq === -1
       ? { from: "env" }
@@ -172,14 +178,8 @@ const readValue = (flag: string, name: string, source: Source) => {
   }
 };
 
-/** The value `source` names; a secret given on the command line is warned about on a terminal. */
 const valueOf = Effect.fn("Builds.valueOf")(function* (flag: string, name: string, source: Source) {
   const value = yield* readValue(flag, name, source);
-  if (source.from === "given" && flag === "secret-arg" && (yield* Render.Interactive)) {
-    yield* Render.err(
-      `warning: --secret-arg ${name}=VALUE stays in your shell history; pass --secret-arg ${name} to read $${name}, or ${name}=@FILE`,
-    );
-  }
   if (Option.isNone(decodeValue(value))) {
     return yield* usage(
       `--${flag} ${name}: at most ${Wire.MAX_BUILD_ARG_BYTES} bytes, without NUL`,
@@ -258,8 +258,8 @@ const buildCreate = Command.make(
     ),
     secretArg: argFlag(
       "secret-arg",
-      "NAME",
-      "A BuildKit secret, mounted only for the RUN --mount=type=secret,id=NAME steps that request it and never shown again: NAME reads $NAME, NAME=@FILE reads FILE (- for stdin, one trailing newline dropped), NAME=VALUE works but stays in shell history",
+      "NAME[=@FILE]",
+      "A BuildKit secret, mounted only for the RUN --mount=type=secret,id=NAME steps that request it and never shown again: NAME reads $NAME, NAME=@FILE reads FILE (- for stdin, one trailing newline dropped). NAME=VALUE is refused",
     ),
     argsFrom: Args.flag(
       "args-from",

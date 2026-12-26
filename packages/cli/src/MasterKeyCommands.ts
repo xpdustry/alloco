@@ -10,7 +10,7 @@ import * as Calls from "./ApiCalls.ts";
 import { EXIT, stop, usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
 import * as Input from "./FileInput.ts";
-import { promptPassword } from "./PasswordPrompt.ts";
+import { givenOrPrompted } from "./PasswordPrompt.ts";
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
@@ -69,13 +69,7 @@ const exportKey = Command.make(
   ({ out, show, file, env }) =>
     Effect.gen(function* () {
       if (Option.isSome(out) === show) return yield* usage("pass exactly one of --show or --out");
-      const given = yield* Input.secret("password", { file, env });
-      const password = Option.isSome(given)
-        ? given.value
-        : yield* promptPassword(
-            "Your account password",
-            "pass --password-file (- for stdin) or --password-env without a terminal",
-          );
+      const password = yield* givenOrPrompted("Your account password", { file, env });
       const exported = yield* Calls.send((api) =>
         api.system.exportMasterKey({ payload: { password: Redacted.value(password) } }),
       );

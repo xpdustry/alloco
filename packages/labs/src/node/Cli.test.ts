@@ -157,11 +157,10 @@ const person = answer(System.Person);
 
 /** Signs `env` in as the seeded admin, and the survival project's paper game. */
 const signedIn = Effect.fn("signedIn")(function* (env: Readonly<Record<string, string>>) {
-  yield* expect(
-    0,
-    ["auth", "login", "--username", "admin", "--password", "alloco-fake-admin"],
-    env,
-  );
+  yield* expect(0, ["auth", "login", "--username", "admin"], {
+    ...env,
+    ALLOCO_PASSWORD: "alloco-fake-admin",
+  });
   const listedProjects = yield* projects(["project", "list"], env);
   const [project] = listedProjects.projects;
   assert.isDefined(project);
@@ -668,20 +667,19 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           yield* expect(2, ["people", "update", adminId], env);
 
           const created = yield* quietly(
-            ["people", "create", "--username", "bob", "--password-stdin"],
+            ["people", "create", "--username", "bob", "--password-file", "-"],
             env,
             PASSWORD,
           );
           assert.match(created.out, /^PERSON +USERNAME +NODE ROLE +DISABLED +SESSIONS +CREATED$/mu);
           assert.match(created.out, /^per_\S+ +bob +- +no +0 /mu);
-          yield* expect(
-            2,
-            ["people", "create", "--username", "carol", "--password", "shortsecret"],
-            env,
-          );
+          yield* expect(2, ["people", "create", "--username", "carol", "--password-env", "NEW"], {
+            ...env,
+            NEW: "shortsecret",
+          });
           const carol = yield* person(
-            ["people", "create", "--username", "carol", "--password", PASSWORD],
-            env,
+            ["people", "create", "--username", "carol", "--password-env", "NEW"],
+            { ...env, NEW: PASSWORD },
           );
           assert.deepInclude(carol, { username: "carol", nodeMembership: null, disabled: false });
 
@@ -709,11 +707,11 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
 
           yield* expect(
             2,
-            ["people", "reset-password", bobId, "--password", NEXT, "--password-stdin"],
-            env,
+            ["people", "reset-password", bobId, "--password-env", "NEW", "--password-file", "-"],
+            { ...env, NEW: NEXT },
           );
           const reset = yield* quietly(
-            ["people", "reset-password", bobId, "--password-stdin", "--json"],
+            ["people", "reset-password", bobId, "--password-file", "-", "--json"],
             env,
             NEXT,
           );
@@ -721,7 +719,10 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.deepStrictEqual(resetJson, { ok: true, personId: bobId });
 
           const asBob = yield* environment();
-          yield* quietly(["auth", "login", "--username", "bob", "--password", NEXT], asBob);
+          yield* quietly(["auth", "login", "--username", "bob"], {
+            ...asBob,
+            ALLOCO_PASSWORD: NEXT,
+          });
           const seen = yield* people(["people", "list"], env);
           assert.isTrue(
             seen.people.some((each) => each.id === bobId && each.activeSessionCount === 1),
@@ -729,7 +730,10 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const revoked = yield* expect(0, ["people", "revoke-sessions", bobId], env);
           assert.strictEqual(revoked.out, `revoked all sessions for ${bobId}`);
           yield* expect(3, ["auth", "whoami"], asBob);
-          yield* expect(0, ["auth", "login", "--username", "bob", "--password", NEXT], asBob);
+          yield* expect(0, ["auth", "login", "--username", "bob"], {
+            ...asBob,
+            ALLOCO_PASSWORD: NEXT,
+          });
           const notAdmin = yield* expect(3, ["people", "list"], asBob);
           assert.include(
             notAdmin.err,
@@ -1151,7 +1155,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const anonymous = yield* alloco(["mcp"], env, Stdio.layerTest({}), true);
           assert.strictEqual(anonymous.code, 3);
           assert.strictEqual(anonymous.out, "");
-          assert.include(anonymous.err, "ALLOCO_TOKEN=<secret> alloco mcp");
+          assert.include(anonymous.err, "alloco auth login --token-file <file>");
           assert.include(anonymous.err, "\n  alloco mcp setup --url <panel-url>\n");
           assert.notInclude(anonymous.err, "\\u{a}");
 
@@ -1195,8 +1199,23 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             changed.next,
             `Saved. Restart to apply pending variables: ${paper} (paper), with alloco_unit_power, action restart.`,
           );
+          const made = yield* mcp.call("alloco_variables_edit", {
+            unitId: paper,
+            edits: [{ op: "generate", key: "E1_SECRET", length: 48, revision: null }],
+          });
+          const answered = yield* encodeJson(made);
+          const revealed = yield* expect(
+            0,
+            ["variable", "reveal", "--unit", paper, "E1_SECRET"],
+            env,
+          );
+          assert.match(revealed.out, /^[A-Za-z0-9]{48}$/u);
+          assert.include(answered, "E1_SECRET");
+          assert.notInclude(answered, revealed.out);
+          assert.include(answered, "Restart to apply pending variables");
           yield* mcp.close;
           yield* expect(0, ["variable", "delete", "--unit", paper, "E1_NEXT"], env);
+          yield* expect(0, ["variable", "delete", "--unit", paper, "E1_SECRET"], env);
         }).pipe(Effect.scoped),
       );
 
@@ -1329,10 +1348,11 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
               }),
           );
 
-          const ran = yield* alloco(
-            ["auth", "login", "--username", "admin", "--password", "secret-password"],
-            { ...env, ALLOCO_URL: `http://127.0.0.1:${redirectorPort}` },
-          );
+          const ran = yield* alloco(["auth", "login", "--username", "admin"], {
+            ...env,
+            ALLOCO_PASSWORD: "secret-password",
+            ALLOCO_URL: `http://127.0.0.1:${redirectorPort}`,
+          });
           assert.strictEqual(ran.code, 1);
           assert.strictEqual(stolen, 0);
         }).pipe(Effect.scoped),

@@ -5,17 +5,17 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Stdio from "effect/Stdio";
-import * as Stream from "effect/Stream";
 
 import * as Calls from "./ApiCalls.ts";
 import * as Args from "./CliArgs.ts";
-import { EXIT, stop, usage } from "./CliErrors.ts";
+import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
 import { dockerHub } from "./DockerHubCommands.ts";
+import * as Input from "./FileInput.ts";
 import { masterKey } from "./MasterKeyCommands.ts";
 import { restart, settings } from "./NodeSettingsCommands.ts";
 import { offsite } from "./OffsiteBackupCommands.ts";
+import { givenOrPrompted } from "./PasswordPrompt.ts";
 import { starts } from "./StartSettingsCommands.ts";
 
 const yesNo = (value: boolean) => (value ? "yes" : "no");
@@ -40,44 +40,13 @@ const showPerson = Render.answer(System.Person, (person) =>
 
 const person = Args.argument("person", Ids.PersonId, "Person ID (per_...)");
 
-const passwordFlags = {
-  password: Flag.Redacted("password").pipe(
-    Flag.withDescription(
-      "Account password (prefer --password-stdin to keep it out of process args)",
-    ),
-    Flag.optional,
-  ),
-  passwordStdin: Flag.Boolean("password-stdin").pipe(
-    Flag.withDescription("Read the password from the first line of stdin"),
-    Flag.withDefault(false),
-  ),
-};
-
-const firstLine = Effect.flatMap(Stdio.Stdio, (stdio) =>
-  stdio.stdin.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
-);
+const passwordFlags = Input.secretFlags("password", "the account's password");
 
 const decodePassword = Schema.decodeUnknownEffect(Access.Password);
 
-const passwordOf = Effect.fn("System.passwordOf")(function* (
-  given: Option.Option<Redacted.Redacted<string>>,
-  fromStdin: boolean,
-) {
-  if (Option.isSome(given) === fromStdin) {
-    return yield* usage("pass exactly one of --password or --password-stdin");
-  }
-  const raw = Option.isSome(given)
-    ? Redacted.value(given.value)
-    : yield* Effect.flatMap(
-        firstLine.pipe(
-          Effect.catch((error) => stop(EXIT.failed, `error: cannot read stdin: ${error.message}`)),
-        ),
-        (line) =>
-          Option.isNone(line) || line.value === ""
-            ? usage("stdin was empty; no password provided")
-            : Effect.succeed(line.value),
-      );
-  return yield* decodePassword(raw).pipe(
+const passwordOf = Effect.fn("System.passwordOf")(function* (source: Input.SecretSource) {
+  const given = yield* givenOrPrompted("Password for the account", source);
+  return yield* decodePassword(Redacted.value(given)).pipe(
     Effect.catch(() => usage("password must be 12 to 1024 characters")),
   );
 });
@@ -96,9 +65,9 @@ const peopleCreate = Command.make(
     username: Args.flag("username", Access.Username, "Account username"),
     ...passwordFlags,
   },
-  ({ username, password, passwordStdin }) =>
+  ({ username, file, env }) =>
     Effect.gen(function* () {
-      const secret = yield* passwordOf(password, passwordStdin);
+      const secret = yield* passwordOf({ file, env });
       const created = yield* Calls.send((api) =>
         api.system.createPerson({
           payload: { username, password: secret },
@@ -144,9 +113,9 @@ const peopleUpdate = Command.make(
 const peopleResetPassword = Command.make(
   "reset-password",
   { person, ...passwordFlags },
-  ({ person: id, password, passwordStdin }) =>
+  ({ person: id, file, env }) =>
     Effect.gen(function* () {
-      const secret = yield* passwordOf(password, passwordStdin);
+      const secret = yield* passwordOf({ file, env });
       yield* Calls.send((api) =>
         api.system.resetPassword({
           params: { personId: id },

@@ -150,7 +150,6 @@ describe("cli/Calls", () => {
     Effect.gen(function* () {
       yield* Credentials.resolve.pipe(
         Effect.provideService(Settings.Server, Option.some("http://127.0.0.1:4180")),
-        Effect.provideService(Settings.Token, Option.none()),
         Effect.provide(
           ConfigProvider.layer(ConfigProvider.fromEnvRecord({ HOME: "/nonexistent" })),
         ),
@@ -227,7 +226,6 @@ describe("cli/Calls", () => {
       }).pipe(Effect.provide(config));
       yield* Credentials.resolve.pipe(
         Effect.provideService(Settings.Server, Option.none()),
-        Effect.provideService(Settings.Token, Option.none()),
         Effect.provide(config),
       );
       const unknown = yield* refused(

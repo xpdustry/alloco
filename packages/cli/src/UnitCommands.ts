@@ -11,6 +11,7 @@ import {
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import type * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -662,16 +663,21 @@ const TIMED_OUT = 124;
 
 const ENV_ENTRY = /^([A-Za-z_][A-Za-z0-9_]{0,127})=(.*)$/su;
 
+// Never the text itself: it may be a secret without its key.
+const badEnv = CliError.ValidationError.make({
+  message:
+    "invalid --env: expected KEY=VALUE, or KEY alone for a variable set where alloco runs, the key in letters, digits and _",
+});
+
 const envEntry = (given: string) => {
-  const match = ENV_ENTRY.exec(given);
-  return match?.[1] === undefined
-    ? Effect.fail(
-        CliError.ValidationError.make({
-          // Never the text itself: it may be a secret without its key.
-          message: "invalid --env: expected KEY=value, the key in letters, digits and _",
-        }),
-      )
-    : Effect.succeed({ key: match[1], value: match[2] ?? "" });
+  const match = ENV_ENTRY.exec(`${given}${given.includes("=") ? "" : "="}`);
+  const key = match?.[1];
+  if (key === undefined) return Effect.fail(badEnv);
+  return given.includes("=")
+    ? Effect.succeed({ key, value: match?.[2] ?? "" })
+    : Config.String(key).pipe(
+        Effect.mapBoth({ onSuccess: (value) => ({ key, value }), onFailure: () => badEnv }),
+      );
 };
 
 /** A program's output, byte for byte unless a terminal would be the one to read it. */
@@ -722,8 +728,10 @@ const unitExec = Command.make(
       Flag.optional,
     ),
     env: Flag.String("env").pipe(
-      Flag.withMetavar("KEY=VALUE"),
-      Flag.withDescription("Variable to add for this command (repeatable)"),
+      Flag.withMetavar("KEY[=VALUE]"),
+      Flag.withDescription(
+        "Variable to add for this command (repeatable). For a secret pass KEY alone, which reads $KEY and keeps the value out of process lists",
+      ),
       Flag.atLeast(0),
       Flag.mapEffect((given) => Effect.forEach(given, envEntry, { concurrency: 1 })),
     ),

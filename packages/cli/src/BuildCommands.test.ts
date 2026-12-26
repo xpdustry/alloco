@@ -9,7 +9,6 @@ import * as Stream from "effect/Stream";
 
 import { PollInterval } from "./ApiCalls.ts";
 import { EXIT } from "./CliErrors.ts";
-import * as Render from "./CliRender.ts";
 import {
   alloco,
   node,
@@ -162,11 +161,12 @@ describe("cli/Builds", () => {
           "--arg",
           "VERSION=1.2=rc",
           "--secret-arg",
-          "NPM_TOKEN=s3cret",
+          "NPM_TOKEN",
           "--args-from",
           BUILD,
         ],
         fake,
+        { env: { NPM_TOKEN: "s3cret" } },
       );
       assert.strictEqual(withArgs.code, EXIT.ok);
       assert.deepStrictEqual(fake.sent.findLast((one) => one.method === "POST")?.body, {
@@ -200,9 +200,8 @@ describe("cli/Builds", () => {
         ],
         fake,
         { env },
-      ).pipe(Effect.provideService(Render.Interactive, true));
+      );
       assert.strictEqual(read.code, EXIT.ok);
-      assert.notInclude(read.err.join("\n"), "warning");
       assert.deepStrictEqual(fake.sent.findLast((one) => one.method === "POST")?.body, {
         repository: REPOSITORY,
         ref: "main",
@@ -212,20 +211,6 @@ describe("cli/Builds", () => {
           KEY: { value: "from-a-file", secret: true },
         },
       });
-
-      const inline = [...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN=typed"];
-      const onTerminal = yield* alloco(inline, fake).pipe(
-        Effect.provideService(Render.Interactive, true),
-      );
-      assert.strictEqual(onTerminal.code, EXIT.ok);
-      assert.include(
-        onTerminal.err.join("\n"),
-        "warning: --secret-arg NPM_TOKEN=VALUE stays in your shell history",
-      );
-      const piped = yield* alloco(inline, fake).pipe(
-        Effect.provideService(Render.Interactive, false),
-      );
-      assert.notInclude(piped.err.join("\n"), "warning");
 
       const sent = fake.sent.length;
       const unset = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN"], fake);
@@ -353,7 +338,7 @@ describe("cli/Builds", () => {
         [...CREATE, "--ref", ""],
         [...CREATE, "--ref", "main", "--context", "../up"],
         [...CREATE, "--ref", "main", "--integration", "github"],
-        [...CREATE, "--ref", "main", "--arg", "A=1", "--secret-arg", "A=2"],
+        [...CREATE, "--ref", "main", "--arg", "A=1", "--secret-arg", "A=@/dev/null"],
         [...CREATE, "--ref", "main", "--arg", "1A=1"],
         [...CREATE, "--ref", "main", "--arg", "A"],
         [...CREATE, "--ref", "main", "--arg", "A=1", "--arg", "A=2"],

@@ -211,12 +211,8 @@ export const resolve = Effect.gen(function* () {
       () => DEFAULT_SERVER,
     ),
   );
-  const flagToken = yield* Settings.Token;
   const envToken = yield* Config.option(Config.Redacted("ALLOCO_TOKEN"));
-  const token = Option.map(
-    Option.orElse(flagToken, () => envToken),
-    (secret): Credential => ({ kind: "token", secret }),
-  );
+  const token = Option.map(envToken, (secret): Credential => ({ kind: "token", secret }));
   const sameNode = Option.filter(stored, (login) => login.server === server.origin);
   const credential = Option.orElse(token, () =>
     Option.map(sameNode, (login) => credentialOf(login.credential)),

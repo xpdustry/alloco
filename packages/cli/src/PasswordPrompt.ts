@@ -1,9 +1,11 @@
 import { Prompt } from "effect/cli";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Terminal from "effect/Terminal";
 
 import { usage } from "./CliErrors.ts";
 import * as Render from "./CliRender.ts";
+import * as Input from "./FileInput.ts";
 
 /** Asks on stderr, or fails with `instead` when no one is at a terminal to answer. */
 export const promptPassword = Effect.fn("PasswordPrompt.promptPassword")(function* (
@@ -25,5 +27,18 @@ export const promptPassword = Effect.fn("PasswordPrompt.promptPassword")(functio
         }),
     }),
     Effect.catch(() => Effect.interrupt),
+  );
+});
+
+/** The password `--password-file` or `--password-env` names, or what a person types when asked. */
+export const givenOrPrompted = Effect.fn("PasswordPrompt.givenOrPrompted")(function* (
+  message: string,
+  source: Input.SecretSource,
+) {
+  const given = yield* Input.secret("password", source);
+  if (Option.isSome(given)) return given.value;
+  return yield* promptPassword(
+    message,
+    "pass --password-file (- for stdin) or --password-env without a terminal",
   );
 });

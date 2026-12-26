@@ -177,7 +177,7 @@ export const definitions = [
     success: Schema.Struct({ variables: SafeVariables }),
   }),
   tool("alloco_variables_edit", CHANGES, {
-    description: `Set or remove environment variables, all or nothing. ${SCOPE} Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start, or at once with \`restart: true\`. Returns the variables, secret values null. Needs \`settings.write\` where they are set for plain variables, \`secrets.manage\` for secrets, and both to turn one into the other.`,
+    description: `Set, generate or remove environment variables, all or nothing. ${SCOPE} For a new secret, use \`op: "generate"\`: the node makes up the value and never returns it, so you do not handle it. To store a secret that already exists, have it set from a file or environment variable with \`alloco variable set KEY --secret --value-file FILE\` (or \`--value-env NAME\`), and do not put its value in \`set\`. \`generate\` with \`revision: null\` only creates. With the revision of an existing variable it replaces the value for good, so do that only when asked to. Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start, or at once with \`restart: true\`. Returns the variables, secret values null. Needs \`settings.write\` where they are set for plain variables, \`secrets.manage\` for secrets, and both to turn one into the other.`,
     parameters: awaitable({
       ...VariableScope,
       ...Catalog.VariableEdits.fields,

@@ -112,7 +112,7 @@ const warnIfOverridden = Effect.fn("McpSetup.warnIfOverridden")(function* (
     Option.exists(next.credential, (held) => Redacted.value(held.secret) === secret);
   if (used) return;
   yield* Render.err(
-    "warning: --server, --token, ALLOCO_URL or ALLOCO_TOKEN overrides what was just stored; unset it for alloco mcp to use this token.",
+    "warning: --server, ALLOCO_URL or ALLOCO_TOKEN overrides what was just stored; unset it for alloco mcp to use this token.",
   );
 });
 

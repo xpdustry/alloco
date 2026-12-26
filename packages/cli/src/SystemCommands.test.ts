@@ -55,7 +55,7 @@ describe("cli/api people", () => {
     Effect.gen(function* () {
       const fake = fakeNode();
       const created = yield* alloco(
-        ["people", "create", "--username", "bob", "--password-stdin"],
+        ["people", "create", "--username", "bob", "--password-file", "-"],
         fake,
         { stdin: "correct horse battery\n" },
       );

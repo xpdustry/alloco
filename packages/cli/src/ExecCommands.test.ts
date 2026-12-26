@@ -118,7 +118,7 @@ describe("cli/api unit exec", () => {
         assert.deepStrictEqual(result.sent, [], given);
         // What was typed may be a secret whose key was forgotten.
         assert.notInclude(result.err.join("\n"), "hunter2", given);
-        assert.include(result.err.join("\n"), "expected KEY=value", given);
+        assert.include(result.err.join("\n"), "expected KEY=VALUE", given);
       }
     }),
   );
