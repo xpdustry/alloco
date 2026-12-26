@@ -380,6 +380,18 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
+  it.effect("calls no volume lost while the engine recovers", () =>
+    onNode(function* (scene) {
+      const lost = yield* volume(scene, "lost");
+      const engine = yield* Engine;
+      yield* engine.removeVolume(objectName(engine.installation, lost.id));
+      yield* (yield* EnginePhase).tell("answered");
+      const report = yield* (yield* NodeProbe).runSystem;
+      const check = report.checks.find(({ id }) => id === "lost-volumes");
+      assert.strictEqual(check?.status, "report");
+    }),
+  );
+
   it.effect("tells a missing AppArmor from one whose profiles cannot be loaded", () =>
     onNode(function* () {
       const host = yield* Host;

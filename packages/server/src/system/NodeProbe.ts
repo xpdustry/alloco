@@ -35,6 +35,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { WriteSql } from "#store/WriteSql.ts";
+import { EnginePhase } from "#units/EnginePhase.ts";
 import { ImageCollector, type ImageSpace, imageSpaceCheck } from "#units/ImageCollector.ts";
 import {
   type Escaped,
@@ -210,6 +211,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const buildKit = yield* BuildKit;
   const quotaGuard = yield* QuotaGuard;
   const images = yield* ImageCollector;
+  const phase = yield* EnginePhase;
   const pool = yield* AddressPool.AddressPool;
   const { findOrphans } = yield* makeOwnedObjects;
   const { findForeignGateways } = yield* makeGatewayChecks;
@@ -235,7 +237,8 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const projectSubnets = yield* readDb.read(AddressPool.projectSubnets);
     const { orphans, strays } = yield* findOrphans;
     const imageSpace = yield* images.space;
-    const lostVolumes = yield* findLostOrNone(engine, readDb);
+    const lostVolumes =
+      (yield* phase.current) === "ready" ? yield* findLostOrNone(engine, readDb) : Option.none();
     const checked = yield* Ref.get(lastEscaped);
     const escaped = yield* Option.match(checked, {
       onNone: () => Effect.succeedNone,

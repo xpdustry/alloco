@@ -347,9 +347,9 @@ export const lostVolumesCheck = (lost: Option.Option<ReadonlyArray<Recorded>>): 
     return {
       ...base,
       status: "report",
-      found: "the engine did not answer for alloco's volumes",
+      found: "alloco could not compare its volumes with the engine's",
       effect: "A volume the engine lost cannot be found.",
-      fix: "Check again once containerd answers.",
+      fix: "Check again once containerd answers and alloco has recorded its volumes again.",
     };
   }
   if (lost.value.length === 0) {
