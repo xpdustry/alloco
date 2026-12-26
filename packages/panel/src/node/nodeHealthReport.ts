@@ -28,11 +28,11 @@ const UPDATED: Readonly<Record<System.SystemUpdateStage, string>> = {
 };
 
 const RESTARTED: Readonly<Record<System.SystemUpdateStage, string>> = {
-  running: "Restarting alloco",
+  running: "Restarting Alloco",
   rolling_back: "Rolling back the restart",
-  awaiting_previous: "Bringing alloco back as it ran before the restart",
+  awaiting_previous: "Bringing Alloco back as it ran before the restart",
   rolled_back: "Rolled back the restart",
-  done: "Restarted alloco",
+  done: "Restarted Alloco",
 };
 
 const updateLabel = (

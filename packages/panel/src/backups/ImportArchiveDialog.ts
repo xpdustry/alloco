@@ -191,7 +191,7 @@ export const ImportArchiveDialog = Html.component({
           problem,
           retainedQueryValue(h.queries.operation)?.operation.state ?? null,
         ),
-        ...(phase === "importing"
+        ...(phase === "importing" || phase === "lost"
           ? {}
           : {
               description: `All files in ${volume.name} will be deleted and replaced with the archive. Managed files are written again when its servers start.${holdsData(volume) ? " A safety backup is taken first." : ""}`,
@@ -208,7 +208,7 @@ export const ImportArchiveDialog = Html.component({
                       tone: "warning",
                       title: "The connection dropped",
                       children: [
-                        "If the upload finished, the archive is listed as Uploaded in the project's backups.",
+                        "Nothing was imported. If the upload finished, the archive is listed as Uploaded in the project's backups.",
                       ],
                     })
                   : null,

@@ -201,7 +201,7 @@ const didNot = (action: Waited, unit: Catalog.Unit) => {
     },
     lines: [
       `error: ${unitId} did not ${action}: it is ${seen(unit)} (wants ${unit.wantedState})`,
-      ...(cause === null ? [] : Calls.detailOf(cause)),
+      ...Calls.errorLines(cause),
     ],
   });
 };

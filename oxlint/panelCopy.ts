@@ -10,12 +10,17 @@ const MARKS = [
   ],
 ] as const;
 
+/** The product's name in prose. A string without a space is an identifier, and a CLI command keeps its own name. */
+const LOWER_NAME =
+  /(?<![\w@/.:$-])alloco(?=(?:'s|’s)?(?:[\s,;:?!]|\.?$|\.\s))(?! (?:backup|build|health|install|login|mcp|node|operation|org|project|recipe|recover|system|token|unit|update|volume)\b)/u;
+
 // Only inspect product copy. Skip comments and regular expression literals.
 export const noCopyMarks = defineRule({
   meta: {
     type: "suggestion",
     docs: {
-      description: "Disallow em dashes, and middle dots as separators, in strings the panel shows.",
+      description:
+        "Disallow em dashes, middle dots as separators, and a lowercase Alloco in strings the panel shows.",
     },
   },
   create(context) {
@@ -23,6 +28,8 @@ export const noCopyMarks = defineRule({
       for (const [mark, message] of MARKS) {
         if (text?.includes(mark)) context.report({ node, message });
       }
+      if (text != null && /\s/u.test(text) && LOWER_NAME.test(text))
+        context.report({ node, message: "Write Alloco with a capital A in the panel's text." });
     };
     return {
       Literal(node) {

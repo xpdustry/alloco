@@ -34,6 +34,7 @@ import { RelativeTime } from "../ui/RelativeTime.ts";
 import { ToolbarToggle } from "../ui/ToolbarToggle.ts";
 import { CancelOperation, ReadOperationLog, RecoverOperation } from "./operationsApi.ts";
 import {
+  errorLines,
   hasIssue,
   isStoppable,
   OPERATION_STATES,
@@ -77,18 +78,10 @@ type OperationDetailMessage = typeof OperationDetailMessage.Type;
 
 type H = Html.H<OperationDetailMessage>;
 
-/** The node says what happened on the first line, and what to do on the rest. */
-const linesOf = (error: string) => {
-  const [what = "", ...rest] = error.split("\n").filter((line) => line.trim() !== "");
-  return { what, rest };
+const problemWith = (error: string): Problem => {
+  const { what, rest } = errorLines(error);
+  return { title: what, detail: rest.join(" ") || null, requestId: null, status: null };
 };
-
-const problemWith = (error: string): Problem => ({
-  title: linesOf(error).what,
-  detail: linesOf(error).rest.join(" ") || null,
-  requestId: null,
-  status: null,
-});
 
 export const OperationProgressBar = <M>(
   h: Html.H<M>,
@@ -510,8 +503,8 @@ const StepRow = (
                     ? "text-warning-foreground"
                     : "text-destructive-foreground",
                 )
-                .children(linesOf(error).what),
-              linesOf(error).rest.map((line) => h.p.key(line).children(line)),
+                .children(errorLines(error).what),
+              errorLines(error).rest.map((line) => h.p.key(line).children(line)),
             ),
       step.hasLogs === true
         ? FoldPanel(h, {

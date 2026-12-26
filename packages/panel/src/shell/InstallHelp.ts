@@ -31,7 +31,7 @@ export const InstallHelp = <M>(
     key: "install-help",
     open: options.open,
     onClose: options.onClose,
-    title: "Install alloco",
+    title: "Install Alloco",
     description: "Open it from your Home Screen, full screen, like any other app.",
     body: () => [
       h.ol

@@ -277,7 +277,7 @@ const OffVolume = (
         ? EmptyState(h, {
             icon: "folder",
             title: "Not on a volume",
-            description: "Only files managed by alloco appear here.",
+            description: "Only files managed by Alloco appear here.",
           })
         : EmptyState(h, {
             icon: "lock",

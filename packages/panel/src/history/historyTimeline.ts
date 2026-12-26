@@ -51,7 +51,7 @@ const mergeOlder = (older: Entry, newer: EventRow): EventRow | undefined => {
   if (
     newer.verb === "unit.stopped.diskLimit" &&
     older.verb === "unit.stop" &&
-    older.detail["reason"] === "Stopped by alloco: over its disk limit." &&
+    /^Stopped by alloco: over its disk limit/iu.test(`${older.detail["reason"]}`) &&
     nearby(older, newer)
   )
     return newer;

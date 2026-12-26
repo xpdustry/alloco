@@ -604,9 +604,9 @@ export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
       ...base,
       status: "report",
       title: "Volumes could not be checked",
-      found: "alloco could not compare its volumes with the engine's",
+      found: "Alloco could not compare its volumes with the engine's",
       effect: "A volume the engine lost cannot be found.",
-      fix: "Check again once containerd answers and alloco has recorded its volumes again.",
+      fix: "Check again once containerd answers and Alloco has recorded its volumes again.",
     };
   }
   const { lost, unread, elsewhere } = found.value;
@@ -651,7 +651,7 @@ export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
       status: "report",
       title: "Some volumes could not be checked",
       found: seen,
-      effect: "If the files of one are gone, alloco cannot tell.",
+      effect: "If the files of one are gone, Alloco cannot tell.",
       fix: atDirectories(
         "Check that the disk of each directory answers, then check again:",
         unread,
@@ -662,7 +662,7 @@ export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
     ...base,
     status: "pass",
     found: "every prepared volume is in its directory",
-    effect: "Servers start on, and backups copy, the volumes alloco prepared.",
+    effect: "Servers start on, and backups copy, the volumes Alloco prepared.",
     fix: null,
   };
 };

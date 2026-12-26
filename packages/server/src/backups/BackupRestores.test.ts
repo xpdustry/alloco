@@ -576,7 +576,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   );
 
   it.effect.each([
-    { disk: "cannot clone files", clones: false, freeMiB: 1024, says: "the server would freeze" },
+    { disk: "cannot clone files", clones: false, freeMiB: 1024, says: "The server would freeze" },
     { disk: "has no room for a snapshot", clones: true, freeMiB: 400, says: "Free up space" },
   ] as const)(
     "refuses to freeze a server for a large copy where the disk $disk, and copies once it stops",

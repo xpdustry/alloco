@@ -118,6 +118,40 @@ for (const [name, { path, title, arrange }] of Object.entries(STATES)) {
   });
 }
 
+/** What a failed step says, and the line of it that has the colour. */
+const FAILURES = {
+  "a failed backup": [
+    "The copy took too long\nThe server runs again, without a backup. Stop it and back it up then, or delete files it does not need.",
+    "The copy took too long",
+  ],
+  "a long line from a tool": [
+    `tar: /v/world/region/r.0.0.mca: Cannot open: Permission denied while reading ${"a/very/long/folder/".repeat(7)}level.dat, exiting with failure status due to previous errors`,
+    "This step failed",
+  ],
+} as const;
+
+for (const [name, [error, headline]] of Object.entries(FAILURES))
+  test(`reads at a glance: ${name}`, TAGS, async ({ page, node }) => {
+    await patchJson<{ operation: Schemas["Operation"] }>(
+      page,
+      "**/v1/operations/*",
+      ({ operation }) => {
+        const [step] = operation.steps;
+        if (step === undefined) throw new Error("no step to fail");
+        step.state = "failed";
+        Object.assign(operation, { state: "failed", error, steps: [step] });
+      },
+    );
+    await page.goto(`${node.projectPath}/history`);
+    await page.getByRole("button", { name: "Operations" }).click();
+    await page.locator("main li button[aria-expanded=false]").first().click();
+    await expect(page.getByText(headline, { exact: true })).toBeVisible();
+    await waitUntilSettled(page);
+    // The limits hold for Alloco's words. A tool's output shows whole.
+    const problems = await page.evaluate(probeMessages);
+    expect(problems.filter((problem) => !problem.startsWith("“tar: "))).toEqual([]);
+  });
+
 test("reads at a glance: a refusal", TAGS, async ({ page, node, refusals }) => {
   const path = `/v1/projects/${node.project}/volumes`;
   refusals.push({ method: "GET", path, status: 403 });
@@ -136,7 +170,9 @@ test("reads at a glance: a refusal", TAGS, async ({ page, node, refusals }) => {
     }),
   );
   await page.goto(`${node.projectPath}/volumes`);
-  await expect(page.getByRole("alert").first()).toBeVisible();
+  await expect(page.getByText("You may not see the volumes")).toBeVisible();
+  await expect(page.getByText("Ask an admin for", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await waitUntilSettled(page);
   expect(await page.evaluate(probeMessages)).toEqual([]);
 });

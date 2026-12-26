@@ -62,7 +62,7 @@ const newerOf = (read: Catalog.Recipe | null, saved: Catalog.Recipe | null) =>
 
 const KEEPS = "Existing servers keep their current revision until you switch them.";
 const BUILT_IN =
-  "Existing servers keep their current revision. This built-in recipe receives updates only while its YAML matches the version shipped with alloco.";
+  "Existing servers keep their current revision. This built-in recipe receives updates only while its YAML matches the version shipped with Alloco.";
 
 export const RecipeDetailScreen = Html.component({
   name: "RecipeDetailScreen",

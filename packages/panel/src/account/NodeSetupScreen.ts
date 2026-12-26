@@ -194,7 +194,7 @@ export const NodeSetupScreenNoDeps = Html.component({
       }),
   },
   subscriptions: () => [queryStream((query) => Message.LearnedQuery({ query }))],
-  head: () => [Head.title("Set up this node - alloco")],
+  head: () => [Head.title("Set up this node - Alloco")],
   view: (h, model) => {
     const { step, draft, unlimited, budget, tried, pending, problem } = model;
     const errors = tried.includes(step) ? setupErrors(step, draft) : {};

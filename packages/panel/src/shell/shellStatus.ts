@@ -39,5 +39,5 @@ export const Release = <M>(h: Html.H<M>, { node, version }: ShellStatus) => [
   h.span
     .key("version")
     .class("shrink-0")
-    .children(version === null || version === "" ? "alloco" : `alloco ${version}`),
+    .children(version === null || version === "" ? "Alloco" : `Alloco ${version}`),
 ];

@@ -73,7 +73,7 @@ export const STEP_TONES: Readonly<Record<Events.StepState, Tone>> = {
 };
 
 export const actorLabel = (actor: string) => {
-  if (actor === "system") return "alloco";
+  if (actor === "system") return "Alloco";
   return actor.startsWith("token:") ? "an agent token" : "a person";
 };
 
@@ -122,4 +122,20 @@ export const recoveryNotice = (operation: Pick<Operation, "state" | "error">) =>
     case "failed":
       return { type: "info", title: "The operation already failed" } as const;
   }
+};
+
+const HEADLINE_CHARS = 80;
+const FIRST_SENTENCE = /^(.{8,80}?[.!?])\s+(\S.*)$/su;
+
+/**
+ * The node says what happened on the first line, and what to do on the rest. A tool may say
+ * everything on one long line: then its first sentence comes first, if that is short.
+ */
+export const errorLines = (error: string) => {
+  const [first = "", ...rest] = error.split("\n").filter((line) => line.trim() !== "");
+  if (first.length <= HEADLINE_CHARS) return { what: first, rest };
+  const [, what, more] = FIRST_SENTENCE.exec(first) ?? [];
+  return what === undefined || more === undefined
+    ? { what: "This step failed", rest: [first, ...rest] }
+    : { what, rest: [more, ...rest] };
 };

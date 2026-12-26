@@ -291,7 +291,7 @@ const TABLE: ReadonlyArray<Situation> = [
     name: "third crash within 10 minutes",
     given: { inspect: exited(1), memory: STREAK_OF_2 },
     expect:
-      "crash by crash, exit 1, after 60 s | wanted running | halted: Crashed 3 times within 10 minutes: alloco stopped restarting it. | 3 in a row, 3 in the window | halted, none",
+      "crash by crash, exit 1, after 60 s | wanted running | halted: Crashed 3 times within 10 minutes: Alloco stopped restarting it. | 3 in a row, 3 in the window | halted, none",
   },
   {
     name: "third OOM within 10 minutes",
@@ -300,7 +300,7 @@ const TABLE: ReadonlyArray<Situation> = [
       memory: STREAK_OF_2,
     },
     expect:
-      "after OOM by oom, exit 137, after 60 s | wanted running | halted: Crashed 3 times within 10 minutes: alloco stopped restarting it. | 3 in a row, 3 in the window | halted, none",
+      "after OOM by oom, exit 137, after 60 s | wanted running | halted: Crashed 3 times within 10 minutes: Alloco stopped restarting it. | 3 in a row, 3 in the window | halted, none",
   },
   {
     name: "third crash in a row, the first over 10 minutes ago",
@@ -363,7 +363,7 @@ const TABLE: ReadonlyArray<Situation> = [
       },
     },
     expect:
-      "crash by crash, exit 1, after 60 s | wanted running | halted: Crashed 3 times within 10 minutes: alloco stopped restarting it. | 3 in a row, 3 in the window | halted, none",
+      "crash by crash, exit 1, after 60 s | wanted running | halted: Crashed 3 times within 10 minutes: Alloco stopped restarting it. | 3 in a row, 3 in the window | halted, none",
   },
   {
     name: "a run that lasted 10 minutes by its start and end times, then a crash after two",
@@ -407,7 +407,7 @@ const TABLE: ReadonlyArray<Situation> = [
       inspect: running({ startedAt: RESTARTED_RUN }),
     },
     expect:
-      "nothing ended | wanted running | halted: Crashed 3 times within 10 minutes: alloco stopped restarting it. (unchanged) | 0 in a row, 0 in the window | halted, stop (drift)",
+      "nothing ended | wanted running | halted: Crashed 3 times within 10 minutes: Alloco stopped restarting it. (unchanged) | 0 in a row, 0 in the window | halted, stop (drift)",
   },
   {
     name: "paused outside alloco",

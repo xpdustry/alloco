@@ -39,10 +39,10 @@ const Outcome = (h: Html.H<Message>, progress: UpdateProgress, updaterLog: strin
         tone: "info",
         title: `${progress.label}…`,
         busy: true,
-        children: ["The panel reconnects once alloco answers again."],
+        children: ["The panel reconnects once Alloco answers again."],
       });
     case "Done":
-      return Callout(h, { tone: "success", title: "alloco restarted with its new settings." });
+      return Callout(h, { tone: "success", title: "Alloco restarted with its new settings." });
     case "RolledBack":
       return Callout(h, {
         tone: "danger",
@@ -50,7 +50,7 @@ const Outcome = (h: Html.H<Message>, progress: UpdateProgress, updaterLog: strin
         title: "The restart rolled back",
         children: [
           h.p(
-            "The restarted node did not stay ready, so alloco runs as it did before. Its saved settings still wait for a restart.",
+            "The restarted node did not stay ready, so Alloco runs as it did before. Its saved settings still wait for a restart.",
           ),
           progress.failure === null ? null : h.p(progress.failure),
         ],
@@ -159,7 +159,7 @@ export const NodeRestartRow = Html.component({
                   ? GatedButton(h, {
                       key: "restart",
                       props: {
-                        label: "Restart alloco",
+                        label: "Restart Alloco",
                         icon: "refresh",
                         size: "sm",
                         gate: gateOf(h.queries.gates, RESTART),
@@ -176,12 +176,12 @@ export const NodeRestartRow = Html.component({
               key: "confirm",
               props: {
                 open: confirming,
-                title: "Restart alloco?",
-                description: `alloco stops and starts again with ${pending}. The panel and API are unreachable for about 15 to 60 seconds. ${
+                title: "Restart Alloco?",
+                description: `Alloco stops and starts again with ${pending}. The panel and API are unreachable for about 15 to 60 seconds. ${
                   recreatesGateway(pendingRestart)
                     ? "The gateway is recreated with its new limits, so sites drop traffic for a few seconds."
                     : "The gateway keeps serving sites."
-                } Servers keep running. If alloco does not stay ready, it comes back as it ran before, on its own.`,
+                } Servers keep running. If Alloco does not stay ready, it comes back as it ran before, on its own.`,
                 confirmLabel: "Restart",
                 pending: starting,
                 problem,

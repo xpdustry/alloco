@@ -35,7 +35,7 @@ const checked = (self: typeof NodeSelf.Service | undefined) =>
 layer(TestStore.platform, { buildPerTest: true })("the node's own container", (it) => {
   describe("Node Health", () => {
     it.effect(
-      "names a restart policy that leaves alloco down, with the command that fixes it",
+      "names a restart policy that leaves Alloco down, with the command that fixes it",
       () =>
         Effect.gen(function* () {
           const { restart, update } = yield* checked({

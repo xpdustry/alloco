@@ -75,7 +75,7 @@ export const lsm = (probe: HostProbe, info: EngineInfo): Check => {
     found: `${probe.lsm.detail}; the engine applies ${engine === "none" ? "no LSM" : engine}`,
     effect:
       status === "pass"
-        ? "Containers run confined by alloco's AppArmor profile."
+        ? "Containers run confined by Alloco's AppArmor profile."
         : status === "report"
           ? "SELinux default labels apply to containers."
           : "No Linux security module confines containers.",
@@ -83,8 +83,8 @@ export const lsm = (probe: HostProbe, info: EngineInfo): Check => {
       status === "pass"
         ? null
         : cannotLoad
-          ? "Alloco needs securityfs to load AppArmor profiles. Mount it, add it to /etc/fstab, then restart alloco:\n`mount -t securityfs securityfs /sys/kernel/security`"
-          : "Install and enable AppArmor, then restart alloco.",
+          ? "Alloco needs securityfs to load AppArmor profiles. Mount it, add it to /etc/fstab, then restart Alloco:\n`mount -t securityfs securityfs /sys/kernel/security`"
+          : "Install and enable AppArmor, then restart Alloco.",
   };
 };
 
@@ -104,7 +104,7 @@ export const hostFirewall = ({ forwardingRefused }: EngineInfo): Check => {
     ...base,
     status: "degraded",
     title: "The host's firewall blocks servers",
-    found: `A rule in the iptables FORWARD chain refuses all ${families} traffic before alloco's rules`,
+    found: `A rule in the iptables FORWARD chain refuses all ${families} traffic before Alloco's rules`,
     effect: `Servers cannot reach the network over ${families}, and nobody can reach their published ports over ${families}.`,
     fix: `Remove the REJECT or DROP rule without conditions from the ${families} FORWARD chain.\nTo keep refusing other traffic, set the chain's policy to DROP. With ufw:\n\`ufw default deny routed\``,
   };
@@ -286,7 +286,7 @@ export const storageHeadroom = (
     title: low ? "Disk is almost full" : "Disk is getting full",
     found: `Free ${atLeast(neededBytes)} to get back to ${target}`,
     effect: low
-      ? `Less than ${Bytes.format(reserve)} is free, so alloco refuses backups and uploads. Image downloads, builds, logs and certificates may fail.`
+      ? `Less than ${Bytes.format(reserve)} is free, so Alloco refuses backups and uploads. Image downloads, builds, logs and certificates may fail.`
       : "Images, build cache, logs and temporary backup files need room too. Volume limits do not cover them.",
     fix: "Delete what nobody needs from the largest volumes, or grow the disk.",
     ...(uses === undefined

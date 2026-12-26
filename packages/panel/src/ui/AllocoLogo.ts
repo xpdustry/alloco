@@ -45,5 +45,5 @@ export const AllocoLogo = <M>(h: Html.H<M>, open: boolean) =>
             .attr("clip-path", `url(#${CLIP})`)
             .children(h.path.class("fill-foreground").attrs({ "data-part": "tail", d: TAIL })),
         ),
-      h.span.class("sr-only").children("alloco"),
+      h.span.class("sr-only").children("Alloco"),
     );

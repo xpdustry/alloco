@@ -30,7 +30,7 @@ const operationLines = (operation: Runtime.Operation) => [
     ["kind", operation.kind],
     ["state", operation.state],
     ["actor", operation.actor],
-    ["error", Render.orDash(operation.error)],
+    ["error", Render.orDash(operation.error?.replaceAll("\n", " "))],
     ["output", Render.orDash(operation.outputCursor)],
   ]),
   ...Render.table(

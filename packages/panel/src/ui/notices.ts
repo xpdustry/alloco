@@ -5,7 +5,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import type { ToastData } from "effect/ui/kit";
 
-import { explanationOf, type Problem, sentenceOf } from "./problem.ts";
+import { explanationOf, type Problem, problemUnder, sentenceOf } from "./problem.ts";
 
 export type Tone = "info" | "success" | "danger";
 
@@ -55,6 +55,10 @@ export const failureNotice = (title: string, problem: Problem) => {
   }
   if (problem.wholeNode === true)
     return notice("danger", problem.title, `${title}. ${explanationOf(problem) ?? ""}`.trim());
+  if (problem.denied === true) {
+    const refused = problemUnder(title, problem);
+    return notice("danger", refused.title, refused.detail ?? undefined);
+  }
   return notice(
     "danger",
     title,

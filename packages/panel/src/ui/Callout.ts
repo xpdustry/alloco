@@ -3,7 +3,7 @@ import type { Html } from "effect/ui/html";
 
 import { Button } from "./Button.ts";
 import { Icon, type IconName, Spinner } from "./Icons.ts";
-import { type Problem, problemOf, sentenceOf } from "./problem.ts";
+import { type Problem, problemOf, problemUnder } from "./problem.ts";
 
 const TONES = {
   note: {
@@ -147,17 +147,14 @@ export const ProblemBanner = <M>(
   },
 ) => {
   const problem = problemOf(options.error);
-  const shown =
-    options.title === undefined || problem.wholeNode === true
-      ? problem
-      : { ...problem, title: options.title, detail: sentenceOf(problem), points: [] };
+  const shown = options.title === undefined ? problem : problemUnder(options.title, problem);
   return Callout(h, {
     tone: "danger",
     raised: options.raised ?? true,
     title: shown.title,
     children: explain(h, shown),
     actions:
-      options.retry === undefined
+      options.retry === undefined || problem.denied === true
         ? []
         : [
             Button(h, {

@@ -29,6 +29,7 @@ export interface Schemas {
   NodeHealthSnapshot: Wire<typeof Catalog.NodeHealthSnapshot>;
   NodeSettings: Wire<typeof System.NodeSettings>;
   OffsiteBackups: Wire<typeof System.OffsiteBackups>;
+  Operation: Wire<typeof Runtime.Operation>;
   Person: Wire<typeof System.Person>;
   PortList: Wire<typeof Catalog.PortList>;
   Project: Wire<typeof Catalog.Project>;

@@ -174,7 +174,7 @@ const AppNoDeps = Html.component({
       ),
     ),
   ],
-  head: () => [Head.title("alloco")],
+  head: () => [Head.title("Alloco")],
   view: (h, { place }) =>
     Viewport(h, {
       props: { initial: h.props.shell },
