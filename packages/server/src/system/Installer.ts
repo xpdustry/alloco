@@ -10,7 +10,12 @@ import { FileMode } from "@alloco/contract";
 import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
 import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
-import { ImageId, type SelfContainer, type SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
+import {
+  ImageId,
+  REPLACES_LABEL,
+  type SelfContainer,
+  type SelfSpec,
+} from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import type { HostGid, HostUid } from "@alloco/runtime/host/Ownership.ts";
 import * as Clock from "effect/Clock";
@@ -226,10 +231,31 @@ const checkVersion = Effect.fn("Installer.checkVersion")(function* (run: Run, pi
   }
 });
 
+/** The name a node's replacement has until the node is removed. */
+const nextOf = (name: string) => `${name}-next`;
+
+const isReplacementOf =
+  (name: string) =>
+  ({ labels }: SelfContainer) =>
+    labels[REPLACES_LABEL] === name;
+
+/** The replacement that an interrupted reconfiguration of `name` left. */
+const unfinishedOf = Effect.fn("Installer.unfinishedOf")(function* (name: string) {
+  const containers = yield* SelfContainers;
+  const found = yield* containers.inspect(nextOf(name));
+  return Option.filter(found, isReplacementOf(name));
+});
+
+/** The node called `name`, or its replacement when a reconfiguration died between the two. */
+export const findNode = Effect.fn("Installer.findNode")(function* (name: string) {
+  const containers = yield* SelfContainers;
+  const found = yield* containers.inspect(name);
+  return Option.isSome(found) ? found : yield* unfinishedOf(name);
+});
+
 const existingNode = Effect.fn("Installer.existingNode")(function* (run: Run) {
   if (run.dryRun) return Option.none<SelfContainer>();
-  const containers = yield* SelfContainers;
-  const found = yield* containers.inspect(run.name);
+  const found = yield* findNode(run.name);
   if (Option.isSome(found)) {
     const title = found.value.labels[TITLE_LABEL];
     // Refuse non-alloco containers because --reconfigure removes them and runs their image with SYS_ADMIN on the host network.
@@ -483,6 +509,24 @@ const lockedNode = Effect.fn("Installer.lockedNode")(function* (
     );
   }
   for (const dir of dataDirs) yield* checkNoUpdate(dir);
+  if (run.reconfigure && Option.isSome(node)) {
+    const containers = yield* SelfContainers;
+    const next = nextOf(run.name);
+    const taken = yield* containers.inspect(next);
+    if (Option.isSome(taken) && !isReplacementOf(run.name)(taken.value)) {
+      return yield* refuse(
+        `${next} is the name a reconfiguration of ${run.name} needs, and another container has it. Rename that one: \`${run.layout.binary} node rename ${next} NAME\`. Nothing changed.`,
+      );
+    }
+  }
+  if (Option.isSome(node) && node.value.name !== run.name) {
+    const containers = yield* SelfContainers;
+    yield* step(
+      run,
+      `rename container ${node.value.name} to ${run.name}`,
+      containers.rename(node.value.id, run.name),
+    );
+  }
   return node;
 });
 
@@ -515,11 +559,31 @@ interface Placed {
   readonly restarts: number;
 }
 
+/** Puts a container made from `spec` in the place of `old`. One of the two exists at every moment. */
+const swapNode = Effect.fn("Installer.swapNode")(function* (
+  run: Run,
+  spec: SelfSpec,
+  old: SelfContainer,
+) {
+  const containers = yield* SelfContainers;
+  const unfinished = yield* unfinishedOf(run.name);
+  if (Option.isSome(unfinished)) yield* containers.remove(unfinished.value.id);
+  const created = yield* containers.create({
+    ...spec,
+    name: nextOf(run.name),
+    labels: { ...spec.labels, [REPLACES_LABEL]: run.name },
+  });
+  yield* step(run, `remove container ${run.name}`, containers.remove(old.id));
+  yield* containers.rename(created, run.name);
+  return created;
+});
+
 const runNode = Effect.fn("Installer.runNode")(function* (
   run: Run,
   launch: UpdateRecord.LaunchSettings,
   image: Image,
   id: Effect.Effect<ImageId, InstallRefused | Schema.SchemaError | EngineFailure, SelfContainers>,
+  replaced?: SelfContainer,
 ) {
   const containers = yield* SelfContainers;
   if (run.dryRun) {
@@ -529,7 +593,8 @@ const runNode = Effect.fn("Installer.runNode")(function* (
   }
   const spec = nodeSpec(launch, { id: yield* id, digest: image.digest });
   for (const line of shownRun(spec, image.ref)) yield* say(line);
-  const created = yield* containers.create(spec);
+  const created =
+    replaced === undefined ? yield* containers.create(spec) : yield* swapNode(run, spec, replaced);
   yield* containers.start(created);
   const placed: Placed = { id: created, restarts: 0 };
   return placed;
@@ -559,12 +624,12 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
     const kept = found.env["ALLOCO_IMAGE"] ?? found.image;
     const keptId = yield* decodeImageId(found.imageId);
     if (kept !== pinned) yield* say(`container ${run.name}: keeping its image ${kept}`);
-    yield* step(run, `remove container ${run.name}`, containers.remove(found.id));
     return yield* runNode(
       run,
       launch,
       { ref: kept, digest: found.env["ALLOCO_IMAGE_DIGEST"] },
       Effect.succeed(keptId),
+      found,
     );
   }
   if (!found.running) {
