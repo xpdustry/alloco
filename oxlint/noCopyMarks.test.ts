@@ -38,7 +38,8 @@ describe("alloco/no-copy-marks", () => {
   ]);
   rule.valid(
     "leaves identifiers and commands alone",
-    `const run = ["alloco", "alloco update resume", "@alloco/panel ui"];`,
+    `const list = "ctr -n alloco containers ls"; const help = "alloco --help"; CopyValue(h, { props: { text: "sudo alloco", what: "Command" } });
+    const run = ["alloco", "alloco update resume", "@alloco/panel ui"];`,
   );
   rule.invalid("reports a middle dot in shown text", `h.span.children("2 cores · 4 GiB");`, [
     MIDDLE_DOT,

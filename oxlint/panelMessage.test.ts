@@ -23,18 +23,25 @@ describe("alloco/panel-message", () => {
     [/Use Callout/u],
   );
   rule.invalid(
-    "rejects a sentence for a title",
-    `Callout(h, { tone: "warning", title: "None allowed: nobody can create a server from a recipe in this organisation." });`,
-    [/A title says/u],
+    "rejects the same warning written another way",
+    `const WARN = "text-warning-foreground";
+    const TEXT = "Incomplete files from restore " + id + " since yesterday. Servers and backups are blocked.";
+    h.p.class(WARN).children(TEXT);`,
+    [/Use Callout/u],
   );
   rule.invalid(
-    "rejects a paragraph as a hint",
-    `InlineCallout(h, { tone: "note", text: "This node does not manage a gateway, and none answered. Routes for servers and the panel sync once one can be reached." });`,
-    [/An inline hint/u],
+    "rejects the panel's other warning colour",
+    `h.p.class("text-attention").children("It failed. Try again.");`,
+    [/Use Callout/u],
   );
   rule.invalid(
     "rejects a command inside a sentence",
-    "const fix = `Run alloco volume get ${id}, then retry.`;",
+    "h.p(`Run alloco volume get ${id}, then retry.`);",
+    [/CopyValue/u],
+  );
+  rule.invalid(
+    "rejects a command inside a callout",
+    `Callout(h, { tone: "warning", title: "Files are incomplete", children: ["Restore a backup or review with ", h.code.children(\`alloco volume accept-files \${volume.id}\`)] });`,
     [/CopyValue/u],
   );
   rule.valid(
@@ -52,6 +59,14 @@ describe("alloco/panel-message", () => {
   rule.valid(
     "allows a command to copy",
     `CopyValue(h, { props: { text: "docker logs --tail 50 alloco-updater", what: "Command" } });`,
+  );
+  rule.valid(
+    "leaves the names of programs and values alone",
+    `h.p("The chmod command failed on this file."); h.p("Needs systemctl on the host."); h.p("Use \`true\` or \`false\` in YAML.");`,
+  );
+  rule.valid(
+    "allows an abbreviation in a field error",
+    `h.p.class("text-xs text-destructive").children("Use a valid host, e.g. example.com.");`,
   );
   rule.valid("leaves plain text alone", `h.p("Alloco updates itself. It restarts once.");`);
 });

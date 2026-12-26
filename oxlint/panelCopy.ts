@@ -10,9 +10,19 @@ const MARKS = [
   ],
 ] as const;
 
-/** The product's name in prose. A string without a space is an identifier, and a CLI command keeps its own name. */
-const LOWER_NAME =
-  /(?<![\w@/.:$-])alloco(?=(?:'s|’s)?(?:[\s,;:?!]|\.?$|\.\s))(?! (?:backup|build|health|install|login|mcp|node|operation|org|project|recipe|recover|system|token|unit|update|volume)\b)/u;
+/** The product's name in prose. A string without a space is an identifier. */
+const LOWER_NAME = /(?<![\w@/.:$-]|-n )alloco(?=(?:'s|’s)?(?:[\s,;:?!]|\.?$|\.\s))/u;
+/** The command keeps its own name. */
+const RUNS =
+  /alloco (?:-|(?:backup|build|health|help|install|login|mcp|node|operation|org|project|recipe|recover|status|system|token|unit|update|version|volume)\b)/u;
+
+/** What `CopyValue` copies is a value, not copy. */
+const isCopied = (node: ESTree.Node | null): boolean => {
+  if (node === null) return false;
+  if (node.type === "CallExpression")
+    return node.callee.type === "Identifier" && node.callee.name === "CopyValue";
+  return node.type !== "Program" && isCopied(node.parent);
+};
 
 // Only inspect product copy. Skip comments and regular expression literals.
 export const noCopyMarks = defineRule({
@@ -28,7 +38,13 @@ export const noCopyMarks = defineRule({
       for (const [mark, message] of MARKS) {
         if (text?.includes(mark)) context.report({ node, message });
       }
-      if (text != null && /\s/u.test(text) && LOWER_NAME.test(text))
+      if (
+        text != null &&
+        /\s/u.test(text) &&
+        LOWER_NAME.test(text) &&
+        !RUNS.test(text) &&
+        !isCopied(node)
+      )
         context.report({ node, message: "Write Alloco with a capital A in the panel's text." });
     };
     return {

@@ -4,74 +4,21 @@
  */
 export function probeMessages(): ReadonlyArray<string> {
   const PARAGRAPH = 160;
+  const SHORT = 60;
   /** Two that explain, and one that says when. */
   const SENTENCES = 3;
+  /** An ID has a digit, which a name such as `run_server` does not need. A path may hold one. */
   const ID =
-    /\b(?:alr|aud|bak|bld|bpl|dnr|dom|ins|int|inv|mem|mfl|op|org|per|prj|prt|rcp|rcv|rng|rol|run|sbk|scv|ses|shr|spc|tok|unt|upl|val|var|vol)_[0-9a-z]{6,26}\b/u;
+    /(?<![/\w])(?:alr|aud|bak|bld|bpl|dnr|dom|ins|int|inv|mem|mfl|op|org|per|prj|prt|rcp|rcv|rng|rol|run|sbk|scv|ses|shr|spc|tok|unt|upl|val|var|vol)_(?=[a-z]*\d)[0-9a-z]{6,26}\b/u;
   const INSTANT = /\b\d{4}-\d{2}-\d{2}(?:T| \d{2}:\d{2})/u;
   const COMMAND =
-    /`|\b(?:alloco (?:backup|install|node|operation|recover|system|unit|update|volume) [a-z]|docker (?:exec|logs|ps|run|start|stop) |ctr -n )/u;
+    /\b(?:alloco (?:backup|install|node|operation|recover|system|unit|update|volume) [a-z]|docker (?:exec|logs|ps|run|start|stop) |ctr -n |chattr [-+])/u;
   /** What someone else wrote, or a value that is not a sentence. */
   const QUOTED =
-    '[data-slot="copy-value"], pre, textarea, input, table, [role=log], [aria-label^="Log lines"], [role=textbox], .cm-editor, [aria-hidden=true], .sr-only';
-  const problems = new Set<string>();
-  const shown = (el: Element) =>
-    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-    el.getBoundingClientRect().width > 2;
-
-  /** The words of `el` itself, with each value to copy as one letter. */
-  const said = (el: Element): string =>
-    [...el.childNodes]
-      .map((node) => {
-        if (node instanceof Text) return node.data;
-        if (!(node instanceof Element) || !shown(node)) return "";
-        return node.matches(QUOTED) ? "x" : said(node);
-      })
-      .join("");
-  const wordsOf = (el: Element) => said(el).trim().replace(/\s+/gu, " ");
-  const report = (text: string, what: string) => problems.add(`“${text.slice(0, 48)}” ${what}`);
-  const isInline = (el: Element) => getComputedStyle(el).display.startsWith("inline");
-  /** The elements that hold a run of text: a paragraph, and not the spans in it. */
-  const paragraphsIn = (root: Element) =>
-    [root, ...root.querySelectorAll("*")].filter(
-      (el) =>
-        shown(el) &&
-        el.closest(QUOTED) === null &&
-        !(isInline(el) && el !== root) &&
-        [...el.childNodes].some(
-          (node) =>
-            (node instanceof Text && node.data.trim() !== "") ||
-            (node instanceof Element && isInline(node) && !node.matches("button, a")),
-        ),
-    );
-
-  const checkWords = (el: Element) => {
-    const text = wordsOf(el);
-    if (text.split(" ").length < 4) return;
-    if (ID.test(text)) report(text, "names a thing by its ID");
-    if (INSTANT.test(text)) report(text, "gives a moment that is not relative");
-    const code = [...el.querySelectorAll("code")].some((each) => each.textContent.includes(" "));
-    if (COMMAND.test(text) || code) report(text, "has a command in a sentence");
-  };
-
+    '[data-slot="copy-value"], svg, pre, textarea, input, [role=log], [aria-label^="Log lines"], [role=textbox], .cm-editor, [aria-hidden=true], .sr-only';
   const MESSAGE = '[data-slot="alert"], [role=alert], [role=status], .toast-root';
-  const messages = [...document.querySelectorAll(MESSAGE)].filter(
-    (el) => shown(el) && !el.matches(QUOTED),
-  );
-  const checkLength = (message: Element) => {
-    for (const text of paragraphsIn(message).map(wordsOf))
-      if (text.length > PARAGRAPH) report(text, `runs on for ${text.length} letters`);
-  };
-  const checkBody = (body: Element) => {
-    if (!shown(body) || body.querySelector("ul, ol, dl") !== null) return;
-    const count = paragraphsIn(body)
-      .map(wordsOf)
-      .filter((text) => text !== "x")
-      .flatMap((text) => text.split(/[.!?]\s+(?=\p{Lu}|x)/u)).length;
-    if (count > SENTENCES) report(wordsOf(body), `is ${count} sentences under one title`);
-  };
-  messages.forEach(checkLength);
-  document.querySelectorAll('[data-slot="alert-description"]').forEach(checkBody);
+  const problems = new Set<string>();
+  const report = (text: string, what: string) => problems.add(`“${text.slice(0, 48)}” ${what}`);
 
   const swatch = document.body.appendChild(document.createElement("i"));
   const tones = new Set(
@@ -83,6 +30,34 @@ export function probeMessages(): ReadonlyArray<string> {
     ),
   );
   swatch.remove();
+
+  interface Paragraph {
+    readonly el: Element;
+    readonly text: string;
+    readonly toned: boolean;
+  }
+  const paragraphs: Array<Paragraph> = [];
+  /** Reads `el` once, and returns the words that belong to the paragraph around it. */
+  const read = (el: Element): string => {
+    if (el.matches(QUOTED)) return "x";
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")
+      return "";
+    let own = "";
+    let toned = false;
+    for (const node of el.childNodes) {
+      if (node instanceof Element) own += read(node);
+      else if (node instanceof Text) {
+        own += node.data;
+        toned ||= node.data.trim() !== "" && tones.has(style.color);
+      }
+    }
+    if (style.display.startsWith("inline") && !toned) return own;
+    const text = own.trim().replace(/\s+/gu, " ");
+    if (text !== "" && el.getBoundingClientRect().width > 2) paragraphs.push({ el, text, toned });
+    return style.display.startsWith("inline") ? own : "";
+  };
+
   const linesOf = (el: Element) => {
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -91,17 +66,36 @@ export function probeMessages(): ReadonlyArray<string> {
     const line = parseFloat(lineHeight) || parseFloat(fontSize) * 1.5;
     return Math.round((Math.max(...tops) - Math.min(...tops)) / line) + 1;
   };
-  const checkTone = (el: Element) => {
-    const isText = [...el.childNodes].some((node) => node instanceof Text && node.data.trim());
-    if (!isText || !shown(el) || el.closest(QUOTED) !== null) return;
-    const lines = tones.has(getComputedStyle(el).color) ? linesOf(el) : 1;
-    if (lines > 1) report(wordsOf(el), `is ${lines} coloured lines`);
+
+  document
+    .querySelectorAll("main, [role=dialog], [role=alertdialog], .toast-root")
+    .forEach((root) => read(root));
+
+  const checkWords = ({ text }: Paragraph) => {
+    if (ID.test(text)) report(text, "names a thing by its ID");
+    if (INSTANT.test(text)) report(text, "gives a moment that is not relative");
+    if (text.split(" ").length > 3 && COMMAND.test(text))
+      report(text, "has a command in a sentence");
   };
-  for (const root of document.querySelectorAll(
-    "main, [role=dialog], [role=alertdialog], .toast-root",
-  )) {
-    paragraphsIn(root).forEach(checkWords);
-    if (innerWidth >= 1024) root.querySelectorAll("*").forEach(checkTone);
-  }
+  const checkLength = ({ el, text }: Paragraph) => {
+    if (text.length > PARAGRAPH && el.closest(MESSAGE) !== null)
+      report(text, `runs on for ${text.length} letters`);
+  };
+  /** A short text may wrap where there is little room. A paragraph in colour is longer than one. */
+  const checkTone = ({ el, text, toned }: Paragraph) => {
+    if (!toned || text.length <= SHORT || el.closest('[data-slot="alert-title"]') !== null) return;
+    const lines = linesOf(el);
+    if (lines > 1) report(text, `is ${lines} coloured lines`);
+  };
+  const bodies = new Map<Element, number>();
+  const countSentences = ({ el, text }: Paragraph) => {
+    const body = el.closest('[data-slot="alert-description"]');
+    if (body === null || text === "x" || el.closest("li, dd, dt") !== null) return;
+    bodies.set(body, (bodies.get(body) ?? 0) + text.split(/[.!?]\s+(?=\p{Lu}|x)/u).length);
+  };
+  for (const check of [checkWords, checkLength, checkTone, countSentences])
+    paragraphs.forEach(check);
+  for (const [body, count] of bodies)
+    if (count > SENTENCES) report(body.textContent.trim(), `is ${count} sentences under one title`);
   return [...problems];
 }

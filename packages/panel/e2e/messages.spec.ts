@@ -68,8 +68,12 @@ const STATES: Readonly<Record<string, State>> = {
             title: "Volumes can grow past their disk limit",
             found: `Alloco cannot confirm the disk limit of world since ${AT}.`,
             effect: "Their servers can use more disk than allowed.",
-            // An older check may still have its command inside a sentence.
-            fix: "Stop their servers.\nThen run `chattr -R -p 7 /srv/world` on the host.",
+            fix: [
+              { text: "Stop their servers, then run this on the host:" },
+              { command: "chattr -R -p 7 -- /srv/world" },
+              { text: "plugins: Only 3 of its 9 files count toward the limit." },
+              { command: "chattr -R -p 8 -- /srv/plugins" },
+            ],
             ranAt: AT,
           },
         ];
