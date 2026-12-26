@@ -7,10 +7,18 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
+import { SqlError } from "effect/sql";
 
 import * as KeyFile from "./KeyFile.ts";
 import * as StoreSchema from "./Schema.ts";
-import { type KeyRingCorrupt, type PreflightProblem, StoreUnusable } from "./StoreErrors.ts";
+import {
+  innermostMessage,
+  type KeyRingCorrupt,
+  type PreflightProblem,
+  primaryResultCode,
+  StoreBusy,
+  StoreUnusable,
+} from "./StoreErrors.ts";
 
 export const DATABASE = "alloco.db";
 /** Names the database in traces. Without it Tempo files every SQLite span under one shared
@@ -67,25 +75,22 @@ const columnOf = (sql: SqliteClient.SqliteClient, statement: string) =>
     .unsafe(statement)
     .values.pipe(Effect.flatMap(firstColumn), Effect.map(Arr.map(([value]) => String(value))));
 
-const sqliteMessage = (error: unknown): string => {
-  let current: unknown = error;
-  let message = "";
-  for (let depth = 0; depth < 6 && typeof current === "object" && current !== null; depth++) {
-    if ("message" in current && typeof current.message === "string" && current.message !== "") {
-      ({ message } = current);
-    }
-    current = "cause" in current ? current.cause : undefined;
-  }
-  return message === "" ? "SQLite could not read it" : message;
-};
+const unreadable = (what: string): Problem => ({
+  code: "database-unreadable",
+  what,
+  fix: "check free space and permissions on the data directory, then run `alloco recover doctor` again",
+});
 
 const inspect = Effect.fn("Preflight.inspect")(function* (filename: string, depth: Depth) {
-  const unreadable = (error: unknown): Inspection => ({
-    integrity: [`unreadable: ${sqliteMessage(error)}`],
-    schemaVersion: 0,
-    installationId: null,
-    keyFingerprint: null,
-  });
+  const failed = (error: unknown): Inspection | Problem => {
+    const message = innermostMessage(error) ?? "no reason given";
+    const code = SqlError.isSqlError(error) ? primaryResultCode(error.reason.cause) : undefined;
+    // SQLITE_CORRUPT and SQLITE_NOTADB are the two errors that identify damage.
+    if (code !== 11 && code !== 26) {
+      return unreadable(`SQLite could not check the database: ${message}`);
+    }
+    return { integrity: [message], schemaVersion: 0, installationId: null, keyFingerprint: null };
+  };
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const sql = yield* open(filename);
@@ -110,12 +115,44 @@ const inspect = Effect.fn("Preflight.inspect")(function* (filename: string, dept
       };
       return inspection;
     }),
-  ).pipe(Effect.catch((error) => error.pipe(unreadable, Effect.succeed)));
+  ).pipe(Effect.catch((error) => error.pipe(failed, Effect.succeed)));
 });
+
+const checkpoint = Schema.decodeUnknownEffect(
+  Schema.Tuple([Schema.Struct({ busy: Schema.Int, log: Schema.Int, checkpointed: Schema.Int })]),
+);
+
+/** SQLite validates the WAL salts, checksums and commit boundary. Only uncheckpointed frames count. */
+const coversPage = Effect.fn("Preflight.coversPage")(function* (
+  filename: string,
+  pageSize: number,
+  page: number,
+) {
+  const sql = yield* open(filename);
+  const [{ busy, log, checkpointed }] = yield* sql
+    .unsafe("PRAGMA wal_checkpoint(NOOP)")
+    .pipe(Effect.flatMap(checkpoint));
+  if (busy !== 0) return yield* StoreBusy.make({ operation: "check the WAL" });
+  if (log <= checkpointed) return false;
+  const fs = yield* FileSystem.FileSystem;
+  const wal = yield* fs.open(`${filename}-wal`, { flag: "r" });
+  // SQLite file format §4.1: 32-byte header, then the page number starts each 24-byte frame header.
+  for (let frame = log - 1; frame >= checkpointed; frame -= 1) {
+    yield* wal.seek(BigInt(32 + frame * (24 + pageSize)), "start");
+    const number = yield* wal.readAlloc(4);
+    if (Option.isNone(number) || number.value.length !== 4) return false;
+    const bytes = number.value;
+    if (new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) === page) return true;
+  }
+  return false;
+}, Effect.scoped);
 
 const HEADER = "SQLite format 3\0";
 
-const checkHeader = Effect.fn("Preflight.checkHeader")(function* (filename: string) {
+const checkHeader = Effect.fn("Preflight.checkHeader")(function* (
+  filename: string,
+  damaged: boolean,
+) {
   const fs = yield* FileSystem.FileSystem;
   const name = filename.slice(filename.lastIndexOf("/") + 1);
   const size = Number((yield* fs.stat(filename)).size);
@@ -124,6 +161,7 @@ const checkHeader = Effect.fn("Preflight.checkHeader")(function* (filename: stri
   );
   const bytes = Option.getOrElse(header, () => new Uint8Array());
   if (bytes.length < 100 || new TextDecoder().decode(bytes.subarray(0, 16)) !== HEADER) {
+    if (!damaged) return Option.none<Problem>();
     return Option.some<Problem>({
       code: "database-not-sqlite",
       what: `${name} is not a SQLite database: its header is missing or overwritten`,
@@ -136,7 +174,13 @@ const checkHeader = Effect.fn("Preflight.checkHeader")(function* (filename: stri
   const pages = view.getUint32(28);
   // The page count is only kept up to date while these two counters agree (SQLite file format §1.3.7).
   const countValid = view.getUint32(24) === view.getUint32(92);
-  if (pageSize < 512 || size % pageSize !== 0 || (countValid && pages * pageSize > size)) {
+  // A full disk can interrupt even a single page write. SQLite zero-fills short reads.
+  const partial = size % pageSize !== 0;
+  if (partial && !damaged && pageSize >= 512) {
+    const covered = yield* coversPage(filename, pageSize, Math.ceil(size / pageSize));
+    if (covered) return Option.none<Problem>();
+  }
+  if (pageSize < 512 || partial || (damaged && countValid && pages * pageSize > size)) {
     return Option.some<Problem>({
       code: "database-torn",
       what: `${name} is ${size} bytes, not the ${countValid ? pages * pageSize : `whole ${pageSize}-byte pages`} its header records: it was cut short`,
@@ -152,11 +196,20 @@ export const vet = Effect.fn("Preflight.vet")(function* (options: {
   /** Verifies `keyFile` against the DB fingerprint when provided. */
   readonly keyFile?: string | undefined;
 }) {
+  const partial = yield* checkHeader(options.file, false).pipe(
+    Effect.catch((error) =>
+      Effect.succeedSome(unreadable(innermostMessage(error) ?? error.message)),
+    ),
+  );
+  if (Option.isSome(partial)) return { inspection: null, problems: [partial.value] };
   const inspection = yield* inspect(options.file, options.depth);
+  if ("code" in inspection) return { inspection: null, problems: [inspection] };
   const problems: Array<Problem> = [];
   if (!isSound(inspection)) {
-    // A checkpoint writes page one before the tail. Only SQLite sees the pages still in the WAL.
-    const torn = yield* checkHeader(options.file).pipe(Effect.orElseSucceed(() => Option.none()));
+    // A checkpoint writes page one before the tail. Trust its page count only to explain known damage.
+    const torn = yield* checkHeader(options.file, true).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+    );
     if (Option.isSome(torn)) return { inspection: null, problems: [torn.value] };
     problems.push({
       code: "database-corrupt",
