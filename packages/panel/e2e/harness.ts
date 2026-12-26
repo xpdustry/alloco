@@ -195,7 +195,12 @@ export const watched = base.extend<{ refusals: Array<Refusal>; problems: Array<s
       const problems: Array<string> = [];
       watchProblems(page, refusals, problems);
       await use(problems);
-      expect(problems).toEqual([]);
+      try {
+        expect(problems).toEqual([]);
+      } finally {
+        // A route handler that still runs would fail the test once its page is gone.
+        if (!page.isClosed()) await page.unrouteAll({ behavior: "ignoreErrors" });
+      }
     },
     { auto: true },
   ],
