@@ -14,8 +14,6 @@ export const portOf = (value: string) => {
 
 const blank = (typed: string) => Str.isEmpty(typed.trim());
 
-export const STEPS: ReadonlyArray<number> = [1, 10, 100];
-
 export const countOf = (value: string) => {
   const count = Number(value);
   return Str.isNonEmpty(value.trim()) && Number.isInteger(count) && count >= 1 ? count : null;

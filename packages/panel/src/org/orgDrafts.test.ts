@@ -13,11 +13,10 @@ import {
 import {
   draftChanged,
   freeBlock,
-  growBlock,
   laneOf,
   laneProblem,
   laneRoom,
-  shrinkBlock,
+  sizeLimits,
   spanOf,
   splitLane,
   strandedBy,
@@ -92,33 +91,6 @@ describe("port ranges", () => {
     ]);
   });
 
-  it("refuses a quick step that would run into the next range, and says why", () => {
-    const lanes = [laneOf({ fromPort: 24_990, toPort: 24_999 }, 0), laneOf(range, 1)];
-    const room = laneRoom(lanes, 0, []);
-    expect(room?.size).toBe(10);
-    expect(growBlock(10, 1, room)).toBe("Cannot grow: port 25000 is in your range 25000–25099.");
-    const roomy = laneRoom(
-      [laneOf({ fromPort: 24_970, toPort: 24_979 }, 0), laneOf(range, 1)],
-      0,
-      [],
-    );
-    expect(growBlock(10, 10, roomy)).toBeNull();
-    expect(growBlock(10, 100, roomy)).toBe(
-      "Only 20 more ports fit: port 25000 is in your range 25000–25099.",
-    );
-    expect(growBlock(1, 100, laneRoom([{ key: 0, start: "25040", size: "1" }], 0, [other]))).toBe(
-      "Only 9 more ports fit: port 25050 belongs to Other's range.",
-    );
-  });
-
-  it("refuses shrinking past a port in use", () => {
-    expect(shrinkBlock(range, [25_099])).toBe("Port 25099 is in use.");
-    expect(shrinkBlock(range, [25_000])).toBeNull();
-    expect(shrinkBlock({ fromPort: 25_000, toPort: 25_000 }, [])).toBe(
-      "A range has at least 1 port.",
-    );
-  });
-
   it("names the ports in use that a smaller range leaves out", () => {
     const smaller = laneOf({ fromPort: 25_000, toPort: 25_009 }, 0);
     expect(strandedBy([smaller], [range], [25_005, 25_050])).toEqual([
@@ -126,6 +98,27 @@ describe("port ranges", () => {
     ]);
     expect(draftChanged([smaller], [range])).toBe(true);
     expect(draftChanged([laneOf(range, 0)], [range])).toBe(false);
+  });
+
+  it("bounds a range's size by the next range and the ports in use, and says why", () => {
+    const lanes = [laneOf({ fromPort: 24_990, toPort: 24_999 }, 0), laneOf(range, 1)];
+    expect(sizeLimits(24_990, laneRoom(lanes, 0, []), [24_995])).toEqual({
+      min: 6,
+      max: 10,
+      grow: "Up to 10 ports fit from 24990: port 25000 is in your range 25000–25099.",
+      shrink: "Port 24995 is in use, so this range keeps at least 6 ports.",
+    });
+    expect(
+      sizeLimits(25_040, laneRoom([{ key: 0, start: "25040", size: "1" }], 0, [other]), []),
+    ).toEqual({
+      min: 1,
+      max: 10,
+      grow: "Up to 10 ports fit from 25040: port 25050 belongs to Other's range.",
+      shrink: "A range has at least 1 port.",
+    });
+    expect(
+      sizeLimits(65_530, laneRoom([{ key: 0, start: "65530", size: "1" }], 0, []), []).grow,
+    ).toBe("Up to 6 ports fit from 65530: 65535 is the highest port.");
   });
 });
 

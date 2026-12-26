@@ -12,7 +12,6 @@ import {
 
 export const POOL_START = 1024;
 const GATEWAY_PORTS: ReadonlyArray<number> = [80, 443];
-export const NEW_RANGE_SIZE = 100;
 
 const possessive = (name: string) => (name.endsWith("s") ? `${name}'` : `${name}'s`);
 
@@ -239,18 +238,34 @@ export const laneRoom = (
   return start === null ? null : roomFrom(start, obstaclesOf(othersOf(lanes, index), neighbours));
 };
 
-export const growBlock = (size: number, step: number, room: Room | null): string | null => {
-  if (room === null) return "Enter a start port first.";
-  const more = room.size - size;
-  if (step <= more) return null;
-  return more <= 0
-    ? `Cannot grow: ${room.why}.`
-    : `Only ${plural(more, "more port")} fit: ${room.why}.`;
-};
+export interface SizeLimits {
+  readonly min: number;
+  readonly max: number | undefined;
+  readonly grow: string | null;
+  readonly shrink: string;
+}
 
-export const shrinkBlock = (span: Span, used: ReadonlyArray<number>): string | null => {
-  if (span.fromPort === span.toPort) return "A range has at least 1 port.";
-  return used.includes(span.toPort) ? `Port ${span.toPort} is in use.` : null;
+const LEAST = "A range has at least 1 port.";
+
+export const sizeLimits = (
+  fromPort: number | null,
+  room: Room | null,
+  used: ReadonlyArray<number>,
+): SizeLimits => {
+  if (fromPort === null || room === null) {
+    return { min: 1, max: undefined, grow: null, shrink: LEAST };
+  }
+  const held = used.filter((port) => port >= fromPort && port < fromPort + room.size);
+  const least = held.length === 0 ? 1 : Math.max(...held) - fromPort + 1;
+  return {
+    min: least,
+    max: Math.max(room.size, 1),
+    grow: `Up to ${plural(room.size, "port")} fit from ${fromPort}: ${room.why}.`,
+    shrink:
+      least === 1
+        ? LEAST
+        : `Port ${fromPort + least - 1} is in use, so this range keeps at least ${plural(least, "port")}.`,
+  };
 };
 
 export interface LaneFix {

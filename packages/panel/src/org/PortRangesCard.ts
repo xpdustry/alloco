@@ -36,6 +36,7 @@ import { HATCH, PortMap } from "./PortMap.ts";
 import { rangeLabel, rangesOf, rangeWords, sizeOf, usedIn } from "./portRanges.ts";
 
 const LaneModel = Schema.Struct({ key: Schema.Int, start: Schema.String, size: Schema.String });
+const ToldModel = Schema.Struct({ key: Schema.Int, up: Schema.Boolean });
 
 const PortRangesMessage = UiSchema.TaggedEnum({
   ClickedAdd: {},
@@ -46,6 +47,7 @@ const PortRangesMessage = UiSchema.TaggedEnum({
   ClickedEdit: {},
   ClickedDone: {},
   ChangedLanes: { lanes: Schema.Array(LaneModel), added: Schema.NullOr(Schema.Int) },
+  ToldLimit: { told: ToldModel },
   Submitted: {},
   Ordered: { order: FormOrder },
   Succeeded: { done: Schema.String },
@@ -77,6 +79,7 @@ const Editing = Schema.Struct({
   base: Access.Organisation,
   lanes: Schema.Array(LaneModel),
   added: Schema.NullOr(Schema.Int),
+  told: Schema.NullOr(ToldModel),
 });
 
 const neighboursOf = (
@@ -188,7 +191,7 @@ export const PortRangesCard = Html.component({
     ClickedEdit: ($) => {
       const { organisation } = $.props;
       return $.evolve({
-        editing: { base: organisation, lanes: lanesOf(organisation), added: null },
+        editing: { base: organisation, lanes: lanesOf(organisation), added: null, told: null },
         problem: null,
       });
     },
@@ -197,9 +200,12 @@ export const PortRangesCard = Html.component({
       $.model.saving
         ? $.model
         : $.evolve({
-            editing: (editing) => (editing === null ? null : { ...editing, lanes, added }),
+            editing: (editing) =>
+              editing === null ? null : { ...editing, lanes, added, told: null },
             problem: null,
           }),
+    ToldLimit: ($, { told }) =>
+      $.evolve({ editing: (editing) => (editing === null ? null : { ...editing, told }) }),
     Submitted: ($) => {
       const { moved, next } = editOf($.model.editing, $.props.organisation, $.queries);
       return next === null || moved
@@ -212,7 +218,7 @@ export const PortRangesCard = Html.component({
       if (editing === null) return $.run(settled);
       if (order === "discard")
         return $.evolve({
-          editing: { base: organisation, lanes: lanesOf(organisation), added: null },
+          editing: { base: organisation, lanes: lanesOf(organisation), added: null, told: null },
           saving: false,
           problem: null,
         });
@@ -436,6 +442,8 @@ export const PortRangesCard = Html.component({
                         used,
                         disabled: false,
                         added: editing.added,
+                        told: editing.told,
+                        onTell: (told) => Message.ToldLimit({ told }),
                         onLanes: (changed, added) =>
                           Message.ChangedLanes({ lanes: changed, added }),
                       }),
