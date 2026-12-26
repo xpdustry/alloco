@@ -109,21 +109,21 @@ export const PortReach = <M>(
   const free = opened.some(({ exposure }, index) => exposure !== draft.ports[index]?.exposure);
   const one = shut.length === 1;
   const which = `${one ? "Port" : "Ports"} ${listed(shut.map(({ container }) => container))}`;
-  const impact =
-    facts.kind === "game"
-      ? "players cannot join from the internet"
-      : "external clients cannot connect";
-  const stays = `${which.toLowerCase()} ${one ? "stays" : "stay"} private and ${impact}. ${ASK_ADMIN}`;
+  const advice = ports.addRange.allowed ? [] : [ASK_ADMIN];
   const reason =
     room.ranges.length === 0
-      ? `This organisation has no public port range yet, so ${stays}`
+      ? ["This organisation has no public ports yet.", ...advice]
       : free
-        ? `${which} ${one ? "is" : "are"} private to this project, so ${impact}.`
-        : `Every public port in this organisation's ranges is taken, so ${stays}`;
+        ? [`${which} ${one ? "is" : "are"} private to this project.`]
+        : ["Every public port of this organisation is taken.", ...advice];
   return h.div.key("reach").children(
     Callout(h, {
       tone: "warning",
-      children: [h.p(reason)],
+      title:
+        facts.kind === "game"
+          ? "Players cannot join from the internet"
+          : "External clients cannot connect",
+      children: reason.map((line) => h.p.key(line).children(line)),
       actions: [
         free
           ? Button(h, {

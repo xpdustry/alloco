@@ -97,6 +97,7 @@ export const RefusedEdit = (h: H, refused: string | null) =>
         Callout(h, {
           tone: "danger",
           raised: true,
+          title: "The form cannot make this edit",
           children: [refused],
           actions: [OpenYaml(h)],
         }),

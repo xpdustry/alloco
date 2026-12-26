@@ -171,9 +171,10 @@ test("mints a token the same as the account, until a date, and lists it so", asy
   const minting = page.getByRole("dialog", { name: "New token" });
   await minting.getByLabel("Name", { exact: true }).fill(name);
   await minting.getByRole("button", { name: "Same as my account" }).click();
-  await expect(minting.getByRole("note")).toContainText(
-    /^Anyone with this token can do nearly everything you can until \d.*\. Invitations and permissions granted with it survive expiry\.$/u,
-  );
+  await expect(minting.getByText("This token can do nearly everything you can")).toBeVisible();
+  await expect(
+    minting.getByText(/^It works until \d.*\. Invitations and permissions given with it stay/u),
+  ).toBeVisible();
   await expect(minting.getByRole("button", { name: "Never" })).toBeEnabled();
   await minting.getByRole("button", { name: "Create token" }).click();
   await page

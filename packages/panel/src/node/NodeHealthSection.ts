@@ -1,4 +1,5 @@
 import { type Access, Bytes, type Catalog, type Ids } from "@alloco/contract";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -16,6 +17,7 @@ import { ReplaceView } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Card } from "../ui/Card.ts";
+import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { FoldContent, Folding } from "../ui/Fold.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
@@ -100,7 +102,38 @@ const FoldRow = <const T extends View.Children<Message>, const C extends View.Ch
         ),
   });
 
-const LONG_FINDING = 90;
+const MOMENT = /(?: (?:at|on))? (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/u;
+
+/** The node writes a moment in ISO 8601. */
+const withMoments = (h: Html.H<Message>, text: string) =>
+  text
+    .split(MOMENT)
+    .map((part, index) =>
+      index % 2 === 0
+        ? part
+        : h.span
+            .key(`${index}`)
+            .children(
+              " ",
+              RelativeTime(h, { key: `${index}`, props: { at: DateTime.makeUnsafe(part) } }),
+            ),
+    );
+
+/** One line for each step, and one of its own for each command, which the node quotes in backticks. */
+const Steps = (h: Html.H<Message>, fix: string) =>
+  h.div.class("flex flex-col items-start gap-1.5 text-sm").children(
+    fix
+      .split(/\n|(`[^`]+`)/u)
+      .filter((part) => part !== undefined && part.trim() !== "")
+      .map((part, index) =>
+        part.startsWith("`")
+          ? CopyValue(h, {
+              key: `${index}`,
+              props: { text: part.slice(1, -1), what: "Command", long: "wrap" },
+            })
+          : h.p.key(`${index}`).children(part.trim()),
+      ),
+  );
 
 const ProblemRow = (
   h: Html.H<Message>,
@@ -121,7 +154,9 @@ const ProblemRow = (
         .class("flex min-w-0 flex-1 flex-col")
         .children(
           h.span.class("font-medium wrap-anywhere").children(title),
-          h.span.class("line-clamp-2 text-xs wrap-anywhere text-muted-foreground").children(found),
+          h.span
+            .class(cn("text-xs wrap-anywhere text-muted-foreground", !open && "line-clamp-2"))
+            .children(withMoments(h, found)),
         ),
       storage === undefined
         ? null
@@ -133,20 +168,7 @@ const ProblemRow = (
     ],
     children: [
       h.div.class("flex min-w-0 flex-col gap-3 px-4 pt-1 pb-4 wrap-anywhere sm:pl-11").children(
-        found.length > LONG_FINDING ? h.p.class("text-xs").children(found) : null,
-        fix === null
-          ? null
-          : h.p.class("text-sm").children(
-              // Text and commands take turns between the backticks.
-              fix.split("`").map((part, index) =>
-                index % 2 === 0
-                  ? h.span.key(`${index}`).children(part)
-                  : CopyValue(h, {
-                      key: `${index}`,
-                      props: { text: part, what: "Command", long: "wrap" },
-                    }),
-              ),
-            ),
+        fix === null ? null : Steps(h, fix),
         SYNCED.has(id)
           ? h.div.children(SyncGatewayButton(h, { key: "sync", props: { size: "sm" } }))
           : null,
@@ -206,19 +228,17 @@ const CheckList = (
             h.span.class("flex-1").children(options.label),
           ],
           children: [
-            h.ul
-              .class("divide-y divide-border/60 border-t border-border/60")
-              .children(
-                options.checks.map(({ id, title, found }) =>
-                  h.li
-                    .key(id)
-                    .class("flex flex-col gap-0.5 px-4 py-2.5 text-xs wrap-anywhere sm:pl-11")
-                    .children(
-                      h.span.class("font-medium").children(title),
-                      h.span.class("text-muted-foreground").children(found),
-                    ),
-                ),
+            h.ul.class("divide-y divide-border/60 border-t border-border/60").children(
+              options.checks.map(({ id, title, found }) =>
+                h.li
+                  .key(id)
+                  .class("flex flex-col gap-0.5 px-4 py-2.5 text-xs wrap-anywhere sm:pl-11")
+                  .children(
+                    h.span.class("font-medium").children(title),
+                    h.span.class("text-muted-foreground").children(withMoments(h, found)),
+                  ),
               ),
+            ),
           ],
         }),
       );

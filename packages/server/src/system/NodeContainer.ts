@@ -103,7 +103,7 @@ export const restartPolicyCheck = (
         title: "Alloco may not restart by itself",
         found: problem.what,
         effect: "alloco may not restart after a crash or a reboot.",
-        fix: `Run \`${problem.fix}\` on the host.`,
+        fix: `Run this on the host:\n\`${problem.fix}\``,
       }),
     }),
   );
@@ -123,7 +123,7 @@ export const lastUpdateCheck = (
       title: "The update record cannot be read",
       found: `update.json is unreadable: ${read.failure}`,
       effect: "Updates and recovery are blocked until the update record can be read.",
-      fix: "Run `alloco update status` for recovery steps.",
+      fix: "See how to recover it, on the host:\n`alloco update status`",
     });
   }
   return Option.map(read.success, (update): Check => {
@@ -144,7 +144,7 @@ export const lastUpdateCheck = (
           title: "The last update was rolled back",
           found: `The update to ${update.version} rolled back at ${iso(update.at)}: ${update.failure ?? "no reason recorded"}`,
           effect: "The previous release is running.",
-          fix: "Fix the reported problem, then retry the update. Run `alloco update status` for details.",
+          fix: "Fix the reported problem, then retry the update.\nSee the details on the host:\n`alloco update status`",
         };
       case "running":
       case "rolling_back":
@@ -155,7 +155,7 @@ export const lastUpdateCheck = (
           title: "An update is not finished",
           found: `Update to ${update.version}: ${update.stage.replace("_", " ")} since ${iso(update.at)}`,
           effect: "Scheduled backups are paused until the update finishes or rolls back.",
-          fix: "Run `alloco update status` for next steps.",
+          fix: "See the next step on the host:\n`alloco update status`",
         };
     }
   });
@@ -179,7 +179,7 @@ const restartCheck = (restart: LastUpdate): Check => {
         title: "The last restart was rolled back",
         found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
         effect: "alloco runs as it did before the restart; saved settings still wait for one.",
-        fix: "Fix the reported problem in Node › System, then restart again. Run `alloco update status` for details.",
+        fix: "Fix the reported problem in Node › System, then restart again.\nSee the details on the host:\n`alloco update status`",
       };
     case "running":
     case "rolling_back":
@@ -190,7 +190,7 @@ const restartCheck = (restart: LastUpdate): Check => {
         title: "A restart is not finished",
         found: `Restart: ${restart.stage.replace("_", " ")} since ${iso(restart.at)}`,
         effect: "Scheduled backups are paused until the restart finishes or rolls back.",
-        fix: "Run `alloco update status` for next steps.",
+        fix: "See the next step on the host:\n`alloco update status`",
       };
   }
 };

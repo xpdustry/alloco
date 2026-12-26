@@ -50,8 +50,8 @@ const RestartNote = (h: H, note: Catalog.RestartNote) => {
   const places = conjunction.format(note.paths);
   return Callout(h, {
     tone: "info",
+    title: "The new memory limit is live",
     children: [
-      "The new memory limit is live. ",
       InfoPopover(h, {
         key: "storage",
         props: {},
@@ -171,10 +171,8 @@ const MemoryNotice = (h: H, unit: Catalog.Unit, orgId: Ids.OrgId | null, mayResi
     tone: "danger",
     title: "Ran out of memory",
     children: [
-      `This server used all of its ${Bytes.format(unit.limits.memoryMiB * Bytes.MiB)} memory limit and was stopped. ${
-        mayResize
-          ? "Give it more memory in Settings."
-          : "Ask someone who manages this server to give it more memory."
+      `It reached its ${Bytes.format(unit.limits.memoryMiB * Bytes.MiB)} limit and was stopped.${
+        mayResize ? "" : " Ask someone who manages this server to give it more."
       }`,
     ],
     actions: [
@@ -190,7 +188,7 @@ const HaltedNotice = (h: H, unit: Catalog.Unit, { gates, starting, locked }: Sta
   Callout(h, {
     tone: "danger",
     title: unit.runtime.cause ?? "Halted after repeated crashes",
-    children: ["This server crashed 3 times within 10 minutes, so alloco stopped restarting it."],
+    children: ["It crashed 3 times within 10 minutes, so alloco no longer restarts it."],
     actions: [
       gates.start.allowed
         ? Button(h, {

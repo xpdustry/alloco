@@ -73,7 +73,7 @@ export class NoDiskRoom extends Schema.TaggedError<NoDiskRoom>()("NoDiskRoom", {
    * other organisations' uploads and backups hold are the node's, not theirs.
    */
   get general() {
-    return `Not enough disk space for ${this.what}: it needs ${Bytes.format(this.neededBytes)}, more than the node has room for now. Free up space on the node and try again.`;
+    return `Not enough disk space for ${this.what}: it needs ${Bytes.format(this.neededBytes)}. Free up space on the node and try again.`;
   }
 }
 

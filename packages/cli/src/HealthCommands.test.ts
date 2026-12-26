@@ -33,7 +33,10 @@ const REPORT: Answer = {
     cursor: CURSOR,
     report: {
       checks: [
-        check("unprotected-volumes", { volumes: [{ ...world, note: "Never backed up" }] }),
+        check("unprotected-volumes", {
+          fix: "Choose a policy\n`alloco volume list`",
+          volumes: [{ ...world, note: "Never backed up" }],
+        }),
         check("storage-headroom", {
           storage: {
             availableBytes: 31 * GiB,
@@ -62,10 +65,17 @@ it.live("prints the IDs, and sizes behind a check", () =>
     assert.deepStrictEqual(out.slice(out.indexOf("")), [
       "",
       "unprotected-volumes: unprotected-volumes",
+      "  found: Found",
+      "  fix:",
+      "    Choose a policy",
+      "    alloco volume list",
       "  NAME   ID                              SERVERS                                 NOTE",
       `  world  ${VOLUME}  paper (${SERVER})  Never backed up`,
       "",
       "storage-headroom: storage-headroom",
+      "  found: Found",
+      "  fix:",
+      "    Fix",
       "  availableBytes:  31 GiB",
       "  totalBytes:      346 GiB",
       "  neededBytes:     4 GiB",

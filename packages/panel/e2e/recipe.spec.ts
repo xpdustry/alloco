@@ -371,7 +371,7 @@ test("saves a server as a recipe, with what was left out", async ({ page, node }
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Save as recipe" }).click();
   await expect(page).toHaveURL(/\/node\/recipes\/new\?from=/u);
-  await expect(page.getByText("Anyone who can use the recipe can read its YAML.")).toBeVisible();
+  await expect(page.getByText("Anyone who can use the recipe can read its YAML")).toBeVisible();
   await page.getByRole("button", { name: /left out$/u }).click();
   await expect(page.getByText(/^Host port 25565 of 25565\/tcp/u)).toBeVisible();
   await expect(page.getByRole("button", { name: /^Container/u })).toBeVisible();

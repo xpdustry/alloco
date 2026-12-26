@@ -761,7 +761,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       );
       const told = yield* Effect.flip(backups.backup(owner.principal, scene.volume.id));
       assert.include(told, { _tag: "Conflict", code: "node_disk_full" });
-      assert.match(told.message, /more than the node has room for now\. Free up space/u);
+      assert.match(told.message, /: it needs [^,]+\. Free up space/u);
       assert.notInclude(told.message, "reserved");
     }),
   );
