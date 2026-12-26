@@ -9,6 +9,7 @@ import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type { QuotaFailure } from "#storage/VolumeQuota.ts";
@@ -63,12 +64,27 @@ export const findLost = Effect.fn("LostVolumes.findLost")(function* (
   readDb: ReadDb["Service"],
 ) {
   const recorded = yield* readDb.read(recordedVolumes);
-  return yield* Effect.filter(
+  const looked = yield* Effect.forEach(
     recorded,
-    (row) => Effect.map(knows(engine, row), (present) => !present),
-    { concurrency: 1 },
+    (row) =>
+      knows(engine, row).pipe(
+        Effect.map((present) => ({ row, state: present ? "present" : "lost" }) as const),
+        Effect.catchIf(
+          (error) => error._tag !== "EngineOffline",
+          () => Effect.succeed({ row, state: "unread" } as const),
+        ),
+      ),
+    { concurrency: 8 },
   );
+  const inState = (wanted: (typeof looked)[number]["state"]) =>
+    Arr.map(
+      Arr.filter(looked, ({ state }) => state === wanted),
+      ({ row }) => row,
+    );
+  return { lost: inState("lost"), unread: inState("unread") };
 });
+
+export type Lost = Effect.Success<ReturnType<typeof findLost>>;
 
 /** `chattr` refuses `+P` on a file, and stops there without setting its project. */
 const repairOf = (project: number | string, directory: string) =>
@@ -78,6 +94,21 @@ type QuotaHost = Pick<
   HostShape,
   "getVolumeProject" | "getVolumeQuotaUsage" | "setVolumeQuota" | "walkTree"
 >;
+
+/** A new ext4 disk has it, and is as empty as any other. */
+const MADE_BY_MKFS = "lost+found";
+
+/** What is at the volume's directory; `null` when its disk did not answer. */
+const lookAt = (host: Pick<HostShape, "listDir">, directory: string) =>
+  host.listDir(directory, "", { limit: 2 }).pipe(
+    Effect.map((found) => {
+      if (found._tag !== "listed") return "missing" as const;
+      const isEmpty = found.entries.every(({ name }) => name === MADE_BY_MKFS);
+      return isEmpty ? ("empty" as const) : ("filled" as const);
+    }),
+    Effect.timeout(INSPECTION_TIMEOUT),
+    Effect.orElseSucceed(() => null),
+  );
 
 /**
  * Counts the volume's files and directories, and checks every directory (project + inherit) and
@@ -164,24 +195,28 @@ const explain = (escape: Escape, projectId: number, directory: string) =>
 
 /**
  * Records the volumes the engine does not know. A database restored on a new host has their files
- * but none of the engine's records. The engine looks for a volume's directory each time it is
- * asked, so only a volume whose directory is missing is lost, for as long as it is. A failure to
- * record one fails the whole recovery, which is tried again.
+ * but none of the engine's records, and the engine drops the record of a volume whose directory it
+ * found missing. A volume stays lost while its directory is missing or empty: a server would make
+ * a new world in an empty one. A volume whose disk does not answer is recorded, as its files may
+ * well be there. A failure to record one fails the whole recovery, which is tried again.
  *
  * Disk limits are applied here so that servers start under them. What that finds or cannot do in
  * time stops no server: `findEscaped` checks every volume again and reports it.
  */
 export const adopt = Effect.fn("LostVolumes.adopt")(function* (
   engine: EngineShape,
-  host: QuotaHost,
+  host: QuotaHost & Pick<HostShape, "listDir">,
   readDb: ReadDb["Service"],
 ) {
-  const refused = (row: Recorded) => (error: { readonly detail: string }) =>
+  const refused = (row: Recorded, reason: string) =>
     Effect.logWarning("volume.adoption.refused").pipe(
-      Effect.annotateLogs({ volumeId: row.id, directory: row.directory, reason: error.detail }),
+      Effect.annotateLogs({ volumeId: row.id, directory: row.directory, reason }),
     );
   const adoptOne = Effect.fnUntraced(function* (row: Recorded) {
     const { directory, cap_bytes: bytesCap, hard_quota_project: projectId } = row;
+    const found = yield* lookAt(host, directory);
+    if (found === "missing") return;
+    if (found === "empty") return yield* refused(row, "Its directory is empty.");
     yield* engine
       .createVolume({
         name: row.engine_volume,
@@ -196,8 +231,8 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
       .pipe(
         Effect.timeout(INSPECTION_TIMEOUT),
         Effect.catchTags({
-          EngineBadRequest: refused(row),
-          EngineConflict: refused(row),
+          EngineBadRequest: ({ detail }) => refused(row, detail),
+          EngineConflict: ({ detail }) => refused(row, detail),
           EngineNotFound: () => Effect.void,
         }),
       );
@@ -249,9 +284,15 @@ export const findEscaped = Effect.fn("LostVolumes.findEscaped")(function* (
 ) {
   const checkOne = Effect.fnUntraced(function* (row: Recorded) {
     const project = row.hard_quota_project;
-    if (project === null || !(yield* isPresent(engine, row.engine_volume, row.id))) {
-      return Option.none<Escaped>();
+    if (project === null) return Option.none<Escaped>();
+    const present = yield* Effect.result(isPresent(engine, row.engine_volume, row.id));
+    if (Result.isFailure(present)) {
+      const error = present.failure;
+      if (error._tag === "EngineOffline") return yield* error;
+      const reason = `Alloco could not read its record: ${error.message} It will try again automatically.`;
+      return Option.some<Escaped>({ ...row, reason, unapplied: true });
     }
+    if (!present.success) return Option.none<Escaped>();
     const { directory } = row;
     const look = findEscape(host, directory, project, reapply(row.id));
     const found = yield* look.pipe(
@@ -342,9 +383,11 @@ export const volumeCapsCheck = (escaped: ReadonlyArray<Escaped>): Check => {
   };
 };
 
-export const lostVolumesCheck = (lost: Option.Option<ReadonlyArray<Recorded>>): Check => {
+const nameOf = ({ name, id, directory }: Recorded) => `${name} (${id}, data in ${directory})`;
+
+export const lostVolumesCheck = (found: Option.Option<Lost>): Check => {
   const base = { id: "lost-volumes", title: "Engine volumes" };
-  if (Option.isNone(lost)) {
+  if (Option.isNone(found)) {
     return {
       ...base,
       status: "report",
@@ -354,26 +397,36 @@ export const lostVolumesCheck = (lost: Option.Option<ReadonlyArray<Recorded>>): 
       fix: "Check again once containerd answers and alloco has recorded its volumes again.",
     };
   }
-  if (lost.value.length === 0) {
-    return {
-      ...base,
-      status: "pass",
-      found: "every prepared volume's engine volume is there",
-      effect: "Servers start on, and backups copy, the volumes alloco prepared.",
-      fix: null,
-    };
+  const { lost, unread } = found.value;
+  const unreadable =
+    unread.length === 0
+      ? ""
+      : `alloco could not check ${unread.length} volume${unread.length === 1 ? "" : "s"}: ${listed(Arr.map(unread, nameOf), ", ")}`;
+  if (lost.length === 0) {
+    return unread.length === 0
+      ? {
+          ...base,
+          status: "pass",
+          found: "every prepared volume's engine volume is there",
+          effect: "Servers start on, and backups copy, the volumes alloco prepared.",
+          fix: null,
+        }
+      : {
+          ...base,
+          status: "report",
+          title: "Some volumes could not be checked",
+          found: unreadable,
+          effect: "If the files of one are gone, alloco cannot tell.",
+          fix: "Check that the disk each named directory is on answers, then check again.",
+        };
   }
-  const named = Arr.map(
-    lost.value,
-    ({ name, id, directory }) => `${name} (${id}, data in ${directory})`,
-  );
   return {
     ...base,
     status: "degraded",
     title: "Volumes are missing on this host",
-    found: `${lost.value.length} prepared volume${lost.value.length === 1 ? " does" : "s do"} not have a directory: ${listed(named, ", ")}`,
+    found: `alloco found the directory of ${lost.length} prepared volume${lost.length === 1 ? "" : "s"} missing or empty: ${listed(Arr.map(lost, nameOf), ", ")}${unreadable === "" ? "" : `; ${unreadable}`}`,
     effect:
       "Their servers do not start and their backups and restores are refused: alloco never makes a lost engine volume again empty.",
-    fix: `Put each named directory back, such as by mounting the disk it was on, then restart Alloco. If its files are gone, upload one of its backups to a new volume.`,
+    fix: "Put each named directory back with its files, such as by mounting the disk it was on, then restart Alloco. If its files are gone, upload one of its backups to a new volume. To start with an empty volume, create any file in its directory, then restart Alloco.",
   };
 };
