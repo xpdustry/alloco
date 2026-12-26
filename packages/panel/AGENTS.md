@@ -29,6 +29,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 | Actions & menus                        | `Button`, `GatedButton`, `Menu`, `ToolbarToggle`, `RemoveButton`                                     |
 | Fields                                 | `TextField`, `SelectField`, `FilterField`, `ViewPicker`, `HiddenFileInput`                           |
 | Dialogs, sheets & disclosures          | `Dialog`, `FormDialog`, `ConfirmDialog`, `DialogCancel`, `Disclosure`, `Fold`, `FoldGlyph`           |
+| Fields, modes and rows that change     | `Glide` (`src/ui/Glide.ts`)                                                                          |
 | Copyable values                        | `CopyValue` (`src/ui/CopyValue.ts`)                                                                  |
 | Notices, empty & error states          | `Callout`, `EmptyState`, `ProblemBanner`, `Notices`, `Toaster`                                       |
 | Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                              |
@@ -46,7 +47,8 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 - **Editing:** a change in place has no Save button. Hand it to the unsaved pill with `holdUnsaved`. One item of a list is edited in a dialog.
 - **No permission:** show the plain value, not a disabled control, and leave out the add and invite buttons.
 - **Folds:** put padding and borders inside the `Disclosure` panel, or the header row jumps.
-- **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop.
+- **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop. Height moves only through `Fold`, `Disclosure` and `Glide`.
+- **What a press brings:** put fields and rows that come and go in a `Glide`, each with a key, and never one `Glide` inside another that changes with it. Set `reveals` on a control that should scroll to what it opens; folds already do. Give the focus a new place when the pressed button goes away. Sorts, filters, logs and errors show at once.
 - **Imprimé:** keep the print off tables, logs and form fields. State and project colours do not follow the palette.
 
 ## Tests
@@ -58,6 +60,6 @@ Add a new screen, fold, popup or state to the check that covers it:
 | Check                      | What it looks at                                                                 |
 | -------------------------- | -------------------------------------------------------------------------------- |
 | `e2e/rhythm.spec.ts`       | Alignment, headings, gaps, cut-off text                                          |
-| `e2e/motion.spec.ts`       | Folds and dialogs, frame by frame                                                |
+| `e2e/motion.spec.ts`       | Folds, dialogs and what a press brings, frame by frame                           |
 | `e2e/touch.spec.ts`        | 44px targets that do not overlap, on phones                                      |
 | `e2e/fleet/popups.spec.ts` | Tooltips and popovers at the edges and the middle, on desktop, phone and Firefox |

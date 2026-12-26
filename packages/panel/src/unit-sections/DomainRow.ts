@@ -322,7 +322,7 @@ export const DomainRow = <M, const C extends View.Children<M>>(
                         h.div
                           .class("flow-root")
                           .attr("data-slot", "fold")
-                          .onMount(UnfoldArrivals())
+                          .onMount(UnfoldArrivals({ as: "fold" }))
                           .children(
                             h.div
                               .class("pb-3", notice === null && "@4xl:pt-2")

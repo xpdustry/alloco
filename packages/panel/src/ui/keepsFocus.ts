@@ -13,3 +13,14 @@ export const KeepsFocus = Mount.makeStream("KeepsFocus", {}, (node: HTMLElement)
     ),
   ),
 );
+
+/** For what a press brings in the place of its own button. */
+export const FocusFirstInput = Mount.makeStream("FocusFirstInput", {}, (row: HTMLElement) =>
+  Stream.fromEffect(
+    Effect.sync(() => {
+      const input = row.querySelector("input");
+      input?.focus({ preventScroll: true });
+      input?.select();
+    }),
+  ).pipe(Stream.drain),
+);

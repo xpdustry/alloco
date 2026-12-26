@@ -331,6 +331,7 @@ export const Pills = <M>(
     }>;
     readonly disabled?: boolean;
     readonly stretched?: boolean;
+    readonly reveals?: boolean;
     readonly onPick: (value: string) => M;
   },
 ) =>
@@ -359,6 +360,7 @@ export const Pills = <M>(
               .item({
                 element: h.button
                   .key(value)
+                  .attr("data-reveals", options.reveals === true ? "" : undefined)
                   .class(
                     "touch-target relative inline-flex h-6.5 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground disabled:opacity-50 data-[pressed]:bg-background data-[pressed]:text-foreground data-[pressed]:shadow-sm pointer-coarse:h-11 pointer-coarse:min-w-11",
                   ),
