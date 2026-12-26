@@ -12,14 +12,12 @@ const showLiveness = Render.answer(Liveness, (health) => [
 
 const checkRows = (report: Catalog.NodeHealthReport) =>
   Render.table(
-    ["CHECK", "STATUS", "TITLE", "RAN", "FOUND", "FIX"],
+    ["CHECK", "STATUS", "TITLE", "RAN"],
     Arr.map(report.checks, (check) => [
       check.id,
       check.status,
       check.title,
       Render.when(check.ranAt),
-      check.found,
-      Render.orDash(check.fix),
     ]),
   );
 
@@ -45,11 +43,19 @@ const detailsOf = (check: Catalog.NodeHealthCheck): ReadonlyArray<string> => {
   const sizes = Arr.flatMap(Object.entries(storage ?? {}), ([key, bytes]) =>
     typeof bytes === "number" ? [[`  ${key}`, Bytes.format(bytes)] as const] : [],
   );
-  return rows.length + sizes.length === 0
+  return check.status === "pass" && rows.length + sizes.length === 0
     ? []
     : [
         "",
         `${check.id}: ${check.title}`,
+        `  found: ${check.found}`,
+        // The node writes each step, and each command, on a line of its own.
+        ...(check.fix === null
+          ? []
+          : [
+              "  fix:",
+              ...Arr.map(check.fix.split("\n"), (step) => `    ${step.replaceAll("`", "")}`),
+            ]),
         ...Render.fields(sizes),
         ...(rows.length === 0 ? [] : Render.table(["  NAME", "ID", "SERVERS", "NOTE"], rows)),
       ];
