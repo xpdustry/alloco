@@ -56,6 +56,7 @@ export const ConflictCode = Schema.Literals([
   "hostname_taken",
   "image_unresolved",
   "integration_in_use",
+  "invite_pending",
   "key_patch_conflict",
   "last_node_admin",
   "managed_file_conflict",

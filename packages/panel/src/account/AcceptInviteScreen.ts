@@ -360,7 +360,7 @@ export const AcceptInviteScreenNoDeps = Html.component({
                 title: "This invite link no longer works",
                 children: [
                   h.p(
-                    "It has expired, was already used, or was withdrawn. Ask the person who invited you for a new link.",
+                    "It has expired, was already used, or was revoked. Ask the person who invited you for a new link.",
                   ),
                 ],
               })

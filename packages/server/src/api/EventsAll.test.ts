@@ -173,6 +173,49 @@ layer(TestStore.platform, { buildPerTest: true })("events of every organisation"
   );
 
   it.effect(
+    "tells of removed invites only to whoever may read the members of their organisation or the node",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const reader = yield* send
+        .post(`/v1/orgs/${org}/roles`, cookie, { name: "Reader", permissions: ["settings.read"] })
+        .pipe(bodyAs(Access.Role));
+      yield* inviteBob(send, cookie, Access.orgScope(org), reader.id);
+      const bob = yield* signIn(send, "bob");
+      const admins = yield* open(send, cookie);
+      const bobs = yield* open(send, bob);
+      const finished = Effect.fn("EventsAll.finished")(function* (scope: Access.Scope) {
+        const created = yield* send
+          .post("/v1/invites", cookie, { scope, roleId: Access.VIEWER_ROLE_ID })
+          .pipe(bodyAs(Access.InviteCreated));
+        yield* answers(send.delete(`/v1/invites/${created.invite.id}`, cookie), 204);
+        return created.invite.id;
+      });
+
+      const inOrg = yield* finished(Access.orgScope(org));
+      yield* answers(send.delete(`/v1/orgs/${org}/invites/${inOrg}`, cookie), 204);
+      const orgSeen = yield* until(admins, "resource.changed", `"kind":"invites"`);
+      const onNode = yield* finished(Access.NODE_SCOPE);
+      yield* answers(send.delete(`/v1/node/invites/${onNode}`, cookie), 204);
+      const nodeSeen = yield* until(admins, "resource.changed", `"kind":"invites"`);
+
+      const commits = yield* CommitCoordinator;
+      const now = yield* Clock.currentTimeMillis;
+      const mark = resourceChanged({
+        scope: Access.orgScope(org),
+        resourceId: org,
+        revision: null,
+        kind: "organisation",
+        now,
+      });
+      yield* commits.commit(Effect.succeed({ result: undefined, events: [mark] }));
+      const seen = yield* until(bobs, "resource.changed", `"kind":"organisation"`);
+      assert.include(orgSeen.at(-1), `"scope":"org:${org}"`);
+      assert.include(nodeSeen.at(-1), `"scope":"node"`);
+      assert.isFalse(Arr.some(seen, Str.includes("invites")));
+      assert.isFalse(Arr.some(seen, (frame) => frame.includes(inOrg) || frame.includes(onNode)));
+    }),
+  );
+
+  it.effect(
     "tells a member of a recipe their organisation allows, until it is deleted",
     withAdmin(function* ({ send, cookie }, { org }) {
       yield* inviteBob(send, cookie, Access.orgScope(org));

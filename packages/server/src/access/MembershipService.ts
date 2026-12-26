@@ -1,4 +1,5 @@
 import { Access, Ids, Permissions } from "@alloco/contract";
+import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -125,6 +126,17 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     invite: Ids.InviteId,
   ) => Effect.Effect<void, RunFailure<NotFound>>;
+  /** Removes a used, withdrawn or expired invite from `home`. Refuses a pending one as `invite_pending`. */
+  readonly removeInvite: (
+    principal: PrincipalLoader.Principal,
+    home: Roles.Home,
+    invite: Ids.InviteId,
+  ) => Effect.Effect<void, RunFailure<Conflict | NotFound>>;
+  /** Removes every used, withdrawn and expired invite from `home`. */
+  readonly clearInvites: (
+    principal: PrincipalLoader.Principal,
+    home: Roles.Home,
+  ) => Effect.Effect<Access.InvitesCleared, RunFailure>;
 }
 
 export class Memberships extends Context.Service<Memberships, Shape>()(
@@ -159,6 +171,7 @@ const InviteRow = Schema.Struct({
   created_at: Schema.Int,
   expires_at: Schema.Int,
   used_at: Schema.NullOr(Schema.Int),
+  used_by_person_id: Schema.NullOr(Ids.PersonId),
   withdrawn_at: Schema.NullOr(Schema.Int),
 });
 const OfferRow = Schema.Struct({
@@ -278,6 +291,7 @@ const inviteOf = (row: typeof InviteRow.Type, now: number): Access.Invite => ({
   createdAt: DateTime.makeUnsafe(row.created_at),
   expiresAt: DateTime.makeUnsafe(row.expires_at),
   state: stateOf(row, now),
+  usedBy: row.used_by_person_id,
 });
 
 /** The organisation `place` is in; `null` for the node, and for a place that is gone. */
@@ -285,7 +299,25 @@ const orgOf = (place: Place | undefined) =>
   place === undefined || place.kind === "node" ? null : place.org;
 
 const INVITE_COLUMNS = `id, organisation_id, role_id, scope, additional_scopes_json,
-  created_by_person_id, created_at, expires_at, used_at, withdrawn_at`;
+  created_by_person_id, created_at, expires_at, used_at, used_by_person_id, withdrawn_at`;
+
+const heldIn = (sql: Query, home: Roles.Home) =>
+  home === Access.NODE_SCOPE ? sql`organisation_id IS NULL` : sql`organisation_id = ${home}`;
+
+const homeScopeOf = (home: Roles.Home): Access.Scope =>
+  home === Access.NODE_SCOPE ? Access.NODE_SCOPE : Access.orgScope(home);
+
+const invitesChanged = (home: Roles.Home, now: number) =>
+  resourceChanged({
+    scope: homeScopeOf(home),
+    resourceId: null,
+    revision: null,
+    kind: "invites",
+    now,
+  });
+
+const finished = (sql: Query, now: number) =>
+  sql`(used_at IS NOT NULL OR withdrawn_at IS NOT NULL OR expires_at <= ${now})`;
 
 const offer = (invite: string, now: number) =>
   ReadSql.use(
@@ -338,10 +370,18 @@ const scopeNames = (scopes: ReadonlyArray<Access.Scope>) =>
 
 const RoleName = Schema.Struct({ name: Schema.String });
 
+const homeOfScope = Effect.fn("Memberships.homeOfScope")(function* (scope: Access.Scope) {
+  const places = yield* PrincipalLoader.resolvePlaces([scope]);
+  const place = places.get(scope);
+  if (place === undefined) return yield* Effect.die("Missing membership scope during commit");
+  return place.kind === "node" ? Access.NODE_SCOPE : place.org;
+});
+
 /** Invitations share one home. A move records each side separately so another organisation's
  * server names never appear in the old organisation's history. */
 const record = Effect.fn("Memberships.record")(function* (change: {
   readonly actor: Access.Actor;
+  readonly home?: Roles.Home;
   readonly role: Ids.RoleId;
   readonly scope: Access.Scope;
   readonly additional?: ReadonlyArray<Access.Scope>;
@@ -350,7 +390,8 @@ const record = Effect.fn("Memberships.record")(function* (change: {
         readonly verb:
           | "access.invite.created"
           | "access.invite.accepted"
-          | "access.invite.withdrawn";
+          | "access.invite.withdrawn"
+          | "access.invite.removed";
         readonly inviteId: Ids.InviteId;
       }
     | {
@@ -367,10 +408,7 @@ const record = Effect.fn("Memberships.record")(function* (change: {
     additional = [],
     subject: { verb, ...target },
   } = change;
-  const places = yield* PrincipalLoader.resolvePlaces([scope]);
-  const place = places.get(scope);
-  if (place === undefined) return yield* Effect.die("Missing membership scope during commit");
-  const home = place.kind === "node" ? Access.NODE_SCOPE : place.org;
+  const home = change.home ?? (yield* homeOfScope(scope));
   const { name } = yield* sql`SELECT name FROM role WHERE id = ${role}`.pipe(Rows.one(RoleName));
   const scopes = [scope, ...additional];
   const names = yield* scopeNames(scopes);
@@ -665,13 +703,9 @@ const make = Effect.gen(function* () {
         const sql = yield* ReadSql;
         yield* viewer.require("invite.list", Roles.targetOf(home));
         const now = yield* Clock.currentTimeMillis;
-        const held =
-          home === Access.NODE_SCOPE
-            ? sql`organisation_id IS NULL`
-            : sql`organisation_id = ${home}`;
         const rows = yield* sql`
           SELECT ${sql.literal(INVITE_COLUMNS)} FROM invite
-          WHERE ${held} ORDER BY created_at DESC, id DESC
+          WHERE ${heldIn(sql, home)} ORDER BY created_at DESC, id DESC
         `.pipe(Rows.all(InviteRow));
         return Arr.map(rows, (row) => inviteOf(row, now));
       }),
@@ -888,6 +922,67 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const removeInvite: Shape["removeInvite"] = (principal, home, invite) =>
+    authorizer.run(
+      principal,
+      "invite.remove",
+      Roles.targetOf(home),
+      Effect.fn("Memberships.removeInvite")(function* (proof) {
+        const sql = yield* WriteSql;
+        const now = yield* Clock.currentTimeMillis;
+        const removed = yield* sql`
+          DELETE FROM invite
+          WHERE id = ${invite} AND ${heldIn(sql, home)} AND ${finished(sql, now)}
+          RETURNING ${sql.literal(INVITE_COLUMNS)}
+        `.pipe(Rows.oneOption(InviteRow));
+        if (Option.isNone(removed)) {
+          const pending = yield* sql`
+            SELECT ${sql.literal(INVITE_COLUMNS)} FROM invite
+            WHERE id = ${invite} AND ${heldIn(sql, home)}
+          `.pipe(Rows.oneOption(InviteRow));
+          return yield* Option.isSome(pending)
+            ? Conflict.make({
+                code: "invite_pending",
+                detail: "This invite is still pending. Revoke it before removing it.",
+              })
+            : NotFound.make({ resource: invite });
+        }
+        const row = removed.value;
+        const filed = yield* record({
+          actor: PrincipalLoader.actorKey(proof.actor),
+          home,
+          role: row.role_id,
+          scope: row.scope,
+          additional: row.additional_scopes_json,
+          subject: { verb: "access.invite.removed", inviteId: invite },
+        });
+        return { result: undefined, events: [invitesChanged(home, now), filed] };
+      }),
+    );
+
+  const clearInvites: Shape["clearInvites"] = (principal, home) =>
+    authorizer.run(
+      principal,
+      "invite.remove",
+      Roles.targetOf(home),
+      Effect.fn("Memberships.clearInvites")(function* (proof) {
+        const sql = yield* WriteSql;
+        const now = yield* Clock.currentTimeMillis;
+        const removed = yield* sql`
+          DELETE FROM invite WHERE ${heldIn(sql, home)} AND ${finished(sql, now)} RETURNING id
+        `.pipe(Rows.all(Schema.Struct({ id: Ids.InviteId })));
+        if (removed.length === 0) return { result: { removed: 0 }, events: [] };
+        const filed = yield* append({
+          home,
+          at: now,
+          actor: PrincipalLoader.actorKey(proof.actor),
+          verb: "access.invites.cleared",
+          detail: { count: `${removed.length}` },
+        });
+        return { result: { removed: removed.length }, events: [invitesChanged(home, now), filed] };
+      }),
+    );
+
   return Memberships.of({
     list,
     get,
@@ -899,6 +994,8 @@ const make = Effect.gen(function* () {
     previewInvite,
     acceptInvite,
     withdrawInvite,
+    removeInvite,
+    clearInvites,
   });
 });
 

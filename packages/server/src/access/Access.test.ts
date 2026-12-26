@@ -1089,6 +1089,93 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
     ),
   );
 
+  it.effect("removes finished invites from the list and keeps pending ones working", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const memberships = yield* Memberships;
+        const commits = yield* CommitCoordinator;
+        const { lena, lobby, mia, rook, site } = yield* scene(world);
+        const { admin, org } = world;
+        const onLobby = { scope: Access.unitScope(lobby), role: VIEWER };
+        const used = yield* memberships.createInvite(mia, onLobby);
+        const kai = yield* memberships.acceptInvite(Redacted.make(used.code), {
+          kind: "new",
+          username: "kai",
+          password: TestAccess.PASSWORD,
+        });
+        const revoked = yield* memberships.createInvite(mia, {
+          scope: Access.unitScope(site),
+          role: VIEWER,
+        });
+        yield* memberships.withdrawInvite(mia, revoked.invite.id);
+        yield* commits.commit(
+          WriteSql.use((sql) =>
+            Effect.as(sql`UPDATE unit SET deleted_at = 1 WHERE id = ${site}`, {
+              result: undefined,
+            }),
+          ),
+        );
+        yield* memberships.createInvite(mia, onLobby);
+        yield* TestClock.adjust("7 days");
+        const pending = yield* memberships.createInvite(mia, onLobby);
+        const { value: before } = yield* memberships.invites(mia, org);
+
+        const refused = yield* Effect.all(
+          [
+            refusal(memberships.removeInvite(mia, org, pending.invite.id)),
+            refusal(memberships.removeInvite(lena, org, revoked.invite.id)),
+            refusal(memberships.removeInvite(rook, org, revoked.invite.id)),
+            refusal(memberships.removeInvite(admin, Access.NODE_SCOPE, revoked.invite.id)),
+          ],
+          { concurrency: 1 },
+        );
+        const beforeRemove = yield* world.published;
+        yield* memberships.removeInvite(mia, org, revoked.invite.id);
+        const afterRemove = yield* world.published;
+        const again = yield* refusal(memberships.removeInvite(mia, org, revoked.invite.id));
+        const cleared = yield* memberships.clearInvites(mia, org);
+        const afterClear = yield* world.published;
+        const { value: after } = yield* memberships.invites(mia, org);
+        const stillGood = yield* memberships.previewInvite(Redacted.make(pending.code));
+        const filed = yield* TestAccess.select`
+          SELECT verb, detail_json ->> 'count' FROM history_entry
+          WHERE verb IN ('access.invite.removed', 'access.invites.cleared') ORDER BY verb
+        `;
+
+        assert.strictEqual(
+          before.find(({ id }) => id === used.invite.id)?.usedBy,
+          kai.person.id,
+          "a used invite names who took it",
+        );
+        assert.deepStrictEqual(refused, ["Conflict", "Forbidden", "NotFound", "NotFound"]);
+        assert.strictEqual(again, "NotFound");
+        assert.deepStrictEqual(
+          cleared,
+          { removed: 4 },
+          "with the two that brought Lena and Mia in",
+        );
+        assert.deepStrictEqual(TestAccess.accessChanges(beforeRemove, afterRemove), [
+          "resource.changed:null",
+          "history.appended",
+        ]);
+        assert.deepStrictEqual(
+          TestAccess.accessChanges(afterRemove, afterClear),
+          ["resource.changed:null", "history.appended"],
+          "one event for the whole list, however long",
+        );
+        assert.deepStrictEqual(
+          Arr.map(after, ({ id, state }) => `${id} ${state}`),
+          [`${pending.invite.id} pending`],
+        );
+        assert.strictEqual(stillGood.roleName, "Viewer");
+        assert.deepStrictEqual(filed, [
+          ["access.invite.removed", null],
+          ["access.invites.cleared", "4"],
+        ]);
+      }),
+    ),
+  );
+
   it.effect("blocks invite privilege escalation on role edits and inviter demotion", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {

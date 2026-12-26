@@ -48,6 +48,7 @@ export type ActionTargets = ExactActionTargets<{
   readonly "invite.list": RoleHome;
   readonly "invite.create": AtScope & Role;
   readonly "invite.withdraw": Row<Ids.InviteId>;
+  readonly "invite.remove": RoleHome;
   readonly "invite.accept": Row<Ids.InviteId>;
   readonly "session.revoke": Row<Ids.SessionId>;
   readonly "pin.update": InTenant;

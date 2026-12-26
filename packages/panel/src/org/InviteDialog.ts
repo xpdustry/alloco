@@ -234,7 +234,7 @@ const InviteDialogNoDeps = Html.component({
     },
     SucceededWithdraw: ($) =>
       $.set(emptyFor($.props.home))
-        .send(ToastProvider, notice("success", "Invite withdrawn"))
+        .send(ToastProvider, notice("success", "Invite revoked"))
         .emit(InviteDialogEvents.Closed()),
     ClickedClose: ($) => $.set(emptyFor($.props.home)).emit(InviteDialogEvents.Closed()),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
@@ -338,7 +338,7 @@ const InviteDialogNoDeps = Html.component({
           ? h.p
               .class("text-xs text-muted-foreground")
               .children(
-                "You cannot view this list of invites. After closing, ask an owner to withdraw this link.",
+                "You cannot view this list of invites. After closing, ask an owner to revoke this link.",
               )
           : null,
         failed,
@@ -385,7 +385,7 @@ const InviteDialogNoDeps = Html.component({
                 ? GatedButton(h, {
                     key: "withdraw",
                     props: {
-                      label: "Withdraw",
+                      label: "Revoke",
                       icon: "trash",
                       variant: "ghost",
                       gate: gateOf(queries.offers, withdrawCheck(created)),

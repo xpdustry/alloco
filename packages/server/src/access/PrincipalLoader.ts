@@ -529,6 +529,7 @@ const ACTION_LOAD_POLICIES = {
   "invite.list": DIRECT_LOAD,
   "invite.create": DIRECT_LOAD,
   "invite.withdraw": RESOLVED_LOAD,
+  "invite.remove": DIRECT_LOAD,
   "invite.accept": DIRECT_LOAD,
   "session.revoke": DIRECT_LOAD,
   "pin.update": DIRECT_LOAD,

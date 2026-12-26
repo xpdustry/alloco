@@ -139,7 +139,7 @@ const DELETED_FAMILIES: Readonly<Record<Ids.Prefix, Family | null>> = {
   dom: "network",
   ins: null,
   int: "network",
-  inv: null,
+  inv: "members",
   mem: null,
   mfl: null,
   op: null,
@@ -192,6 +192,7 @@ const CHANGED_FAMILIES: Readonly<Record<Events.ResourceKind, Family | null>> = {
   build: "builds",
   domain: null,
   pins: null,
+  invites: "members",
 };
 
 const familyOf = (event: Events.CommittedEvent): Family | null => {
@@ -221,20 +222,26 @@ const reads = (granted: ReadonlySet<string>, event: Events.CommittedEvent) => {
   return family === null || granted.has(`${family}@${event.scope}`);
 };
 
+const checksOf = (scope: string): ReadonlyArray<readonly [string, Check]> => {
+  if (scope === Access.NODE_SCOPE) {
+    return [["members@node", { action: "member.list", targets: { scope: Access.NODE_SCOPE } }]];
+  }
+  return isScope(scope)
+    ? Arr.flatMap(familiesOn(scope), (family) => {
+        const check = checkOf(family, scope);
+        return check === undefined ? [] : [[`${family}@${scope}`, check] as const];
+      })
+    : [];
+};
+
 const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
   Effect.map(
     Effect.forEach(
-      Arr.flatMap(scopes, (scope): ReadonlyArray<readonly [Family, Access.TenantScope]> =>
-        isScope(scope) ? Arr.map(familiesOn(scope), (family) => [family, scope] as const) : [],
-      ),
-      ([family, scope]) => {
-        const check = checkOf(family, scope);
-        return check === undefined
-          ? Effect.succeed([])
-          : Effect.map(viewer.decide(check), (decision) =>
-              decision.status === "allow" ? [`${family}@${scope}`] : [],
-            );
-      },
+      Arr.flatMap(scopes, checksOf),
+      ([granted, check]) =>
+        Effect.map(viewer.decide(check), (decision) =>
+          decision.status === "allow" ? [granted] : [],
+        ),
       { concurrency: 1 },
     ),
     (granted) => new Set(Arr.flatten(granted)),

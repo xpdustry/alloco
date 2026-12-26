@@ -80,6 +80,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "invite.list": ["target = members.read"],
   "invite.create": ["target = members.manage"],
   "invite.withdraw": ["target = members.manage"],
+  "invite.remove": ["target = members.manage"],
   "invite.accept": ["person"],
   "session.revoke": ["person"],
   "pin.update": ["person"],
@@ -169,6 +170,7 @@ const GRANTS_ON_NODE: ReadonlyArray<Access.Action> = [
   "member.remove",
   "invite.create",
   "invite.withdraw",
+  "invite.remove",
 ];
 
 type Where = "target" | "project" | "mounters";
