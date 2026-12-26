@@ -49,4 +49,59 @@ layer(UnsavedForms.layer, { buildPerTest: true })("UnsavedForms", (it) => {
       { concurrency: 1, discard: true },
     ).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
   );
+
+  it.effect("saves a form asked for during another's save once that one is done", () =>
+    Effect.gen(function* () {
+      const { hold, save, settle, changes } = yield* UnsavedForms;
+      const told = yield* Ref.make<ReadonlyArray<string>>([]);
+      for (const name of ["name", "limits", "ports"]) {
+        yield* hold(name).pipe(
+          Stream.runForEach((order) => Ref.update(told, (all) => [...all, `${order} ${name}`])),
+          Effect.forkScoped,
+        );
+      }
+      yield* settleAll;
+      for (const names of [["name"], ["limits"], ["limits"], null]) {
+        yield* save(names);
+        yield* settleAll;
+      }
+      const asked = ["freeze name", "save name", "freeze limits", "freeze ports"];
+      const during = yield* Ref.get(told);
+      assert.deepStrictEqual(during, asked);
+      for (const name of ["name", "limits", "ports"]) {
+        yield* settle(name);
+        yield* settleAll;
+      }
+      const after = yield* Ref.get(told);
+      assert.deepStrictEqual(after, [...asked, "save limits", "save ports"]);
+      const state = yield* Stream.runHead(changes);
+      assert.isFalse(Option.getOrThrow(state).saving);
+    }),
+  );
+
+  it.effect("still saves after the page that asked went away at any moment", () =>
+    Effect.forEach(
+      Array.from({ length: 100 }, (_, ops) => ops + 1),
+      Effect.fnUntraced(function* (ops) {
+        const { save, changes } = yield* UnsavedForms;
+        const orders = yield* open("limits");
+        yield* settleAll;
+        const asked = yield* save(["limits"]).pipe(
+          Effect.provideService(Scheduler.MaxOpsBeforeYield, ops),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(asked);
+        yield* settleAll;
+        yield* Ref.set(orders, []);
+        yield* save(["limits"]);
+        yield* settleAll;
+        const again = yield* Ref.get(orders);
+        assert.deepStrictEqual(again, ["freeze", "save"], `after ${ops}`);
+        const state = yield* Stream.runHead(changes);
+        assert.isFalse(Option.getOrThrow(state).saving);
+      }, Effect.scoped),
+      { concurrency: 1, discard: true },
+    ),
+  );
 });

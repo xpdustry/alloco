@@ -139,6 +139,16 @@ describe("OpenFile", () => {
     }),
   );
 
+  it.effect("does not take a file for deleted when the disk cannot be read", () =>
+    Effect.gen(function* () {
+      const story = yield* editing;
+      story
+        .send(OpenFileMessage.Rechecked())
+        .fail(ReadFileOnDisk, fileProblem("Down", null, { status: 503 }));
+      assert.isNull(story.model.conflict);
+    }),
+  );
+
   it.effect("restarts the server only after the save lands", () =>
     Effect.gen(function* () {
       const story = yield* editing;
