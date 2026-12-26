@@ -9,6 +9,7 @@ import { bodyOf, testMe } from "../account/shared/TestAccount.ts";
 import { LiveEvents } from "../api/LiveEvents.ts";
 import { SessionLive } from "../api/SessionLive.ts";
 import { TestNode } from "../api/TestNode.ts";
+import { TestNavigation } from "../api/TestPanel.ts";
 import { Notices } from "../ui/notices.ts";
 import { PageBuild } from "./pageBuild.ts";
 
@@ -44,7 +45,12 @@ const visit = Effect.gen(function* () {
 
 /** Loads the page of `build` from a node of build "new", and collects what it says. */
 const load = (build: string) => {
-  const page = Layer.mergeAll(TestNode.layer, Notices.layer, Layer.succeed(PageBuild, build));
+  const page = Layer.mergeAll(
+    TestNode.layer,
+    Notices.layer,
+    TestNavigation,
+    Layer.succeed(PageBuild, build),
+  );
   return Layer.build(SessionLive.pipe(Layer.provideMerge(page))).pipe(
     Effect.flatMap((context) => Effect.provideContext(visit, context)),
     Effect.scoped,
