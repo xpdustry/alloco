@@ -120,14 +120,25 @@ const readUnit = (api: Client.V1, unitId: Ids.UnitId) =>
 /** How long a timed-out wait reads the server once more to say where it stands. */
 const LAST_LOOK = Duration.seconds(5);
 
-/** `--timeout` passed before the node answered the action: says where the server stands now. */
+/** `--timeout` passed with the action itself, `answered` or not: says where the server stands now. */
 const overran = Effect.fn("Power.overran")(function* (
   api: Client.V1,
   unitId: Ids.UnitId,
   action: Waited,
+  answered: boolean,
 ) {
   const now = yield* readUnit(api, unitId).pipe(Effect.option, Effect.timeoutOption(LAST_LOOK));
-  return yield* Calls.refuseWith(timedOut(unitId, action, Option.getOrNull(Option.flatten(now))));
+  const last = Option.getOrNull(Option.flatten(now));
+  const refusal = timedOut(unitId, action, last);
+  if (answered) return yield* Calls.refuseWith(refusal);
+  return yield* Calls.refuseWith({
+    ...refusal,
+    wire: { ...refusal.wire, title: "sent, end unknown" },
+    lines: [
+      `error: stopped waiting before the node answered, so the ${action} may not have started; ${unitId} is ${seen(last)}`,
+      `  ${followUpOf(unitId)}`,
+    ],
+  });
 });
 
 const landed = Effect.fn("Power.landed")(function* (
@@ -262,7 +273,7 @@ export const command = (name: string, description: string, action: Runtime.Power
       );
       const left = Option.map(limit, (duration) => Duration.subtract(duration, took));
       if (Option.isNone(sent) || Option.exists(left, (rest) => !Duration.isPositive(rest))) {
-        return yield* overran(api, unit, action);
+        return yield* overran(api, unit, action, Option.isSome(sent));
       }
       const result = sent.value;
       const read = yield* landed(api, unit, action, result.runId).pipe(

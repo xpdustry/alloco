@@ -472,27 +472,32 @@ const deployed = Effect.fn("Units.deployed")(function* (
   const left = Effect.map(Clock.currentTimeMillis, (now) =>
     Option.map(limit, (duration) => Duration.subtract(duration, Duration.millis(now - started))),
   );
-  const timedOut = Calls.refuseWith({
+  const timedOut = {
     code: EXIT.waitTimedOut,
     wire: { title: "wait timed out", unitId: unit },
     lines: [
       `error: stopped waiting; the deploy of ${unit} may still be in progress`,
       `  check with: alloco unit get ${unit}`,
     ],
-  });
-  const bounded = <B, E, R>(effect: Effect.Effect<B, E, R>) =>
+  };
+  const notSent = {
+    code: EXIT.waitTimedOut,
+    wire: { title: "not sent", unitId: unit },
+    lines: [`error: --timeout passed before the deploy of ${unit} was sent; nothing was deployed`],
+  };
+  const bounded = <B, E, R>(effect: Effect.Effect<B, E, R>, late: Calls.Refusal = timedOut) =>
     Effect.flatMap(left, (remaining) =>
       Option.match(remaining, {
         onNone: () => effect,
         onSome: (duration) =>
           Effect.flatMap(Effect.timeoutOption(effect, duration), (got) =>
-            Option.isSome(got) ? Effect.succeed(got.value) : timedOut,
+            Option.isSome(got) ? Effect.succeed(got.value) : Calls.refuseWith(late),
           ),
       }),
     );
   // The run to see replaced. A server wanted stopped only takes the image at its next start.
   const before = waiting
-    ? yield* bounded(Calls.call(Power.restartable(api, unit)))
+    ? yield* bounded(Calls.call(Power.restartable(api, unit)), notSent)
     : Option.none<Ids.RunId | null>();
   const answer = yield* bounded(
     Calls.call(api.runtime.deployUnit({ params: { unitId: unit }, payload })),

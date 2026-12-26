@@ -1015,6 +1015,27 @@ describe("mcp/Handlers", () => {
         }),
     );
 
+    it.effect("never calls a restart whose answer was lost refused", () =>
+      Effect.gen(function* () {
+        const lost = node({ [EDIT]: [200, []], [RESTART]: [504, {}] });
+        const [saved] = yield* lost.handle("alloco_variables_edit", {
+          unitId: UNIT,
+          edits,
+          restart: true,
+        });
+        const answer = yield* decodeRestarted(saved);
+        assert.deepStrictEqual(answer.restarted, [{ restart: "unknown", observedState: null }]);
+
+        const build = over({ [`POST /v1/projects/${PROJECT}/builds`]: [504, {}] });
+        const failure = yield* build.refused("alloco_build_create", {
+          projectId: PROJECT,
+          ...SOURCE,
+        });
+        assert.strictEqual(failure.outcome, "unknown");
+        assert.notInclude(failure.hint, "retry");
+      }),
+    );
+
     it.effect("leaves a server someone is stopping stopped", () =>
       Effect.gen(function* () {
         const stopping = node(

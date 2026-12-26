@@ -293,7 +293,7 @@ describe("cli/api unit power waits", () => {
       assert.strictEqual(slow.code, EXIT.waitTimedOut);
       assert.deepStrictEqual(slow.requests, [`POST /v1/units/${UNIT}/actions/restart`, READ]);
       assert.deepStrictEqual(slow.err, [
-        `error: stopped waiting; ${UNIT} is stopping and its restart keeps going`,
+        `error: stopped waiting before the node answered, so the restart may not have started; ${UNIT} is stopping`,
         `  read it with: alloco unit get ${UNIT}`,
       ]);
       const [took, together] = yield* Effect.timed(
@@ -366,6 +366,20 @@ describe("cli/api unit deploy waits", () => {
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.out, [`${UNIT}: deployed (${OPERATION}), ready`]);
       assert.strictEqual(Arr.filter(ran.requests, (one) => one === READ).length, 4);
+    }),
+  );
+
+  it.live("says nothing was deployed when time runs out before the deploy is sent", () =>
+    Effect.gen(function* () {
+      const fake = node(({ path }) =>
+        path === `/v1/units/${UNIT}`
+          ? { status: 200, delay: "1 minute", json: { cursor: CURSOR, unit: READY } }
+          : undefined,
+      );
+      const ran = yield* alloco(["unit", "deploy", UNIT, "--timeout", "1s"], fake);
+      assert.strictEqual(ran.code, EXIT.waitTimedOut);
+      assert.lengthOf(fake.sent, 1);
+      assert.include(ran.err.join("\n"), "nothing was deployed");
     }),
   );
 

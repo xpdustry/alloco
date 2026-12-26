@@ -9,14 +9,13 @@ import { GetOperation } from "../api/sharedQueries.ts";
 import { CheckField } from "../operations/CheckField.ts";
 import { OperationDetail } from "../operations/OperationDetail.ts";
 import { Button } from "../ui/Button.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
 import { DataSize } from "../ui/DataSize.ts";
 import { Dialog, DialogCancel } from "../ui/Dialog.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatExact } from "../ui/RelativeTime.ts";
-import { WarningNote } from "./BackupFormField.ts";
+import { RestoreProblem, WarningNote } from "./BackupFormField.ts";
 import { RestoreBackup } from "./backupsApi.ts";
 import {
   destinationLabel,
@@ -98,6 +97,7 @@ export const RestoreBackupDialog = Html.component({
     const { backup, volume, open } = h.props;
     const { operationId, pending } = model;
     const importing = backup.kind === "uploaded";
+    const unknown = model.problem?.unconfirmed === true;
     const into = volume?.name ?? backup.volume.name;
     const servers = volume === null ? [] : serversOf(volume);
     return Dialog(h, {
@@ -157,11 +157,11 @@ export const RestoreBackupDialog = Html.component({
                     onChange: (startAgain) => RestoreBackupMessage.ToggledRestart({ startAgain }),
                   })
                 : null,
-              model.problem === null ? null : ProblemBanner(h, { error: model.problem }),
+              model.problem === null ? null : RestoreProblem(h, model.problem, backup.projectId),
             ),
       ],
       footer: (dialog) =>
-        operationId !== null
+        operationId !== null || unknown
           ? [Button(h, { onPress: RestoreBackupMessage.ClickedClose(), children: ["Close"] })]
           : [
               DialogCancel(h, dialog, { disabled: pending }),

@@ -4,6 +4,8 @@ import * as Exit from "effect/Exit";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 
+import * as LostAnswers from "./lostAnswers.ts";
+
 const READ_ONLY = "Viewing is read-only. Exit the view to make changes.";
 
 /** Requests that change nothing although they are not GETs, and the ways out of a view. */
@@ -100,4 +102,4 @@ export const layerFetch = Layer.effect(
       }),
     ),
   ),
-).pipe(Layer.provide(FetchHttpClient.layer));
+).pipe(Layer.provide(LostAnswers.layer), Layer.provide(FetchHttpClient.layer));
