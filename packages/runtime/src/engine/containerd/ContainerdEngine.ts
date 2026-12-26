@@ -58,7 +58,6 @@ import * as Events from "./ContainerdEvents.ts";
 import {
   type Container,
   Containers,
-  type Process,
   RuncOptions,
   Tasks,
   TaskStatus,
@@ -66,7 +65,15 @@ import {
 } from "./ContainerdMessages.ts";
 import * as Restarts from "./ContainerdRestarts.ts";
 import * as Volumes from "./ContainerdVolumes.ts";
-import { abandoning, discard, exitOf, UNKNOWN_EXIT, untilTaskIsFree } from "./ContainerdWaits.ts";
+import {
+  abandoning,
+  discard,
+  exitOf,
+  type Process,
+  processOf,
+  UNKNOWN_EXIT,
+  untilTaskIsFree,
+} from "./ContainerdWaits.ts";
 import * as Records from "./ContainerExtensionCodecs.ts";
 import * as EtcFiles from "./EtcFiles.ts";
 import * as Execs from "./Execs.ts";
@@ -172,7 +179,9 @@ const isPaused = (process: Process | null) =>
 const statusOf = (process: Process | null, hasStarted: boolean) => {
   if (isPaused(process)) return "paused";
   if (isLive(process)) return "running";
-  return process?.status === TaskStatus.stopped || hasStarted ? "exited" : "created";
+  return process?.status === TaskStatus.stopped || (process === null && hasStarted)
+    ? "exited"
+    : "created";
 };
 
 const attributesOf = ({ container, created }: Pick<Found, "container" | "created">): Labels => ({
@@ -300,12 +309,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       ),
   });
 
-  const containerdTask = Effect.fnUntraced(function* (operation: string, id: string) {
-    const answer = yield* connection
-      .call(Tasks.Get, { container_id: id }, askOf(operation, id))
-      .pipe(Effect.catchTags({ EngineNotFound: () => Effect.succeed({ process: undefined }) }));
-    return answer.process ?? null;
-  });
+  const containerdTask = (operation: string, id: string) =>
+    processOf(connection, { container_id: id }, askOf(operation, id));
 
   /** Its process, running or ended; `null` before its first start and after a reboot. */
   const taskOf = (operation: string, id: string) =>
@@ -667,9 +672,14 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
           running,
           paused: status === "paused",
           oomKilled,
-          exitCode: status === "exited" ? (process?.exit_status ?? UNKNOWN_EXIT) : 0,
+          exitCode:
+            process?.status === TaskStatus.stopped
+              ? process.exitCode
+              : status === "exited"
+                ? UNKNOWN_EXIT
+                : 0,
           startedAt: started?.at ?? null,
-          finishedAt: running ? null : isoOf(process?.exited_at),
+          finishedAt: process?.status === TaskStatus.stopped ? isoOf(process.exitedAt) : null,
           pid: running ? (process?.pid ?? 0) : 0,
           health: created.healthcheck === null ? null : probes.healthOf(id),
         },
@@ -694,31 +704,34 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     },
   );
 
-  const processes = (operation: string) =>
-    Effect.map(
-      connection.call(Tasks.List, {}, { operation }),
-      (answer) =>
-        new Map(Arr.map(answer.tasks, (process) => [process.id, withFreezer(process)] as const)),
+  const listedState = (operation: string, id: string, started = false) =>
+    taskOf(operation, id).pipe(
+      Effect.map((process) => statusOf(process, started)),
+      Effect.catchTags({
+        EngineOffline: (error) =>
+          error.containerId === id ? Effect.succeed("unknown" as const) : Effect.fail(error),
+      }),
     );
 
   const listContainers: EngineShape["listContainers"] = Effect.fn("Engine.listContainers")(
     function* (labels = {}) {
       const operation = "list containers";
-      const [all, running] = yield* Effect.all([owned(operation), processes(operation)], {
-        concurrency: "unbounded",
-      });
-      return Arr.map(
+      const all = yield* owned(operation);
+      return yield* Effect.forEach(
         Arr.filter(all, ({ container }) => carries(container.labels, labels)),
-        ({ id, container, created }) => ({
-          id,
-          name: created.name,
-          image: created.image,
-          state: statusOf(
-            running.get(id) ?? null,
-            container.extensions[Records.STARTED] !== undefined,
+        ({ id, container, created }) =>
+          Effect.map(
+            listedState(operation, id, container.extensions[Records.STARTED] !== undefined),
+            (state) =>
+              ({
+                id,
+                name: created.name,
+                image: created.image,
+                state,
+                labels: container.labels,
+              }) as const,
           ),
-          labels: container.labels,
-        }),
+        { concurrency: 8 },
       );
     },
   );
@@ -736,27 +749,26 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
 
   const listLiveMounters: EngineShape["listLiveMounters"] = Effect.gen(function* () {
     const operation = "list containers";
-    const [all, running] = yield* Effect.all([stored(operation), processes(operation)], {
-      concurrency: "unbounded",
-    });
+    const all = yield* stored(operation);
     const mounters = yield* Effect.forEach(
       all,
       Effect.fnUntraced(function* (container) {
-        const process = running.get(container.id) ?? null;
-        if (!isLive(process) || isNode(container)) return [];
+        if (isNode(container)) return [];
+        const state = yield* listedState(operation, container.id);
+        if (state === "created" || state === "exited") return [];
         const own = isMadeByEngine(container)
           ? (yield* readRecord(operation, container)).created
           : { name: container.id, mounts: yield* foreignMounts(operation, container) };
         const mounter: LiveMounter = {
           id: ContainerId.make(container.id),
           name: own.name,
-          state: isPaused(process) ? "paused" : "running",
+          state,
           labels: container.labels,
           mounts: own.mounts,
         };
         return [mounter];
       }),
-      { concurrency: 1 },
+      { concurrency: 8 },
     );
     return Arr.flatten(mounters);
   }).pipe(Effect.withSpan("Engine.listLiveMounters"));
@@ -827,7 +839,14 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     return created.network === null
       ? Effect.void
       : ended(operation, id).pipe(
-          Effect.andThen(disconnectEnded(operation, id)),
+          Effect.andThen(
+            disconnectEnded(operation, id).pipe(
+              Loops.retry({
+                while: (error) => error._tag === "EngineOffline",
+                schedule: Schedule.spaced("1 second"),
+              }),
+            ),
+          ),
           Effect.catch((error) =>
             Effect.logWarning("an ended container is still on its network", { id, error }),
           ),
@@ -1299,29 +1318,23 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   /** Takes over the containers an earlier alloco left running. */
   yield* Effect.gen(function* () {
     const operation = "adopt containers";
-    const running = yield* processes(operation);
     const all = yield* owned(operation);
-    const live = Arr.filter(all, ({ id }) => isLive(running.get(id) ?? null));
     const attached = yield* networks.attached;
-    yield* Effect.forEach(attached, (id) => disconnectEnded(operation, id), {
-      concurrency: 1,
-      discard: true,
-    });
-    yield* Effect.forEach(
-      live,
-      ({ id }) =>
-        tasks.withKey(id, adopt(operation, id)).pipe(
-          Effect.catchTags({
-            EngineNotFound: () => Effect.void,
-            EngineError: (error) =>
-              Effect.logWarning("a running container was not adopted", { id, error }),
-          }),
-        ),
-      { concurrency: 1, discard: true },
-    );
+    const recover = (id: string, action: Effect.Effect<void, EngineFailure>) =>
+      action.pipe(
+        Loops.retry({
+          while: (error) => error._tag === "EngineOffline",
+          schedule: Schedule.spaced("1 second"),
+        }),
+        Effect.catchTags({ EngineNotFound: () => Effect.void }),
+        Effect.catch((error) => Effect.logWarning("a container was not adopted", { id, error })),
+        Background.forkIn(owner),
+      );
+    for (const id of attached) yield* recover(id, disconnectEnded(operation, id));
+    for (const { id } of all) yield* recover(id, tasks.withKey(id, adopt(operation, id)));
   }).pipe(
     Loops.retry({
-      while: (error: EngineFailure) => error._tag === "EngineOffline",
+      while: (error) => error._tag === "EngineOffline",
       schedule: Schedule.spaced("1 second"),
     }),
     Effect.tapError((error) => Effect.logWarning("running containers were not adopted", error)),
