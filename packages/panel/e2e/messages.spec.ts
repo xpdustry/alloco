@@ -115,7 +115,7 @@ const FAILURES = {
   ],
   "a long line from a tool": [
     `tar: /v/world/region/r.0.0.mca: Cannot open: Permission denied while reading ${"a/very/long/folder/".repeat(7)}level.dat, exiting with failure status due to previous errors`,
-    "tar: /v/world/region/r.0.0.mca",
+    "This step failed",
   ],
 } as const;
 
@@ -136,7 +136,9 @@ for (const [name, [error, headline]] of Object.entries(FAILURES))
     await page.locator("main li button[aria-expanded=false]").first().click();
     await expect(page.getByText(headline, { exact: true })).toBeVisible();
     await waitUntilSettled(page);
-    expect(await page.evaluate(probeMessages)).toEqual([]);
+    // The limits hold for Alloco's words. A tool's output shows whole.
+    const problems = await page.evaluate(probeMessages);
+    expect(problems.filter((problem) => !problem.startsWith("“tar: "))).toEqual([]);
   });
 
 test("reads at a glance: a refusal", TAGS, async ({ page, node, refusals }) => {

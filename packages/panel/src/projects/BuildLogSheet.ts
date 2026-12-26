@@ -346,7 +346,7 @@ export const BuildLogSheet = Html.component({
                   Callout(h, {
                     tone: "warning",
                     title: "This build needs attention",
-                    children: ["Retry or abandon it under Operations."],
+                    children: ["Open its activity, then Operations, to retry or abandon it."],
                     actions: [
                       Link(h, paths.project(projectId, "history", orgId))
                         .class(buttonLook({ size: "sm" }))

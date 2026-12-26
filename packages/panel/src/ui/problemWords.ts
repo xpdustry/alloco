@@ -197,6 +197,7 @@ interface Words {
   /** Drops what the node said, where it names IDs or says less. */
   readonly detail?: null;
   readonly wholeNode?: true;
+  readonly denied?: true;
   readonly points: ReadonlyArray<string>;
 }
 
@@ -209,7 +210,10 @@ const nodeWords = (title: string, point: string): Words => ({
   wholeNode: true,
 });
 
-const DENIED = "You may not do this";
+const denial = (point: string): Words => ({
+  ...words("You may not do this", [point]),
+  denied: true,
+});
 
 const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Partial<Words> => {
   switch (problem.type) {
@@ -223,8 +227,8 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
       return words("Another operation is in progress. Try again once it finishes.");
     case "https://alloco.dev/problems/forbidden":
       return problem.missing.length === 0
-        ? words(DENIED, [problem.detail ?? "Ask an admin for access."])
-        : words(DENIED, [MissingRights.request(problem.missing)]);
+        ? denial(problem.detail ?? "Ask an admin for access.")
+        : denial(MissingRights.request(problem.missing));
     case "https://alloco.dev/problems/not-found":
       return words("This resource was not found, or you don't have access to it.");
     case "https://alloco.dev/problems/unauthenticated":

@@ -959,12 +959,12 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       const taken = { portsFree: { http: false, https: true } };
       assert.deepInclude(gatewayPorts(taken, GatewayPorts.DEFAULT, false), {
         status: "degraded",
-        found: "80 in use, and alloco's gateway is not serving",
+        found: "80 in use, and Alloco's gateway is not serving",
       });
       const moved = GatewayPorts.GatewayPorts.make({ httpPort: 8080, httpsPort: 8443 });
       assert.deepInclude(gatewayPorts(taken, moved, false), {
         title: "Another program uses the gateway's ports",
-        found: "8080 in use, and alloco's gateway is not serving",
+        found: "8080 in use, and Alloco's gateway is not serving",
       });
       const free = { portsFree: { http: true, https: true } };
       assert.deepInclude(gatewayPorts(free, GatewayPorts.DEFAULT, false), { status: "pass" });

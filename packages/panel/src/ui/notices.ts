@@ -55,7 +55,7 @@ export const failureNotice = (title: string, problem: Problem) => {
   }
   if (problem.wholeNode === true)
     return notice("danger", problem.title, `${title}. ${explanationOf(problem) ?? ""}`.trim());
-  if (problem.status === 403) {
+  if (problem.denied === true) {
     const refused = problemUnder(title, problem);
     return notice("danger", refused.title, refused.detail ?? undefined);
   }

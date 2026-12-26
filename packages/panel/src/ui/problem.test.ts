@@ -57,6 +57,11 @@ describe("problemOf", () => {
       "You may not create the server",
       detail,
     ]);
+    const proxy = problemOf({ title: "Access denied", status: 403 });
+    assert.strictEqual(
+      problemUnder("Could not load the volumes", proxy).title,
+      "Could not load the volumes",
+    );
   });
 
   it("says the engine is recording its volumes again", () => {

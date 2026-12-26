@@ -14,6 +14,8 @@ export const Problem = Schema.Struct({
   points: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What the whole node has, not only what was asked: a banner names it, not the screen. */
   wholeNode: Schema.optionalKey(Schema.Boolean),
+  /** The node said what the person lacks, so asking again does not help. */
+  denied: Schema.optionalKey(Schema.Boolean),
   /** The change was sent, and may have been made. */
   unconfirmed: Schema.optionalKey(Schema.Boolean),
 });
@@ -93,7 +95,8 @@ const CHANGES = /^Could not (.+)$/u;
  */
 export const problemUnder = (title: string, problem: Problem): Problem => {
   if (problem.wholeNode === true) return problem;
-  if (problem.status !== 403) return { ...problem, title, detail: sentenceOf(problem), points: [] };
+  if (problem.denied !== true)
+    return { ...problem, title, detail: sentenceOf(problem), points: [] };
   return {
     ...problem,
     title: title.replace(READS, "You may not see $1").replace(CHANGES, "You may not $1"),

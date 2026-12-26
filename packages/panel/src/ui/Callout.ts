@@ -154,7 +154,7 @@ export const ProblemBanner = <M>(
     title: shown.title,
     children: explain(h, shown),
     actions:
-      options.retry === undefined || problem.status === 403
+      options.retry === undefined || problem.denied === true
         ? []
         : [
             Button(h, {
