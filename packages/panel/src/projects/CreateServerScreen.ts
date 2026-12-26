@@ -32,6 +32,7 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { Card } from "../ui/Card.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { Page } from "../ui/Page.ts";
@@ -544,16 +545,27 @@ const WizardCard = (h: H, stage: Stage, projectId: Ids.ProjectId, phone: boolean
           WizardHeading(h, {
             key: "heading",
             props: {
-              stage: wizard.stage,
+              // Customizing may stay on the step, for what is missing there, without its button.
+              stage: `${wizard.stage} ${model.draft.customize}`,
               title: wizard.git ? "Git repository" : title,
               ahead: model.picked && wizard.current > 0,
             },
           }),
-          model.gitOpened ? GitForm(h, stage, projectId) : null,
-          wizard.git
-            ? null
-            : h.div.key(`body-${wizard.step}`).class("wizard-fields").children(StageBody(h, stage)),
-          wizard.git ? null : Footer(h, wizard, pending),
+          Glide(h, {
+            key: "body",
+            className: "flex flex-col phone:grow",
+            content: h.div.class("flex min-w-0 flex-col phone:grow"),
+            children: [
+              model.gitOpened ? GitForm(h, stage, projectId) : null,
+              wizard.git
+                ? null
+                : h.div
+                    .key(`body-${wizard.step}`)
+                    .class("wizard-fields")
+                    .children(StageBody(h, stage)),
+              wizard.git ? null : Footer(h, wizard, pending),
+            ],
+          }),
         ),
     );
 };

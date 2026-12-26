@@ -11,6 +11,7 @@ import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { SetRecipePolicy } from "../api/sharedQueries.ts";
 import { Callout } from "../ui/Callout.ts";
+import { FoldPanel } from "../ui/Fold.ts";
 import { CheckboxControl, MORE_ROWS, Pills, SwitchRow, ValueRow, WideRow } from "../ui/FormRows.ts";
 import {
   allowedCount,
@@ -70,6 +71,7 @@ const RecipeChoices = Html.component({
           Pills(h, {
             key: "allowed",
             label: ALLOWED_LABEL,
+            reveals: true,
             value: chosen === null ? "all" : "chosen",
             items: [
               { value: "all", label: "All recipes" },
@@ -81,10 +83,12 @@ const RecipeChoices = Html.component({
           }),
         ],
       }),
-      chosen === null
-        ? null
-        : WideRow(h, {
-            key: "recipes",
+      FoldPanel(h, {
+        key: "recipes",
+        open: chosen !== null,
+        children: [
+          WideRow(h, {
+            className: "border-t",
             children: [
               h.div.class("contents").children(
                 ReadState(h, {
@@ -107,7 +111,7 @@ const RecipeChoices = Html.component({
                                   CheckboxControl(h, {
                                     key: recipe.id,
                                     label: recipe.name,
-                                    checked: chosen.includes(recipe.id),
+                                    checked: chosen?.includes(recipe.id) === true,
                                     disabled,
                                     onToggle: () =>
                                       ChoicesMessage.ToggledRecipe({ recipe: recipe.id }),
@@ -125,7 +129,7 @@ const RecipeChoices = Html.component({
                   ],
                 }),
               ),
-              chosen.length === 0
+              chosen?.length === 0
                 ? Callout(h, {
                     tone: "warning",
                     title:
@@ -134,6 +138,8 @@ const RecipeChoices = Html.component({
                 : null,
             ],
           }),
+        ],
+      }),
     );
   },
 });

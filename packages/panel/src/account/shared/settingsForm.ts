@@ -9,6 +9,7 @@ import { returnFocusToForm } from "../../browser/focusReturn.ts";
 import { Announce } from "../../ui/Announcer.ts";
 import { Button, PlainButton } from "../../ui/Button.ts";
 import { InlineCallout, ProblemBanner } from "../../ui/Callout.ts";
+import { Glide } from "../../ui/Glide.ts";
 import { notice } from "../../ui/notices.ts";
 import { Problem, problemOf } from "../../ui/problem.ts";
 import { FormOrder, holdUnsaved, SaveUnsaved, SettleUnsaved } from "../../ui/UnsavedForms.ts";
@@ -76,7 +77,7 @@ export const UnsavedForm = <M, const C extends View.Children<M>>(
     .onMount(ReturnFocus())
     .on("submit", options.onSubmit, { preventDefault: true })
     .children(
-      h.div.class("contents").children(options.children),
+      Glide(h, { children: options.children }),
       h.div
         .key("notice")
         .class("flex flex-col gap-3 px-4 py-3.5 outline-none empty:hidden border-t")

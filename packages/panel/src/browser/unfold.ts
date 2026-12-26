@@ -1,13 +1,23 @@
 import { watchSize } from "../ui/watchSize.ts";
-import { FOLD_MS, PANEL_EASE } from "./panelMotion.ts";
+import { FOLD_MS, isStill, PANEL_EASE, ROW_MS } from "./panelMotion.ts";
+import { arrived } from "./reveal.ts";
 
 /**
- * Keeps what arrives in an open fold calm. The steps an operation loads, one more fact or a refusal
- * would push everything below at once; here the fold grows, or shrinks, from the height it had.
+ * Keeps what arrives in a box calm. The steps an operation loads, one more fact or a refusal would
+ * push everything below at once; here the box grows, or shrinks, from the height it had. A `fold`
+ * watches all its content. `fields` and `rows` watch only their own children, which fade in.
  */
-export const unfoldArrivals = (content: HTMLElement | null) => {
+export const unfoldArrivals = (content: HTMLElement | null, as: "fold" | "fields" | "rows") => {
   const clip = content?.parentElement ?? null;
   if (content === null || clip === null) return;
+  const panel = as === "fold" ? clip.parentElement : null;
+  const opens = () => {
+    if (panel?.hasAttribute("data-open") === true)
+      arrived({ part: panel, box: panel, holds: true });
+  };
+  opens();
+  // As a fold opens in styles/panel.css.
+  const timing = { duration: as === "rows" ? ROW_MS : FOLD_MS, easing: PANEL_EASE };
   let height = content.offsetHeight;
   let growing: Animation | undefined;
   // Follows what changes size by itself, such as a fold inside this one.
@@ -16,23 +26,33 @@ export const unfoldArrivals = (content: HTMLElement | null) => {
   });
   // Hears of new content before it is painted.
   const arrivals = new MutationObserver((changes) => {
-    // What a fold inside this one receives, it unfolds itself.
-    const own = changes.some(({ target }) => {
+    // Opened again while it closes.
+    if (changes.some(({ target }) => target === panel)) opens();
+    // What a fold or a glide inside this one receives, it moves itself.
+    const own = changes.filter(({ target }) => {
       const at = target instanceof Element ? target : target.parentElement;
-      return at?.closest("[data-slot=fold]") === content;
+      return at?.closest("[data-slot=fold], [data-slot=glide]") === content;
     });
-    if (!own) return;
-    const from = growing?.playState === "running" ? clip.offsetHeight : height;
+    if (own.length === 0) return;
+    const from = /running|paused/u.test(growing?.playState ?? "") ? clip.offsetHeight : height;
+    growing?.cancel();
     height = content.offsetHeight;
+    const added = [...content.children].filter(
+      (each) => panel === null && own.some(({ addedNodes }) => [...addedNodes].includes(each)),
+    );
+    const last = added.at(-1);
+    if (last !== undefined) arrived({ part: last, box: clip, holds: as === "fields" });
+    if (isStill() || (as === "rows" && added.length > 1)) return;
+    for (const each of added) each.animate({ opacity: [0, 1] }, timing);
     if (Math.abs(height - from) < 2) return;
-    if (globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    // As a fold opens in styles/panel.css.
     growing = clip.animate(
-      { height: [`${from}px`, `${height}px`] },
-      { duration: FOLD_MS, easing: PANEL_EASE },
+      { height: [`${from}px`, `${height}px`], overflowY: ["clip", "clip"] },
+      timing,
     );
   });
-  arrivals.observe(content, { childList: true, characterData: true, subtree: true });
+  const deep = panel !== null;
+  arrivals.observe(content, { childList: true, characterData: deep, subtree: deep });
+  if (panel !== null) arrivals.observe(panel, { attributeFilter: ["data-open"] });
   return () => {
     unwatch();
     arrivals.disconnect();

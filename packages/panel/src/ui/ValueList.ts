@@ -7,6 +7,7 @@ import { Input } from "effect/ui/kit";
 import { Button } from "./Button.ts";
 import { cn } from "./cn.ts";
 import { FIELD_LABEL } from "./FormField.ts";
+import { Glide } from "./Glide.ts";
 import { Icon } from "./Icons.ts";
 import { RemoveButton } from "./RemoveButton.ts";
 import { INPUT } from "./TextField.ts";
@@ -26,8 +27,8 @@ const Events = UiSchema.TaggedEnum({ Changed: { values: Schema.Array(Schema.Stri
 
 const shownRows = (values: ReadonlyArray<string>) => (values.length === 0 ? [""] : values);
 
-const focusRow = (index: number) =>
-  HtmlCommand.focus(RowInput.at(`${index}`), () => Message.Focused());
+const focusRow = (index: number, preventScroll = false) =>
+  HtmlCommand.focus(RowInput.at(`${index}`), () => Message.Focused(), { preventScroll });
 
 export const ValueList = Html.component({
   name: "ValueList",
@@ -67,7 +68,7 @@ export const ValueList = Html.component({
       const rows = shownRows($.props.values);
       const empty = rows.findIndex((row) => Str.isEmpty(row.trim()));
       return empty === -1
-        ? $.emit(Events.Changed({ values: [...rows, ""] })).run(focusRow(rows.length))
+        ? $.emit(Events.Changed({ values: [...rows, ""] })).run(focusRow(rows.length, true))
         : $.run(focusRow(empty));
     },
     Removed: ($, { index, focus }) =>
@@ -97,79 +98,80 @@ export const ValueList = Html.component({
       h.props.unlabelled === true
         ? null
         : h.span.class(FIELD_LABEL).attr("aria-hidden", "true").children(label),
-      h.ul
-        .class("flex w-full min-w-0 flex-col gap-2")
-        .attr("aria-label", label)
-        .children(
-          rows.map((value, index) => {
-            const problem = problems[index] ?? null;
-            const problemId = h.id(`problem-${index}`);
-            const empty = Str.isEmpty(exact ? value : value.trim());
-            return h.li
-              .key(`${index}`)
-              .class("flex min-w-0 items-start gap-1")
-              .children(
-                h.div.class("flex min-w-0 flex-1 flex-col gap-1").children(
-                  Input(h, {
-                    element: h.input
-                      .ref(RowInput.at(`${index}`))
-                      .class(cn(INPUT, "font-mono"))
-                      .attrs({
-                        type: "text",
-                        autocomplete: "off",
-                        autocapitalize: "none",
-                        autocorrect: "off",
-                        spellcheck: "false",
-                        placeholder,
-                        "aria-label": `${Str.capitalize(noun)} ${index + 1}`,
-                        "aria-invalid": problem === null ? undefined : "true",
-                        "aria-describedby":
-                          problem === null ? (hint === undefined ? undefined : hintId) : problemId,
-                      })
-                      .on(
-                        "keydown",
-                        ({ key, repeat }) =>
-                          key === "Backspace" && !repeat && empty && rows.length > 1
-                            ? Message.Removed({ index, focus: Math.max(0, index - 1) })
-                            : undefined,
-                        { preventDefault: true },
-                      )
-                      .on(
-                        "paste",
-                        ({ text }) => {
-                          const pasted = exact ? splitLines(text) : splitValues(text);
-                          return pasted.length > 1
-                            ? Message.Pasted({ index, values: pasted })
-                            : undefined;
-                        },
-                        { preventDefault: true },
-                      ),
-                    props: { disabled: disabled, value },
-                    onUpdate: ({ value: typed }) => Message.Typed({ index, value: typed }),
-                  }),
-                  problem === null
-                    ? null
-                    : h.p
-                        .id(problemId)
-                        .class("text-xs wrap-anywhere text-destructive")
-                        .children(problem),
-                ),
-                h.span.class("flex h-8 shrink-0 items-center pointer-coarse:h-11").children(
-                  RemoveButton(h, {
-                    key: `remove:${index}`,
-                    label: `Remove ${noun} ${index + 1}`,
-                    disabled: disabled || (rows.length === 1 && empty),
-                    onPress: removed(index),
-                  }),
-                ),
-              );
-          }),
-        ),
+      Glide(h, {
+        className: "w-full",
+        content: h.ul.class("flex min-w-0 flex-col gap-2").attr("aria-label", label),
+        rows: true,
+        children: rows.map((value, index) => {
+          const problem = problems[index] ?? null;
+          const problemId = h.id(`problem-${index}`);
+          const empty = Str.isEmpty(exact ? value : value.trim());
+          return h.li
+            .key(`${index}`)
+            .class("flex min-w-0 items-start gap-1")
+            .children(
+              h.div.class("flex min-w-0 flex-1 flex-col gap-1").children(
+                Input(h, {
+                  element: h.input
+                    .ref(RowInput.at(`${index}`))
+                    .class(cn(INPUT, "font-mono"))
+                    .attrs({
+                      type: "text",
+                      autocomplete: "off",
+                      autocapitalize: "none",
+                      autocorrect: "off",
+                      spellcheck: "false",
+                      placeholder,
+                      "aria-label": `${Str.capitalize(noun)} ${index + 1}`,
+                      "aria-invalid": problem === null ? undefined : "true",
+                      "aria-describedby":
+                        problem === null ? (hint === undefined ? undefined : hintId) : problemId,
+                    })
+                    .on(
+                      "keydown",
+                      ({ key, repeat }) =>
+                        key === "Backspace" && !repeat && empty && rows.length > 1
+                          ? Message.Removed({ index, focus: Math.max(0, index - 1) })
+                          : undefined,
+                      { preventDefault: true },
+                    )
+                    .on(
+                      "paste",
+                      ({ text }) => {
+                        const pasted = exact ? splitLines(text) : splitValues(text);
+                        return pasted.length > 1
+                          ? Message.Pasted({ index, values: pasted })
+                          : undefined;
+                      },
+                      { preventDefault: true },
+                    ),
+                  props: { disabled: disabled, value },
+                  onUpdate: ({ value: typed }) => Message.Typed({ index, value: typed }),
+                }),
+                problem === null
+                  ? null
+                  : h.p
+                      .id(problemId)
+                      .class("text-xs wrap-anywhere text-destructive")
+                      .children(problem),
+              ),
+              h.span.class("flex h-8 shrink-0 items-center pointer-coarse:h-11").children(
+                RemoveButton(h, {
+                  key: `remove:${index}`,
+                  label: `Remove ${noun} ${index + 1}`,
+                  disabled: disabled || (rows.length === 1 && empty),
+                  onPress: removed(index),
+                }),
+              ),
+            );
+        }),
+      }),
       h.div.class("flex flex-wrap items-center gap-x-3 gap-y-1").children(
         Button(h, {
           size: "sm",
           className: "[&_svg]:size-4",
           disabled: disabled || full,
+          reveals: true,
           onPress: Message.ClickedAdd(),
           children: [Icon(h, "plus"), `Add ${noun}`],
         }),

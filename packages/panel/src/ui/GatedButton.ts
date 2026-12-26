@@ -63,6 +63,7 @@ export const GatedButton = Html.component({
     /** Shown on hover while the button works. */
     tip: Schema.optionalKey(Schema.String),
     shortcut: Schema.optionalKey(Schema.String),
+    reveals: Schema.optionalKey(Schema.Boolean),
     /** Set for a button that opens a dialog. */
     opensDialog: Schema.optionalKey(Schema.Boolean),
     gate: Gate,
@@ -108,6 +109,7 @@ export const GatedButton = Html.component({
                 }),
               )
               .attrs({
+                "data-reveals": h.props.reveals === true ? "" : undefined,
                 "aria-label": h.props.name ?? (compact ? label : undefined),
                 "aria-haspopup": h.props.opensDialog === true ? "dialog" : undefined,
                 "aria-keyshortcuts": h.props.shortcut,

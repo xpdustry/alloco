@@ -62,7 +62,7 @@ export const PortMap = <M>(
   const hint = (piece: Piece) => pieceHint(piece, { own, nameOf, used, complete });
   return h.div
     .class("flex min-w-0 flex-col gap-1.5 px-4 pt-4 pb-3")
-    .attr("data-slot", "port-map")
+    .attrs({ "data-slot": "port-map", "data-instant": "Draws the draft to scale as it changes." })
     .children(
       h.div
         .class("flex h-8 w-full overflow-x-auto overflow-y-hidden rounded-md")

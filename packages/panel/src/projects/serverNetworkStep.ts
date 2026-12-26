@@ -12,6 +12,7 @@ import { Button } from "../ui/Button.ts";
 import { Callout } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.ts";
+import { FoldPanel } from "../ui/Fold.ts";
 import { LabelledCheckbox, Pills } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Hint } from "../ui/Hint.ts";
@@ -218,76 +219,86 @@ export const ServerNetworkStep = <M>(
         .children(h.span.class(QUIET).attr("aria-hidden", "true").children(label));
     return h.li
       .key(`port-${port.id}`)
-      .class("flex min-w-0 flex-col gap-2 py-3 first:pt-0 last:pb-0")
+      .class("min-w-0 py-3 first:pt-0 last:pb-0")
       .children(
-        h.div
-          .class(
-            "flex flex-wrap items-end gap-x-2 gap-y-3 @max-sm/form:grid @max-sm/form:grid-cols-new-port @xl/form:gap-x-4 @max-[19rem]/form:[&_button]:px-1 @[19rem]/form:@max-xl/form:[&_button]:px-1.5",
-          )
-          .children(
-            UnitTextField(h, {
-              key: `container-${port.id}`,
-              label: "Container port",
-              quiet: true,
-              type: "number",
-              min: 1,
-              max: MAX_PORT,
-              mono: true,
-              width: "w-24 @max-xl/form:w-20",
-              placeholder: "8080",
-              value: port.container,
-              disabled,
-              decorate: (input) => input.attr("aria-invalid", wrong === null ? undefined : "true"),
-              onUpdate: (container) => changePort(port.id, { container }),
-            }),
-            labelled("Protocol", "").children(
-              Pills(h, {
-                key: `protocol-${port.id}`,
-                label: "Protocol",
-                value: port.protocol,
-                items: PROTOCOLS,
+        h.div.class("flex min-w-0 flex-col gap-2").children(
+          h.div
+            .class(
+              "flex flex-wrap items-end gap-x-2 gap-y-3 @max-sm/form:grid @max-sm/form:grid-cols-new-port @xl/form:gap-x-4 @max-[19rem]/form:[&_button]:px-1 @[19rem]/form:@max-xl/form:[&_button]:px-1.5",
+            )
+            .children(
+              UnitTextField(h, {
+                key: `container-${port.id}`,
+                label: "Container port",
+                quiet: true,
+                type: "number",
+                min: 1,
+                max: MAX_PORT,
+                mono: true,
+                width: "w-24 @max-xl/form:w-20",
+                placeholder: "8080",
+                value: port.container,
                 disabled,
-                onPick: (value) =>
-                  changePort(port.id, isProtocol(value) ? { protocol: value } : {}),
+                decorate: (input) =>
+                  input.attr("aria-invalid", wrong === null ? undefined : "true"),
+                onUpdate: (container) => changePort(port.id, { container }),
               }),
-            ),
-            labelled("Exposure", "@max-sm/form:col-span-full @max-sm/form:row-start-2").children(
-              Pills(h, {
-                key: `exposure-${port.id}`,
-                label: "Exposure",
-                value: exposure,
-                items: Exposure.literals.map((value) => ({
-                  value,
-                  label: EXPOSURE_LABELS[value],
-                  disabled: value === "http" && port.protocol === "udp",
-                })),
+              labelled("Protocol", "").children(
+                Pills(h, {
+                  key: `protocol-${port.id}`,
+                  label: "Protocol",
+                  value: port.protocol,
+                  items: PROTOCOLS,
+                  disabled,
+                  onPick: (value) =>
+                    changePort(port.id, isProtocol(value) ? { protocol: value } : {}),
+                }),
+              ),
+              labelled("Exposure", "@max-sm/form:col-span-full @max-sm/form:row-start-2").children(
+                Pills(h, {
+                  key: `exposure-${port.id}`,
+                  label: "Exposure",
+                  reveals: true,
+                  value: exposure,
+                  items: Exposure.literals.map((value) => ({
+                    value,
+                    label: EXPOSURE_LABELS[value],
+                    disabled: value === "http" && port.protocol === "udp",
+                  })),
+                  disabled,
+                  onPick: (value) =>
+                    changePort(port.id, isExposure(value) ? { exposure: value } : {}),
+                }),
+              ),
+              Button(h, {
+                variant: "ghost",
+                size: "icon-sm",
+                className:
+                  "ml-auto text-muted-foreground @max-sm/form:col-start-3 @max-sm/form:row-start-1",
+                label:
+                  portOf(port.container) === null ? "Remove port" : `Remove port ${port.container}`,
                 disabled,
-                onPick: (value) =>
-                  changePort(port.id, isExposure(value) ? { exposure: value } : {}),
-              }),
+                onPress: options.onRemove("ports", port.id),
+                children: [Icon(h, "trash")],
+              }).ref(removeRowRef("ports", port.id)),
             ),
-            Button(h, {
-              variant: "ghost",
-              size: "icon-sm",
-              className:
-                "ml-auto text-muted-foreground @max-sm/form:col-start-3 @max-sm/form:row-start-1",
-              label:
-                portOf(port.container) === null ? "Remove port" : `Remove port ${port.container}`,
-              disabled,
-              onPress: options.onRemove("ports", port.id),
-              children: [Icon(h, "trash")],
-            }).ref(removeRowRef("ports", port.id)),
-          ),
-        wrong === null
-          ? null
-          : h.p
-              .key("wrong")
-              .class("text-xs text-destructive")
-              .attr("role", "alert")
-              .children(wrong),
-        exposure === "public"
-          ? PublicPort(port, problem?.field === "host" ? problem.message : null)
-          : null,
+          wrong === null
+            ? null
+            : h.p
+                .key("wrong")
+                .class("text-xs text-destructive")
+                .attr("role", "alert")
+                .children(wrong),
+        ),
+        FoldPanel(h, {
+          key: "public",
+          open: exposure === "public",
+          children: [
+            h.div
+              .class("pt-2")
+              .children(PublicPort(port, problem?.field === "host" ? problem.message : null)),
+          ],
+        }),
       );
   };
 
@@ -336,6 +347,7 @@ export const ServerNetworkStep = <M>(
         h.div
           .key("value")
           .class("col-start-1 row-start-2 min-w-0 @xl/form:flex-1")
+          .attr("data-instant", "The same field, hidden or not.")
           .children(
             row.secret
               ? PasswordField(h, {
@@ -424,6 +436,7 @@ export const ServerNetworkStep = <M>(
           Button(h, {
             size: "sm",
             disabled,
+            reveals: true,
             onPress: onEdit({ ports: addPort(draft.ports) }),
             children: [Icon(h, "plus"), "Add port"],
           }).ref(addRowRef("ports")),
@@ -440,9 +453,7 @@ export const ServerNetworkStep = <M>(
               )
           : null,
         PortReach(h, { draft, facts, ports, onEdit }),
-        draft.ports.length === 0
-          ? null
-          : StepList(h, { label: "Ports", children: draft.ports.map(PortRow) }),
+        StepList(h, { label: "Ports", children: draft.ports.map(PortRow) }),
       ),
     h.section
       .key("variables")
@@ -452,6 +463,7 @@ export const ServerNetworkStep = <M>(
           Button(h, {
             size: "sm",
             disabled,
+            reveals: true,
             onPress: onEdit({ variables: addVariable(draft.variables) }),
             children: [Icon(h, "plus"), "Add variable"],
           }).ref(addRowRef("variables")),
@@ -461,12 +473,11 @@ export const ServerNetworkStep = <M>(
           .children(
             `These values override project variables.${options.maySetSecrets ? "" : ` Secret variables take “${SECRETS}”, which you don't have here.`}`,
           ),
-        draft.variables.length === 0
-          ? null
-          : h.ul
-              .class("flex flex-col @max-xl/form:divide-y @xl/form:gap-2")
-              .attr("aria-label", "Environment variables")
-              .children(draft.variables.map(VariableRow)),
+        StepList(h, {
+          label: "Environment variables",
+          className: "flex flex-col @max-xl/form:divide-y @xl/form:gap-2",
+          children: draft.variables.map(VariableRow),
+        }),
       ),
     h.section
       .key("wait-for")

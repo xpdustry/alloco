@@ -92,17 +92,15 @@ export const FoldSection = <M, const B extends View.Children<M>, const C extends
               ),
             ),
         ),
-        fold
-          .panel(h.div.attr("data-slot", "disclosure-panel"))
-          ?.children(
-            h.div(
-              h.div
-                .class("flow-root border-t border-border/60")
-                .attr("data-slot", "fold")
-                .onMount(UnfoldArrivals())
-                .children(options.children),
-            ),
+        fold.panel(h.div.attr("data-slot", "disclosure-panel"))?.children(
+          h.div(
+            h.div
+              .class("flow-root border-t border-border/60")
+              .attr("data-slot", "fold")
+              .onMount(UnfoldArrivals({ as: "fold" }))
+              .children(options.children),
           ),
+        ),
       ),
   });
 };

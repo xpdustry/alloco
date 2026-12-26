@@ -1156,11 +1156,18 @@
   --surface: var(--background);
   @apply -mx-(--page-gutter,0px) my-0 rounded-none border-x-0 border-t-0 border-b border-border bg-background inset-shadow-none;
 }
+/* What unfolds below a band that sticks stops under it. */
+.top-screen ~ * :is(button[aria-expanded], [data-reveals]) {
+  scroll-margin-top: 3.5rem;
+}
 /* A phone keeps the title of a long group of settings in view while its rows go by. */
 @utility group-titles-stick {
   @variant phone {
     & [data-slot="group-head"] {
       @apply sticky top-screen z-10 -mx-(--page-gutter) -my-2 bg-background px-(--page-gutter) py-2;
+    }
+    & :is(button[aria-expanded], [data-reveals]) {
+      scroll-margin-top: 3.5rem;
     }
     /* One heading sticks there: a table's scrolls away under its group's. */
     & th {

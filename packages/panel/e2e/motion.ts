@@ -17,12 +17,19 @@ interface Sample {
 
 /** Presses `trigger` and samples until everything is still again. Runs in the page. */
 const sample = async (trigger: Element, watch: Watch) => {
-  const FRAME = 1000 / 60;
   const dialog = trigger.closest('[role="dialog"], [role="alertdialog"]');
   const stage = dialog ?? document.querySelector("main") ?? document.body;
   const holders: Array<Element> = [];
-  for (let at = trigger.parentElement; at !== null && at !== stage; at = at.parentElement)
-    holders.push(at);
+  // What scrolls stays where it is, and says nothing about what is in it.
+  const scrolls = (at: Element) => /auto|scroll/u.test(getComputedStyle(at).overflowY);
+  for (
+    let at = trigger.parentElement;
+    at !== null && at !== stage && !scrolls(at);
+    at = at.parentElement
+  ) {
+    // One without a box of its own has no foot to follow.
+    if (getComputedStyle(at).display !== "contents") holders.push(at);
+  }
   const read = (moving: boolean): Sample => {
     const { top, left, width } = stage.getBoundingClientRect();
     const from = trigger.getBoundingClientRect().top;
@@ -40,39 +47,18 @@ const sample = async (trigger: Element, watch: Watch) => {
       const observer = new ResizeObserver(() => {
         observer.disconnect();
         resolve(read(moving));
+        globalThis.stepAnimations(0);
       });
       observer.observe(document.documentElement);
       // A page at rest draws nothing more by itself, and the observer would wait for ever.
       requestAnimationFrame(() => {});
     });
-  const stepped = new Set<Animation>();
-  /** Moves one animation a frame on, and says whether it could. */
-  const step = (animation: Animation) => {
-    const end = Number(animation.effect?.getComputedTiming().endTime);
-    if (!Number.isFinite(end) || animation.playState === "finished") return false;
-    const at = Number(animation.currentTime);
-    if (!stepped.has(animation)) {
-      // Its first frame is where it starts from: that far, nothing may have moved.
-      animation.pause();
-      animation.currentTime = 0;
-      stepped.add(animation);
-      return false;
-    }
-    // The browser rounds the time it was given: a hair short of the end is the end.
-    if (at >= end - 0.02) {
-      animation.finish();
-      return false;
-    }
-    animation.currentTime = Math.min(at + FRAME, end - 0.01);
-    return true;
-  };
-
   const samples = [read(false)];
   (trigger as HTMLElement).click();
   // Quiet for a while: nothing moves, nothing loads.
   for (let quiet = 0; quiet < 8 && samples.length < 400;) {
     await orLate(new Promise(requestAnimationFrame), () => 0);
-    const moving = document.getAnimations().map(step).includes(true);
+    const moving = globalThis.stepAnimations(1000 / 60);
     const last = samples.at(-1)!;
     const next = await orLate(painted(moving), () => read(moving));
     samples.push(next);
@@ -133,10 +119,15 @@ export const shiftsOf = (box: Locator) =>
         const { left, top, width, height } = part.getBoundingClientRect();
         return [left, top, width, height];
       });
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    // What brought the list may still be gliding or scrolling.
+    for (let quiet = 0, frame = 0; quiet < 8 && frame < 200; frame += 1) {
+      await nextFrame();
+      quiet = globalThis.stepAnimations(1000 / 60) ? 0 : quiet + 1;
+    }
     const before = places();
     element.click();
-    for (let frame = 0; frame < 3; frame++)
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+    for (let frame = 0; frame < 3; frame++) await nextFrame();
     return places().flatMap((now, index) => {
       const by = Math.max(...now.map((at, side) => Math.abs(at - before[index]![side]!)));
       const part = parts[index]!;
@@ -145,3 +136,78 @@ export const shiftsOf = (box: Locator) =>
         : [];
     });
   });
+
+interface Followed {
+  readonly scrolled: number;
+  /** How far the trigger's top edge and the panel's foot stand inside what can be read. */
+  readonly trigger: number;
+  readonly foot: number;
+}
+
+/** What a reader may do while something opens. */
+export const INTERRUPTIONS = ["wheel", "touchstart", "pointerdown", "keydown", "input"];
+
+/**
+ * Presses `trigger` and follows what scrolls around it, a frame at a time, until all is still.
+ * `cut` interrupts it once the page has moved `after` times.
+ */
+export const scrollingOf = (
+  trigger: Locator,
+  cut: { readonly by: string; readonly after: number } | null = null,
+) =>
+  trigger.evaluate(async (button: HTMLElement, cut) => {
+    let scroller = button.parentElement ?? button;
+    while (
+      scroller.parentElement !== null &&
+      !/auto|scroll/u.test(getComputedStyle(scroller).overflowY)
+    )
+      scroller = scroller.parentElement;
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    const read = (): Followed => {
+      const { scrollPaddingTop, scrollPaddingBottom } = getComputedStyle(scroller);
+      const view = scroller.getBoundingClientRect();
+      const controlled = document.getElementById(button.getAttribute("aria-controls") ?? "");
+      return {
+        scrolled: scroller.scrollTop,
+        trigger: button.getBoundingClientRect().top - view.top - px(scrollPaddingTop),
+        foot:
+          view.bottom -
+          px(scrollPaddingBottom) -
+          (controlled ?? button).getBoundingClientRect().bottom,
+      };
+    };
+    const frames = [read()];
+    let moves = 0;
+    let waiting = cut !== null;
+    const interrupt = () => {
+      if (cut === null || !waiting || moves < cut.after) return;
+      waiting = false;
+      if (cut.by === "keydown")
+        button.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+      else button.dispatchEvent(new Event(cut.by, { bubbles: true }));
+    };
+    // Asked for before the page asks for its own, so that it steps before the page looks.
+    const frame = () => new Promise(requestAnimationFrame);
+    let next = frame();
+    button.click();
+    interrupt();
+    for (let quiet = 0; quiet < 8 && frames.length < 200;) {
+      await next;
+      next = frame();
+      const moving = globalThis.stepAnimations(1000 / 60);
+      await new Promise((done) => setTimeout(done));
+      const now = read();
+      if (Math.abs(now.scrolled - frames.at(-1)!.scrolled) > 0.5) moves += 1;
+      frames.push(now);
+      globalThis.stepAnimations(0);
+      interrupt();
+      const held = document.getAnimations().some(({ playState }) => playState === "paused");
+      quiet = moving || held ? 0 : quiet + 1;
+    }
+    return frames;
+  }, cut);
+
+/** How often the page moved. */
+export const movesOf = (frames: ReadonlyArray<Followed>) =>
+  frames.filter(({ scrolled }, at) => at > 0 && Math.abs(scrolled - frames[at - 1]!.scrolled) > 0.5)
+    .length;

@@ -1,11 +1,12 @@
-import * as Effect from "effect/Effect";
-import * as Stream from "effect/Stream";
-import { Mount } from "effect/ui";
-import type { Html } from "effect/ui/html";
+import { Command } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
 
 import { Button, PlainButton } from "../ui/Button.ts";
+import { FoldPanel } from "../ui/Fold.ts";
 import { plural } from "../ui/format.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Icon } from "../ui/Icons.ts";
+import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { NumberPicker } from "../ui/NumberPicker.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
 import {
@@ -33,20 +34,20 @@ import {
   usedIn,
 } from "./portRanges.ts";
 
+const LaneStart = Html.ref("PortLaneStart", "input");
+const AddRange = Html.ref("PortLaneAdd", "button");
+
+/** For a press that takes its own button away: goes on at a range, or where one is added. */
+export const focusOn = (key: number | null) =>
+  HtmlCommand.Focus.make({
+    ref: key === null ? AddRange : LaneStart.at(`${key}`),
+    options: { preventScroll: true },
+  }).pipe(Command.asNoop);
+
 export interface Told {
   readonly key: number;
   readonly up: boolean;
 }
-
-const FocusFirstInput = Mount.makeStream("FocusFirstInput", {}, (row: HTMLElement) =>
-  Stream.fromEffect(
-    Effect.sync(() => {
-      const input = row.querySelector("input");
-      input?.focus();
-      input?.select();
-    }),
-  ).pipe(Stream.drain),
-);
 
 interface Fix<M> {
   readonly label: string;
@@ -79,6 +80,18 @@ const inUseText = (ports: ReadonlyArray<number>) => {
   return `Ports still in use: ${listed}.`;
 };
 
+export const LimitReason = <M>(h: Html.H<M>, reason: string | null) =>
+  FoldPanel(h, {
+    key: "reason",
+    open: reason !== null,
+    children: [
+      h.p
+        .class("pt-1.5 text-xs text-muted-foreground")
+        .attr("role", "status")
+        .children(reason ?? ""),
+    ],
+  });
+
 export const PortLanes = <M>(
   h: Html.H<M>,
   options: {
@@ -104,17 +117,17 @@ export const PortLanes = <M>(
   const taken = [...neighbours.map(({ span }) => span), ...spans];
   const next = freeBlock(taken, 1, after);
   const fresh = nextKey(lanes, original);
-  const replace = (key: number, next: ReadonlyArray<Lane>) =>
+  const replace = (key: number, next: ReadonlyArray<Lane>, added: number | null = null) =>
     onLanes(
       lanes.flatMap((lane) => (lane.key === key ? next : [lane])),
-      null,
+      added,
     );
   const append = (span: PortSpan | null) =>
     onLanes(
       [...lanes, span === null ? { key: fresh, start: "", size: "1" } : laneOf(span, fresh)],
       fresh,
     );
-  const stillInUse = ({ ports, was }: (typeof stranded)[number]) =>
+  const stillInUse = ({ key, ports, was }: (typeof stranded)[number]) =>
     ErrorWithFix(
       h,
       inUseText(ports),
@@ -123,7 +136,7 @@ export const PortLanes = <M>(
         : [
             {
               label: `Restore ${rangeLabel(was)}`,
-              onPress: onLanes(putBack(lanes, original, ports), null),
+              onPress: onLanes(putBack(lanes, original, ports), key),
             },
           ],
     );
@@ -163,78 +176,79 @@ export const PortLanes = <M>(
       .class("flex flex-col gap-1.5 px-4 py-2.5")
       .attr("data-range-key", `${lane.key}`)
       .children(
-        h.div.class("flex flex-wrap items-center gap-x-3 gap-y-1.5").children(
-          h.span.class("size-2 shrink-0 rounded-full bg-addr-port").attr("aria-hidden", "true"),
-          NumberPicker(h, {
-            key: `start:${lane.key}`,
-            label: `Start port of ${named}`,
-            value: numberOf(lane.start),
-            min: 1,
-            max: 65_535,
-            buttons: false,
-            invalid,
-            disabled,
-            className: "w-24 phone:w-20",
-            onValue: (value) =>
-              replace(lane.key, [{ ...lane, start: value === null ? "" : `${value}` }]),
-          }),
-          NumberPicker(h, {
-            key: `size:${lane.key}`,
-            label: `Number of ports in ${named}`,
-            value: numberOf(lane.size),
-            min: size === null ? 1 : Math.min(limits.min, size),
-            max:
-              limits.max === undefined || size === null ? limits.max : Math.max(limits.max, size),
-            invalid,
-            disabled,
-            className: "w-32 phone:w-36",
-            describedBy: limitsId,
-            decreaseLabel: `Remove a port from ${named}`,
-            increaseLabel: `Add a port to ${named}`,
-            onValue: (value) =>
-              replace(lane.key, [{ ...lane, size: value === null ? "" : `${value}` }]),
-            onBound: (direction) => onTell({ key: lane.key, up: direction === 1 }),
-          }),
-          h.span
-            .class("sr-only")
-            .id(limitsId)
-            .children([limits.shrink, limits.grow].filter((each) => each !== null).join(" ")),
-          h.span
-            .class("flex min-w-0 flex-1 items-center gap-3 phone:order-last phone:basis-full")
-            .children(
-              h.span
-                .class("flex min-w-0 items-baseline gap-2 text-xs tabular-nums")
-                .attr("aria-live", "polite")
-                .children(
-                  h.span
-                    .class("font-mono text-sm text-foreground")
-                    .children(span === null ? "–" : rangeLabel(span)),
-                  h.span
-                    .class("text-muted-foreground")
-                    .children(span === null ? "" : `${inUse} of ${sizeOf(span)} used`),
-                ),
-              Button(h, {
-                variant: "ghost",
-                size: "sm",
-                className: "ml-auto text-muted-foreground",
-                label: `Split ${named}`,
-                disabled: disabled || span === null || sizeOf(span) < 2,
-                onPress: replace(lane.key, splitLane(lane, fresh)),
-                children: ["Split"],
+        h.div.children(
+          h.div.class("flex flex-wrap items-center gap-x-3 gap-y-1.5").children(
+            h.span.class("size-2 shrink-0 rounded-full bg-addr-port").attr("aria-hidden", "true"),
+            NumberPicker(h, {
+              key: `start:${lane.key}`,
+              label: `Start port of ${named}`,
+              value: numberOf(lane.start),
+              min: 1,
+              max: 65_535,
+              buttons: false,
+              invalid,
+              disabled,
+              className: "w-24 phone:w-20",
+              decorate: (input) => input.ref(LaneStart.at(`${lane.key}`)),
+              onValue: (value) =>
+                replace(lane.key, [{ ...lane, start: value === null ? "" : `${value}` }]),
+            }),
+            NumberPicker(h, {
+              key: `size:${lane.key}`,
+              label: `Number of ports in ${named}`,
+              value: numberOf(lane.size),
+              min: size === null ? 1 : Math.min(limits.min, size),
+              max:
+                limits.max === undefined || size === null ? limits.max : Math.max(limits.max, size),
+              invalid,
+              disabled,
+              className: "w-32 phone:w-36",
+              describedBy: limitsId,
+              decreaseLabel: `Remove a port from ${named}`,
+              increaseLabel: `Add a port to ${named}`,
+              onValue: (value) =>
+                replace(lane.key, [{ ...lane, size: value === null ? "" : `${value}` }]),
+              onBound: (direction) => onTell({ key: lane.key, up: direction === 1 }),
+            }),
+            h.span
+              .class("sr-only")
+              .id(limitsId)
+              .children([limits.shrink, limits.grow].filter((each) => each !== null).join(" ")),
+            h.span
+              .class("flex min-w-0 flex-1 items-center gap-3 phone:order-last phone:basis-full")
+              .children(
+                h.span
+                  .class("flex min-w-0 items-baseline gap-2 text-xs tabular-nums")
+                  .attr("aria-live", "polite")
+                  .children(
+                    h.span
+                      .class("font-mono text-sm text-foreground")
+                      .children(span === null ? "–" : rangeLabel(span)),
+                    h.span
+                      .class("text-muted-foreground")
+                      .children(span === null ? "" : `${inUse} of ${sizeOf(span)} used`),
+                  ),
+                Button(h, {
+                  variant: "ghost",
+                  size: "sm",
+                  className: "ml-auto text-muted-foreground",
+                  label: `Split ${named}`,
+                  disabled: disabled || span === null || sizeOf(span) < 2,
+                  onPress: replace(lane.key, splitLane(lane, fresh), fresh),
+                  children: ["Split"],
+                }),
+              ),
+            h.span.class("phone:ml-auto").children(
+              RemoveButton(h, {
+                key: `range:${lane.key}`,
+                label: `Remove ${named}`,
+                disabled,
+                onPress: replace(lane.key, []),
               }),
             ),
-          h.span.class("phone:ml-auto").children(
-            RemoveButton(h, {
-              key: `range:${lane.key}`,
-              label: `Remove ${named}`,
-              disabled,
-              onPress: replace(lane.key, []),
-            }),
           ),
+          LimitReason(h, shown),
         ),
-        shown === null
-          ? null
-          : h.p.class("text-xs text-muted-foreground").attr("role", "status").children(shown),
         problem === null
           ? lost === undefined
             ? null
@@ -244,34 +258,38 @@ export const PortLanes = <M>(
               problem.message,
               problem.fixes.map((fix) => ({
                 label: fix.label,
-                onPress: replace(lane.key, [laneOf(fix.span, lane.key)]),
+                onPress: replace(lane.key, [laneOf(fix.span, lane.key)], lane.key),
               })),
             ),
       );
     return added === lane.key ? row.onMount(FocusFirstInput()) : row;
   };
   return h.div.class("flex flex-col border-t").children(
-    lanes.length === 0 && removed.length === 0
-      ? h.p
-          .class("px-4 py-3 text-sm text-muted-foreground")
-          .children(
-            "No port ranges assigned. Servers in this organisation cannot publish public ports.",
-          )
-      : h.ol
-          .class("divide-y divide-border/60")
-          .attr("aria-label", "Port range draft")
-          .children([
-            ...lanes.flatMap((lane, index) => [...removedBefore(index), LaneRow(lane, index)]),
-            ...removedBefore(-1),
-          ]),
+    Glide(h, {
+      content: h.ol.class("divide-y divide-border/60").attr("aria-label", "Port range draft"),
+      rows: true,
+      children: [
+        lanes.length === 0 && removed.length === 0
+          ? h.li
+              .key("none")
+              .class("px-4 py-3 text-sm text-muted-foreground")
+              .children(
+                "No port ranges assigned. Servers in this organisation cannot publish public ports.",
+              )
+          : null,
+        ...lanes.flatMap((lane, index) => [...removedBefore(index), LaneRow(lane, index)]),
+        ...removedBefore(-1),
+      ],
+    }),
     h.div.class("flex flex-wrap gap-2 px-4 py-2.5").children(
       Button(h, {
         variant: "ghost",
         size: "sm",
         disabled,
+        reveals: true,
         onPress: append(next),
         children: [Icon(h, "plus"), "Add ports"],
-      }),
+      }).ref(AddRange),
     ),
   );
 };

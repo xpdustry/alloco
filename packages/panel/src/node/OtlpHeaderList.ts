@@ -5,6 +5,7 @@ import { Input } from "effect/ui/kit";
 
 import { Button } from "../ui/Button.ts";
 import { cn } from "../ui/cn.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Icon } from "../ui/Icons.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
 import { INPUT } from "../ui/TextField.ts";
@@ -38,8 +39,8 @@ const replaced = (rows: ReadonlyArray<Header>, index: number, by: ReadonlyArray<
   ...rows.slice(index + 1),
 ];
 
-const focusName = (index: number) =>
-  HtmlCommand.focus(NameInput.at(`${index}`), () => Message.Focused());
+const focusName = (index: number, preventScroll = false) =>
+  HtmlCommand.focus(NameInput.at(`${index}`), () => Message.Focused(), { preventScroll });
 
 const focusValue = (index: number) =>
   HtmlCommand.focus(ValueInput.at(`${index}`), () => Message.Focused());
@@ -98,7 +99,7 @@ export const OtlpHeaderList = Html.component({
       const rows = shownRows($.props.rows);
       const blank = rows.findIndex(isBlankPair);
       return blank === -1
-        ? $.emit(Events.Changed({ rows: [...rows, BLANK_PAIR] })).run(focusName(rows.length))
+        ? $.emit(Events.Changed({ rows: [...rows, BLANK_PAIR] })).run(focusName(rows.length, true))
         : $.run(focusName(blank));
     },
     Removed: ($, { index }) => {
@@ -114,101 +115,100 @@ export const OtlpHeaderList = Html.component({
     const rows = shownRows(h.props.rows);
     const problems = headerProblems(rows);
     return h.div.class("@container/pairs flex w-full min-w-0 flex-col items-start gap-2").children(
-      h.ul
-        .class("flex w-full min-w-0 flex-col gap-2")
-        .attr("aria-label", label)
-        .children(
-          rows.map((row, index) => {
-            const problem = problems[index] ?? null;
-            const problemId = h.id(`problem-${index}`);
-            const visible = shown.includes(index);
-            const wrong = (field: "name" | "value") => problem?.field === field;
-            const noteFor = (field: "name" | "value") =>
-              problem !== null && wrong(field)
-                ? h.p
-                    .id(problemId)
-                    .class("text-xs wrap-anywhere text-destructive")
-                    .children(problem.message)
-                : null;
-            const describe = (field: "name" | "value") =>
-              wrong(field)
-                ? ({ "aria-invalid": "true", "aria-describedby": problemId } as const)
-                : {};
-            return h.li
-              .key(`${index}`)
-              .class("flex min-w-0 items-start gap-1")
-              .children(
-                h.div.class("flex min-w-0 flex-1 flex-col gap-2 @md/pairs:flex-row").children(
-                  h.div.class("flex min-w-0 flex-col gap-1 @md/pairs:w-2/5").children(
+      Glide(h, {
+        className: "w-full",
+        content: h.ul.class("flex min-w-0 flex-col gap-2").attr("aria-label", label),
+        rows: true,
+        children: rows.map((row, index) => {
+          const problem = problems[index] ?? null;
+          const problemId = h.id(`problem-${index}`);
+          const visible = shown.includes(index);
+          const wrong = (field: "name" | "value") => problem?.field === field;
+          const noteFor = (field: "name" | "value") =>
+            problem !== null && wrong(field)
+              ? h.p
+                  .id(problemId)
+                  .class("text-xs wrap-anywhere text-destructive")
+                  .children(problem.message)
+              : null;
+          const describe = (field: "name" | "value") =>
+            wrong(field)
+              ? ({ "aria-invalid": "true", "aria-describedby": problemId } as const)
+              : {};
+          return h.li
+            .key(`${index}`)
+            .class("flex min-w-0 items-start gap-1")
+            .children(
+              h.div.class("flex min-w-0 flex-1 flex-col gap-2 @md/pairs:flex-row").children(
+                h.div.class("flex min-w-0 flex-col gap-1 @md/pairs:w-2/5").children(
+                  Input(h, {
+                    element: h.input
+                      .ref(NameInput.at(`${index}`))
+                      .class(cn(INPUT, "font-mono"))
+                      .attrs({
+                        ...PLAIN,
+                        ...describe("name"),
+                        type: "text",
+                        placeholder: "Authorization",
+                        "aria-label": `Header ${index + 1}, name`,
+                      })
+                      .on(
+                        "paste",
+                        ({ text }) =>
+                          /[\r\n]/u.test(text.trim()) ? Message.Pasted({ index, text }) : undefined,
+                        { preventDefault: true },
+                      ),
+                    props: { disabled: disabled, value: row.name },
+                    onUpdate: ({ value }) => Message.TypedName({ index, name: value }),
+                  }),
+                  noteFor("name"),
+                ),
+                h.div.class("flex min-w-0 flex-col gap-1 @md/pairs:flex-1").children(
+                  h.div.class("relative flex min-w-0 items-center").children(
                     Input(h, {
                       element: h.input
-                        .ref(NameInput.at(`${index}`))
-                        .class(cn(INPUT, "font-mono"))
+                        .ref(ValueInput.at(`${index}`))
+                        .class(cn(INPUT, "pr-10 font-mono pointer-coarse:pr-12"))
                         .attrs({
                           ...PLAIN,
-                          ...describe("name"),
-                          type: "text",
-                          placeholder: "Authorization",
-                          "aria-label": `Header ${index + 1}, name`,
-                        })
-                        .on(
-                          "paste",
-                          ({ text }) =>
-                            /[\r\n]/u.test(text.trim())
-                              ? Message.Pasted({ index, text })
-                              : undefined,
-                          { preventDefault: true },
-                        ),
-                      props: { disabled: disabled, value: row.name },
-                      onUpdate: ({ value }) => Message.TypedName({ index, name: value }),
-                    }),
-                    noteFor("name"),
-                  ),
-                  h.div.class("flex min-w-0 flex-col gap-1 @md/pairs:flex-1").children(
-                    h.div.class("relative flex min-w-0 items-center").children(
-                      Input(h, {
-                        element: h.input
-                          .ref(ValueInput.at(`${index}`))
-                          .class(cn(INPUT, "pr-10 font-mono pointer-coarse:pr-12"))
-                          .attrs({
-                            ...PLAIN,
-                            ...describe("value"),
-                            type: visible ? "text" : "password",
-                            placeholder: "Bearer …",
-                            "aria-label": `Header ${index + 1}, value`,
-                          }),
-                        props: { disabled: disabled, value: row.value },
-                        onUpdate: ({ value }) => Message.TypedValue({ index, value }),
-                      }),
-                      h.div.class("absolute inset-y-0 right-1 flex items-center").children(
-                        Button(h, {
-                          variant: "ghost",
-                          size: "icon-xs",
-                          className: "text-muted-foreground hover:text-foreground",
-                          label: `${visible ? "Hide" : "Show"} the value of header ${index + 1}`,
-                          onPress: Message.ClickedShow({ index }),
-                          children: [Icon(h, visible ? "eyeOff" : "eye")],
+                          ...describe("value"),
+                          type: visible ? "text" : "password",
+                          placeholder: "Bearer …",
+                          "aria-label": `Header ${index + 1}, value`,
                         }),
-                      ),
+                      props: { disabled: disabled, value: row.value },
+                      onUpdate: ({ value }) => Message.TypedValue({ index, value }),
+                    }),
+                    h.div.class("absolute inset-y-0 right-1 flex items-center").children(
+                      Button(h, {
+                        variant: "ghost",
+                        size: "icon-xs",
+                        className: "text-muted-foreground hover:text-foreground",
+                        label: `${visible ? "Hide" : "Show"} the value of header ${index + 1}`,
+                        onPress: Message.ClickedShow({ index }),
+                        children: [Icon(h, visible ? "eyeOff" : "eye")],
+                      }),
                     ),
-                    noteFor("value"),
                   ),
+                  noteFor("value"),
                 ),
-                h.span.class("flex h-8 shrink-0 items-center pointer-coarse:h-11").children(
-                  RemoveButton(h, {
-                    key: `remove:${index}`,
-                    label: `Remove header ${index + 1}`,
-                    disabled: disabled || (rows.length === 1 && isBlankPair(row)),
-                    onPress: Message.Removed({ index }),
-                  }),
-                ),
-              );
-          }),
-        ),
+              ),
+              h.span.class("flex h-8 shrink-0 items-center pointer-coarse:h-11").children(
+                RemoveButton(h, {
+                  key: `remove:${index}`,
+                  label: `Remove header ${index + 1}`,
+                  disabled: disabled || (rows.length === 1 && isBlankPair(row)),
+                  onPress: Message.Removed({ index }),
+                }),
+              ),
+            );
+        }),
+      }),
       Button(h, {
         size: "sm",
         className: "[&_svg]:size-4",
         disabled,
+        reveals: true,
         onPress: Message.ClickedAdd(),
         children: [Icon(h, "plus"), "Add header"],
       }),

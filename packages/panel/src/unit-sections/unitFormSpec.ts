@@ -10,6 +10,7 @@ import { Button, PlainButton } from "../ui/Button.ts";
 import { Callout, type CalloutTone, InlineCallout } from "../ui/Callout.ts";
 import type { DialogParts } from "../ui/Dialog.ts";
 import { Pills } from "../ui/FormRows.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Icon } from "../ui/Icons.ts";
 import { ResourceSlider } from "../ui/ResourceSlider.ts";
 import { SelectField, type SelectOption } from "../ui/SelectField.ts";
@@ -331,6 +332,7 @@ const FormEntry = <M, Draft>(
           Pills(h, {
             key: field.key,
             label: field.label,
+            reveals: true,
             value: field.value,
             items: field.options,
             disabled,
@@ -425,8 +427,9 @@ export const FormFields = <M, Draft>(
   const first = fields.findIndex(
     ({ kind }) => kind === "text" || kind === "area" || kind === "secret" || kind === "row",
   );
-  return h.div.class("grid gap-4").children(
-    fields.map((field, index) =>
+  return Glide(h, {
+    content: h.div.class("grid gap-4"),
+    children: fields.map((field, index) =>
       field.kind === "row"
         ? h.div
             .key(field.key)
@@ -465,5 +468,5 @@ export const FormFields = <M, Draft>(
                 })
             : FormEntry(h, field, { ...entry, focus: index === first ? form.dialog : null }),
     ),
-  );
+  });
 };

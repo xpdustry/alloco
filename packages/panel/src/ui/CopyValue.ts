@@ -301,6 +301,7 @@ export const CopyValue = Html.component({
                     type: "button",
                     "aria-label": `${model.open ? "Collapse" : "Expand"} ${inSentence(what)}`,
                     "aria-expanded": `${model.open}`,
+                    "aria-controls": h.id("text"),
                   })
                   .on("click", CopyMessage.ToggledFold())
                   .children(

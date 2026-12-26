@@ -7,6 +7,7 @@ import { layerFetch } from "./api/viewAs.ts";
 import { App } from "./App.ts";
 import { keepExtensionsUsable } from "./browser/extensionLayers.ts";
 import { InstallApp, watchInstall } from "./browser/installApp.ts";
+import { watchReveals } from "./browser/reveal.ts";
 import { browserRouter, Navigation } from "./navigation/Navigation.ts";
 import { SidebarKeys } from "./shell/SidebarKeys.ts";
 import { Notices } from "./ui/notices.ts";
@@ -29,6 +30,8 @@ keepExtensionsUsable(root);
 
 // The panel loads behind the splash, as a session is likely.
 void import("./shell/Shell.ts").catch(() => {});
+
+watchReveals();
 
 const { router, first } = browserRouter(globalThis.window);
 

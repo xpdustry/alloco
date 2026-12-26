@@ -23,7 +23,7 @@ import { RemoveButton } from "../ui/RemoveButton.ts";
 import { FormOrder, holdUnsaved, SaveUnsaved, SettleUnsaved } from "../ui/UnsavedForms.ts";
 import { AddPortsDialog } from "./AddPortsDialog.ts";
 import { ReleasePortRange, SetPortRanges } from "./orgCommands.ts";
-import { PortLanes, usedOfText } from "./PortLanes.ts";
+import { focusOn, PortLanes, usedOfText } from "./PortLanes.ts";
 import {
   draftChanged,
   draftRanges,
@@ -197,14 +197,18 @@ export const PortRangesCard = Html.component({
       });
     },
     ClickedDone: ($) => $.evolve({ editing: null, problem: null }),
-    ChangedLanes: ($, { lanes, added }) =>
-      $.model.saving
-        ? $.model
-        : $.evolve({
-            editing: (editing) =>
-              editing === null ? null : { ...editing, lanes, added, told: null },
-            problem: null,
-          }),
+    ChangedLanes: ($, { lanes, added }) => {
+      const { editing, saving } = $.model;
+      if (saving || editing === null) return $.model;
+      const changed = $.evolve({
+        editing: { ...editing, lanes, added, told: null },
+        problem: null,
+      });
+      const removed = lanes.length < editing.lanes.length;
+      // A new range takes the focus itself.
+      const stays = editing.lanes.some(({ key }) => key === added);
+      return removed || stays ? changed.run(focusOn(added)) : changed;
+    },
     ToldLimit: ($, { told }) =>
       $.evolve({ editing: (editing) => (editing === null ? null : { ...editing, told }) }),
     Submitted: ($) => {
@@ -306,38 +310,36 @@ export const PortRangesCard = Html.component({
               ],
             }
           : {}),
-        actions:
+        actions: [
           editing === null
-            ? [
-                GatedButton(h, {
-                  key: "add",
-                  props: {
-                    label: "Add",
-                    rest: "ports",
-                    icon: "plus",
-                    gate: gateOf(gates, checks.add),
-                  },
-                  onEmit: { Pressed: () => Message.ClickedAdd() },
-                }),
-                GatedButton(h, {
-                  key: "edit",
-                  props: { label: "Edit", rest: "ports", icon: "edit", gate: edit },
-                  onEmit: { Pressed: () => Message.ClickedEdit() },
-                }),
-              ]
-            : [
-                GatedButton(h, {
-                  key: "done",
-                  props: {
+            ? GatedButton(h, {
+                key: "add",
+                props: {
+                  label: "Add",
+                  rest: "ports",
+                  icon: "plus",
+                  gate: gateOf(gates, checks.add),
+                },
+                onEmit: { Pressed: () => Message.ClickedAdd() },
+              })
+            : null,
+          GatedButton(h, {
+            key: "edit",
+            props:
+              editing === null
+                ? { label: "Edit", rest: "ports", icon: "edit", gate: edit }
+                : {
                     label: "Done",
                     gate:
                       dirty || saving
                         ? deniedBecause("Save or discard your changes first.")
                         : ALLOWED,
                   },
-                  onEmit: { Pressed: () => Message.ClickedDone() },
-                }),
-              ],
+            onEmit: {
+              Pressed: () => (editing === null ? Message.ClickedEdit() : Message.ClickedDone()),
+            },
+          }),
+        ],
         children: [
           PortMap(h, {
             own: organisation.id,
@@ -364,7 +366,12 @@ export const PortRangesCard = Html.component({
             : null,
           h.div
             .class("flex flex-col")
-            .attrs({ "data-slot": "port-ranges", "data-editing": `${editing !== null}` })
+            .attrs({
+              "data-slot": "port-ranges",
+              "data-editing": `${editing !== null}`,
+              "data-instant":
+                editing === null ? undefined : "Moving it takes a slow phone too long.",
+            })
             .children(
               editing === null
                 ? ranges.length === 0

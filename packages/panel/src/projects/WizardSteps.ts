@@ -21,7 +21,7 @@ const PhoneSteps = <M>(h: Html.H<M>, { steps, current, reachable, onPick }: Step
   h.nav
     .key("phone-steps")
     .class("group/strip relative border-b px-3")
-    .attr("aria-label", "Steps")
+    .attrs({ "aria-label": "Steps", "data-instant": "Marks where the wizard stands." })
     .children(
       h.ol
         .class(
@@ -57,7 +57,7 @@ const DeskSteps = <M>(h: Html.H<M>, { steps, current, reachable, onPick }: Steps
   h.nav
     .key("desk-steps")
     .class("border-b bg-muted/25 px-2 py-1 @sm/wizard:px-4 @sm/wizard:py-2")
-    .attr("aria-label", "Steps")
+    .attrs({ "aria-label": "Steps", "data-instant": "Marks where the wizard stands." })
     .children(
       h.ol.class("flex items-center").children(
         steps.map(({ id, title }, index) => {

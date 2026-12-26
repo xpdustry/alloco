@@ -67,6 +67,8 @@ export const Button = <M, C extends View.Children<M>>(
     readonly pressed?: boolean;
     /** Set for a button that unfolds something below it. */
     readonly expanded?: boolean;
+    /** Set for a button that adds or opens something in place, to scroll to it. */
+    readonly reveals?: boolean;
     /** Set for a button that opens a dialog. */
     readonly opensDialog?: boolean;
     readonly attrs?: Readonly<Record<string, string>>;
@@ -78,6 +80,7 @@ export const Button = <M, C extends View.Children<M>>(
   return KitButton(h, {
     element: ButtonShape(h, options).attrs({
       ...options.attrs,
+      "data-reveals": options.reveals === true ? "" : undefined,
       form: options.form,
       "aria-label": options.label,
       "aria-pressed": options.pressed === undefined ? undefined : `${options.pressed}`,

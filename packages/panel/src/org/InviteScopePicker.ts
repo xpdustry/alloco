@@ -12,6 +12,7 @@ import { cn } from "../ui/cn.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { FIELD_LABEL } from "../ui/FormField.ts";
 import { CheckboxControl, Pills } from "../ui/FormRows.ts";
+import { Glide } from "../ui/Glide.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Problem } from "../ui/problem.ts";
 import { scopeIcon } from "./InviteScopes.ts";
@@ -217,6 +218,7 @@ export const InviteScopePicker = Html.component({
         Pills(h, {
           key: "mode",
           label: "Scope",
+          reveals: true,
           value: scopes === null ? "org" : "specific",
           items: [
             { value: "org", label: ENTIRE_ORGANISATION, disabled: entireDenied },
@@ -226,17 +228,23 @@ export const InviteScopePicker = Html.component({
           onPick: (mode) => Message.PickedMode({ mode }),
         }),
       ),
-      scopes === null
-        ? h.p
-            .class("text-xs text-muted-foreground")
-            .children("Grants this role across the entire organisation.")
-        : problem === null
-          ? list
-          : ProblemBanner(h, {
-              title: "Could not load projects and servers",
-              error: problem,
-              retry: { onPress: Message.ClickedRetry(), pending: loading },
-            }),
+      Glide(h, {
+        children: [
+          h.div.key(`${scopes === null}`).children(
+            scopes === null
+              ? h.p
+                  .class("text-xs text-muted-foreground")
+                  .children("Grants this role across the entire organisation.")
+              : problem === null
+                ? list
+                : ProblemBanner(h, {
+                    title: "Could not load projects and servers",
+                    error: problem,
+                    retry: { onPress: Message.ClickedRetry(), pending: loading },
+                  }),
+          ),
+        ],
+      }),
     );
   },
 });

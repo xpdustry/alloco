@@ -33,17 +33,15 @@ export const FoldContent = <M, const C extends View.Children<M>>(
   children: C,
   className?: string,
 ) =>
-  fold
-    .panel(h.div.attr("data-slot", "disclosure-panel"))
-    ?.children(
-      h.div(
-        h.div
-          .class("flow-root", className)
-          .attr("data-slot", "fold")
-          .onMount(UnfoldArrivals())
-          .children(children),
-      ),
-    );
+  fold.panel(h.div.attr("data-slot", "disclosure-panel"))?.children(
+    h.div(
+      h.div
+        .class("flow-root", className)
+        .attr("data-slot", "fold")
+        .onMount(UnfoldArrivals({ as: "fold" }))
+        .children(children),
+    ),
+  );
 
 /** A row or a card that folds and draws its own trigger. End it with `FoldContent`. */
 export const Folding = <M, R>(
@@ -77,21 +75,17 @@ export const FoldPanel = <M, const C extends View.Children<M>>(
     props: { open: options.open },
     onEmit: { Toggled: () => undefined, Settled: () => undefined },
     view: (fold) =>
-      fold
-        .root(h.div.attr("id", options.id))
-        .children(
-          fold
-            .panel(h.div.attr("data-slot", "disclosure-panel"))
-            ?.children(
-              h.div(
-                h.div
-                  .class("flow-root")
-                  .attr("data-slot", "fold")
-                  .onMount(UnfoldArrivals())
-                  .children(options.children),
-              ),
-            ),
+      fold.root(h.div.attr("id", options.id)).children(
+        fold.panel(h.div.attr("data-slot", "disclosure-panel"))?.children(
+          h.div(
+            h.div
+              .class("flow-root")
+              .attr("data-slot", "fold")
+              .onMount(UnfoldArrivals({ as: "fold" }))
+              .children(options.children),
+          ),
         ),
+      ),
   });
 
 /** Opens and closes content under a header that the caller draws around the trigger. */
@@ -123,16 +117,14 @@ export const Fold = <
     view: (fold) =>
       fold.root(options.root ?? h.div.attrs({})).children(
         options.head((button) => fold.trigger(button)),
-        fold
-          .panel(h.div.attr("data-slot", "disclosure-panel"))
-          ?.children(
-            h.div(
-              h.div
-                .class("flow-root")
-                .attr("data-slot", "fold")
-                .onMount(UnfoldArrivals())
-                .children(options.children),
-            ),
+        fold.panel(h.div.attr("data-slot", "disclosure-panel"))?.children(
+          h.div(
+            h.div
+              .class("flow-root")
+              .attr("data-slot", "fold")
+              .onMount(UnfoldArrivals({ as: "fold" }))
+              .children(options.children),
           ),
+        ),
       ),
   });
