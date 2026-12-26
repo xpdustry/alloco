@@ -1,25 +1,36 @@
-import { Access, type Ids, Pairings, Permissions, PermissionScopes } from "@alloco/contract";
+import {
+  Access,
+  BuiltInRoles,
+  Ids,
+  Pairings,
+  Permissions,
+  PermissionScopes,
+} from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import { UiSchema } from "effect/ui";
 
 import { plural } from "../ui/format.ts";
-import type { Gate } from "./shared/accessGates.ts";
+import { CHECKING, type Gate } from "./shared/accessGates.ts";
 import { BUILT_IN_ROLES } from "./shared/accessRoles.ts";
 import { type GrantDirectory, permissionsOfRoleIn, rolesOn } from "./shared/grantDirectory.ts";
-import { sameGrants, type TokenGrant } from "./shared/grantPlaces.ts";
+import { placeLabel, sameGrants, type TokenGrant } from "./shared/grantPlaces.ts";
 import type { Permission } from "./shared/permissionCatalogTree.ts";
 import {
   countOn,
   draftsOfGrants,
+  emptyDraft,
   Expiry,
-  everywhereWith,
+  filledWith,
   grantsOfDrafts,
+  isUndecided,
+  movedTo,
   ScopeDraft,
   type ShownScope,
   shownOf,
   startDrafts,
+  widestScopes,
 } from "./shared/tokenGrantDraft.ts";
 
 export const TokenRequest = UiSchema.TaggedEnum({
@@ -29,29 +40,40 @@ export const TokenRequest = UiSchema.TaggedEnum({
 });
 export type TokenRequest = typeof TokenRequest.Type;
 
-export const TokenAccessKind = Schema.Literals(["role", "account"]);
-export type TokenAccessKind = typeof TokenAccessKind.Type;
+export const EverywhereRole = Schema.Literals([
+  BuiltInRoles.OWNER_ROLE_ID,
+  BuiltInRoles.HOST_ROLE_ID,
+  BuiltInRoles.MAINTAINER_ROLE_ID,
+  BuiltInRoles.OPERATOR_ROLE_ID,
+  BuiltInRoles.VIEWER_ROLE_ID,
+]);
+export type EverywhereRole = typeof EverywhereRole.Type;
 
-export const ACCESS_KINDS: ReadonlyArray<{
-  readonly value: TokenAccessKind;
-  readonly label: string;
-}> = [
+const RoleAccess = UiSchema.TaggedEnum({
+  Everywhere: { role: Schema.NullOr(EverywhereRole) },
+  Scopes: { drafts: Schema.Array(ScopeDraft) },
+});
+type RoleAccess = typeof RoleAccess.Type;
+
+export const TokenAccess = UiSchema.TaggedEnum({
+  Account: { instead: RoleAccess },
+  Everywhere: { role: Schema.NullOr(EverywhereRole) },
+  Scopes: { drafts: Schema.Array(ScopeDraft) },
+});
+type TokenAccess = typeof TokenAccess.Type;
+
+export const ACCESS_KINDS = [
   { value: "role", label: "By role" },
   { value: "account", label: "Same as my account" },
-];
-
-export const EVERYWHERE = "everywhere";
+] as const;
 
 export const TokenForm = Schema.Struct({
   name: Schema.String,
   expiry: Expiry,
-  kind: TokenAccessKind,
-  everywhere: Schema.Boolean,
-  drafts: Schema.Array(ScopeDraft),
+  access: TokenAccess,
   origin: Schema.Array(ScopeDraft),
   unsure: Schema.Boolean,
-  custom: Schema.NullOr(Schema.String),
-  customOpen: Schema.Boolean,
+  custom: Schema.NullOr(Schema.Struct({ scope: Access.Scope, open: Schema.Boolean })),
 });
 export type TokenForm = typeof TokenForm.Type;
 
@@ -68,7 +90,7 @@ export const tokenCheck = (
       }
     : { action: "token.mint", targets: { grants: grants ?? [] } };
 
-export const giveCheck = (scope: Access.Scope, roleId: Ids.RoleId): Access.Check => ({
+const giveCheck = (scope: Access.Scope, roleId: Ids.RoleId): Access.Check => ({
   action: "token.mint",
   targets: { grants: [{ scope, roleId }] },
 });
@@ -82,7 +104,7 @@ export const startChecksOf = ({ places }: GrantDirectory): ReadonlyArray<Access.
 export const everywhereChecksOf = ({ places }: GrantDirectory): ReadonlyArray<Access.Check> =>
   BUILT_IN_ROLES.flatMap(({ id }) => places.map(({ scope }) => giveCheck(scope, id)));
 
-type GateOn = (check: Access.Check) => Gate;
+export type GateOn = (check: Access.Check) => Gate;
 
 const mayGiveBy =
   (gateOn: GateOn) =>
@@ -99,8 +121,13 @@ const settledIn =
 export const offersEverywhere = (request: TokenRequest, form: TokenForm) =>
   request._tag !== "Edit" && form.origin.length > 1;
 
-export const everywhereDrafts = (directory: GrantDirectory, role: Ids.RoleId, gateOn: GateOn) =>
-  everywhereWith(directory.places, role, mayGiveBy(gateOn), settledIn(directory));
+/** Every scope `role` is given on, or `undefined` until the node has answered for all of them. */
+export const everywhereScopes = (
+  directory: GrantDirectory,
+  role: EverywhereRole,
+  gateOn: GateOn,
+): ReadonlyArray<Access.Scope> | undefined =>
+  widestScopes(directory.places, Ids.RoleId.make(role), mayGiveBy(gateOn), settledIn(directory));
 
 export const startOf = (
   request: TokenRequest,
@@ -110,16 +137,14 @@ export const startOf = (
   if (request._tag === "Edit") {
     if (directory.rolesLoading) return null;
     const drafts = draftsOfGrants(request.token.grants);
+    const scopes = RoleAccess.Scopes({ drafts });
     return {
       name: request.token.name,
       expiry: "never",
-      kind: request.token.followsOwner ? "account" : "role",
-      everywhere: false,
-      drafts,
+      access: request.token.followsOwner ? TokenAccess.Account({ instead: scopes }) : scopes,
       origin: drafts,
       unsure: false,
       custom: null,
-      customOpen: false,
     };
   }
   if (directory.orgsLoading) return null;
@@ -128,91 +153,193 @@ export const startOf = (
   return {
     name: request._tag === "Pair" ? request.preview.name : "",
     expiry: "30",
-    kind: "role",
-    everywhere: drafts.length > 1,
-    drafts,
+    access:
+      drafts.length > 1
+        ? TokenAccess.Everywhere({ role: BuiltInRoles.VIEWER_ROLE_ID })
+        : TokenAccess.Scopes({ drafts }),
     origin: drafts,
     unsure:
       directory.problem !== null ||
       startChecksOf(directory).some((check) => gateOn(check).state === "failed"),
     custom: null,
-    customOpen: false,
   };
 };
 
-export const grantsOfForm = ({ kind, drafts }: TokenForm): ReadonlyArray<TokenGrant> =>
-  kind === "account" ? [] : grantsOfDrafts(drafts);
+const draftsOf = (access: TokenAccess): ReadonlyArray<ScopeDraft> =>
+  access._tag === "Scopes" ? access.drafts : [];
 
-export const isRegranted = (form: TokenForm) =>
-  form.kind !== "account" && !sameGrants(grantsOfForm(form), grantsOfDrafts(form.origin));
+const withDrafts = (
+  form: TokenForm,
+  change: (drafts: ReadonlyArray<ScopeDraft>) => ReadonlyArray<ScopeDraft>,
+): TokenForm =>
+  form.access._tag === "Scopes"
+    ? { ...form, access: TokenAccess.Scopes({ drafts: change(form.access.drafts) }) }
+    : form;
 
-export const wholeCheckOf = (request: TokenRequest, form: TokenForm) =>
-  request._tag === "Edit" && !isRegranted(form)
-    ? tokenCheck(request)
-    : tokenCheck(request, grantsOfForm(form));
-
-const shownDraftsOf = (form: TokenForm, directory: GrantDirectory) =>
-  form.drafts.map((draft) => shownOf(draft, permissionsOfRoleIn(directory)));
-
-export interface AccessRow {
-  readonly key: string;
-  readonly shown: ShownScope;
-  readonly scopes: ReadonlyArray<Access.Scope>;
-}
-
-const KINDS = ["node", "org", "project", "unit"] as const;
-
-const depthOf = ({ scope }: ShownScope) => KINDS.indexOf(PermissionScopes.kindOfScope(scope));
-
-export const rowsOf = (form: TokenForm, directory: GrantDirectory): ReadonlyArray<AccessRow> => {
-  const shown = shownDraftsOf(form, directory);
-  if (!form.everywhere)
-    return shown.map((each) => ({ key: each.scope, shown: each, scopes: [each.scope] }));
-  const [outermost] = shown.toSorted((a, b) => depthOf(a) - depthOf(b));
-  return outermost === undefined
-    ? []
-    : [{ key: EVERYWHERE, shown: outermost, scopes: form.drafts.map(({ scope }) => scope) }];
+export const withKind = (form: TokenForm, account: boolean): TokenForm => {
+  const { access } = form;
+  if (access._tag === "Account") return account ? form : { ...form, access: access.instead };
+  return account ? { ...form, access: TokenAccess.Account({ instead: access }) } : form;
 };
 
-export const inRow = (form: TokenForm, key: string) => (draft: ScopeDraft) =>
-  form.everywhere || draft.scope === key;
+const isEverywhereRole = Schema.is(EverywhereRole);
+
+export const toEverywhere = (form: TokenForm, directory: GrantDirectory): TokenForm => {
+  if (form.access._tag !== "Scopes") return form;
+  const [only, ...others] = shownDraftsOf(form.access.drafts, directory);
+  const kept = only !== undefined && others.length === 0 && only.extras.length === 0;
+  const role = kept && isEverywhereRole(only.role) ? only.role : null;
+  return { ...form, access: TokenAccess.Everywhere({ role }), custom: null };
+};
+
+export const toScopes = (form: TokenForm, directory: GrantDirectory, gateOn: GateOn): TokenForm => {
+  if (form.access._tag !== "Everywhere") return form;
+  const { role } = form.access;
+  const scopes =
+    role === null
+      ? form.origin.map(({ scope }) => scope)
+      : everywhereScopes(directory, role, gateOn);
+  if (scopes === undefined || scopes.length === 0) return form;
+  const drafts = scopes.map((scope) =>
+    role === null ? emptyDraft(scope) : filledWith(scope, Ids.RoleId.make(role)),
+  );
+  return { ...form, access: TokenAccess.Scopes({ drafts }), custom: null };
+};
+
+export const withEverywhereRole = (form: TokenForm, role: EverywhereRole): TokenForm =>
+  form.access._tag === "Everywhere" ? { ...form, access: TokenAccess.Everywhere({ role }) } : form;
+
+/** Moves one row, or all of Everywhere when `from` is `null`, to `scope`. */
+export const withScope = (
+  form: TokenForm,
+  directory: GrantDirectory,
+  from: Access.Scope | null,
+  scope: Access.Scope,
+): TokenForm => {
+  if (form.access._tag === "Everywhere") {
+    const { role } = form.access;
+    const draft = role === null ? emptyDraft(scope) : filledWith(scope, Ids.RoleId.make(role));
+    return { ...form, access: TokenAccess.Scopes({ drafts: [draft] }), custom: null };
+  }
+  const drafts = draftsOf(form.access);
+  if (drafts.some((draft) => draft.scope === scope)) return form;
+  const known = rolesOn(directory, scope);
+  const stored = form.origin.find((draft) => draft.scope === scope)?.stored ?? [];
+  const moved = withDrafts(form, () =>
+    drafts.map((draft) => {
+      if (draft.scope !== from) return draft;
+      const carries = draft.role === null || known.some(({ id }) => id === draft.role);
+      return { ...(carries ? movedTo(draft, scope) : emptyDraft(scope)), stored };
+    }),
+  );
+  const { custom } = form;
+  return custom?.scope === from ? { ...moved, custom: { ...custom, scope } } : moved;
+};
+
+export const withScopeAdded = (form: TokenForm, scope: Access.Scope): TokenForm =>
+  withDrafts(form, (drafts) => {
+    if (drafts.some((draft) => draft.scope === scope)) return drafts;
+    const stored = form.origin.find((draft) => draft.scope === scope)?.stored ?? [];
+    return [...drafts, { ...emptyDraft(scope), stored }];
+  });
+
+export const withoutScope = (form: TokenForm, scope: Access.Scope): TokenForm =>
+  withDrafts(form, (drafts) => drafts.filter((draft) => draft.scope !== scope));
+
+export const editedOn = (
+  form: TokenForm,
+  directory: GrantDirectory,
+  scope: Access.Scope,
+  change: (shown: ShownScope) => ScopeDraft,
+): TokenForm =>
+  withDrafts(form, (drafts) =>
+    drafts.map((draft) =>
+      draft.scope === scope ? change(shownOf(draft, permissionsOfRoleIn(directory))) : draft,
+    ),
+  );
+
+/** What the token is given, or `undefined` while part of it is still unanswered or unchosen. */
+export const grantsOfForm = (
+  { access }: TokenForm,
+  directory: GrantDirectory,
+  gateOn: GateOn,
+): ReadonlyArray<TokenGrant> | undefined =>
+  TokenAccess.match(access, {
+    Account: () => [],
+    Everywhere: ({ role }) =>
+      role === null
+        ? undefined
+        : everywhereScopes(directory, role, gateOn)?.map((scope) => ({
+            scope,
+            roleId: Ids.RoleId.make(role),
+          })),
+    Scopes: ({ drafts }) => (drafts.some(isUndecided) ? undefined : grantsOfDrafts(drafts)),
+  });
+
+export const isRegranted = (
+  { access, origin }: TokenForm,
+  grants: ReadonlyArray<TokenGrant> | undefined,
+) =>
+  access._tag !== "Account" &&
+  (grants === undefined || !sameGrants(grants, grantsOfDrafts(origin)));
+
+export const wholeCheckOf = (
+  request: TokenRequest,
+  form: TokenForm,
+  grants: ReadonlyArray<TokenGrant> | undefined,
+) => {
+  if (grants === undefined) return null;
+  return request._tag === "Edit" && !isRegranted(form, grants)
+    ? tokenCheck(request)
+    : tokenCheck(request, grants);
+};
+
+export const shownDraftsOf = (drafts: ReadonlyArray<ScopeDraft>, directory: GrantDirectory) =>
+  drafts.map((draft) => shownOf(draft, permissionsOfRoleIn(directory)));
 
 export const offeredOn = (scope: string): ReadonlyArray<Permission> => {
   const kind = PermissionScopes.kindOfScope(scope);
   return Permissions.PERMISSION_IDS.filter((id) => PermissionScopes.reaches(id, kind));
 };
 
-export const permissionCheckOf = (
-  request: TokenRequest,
-  { scopes }: AccessRow,
-  permission: Permission,
-) =>
-  tokenCheck(
-    request,
-    scopes
-      .filter((scope) => PermissionScopes.reaches(permission, PermissionScopes.kindOfScope(scope)))
-      .map((scope) => ({ scope, permission })),
-  );
-
 export const offerChecksOf = (
   request: TokenRequest,
-  form: TokenForm,
+  { access, custom }: TokenForm,
   directory: GrantDirectory,
 ): ReadonlyArray<Access.Check> =>
-  form.kind === "account"
-    ? []
-    : rowsOf(form, directory).flatMap((row) => [
-        ...(form.everywhere
-          ? []
-          : rolesOn(directory, row.shown.scope).map(({ id }) =>
-              tokenCheck(request, [{ scope: row.shown.scope, roleId: id }]),
-            )),
-        ...(form.custom === row.key
-          ? offeredOn(row.shown.scope).map((permission) =>
-              permissionCheckOf(request, row, permission),
-            )
-          : []),
-      ]);
+  draftsOf(access).flatMap(({ scope }) => [
+    ...rolesOn(directory, scope).map(({ id }) => tokenCheck(request, [{ scope, roleId: id }])),
+    ...(custom?.scope === scope
+      ? offeredOn(scope).map((permission) => tokenCheck(request, [{ scope, permission }]))
+      : []),
+  ]);
+
+export interface EverywhereReach {
+  readonly on: ReadonlyArray<string>;
+  readonly partly: ReadonlyArray<string>;
+  readonly missed: ReadonlyArray<string>;
+}
+
+export const reachOf = (
+  { places }: GrantDirectory,
+  scopes: ReadonlyArray<Access.Scope>,
+): EverywhereReach => {
+  const given = places.filter(({ scope }) => scopes.includes(scope));
+  const covers = (scope: Access.Scope) =>
+    given.some((place) => place.scope === scope || place.scope === Access.NODE_SCOPE);
+  const uncovered = places.filter(({ kind, scope }) => kind === "org" && !covers(scope));
+  const isPart = ({ scope }: (typeof places)[number]) =>
+    given.some(({ within }) => within.includes(scope));
+  const node = places.some(({ kind }) => kind === "node") && !covers(Access.NODE_SCOPE);
+  return {
+    on: given.map(({ label }) => label),
+    partly: uncovered.filter(isPart).map(({ label }) => label),
+    missed: [
+      ...uncovered.filter((place) => !isPart(place)).map(({ label }) => label),
+      ...(node ? ["the node itself"] : []),
+    ],
+  };
+};
 
 export interface TokenFormStatus {
   readonly ready: boolean;
@@ -229,13 +356,16 @@ const refused = ({ state, reason }: Gate): TokenFormStatus => ({
   tone: state === "checking" ? "quiet" : "denied",
 });
 
-const reachText = (form: TokenForm, directory: GrantDirectory) => {
-  const shown = shownDraftsOf(form, directory);
+const countText = (
+  drafts: ReadonlyArray<ScopeDraft>,
+  directory: GrantDirectory,
+  scopes: number,
+) => {
+  const shown = shownDraftsOf(drafts, directory);
   const permissions = shown.reduce((sum, draft) => sum + countOn(draft), 0);
   const unread = shown.filter(
     ({ role, rolePermissions }) => role !== null && rolePermissions === undefined,
   ).length;
-  const scopes = new Set(grantsOfForm(form).map(({ scope }) => scope)).size;
   const held = [
     ...(permissions === 0 && unread > 0 ? [] : [plural(permissions, "permission")]),
     ...(unread === 0 ? [] : [plural(unread, "unreadable role")]),
@@ -243,27 +373,44 @@ const reachText = (form: TokenForm, directory: GrantDirectory) => {
   return `${held} on ${plural(scopes, "scope")}.`;
 };
 
+const undecidedText = ({ access }: TokenForm, directory: GrantDirectory) => {
+  if (access._tag === "Everywhere")
+    return access.role === null ? hint("Choose a role.") : refused(CHECKING);
+  const [first, ...others] = draftsOf(access).filter(isUndecided);
+  return hint(
+    first === undefined || others.length === draftsOf(access).length - 1
+      ? "Choose a role."
+      : `Choose a role on ${placeLabel(directory.places, first.scope)}.`,
+  );
+};
+
 export const statusOf = (
   request: TokenRequest,
   form: TokenForm,
   directory: GrantDirectory,
+  grants: ReadonlyArray<TokenGrant> | undefined,
   whole: Gate,
 ): TokenFormStatus => {
   const token = tokenOf(request);
+  const { access } = form;
   const name = form.name.trim();
-  const grants = grantsOfForm(form);
-  const regranted = isRegranted(form);
+  const regranted = isRegranted(form, grants);
   if (Str.isEmpty(name)) return hint("Name the token.");
   if (token !== null && name === token.name && !regranted) return hint("Nothing changed yet.");
-  if (token === null && form.kind !== "account" && grants.length === 0)
-    return hint("Choose a role or at least one permission.");
+  if (grants === undefined) return undecidedText(form, directory);
+  if (token === null && access._tag !== "Account" && grants.length === 0)
+    return hint(
+      access._tag === "Everywhere" ? "You can’t give this role anywhere." : "Add a scope.",
+    );
   if (!whole.allowed) return refused(whole);
   if (token !== null && !regranted) return ready("Only the name changes.");
-  if (form.kind === "account")
+  if (access._tag === "Account")
     return ready(
       `Follows your account permissions until ${form.expiry === "never" ? "revoked" : "expiry"}.`,
     );
-  return ready(grants.length === 0 ? "Removes every permission." : reachText(form, directory));
+  if (grants.length === 0) return ready("Removes every permission.");
+  const scopes = new Set(grants.map(({ scope }) => scope)).size;
+  return ready(countText(draftsOfGrants(grants), directory, scopes));
 };
 
 export const laterExpiries = (expiresAt: DateTime.Utc, now: DateTime.Utc) =>

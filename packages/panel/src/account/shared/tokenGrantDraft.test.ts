@@ -4,12 +4,12 @@ import { describe, expect, it } from "@effect/vitest";
 import { placesOf, type TokenGrant } from "./grantPlaces.ts";
 import {
   draftsOfGrants,
-  everywhereWith,
   grantedOn,
   grantsOfDrafts,
   keptOn,
   shownOf,
   startDrafts,
+  widestScopes,
   withPermissions,
 } from "./tokenGrantDraft.ts";
 
@@ -285,8 +285,7 @@ describe("where a new token starts", () => {
       scope === Access.orgScope(ACME) ||
       (role === VIEWER && scope === Access.orgScope(BETA)) ||
       (role === Access.OPERATOR_ROLE_ID && scope === Access.unitScope(SITE));
-    const scopesWith = (role: Ids.RoleId) =>
-      everywhereWith(places, role, mayGive, () => true)?.map(({ scope }) => scope);
+    const scopesWith = (role: Ids.RoleId) => widestScopes(places, role, mayGive, () => true);
     expect(scopesWith(VIEWER)).toEqual([Access.orgScope(ACME), Access.orgScope(BETA)]);
     expect(scopesWith(Access.OPERATOR_ROLE_ID)).toEqual([
       Access.orgScope(ACME),
