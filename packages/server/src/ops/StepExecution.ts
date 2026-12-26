@@ -68,14 +68,14 @@ export const within =
 interface StepExecutionDependencies {
   readonly registry: StepDefinitions.StepRegistry;
   readonly readOrDie: OperationTransitions["readOrDie"];
-  readonly commit: OperationTransitions["commit"];
+  readonly commitFor: OperationTransitions["commitFor"];
   readonly transition: OperationTransitions["transition"];
 }
 
 export const makeStepExecution = Effect.fnUntraced(function* ({
   registry,
   readOrDie,
-  commit,
+  commitFor,
   transition,
 }: StepExecutionDependencies) {
   const readDb = yield* ReadDb;
@@ -176,7 +176,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
       return false;
     }
     if (writers.length > 0) {
-      yield* commit(
+      yield* commitFor(operationId)(
         Effect.as(Journal.writeWriters(operationId, stepIdx, defer ? stopped : []), {
           result: undefined,
         }),
@@ -227,7 +227,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     yield* Effect.forEach(found, worker.remove, { concurrency: 1, discard: true });
     const phase = step.checkpoint.worker?.phase;
     if (!retrying && (phase === "exited" || phase === "timed_out")) return true;
-    yield* commit(
+    yield* commitFor(operationId)(
       Effect.as(Journal.writeCheckpoint(operationId, step.idx, withoutWorker(step.checkpoint)), {
         result: undefined,
       }),
@@ -354,7 +354,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
       yield* transition(operationId, (now) => Journal.markStepRunning(operationId, step.idx, now));
     }
     const { context, state } = yield* StepDefinitions.makeContext(
-      { operationId, commit, worker, readDb },
+      { operationId, commit: commitFor(operationId), worker, readDb },
       step.state === "waiting" ? { ...step, attempts: step.attempts + 1 } : step,
     );
     const ran = yield* settled(step.tag, () => handler.value.run(context, state));
@@ -383,7 +383,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
       const handler = handlerOf(step.tag);
       if (Option.isNone(handler) || handler.value.postcondition === undefined) continue;
       const { context, state } = yield* StepDefinitions.makeContext(
-        { operationId: operation.id, commit, worker, readDb },
+        { operationId: operation.id, commit: commitFor(operation.id), worker, readDb },
         step,
       );
       const outcome = yield* holds(handler.value, step.tag, context, state).pipe(

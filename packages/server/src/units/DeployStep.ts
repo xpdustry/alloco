@@ -171,7 +171,7 @@ export const make = Effect.gen(function* () {
         const { unitId, image, buildId } = input;
         const wanted = stillWanted(context.operationId, input);
         // Other builds can go on while this deploy waits for its server.
-        const slot = Locks.release(context.operationId, Locks.nodeBuildsLock);
+        const slot = Locks.releaseBuildSlot(context.operationId);
         if (buildId !== null) yield* context.commitStepData(Effect.as(slot, { result: undefined }));
         yield* readDb.read(wanted);
         const { projectId } = (yield* readDb.read(processNow(unitId))).located.unit;

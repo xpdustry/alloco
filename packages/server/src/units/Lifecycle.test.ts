@@ -54,6 +54,7 @@ import { NodeProbe } from "#system/NodeProbe.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import { DISK_LIMIT_CAUSE, HALTED_CAUSE, RECOVERING_CAUSE } from "./reconciler/Causes.ts";
+import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import { expectValue } from "./TestLifecycle.ts";
 import {
   awaitActivity,
@@ -874,6 +875,23 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       );
       yield* expectRuntime(paper.id, { run: null, state: "stopped", wanted: "stopped" });
       yield* expectValue(startsOf, 1);
+    }),
+  );
+
+  it.effect("does not stop a new run for a stop asked for before it", () =>
+    onNode(function* (scene) {
+      const paper = yield* runningServer(scene, "paper");
+      const containerId = yield* containerOf(paper.id);
+      yield* stopNow(scene.admin, paper.id);
+      yield* TestStore.write(
+        ReconcileRows.recordStopIntent(paper.id, { containerId, reason: "Restarting.", at: 0 }),
+      );
+      yield* startNow(paper.id);
+      yield* (yield* UnitReconciler).reconcile(paper.id);
+      yield* expectValue(runsOf(paper.id), [
+        [1, "planned stop"],
+        [2, null],
+      ]);
     }),
   );
 

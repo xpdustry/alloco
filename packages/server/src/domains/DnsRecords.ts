@@ -1,13 +1,9 @@
 /**
  * Keeps the DNS records alloco provisions at Cloudflare for domain claims with `dns_provision`:
  * `A`/`AAAA` records for both kinds, and the verification `TXT` record of an `http` claim.
- * Desired records come from the database; `dns_records` tracks every record alloco created. One
- * pass at a time creates what is missing, updates tracked records whose content drifted (the
- * periodic sweep reads each one at Cloudflare by id), and deletes tracked records nobody wants.
- * It only ever updates or deletes records by the ids it stored, and never touches a record it did
- * not create. A `direct` claim that does not hold its hostname yet (see `DirectClaimRows`) is left
- * as it is: nothing is written for it, nothing it already has is deleted, and `Domains` says where
- * it stands.
+ * One pass at a time creates missing records, repairs drift and deletes records nobody wants.
+ * Only this database's own requests can authorize deletion. A restored copy can share the
+ * installation marker with a newer database that has more claims.
  */
 import * as NodeNet from "node:net";
 
@@ -68,6 +64,7 @@ export interface Options {
 const WAKE_DELAY = Duration.seconds(1);
 /** Backoff before a commit-woken pass retries an unchanged record Cloudflare refused. */
 const RETRY_AFTER_MS = 60_000;
+const KEEP_UNANSWERED_MS = Duration.toMillis(Duration.days(1));
 
 const VERIFICATION_LABEL = "_alloco-verify";
 const VERIFICATION_PREFIX = "alloco-verify=";
@@ -84,10 +81,6 @@ export const verificationOf = (hostname: string, token: string) => ({
  */
 const markerOf = (installation: string, row: Ids.DnsRecordId) => `alloco ${installation} ${row}`;
 
-/**
- * Matches a Cloudflare record created for `row` by exact type, name, and ownership comment, with
- * or without the installation: records made before it was in the comment are still this node's.
- */
 const madeFor = (
   installation: string,
   found: ReadonlyArray<FoundRecord>,
@@ -97,8 +90,7 @@ const madeFor = (
     (candidate) =>
       candidate.type === row.type &&
       candidate.name === row.name &&
-      (candidate.comment === markerOf(installation, row.id) ||
-        candidate.comment === `alloco ${row.id}`),
+      candidate.comment === markerOf(installation, row.id),
   );
 
 /** `verification_token` is `NULL` exactly on a `direct` claim, which has no TXT record. */
@@ -122,6 +114,7 @@ const TrackedRow = Schema.Struct({
   integration_id: Ids.IntegrationId,
   zone_id: Schema.String,
   record_id: Schema.NullOr(Schema.String),
+  created_at: Schema.Int,
   type: RecordTypeSchema,
   name: Schema.String,
   content: Schema.String,
@@ -253,7 +246,7 @@ const load = Effect.fn("DnsRecords.load")(function* (addresses: Addresses) {
       ORDER BY d.id
     `.pipe(Rows.all(OwnerRow));
   const tracked = yield* sql`
-      SELECT id, domain_id, integration_id, zone_id, record_id, type, name, content, proxied
+      SELECT id, domain_id, integration_id, zone_id, record_id, type, name, content, proxied, created_at
       FROM dns_record ORDER BY id
     `.pipe(Rows.all(TrackedRow));
   const integrations = yield* sql`
@@ -390,7 +383,11 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
   const adopt = (row: Ids.DnsRecordId, recordId: string) =>
     commit(
       "DNS record found at Cloudflare",
-      WriteSql.use((sql) => sql`UPDATE dns_record SET record_id = ${recordId} WHERE id = ${row}`),
+      WriteSql.use((sql) =>
+        sql`UPDATE dns_record SET record_id = ${recordId} WHERE id = ${row} RETURNING id`.pipe(
+          Effect.map((rows) => rows.length === 1),
+        ),
+      ),
     );
 
   const forgetRow = (row: Ids.DnsRecordId) =>
@@ -504,6 +501,16 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       return "synced" as const;
     });
 
+    const owned = (row: TrackedRow, live: LiveRecord) =>
+      live.comment === markerOf(installation, row.id) ||
+      (row.record_id !== null && live.comment === `alloco ${row.id}`);
+
+    const read = (token: Redacted.Redacted<string>, zone: string, id: string) =>
+      cloudflare.readRecord(token, zone, id).pipe(
+        Effect.catchIf(isGone, () => Effect.succeed(null)),
+        Effect.mapError(failedWith),
+      );
+
     /** A record alloco holds by id: put it back in line with `record` when it drifted. */
     const keep = Effect.fn("DnsRecords.keep")(function* (
       token: Redacted.Redacted<string>,
@@ -512,19 +519,23 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       record: Wanted,
     ) {
       const stored = row.content === record.content && (row.proxied === 1) === record.proxied;
-      const live = verify
-        ? yield* cloudflare.readRecord(token, row.zone_id, recordId).pipe(
-            Effect.map((found) => ({ found, held: holds(found, record) })),
-            Effect.catchIf(isGone, () => Effect.succeed({ found: null, held: false })),
-            Effect.mapError(failedWith),
-          )
-        : undefined;
-      if (live === undefined ? stored : live.held) {
+      if (!verify && stored) {
+        const held = refusals.get(keyOf(record))?.refused;
+        if (held?.state === "conflict") return yield* held;
+        return "synced" as const;
+      }
+      const live = yield* read(token, row.zone_id, recordId);
+      if (live !== null && !owned(row, live))
+        return yield* RecordRefused.make({
+          state: "conflict",
+          detail: `The ownership comment on the ${row.type} record at ${row.name} changed. Restore "${markerOf(installation, row.id)}" at Cloudflare, delete the record so alloco recreates it, or manage DNS manually.`,
+        });
+      if (live?.comment === markerOf(installation, row.id) && holds(live, record)) {
         if (!stored) yield* storeRecord(row.id, recordId, record);
         return "synced" as const;
       }
       const updated =
-        live?.found === null
+        live === null
           ? false
           : yield* cloudflare
               .updateRecord(token, row.zone_id, recordId, inputOf(row.id, record))
@@ -551,7 +562,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       const found = yield* list(token, row.zone_id, row.name);
       const mine = madeFor(installation, found, row);
       if (mine !== undefined) {
-        yield* adopt(row.id, mine.id);
+        if (!(yield* adopt(row.id, mine.id))) return "skipped" as const;
         ours.add(mine.id);
         return yield* keep(token, row, mine.id, record);
       }
@@ -583,15 +594,23 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     });
 
     const retire = Effect.fn("DnsRecords.retire")(function* (row: TrackedRow) {
+      if (row.record_id === null && !verify && !wanted.some((record) => record.name === row.name))
+        return;
       const token = yield* tokenFor(row.integration_id);
-      const recordId =
-        row.record_id ??
-        (yield* Effect.map(
-          list(token, row.zone_id, row.name),
-          (found) => madeFor(installation, found, row)?.id,
-        ));
-      if (recordId !== undefined) {
-        if (row.record_id === null) yield* adopt(row.id, recordId);
+      let recordId = row.record_id;
+      if (recordId === null) {
+        const found = yield* list(token, row.zone_id, row.name);
+        const mine = madeFor(installation, found, row);
+        if (mine === undefined) {
+          const now = yield* Clock.currentTimeMillis;
+          if (now - row.created_at >= KEEP_UNANSWERED_MS) yield* forgetRow(row.id);
+          return;
+        }
+        recordId = mine.id;
+        if (!(yield* adopt(row.id, recordId))) return;
+      }
+      const live = yield* read(token, row.zone_id, recordId);
+      if (live !== null && owned(row, live)) {
         yield* cloudflare.deleteRecord(token, row.zone_id, recordId).pipe(
           Effect.catchIf(isGone, () => Effect.void),
           Effect.mapError(writeFailedWith),
