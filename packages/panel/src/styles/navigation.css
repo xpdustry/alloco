@@ -30,10 +30,10 @@
 ::view-transition-new(screen) {
   animation: screen-in 200ms var(--ease-panel) both;
 }
-:root:active-view-transition-type(forward)::view-transition-new(screen) {
+[data-shell="phone"]:active-view-transition-type(forward)::view-transition-new(screen) {
   animation-name: screen-in, screen-from-right;
 }
-:root:active-view-transition-type(back)::view-transition-new(screen) {
+[data-shell="phone"]:active-view-transition-type(back)::view-transition-new(screen) {
   animation-name: screen-in, screen-from-left;
 }
 /* On a desktop the next screen fades in over the one before, so that a heading both have stays still. */

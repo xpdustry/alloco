@@ -81,10 +81,12 @@ export const GroupHead = <
         : h.div
             .class(
               "mr-auto flex min-w-0 flex-1 flex-col",
-              (head.description ?? head.about) === undefined ? "basis-auto" : "basis-28 pr-2",
+              (head.description ?? head.about ?? head.note) === undefined
+                ? "basis-auto"
+                : "basis-28 pr-2",
             )
             .children(
-              h.div.class("flex min-h-8 min-w-0 flex-wrap items-center gap-x-3").children(
+              h.div.class("flex min-h-8 min-w-0 items-center gap-x-3").children(
                 h.h2
                   .class(
                     "flex min-w-0 items-center gap-2 font-heading text-base leading-6 font-semibold wrap-anywhere outline-none",
@@ -97,7 +99,11 @@ export const GroupHead = <
                   ),
                 head.note === undefined
                   ? null
-                  : h.div.class("text-xs text-muted-foreground").children(head.note),
+                  : h.div
+                      .class(
+                        "hidden min-w-0 flex-1 truncate text-xs text-muted-foreground @md/group:block",
+                      )
+                      .children(head.note),
               ),
               head.description === undefined
                 ? null

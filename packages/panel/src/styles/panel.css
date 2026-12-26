@@ -404,6 +404,10 @@
   width: var(--scroll-target);
   margin-block: 0.25rem var(--radius-xl);
   padding-inline-end: 3px;
+  transition: opacity 150ms;
+  @starting-style {
+    opacity: 0;
+  }
   @variant phone {
     display: none;
   }
@@ -420,11 +424,15 @@
     background: var(--scroll-hover);
   }
   @media (forced-colors: active) {
-    & > * {
-      background: CanvasText;
+    &,
+    &:hover {
+      & > * {
+        background: CanvasText;
+      }
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    &,
     & > * {
       transition: none;
     }
