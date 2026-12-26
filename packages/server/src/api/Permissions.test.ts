@@ -890,8 +890,9 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     WriteSql.use((sql) =>
       Effect.as(
         sql`
-          INSERT INTO run (id, unit_id, container_id, generation, started_at, engine_started_at)
-          VALUES (${runId}, ${unit.id}, 'c0ffee', 1, 1, '1')
+          INSERT INTO run
+            (id, unit_id, container_id, generation, started_at, engine_started_at, exited_at, cause)
+          VALUES (${runId}, ${unit.id}, 'c0ffee', 1, 1, '1', 1, 'crash')
         `,
         { result: undefined },
       ),

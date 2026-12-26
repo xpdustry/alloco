@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodeUtil from "node:util";
 
 import { FileMode } from "@alloco/contract";
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import type { EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
 import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
@@ -18,14 +19,15 @@ import {
 } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import type { HostGid, HostUid } from "@alloco/runtime/host/Ownership.ts";
-import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as GatewayClaims from "#domains/GatewayClaims.ts";
 import * as OfflineStore from "#store/OfflineStore.ts";
@@ -34,7 +36,14 @@ import * as Preflight from "#store/Preflight.ts";
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import { imageOf, type Manifest } from "./Manifest.ts";
-import { holdUpdaterLock, lacking, nodeSpec, probeReady } from "./UpdateParts.ts";
+import {
+  DEFAULT_SETTLE_SECONDS,
+  holdUpdaterLock,
+  lacking,
+  monotonicMillis,
+  nodeSpec,
+  probeReady,
+} from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 export interface InstallOptions {
@@ -170,7 +179,7 @@ const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: s
   );
   if (Option.isNone(found)) return;
   const { stage } = found.value;
-  if (!UpdateRecord.isFinal(stage)) {
+  if (!(yield* UpdateRecord.isSettled(dataDir, found.value))) {
     return yield* refuse(
       `Update stage is ${stage} in ${file}. Run \`alloco update resume\` to finish it first.`,
     );
@@ -557,7 +566,18 @@ const shownRun = (spec: Omit<SelfSpec, "image">, image: string) => [
 interface Placed {
   readonly id: ContainerId;
   readonly restarts: number;
+  readonly logOffset: number;
 }
+
+const logSize = Effect.fn("Installer.logSize")(
+  function* (file: string) {
+    const host = yield* Host;
+    const path = yield* Path.Path;
+    const info = yield* host.statPath(path.dirname(file), path.basename(file));
+    return Option.isSome(info) ? info.value.size : 0;
+  },
+  Effect.orElseSucceed(() => Number.POSITIVE_INFINITY),
+);
 
 /** Puts a container made from `spec` in the place of `old`. One of the two exists at every moment. */
 const swapNode = Effect.fn("Installer.swapNode")(function* (
@@ -596,7 +616,7 @@ const runNode = Effect.fn("Installer.runNode")(function* (
   const created =
     replaced === undefined ? yield* containers.create(spec) : yield* swapNode(run, spec, replaced);
   yield* containers.start(created);
-  const placed: Placed = { id: created, restarts: 0 };
+  const placed: Placed = { id: created, restarts: 0, logOffset: 0 };
   return placed;
 });
 
@@ -632,6 +652,7 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
       found,
     );
   }
+  const logOffset = yield* logSize(found.logPath);
   if (!found.running) {
     if (found.restartPolicy !== "always") {
       yield* step(
@@ -641,7 +662,7 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
       );
     }
     yield* step(run, `start container ${run.name}`, containers.start(found.id));
-    return run.dryRun ? undefined : { id: found.id, restarts: 0 };
+    return run.dryRun ? undefined : { id: found.id, restarts: 0, logOffset };
   }
   yield* say(`container ${run.name}: already running`);
   const isKept = found.watched && found.restartPolicy === "always";
@@ -654,7 +675,7 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
   }
   const placed: Placed | undefined = run.dryRun
     ? undefined
-    : { id: found.id, restarts: isKept ? found.restartCount : 0 };
+    : { id: found.id, restarts: isKept ? found.restartCount : 0, logOffset };
   const pinnedId = (yield* imageIdOf(pinned)).id;
   if (found.imageId !== pinnedId) {
     yield* warn(
@@ -664,7 +685,6 @@ const placeNode = Effect.fn("Installer.placeNode")(function* (
   return placed;
 });
 
-/** Verifies the placed container is still running without restarting so readiness probes cannot match another process on the port. */
 const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, placed: Placed) {
   const containers = yield* SelfContainers;
   const found = yield* containers.inspect(placed.id);
@@ -672,10 +692,41 @@ const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, plac
   if (Option.isNone(found) || found.value.name !== run.name) {
     return yield* refuse(`container ${run.name} (${placed.id}) is gone: ${logs}`);
   }
-  if (found.value.restarting || found.value.restartCount > placed.restarts) {
-    return yield* refuse(`container ${run.name} restarted: ${logs}`);
-  }
   if (!found.value.running) return yield* refuse(`container ${run.name} exited: ${logs}`);
+  return found.value;
+});
+
+const bootRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      message: Schema.Literal("boot.refused"),
+      annotations: Schema.Struct({ reason: Schema.String }),
+    }),
+  ),
+);
+
+const lastRefusal = Effect.fn("Installer.lastRefusal")(function* (
+  node: SelfContainer,
+  placed: Placed,
+) {
+  if (!node.restarting && node.restartCount <= placed.restarts) return "";
+  const file = node.logPath;
+  const host = yield* Host;
+  const path = yield* Path.Path;
+  const size = yield* logSize(file);
+  const offset = Math.max(placed.logOffset, size - 64 * 1024);
+  if (offset >= size) return "";
+  const tail = host.streamFile(path.dirname(file), path.basename(file), {
+    size,
+    grown: "cut",
+    range: { offset, length: size - offset },
+  });
+  const text = yield* Stream.mkString(Stream.decodeText(tail)).pipe(Effect.orElseSucceed(() => ""));
+  for (const line of text.split("\n").reverse()) {
+    const refusal = bootRefusal(line);
+    if (Option.isSome(refusal)) return `. Last boot refusal: ${refusal.value.annotations.reason}`;
+  }
+  return "";
 });
 
 const bootstrapCodeOf = Effect.fn("Installer.bootstrapCodeOf")(function* (run: Run) {
@@ -689,18 +740,49 @@ const bootstrapCodeOf = Effect.fn("Installer.bootstrapCodeOf")(function* (run: R
   );
 });
 
+const unready = Effect.fn("Installer.unready")(function* (
+  run: Run,
+  node: SelfContainer,
+  left: number,
+) {
+  if (node.restarting) return "the container is restarting";
+  const answer = yield* probeReady(`http://127.0.0.1:${run.port}`, Duration.millis(left));
+  if (Option.isNone(answer)) return "it did not answer";
+  if (answer.value.readyId !== undefined && answer.value.readyId !== Crypto.sha256Hex(node.id)) {
+    return `another node answered on port ${run.port}`;
+  }
+  if (!answer.value.ready) return lacking(answer.value);
+  return undefined;
+});
+
 const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed: Placed) {
-  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(HEALTH_DEADLINE);
+  const deadline = (yield* monotonicMillis) + Duration.toMillis(HEALTH_DEADLINE);
+  const settle = DEFAULT_SETTLE_SECONDS * 1000;
   let seen = "it never answered";
+  let since: { at: number; restarts: number } | undefined;
   yield* say("waiting for the node to answer ready");
   // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
   for (;;) {
-    yield* checkPlaced(run, placed);
-    const left = deadline - (yield* Clock.currentTimeMillis);
-    if (left <= 0) break;
-    const answer = yield* probeReady(`http://127.0.0.1:${run.port}`, Duration.millis(left));
-    if (Option.isSome(answer) && answer.value.ready) return yield* checkPlaced(run, placed);
-    if (Option.isSome(answer)) seen = lacking(answer.value);
+    const node = yield* checkPlaced(run, placed);
+    if (node.restarting || since?.restarts !== node.restartCount) since = undefined;
+    const now = yield* monotonicMillis;
+    if (now >= deadline && since === undefined) {
+      seen += yield* lastRefusal(node, placed);
+      break;
+    }
+    const end = since === undefined ? deadline : Math.max(deadline, since.at + settle);
+    const problem = yield* unready(run, node, Math.max(end - now, 1000));
+    if (problem !== undefined) {
+      seen = problem;
+      since = undefined;
+    } else {
+      const after = yield* checkPlaced(run, placed);
+      const at = yield* monotonicMillis;
+      seen = `it did not stay ready for ${DEFAULT_SETTLE_SECONDS}s without restarting`;
+      if (after.restarting || after.restartCount !== node.restartCount) since = undefined;
+      else if (since === undefined) since = { at, restarts: node.restartCount };
+      else if (at - since.at >= settle) return;
+    }
     yield* Effect.sleep(run.pollEvery ?? DEFAULT_POLL);
   }
   return yield* refuse(

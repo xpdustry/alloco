@@ -1,13 +1,11 @@
 /**
  * Pure in-memory supervision state for a unit between reconciler passes (crashes, backoff timers,
- * drift episodes, and buffered engine events).
+ * and drift episodes).
  *
  * Losing this state on process restart resets backoff and halt counts but never loses a run:
- * The engine and SQLite hold all authoritative state. Timestamps are monotonic ms unless specified as
- * nanoseconds.
+ * The engine and SQLite hold all authoritative state. Timestamps are monotonic ms.
  */
 import * as Arr from "effect/Array";
-import * as Str from "effect/String";
 
 export const POLICY = {
   crashWindowMs: 10 * 60_000,
@@ -23,28 +21,10 @@ export const POLICY = {
   driftMaxMs: 60_000,
 } as const;
 
-export interface Evidence {
-  readonly containerId: string;
-  readonly action: "start" | "die" | "kill" | "stop" | "oom" | "destroy";
-  /** The engine's `timeNano`. */
-  readonly at: bigint;
-  /** Exit code on `die` events; `null` otherwise. */
-  readonly exitCode: number | null;
-  /** True for `stop` or a `kill` carrying a terminating signal. */
-  readonly terminating: boolean;
-}
-
 interface RunSeen {
   readonly containerId: string;
   readonly startedAt: bigint;
   readonly at: number;
-}
-
-interface OomSamples {
-  readonly containerId: string;
-  readonly generation: number;
-  readonly baseline: number;
-  readonly latest: number;
 }
 
 export interface Memory {
@@ -58,10 +38,6 @@ export interface Memory {
   readonly retries: number;
   readonly drift: { readonly count: number; readonly lastAt: number } | null;
   readonly waitingSince: number | null;
-  readonly events: ReadonlyArray<Evidence>;
-  readonly oom: OomSamples | null;
-  /** When a pass first observed an ended run whose `die` event had not yet arrived. */
-  readonly exitSeenAt: number | null;
   /** Actor who requested bypassing dependency wait once; cleared after use. */
   readonly startAnyway: string | null;
   /**
@@ -106,9 +82,6 @@ export const EMPTY: Memory = {
   retries: 0,
   drift: null,
   waitingSince: null,
-  events: [],
-  oom: null,
-  exitSeenAt: null,
   startAnyway: null,
   manual: false,
   admitted: false,
@@ -167,67 +140,10 @@ export const slotted = (memory: Memory, now: number, withinMs: number): Memory =
 export const extended = (memory: Memory, pausedMs: number): Memory =>
   memory.readyBy === null ? memory : { ...memory, readyBy: memory.readyBy + pausedMs };
 
-/** Bounds buffered engine events per unit (covers several `kill`/`stop`/`die`/`start` bursts). */
-const EVIDENCE_KEPT = 64;
-
-/** Signals that terminate a process (excludes non-fatal signals like `USR1` and `HUP`). */
-const TERMINATING = new Set(["TERM", "KILL", "INT", "QUIT", "15", "9", "2", "3"]);
-
-/** Returns true if a `kill` signal terminates the process; unnamed signals count as terminating. */
-const isTerminatingSignal = (signal: string | undefined) =>
-  signal === undefined ||
-  signal === "" ||
-  TERMINATING.has(Str.toUpperCase(signal).replace(/^SIG/u, ""));
-
-const exitCodeOf = (attribute: string | undefined): number | null => {
-  const code = attribute === undefined || attribute === "" ? Number.NaN : Number(attribute);
-  return Number.isInteger(code) ? code : null;
-};
-
-export const evidenceOf = (event: {
-  readonly containerId: string;
-  readonly action: string;
-  readonly timeNano: bigint;
-  readonly attributes: Readonly<Record<string, string>>;
-}): Evidence | null => {
-  const action = event.action;
-  if (
-    action !== "start" &&
-    action !== "die" &&
-    action !== "kill" &&
-    action !== "stop" &&
-    action !== "oom" &&
-    action !== "destroy"
-  ) {
-    return null;
-  }
-  return {
-    containerId: event.containerId,
-    action,
-    at: event.timeNano,
-    exitCode: action === "die" ? exitCodeOf(event.attributes["exitCode"]) : null,
-    terminating:
-      action === "stop" || (action === "kill" && isTerminatingSignal(event.attributes["signal"])),
-  };
-};
-
-export const noted = (memory: Memory, evidence: Evidence): Memory => ({
+/** The run ended: drops what belonged to it. */
+export const judged = (memory: Memory): Memory => ({
   ...memory,
-  events: Arr.takeRight([...memory.events, evidence], EVIDENCE_KEPT),
-});
-
-export const judged = (memory: Memory, containerId: string, endedAt: bigint | null): Memory => ({
-  ...memory,
-  events:
-    endedAt === null
-      ? memory.events
-      : Arr.filter(
-          memory.events,
-          (event) => event.containerId !== containerId || event.at > endedAt,
-        ),
   runSeen: null,
-  exitSeenAt: null,
-  oom: null,
   slot: "none",
   readyWithinMs: null,
   readyBy: null,
@@ -236,47 +152,6 @@ export const judged = (memory: Memory, containerId: string, endedAt: bigint | nu
   probeSeq: null,
   healthy: false,
 });
-
-export const dieOf = (memory: Memory, containerId: string, startedAt: bigint) =>
-  Arr.findFirst(
-    memory.events,
-    (event) => event.containerId === containerId && event.action === "die" && event.at >= startedAt,
-  );
-
-export const sawWithin = (
-  memory: Memory,
-  containerId: string,
-  from: bigint,
-  to: bigint,
-  matches: (event: Evidence) => boolean,
-) =>
-  Arr.some(
-    memory.events,
-    (event) =>
-      event.containerId === containerId && event.at >= from && event.at <= to && matches(event),
-  );
-
-export const oomSampled = (
-  memory: Memory,
-  sample: { readonly containerId: string; readonly generation: number; readonly oomKill: number },
-): Memory => {
-  const same =
-    memory.oom !== null &&
-    memory.oom.containerId === sample.containerId &&
-    memory.oom.generation === sample.generation;
-  return {
-    ...memory,
-    oom: same
-      ? { ...memory.oom, latest: Math.max(memory.oom.latest, sample.oomKill) }
-      : { ...sample, baseline: sample.oomKill, latest: sample.oomKill },
-  };
-};
-
-export const oomCounted = (memory: Memory, containerId: string, generation: number) =>
-  memory.oom !== null &&
-  memory.oom.containerId === containerId &&
-  memory.oom.generation === generation &&
-  memory.oom.latest > memory.oom.baseline;
 
 const isRun = (seen: RunSeen | null, containerId: string, startedAt: bigint) =>
   seen !== null && seen.containerId === containerId && seen.startedAt === startedAt;

@@ -5,11 +5,13 @@ import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import type { ImageId, SelfContainer, SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -18,6 +20,8 @@ import { type LaunchSettings, LaunchSettingsJson, type Role, ticketOf } from "./
 class UpdateStepFailed extends Schema.TaggedError<UpdateStepFailed>()("UpdateStepFailed", {
   step: Schema.String,
   detail: Schema.String,
+  /** Nothing is known to have failed: the update stays where it is, for `alloco update resume`. */
+  undecided: Schema.Boolean.pipe(Schema.optionalKey),
 }) {
   override get message() {
     return `${this.step}: ${this.detail}`;
@@ -44,16 +48,24 @@ export const failedAs =
 export const refuse = (step: string, detail: string) =>
   Effect.fail(UpdateStepFailed.make({ step, detail }));
 
-export const OLD_NAME = "alloco-old";
-/** Stopped failed candidate retained for log inspection until the next update begins. */
-export const FAILED_NAME = "alloco-failed";
+export const undecided = (step: string, detail: string) =>
+  Effect.fail(UpdateStepFailed.make({ step, detail, undecided: true }));
+
+/** The output of the release that failed in an update, beside the nodes' logs: its container is gone. */
+export const failedLogOf = ({ logDir }: LaunchSettings, updateId: string) =>
+  `${logDir}/alloco-failed-${encodeURIComponent(updateId)}.log`;
 /** Container label carrying the update ticket so reruns identify updater-owned containers. */
 export const UPDATE_LABEL = "alloco.update";
 export const DATABASE = "alloco.db";
 export const LAUNCH_FILE = "launch.json";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+export const DEFAULT_SETTLE_SECONDS = 15;
+/** Uses the monotonic clock so wall-clock jumps mid-update cannot shift deadlines. */
+export const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) =>
+  Number(nanos / 1_000_000n),
+);
 const PROBE_TIMEOUT = Duration.seconds(5);
-const STOPPED_POLLS = 60;
+const REMOVE_TRIES = 10;
 
 export interface Timing {
   readonly pollEvery: Duration.Duration;
@@ -67,28 +79,22 @@ export const holdUpdaterLock = (dataDir: string) =>
 export const baseUrlOf = (settings: LaunchSettings) =>
   `http://127.0.0.1:${settings.env["ALLOCO_PORT"] ?? "4180"}`;
 
-const awaitStopped = Effect.fn("UpdateParts.awaitStopped")(function* (
+/**
+ * Ends the container for good. containerd may be starting it again from labels it read earlier, and
+ * then writes those back, which undoes a stop or a rename. Nothing brings back an ID.
+ */
+export const removeContainer = Effect.fn("UpdateParts.removeContainer")(function* (
   id: ContainerId,
   timing: Timing,
+  options: { readonly keepLog?: boolean } = {},
 ) {
   const containers = yield* SelfContainers;
-  for (let poll = 0; poll < STOPPED_POLLS; poll++) {
-    const found = yield* containers.inspect(id);
-    if (Option.isNone(found) || !found.value.running) return;
-    yield* Effect.sleep(timing.pollEvery);
-  }
-  return yield* refuse("stop", `container ${id} still runs after it was stopped`);
-});
-
-/** Stops the container for good: nothing restarts it, not even a reboot. */
-export const parkContainer = Effect.fn("UpdateParts.parkContainer")(function* (
-  container: SelfContainer,
-  timing: Timing,
-) {
-  const containers = yield* SelfContainers;
-  yield* containers.setRestartPolicy(container.id, "no");
-  yield* containers.stop(container.id, { timeoutSeconds: timing.stopTimeoutSeconds });
-  yield* awaitStopped(container.id, timing);
+  yield* containers.stop(id, { timeoutSeconds: timing.stopTimeoutSeconds }).pipe(
+    Effect.andThen(containers.remove(id, options)),
+    Effect.catchTags({ EngineNotFound: () => Effect.void }),
+    // One that started in between cannot be removed: it is stopped again first.
+    Bounded.retry({ times: REMOVE_TRIES, schedule: Schedule.spaced(timing.pollEvery) }),
+  );
 });
 
 export const copyDurably = Effect.fn("UpdateParts.copyDurably")(function* (
@@ -156,6 +162,7 @@ const ReadyBody = Schema.Struct({
 
 export interface ReadyAnswer extends Schema.Schema.Type<typeof ReadyBody> {
   readonly ready: boolean;
+  readonly readyId?: string | undefined;
 }
 
 export const lacking = (answer: ReadyAnswer) =>
@@ -183,7 +190,11 @@ export const probeReady = Effect.fn("UpdateParts.probeReady")(function* (
       response.status === 200 || response.status === 503
         ? response.pipe(
             HttpClientResponse.schemaBodyJson(ReadyBody),
-            Effect.map((body): ReadyAnswer => ({ ...body, ready: response.status === 200 })),
+            Effect.map((body): ReadyAnswer => ({
+              ...body,
+              ready: response.status === 200,
+              readyId: response.headers["x-alloco-ready"],
+            })),
             Effect.asSome,
           )
         : Effect.succeedNone,

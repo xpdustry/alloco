@@ -83,7 +83,6 @@ const VERBS = {
   "unit.start": ["runs", "starting"],
   "unit.start.now": ["runs", "starting"],
   "unit.stop": ["runs", "stopping"],
-  "unit.stopped.outside": ["runs", "stopped"],
   "unit.stopped.diskLimit": ["runs", "stopped"],
   "unit.deploy": ["deploys", "deployed"],
 } as const satisfies Partial<

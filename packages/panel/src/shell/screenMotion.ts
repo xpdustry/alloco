@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { Mount } from "effect/ui";
 
+import { keepInView } from "../browser/reveal.ts";
 import { Navigation, Place } from "../navigation/Navigation.ts";
 import { pathOf, searchOf } from "../navigation/routes.ts";
 import { isElsewhere, isHeld, screenIn, tabIn } from "../navigation/screenMove.ts";
@@ -50,6 +51,8 @@ const SCREEN = "[data-screen]";
 /** Without tabs to go on with, the whole screen. */
 const SECTION = `${SCREEN}:not(:has([data-section-nav])), [data-page-content]`;
 
+const sectionOf = ({ search }: Place) => new URLSearchParams(search).get("section");
+
 export const attach = (
   view: HTMLElement,
   { onLeave, onMove, setArriving, location }: (typeof Navigation)["Service"],
@@ -87,11 +90,17 @@ export const attach = (
     shown = to;
     free();
     setArriving(isElsewhere(to, headed()));
-    if (from === undefined || !isElsewhere(from, to)) return;
-    if (from.path !== to.path || tabIn(from) !== tabIn(to)) {
+    const kept = to.kind === "pop" ? scrolled.get(to.entry) : undefined;
+    if (from !== undefined && (from.path !== to.path || tabIn(from) !== tabIn(to))) {
       stopScroll();
-      stopScroll = restoreScroll(view, to.kind === "pop" ? (scrolled.get(to.entry) ?? 0) : 0);
+      stopScroll = restoreScroll(view, kept ?? 0);
     }
+    const section = sectionOf(to);
+    if (section !== null && kept === undefined) {
+      stopScroll();
+      stopScroll = keepInView(view, section);
+    }
+    if (from === undefined || !isElsewhere(from, to)) return;
     if (screenIn(from) !== screenIn(to)) {
       stopFocus();
       stopFocus = focusHeading(view, focused);

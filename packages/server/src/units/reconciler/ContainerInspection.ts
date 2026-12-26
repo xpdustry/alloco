@@ -30,6 +30,7 @@ const seenOf = (found: ContainerInspect): Decisions.ObservedContainer => ({
   finishedAt: found.state.running ? null : EngineTime.nanos(found.state.finishedAt),
   exitCode: found.state.running ? null : found.state.exitCode,
   oomKilled: found.state.oomKilled,
+  rebooted: found.state.rebooted,
   health: found.state.health,
 });
 

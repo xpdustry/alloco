@@ -1,4 +1,3 @@
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Str from "effect/String";
@@ -18,7 +17,7 @@ export const bootId = (fs: FileSystem.FileSystem) =>
     }),
   );
 
-/** The host's own CPUs, memory and boot time: `/proc` shows them inside a container as well. */
+/** The host's own CPUs and memory: `/proc` shows them inside a container as well. */
 export const read = Effect.fn("HostFacts.read")(function* (fs: FileSystem.FileSystem) {
   const [stat, meminfo] = yield* Effect.all(
     [fs.readFileString("/proc/stat"), fs.readFileString("/proc/meminfo")],
@@ -26,17 +25,15 @@ export const read = Effect.fn("HostFacts.read")(function* (fs: FileSystem.FileSy
   ).pipe(
     Effect.mapError((error) => EngineError.make({ operation: "info", detail: error.message })),
   );
-  const bootedAt = numberAfter(stat, /^btime (\d+)$/mu);
   const memory = numberAfter(meminfo, /^MemTotal:\s+(\d+) kB$/mu);
-  if (bootedAt === undefined || memory === undefined) {
+  if (memory === undefined) {
     return yield* EngineError.make({
       operation: "info",
-      detail: "/proc/stat or /proc/meminfo is not readable.",
+      detail: "/proc/meminfo is not readable.",
     });
   }
   return {
     ncpu: stat.match(/^cpu\d+ /gmu)?.length ?? 1,
     memTotalBytes: memory * 1024,
-    bootedAt: DateTime.formatIso(DateTime.makeUnsafe(bootedAt * 1000)),
   };
 });

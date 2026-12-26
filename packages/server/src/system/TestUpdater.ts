@@ -5,13 +5,20 @@
  */
 import { FileMode } from "@alloco/contract";
 import { silent } from "@alloco/core/observability/Logger.ts";
+import {
+  EngineConflict,
+  type EngineFailure,
+  EngineOffline,
+} from "@alloco/runtime/engine/EngineErrors.ts";
 import * as FakeSelfContainers from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { ImageId, type SelfContainer } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
+import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
 import { assert } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -21,8 +28,10 @@ import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
@@ -30,7 +39,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as BootGuard from "./BootGuard.ts";
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
-import { FAILED_NAME, OLD_NAME, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
+import { failedLogOf, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -52,7 +61,6 @@ const SETTINGS = {
   name: "alloco",
   env: { ALLOCO_DATA_DIR: "/data", ALLOCO_PORT: "4180" },
   mounts: [{ source: "/data", target: "/data", readOnly: false }],
-  logDir: "/logs",
 } as const;
 
 interface Answered {
@@ -60,7 +68,31 @@ interface Answered {
   readonly pending: ReadonlySet<unknown>;
 }
 
+/**
+ * containerd starting a container again from labels it read before the updater stopped it: at any
+ * call of the updater, or of the one that resumes the update. A removed one can still have a start
+ * under way.
+ */
+interface LateStart {
+  readonly who: "candidate" | "old";
+  readonly atCall: number;
+  /** It writes back the labels from before this many of the updater's last calls to the engine. */
+  readonly undoes: number;
+  /** It does so again each time this many calls have passed, while the container exists. */
+  readonly every?: number;
+}
+
+/** Calls of the updater for which a boot that `BootGuard` refuses holds the store. */
+const REFUSED_BOOT_CALLS = 5;
+
 interface Script {
+  /** containerd does not answer this many inspections, from a call on. */
+  blind: { readonly atCall: number; looks: number } | undefined;
+  /** The Nth call, if it writes `update.json`, replaces it and then fails to sync the disk. */
+  unsyncedAtCall: number | undefined;
+  /** The candidate exits for good as it gives its Nth answer. */
+  exitsAfter: number | undefined;
+  lateStart: LateStart | undefined;
   newNode: "ready" | "other-build" | "no-engine" | "down";
   crashLoop: boolean;
   oldDown: boolean;
@@ -78,13 +110,28 @@ interface Script {
   dieAfterRecording: ((record: UpdateRecord.UpdateRecord) => boolean) | undefined;
 }
 
+/** What `takesChange` leaves in the database. */
+export const USERS_CHANGE = "a change of a user";
+
 interface Shape {
   readonly dataDir: string;
+  /** Where the output of a candidate that failed is kept. */
+  readonly failedLog: (updateId: string) => string;
   readonly script: Script;
+  /** Takes back a record that was not synced, as losing power does. */
+  readonly powerCut: Effect.Effect<void>;
+  /** Someone changes something, if the node takes changes now. Whether it did. */
+  readonly takesChange: Effect.Effect<boolean>;
   readonly answered: Queue.Queue<Answered>;
   /** Records the on-disk update stage each time `store.lock` is released. */
   readonly lockReleases: () => ReadonlyArray<string>;
   readonly calls: () => number;
+  /** Each stage that `update.json` had. */
+  readonly recorded: () => ReadonlyArray<UpdateRecord.Stage>;
+  /** The calls that change something: a run killed at another is as if killed at the next of these. */
+  readonly changes: () => ReadonlyArray<number>;
+  /** The recorded stage each time `BootGuard` let a candidate that started late use the store. */
+  readonly lateBoots: () => ReadonlyArray<string>;
 }
 
 export class UpdateWorld extends Context.Service<UpdateWorld, Shape>()(
@@ -138,6 +185,7 @@ export const template = Effect.gen(function* () {
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const STORE_FILES = ["alloco.db", "master.key"];
 const OLD_ID = "old-1";
+export const candidateSays = (updateId: string) => `the candidate of ${updateId} cannot start`;
 
 const make = Effect.fn("TestUpdater.make")(function* (
   answered: Queue.Queue<Answered>,
@@ -160,7 +208,9 @@ const make = Effect.fn("TestUpdater.make")(function* (
     );
   }
   const env = { ...SETTINGS.env, ALLOCO_DATA_DIR: dataDir };
-  const settings = yield* encodeSettings({ ...SETTINGS, env });
+  const logDir = `${root}/logs`;
+  yield* fs.makeDirectory(logDir);
+  const settings = yield* encodeSettings({ ...SETTINGS, env, logDir });
   yield* fs.writeFileString(`${dataDir}/launch.json`, settings);
   const control = yield* FakeSelfContainers.FakeSelfContainersControl;
   const containers = yield* SelfContainers;
@@ -175,10 +225,15 @@ const make = Effect.fn("TestUpdater.make")(function* (
     restartPolicy: "always",
     labels: {},
     env: { ...env, ALLOCO_IMAGE_DIGEST: OLD_DIGEST },
+    logPath: `${logDir}/${OLD_ID}.log`,
   });
   control.addImage(TARGET.image, { id: IMAGE_ID, repoDigests: [TARGET.image] });
   control.addImageFile(IMAGE_ID, "/usr/local/bin/alloco", `${root}/shipped`);
   const script: Script = {
+    blind: undefined,
+    unsyncedAtCall: undefined,
+    exitsAfter: undefined,
+    lateStart: undefined,
     newNode: "ready",
     oldDown: false,
     oldReadyPath: "/v1/readyz",
@@ -192,14 +247,39 @@ const make = Effect.fn("TestUpdater.make")(function* (
     dieAfterRecording: undefined,
   };
   let calls = 0;
+  const changes: Array<number> = [];
+  let late: Effect.Effect<void> = Effect.void;
   const tick = (what: string) =>
     Effect.suspend(() => {
       calls += 1;
-      return calls === script.dieAtCall
-        ? Effect.die(`crashed at call ${calls}: ${what}`)
-        : Effect.void;
+      if (!/^(?:GET|read|engine (?:inspect|list))/u.test(what)) changes.push(calls);
+      return Effect.andThen(
+        late,
+        calls === script.dieAtCall ? Effect.die(`crashed at call ${calls}: ${what}`) : Effect.void,
+      );
     });
-  control.onCall((operation) => tick(`engine ${operation}`));
+  const before: Array<ReturnType<typeof control.all>> = [];
+  control.onCall((operation) =>
+    Effect.flatMap(tick(`engine ${operation}`), (): Effect.Effect<void, EngineFailure> => {
+      before.push(control.all());
+      const { blind } = script;
+      if (operation === "inspect" && blind !== undefined) {
+        if (calls < blind.atCall || blind.looks === 0) return Effect.void;
+        blind.looks -= 1;
+        return Effect.andThen(
+          sleepsNext(operation),
+          EngineOffline.make({ operation, cause: "the model" }),
+        );
+      }
+      if (operation !== "remove" || (!runsLate() && !script.oldSurvivesStop)) {
+        return Effect.void;
+      }
+      return Effect.andThen(
+        sleepsNext(operation),
+        EngineConflict.make({ operation, detail: "its task still runs" }),
+      );
+    }),
+  );
   const isCandidate = (labels: Readonly<Record<string, string>>) => {
     const ticket = labels[UPDATE_LABEL];
     return ticket !== undefined && !ticket.endsWith(".previous");
@@ -212,13 +292,17 @@ const make = Effect.fn("TestUpdater.make")(function* (
     }
     if (!isCandidate(container.labels) || started.has(container.id)) return Effect.void;
     started.add(container.id);
+    const says = Effect.orDie(
+      fs.writeFileString(container.logPath, candidateSays(container.labels[UPDATE_LABEL] ?? "")),
+    );
     if (script.crashLoop) {
       const { id, restartCount: _count, restarting: _restarting, ...rest } = container;
       control.seed({ ...rest, id, restartCount: 2, restarting: true });
     }
     return !script.writesOnBoot
-      ? Effect.void
+      ? says
       : Effect.gen(function* () {
+          yield* says;
           yield* fs.writeFile(`${dataDir}/alloco.db`, new TextEncoder().encode("migrated"), {
             flag: "a",
           });
@@ -243,17 +327,105 @@ const make = Effect.fn("TestUpdater.make")(function* (
     );
   };
 
+  /** The container that started late: it boots, then holds the store or waits for its next start. */
+  let booted: { readonly id: string; readonly scope: Scope.Closeable; left: number } | undefined;
+  const lateBoots: Array<string> = [];
+  const platform = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const isThere = (id: string) => control.all().some((container) => container.id === id);
+  const runsLate = () => booted !== undefined && isThere(booted.id);
+  const holdsStore = () => booted !== undefined && booted.left > 0;
+  const boot = Effect.fn("TestUpdater.boot")(function* (container: SelfContainer) {
+    const scope = yield* Scope.make();
+    booted = { id: container.id, scope, left: REFUSED_BOOT_CALLS };
+    if (isThere(container.id)) {
+      control.seed({ ...container, running: true, restarting: false });
+      yield* Effect.orDie(fs.writeFileString(container.logPath, "refused", { flag: "a" }));
+    }
+    const guard = BootGuard.layer({ dataDir, updateId: container.env["ALLOCO_UPDATE_ID"] });
+    const exit = yield* Layer.buildWithScope(guard, scope).pipe(
+      Effect.provideService(Host, host),
+      Effect.provideContext(platform),
+      Effect.exit,
+    );
+    if (Exit.isFailure(exit)) {
+      // The guard let go of the lock as it refused: held again until the process would have ended.
+      const locked = yield* host
+        .acquireStoreLock(`${dataDir}/store.lock`)
+        .pipe(Scope.provide(scope), Effect.isSuccess);
+      if (!locked) booted.left = 1;
+      return;
+    }
+    booted.left = Number.POSITIVE_INFINITY;
+    if (!isCandidate(container.labels)) return;
+    lateBoots.push((yield* onDisk)?.stage ?? "none");
+    yield* fs
+      .writeFile(`${dataDir}/alloco.db`, new TextEncoder().encode("late"), { flag: "a" })
+      .pipe(Effect.orDie);
+  });
+  const ended = Effect.suspend(() => {
+    if (booted === undefined) return Effect.void;
+    const { id, scope } = booted;
+    booted = undefined;
+    const container = control.all().find((each) => each.id === id);
+    if (container?.running === true) {
+      control.seed({ ...container, running: container.watched, restarting: container.watched });
+    }
+    return Scope.close(scope, Exit.void);
+  });
+  yield* Effect.addFinalizer(() => ended);
+  late = Effect.suspend(() => {
+    const at = script.lateStart;
+    if (at === undefined) return Effect.void;
+    if (holdsStore() && booted !== undefined) {
+      booted.left -= 1;
+      return booted.left === 0 ? ended : Effect.void;
+    }
+    const isLate = ({ id, labels }: SelfContainer) =>
+      at.who === "old" ? id === OLD_ID : isCandidate(labels);
+    const seen = before.map((containers) => containers.find(isLate));
+    const target = control.all().find(isLate);
+    const isDue =
+      calls === at.atCall ||
+      (at.every !== undefined && calls > at.atCall && (calls - at.atCall) % at.every === 0);
+    if (target === undefined) {
+      const gone = seen.findLast((container) => container !== undefined);
+      return gone !== undefined && calls === at.atCall ? boot(gone) : Effect.void;
+    }
+    const wasWatched = target.id === OLD_ID || started.has(target.id);
+    if (!wasWatched || (target.running && !target.restarting)) return Effect.void;
+    // Once its labels say so again, containerd keeps starting it, until it is stopped again.
+    const again = target.watched && calls % (2 * REFUSED_BOOT_CALLS) === 0;
+    if (!isDue && !(again && calls > at.atCall)) return Effect.void;
+    const stale =
+      isDue && at.undoes > 0
+        ? (seen.at(-at.undoes) ?? seen.find((container) => container !== undefined))
+        : undefined;
+    const { name, restartPolicy, watched } = stale ?? target;
+    const restartCount = target.restartCount + 1;
+    return boot({ ...target, name, restartPolicy, watched, restartCount });
+  });
+
   let candidateAnswers = 0;
   const answer = (request: Incoming) =>
     Effect.map(onDisk, (record) => {
-      const node = control.all().find((container) => container.running);
+      const node = control
+        .all()
+        .find(
+          ({ running, env: { ALLOCO_UPDATE_ID: ticket } }) =>
+            running && BootGuard.refusal(record, ticket) === undefined,
+        );
       if (node === undefined) return unavailable(request);
-      if (BootGuard.refusal(record, node.env["ALLOCO_UPDATE_ID"]) !== undefined) {
+      if (holdsStore() && booted?.id !== node.id) {
+        // It found the store locked and exited: containerd starts it again.
+        control.seed({ ...node, restartCount: node.restartCount + 1 });
         return unavailable(request);
       }
       if (!isCandidate(node.labels)) return asPrevious(request, node);
       const digest = node.env["ALLOCO_IMAGE_DIGEST"] ?? TARGET.version;
       candidateAnswers += 1;
+      if (candidateAnswers === script.exitsAfter) {
+        control.seed({ ...node, running: false, watched: false });
+      }
       if (script.flipAfter !== undefined && candidateAnswers > script.flipAfter) {
         return notReady(request, TARGET.version, digest);
       }
@@ -269,30 +441,52 @@ const make = Effect.fn("TestUpdater.make")(function* (
       }
     });
 
+  /** Tells `driver` that the updater goes on to sleep. */
+  const sleepsNext = (url: string) =>
+    TestClock.testClockWith((clock) =>
+      Queue.offer(answered, {
+        url,
+        pending: new Set(clock.stateUnsafe().sleeps.map(([, latch]) => latch)),
+      }),
+    );
+
   const client = HttpClient.make((request) =>
     Effect.andThen(tick(`${request.method} ${request.url}`), () =>
       Effect.andThen(
         // Yield so the probe's timeout registers on TestClock before snapshotting pending sleeps.
-        Effect.andThen(
-          Effect.yieldNow,
-          TestClock.testClockWith((clock) =>
-            Queue.offer(answered, {
-              url: request.url,
-              pending: new Set(clock.stateUnsafe().sleeps.map(([, latch]) => latch)),
-            }),
-          ),
-        ),
+        Effect.andThen(Effect.yieldNow, sleepsNext(request.url)),
         answer(request),
       ),
     ),
   );
 
+  const recorded: Array<UpdateRecord.Stage> = [];
   const releases: Array<string> = [];
   const stageOnDisk = UpdateRecord.read(dataDir).pipe(
     Effect.map(Option.match({ onNone: () => "none", onSome: (record) => record.stage })),
     Effect.provideService(Host, host),
     Effect.orDie,
   );
+  const recordFile = `${dataDir}/update.json`;
+  const contentNow = Effect.orDie(
+    Effect.flatMap(fs.exists(recordFile), (isThere) =>
+      isThere ? Effect.asSome(fs.readFile(recordFile)) : Effect.succeedNone,
+    ),
+  );
+  /**
+   * `update.json` as a power cut leaves it. As on Linux, a write whose fsync failed stays lost,
+   * though later ones of the same directory succeed: only writing the file again puts it there.
+   */
+  let synced = yield* contentNow;
+  const keepsRecord = Effect.map(contentNow, (content) => {
+    synced = content;
+  });
+  const powerCut = Effect.suspend(() =>
+    Option.match(synced, {
+      onNone: () => fs.remove(recordFile, { force: true }),
+      onSome: (content) => fs.writeFile(recordFile, content),
+    }),
+  ).pipe(Effect.orDie);
   const crashingHost = Host.of({
     ...host,
     acquireStoreLock: (path) =>
@@ -300,7 +494,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
         tick(`lock ${path}`),
         path.endsWith("/store.lock")
           ? Effect.andThen(
-              host.acquireStoreLock(path),
+              Effect.tapError(host.acquireStoreLock(path), () => sleepsNext(path)),
               Effect.addFinalizer(() =>
                 Effect.map(stageOnDisk, (stage) => {
                   releases.push(stage);
@@ -316,19 +510,28 @@ const make = Effect.fn("TestUpdater.make")(function* (
     writeFileAt: (root, relPath, content, options) =>
       Effect.andThen(
         tick(`write ${relPath}`),
-        host
-          .writeFileAt(root, relPath, content, options)
-          .pipe(
-            Effect.tap(() =>
-              relPath === "update.json" && script.dieAfterRecording !== undefined
-                ? Effect.flatMap(onDisk, (record) =>
-                    record !== undefined && script.dieAfterRecording?.(record) === true
-                      ? Effect.die(`crashed once ${record.stage} was recorded`)
-                      : Effect.void,
-                  )
-                : Effect.void,
-            ),
+        host.writeFileAt(root, relPath, content, options).pipe(
+          Effect.tap(() => {
+            const at = calls;
+            return relPath !== "update.json"
+              ? Effect.void
+              : Effect.flatMap(onDisk, (record) => {
+                  if (record !== undefined) recorded.push(record.stage);
+                  return at === script.unsyncedAtCall
+                    ? HostFsError.make({ operation: "write", path: relPath, detail: "EIO" })
+                    : keepsRecord;
+                });
+          }),
+          Effect.tap(() =>
+            relPath === "update.json" && script.dieAfterRecording !== undefined
+              ? Effect.flatMap(onDisk, (record) =>
+                  record !== undefined && script.dieAfterRecording?.(record) === true
+                    ? Effect.die(`crashed once ${record.stage} was recorded`)
+                    : Effect.void,
+                )
+              : Effect.void,
           ),
+        ),
       ),
     writeStreamToFile: (root, relPath, content, options) =>
       Effect.andThen(
@@ -337,23 +540,36 @@ const make = Effect.fn("TestUpdater.make")(function* (
       ),
   });
 
+  const takesChange = Effect.gen(function* () {
+    if (yield* UpdateRecord.unsettled(dataDir)) return false;
+    yield* fs.writeFile(`${dataDir}/alloco.db`, new TextEncoder().encode(USERS_CHANGE), {
+      flag: "a",
+    });
+    return true;
+  }).pipe(Effect.provideService(Host, crashingHost), Effect.orDie);
+
   return {
     world: UpdateWorld.of({
       dataDir,
+      failedLog: (updateId) => failedLogOf({ ...SETTINGS, logDir }, updateId),
       script,
+      powerCut,
+      takesChange,
       answered,
       lockReleases: () => [...releases],
       calls: () => calls,
+      recorded: () => [...recorded],
+      changes: () => [...changes],
+      lateBoots: () => [...lateBoots],
     }),
     client,
     host: crashingHost,
     containers: SelfContainers.of({
       ...containers,
-      inspect: (id) =>
-        Effect.map(containers.inspect(id), (found) =>
-          script.oldSurvivesStop && id === OLD_ID
-            ? Option.map(found, (container) => ({ ...container, running: true }))
-            : found,
+      stop: (id, options) =>
+        Effect.andThen(
+          containers.stop(id, options),
+          Effect.suspend(() => (booted?.id === id ? ended : Effect.void)),
         ),
     }),
   };
@@ -411,6 +627,8 @@ export const driver = Effect.map(
   ({ answered }) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
+        // A run may end without the sleep it announced, which is not the next run's.
+        yield* Queue.clear(answered);
         const fiber = yield* Effect.forkChild(effect);
         for (;;) {
           const next = yield* Effect.raceFirst(
@@ -516,7 +734,6 @@ export const swapped = Effect.gen(function* () {
   assert.strictEqual(node?.env["ALLOCO_UPDATE_ID"], UPDATE_ID);
   // Its archive workers run from its own image, never the old node's.
   assert.strictEqual(node?.env["ALLOCO_IMAGE"], IMAGE_ID);
-  assert.isUndefined(containers.byName(OLD_NAME));
   assert.lengthOf(containers.all(), 1);
   // Nothing rolls a `done` update back: its database copy is gone, the settings copy kept.
   const { dataDir } = yield* UpdateWorld;
@@ -543,10 +760,7 @@ export const restored = Effect.fn("restored")(function* (record: UpdateRecord.Up
   assert.strictEqual(node?.env["ALLOCO_UPDATE_ID"], PREVIOUS);
   assert.strictEqual(node?.env["ALLOCO_IMAGE_DIGEST"], "sha256:old");
   assert.deepStrictEqual(node?.mounts, SETTINGS.mounts);
-  // A candidate that was made stays stopped for its log, and no engine will start it again.
-  const failed = containers.byName(FAILED_NAME);
-  if (failed !== undefined) assert.deepInclude(failed, { running: false, restartPolicy: "no" });
-  assert.lengthOf(containers.all(), failed === undefined ? 1 : 2);
+  assert.lengthOf(containers.all(), 1);
   yield* hostRuns(OLD_VERSION);
   // Without a copy, nothing but the old node ever wrote the store: it stays as that node left it.
   if (record.backup === null) return;
@@ -562,3 +776,42 @@ export const restored = Effect.fn("restored")(function* (record: UpdateRecord.Up
   );
   assert.deepStrictEqual(sidecars, [false, false]);
 });
+
+interface GoesWrong {
+  readonly lateStart?: LateStart | undefined;
+  readonly dieAtCall?: number | undefined;
+}
+
+/** An update that rolls back, though the updater may be killed on the way: the calls it made. */
+export const rollsBack = Effect.fn("rollsBack")(
+  function* ({ lateStart, dieAtCall }: GoesWrong) {
+    const change = { deadlineSeconds: 15, settleSeconds: 1 };
+    const node = yield* UpdateWorld;
+    node.script.newNode = "down";
+    node.script.crashLoop = true;
+    node.script.lateStart = lateStart;
+    if (dieAtCall !== undefined) {
+      node.script.dieAtCall = dieAtCall;
+      yield* crashes(runOnce(change));
+    }
+    const record = yield* finishes(runOnce(change), "rolled_back");
+    const made = { calls: node.calls(), changes: node.changes() };
+    assert.isTrue(
+      node.lateBoots().every((stage) => stage === "running"),
+      "the candidate never uses the store once its update rolls back",
+    );
+    yield* restored(record);
+    const fs = yield* FileSystem.FileSystem;
+    const log = yield* fs.readFileString(node.failedLog(UPDATE_ID));
+    assert.include(log, candidateSays(UPDATE_ID));
+    yield* finishes(runOnce({ target: undefined }), "rolled_back");
+    yield* restored(record);
+    return made;
+  },
+  (body, { lateStart: late, dieAtCall }) =>
+    Effect.catchCause(body, (cause) =>
+      Effect.die(
+        `${late?.who ?? "nothing"} starts at call ${late?.atCall}, killed at ${dieAtCall}: ${Cause.pretty(cause)}`,
+      ),
+    ),
+);

@@ -91,7 +91,7 @@ const Restarted = Schema.Struct({
     "not_asked",
   ]).annotate({
     description:
-      "`ready`: running and ready again; `not_ready`: its readiness check has not passed yet; `did_not_start`: at rest after the restart; `unknown`: asked for, but not read back within `waitMs`; `refused`: the node refused it, the edit stays saved; `not_asked`: `waitMs` ran out first.",
+      "`ready`: running and ready again; `not_ready`: its readiness check has not passed yet; `did_not_start`: at rest after the restart; `unknown`: asked for, but how it ends is not known; `refused`: the node refused it, the edit stays saved; `not_asked`: `waitMs` ran out first.",
   }),
   observedState: Schema.NullOr(Events.UnitState).annotate({
     description: "As read after the restart; null when it was not read since.",
@@ -108,6 +108,10 @@ const Refused = Schema.Struct({
   status: Schema.Int,
   title: Schema.String,
   hint: Schema.String,
+  outcome: Schema.optionalKey(Schema.Literal("unknown")).annotate({
+    description:
+      "Set when the answer was lost, so the change may have been made. Read the current state before you send it again.",
+  }),
   missing: Schema.optionalKey(Schema.Array(Access.MissingRight)),
   extendUrl: Schema.optionalKey(Schema.String),
   problem: Schema.Record(Schema.String, Schema.Unknown),
@@ -269,7 +273,9 @@ const hintOf = (status: number, problem: Readonly<Record<string, unknown>>) => {
   if (status === 403 && problem["detail"] === RECIPES_ONLY) return RECIPES_ONLY_HINT;
   return (
     HINTS[status] ??
-    (status >= 500 ? "Node error: retry shortly." : "Request rejected by the node.")
+    (status >= 500
+      ? "Node error: read the current state before you send a change again."
+      : "Request rejected by the node.")
   );
 };
 
@@ -345,6 +351,16 @@ const refusalOf = Effect.fn("Handlers.refusalOf")(function* (error: unknown) {
     }
     case "status":
       return refused(refusal.status, `HTTP ${refusal.status}`, {});
+    case "unanswered": {
+      const lost: Refused = {
+        status: 504,
+        title: "The node did not answer, so the change may have been made.",
+        hint: "Read the current state before you send it again.",
+        outcome: "unknown",
+        problem: { detail: refusal.message.slice(0, DETAIL_CHARS) },
+      };
+      return lost;
+    }
     case "unreachable":
     case "unreadable":
       // A decode failure's message quotes the response it could not read, at any length.
@@ -639,7 +655,7 @@ const adviceOn = (restart: Restart, refusal?: Refused) => {
     case "did_not_start":
       return `${who} did not come back: it is ${restart.observedState ?? "unknown"}${restart.cause === null ? "" : ` (${restart.cause})`}. Read why with alloco_run_logs.`;
     case "unknown":
-      return `The restart of ${who} was asked for and goes on; how it ends is not known yet: check it with alloco_unit_get.`;
+      return `The restart of ${who} was asked for, but how it ends is not known: check it with alloco_unit_get before you ask for another.`;
     case "refused":
       return `The edit is saved, but restarting ${who} was refused: ${refusal?.title ?? ""} ${refusal?.hint ?? ""} Once allowed, restart it with alloco_unit_power, action restart; do not send the edit again.`;
     case "not_asked":
@@ -676,6 +692,7 @@ const restartOne = Effect.fnUntraced(function* (
   if (Option.isNone(asked)) return { restart: unread };
   if (Result.isFailure(asked.value)) {
     const refusal = asked.value.failure;
+    if (refusal.outcome === "unknown") return { restart: unread };
     const restart: Restart = {
       ...unread,
       restart: "refused",

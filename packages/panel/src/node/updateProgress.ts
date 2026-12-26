@@ -58,50 +58,27 @@ export const progressOf = (
   const ours = record?.updateId === followed.updateId ? record : null;
   if (ours?.stage === "done") return UpdateProgress.Done({ version: ours.targetVersion });
   if (ours?.stage === "rolled_back") return UpdateProgress.RolledBack({ failure: ours.failure });
+  if (ours !== null && status?.needsRecovery === true) return UpdateProgress.Interrupted();
+  const idle = status !== null && !status.inProgress && !status.needsRecovery;
+  if (ours === null && idle && waitedMs > STALL_MS) return UpdateProgress.Stalled();
   if (waitedMs > UPDATE_WAIT_MS) return UpdateProgress.TimedOut();
   if (answering === null) return UpdateProgress.Working({ label: "Restarting alloco" });
-  if (ours !== null && status?.needsRecovery === true) return UpdateProgress.Interrupted();
   if (answering === followed.targetVersion && answering !== followed.fromVersion)
     return UpdateProgress.Working({
       label: `alloco ${answering} is up; checking it stays ready`,
     });
-  if (ours !== null) return UpdateProgress.Working({ label: STAGES[followed.kind][ours.stage] });
-  const idle = status !== null && !status.inProgress && !status.needsRecovery;
-  return idle && waitedMs > STALL_MS
-    ? UpdateProgress.Stalled()
-    : UpdateProgress.Working({ label: "Starting the updater" });
+  return UpdateProgress.Working({
+    label: ours === null ? "Starting the updater" : STAGES[followed.kind][ours.stage],
+  });
 };
 
-export const isSettled = (progress: UpdateProgress | null) =>
-  progress !== null && progress._tag !== "Working";
+/** Nothing comes after these. A later read can still replace any other progress. */
+export const isEnded = (progress: UpdateProgress | null) =>
+  progress?._tag === "Done" || progress?._tag === "RolledBack";
 
-export const lostTrack = (
-  followed: FollowedUpdate | null,
-  progress: UpdateProgress | null,
-  status: UpdateStatus | null,
-) => {
-  if (followed === null || progress?._tag !== "TimedOut" || status?.needsRecovery === true)
-    return false;
-  const record = status?.record;
-  return (
-    record?.updateId !== followed.updateId ||
-    (record.stage !== "done" && record.stage !== "rolled_back")
-  );
-};
-
-export const showsFollowed = (
-  followed: FollowedUpdate,
-  progress: UpdateProgress | null,
-  status: UpdateStatus,
-) => {
-  if (progress === null || progress._tag === "Working") return true;
-  if (progress._tag === "Stalled") return !status.inProgress && !status.needsRecovery;
-  if (lostTrack(followed, progress, status)) return true;
-  return (
-    status.record?.updateId === followed.updateId &&
-    (progress._tag === "Done" || progress._tag === "RolledBack")
-  );
-};
+/** Whether the updater may still be at work. */
+export const isUnderWay = (progress: UpdateProgress | null) =>
+  progress === null || progress._tag === "Working" || progress._tag === "TimedOut";
 
 export const offeredRelease = (status: UpdateStatus) => {
   const { supported, inProgress, needsRecovery, available } = status;

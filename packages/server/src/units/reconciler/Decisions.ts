@@ -4,12 +4,11 @@
  * record, at most one engine action, and when to run the next pass.
  *
  * The inspected container is the source of truth for what is running. A run is one start of a container,
- * identified by its start time. Engine events never decide anything on their own: they wake
- * a pass, and `judge` uses their timestamps as evidence of how a run ended.
+ * identified by its start time. Engine events decide nothing, as containerd can send them late,
+ * twice or never: they only wake a pass.
  */
 import type { Events, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import * as Option from "effect/Option";
 
 import {
   ENDED_CAUSE,
@@ -99,8 +98,12 @@ export interface Rows {
   readonly lastRun: ClosedRun | null;
   /** The highest run generation the unit has reached. */
   readonly generation: number;
-  /** A stop alloco recorded but has not finished yet. */
-  readonly intent: { readonly containerId: string; readonly reason: string } | null;
+  /** A stop of the open run that alloco recorded, `at` epoch milliseconds, but has not finished yet. */
+  readonly intent: {
+    readonly containerId: string;
+    readonly reason: string;
+    readonly at: number;
+  } | null;
   /** An operation holds the unit, so only that operation may start, stop or unpause it. */
   readonly held: boolean;
   /** How the applied process's runs are checked: what a running or a reused container runs. */
@@ -127,18 +130,17 @@ export interface ObservedContainer {
   readonly paused: boolean;
   /** In nanoseconds; `null` before the first start or end. */
   readonly startedAt: bigint | null;
+  /** `null` while it runs, and when the engine no longer knows how it ended. */
   readonly finishedAt: bigint | null;
   readonly exitCode: number | null;
   readonly oomKilled: boolean;
+  /** The host rebooted since it started. */
+  readonly rebooted: boolean;
   /** `null` for an image without a `HEALTHCHECK`. */
   readonly health: string | null;
 }
 
 export interface Engine {
-  /** When the host booted, in nanoseconds; `null` if unknown. */
-  readonly bootedAt: bigint | null;
-  /** Since when the events stream has been continuously open; `null` while it is disconnected. */
-  readonly watchedSince: bigint | null;
   /**
    * The engine is not ready: alloco has not finished recording its volumes again since it came
    * back, so a volume it lacks may not be lost.
@@ -154,14 +156,7 @@ export interface Now {
 }
 
 /** The rules `judge` tries, in order. Each closed run records the rule that named its cause. */
-export type Rule =
-  | "planned"
-  | "engineRestart"
-  | "unwatched"
-  | "dieMissing"
-  | "signalled"
-  | "oom"
-  | "crash";
+export type Rule = "planned" | "oom" | "crash" | "engineRestart" | "lost";
 
 /** A run that has ended and must be closed in SQLite. */
 export interface Closing {
@@ -170,6 +165,8 @@ export interface Closing {
   /** Epoch milliseconds. */
   readonly exitedAt: number;
   readonly exitCode: number | null;
+  /** The kernel killed a process of this run for memory, whatever ended the run. */
+  readonly oomKilled: boolean;
   readonly cause: RunCause;
   readonly rule: Rule;
 }
@@ -204,8 +201,6 @@ const ROWS = [
   "stopIntent",
   "stopEnded",
   "held",
-  "restartedOutside",
-  "stoppedOutside",
   "runningWhileStopped",
   "stopped",
   "halted",
@@ -221,15 +216,12 @@ const ROWS = [
 export type Row = (typeof ROWS)[number];
 
 export interface Plan {
-  /** `null` while a run has ended but its `die` event has not arrived yet; nothing is decided. */
-  readonly row: Row | null;
+  readonly row: Row;
   readonly close: Closing | null;
   readonly adopt: Adopting | null;
   /** The state to record; `null` if it matches what is already recorded. */
   readonly state: { readonly state: Events.UnitState; readonly cause: string | null } | null;
   readonly closeIntent: boolean;
-  /** A new wanted state for the unit; `null` keeps the current one. */
-  readonly wanted: "stopped" | null;
   /** This stop is the first in a drift episode (a container alloco did not start). */
   readonly drift: boolean;
   readonly action: Action;
@@ -258,7 +250,6 @@ export const isQuiet = (plan: Plan) =>
   plan.close === null &&
   plan.adopt === null &&
   plan.state === null &&
-  plan.wanted === null &&
   !plan.closeIntent &&
   !plan.ready &&
   plan.probe === null &&
@@ -266,171 +257,48 @@ export const isQuiet = (plan: Plan) =>
   plan.waitedOutFor.length === 0 &&
   (plan.action._tag === "none" || plan.action._tag === "probe");
 
-/** Runs that ended within this window of a host boot count as stopped by that reboot. */
-const ENGINE_RESTART_SLACK_NS = 30_000_000_000n;
-/** How long to wait for a `die` event after a run ends before its cause is recorded as unknown. */
-const DIE_WAIT_MS = 5000;
-/** How long to wait for the events stream to reconnect before judging an ended run without it. */
-const STREAM_WAIT_MS = 30_000;
-const DIE_POLL_MS = 1000;
-/**
- * A container signalled from outside alloco that stays exited this long was stopped, not
- * restarted. A restart starts the container again right after its `die`, so a pass in
- * between must not mistake the first half of a restart for a stop.
- */
-const RESTART_SETTLE_MS = 3000;
 /** How often an unready run is checked again once its readiness wait ran out. */
 const LATE_PROBE_MS = 30_000;
 
 const millisOf = (nanos: bigint) => Number(nanos / 1_000_000n);
 
-type Verdict =
-  /** Still waiting for the run's `die` event, or for the start that follows a restart from outside. */
-  | { readonly _tag: "wait"; readonly memory: Supervision.Memory }
-  | {
-      readonly _tag: "judged";
-      readonly rule: Rule;
-      readonly cause: RunCause;
-      readonly exitedAt: number;
-      readonly exitCode: number | null;
-      /** When the engine says the run ended; `null` if unknown. */
-      readonly endedAt: bigint | null;
-    };
+type Verdict = Pick<Closing, "rule" | "cause" | "exitedAt" | "exitCode" | "oomKilled">;
 
 /**
- * What is known about how a run ended: from the container if it still shows that run, else from
- * its `die` event.
- */
-interface End {
-  readonly run: OpenRun;
-  /** The container that has the unit's name now. */
-  readonly seen: ObservedContainer | null;
-  /** The inspect shows this same run, exited. */
-  readonly shown: ObservedContainer | null;
-  readonly die: Supervision.Evidence | null;
-  readonly finishedAt: bigint | null;
-  readonly exitCode: number | null;
-}
-
-const laterStart = (run: OpenRun, seen: ObservedContainer | null) =>
-  seen?.containerId === run.containerId &&
-  seen.startedAt !== null &&
-  seen.startedAt > run.engineStartedAt
-    ? seen.startedAt
-    : null;
-
-const endOf = (run: OpenRun, seen: ObservedContainer | null, memory: Supervision.Memory): End => {
-  const shown =
-    seen !== null && seen.containerId === run.containerId && seen.startedAt === run.engineStartedAt
-      ? seen
-      : null;
-  const die = Option.getOrNull(Supervision.dieOf(memory, run.containerId, run.engineStartedAt));
-  return {
-    run,
-    seen,
-    shown,
-    die,
-    // If the same container started again later, this run had ended by then.
-    finishedAt: shown?.finishedAt ?? die?.at ?? laterStart(run, seen),
-    exitCode: shown === null ? (die?.exitCode ?? null) : shown.exitCode,
-  };
-};
-
-/**
- * The host rebooted under the run: the run started before the boot and ended around then.
- */
-const endedWithEngine = (end: End, engine: Engine) => {
-  const { bootedAt } = engine;
-  return (
-    bootedAt !== null &&
-    end.run.engineStartedAt < bootedAt &&
-    (end.finishedAt === null || end.finishedAt <= bootedAt + ENGINE_RESTART_SLACK_NS)
-  );
-};
-
-/** A SIGKILL's exit code: the kernel's OOM kill, or anyone's `kill -9`. */
-const KILLED_EXIT_CODE = 137;
-
-/** Classifies a run whose `die` event arrived: a signal sent to it, an OOM kill, or a crash. */
-const causeOf = (
-  end: End,
-  die: Supervision.Evidence,
-  memory: Supervision.Memory,
-): readonly [Rule, RunCause] => {
-  const { run } = end;
-  const within = (matches: (event: Supervision.Evidence) => boolean) =>
-    Supervision.sawWithin(memory, run.containerId, run.engineStartedAt, die.at, matches);
-  if (within((event) => event.terminating)) return ["signalled", "manual stop"];
-  const evidenced =
-    within((event) => event.action === "oom") ||
-    Supervision.oomCounted(memory, run.containerId, run.generation);
-  const oom = end.shown?.oomKilled === true || (end.exitCode === KILLED_EXIT_CODE && evidenced);
-  return oom ? ["oom", "after OOM"] : ["crash", "crash"];
-};
-
-/**
- * Decides why a run ended, once its container is no longer running.
+ * Decides why a run ended, once its container no longer runs it. containerd keeps an ended task
+ * until the container's next start, so how it ended is there to read whenever a pass comes. It is
+ * lost when the host or containerd restarts, or when someone else deletes the task or the container.
  *
- * A run's signal and `oom` events are timestamped between its start and its `die`. If the stream connected mid-run, it missed any signal
- * sent before that, so the run is treated as having ended on its own.
+ * A run that ended before its stop was recorded ended by itself. Both times are this host's wall
+ * clock. If it steps back during a stop by more than the stop has taken, the stop reads as a crash.
+ * If it steps back between a crash and the stop, the crash reads as planned.
  */
 const judge = (
-  end: End,
+  run: OpenRun,
+  seen: ObservedContainer | null,
   intent: Rows["intent"],
-  engine: Engine,
-  memory: Supervision.Memory,
   now: Now,
 ): Verdict => {
-  const { run, die, finishedAt } = end;
-  const verdict = ([rule, cause]: readonly [Rule, RunCause]): Verdict => ({
-    _tag: "judged",
+  const same = seen?.containerId === run.containerId ? seen : null;
+  const ended = same?.startedAt === run.engineStartedAt ? same : null;
+  const finishedAt = ended?.finishedAt ?? null;
+  // Started again since: this run had ended by then.
+  const endedBy = finishedAt ?? (ended === null ? (same?.startedAt ?? null) : null);
+  const verdict = (rule: Rule, cause: RunCause): Verdict => ({
     rule,
     cause,
-    exitedAt: Math.max(run.startedAt, finishedAt === null ? now.wall : millisOf(finishedAt)),
-    exitCode: end.exitCode,
-    endedAt: die?.at ?? finishedAt,
+    exitedAt: Math.max(run.startedAt, endedBy === null ? now.wall : millisOf(endedBy)),
+    exitCode: finishedAt === null ? null : (ended?.exitCode ?? null),
+    oomKilled: ended?.oomKilled ?? false,
   });
-  if (intent?.containerId === run.containerId) return verdict(["planned", "planned stop"]);
-  const since = memory.exitSeenAt ?? now.mono;
-  const waited = now.mono - since;
-  const waiting: Verdict = { _tag: "wait", memory: { ...memory, exitSeenAt: since } };
-  // A reconnect reports the host's boot time, so wait for it.
-  if (engine.watchedSince === null && waited < STREAM_WAIT_MS) return waiting;
-  if (endedWithEngine(end, engine)) return verdict(["engineRestart", "engine restart"]);
-  const judged = die === null ? silentEnd(end, engine, memory, waited) : causeOf(end, die, memory);
-  return judged === null || settling(end, judged, waited) ? waiting : verdict(judged);
-};
-
-/**
- * An outside signal on a container that is now exited: a restart from outside may be in
- * progress.
- */
-const settling = (end: End, judged: readonly [Rule, RunCause], waited: number) =>
-  judged[0] === "signalled" &&
-  end.seen?.containerId === end.run.containerId &&
-  !end.seen.running &&
-  waited < RESTART_SETTLE_MS;
-
-/**
- * A run that ended without a `die` event: `unknown` once none can still arrive, `null` while one
- * might.
- */
-const silentEnd = (
-  end: End,
-  engine: Engine,
-  memory: Supervision.Memory,
-  waited: number,
-): readonly [Rule, RunCause] | null => {
-  const { run, finishedAt } = end;
-  const watched =
-    engine.watchedSince !== null && (finishedAt === null || engine.watchedSince <= finishedAt);
-  if (!watched) return ["unwatched", "unknown"];
-  // The engine sends `die` before `destroy`, so after a `destroy` no `die` is coming.
-  const destroyed = Arr.some(
-    memory.events,
-    (event) => event.containerId === run.containerId && event.action === "destroy",
-  );
-  return destroyed || waited >= DIE_WAIT_MS ? ["dieMissing", "unknown"] : null;
+  const byItself = finishedAt !== null && intent !== null && millisOf(finishedAt) < intent.at;
+  if (intent?.containerId === run.containerId && !byItself) {
+    return verdict("planned", "planned stop");
+  }
+  if (ended === null) return verdict("lost", "unknown");
+  if (ended.rebooted) return verdict("engineRestart", "engine restart");
+  if (finishedAt === null) return verdict("lost", "unknown");
+  return ended.oomKilled ? verdict("oom", "after OOM") : verdict("crash", "crash");
 };
 
 interface After {
@@ -441,29 +309,18 @@ interface After {
   readonly memory: Supervision.Memory;
 }
 
-type Judged = Extract<Verdict, { readonly _tag: "judged" }>;
-
 /**
  * Closes an ended run. Counted crashes back off or halt the unit; any other end leaves it stopped.
  */
 const afterEnd = (
   rows: Rows,
   run: OpenRun,
-  verdict: Judged,
+  verdict: Verdict,
   memory: Supervision.Memory,
   now: Now,
 ): After => {
-  const close: Closing = {
-    runId: run.runId,
-    containerId: run.containerId,
-    exitedAt: verdict.exitedAt,
-    exitCode: verdict.exitCode,
-    cause: verdict.cause,
-    rule: verdict.rule,
-  };
+  const close: Closing = { runId: run.runId, containerId: run.containerId, ...verdict };
   const lastRun = { exitedAt: verdict.exitedAt, cause: verdict.cause };
-  const forget = (kept: Supervision.Memory) =>
-    Supervision.judged(kept, run.containerId, verdict.endedAt);
   if (!isCounted(verdict.cause)) {
     const planned = verdict.cause === "planned stop" && rows.intent !== null;
     return {
@@ -471,7 +328,7 @@ const afterEnd = (
       lastRun,
       state: "stopped",
       cause: planned ? rows.intent.reason : ENDED_CAUSE[verdict.cause],
-      memory: Supervision.quietlyEnded(forget(memory), verdict.cause === "unknown"),
+      memory: Supervision.quietlyEnded(Supervision.judged(memory), verdict.cause === "unknown"),
     };
   }
   const lasted = { containerId: run.containerId, startedAt: run.engineStartedAt };
@@ -486,7 +343,7 @@ const afterEnd = (
     lastRun,
     state: crash.halts ? "halted" : restarts ? "starting" : "stopped",
     cause: crash.halts ? HALTED_CAUSE : ENDED_CAUSE[verdict.cause],
-    memory: forget(crash.memory),
+    memory: Supervision.judged(crash.memory),
   };
 };
 
@@ -510,7 +367,6 @@ const plan = (pass: Pass, row: Row, fields: Partial<Plan> = {}): Plan => ({
   adopt: null,
   state: changed(pass.rows, pass.after.state, pass.after.cause),
   closeIntent: false,
-  wanted: null,
   drift: false,
   action: NOTHING,
   startAnyway: false,
@@ -611,6 +467,17 @@ const changed = (rows: Rows, state: Events.UnitState, cause: string | null) =>
   state === rows.state && cause === rows.cause ? null : { state, cause };
 
 /**
+ * A halted unit whose container alloco stops stays halted. One wanted running whose last crash came
+ * just before the stop halts too.
+ */
+const stoppingAs = ({ rows, after }: Pass, state: "stopping" | "stopped", reason: string) => {
+  if (rows.state === "halted") return null;
+  return rows.wanted === "running" && after.state === "halted"
+    ? changed(rows, after.state, after.cause)
+    : changed(rows, state, reason);
+};
+
+/**
  * Stops a container alloco did not start, rate-limited so an outside restart loop cannot make
  * alloco spin.
  */
@@ -696,7 +563,7 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
     pass.rows.intent === null || pass.running === null
       ? null
       : plan(pass, "stopIntent", {
-          state: changed(pass.rows, "stopping", pass.rows.intent.reason),
+          state: stoppingAs(pass, "stopping", pass.rows.intent.reason),
           action: pass.rows.held
             ? NOTHING
             : { _tag: "stop", containerId: pass.running.containerId },
@@ -707,7 +574,7 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
     pass.rows.intent === null
       ? null
       : plan(pass, "stopEnded", {
-          state: changed(pass.rows, "stopped", pass.rows.intent.reason),
+          state: stoppingAs(pass, "stopped", pass.rows.intent.reason),
           closeIntent: true,
           wakeAt: pass.rows.wanted === "running" ? pass.now.mono : null,
         }),
@@ -722,20 +589,6 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
       ...readying(pass, pass.rows.openRun, pass.running, pass.after.memory),
     });
   },
-  // Restarted outside alloco: adopt the restarted container as alloco's run.
-  restartedOutside: (pass) => {
-    const close = pass.after.close;
-    if (close?.cause !== "manual stop" || pass.running?.containerId !== close.containerId) {
-      return null;
-    }
-    return adopt(pass, "restartedOutside", pass.running);
-  },
-  // Stopped or killed outside alloco, and the container stays exited: record it as wanted
-  // stopped.
-  stoppedOutside: (pass) =>
-    pass.after.close?.cause === "manual stop" && pass.running === null
-      ? plan(pass, "stoppedOutside", { wanted: "stopped" })
-      : null,
   runningWhileStopped: (pass) =>
     pass.rows.wanted === "stopped" && pass.running !== null
       ? driftStop(pass, "runningWhileStopped", pass.running)
@@ -851,14 +704,7 @@ const start = (pass: Pass): Plan => {
 };
 
 /** The rows under which a unit has a start under way or a run: the others drop both. */
-const STARTED: ReadonlySet<Row> = new Set([
-  "held",
-  "restartedOutside",
-  "paused",
-  "adopt",
-  "steady",
-  "start",
-]);
+const STARTED: ReadonlySet<Row> = new Set(["held", "paused", "adopt", "steady", "start"]);
 
 /** The states of a unit that counts against its organisation's budget without having to ask. */
 const isAdmitted = (state: Events.UnitState) => state === "running" || state === "stopping";
@@ -869,8 +715,8 @@ const isAdmitted = (state: Events.UnitState) => state === "running" || state ===
  * the queue and remembers whether it ran before, which every other row forgets.
  */
 const settled = (decided: Plan, rows: Rows): Plan => {
-  if (decided.row === null || STARTED.has(decided.row)) return decided;
-  const waits = decided.row !== null && awaitsStart(decided);
+  if (STARTED.has(decided.row)) return decided;
+  const waits = awaitsStart(decided);
   const idle = Supervision.idle(decided.memory);
   const queued = decided.row === "queued";
   const slot: Supervision.Memory["slot"] = queued ? "queued" : "none";
@@ -893,15 +739,11 @@ const asked = (decided: Plan, pass: Pass): Plan =>
     : decided;
 
 /**
- * Whether the plan leaves a unit wanted running short of its start: its last run's end is not
- * judged yet, or it waits for the engine to recover, for the units it starts after or for a start
- * slot.
+ * Whether the plan leaves a unit wanted running short of its start: it waits for the engine to
+ * recover, for the units it starts after or for a start slot.
  */
 export const awaitsStart = (plan: Plan) =>
-  plan.row === null ||
-  plan.row === "recovering" ||
-  plan.row === "waitingOnDependencies" ||
-  plan.row === "queued";
+  plan.row === "recovering" || plan.row === "waitingOnDependencies" || plan.row === "queued";
 
 const rowNumber = (row: Row) => ROWS.indexOf(row) + 1;
 
@@ -918,31 +760,11 @@ export const described = (plan: Plan) => {
   const waitedOut = plan.waitedOutFor.length > 0 ? "waitTimedOut" : null;
   const rule = plan.startAnyway ? "startAnyway" : waitedOut;
   return {
-    row: plan.row === null ? null : `${rowNumber(plan.row)} ${plan.row}`,
+    row: `${rowNumber(plan.row)} ${plan.row}`,
     rule: plan.close?.rule ?? rule,
     action: startedAs === null ? action._tag : `start:${startedAs}`,
   };
 };
-
-/** The plan while a run has ended but its `die` has not arrived: decide nothing and poll again. */
-const awaitingDie = (memory: Supervision.Memory, now: Now): Plan => ({
-  row: null,
-  close: null,
-  adopt: null,
-  state: null,
-  closeIntent: false,
-  wanted: null,
-  drift: false,
-  action: NOTHING,
-  startAnyway: false,
-  waitedOutFor: [],
-  ready: false,
-  probe: null,
-  readyLate: false,
-  healthy: false,
-  wakeAt: now.mono + DIE_POLL_MS,
-  memory,
-});
 
 const unchanged = (rows: Rows, memory: Supervision.Memory): After => ({
   close: null,
@@ -969,9 +791,7 @@ export const decide = (
     running.startedAt === open.engineStartedAt;
   let after = unchanged(rows, memory);
   if (open !== null && !recorded) {
-    const verdict = judge(endOf(open, seen, memory), rows.intent, engine, memory, now);
-    if (verdict._tag === "wait") return awaitingDie(verdict.memory, now);
-    after = afterEnd(rows, open, verdict, memory, now);
+    after = afterEnd(rows, open, judge(open, seen, rows.intent, now), memory, now);
   }
   const pass: Pass = { rows, seen, engine, now, after, running, recorded };
   for (const row of ROWS) {

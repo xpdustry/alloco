@@ -7,7 +7,6 @@ export const FileProblem = Schema.Struct({
   ...Problem.fields,
   code: Schema.optionalKey(Schema.String),
   entries: Schema.optionalKey(Schema.Finite),
-  unconfirmed: Schema.optionalKey(Schema.Boolean),
 });
 export type FileProblem = typeof FileProblem.Type;
 
@@ -32,6 +31,9 @@ export const fileProblem = (
 ): FileProblem => ({ title, detail, requestId: null, status: null, ...rest });
 
 export const CANCELLED = "cancelled";
+
+/** For a transfer that was cancelled, and never said how it ended. */
+export const LOOK_FIRST = "The node did not answer in time. Look for it in the folder.";
 
 export const explain = (problem: Problem) => explanationOf(problem) ?? problem.title;
 
