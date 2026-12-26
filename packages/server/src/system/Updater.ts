@@ -689,14 +689,6 @@ const forward = Effect.fn("Updater.forward")(function* (run: Run, record: Record
   }
 });
 
-const sameTarget = (record: Record, target: Target) =>
-  (record.kind === "restart") === (target.restart === true) &&
-  record.to.image === target.image &&
-  record.to.version === target.version &&
-  record.to.digest === target.digest &&
-  record.to.gatewayImage === target.gatewayImage &&
-  record.to.builderImage === target.builderImage;
-
 const runOf = Effect.fn("Updater.runOf")(function* (
   options: RunOptions,
   settingsFile: string,
@@ -758,7 +750,7 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
     if (!UpdateRecord.isFinal(record.stage)) {
       yield* refuseElsewhere(options.dataDir, record);
       const current = yield* runOf(options, record.settingsFile, record);
-      if (options.target !== undefined && !sameTarget(record, options.target)) {
+      if (options.target !== undefined && !UpdateRecord.sameTarget(record, options.target)) {
         return yield* UpdateRefused.make({
           detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco update resume\` to finish it first.`,
         });

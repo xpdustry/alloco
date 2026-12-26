@@ -29,6 +29,7 @@ const well: Work = {
   HandingOver: () => Effect.succeed(copied),
   Starting: () => Effect.succeed(started),
   Awaiting: () => Effect.succeed(isReady),
+  Judging: () => Effect.succeed(isReady),
   Settling: (state) => watch(state.settleSeconds),
   Accepted: () => Effect.succeed({ _tag: "Kept" } as const),
   Clearing: () => Effect.succeed({ _tag: "Dropped" } as const),
@@ -57,29 +58,65 @@ const update = Effect.fnUntraced(function* (
     apply: ({ expected, next }) => write(expected, next),
     confirm: (_, record) => write(record.write, record),
   });
-  const driver = yield* Driver.make(Updater, { store, holder: 1, work: { ...well, ...work } });
-  yield* driver.start(ID, { ...initial, ...first });
-  /** Runs until the update has ended or waits for a person, however long that takes. */
-  const run = Effect.gen(function* () {
-    const running = yield* Effect.forkChild(driver.runUntilBlocked(ID));
-    // A second at a time: one long step would wake every wait at the same late time.
-    for (let seconds = 0; running.pollUnsafe() === undefined && seconds < 3600; seconds++) {
+  /** An updater as a process makes it when it starts, on the record of the one before. */
+  const updater = Effect.fnUntraced(function* (work: Partial<Work>) {
+    const look = work.Awaiting ?? well.Awaiting;
+    // The look that decides asks what every look asks.
+    const all: Work = {
+      ...well,
+      Judging: (state, ticket) => look({ ...state, _tag: "Awaiting" }, ticket),
+      ...work,
+    };
+    const driver = yield* Driver.make(Updater, { store, holder: 1, work: all });
+    /** Runs until the update has ended or waits for a person, however long that takes. */
+    const run = Effect.gen(function* () {
+      const running = yield* Effect.forkChild(driver.runUntilBlocked(ID));
+      // A second at a time: one long step would wake every wait at the same late time.
+      for (let seconds = 0; running.pollUnsafe() === undefined && seconds < 3600; seconds++) {
+        yield* TestClock.adjust("1 second");
+      }
+      const blocked = yield* Fiber.join(running);
+      return blocked.state;
+    });
+    const send = (signal: Machine.Signal<typeof Updater> = { _tag: "Resume" }) =>
+      driver.send(ID, signal);
+    /** Steps until the update is in `state`, with no time passing. */
+    const reach = Effect.fnUntraced(function* (state: string) {
+      for (let steps = 0; steps < 20; steps++) {
+        const now = yield* driver.read(ID);
+        if (now._tag === state) return now;
+        yield* driver.step(ID);
+      }
+      return assert.fail(`the update did not get to ${state}`);
+    });
+    /** Asks once and ends, as a process does that dies while its question is out. */
+    const dying = Effect.gen(function* () {
+      const asking = yield* Effect.forkChild(driver.step(ID));
       yield* TestClock.adjust("1 second");
-    }
-    const blocked = yield* Fiber.join(running);
-    return blocked.state;
+      yield* Fiber.interrupt(asking);
+    });
+    return { driver, run, send, resume: () => Effect.andThen(send(), run), reach, dying };
   });
-  const resume = (signal: Machine.Signal<typeof Updater> = { _tag: "Resume" }) =>
-    Effect.andThen(driver.send(ID, signal), run);
-  return { run, resume };
+  const one = yield* updater(work);
+  yield* one.driver.start(ID, { ...initial, ...first });
+  return { ...one, updater };
 });
 
 describe("UpdaterMachine", () => {
   it.effect("ends done or rolled back whatever one thing goes wrong", () =>
     Effect.gen(function* () {
       yield* explore(sound, 1);
+      yield* explore({ ...sound, candidate: "slow" }, 1);
       yield* explore({ ...sound, candidate: "never ready" }, 1);
       yield* explore({ ...sound, candidate: "broken" }, 1);
+    }),
+  );
+
+  it.effect("holds when an updater that ended starts again after every deadline has passed", () =>
+    Effect.gen(function* () {
+      yield* explore({ ...sound, restart: "late" }, 1);
+      yield* explore({ ...sound, restart: "late", candidate: "slow" }, 1);
+      yield* explore({ ...sound, restart: "late", candidate: "never ready" }, 1);
     }),
   );
 
@@ -117,8 +154,22 @@ describe("UpdaterMachine", () => {
     () =>
       Effect.gen(function* () {
         const broken = yield* found(explore({ ...sound, watch: "trusts" }, 2));
-        assert.include(broken, "accepted a version that was not up for the settle period");
+        assert.include(broken, "accepted a version that was not up all through its watch");
       }),
+  );
+
+  it.effect("finds the watch that takes half the settle period, with nothing going wrong", () =>
+    Effect.gen(function* () {
+      const broken = yield* found(explore({ ...sound, watch: "hasty" }, 0));
+      assert.include(broken, "accepted a version that was not watched for the settle period");
+    }),
+  );
+
+  it.effect("finds the watch that takes a look without an answer for ready", () =>
+    Effect.gen(function* () {
+      const broken = yield* found(explore({ ...sound, watch: "deaf" }, 1));
+      assert.include(broken, "accepted a version after a look of its watch got no answer");
+    }),
   );
 
   it.effect("finds the failed version opening the store once the rollback has ended", () =>
@@ -230,13 +281,14 @@ describe("an update, as the one before the machine behaves", () => {
     "goes on from where it paused when the person resumes, with the deadline they give",
     () =>
       Effect.gen(function* () {
-        const answers = [busy, busy, busy, busy, busy, busy, busy, busy];
-        const { run, resume } = yield* update({
+        const answers = Array.from({ length: 12 }, () => busy);
+        const { run, send } = yield* update({
           Awaiting: () => answers.shift() ?? Effect.succeed(isReady),
         });
         const paused = yield* run;
         assert.strictEqual(paused._tag, "Paused");
-        const ended = yield* resume({ _tag: "Resume", deadlineSeconds: 90 });
+        yield* send({ _tag: "Resume", deadlineSeconds: 90 });
+        const ended = yield* run;
         assert.deepStrictEqual([ended._tag, ended.deadlineSeconds], ["Done", 90]);
       }),
   );
@@ -287,6 +339,182 @@ describe("an update, as the one before the machine behaves", () => {
       const ended = yield* resume();
       // The copies were put back once: the previous version writes to the store since.
       assert.deepStrictEqual([ended._tag, restored], ["RolledBack", 1]);
+    }),
+  );
+
+  const migrating = { _tag: "NotReady", seen: "it is migrating" } as const;
+  const restored = { _tag: "Restored" } as const;
+
+  it.effect("does not roll back on what the updater before it saw: it looks for itself", () =>
+    Effect.gen(function* () {
+      const looks = [Effect.succeed(migrating)];
+      let rollbacks = 0;
+      const work: Partial<Work> = {
+        Awaiting: () => looks.shift() ?? Effect.succeed(isReady),
+        RollingBack: () => Effect.sync(() => ((rollbacks += 1), restored)),
+      };
+      const one = yield* update(work, { deadlineSeconds: 2, settleSeconds: 15 });
+      yield* one.reach("Awaiting");
+      const seen = yield* one.driver.step(ID);
+      assert.deepStrictEqual([seen._tag, "event" in seen && seen.event], ["Stayed", "NotReady"]);
+      // The updater dies, the new version gets ready, and half a minute later another one starts.
+      yield* TestClock.adjust("30 seconds");
+      const two = yield* one.updater(work);
+      const ended = yield* two.run;
+      assert.deepStrictEqual([ended._tag, rollbacks, looks.length], ["Done", 0, 0]);
+    }),
+  );
+
+  it.effect("gives the new version its whole time again, or the time the person resumes with", () =>
+    Effect.gen(function* () {
+      const looks = [Effect.succeed(migrating)];
+      const work: Partial<Work> = { Awaiting: () => looks.shift() ?? Effect.succeed(isReady) };
+      const one = yield* update(work, { deadlineSeconds: 2, settleSeconds: 15 });
+      yield* one.reach("Awaiting");
+      yield* one.driver.step(ID);
+      yield* TestClock.adjust("30 seconds");
+      const two = yield* one.updater(work);
+      const again = yield* two.send({ _tag: "Resume", deadlineSeconds: 90 });
+      assert.deepStrictEqual(
+        [again._tag, again.deadlineSeconds, "until" in again && again.until],
+        ["Awaiting", 90, 120_000],
+      );
+      const ended = yield* two.run;
+      assert.strictEqual(ended._tag, "Done");
+    }),
+  );
+
+  it.effect("takes the answer of the look that was out when the deadline passed", () =>
+    Effect.gen(function* () {
+      let rollbacks = 0;
+      const rollback = Effect.sync(() => ((rollbacks += 1), restored));
+      const late = <A>(answer: Effect.Effect<A, string>) =>
+        Effect.andThen(Effect.sleep("1200 millis"), answer);
+      // The second look begins before the deadline of two seconds, and ends after it.
+      const ready = [Effect.succeed(migrating), late(Effect.succeed(isReady))];
+      const healthy = yield* update(
+        { Awaiting: () => ready.shift() ?? Effect.succeed(isReady), RollingBack: () => rollback },
+        { deadlineSeconds: 2, settleSeconds: 15 },
+      );
+      const done = yield* healthy.run;
+      assert.deepStrictEqual([done._tag, rollbacks], ["Done", 0]);
+
+      yield* TestClock.setTime(0);
+      const silent = [Effect.succeed(migrating), late(busy)];
+      const unknown = yield* update(
+        { Awaiting: () => silent.shift() ?? busy, RollingBack: () => rollback },
+        { deadlineSeconds: 2, settleSeconds: 15 },
+      );
+      // The look before it said not ready. The last one said nothing: that is no failure.
+      const paused = yield* unknown.run;
+      assert.deepStrictEqual(
+        [paused._tag, "back" in paused && paused.back, rollbacks],
+        ["Paused", "Awaiting", 0],
+      );
+    }),
+  );
+
+  it.effect("watches the whole settle period again after the updater died in a watch", () =>
+    Effect.gen(function* () {
+      let acceptedAt = -1;
+      const kept = Effect.map(Clock.currentTimeMillis, (at) => {
+        acceptedAt = at;
+        return { _tag: "Kept" } as const;
+      });
+      const work: Partial<Work> = { Accepted: () => kept };
+      const one = yield* update(work, { deadlineSeconds: 2, settleSeconds: 15 });
+      yield* one.reach("Settling");
+      yield* one.dying;
+      yield* TestClock.adjust("15 seconds");
+      const two = yield* one.updater(work);
+      const again = yield* two.send({ _tag: "Resume", deadlineSeconds: 90 });
+      assert.deepStrictEqual(
+        [again._tag, "readyBy" in again && again.readyBy, "until" in again && again.until],
+        ["Settling", 16_000 + 90_000, 16_000 + 20_000],
+      );
+      const ended = yield* two.run;
+      assert.strictEqual(ended._tag, "Done");
+      assert.isAtLeast(acceptedAt, 16_000 + 15_000);
+    }),
+  );
+
+  /** A day in: the wall clock can be set an hour back from here. */
+  const NOON = 86_400_000;
+  const refused = Effect.succeed({ _tag: "Refused", reason: "the image is broken" } as const);
+  const stayed = Effect.succeed({ _tag: "Stayed" } as const);
+  /** Every state that asks, how an update gets there, and the seconds its question gets. */
+  const asking: ReadonlyArray<readonly [string, Partial<Work>, number, number]> = [
+    ["HandingOver", {}, 5, 5],
+    ["Starting", {}, 5, 5],
+    ["Awaiting", {}, 5, 90],
+    ["Settling", {}, 7, 7],
+    ["Accepted", { Settling: () => stayed }, 5, 5],
+    ["Clearing", { Settling: () => stayed }, 5, 5],
+    ["RollingBack", { Starting: () => refused }, 5, 5],
+    ["AwaitingPrevious", { Starting: () => refused }, 5, 5],
+    ["CheckingPrevious", { Starting: () => refused }, 5, 90],
+  ];
+
+  it.effect.each(asking)(
+    "gives %s its whole time when an updater starts again, whatever the wall clock says by then",
+    ([state, way, seconds, given]) =>
+      Effect.gen(function* () {
+        const corrections = [
+          [0, undefined],
+          [3_600_000, undefined],
+          [-3_600_000, 90],
+        ] as const;
+        for (const [correction, deadlineSeconds] of corrections) {
+          yield* TestClock.setTime(NOON);
+          const one = yield* update(
+            { ...way, [state]: () => Effect.never },
+            { until: NOON + 5000 },
+          );
+          yield* one.reach(state);
+          yield* one.dying;
+          yield* TestClock.setTime(NOON + 1000 + correction);
+          const two = yield* one.updater(way);
+          const resume = deadlineSeconds === undefined ? {} : { deadlineSeconds };
+          const again = yield* two.send({ _tag: "Resume", ...resume });
+          const budget = deadlineSeconds === undefined ? seconds : given;
+          assert.deepStrictEqual(
+            [again._tag, "until" in again && again.until],
+            [state, NOON + 1000 + correction + budget * 1000],
+          );
+          const ended = yield* two.run;
+          assert.strictEqual(ended._tag, "failure" in again ? "RolledBack" : "Done");
+        }
+      }),
+  );
+
+  it.effect("rolls nothing back when an updater starts late and nobody told it to resume", () =>
+    Effect.gen(function* () {
+      // The new version got its time, so one look decides: it is ready by now.
+      const forward = [
+        ["Starting", "Paused", "Starting"],
+        ["Awaiting", "Done", false],
+        ["Settling", "Paused", "Settling"],
+        ["Accepted", "Paused", "Accepted"],
+        ["Clearing", "Paused", "Clearing"],
+      ] as const;
+      for (const [state, ends, back] of forward) {
+        yield* TestClock.setTime(0);
+        let rollbacks = 0;
+        const way: Partial<Work> = {
+          Settling: () => stayed,
+          RollingBack: () => Effect.sync(() => ((rollbacks += 1), restored)),
+        };
+        const one = yield* update({ ...way, [state]: () => Effect.never });
+        yield* one.reach(state);
+        yield* one.dying;
+        yield* TestClock.adjust("1 hour");
+        const two = yield* one.updater(way);
+        const blocked = yield* two.run;
+        assert.deepStrictEqual(
+          [blocked._tag, "back" in blocked && blocked.back, rollbacks],
+          [ends, back, 0],
+        );
+      }
     }),
   );
 });

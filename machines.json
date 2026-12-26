@@ -154,8 +154,33 @@
             "engineSeconds",
             "startedAt",
             "backup",
-            "until",
-            "notReady"
+            "until"
+          ],
+          "kind": "asks",
+          "asks": "candidate",
+          "waits": null,
+          "until": "until",
+          "holds": [
+            "copied"
+          ]
+        },
+        {
+          "name": "Judging",
+          "about": "The time of the new version is over. One more look decides, and nothing seen before it.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
+            "startedAt",
+            "backup",
+            "until"
           ],
           "kind": "asks",
           "asks": "candidate",
@@ -444,9 +469,9 @@
           "from": "HandingOver",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "HandingOver",
+          "reason": null
         },
         {
           "id": "HandingOver/handOver.Copied/0",
@@ -489,9 +514,9 @@
           "from": "Starting",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "Starting",
+          "reason": null
         },
         {
           "id": "Starting/startCandidate.Started/0",
@@ -534,9 +559,9 @@
           "from": "Awaiting",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "Awaiting",
+          "reason": null
         },
         {
           "id": "Awaiting/candidate.Ready/0",
@@ -549,15 +574,6 @@
         },
         {
           "id": "Awaiting/candidate.NotReady/0",
-          "from": "Awaiting",
-          "event": "candidate.NotReady",
-          "if": "it says something new",
-          "kind": "move",
-          "to": "Awaiting",
-          "reason": null
-        },
-        {
-          "id": "Awaiting/candidate.NotReady/1",
           "from": "Awaiting",
           "event": "candidate.NotReady",
           "if": null,
@@ -578,15 +594,6 @@
           "id": "Awaiting/candidate.Unknown/0",
           "from": "Awaiting",
           "event": "candidate.Unknown",
-          "if": "the look before found it not ready",
-          "kind": "move",
-          "to": "Awaiting",
-          "reason": null
-        },
-        {
-          "id": "Awaiting/candidate.Unknown/1",
-          "from": "Awaiting",
-          "event": "candidate.Unknown",
           "if": null,
           "kind": "stay",
           "to": null,
@@ -596,14 +603,59 @@
           "id": "Awaiting/Deadline/0",
           "from": "Awaiting",
           "event": "Deadline",
-          "if": "the last look found it not ready",
+          "if": null,
+          "kind": "move",
+          "to": "Judging",
+          "reason": null
+        },
+        {
+          "id": "Judging/Resume/0",
+          "from": "Judging",
+          "event": "Resume",
+          "if": null,
+          "kind": "move",
+          "to": "Awaiting",
+          "reason": null
+        },
+        {
+          "id": "Judging/candidate.Ready/0",
+          "from": "Judging",
+          "event": "candidate.Ready",
+          "if": null,
+          "kind": "move",
+          "to": "Settling",
+          "reason": null
+        },
+        {
+          "id": "Judging/candidate.NotReady/0",
+          "from": "Judging",
+          "event": "candidate.NotReady",
+          "if": null,
           "kind": "move",
           "to": "RollingBack",
           "reason": null
         },
         {
-          "id": "Awaiting/Deadline/1",
-          "from": "Awaiting",
+          "id": "Judging/candidate.Gone/0",
+          "from": "Judging",
+          "event": "candidate.Gone",
+          "if": null,
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "id": "Judging/candidate.Unknown/0",
+          "from": "Judging",
+          "event": "candidate.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "One look without an answer says nothing about the new version."
+        },
+        {
+          "id": "Judging/Deadline/0",
+          "from": "Judging",
           "event": "Deadline",
           "if": null,
           "kind": "move",
@@ -615,9 +667,9 @@
           "from": "Settling",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "Settling",
+          "reason": null
         },
         {
           "id": "Settling/stayedReady.Stayed/0",
@@ -669,9 +721,9 @@
           "from": "Accepted",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "Accepted",
+          "reason": null
         },
         {
           "id": "Accepted/keepCandidate.Kept/0",
@@ -705,9 +757,9 @@
           "from": "Clearing",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "Clearing",
+          "reason": null
         },
         {
           "id": "Clearing/dropCopies.Dropped/0",
@@ -786,9 +838,9 @@
           "from": "RollingBack",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
         },
         {
           "id": "RollingBack/restoreStore.Restored/0",
@@ -831,9 +883,9 @@
           "from": "AwaitingPrevious",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "AwaitingPrevious",
+          "reason": null
         },
         {
           "id": "AwaitingPrevious/startPrevious.Started/0",
@@ -876,9 +928,9 @@
           "from": "CheckingPrevious",
           "event": "Resume",
           "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update is not waiting for anyone."
+          "kind": "move",
+          "to": "CheckingPrevious",
+          "reason": null
         },
         {
           "id": "CheckingPrevious/previous.Ready/0",

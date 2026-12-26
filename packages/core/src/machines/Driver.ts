@@ -426,8 +426,10 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
   });
 
   /**
-   * The event of this step: `Deadline` from its time on, whatever was answered meanwhile. The
-   * time is read here, after the record was taken: taking it is a write, which can be slow.
+   * The event of this step. A step that begins at the deadline or after it gives `Deadline` and
+   * asks nothing. One that began before it asks, for as long as its question gives one look, and
+   * gives what the ask gave: the last look before the deadline counts, whenever it ends. The time
+   * is read here, after the record was taken: taking it is a write, which can be slow.
    */
   const look = Effect.fnUntraced(function* (
     id: string,
@@ -439,10 +441,9 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
     const began = yield* now;
     if (began >= deadline) return { _tag: "Deadline", at: began } satisfies Machine.Happened;
     const within = millis(question.within);
-    const answer = yield* ask(state, ticket, Math.min(within, deadline - began));
+    const answer = yield* ask(state, ticket, within);
     const at = yield* now;
     looked.set(id, { state: state._tag, at });
-    if (at >= deadline) return { _tag: "Deadline", at } satisfies Machine.Happened;
     if (answer._tag === "Answered") return { ...answer.answer, at } satisfies Machine.Happened;
     const why =
       answer._tag === "Failed"
