@@ -27,12 +27,14 @@ import {
   IMAGE_ID,
   imageId,
   layer as world,
+  liveTurns,
   OLD_IMAGE,
   OLD_IMAGE_ID,
   PREVIOUS,
   recordedAt,
   restored,
   runOnce,
+  runOptions,
   swapped,
   TARGET,
   UPDATE_ID,
@@ -1103,6 +1105,44 @@ byTheMachine("What Updater.ts does not do", () => {
       node.script.candidateSays = undefined;
       const record = yield* finishes(runOnce({ target: undefined }), "rolled_back");
       yield* restored(record);
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("does not roll back a version whose start took effect and got no answer", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const containers = yield* SelfContainers;
+      let starts = 0;
+      let isHanging = false;
+      const mute = SelfContainers.of({
+        ...containers,
+        start: (id) => {
+          starts += 1;
+          return Effect.ignore(containers.start(id)).pipe(
+            Effect.andThen(Effect.sync(() => void (isHanging = true))),
+            Effect.andThen(Effect.never),
+            Effect.ensuring(Effect.sync(() => void (isHanging = false))),
+          );
+        },
+      });
+      const running = yield* Effect.forkChild(
+        Effect.exit(
+          UpdaterRun.run(runOptions(node.dataDir)).pipe(
+            Effect.provideService(SelfContainers, mute),
+          ),
+        ),
+      );
+      while (running.pollUnsafe() === undefined) {
+        yield* liveTurns(20);
+        // Real files are slow on a busy machine: only a start that hangs takes the update's time.
+        yield* TestClock.adjust(isHanging ? "30 seconds" : "10 millis");
+      }
+      const exit = yield* Fiber.join(running);
+      assert.include(String(exit), "The engine has not started the new version");
+      assert.isAbove(starts, 1);
+      assert.notInclude(node.recorded(), "rolling_back");
+      yield* finishes(runOnce({ target: undefined }), "done");
+      yield* swapped;
     }).pipe(Effect.provide(world)),
   );
 

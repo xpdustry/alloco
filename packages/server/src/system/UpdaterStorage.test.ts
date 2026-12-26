@@ -53,6 +53,8 @@ const work = (good: boolean, fs: FileSystem.FileSystem, dir: string) => ({
     } as const),
   RollingBack: () => Effect.succeed({ _tag: "Restored" } as const),
   AwaitingPrevious: () => Effect.succeed(started),
+  Accepted: () => Effect.succeed({ _tag: "Recorded" } as const),
+  Returned: () => Effect.succeed({ _tag: "Recorded" } as const),
   CheckingPrevious: () => Effect.succeed(ready),
 });
 
@@ -127,7 +129,7 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
           const ended = yield* walk(readers);
           yield* readers(ended);
         }
-        for (const state of ["Starting", "Awaiting", "Settling", "Clearing", "Done"]) {
+        for (const state of ["Starting", "Awaiting", "Settling", "Accepted", "Clearing", "Done"]) {
           assert.include(seen, state);
         }
         for (const state of ["RollingBack", "AwaitingPrevious", "CheckingPrevious", "RolledBack"]) {

@@ -51,6 +51,13 @@
           ]
         },
         {
+          "name": "recorded",
+          "answers": [
+            "Recorded",
+            "Unknown"
+          ]
+        },
+        {
           "name": "dropCopies",
           "answers": [
             "Dropped",
@@ -215,6 +222,32 @@
           ]
         },
         {
+          "name": "Accepted",
+          "about": "The new version stayed ready, and nothing rolls it back. A release before this one removes the copies as soon as it reads `done`: that comes once this is on disk.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
+            "startedAt",
+            "backup"
+          ],
+          "kind": "asks",
+          "asks": "recorded",
+          "waits": null,
+          "until": null,
+          "holds": [
+            "copied",
+            "accepted"
+          ]
+        },
+        {
           "name": "Clearing",
           "about": "The new version stayed ready. Nothing rolls the store back any more, and it takes no changes while the copies exist.",
           "data": [
@@ -347,6 +380,33 @@
           "asks": "previous",
           "waits": null,
           "until": "until",
+          "holds": [
+            "rollingBack",
+            "restored"
+          ]
+        },
+        {
+          "name": "Returned",
+          "about": "The previous version is ready, and the host's `alloco` is back. Its copy is not needed again: a release before this one removes it as soon as it reads `rolled_back`.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
+            "startedAt",
+            "backup",
+            "failure"
+          ],
+          "kind": "asks",
+          "asks": "recorded",
+          "waits": null,
+          "until": null,
           "holds": [
             "rollingBack",
             "restored"
@@ -657,7 +717,7 @@
           "event": "stayedReady.Stayed",
           "if": null,
           "kind": "move",
-          "to": "Clearing",
+          "to": "Accepted",
           "reason": null
         },
         {
@@ -713,6 +773,33 @@
           "kind": "move",
           "to": "Paused",
           "reason": null
+        },
+        {
+          "id": "Accepted/Resume/0",
+          "from": "Accepted",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "Nothing is left to wait for."
+        },
+        {
+          "id": "Accepted/recorded.Recorded/0",
+          "from": "Accepted",
+          "event": "recorded.Recorded",
+          "if": null,
+          "kind": "move",
+          "to": "Clearing",
+          "reason": null
+        },
+        {
+          "id": "Accepted/recorded.Unknown/0",
+          "from": "Accepted",
+          "event": "recorded.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "It is asked again."
         },
         {
           "id": "Clearing/Resume/0",
@@ -900,7 +987,7 @@
           "event": "previous.Ready",
           "if": null,
           "kind": "move",
-          "to": "RolledBack",
+          "to": "Returned",
           "reason": null
         },
         {
@@ -956,6 +1043,33 @@
           "kind": "move",
           "to": "Stuck",
           "reason": null
+        },
+        {
+          "id": "Returned/Resume/0",
+          "from": "Returned",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "Nothing is left to wait for."
+        },
+        {
+          "id": "Returned/recorded.Recorded/0",
+          "from": "Returned",
+          "event": "recorded.Recorded",
+          "if": null,
+          "kind": "move",
+          "to": "RolledBack",
+          "reason": null
+        },
+        {
+          "id": "Returned/recorded.Unknown/0",
+          "from": "Returned",
+          "event": "recorded.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "It is asked again."
         },
         {
           "id": "Stuck/Resume/0",

@@ -697,6 +697,9 @@ const nextTurn = Effect.callback<void>((resume) => {
   setImmediate(() => resume(Effect.void));
 });
 
+/** Lets real I/O run for `turns` of the event loop. */
+export const liveTurns = (turns: number) => Effect.repeat(nextTurn, { times: turns });
+
 /**
  * Lets real I/O run until `settled`, checked first and then after each turn of the event loop: a
  * timer would add the kernel's slack to every one of an update's many polls.
@@ -737,7 +740,7 @@ export const UPDATE_ID = "upd-test";
 export const PREVIOUS = UpdateRecord.ticketOf(UPDATE_ID, "previous");
 const SETTLE_SECONDS = 3;
 
-const runOptions = (
+export const runOptions = (
   dataDir: string,
   change: Partial<Updater.RunOptions> = {},
 ): Updater.RunOptions => ({

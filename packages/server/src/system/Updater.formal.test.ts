@@ -9,6 +9,7 @@
  * reader already sees.
  */
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -20,8 +21,11 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
 
+import * as InstallSettings from "./InstallSettings.ts";
 import {
+  crashes,
   finishes,
+  recordedAt,
   layerFrom,
   restored,
   rollsBack,
@@ -32,6 +36,7 @@ import {
   UpdateWorld,
   USERS_CHANGE,
   both,
+  byTheMachine,
 } from "./TestUpdater.ts";
 import { UPDATE_LABEL } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
@@ -251,4 +256,56 @@ both("What the updater cannot rule out", () => {
         }),
       ).pipe(Effect.provide(TestStore.platform)),
   );
+});
+
+byTheMachine("An end the disk did not confirm, cleared by the release before", () => {
+  it.effect.each([
+    { newNode: "ready", stage: "done" },
+    { newNode: "down", stage: "rolled_back" },
+  ] as const)(
+    "still ends $stage after a power cut, with what users changed",
+    ({ newNode, stage }) =>
+      Effect.gen(function* () {
+        const node = yield* UpdateWorld;
+        const fs = yield* FileSystem.FileSystem;
+        const binDir = InstallSettings.binDirOf(node.dataDir);
+        node.script.newNode = newNode;
+        const synced = yield* publishes(stage);
+        // What `alloco update resume` of v2026.12.14 does with an end, whoever else needs the copies.
+        yield* fs.remove(`${binDir}/alloco.before-update`);
+        if (stage === "done") yield* fs.remove(`${node.dataDir}/${UpdateRecord.DATABASE_COPY}`);
+        const isTaken = yield* node.takesChange;
+        assert.isTrue(isTaken);
+        yield* fs.writeFileString(`${node.dataDir}/update.json`, synced);
+        node.script.newNode = "down";
+        yield* finishes(runOnce({ target: undefined }), stage);
+        const database = yield* fs.readFileString(`${node.dataDir}/alloco.db`);
+        assert.include(database, USERS_CHANGE);
+      }).pipe(Effect.provide(layerFrom())),
+  );
+
+  /** Dies once `stage` can be read and before it is confirmed. Gives the record on disk by then. */
+  const publishes = Effect.fn("publishes")(function* (stage: UpdateRecord.Stage) {
+    const node = yield* UpdateWorld;
+    const host = yield* Host;
+    const fs = yield* FileSystem.FileSystem;
+    const file = `${node.dataDir}/update.json`;
+    let synced = "";
+    const dying = Host.of({
+      ...host,
+      writeFileAt: Effect.fnUntraced(function* (root, relPath, content, options) {
+        if (relPath !== "update.json") {
+          return yield* host.writeFileAt(root, relPath, content, options);
+        }
+        const before = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+        yield* host.writeFileAt(root, relPath, content, options);
+        if (!new TextDecoder().decode(content).includes(`"stage":"${stage}"`)) return;
+        synced = before;
+        return yield* node.crashed(`${stage} is not confirmed`);
+      }),
+    });
+    yield* crashes(runOnce(CHANGE).pipe(Effect.provideService(Host, dying)));
+    yield* recordedAt(stage);
+    return synced;
+  });
 });

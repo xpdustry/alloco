@@ -6,7 +6,11 @@
 import * as Driver from "@alloco/core/machines/Driver.ts";
 import * as Machine from "@alloco/core/machines/Machine.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
-import { EngineError, type EngineFailure } from "@alloco/runtime/engine/EngineErrors.ts";
+import {
+  EngineError,
+  type EngineFailure,
+  EngineOffline,
+} from "@alloco/runtime/engine/EngineErrors.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Duration from "effect/Duration";
@@ -68,13 +72,27 @@ export const bounded = (engine: SelfContainers["Service"]): SelfContainers["Serv
             }),
           ),
       });
+  /**
+   * A container that is made or started without an answer may run: a step that failed would roll
+   * it back. So the handler ends here, and the driver takes that for unknown and asks again.
+   */
+  const orUnknown =
+    (operation: string) =>
+    <A>(call: Effect.Effect<A, EngineFailure>) =>
+      call.pipe(
+        Effect.timeoutOrElse({
+          duration: ENGINE_CALL,
+          orElse: () => Effect.fail(EngineOffline.make({ operation, cause: "no answer in time" })),
+        }),
+        Effect.catchTags({ EngineOffline: (error) => Effect.die(error) }),
+      );
   return {
     ...engine,
     pullImage: (ref) => engine.pullImage(ref).pipe(within("pullImage", PULL)),
     inspect: (ref) => engine.inspect(ref).pipe(within("inspect")),
     inspectImage: (ref) => engine.inspectImage(ref).pipe(within("inspectImage")),
-    create: (spec) => engine.create(spec).pipe(within("create")),
-    start: (id) => engine.start(id).pipe(within("start")),
+    create: (spec) => engine.create(spec).pipe(orUnknown("create")),
+    start: (id) => engine.start(id).pipe(orUnknown("start")),
     stop: (id, options) =>
       engine
         .stop(id, options)
@@ -193,7 +211,11 @@ const work = (first: UpdateSteps.Run) => {
       : ({ _tag: "Gone", seen: failure(state, failed) } as const);
   });
 
+  const recorded = () => Effect.succeed({ _tag: "Recorded" } as const);
+
   return handlers({
+    Accepted: recorded,
+    Returned: recorded,
     HandingOver: (state) =>
       told(
         "handover",
@@ -404,7 +426,7 @@ export const run = Effect.fn("UpdaterRun.run")(function* (options: UpdateSteps.R
   }
   if (takesChangesEarly(target.version)) {
     return yield* UpdateSteps.UpdateRefused.make({
-      detail: `This updater does not start release ${target.version}. Releases up to ${TAKES_CHANGES_EARLY} take changes before the end of an update is safe on disk, and a power cut then loses them. Nothing changed. Choose a release after ${TAKES_CHANGES_EARLY}.`,
+      detail: `This updater does not start release ${target.version}. Releases up to ${TAKES_CHANGES_EARLY} take changes before the end of an update is safe on disk, and a power cut then loses them. It was not started. Choose a release after ${TAKES_CHANGES_EARLY}.`,
     });
   }
   const current = yield* UpdateSteps.runOf(options, options.settingsFile);

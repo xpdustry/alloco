@@ -98,6 +98,12 @@ const previous = Machine.question(
   DOING,
 );
 
+/**
+ * Asked in a state that only has to be on disk before the next is shown. The driver confirms a
+ * record before it asks, so any answer says that it is.
+ */
+const recorded = Machine.question("recorded", { Recorded: {} });
+
 const over = { stay: "The update has ended." } as const;
 const again = "Then run `alloco update resume`.";
 /** What is said of a node no look has reached yet. */
@@ -161,6 +167,7 @@ const anew = {
 
 /** Whether the new version was accepted: nothing rolls the store back from here. */
 export const isAccepted = (state: { readonly _tag: string; readonly back?: string }) =>
+  state._tag === "Accepted" ||
   state._tag === "Clearing" ||
   state._tag === "Done" ||
   (state._tag === "Paused" && state.back === "Clearing");
@@ -177,6 +184,7 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
     case "Awaiting":
     case "Judging":
     case "Settling":
+    case "Accepted":
       return "candidate";
     case "Paused":
       return isAccepted(state) ? "any" : "candidate";
@@ -187,6 +195,7 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
       return "none";
     case "AwaitingPrevious":
     case "CheckingPrevious":
+    case "Returned":
       return "previous";
     case "Stuck":
       return state.back === "RollingBack" ? "none" : "previous";
@@ -234,6 +243,12 @@ export const Updater = Machine.define({
       asks: stayedReady,
       until: "until",
     },
+    Accepted: {
+      data: copied,
+      about:
+        "The new version stayed ready, and nothing rolls it back. A release before this one removes the copies as soon as it reads `done`: that comes once this is on disk.",
+      asks: recorded,
+    },
     Clearing: {
       data: working,
       about:
@@ -268,6 +283,12 @@ export const Updater = Machine.define({
       asks: previous,
       until: "until",
     },
+    Returned: {
+      data: undone,
+      about:
+        "The previous version is ready, and the host's `alloco` is back. Its copy is not needed again: a release before this one removes it as soon as it reads `rolled_back`.",
+      asks: recorded,
+    },
     Stuck: {
       data: {
         ...undone,
@@ -296,6 +317,7 @@ export const Updater = Machine.define({
     restored: (state) =>
       state._tag === "AwaitingPrevious" ||
       state._tag === "CheckingPrevious" ||
+      state._tag === "Returned" ||
       state._tag === "RolledBack" ||
       (state._tag === "Stuck" && state.back === "AwaitingPrevious"),
     accepted: isAccepted,
@@ -427,11 +449,8 @@ export const Updater = Machine.define({
     Settling: {
       Resume: { to: "Settling", data: anew.settling },
       Stayed: {
-        to: "Clearing",
-        data: (state, event) => ({
-          ...Struct.omit(state, ["readyBy"]),
-          until: engine(state, event),
-        }),
+        to: "Accepted",
+        data: (state) => Struct.omit(state, ["readyBy", "until"]),
       },
       NotReady: [
         {
@@ -471,6 +490,11 @@ export const Updater = Machine.define({
           back: "Settling" as const,
         }),
       },
+    },
+    Accepted: {
+      Resume: { stay: "Nothing is left to wait for." },
+      Recorded: { to: "Clearing", data: anew.engine },
+      Unknown: { stay: "It is asked again." },
     },
     Clearing: {
       Resume: { to: "Clearing", data: anew.engine },
@@ -572,7 +596,13 @@ export const Updater = Machine.define({
         to: "CheckingPrevious",
         data: (state, event) => ({ ...anew.ready(state, event), seen: NEVER }),
       },
-      Ready: { to: "RolledBack", data: (state) => Struct.omit(state, ["seen", "until"]) },
+      Ready: {
+        to: "Returned",
+        data: (state) => ({
+          ...Struct.omit(state, ["seen", "until"]),
+          backup: state.backup === null ? null : Struct.omit(state.backup, ["binary"]),
+        }),
+      },
       // Kept to tell the person what it says. Nothing is decided on it.
       NotReady: [
         {
@@ -609,6 +639,11 @@ export const Updater = Machine.define({
         }),
       },
     },
+    Returned: {
+      Resume: { stay: "Nothing is left to wait for." },
+      Recorded: { to: "RolledBack", data: (state) => state },
+      Unknown: { stay: "It is asked again." },
+    },
     Stuck: {
       Resume: [
         {
@@ -630,9 +665,9 @@ export const Updater = Machine.define({
 
 /**
  * The stage that a release without the machine reads in `update.json`, and its boot guard acts
- * on. `done` from the moment the new version is accepted, as `Updater.ts` writes it: a release
- * that reads `running` there would still roll back. Until the copy of the database is gone, a
- * node that reads `done` takes no changes.
+ * on. That release removes the copies when it reads an end, also one a power cut can take back, so
+ * the state before each end is one that needs no copy again. Until the copy of the database is
+ * gone, a node that reads `done` takes no changes.
  */
 export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stage => {
   switch (state._tag) {
@@ -641,6 +676,7 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
     case "Awaiting":
     case "Judging":
     case "Settling":
+    case "Accepted":
       return "running";
     case "Paused":
       return isAccepted(state) ? "done" : "running";
@@ -651,6 +687,7 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
       return "rolling_back";
     case "AwaitingPrevious":
     case "CheckingPrevious":
+    case "Returned":
       return "awaiting_previous";
     case "Stuck":
       return state.back === "RollingBack" ? "rolling_back" : "awaiting_previous";
