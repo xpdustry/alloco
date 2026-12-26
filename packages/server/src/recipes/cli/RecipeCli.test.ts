@@ -529,7 +529,7 @@ readiness: { type: tcp, port: 5432 }
       }),
     );
 
-    it.effect("fails with 1 when the save is never confirmed, sending no stop line", () =>
+    it.effect("fails with 1 when the save is never confirmed, and still asks the server to stop", () =>
       Effect.gen(function* () {
         const saveSent = yield* Deferred.make<void>();
         const fiber = yield* Effect.forkChild(
@@ -545,7 +545,7 @@ readiness: { type: tcp, port: 5432 }
         const outcome = yield* Fiber.join(fiber);
         assert.strictEqual(outcome.code, Runner.EXIT.failed);
         assert.isTrue(has(outcome.lines, /^FAIL unt_\w+ did not confirm its save: /u));
-        assert.deepStrictEqual(outcome.stdin, ["save-all flush"]);
+        assert.deepStrictEqual(outcome.stdin, ["save-all flush", "stop"]);
         assert.strictEqual(outcome.containers, 0);
         assert.deepStrictEqual(outcome.volumes, []);
       }),
