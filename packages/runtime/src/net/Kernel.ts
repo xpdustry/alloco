@@ -243,13 +243,11 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
       }),
     );
 
-  const routeThroughGates = Effect.fnUntraced(function* (topology: Topology.Topology) {
-    const plans = yield* routingPlan(topology);
-    if (plans.every(({ lines }) => lines.length === 0)) return;
-    yield* HostLock.exclusively(
+  const changeSharedRules = (change: Enforcement) =>
+    HostLock.exclusively(
       host,
       "routingRules",
-    )(applyRoutingPlan(topology)).pipe(
+    )(change).pipe(
       Effect.catchTags({
         LockHeld: ({ path: file, message }) =>
           NetworkStateFailed.make({ path: file, detail: message }),
@@ -257,6 +255,11 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
           NetworkStateFailed.make({ path: file, detail: message }),
       }),
     );
+
+  const routeThroughGates = Effect.fnUntraced(function* (topology: Topology.Topology) {
+    const plans = yield* routingPlan(topology);
+    if (plans.every(({ lines }) => lines.length === 0)) return;
+    yield* changeSharedRules(applyRoutingPlan(topology));
   });
 
   let forwardingRefused: ReadonlyArray<IpFamily> = [];
@@ -316,7 +319,8 @@ const make = Effect.fn("Kernel.make")(function* (options: Options) {
       const { text, markers } = Firewall.render(applied, previous);
       previous = undefined;
       yield* applyScript(text);
-      yield* applyHostRules;
+      // The host's filter rules and their handles are shared by every installation.
+      if ((yield* hostRuleChanges).length > 0) yield* changeSharedRules(applyHostRules);
       const listed = yield* listings;
       const fingerprint = Firewall.verified(markers, listed);
       if (fingerprint === undefined)
