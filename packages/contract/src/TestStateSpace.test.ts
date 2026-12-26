@@ -12,12 +12,12 @@ const counting = (next: (n: number) => ReadonlyArray<number>) => ({
 describe("explore", () => {
   it("counts each reachable state once and tells a bigint from a number", () => {
     const states = explore<{ readonly at: number | bigint | string }>({
-      initial: [{ at: 1 }, { at: 1n }, { at: "1" }, { at: 1n }],
+      initial: [{ at: 1 }, { at: 1n }, { at: "1" }, { at: "1n" }, { at: "n1" }, { at: 1n }],
       next: ({ at }) => [{ at }],
       describe: ({ at }) => String(at),
       maxDepth: 1,
     });
-    assert.strictEqual(states, 3);
+    assert.strictEqual(states, 5);
   });
 
   it("shows the shortest trace to a failure", () => {

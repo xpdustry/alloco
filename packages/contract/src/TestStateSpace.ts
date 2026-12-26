@@ -23,7 +23,8 @@ interface Node<S> {
 
 const encodeKey = Schema.encodeResult(
   Schema.fromJsonString(Schema.Unknown, {
-    replacer: (_, value) => (typeof value === "bigint" ? `${value}n` : value),
+    replacer: (_, value) =>
+      typeof value === "bigint" ? `n${value}` : typeof value === "string" ? `s${value}` : value,
   }),
 );
 
