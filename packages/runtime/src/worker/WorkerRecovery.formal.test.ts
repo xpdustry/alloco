@@ -7,6 +7,7 @@ import { TestClock } from "effect/testing";
 
 import { Engine } from "#engine/Engine.ts";
 import { EngineOffline } from "#engine/EngineErrors.ts";
+import { ContainerId } from "#engine/EngineTypes.ts";
 import * as Fake from "#engine/FakeEngine.ts";
 
 import * as Worker from "./WorkerRunner.ts";
@@ -17,7 +18,7 @@ const offline = EngineOffline.make({ operation: "test", cause: "lost reply" });
 /** Run the actual runner, keeping only the checkpoint and the engine across a restart. */
 const trace = Effect.fnUntraced(function* (
   kind: "file-helper" | "permissions",
-  cut: "reply" | "lost" | "restart" | "reboot" | "deadline" | "blocked" | "before",
+  cut: "reply" | "lost" | "restart" | "reboot" | "deadline" | "blocked" | "before" | "unsent",
   unavailable: boolean,
 ) {
   const request: WorkerRequest = {
@@ -35,6 +36,7 @@ const trace = Effect.fnUntraced(function* (
   yield* control.addImage(request.image);
   let starts = 0;
   let checkpoint: Worker.WorkerResume = { phase: "fresh" };
+  let unsent = cut === "unsent";
   let failRead = unavailable;
   let failStop = unavailable;
   let failLogs = unavailable;
@@ -47,12 +49,16 @@ const trace = Effect.fnUntraced(function* (
       return Stream.fail(offline);
     },
     startContainer: Effect.fnUntraced(function* (id) {
+      if (unsent) {
+        unsent = false;
+        return yield* offline;
+      }
       yield* engine.startContainer(id);
       history.push("dispatch");
       starts++;
       if (cut === "deadline") return;
       yield* control.exit(id, { exitCode: 0 });
-      if (starts > 1 || cut === "reply" || cut === "before") return;
+      if (starts > 1 || cut === "reply" || cut === "before" || cut === "unsent") return;
       if (cut === "lost") return yield* offline;
       return yield* Effect.interrupt;
     }),
@@ -88,13 +94,14 @@ const trace = Effect.fnUntraced(function* (
         if (cut === "blocked") yield* Effect.sleep("2 seconds");
         history.push("record");
         checkpoint = { phase: "started", containerId, deadlineAt };
-        if (cut === "before") return yield* Effect.interrupt;
+        if (cut === "before" && history.length === 1) return yield* Effect.interrupt;
       }),
     });
   }).pipe(Effect.provide(Worker.layer), Effect.provideService(Engine, instrumented));
   if (cut === "before" || cut === "restart" || cut === "reboot") {
     const interrupted = yield* Effect.exit(boot);
     assert.strictEqual(interrupted._tag, "Failure");
+    yield* TestClock.adjust("1 minute");
   }
   const running = yield* Effect.forkChild(Effect.result(boot));
   yield* TestClock.adjust("3 seconds");
@@ -109,6 +116,7 @@ const trace = Effect.fnUntraced(function* (
       : cut === "deadline" || cut === "blocked"
         ? "WorkerTimedOut"
         : "success",
+    `${kind} ${cut} unavailable=${unavailable}`,
   );
 });
 
@@ -116,6 +124,7 @@ it.effect("exhausts worker start replies, restarts, reboots and unreadable deadl
   Effect.gen(function* () {
     for (const kind of ["file-helper", "permissions"] as const) {
       for (const cut of [
+        "unsent",
         "before",
         "reply",
         "lost",
@@ -132,4 +141,46 @@ it.effect("exhausts worker start replies, restarts, reboots and unreadable deadl
       }
     }
   }),
+);
+
+it.effect("bounds a stuck shim during shutdown and harvest but waits for containerd", () =>
+  Effect.gen(function* () {
+    const engine = yield* Engine;
+    const id = ContainerId.make("worker");
+    const stuck = EngineOffline.make({ operation: "inspect", cause: "shim", containerId: id });
+    let failure = offline;
+    const unavailable = Engine.of({
+      ...engine,
+      inspectContainer: () => Effect.failSync(() => failure),
+      stopContainer: () => Effect.failSync(() => failure),
+    });
+    const runner = yield* Worker.WorkerRunner.pipe(
+      Effect.provide(Worker.layer),
+      Effect.provideService(Engine, unavailable),
+    );
+    const request = {
+      operationId: Ids.OperationId.make("op_01jz0000000000000000000000"),
+      stepIdx: 1,
+      kind: "file-helper",
+      image: "worker",
+      command: ["work"],
+      user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+      mounts: [{ type: "folder", source: "/data", target: "/v" }],
+    } satisfies WorkerRequest;
+    const shutdown = runner.resume(request, {
+      phase: "started",
+      containerId: id,
+      deadlineAt: 1000,
+    });
+    const settled = yield* Effect.forkChild(
+      Effect.all([Effect.flip(shutdown), Effect.flip(runner.harvest(id))], { concurrency: 2 }),
+    );
+    yield* TestClock.adjust("35 seconds");
+    assert.isUndefined(settled.pollUnsafe());
+    failure = stuck;
+    yield* TestClock.adjust("35 seconds");
+    assert.isDefined(settled.pollUnsafe());
+    const [stop, read] = yield* Fiber.join(settled);
+    assert.deepStrictEqual([stop._tag, read._tag], ["WorkerUnstoppable", "WorkerUnstoppable"]);
+  }).pipe(Effect.provide(Fake.layer({ installation: "test" }))),
 );

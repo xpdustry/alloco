@@ -208,7 +208,12 @@ export const make = (dependencies: {
             Effect.andThen(Deferred.await(run.drained)),
             Effect.timeoutOrElse({
               duration: DRAIN_TIMEOUT,
-              orElse: () => EngineOffline.make({ operation: "drain container logs", cause: id }),
+              orElse: () =>
+                EngineOffline.make({
+                  operation: "drain container logs",
+                  cause: id,
+                  containerId: id,
+                }),
             }),
           );
     });

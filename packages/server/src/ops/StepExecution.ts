@@ -235,7 +235,8 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
             Journal.setOperationState(operationId, "running", error.message, now),
           );
         }
-        return isStepRefused(error) || !destructiveStarted(current)
+        return isStepRefused(error) ||
+          (error._tag !== "WorkerUnstoppable" && !destructiveStarted(current))
           ? Journal.markStepFailed(
               operationId,
               stepIdx,

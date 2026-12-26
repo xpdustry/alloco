@@ -89,7 +89,7 @@ layer(BunServices.layer, { buildPerTest: true })("consoles after a restart", (it
       const pending = yield* Effect.forkChild(Effect.flip(consoles.settled("c")));
       yield* TestClock.adjust("6 seconds");
       const error = yield* Fiber.join(pending);
-      assert.strictEqual(error._tag, "EngineOffline");
+      assert.include(error, { _tag: "EngineOffline", containerId: "c" });
       yield* exit;
       yield* consoles.settled("c");
       const logged = yield* Stream.runCollect(logs.read("c"));

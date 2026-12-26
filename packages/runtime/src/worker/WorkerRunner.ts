@@ -132,7 +132,7 @@ interface Shape {
   readonly harvest: (
     containerId: ContainerId,
     maxLogBytes?: number,
-  ) => Effect.Effect<WorkerResult, WorkerVanished | EngineFailure>;
+  ) => Effect.Effect<WorkerResult, WorkerVanished | WorkerUnstoppable | EngineFailure>;
   /** Force-removes the container; succeeds if already gone. */
   readonly remove: (containerId: ContainerId) => Effect.Effect<void, EngineFailure>;
 }
@@ -159,7 +159,9 @@ const epochMillis = (iso: string | null): number | undefined =>
     ? undefined
     : Option.getOrUndefined(Option.map(DateTime.make(iso), DateTime.toEpochMillis));
 
-const retryOffline = <A, E extends EngineFailure | WorkerVanished>(read: Effect.Effect<A, E>) =>
+const retryOffline = <A, E extends EngineFailure | WorkerVanished | WorkerUnstoppable>(
+  read: Effect.Effect<A, E>,
+) =>
   read.pipe(
     Loops.retry({
       while: (error) => error._tag === "EngineOffline",
@@ -167,7 +169,31 @@ const retryOffline = <A, E extends EngineFailure | WorkerVanished>(read: Effect.
     }),
   );
 
+/** A stuck shim needs intervention. A node-wide outage can be waited out. */
+const confirm = <A, E extends EngineFailure | WorkerVanished>(read: Effect.Effect<A, E>) =>
+  Effect.suspend(() => {
+    let since: number | undefined;
+    return read.pipe(
+      Effect.catchIf(
+        (error): error is E & EngineOffline => error._tag === "EngineOffline",
+        (error) =>
+          Effect.gen(function* () {
+            if (error.containerId === undefined) {
+              since = undefined;
+              return yield* error;
+            }
+            const now = yield* Clock.currentTimeMillis;
+            since ??= now;
+            if (now - since < Duration.toMillis(KILL_WAIT)) return yield* error;
+            return yield* WorkerUnstoppable.make({ containerId: error.containerId });
+          }),
+      ),
+      retryOffline,
+    );
+  });
+
 /** Read-only jobs, scratch replaced from the start, and preparation of an unmounted volume. */
+// A second restore can report mutated:false after the first already emptied the volume.
 const repeatable = new Set<WorkerRequest["kind"]>([
   "resolve-user",
   "restore-check",
@@ -177,6 +203,8 @@ const repeatable = new Set<WorkerRequest["kind"]>([
   "hand-over",
   "permissions",
 ]);
+
+const neverDispatched = (found: Seen) => found.phase === "created" && found.startedAt === undefined;
 
 const lostTask = (found: Seen) =>
   found.phase === "created" || (found.phase === "exited" && found.finishedAt === undefined);
@@ -209,9 +237,7 @@ const make = Effect.gen(function* () {
 
   const observe = Effect.fnUntraced(function* (id: ContainerId, deadlineAt: number) {
     const remaining = deadlineAt - (yield* Clock.currentTimeMillis);
-    if (remaining <= 0) {
-      return yield* seen(id).pipe(Effect.catchTags({ EngineOffline: () => Effect.succeed(null) }));
-    }
+    if (remaining <= 0) return yield* confirm(seen(id));
     return yield* seen(id).pipe(
       retryOffline,
       Effect.timeoutOrElse({
@@ -276,7 +302,11 @@ const make = Effect.gen(function* () {
         duration: HARVEST_TIMEOUT,
         orElse: () =>
           Effect.fail(
-            EngineOffline.make({ operation: "worker logs", cause: "the log stream never ended" }),
+            EngineOffline.make({
+              operation: "worker logs",
+              containerId,
+              cause: "the log stream never ended",
+            }),
           ),
       }),
     );
@@ -288,7 +318,7 @@ const make = Effect.gen(function* () {
   ) {
     const { state } = yield* engine
       .inspectContainer(containerId)
-      .pipe(Effect.catchTags({ EngineNotFound: vanished(containerId) }), retryOffline);
+      .pipe(Effect.catchTags({ EngineNotFound: vanished(containerId) }), confirm);
     if (state.status !== "exited" || state.finishedAt === null)
       return yield* vanished(containerId)();
     const logs = yield* readLogs(containerId, maxLogBytes);
@@ -343,7 +373,7 @@ const make = Effect.gen(function* () {
   ) {
     const confirmed = yield* stopAndKill(containerId).pipe(
       Effect.andThen(inspectPhase(containerId)),
-      retryOffline,
+      confirm,
     );
     if (confirmed === "running") return yield* WorkerUnstoppable.make({ containerId });
     const logs = yield* readLogs(containerId, DEFAULT_MAX_LOG_BYTES);
@@ -406,22 +436,26 @@ const make = Effect.gen(function* () {
     request: WorkerRequest,
     containerId: ContainerId,
     hooks: WorkerHooks<E, R>,
-    recorded?: number,
   ) {
     const begun = yield* Clock.currentTimeMillis;
-    const deadlineAt = recorded ?? begun + deadlineMsOf(request);
-    if (recorded === undefined && hooks.beforeStart !== undefined) {
+    const deadlineAt = begun + deadlineMsOf(request);
+    if (hooks.beforeStart !== undefined) {
       yield* hooks.beforeStart(containerId, deadlineAt);
     }
     const remaining = deadlineAt - (yield* Clock.currentTimeMillis);
     if (remaining <= 0) return yield* finishTimeout(containerId, deadlineAt, begun, hooks);
-    const dispatched = yield* start(containerId).pipe(
+    const found = yield* start(containerId).pipe(
       Effect.catchTags({ EngineOffline: () => Effect.void }),
-      Effect.timeoutOption(Duration.millis(remaining)),
+      Effect.andThen(observe(containerId, deadlineAt)),
+      Loops.repeat({
+        while: (state) => state !== null && neverDispatched(state),
+        schedule: Schedule.spaced("250 millis"),
+      }),
+      Effect.timeoutOrElse({
+        duration: Duration.millis(remaining),
+        orElse: () => Effect.succeed(null),
+      }),
     );
-    if (Option.isNone(dispatched))
-      return yield* finishTimeout(containerId, deadlineAt, begun, hooks);
-    const found = yield* observe(containerId, deadlineAt);
     if (found === null) return yield* finishTimeout(containerId, deadlineAt, begun, hooks);
     if (lostTask(found)) return yield* vanished(containerId)();
     return yield* follow(containerId, deadlineAt, hooks, found);
@@ -452,9 +486,9 @@ const make = Effect.gen(function* () {
       );
     // A reboot erases the shim, including its exit status, even if Start already ran.
     if (lostTask(found)) {
-      const neverDispatched = found.phase === "created" && found.startedAt === undefined;
-      if (!neverDispatched && !repeatable.has(request.kind)) return yield* vanished(containerId)();
-      return yield* launch(request, containerId, hooks, deadlineAt);
+      if (!neverDispatched(found) && !repeatable.has(request.kind))
+        return yield* vanished(containerId)();
+      return yield* launch(request, containerId, hooks);
     }
     return yield* follow(containerId, deadlineAt, hooks, found);
   });
