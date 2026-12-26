@@ -2,7 +2,7 @@
  * The containerd engine against a real containerd, runc and kernel, as root:
  * `bun run test:containerd`. Its storage must have project quotas, on ext4 or XFS.
  */
-import { Ownership } from "@alloco/contract";
+import { Ids, Ownership } from "@alloco/contract";
 import {
   Containers,
   Leases,
@@ -17,8 +17,10 @@ import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as TestTar from "@alloco/runtime/engine/TestTar.ts";
 import { NodeArchitecture } from "@alloco/runtime/host/Architecture.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -578,24 +580,236 @@ rm /big; echo after > /small && cat /small`,
     ),
   );
 
-  it.effect("ends a container whose start was not recorded, or adopts it on the next start", () =>
+  const starts = [
+    "refused",
+    "interrupted",
+    "unrecorded",
+    "offline before Start",
+    "offline during Delete",
+  ] as const;
+  it.effect.each(starts)(
+    "releases a dual-stack server's address and port when its start is %s",
+    (fault) =>
+      withFaults(
+        Effect.fnUntraced(function* (faults) {
+          const engine = yield* Engine;
+          const host = yield* Host;
+          const bridge = yield* Effect.acquireRelease(
+            engine.createNetwork({
+              name: "lab-dual-start",
+              kind: "project-network",
+              subnet: "10.88.6.0/24",
+              ipv6: { subnet: "fd0a:88:6::/64" },
+            }),
+            (id) => Effect.orDie(engine.removeNetwork(id)),
+          );
+          const port = 28081;
+          const listening = Effect.map(host.portsInUse, ({ tcp }) => tcp.has(port));
+          const image = fault === "unrecorded" ? yield* probedImage("unrecorded", "true") : ALPINE;
+          const make = () =>
+            create(
+              serverSpec("sleep 60", {
+                image,
+                network: { mode: "bridge", network: bridge, ipv4Address: "10.88.6.10" },
+                ports: ["0.0.0.0", "::"].map((hostIp) => ({
+                  hostIp,
+                  hostPort: port,
+                  containerPort: 8080,
+                  protocol: "tcp" as const,
+                })),
+              }),
+            );
+          const id = yield* make();
+          if (fault === "unrecorded") {
+            const events = yield* engine.events();
+            const health = yield* events.pipe(
+              Stream.filter(
+                (event) => event.id === id && event.action === "health_status: healthy",
+              ),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            );
+            faults.set(Containers.Update.path, "refused");
+            yield* refuses(engine.startContainer(id), "EngineError");
+            const healthy = yield* Fiber.join(health).pipe(Effect.timeout("10 seconds"));
+            assert.isTrue(Option.isSome(healthy));
+            yield* engine.killContainer(id);
+            yield* eventually(listening, (held) => !held);
+          } else {
+            if (fault === "offline before Start" || fault === "offline during Delete") {
+              const reached = yield* Deferred.make<void>();
+              if (fault === "offline before Start") faults.set(Tasks.Start.path, reached);
+              else {
+                faults.set(Tasks.Start.path, "refused");
+                faults.set(Tasks.Delete.path, { sent: reached });
+              }
+              const starting = yield* Effect.forkChild(engine.startContainer(id));
+              yield* Deferred.await(reached);
+              yield* Effect.gen(function* () {
+                yield* sh("systemctl stop containerd");
+                yield* refuses(engine.ping, "EngineOffline");
+                yield* Fiber.interrupt(starting);
+                yield* yields(listening, true);
+              }).pipe(Effect.ensuring(sh("systemctl start containerd buildkitd")));
+              faults.clear();
+              yield* eventually(engine.ping, () => true);
+              yield* eventually(
+                engine.inspectNetwork(bridge),
+                ({ containers }) => !containers.includes(id),
+              );
+              yield* eventually(listening, (held) => !held);
+            } else if (fault === "interrupted") {
+              faults.set(Tasks.Create.path, "answer lost");
+              yield* refuses(engine.startContainer(id), "EngineError");
+              faults.clear();
+              const entered = yield* Deferred.make<void>();
+              faults.set(Tasks.Start.path, entered);
+              const starting = yield* Effect.forkChild(engine.startContainer(id));
+              yield* Deferred.await(entered);
+              yield* yields(listening, true);
+              yield* Fiber.interrupt(starting);
+            } else {
+              faults.set(Tasks.Start.path, "refused");
+              yield* refuses(engine.startContainer(id), "EngineError");
+            }
+            yield* yields(listening, false);
+            yield* yields(sh(`ctr -n alloco tasks ls -q | grep ${id} || true`), "");
+          }
+          faults.clear();
+          assert.isEmpty((yield* engine.inspectNetwork(bridge)).containers);
+          yield* engine.startContainer(id);
+          yield* yields(listening, true);
+          yield* engine.stopContainer(id, { timeoutSeconds: 0 });
+          const other = yield* make();
+          yield* engine.startContainer(other);
+          yield* yields(listening, true);
+        }),
+      ),
+  );
+
+  it.effect(
+    "finishes a created task on the same PID with its pipes and bridge after a restart",
+    () =>
+      Effect.gen(function* () {
+        const network = {
+          name: "lab-created",
+          kind: "project-network",
+          subnet: "10.88.5.0/24",
+        } as const;
+        const { id, bridge, pid } = yield* Effect.scoped(
+          withFaults(
+            Effect.fnUntraced(function* (faults) {
+              const engine = yield* Engine;
+              yield* engine.pullImage(ALPINE);
+              const bridge = yield* engine.createNetwork(network);
+              const id = yield* engine.createContainer(
+                serverSpec('echo ready; while read -r line; do echo "got $line"; done; sleep 60', {
+                  console: true,
+                  network: { mode: "bridge", network: network.name, ipv4Address: "10.88.5.10" },
+                }),
+              );
+              faults.set(Tasks.Create.path, "answer lost");
+              yield* refuses(engine.startContainer(id), "EngineError");
+              const pid = yield* sh(
+                `ctr -n alloco tasks ls | awk '$1 == "${id}" && $3 == "CREATED" {print $2}'`,
+              );
+              assert.isNotEmpty(pid);
+              return { id, bridge, pid };
+            }),
+          ),
+        );
+        yield* withFaults(
+          Effect.fnUntraced(function* () {
+            const engine = yield* Engine;
+            yield* Effect.addFinalizer(() =>
+              Effect.orDie(
+                Effect.andThen(
+                  engine.removeContainer(id, { force: true }),
+                  engine.removeNetwork(bridge),
+                ),
+              ),
+            );
+            const session = yield* engine.attach(id);
+            yield* engine.startContainer(id);
+            assert.strictEqual(String((yield* stateOf(id)).pid), pid);
+            yield* session.write(new TextEncoder().encode("again\n"));
+            const said = yield* until(session.output, "got again");
+            assert.include(
+              Option.getOrElse(said, () => ""),
+              "ready",
+            );
+            assert.include(
+              Option.getOrElse(said, () => ""),
+              "got again",
+            );
+            const net = yield* exec(id, "ip -4 addr; cat /etc/hosts");
+            assert.include(net.stdout, "10.88.5.10/24");
+            assert.include(net.stdout, "10.88.5.10\t");
+          }, Effect.scoped),
+        );
+      }),
+  );
+
+  it.effect("only the runner may finish a worker whose create reply was lost", () =>
     withFaults(
       Effect.fnUntraced(function* (faults) {
         const engine = yield* Engine;
-        const ref = yield* probedImage("adopted", "true");
-        const id = yield* create(serverSpec("sleep 60", { image: ref }));
-        faults.set(Containers.Update.path, "refused");
-        yield* refuses(engine.startContainer(id), "EngineError");
-        yield* yields(stateFields(id), { status: "created", running: false, isDated: false });
-
-        faults.set(Tasks.Kill.path, "refused");
-        yield* refuses(engine.startContainer(id), "EngineError");
+        const runner = yield* WorkerRunner.WorkerRunner.pipe(Effect.provide(WorkerRunner.layer));
+        yield* engine.pullImage(ALPINE);
+        const dir = yield* volume("created-worker", 1000);
+        const id = yield* Effect.acquireRelease(
+          runner.create({
+            operationId: yield* Ids.make("op"),
+            stepIdx: 0,
+            image: ALPINE,
+            kind: "file-helper",
+            command: ["sh", "-ec", "echo once >> /v/effects"],
+            user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+            mounts: [{ type: "folder", source: dir, target: "/v" }],
+          }),
+          (id) => Effect.orDie(runner.remove(id)),
+        );
+        faults.set(Tasks.Create.path, "answer lost");
+        yield* refuses(runner.start(id), "EngineError");
         faults.clear();
-        yield* engine.startContainer(id);
-        yield* yields(stateFields(id), { status: "running", running: true, isDated: true });
-        yield* eventually(stateOf(id), ({ health }) => health === "healthy");
+        yield* refuses(engine.startContainer(id), "EngineConflict");
+        yield* runner.start(id);
+        yield* engine.waitContainer(id);
+        yield* yields(sh(`cat ${dir}/effects`), "once");
       }),
     ),
+  );
+
+  it.effect("adopts an unrecorded start and replaces its hanging health check", () =>
+    Effect.gen(function* () {
+      const id = yield* Effect.scoped(
+        withFaults(
+          Effect.fnUntraced(function* (faults) {
+            const engine = yield* Engine;
+            const ref = yield* probedImage("adopted", "true");
+            const id = yield* engine.createContainer(serverSpec("sleep 60", { image: ref }));
+            faults.set(Tasks.Exec.path, "refused");
+            yield* engine.startContainer(id);
+            return id;
+          }),
+        ),
+      );
+      yield* forgetStart(id);
+      yield* yields(
+        sh(`ctr -n alloco tasks exec -d --exec-id alloco-health ${id} sleep 60 && echo running`),
+        "running",
+      );
+      yield* withFaults(
+        Effect.fnUntraced(function* () {
+          const engine = yield* Engine;
+          yield* Effect.addFinalizer(() =>
+            Effect.orDie(engine.removeContainer(id, { force: true })),
+          );
+          yield* yields(stateFields(id), { status: "running", running: true, isDated: true });
+          yield* eventually(stateOf(id), ({ health }) => health === "healthy");
+        }, Effect.scoped),
+      );
+    }),
   );
 
   it.effect("adopts a container whose start was not recorded, and shares its pipes at once", () =>
@@ -678,8 +892,9 @@ rm /big; echo after > /small && cat /small`,
         );
         const id = yield* create(serverSpec("sleep 60"));
         faults.clear();
-        yield* engine.startContainer(id);
         faults.set(Tasks.Start.path, "answer lost");
+        yield* engine.startContainer(id);
+        yield* yields(stateFields(id), { status: "running", running: true, isDated: true });
         yield* refuses(Effect.scoped(engine.exec(id, { cmd: ["sleep", "4321"] })), "EngineError");
         yield* yields(sh("pgrep -fx 'sleep 4321' || true"), "");
         yield* yields(sh(`ls ${FAULTY.stateDir}/io/${id}`), "stderr\nstdin\nstdout");

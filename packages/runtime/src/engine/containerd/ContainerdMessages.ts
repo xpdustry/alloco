@@ -116,7 +116,11 @@ export const Images = {
   ),
   Delete: images(
     "Delete",
-    Pb.message(`${IMAGES}.DeleteImageRequest`, { name: Pb.string(1), sync: Pb.bool(2) }),
+    Pb.message(`${IMAGES}.DeleteImageRequest`, {
+      name: Pb.string(1),
+      sync: Pb.bool(2),
+      target: Pb.embedded(3, Descriptor),
+    }),
     Empty,
   ),
 };

@@ -18,6 +18,7 @@ import * as Host from "@alloco/runtime/host/Host.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -56,7 +57,11 @@ export const Live = EngineLive.layer(OPTIONS).pipe(
 
 export const FAULTY = optionsFor(`${OPTIONS.installation}-faulty`);
 
-type Fault = "refused" | "answer lost";
+type Fault =
+  | "refused"
+  | "answer lost"
+  | Deferred.Deferred<void>
+  | { readonly sent: Deferred.Deferred<void> };
 
 export const withFaults = Effect.fnUntraced(function* <A, E, R>(
   use: (faults: Map<string, Fault>) => Effect.Effect<A, E, R>,
@@ -68,6 +73,15 @@ export const withFaults = Effect.fnUntraced(function* <A, E, R>(
       const fault = faults.get(method.path);
       const answer = real.call(method, request, ask);
       if (fault === undefined) return answer;
+      if (typeof fault !== "string") {
+        if ("sent" in fault)
+          return Effect.gen(function* () {
+            const pending = yield* Effect.forkChild(answer, { startImmediately: true });
+            yield* Deferred.succeed(fault.sent, undefined);
+            return yield* Fiber.join(pending);
+          });
+        return Effect.andThen(Deferred.succeed(fault, undefined), Effect.never);
+      }
       const failure = EngineError.make({ operation: ask.operation, detail: "injected" });
       return fault === "refused" ? failure : Effect.andThen(answer, failure);
     });

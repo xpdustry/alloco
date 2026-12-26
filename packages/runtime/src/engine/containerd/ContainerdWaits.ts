@@ -1,8 +1,6 @@
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
 import { EngineConflict, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
@@ -64,6 +62,19 @@ export const processOf = Effect.fnUntraced(function* (
   }
 });
 
+/** Start may have reached the shim even when its reply never reached us. */
+export const startTask = (connection: Grpc.Connection, id: string, pid: number, ask: Grpc.Ask) => {
+  const key = { container_id: id };
+  return connection.call(Tasks.Start, key, ask).pipe(
+    Effect.asVoid,
+    Effect.catch((error) =>
+      Effect.flatMap(processOf(connection, key, ask), (task) =>
+        task?.status === TaskStatus.running && task.pid === pid ? Effect.void : Effect.fail(error),
+      ),
+    ),
+  );
+};
+
 /**
  * The exit code of a container's process, or of a command in it. The shim outlives containerd, so
  * a wait that a restart of containerd cut short is asked again. When the shim itself died, containerd
@@ -97,19 +108,19 @@ export const exitOf = (
   );
 };
 
-/** Ends a process that may or may not have started: containerd only deletes one that is not running. */
-export const discard = (connection: Grpc.Connection, process: ProcessKey, ask: Grpc.Ask) =>
+/** Only an exec has an ID of its own. A task's container ID can already name the next run. */
+export const discard = (
+  connection: Grpc.Connection,
+  process: Required<ProcessKey>,
+  ask: Grpc.Ask,
+) =>
   connection
     .call(Tasks.Kill, { ...process, signal: SIGKILL }, ask)
     .pipe(
       Effect.andThen(exitOf(connection, process, ask)),
       Effect.timeout(DISCARD_TIMEOUT),
       Effect.ignore,
-      Effect.andThen(
-        process.exec_id === undefined
-          ? connection.call(Tasks.Delete, { container_id: process.container_id }, ask)
-          : connection.call(Tasks.DeleteProcess, process, ask),
-      ),
+      Effect.andThen(connection.call(Tasks.DeleteProcess, process, ask)),
       Effect.ignore,
     );
 
@@ -123,23 +134,7 @@ const TAKEN =
 
 const isTaken = (error: EngineFailure) => "detail" in error && TAKEN.test(error.detail);
 
-/** Runs `abandon` when `creating` fails, unless the task belongs to something else. */
-export const abandoning = <A, E extends EngineFailure, R, R2>(
-  creating: Effect.Effect<A, E, R>,
-  abandon: Effect.Effect<unknown, never, R2>,
-) =>
-  Effect.onError(creating, (cause) =>
-    Option.exists(Cause.findErrorOption(cause), isTaken) ? Effect.void : abandon,
-  );
-
-const TRIES = 40;
-const TRIES_BEFORE_ABANDONED = 20;
-
-/**
- * Starts again when containerd's restart monitor, or a client that was killed, is creating the same
- * task. `starting` must find the container running once the other one has started it, and run
- * `free` before it creates a task. A task that nothing started within 5 seconds is abandoned.
- */
+/** Retry containerd's create races. Only a stopped task can be replaced. */
 export const untilTaskIsFree = <A, E extends EngineFailure, R>(
   starting: (
     free: <E2, R2>(
@@ -150,18 +145,17 @@ export const untilTaskIsFree = <A, E extends EngineFailure, R>(
     ) => Effect.Effect<void, E2 | EngineConflict, R2>,
   ) => Effect.Effect<A, E, R>,
 ) =>
-  Effect.suspend(() => {
-    let tries = 0;
-    return Bounded.retry(
-      Effect.suspend(() => {
-        tries += 1;
-        return starting((operation, id, task, remove) => {
-          if (task === null) return Effect.void;
-          return task.status === TaskStatus.created && tries <= TRIES_BEFORE_ABANDONED
-            ? EngineConflict.make({ operation, detail: `task ${id}: already exists` })
-            : remove;
-        });
+  Bounded.retry(
+    Effect.suspend(() =>
+      starting((operation, id, task, remove) => {
+        if (task === null) return Effect.void;
+        return task.status === TaskStatus.stopped
+          ? remove
+          : EngineConflict.make({
+              operation,
+              detail: `Container ${id} already has a task. Check its state before retrying.`,
+            });
       }),
-      { while: isTaken, schedule: Schedule.spaced("250 millis"), times: TRIES },
-    );
-  });
+    ),
+    { while: isTaken, schedule: Schedule.spaced("250 millis"), times: 40 },
+  );

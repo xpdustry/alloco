@@ -20,7 +20,7 @@ const PID = 4242;
 const RED = Names.bridgeOf(INSTALLATION, "red");
 const A1 = Names.vethOf(INSTALLATION, "a1");
 
-const runtime = NetworkRuntime.layer({ installation: INSTALLATION }).pipe(
+const runtime = NetworkRuntime.layerWithRelay({ installation: INSTALLATION }).pipe(
   Layer.provideMerge(DnsRegistry.layer),
 );
 const host = Layer.mergeAll(FakeKernel.layer, FakeHost.layer, Logger.silent);
