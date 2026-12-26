@@ -197,6 +197,17 @@ const resuming = (
   }
 };
 
+/** The updater names the call the disk refused. What brings the disk back is the same for each. */
+const withDiskAdvice = <A, E extends { readonly message: string }, R>(
+  updater: Effect.Effect<A, E, R>,
+) =>
+  Effect.mapError(updater, (error) => {
+    const { message } = error;
+    return !/\b(?:EIO|EROFS)\b/u.test(message) || message.includes(UpdateRecord.DISK_ADVICE)
+      ? error
+      : OfflineFailed.make({ detail: `${message}. ${UpdateRecord.DISK_ADVICE}` });
+  });
+
 const runUpdate = Effect.fn("UpdateCommand.runUpdate")(function* (
   json: JsonSetting,
   args: RunArgs,
@@ -227,7 +238,7 @@ const runUpdate = Effect.fn("UpdateCommand.runUpdate")(function* (
     settingsFile: Option.getOrElse(args.settingsFile, () => `${args.dataDir}/launch.json`),
     deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
     container: args.container,
-  });
+  }).pipe(withDiskAdvice);
   yield* report(json, record);
 });
 
@@ -250,7 +261,7 @@ const resumeUpdate = Effect.fn("UpdateCommand.resumeUpdate")(function* (
     settingsFile: `${args.dataDir}/launch.json`,
     deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
     container: left.from.name,
-  });
+  }).pipe(withDiskAdvice);
   yield* report(json, record);
 });
 
