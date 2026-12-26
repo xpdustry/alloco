@@ -31,10 +31,11 @@ const volumeRow = (volume: Catalog.HealthVolume, said: string | undefined) => [
   Render.orDash(said),
 ];
 
+/** Only a command starts with `$`, as a volume may be named like one. */
 const linesOf = (step: Catalog.HealthStep): ReadonlyArray<string> => {
   if ("command" in step) return [`    $ ${step.command}`];
   if ("heading" in step) return [`    ${step.heading}:`];
-  if ("path" in step) return [`    ${step.name}: ${step.path}`];
+  if ("path" in step) return [`    - ${step.name}: ${step.path}`];
   return Arr.map("choices" in step ? step.choices : [step.text], (text) => `    - ${text}`);
 };
 

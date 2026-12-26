@@ -21,7 +21,7 @@ describe("copies of servers", () => {
     const known = strayServers(Option.some([{ copy, server }]));
     assert.include(
       stepsOf(known),
-      "Stop paper-copy (container 9f3c1a77b2e4) and keep container 5ab81e02c6d0, which is the server paper.",
+      "Stop and remove paper-copy (container 9f3c1a77b2e4) and keep container 5ab81e02c6d0, which is the server paper.",
     );
     const unknown = strayServers(Option.some([{ copy, server: null }]));
     assert.include(stepsOf(unknown), "unless it is the one you want to keep");

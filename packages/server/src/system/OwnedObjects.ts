@@ -121,7 +121,7 @@ const serverOf = ({ labels }: ContainerSummary) =>
   labels[Label.unitName] ?? labels[Label.unit] ?? "a server";
 
 const whichToStop = ({ copy, server }: Stray) => {
-  const verb = copy.state === "exited" || copy.state === "created" ? "Remove" : "Stop";
+  const verb = copy.state === "exited" || copy.state === "created" ? "Remove" : "Stop and remove";
   const which = `${Printable.escape(copy.name)} (container ${copy.id})`;
   const unit = Printable.escape(serverOf(copy));
   return server === null
@@ -167,7 +167,7 @@ export const strayServers = (strays: Option.Option<ReadonlyArray<Stray>>): Check
       ...Arr.map(shown, (stray) => ({ text: whichToStop(stray) })),
       ...(more > 0 ? [{ text: `And ${more} more.` }] : []),
       {
-        text: "To remove a container, take off its containerd.io/restart.status label first, or containerd starts it again. This lists them:",
+        text: "Take off its containerd.io/restart.status label first, or containerd starts it again. This lists the containers:",
       },
       LIST,
     ],
