@@ -426,7 +426,7 @@ export const RunCause = Schema.Literals([
 ]).annotate({
   identifier: "RunCause",
   description:
-    "Reason a container run exited. `crash` and `oom` trigger automatic restarts. `planned_stop` was initiated by alloco, `manual_stop` was initiated externally, `engine_restart` followed a runtime restart, and `unknown` means alloco was offline when the exit occurred.",
+    "Reason a container run exited. `crash` and `oom` trigger automatic restarts. `planned_stop` was initiated by alloco. `engine_restart` means the node restarted. `unknown` means the engine lost how it ended: it was down then, or the container was removed or started again outside alloco. Only older runs have `manual_stop`, a stop outside alloco.",
 });
 export type RunCause = typeof RunCause.Type;
 

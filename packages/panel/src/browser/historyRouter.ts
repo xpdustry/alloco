@@ -29,6 +29,15 @@ interface HistoryEntry {
   readonly trail: ReadonlyArray<string>;
 }
 
+/** A step back that the browser has not taken yet. It can drop one without a `popstate`. */
+interface Popping {
+  readonly idx: number;
+  /** The place to show instead of the one the step leads to. */
+  readonly land: string | null;
+  /** Whether it passes what holds a step. Not what came after someone let the step go. */
+  readonly passes: boolean;
+}
+
 interface PopEvent {
   readonly hasUAVisualTransition?: boolean;
 }
@@ -91,8 +100,7 @@ export const createHistoryRouter = (host: RouterHost) => {
   let returning: Array<Proceed> | null = null;
   let returns = 0;
   let recheck: ReturnType<typeof setTimeout> | undefined;
-  let popping: ReturnType<typeof setTimeout> | null = null;
-  let landing: string | null = null;
+  let popping: Popping | null = null;
   let voided = 0;
 
   const readLocation = () => locationOf(host);
@@ -159,6 +167,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     leave();
     if (!replace || !sameScreen(to)(currentLocation)) currentId = newId();
     if (!replace) {
+      popping = null;
       currentTrail = [...currentTrail, currentLocation].slice(-TRAIL);
       currentIdx += 1;
     }
@@ -184,34 +193,28 @@ export const createHistoryRouter = (host: RouterHost) => {
     });
   };
 
-  const settlePop = () => {
-    if (popping === null) return false;
-    clearTimeout(popping);
-    popping = null;
-    return true;
+  /** Goes back to `place`, or puts it here when asked again before the browser took the step. */
+  const popBy = (steps: number, place: string, land: string | null = null) => {
+    if (popping !== null) return goNow(place, { replace: true, kind: "pop" });
+    popping = { idx: currentIdx - steps, land, passes: true };
+    host.history.go(-steps);
   };
 
-  const popBy = (steps: number, land: string | null = null) => {
-    if (popping !== null) return;
-    landing = land;
-    // The browser can drop a `history.go` without a `popstate`.
-    popping = setTimeout(() => {
-      popping = null;
-      landing = null;
-    }, 1000);
-    host.history.go(-steps);
+  const endPass = () => {
+    if (popping !== null) popping = { ...popping, passes: false };
   };
 
   const popTo = (match: (location: string) => boolean) => {
     ensureInitialized();
     const at = currentTrail.findLastIndex(match);
-    if (at < 0) return false;
-    popBy(currentTrail.length - at);
+    const place = currentTrail[at];
+    if (place === undefined) return false;
+    popBy(currentTrail.length - at, place);
     return true;
   };
 
-  const holdPop = (nextIdx: number | null, activeBlocker: Blocker) => {
-    const target = readLocation() + host.location.hash;
+  const holdPop = (nextIdx: number | null, activeBlocker: Blocker, landed: string | null) => {
+    const target = landed ?? readLocation() + host.location.hash;
     if (nextIdx === null || nextIdx === currentIdx) {
       write(currentLocation, false);
       hold(activeBlocker, () => go(target));
@@ -221,7 +224,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     hold(activeBlocker, () =>
       whenHere(() => {
         if (nextIdx === currentIdx) goNow(target, {});
-        else popBy(currentIdx - nextIdx);
+        else popBy(currentIdx - nextIdx, target, landed);
       }),
     );
   };
@@ -245,10 +248,10 @@ export const createHistoryRouter = (host: RouterHost) => {
   };
 
   const onPopState = (event: PopEvent) => {
-    const released = settlePop();
-    const landed = landing;
-    landing = null;
     const nextIdx = indexOf(host.history.state);
+    const landed = popping?.land ?? null;
+    const released = popping?.passes === true && (landed !== null || popping.idx === nextIdx);
+    popping = null;
     if (returning !== null) {
       if (nextIdx === null || nextIdx === currentIdx) returnHere();
       else {
@@ -265,14 +268,14 @@ export const createHistoryRouter = (host: RouterHost) => {
     }
     const moved = readLocation() !== currentLocation;
     if (!released && moved && blocker !== null) {
-      holdPop(nextIdx, blocker);
+      holdPop(nextIdx, blocker, landed);
       return;
     }
     // Typing a fragment pushes an entry without state.
     if (!moved && nextIdx === null) return;
     const goesBack = nextIdx !== null && nextIdx < currentIdx;
     if (goesBack && passed?.(readLocation()) === true && trailOf(host.history.state).length > 0) {
-      popBy(1, landed);
+      popBy(1, readLocation(), landed);
       return;
     }
     arrive(event.hasUAVisualTransition === true);
@@ -344,7 +347,7 @@ export const createHistoryRouter = (host: RouterHost) => {
       const go = () =>
         whenHere(() => {
           if (popTo((place) => !within(place))) return;
-          if (currentTrail.length > 0) popBy(currentTrail.length, home);
+          if (currentTrail.length > 0) popBy(currentTrail.length, home, home);
           else goNow(home, { replace: true, kind: "pop" });
         });
       if (!unguarded) return guarded(go);
@@ -380,6 +383,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     },
     holdBack: (dismiss: Proceed) => {
       ensureInitialized();
+      endPass();
       dismissers.push(dismiss);
       return () => {
         const at = dismissers.lastIndexOf(dismiss);
@@ -396,6 +400,7 @@ export const createHistoryRouter = (host: RouterHost) => {
       });
     },
     setBlocker: (next: Blocker | null) => {
+      if (next !== null) endPass();
       blocker = next;
     },
     setPassed: (next: typeof passed) => {

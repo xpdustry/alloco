@@ -916,6 +916,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         exitCode: 1,
         startedAt: null,
         finishedAt: null,
+        rebooted: false,
         pid: 0,
         health: null,
       });

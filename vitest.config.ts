@@ -118,6 +118,8 @@ export default defineConfig(({ mode }) => {
     plugins: [shellText],
     test: {
       isolate: false,
+      // BootProcess starts nodes that repair the same host firewall LinuxNetwork changes.
+      fileParallelism: !rootRun,
       maxWorkers: Math.min(12, NodeOS.availableParallelism()),
       testTimeout: 30_000,
       reporters: ["default", privilegedRows(rootRun)],

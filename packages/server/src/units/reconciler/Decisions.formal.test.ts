@@ -11,7 +11,6 @@ import * as Supervision from "./Supervision.ts";
 const unitId = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzz");
 const dependency = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzd");
 const runId = Ids.RunId.make("run_01hzzzzzzzzzzzzzzzzzzzzzzz");
-const watching = { bootedAt: null, watchedSince: 0n };
 const now = 10_000;
 const nanos = (ms: number) => BigInt(ms) * 1_000_000n;
 const live: Decisions.ObservedContainer = {
@@ -22,6 +21,7 @@ const live: Decisions.ObservedContainer = {
   finishedAt: null,
   exitCode: null,
   oomKilled: false,
+  rebooted: false,
   health: "starting",
 };
 
@@ -38,31 +38,25 @@ interface State {
   readonly resumedAt: number | null;
 }
 
-const exited = (state: State, cause: "crash" | "oom" | "stop"): State => {
-  const { at, memory } = state;
-  const exitCode = cause === "oom" ? 137 : 1;
-  const die = {
-    containerId: state.seen?.containerId ?? live.containerId,
-    action: "die",
-    at: nanos(at),
-    terminating: false,
-    exitCode,
-  } as const;
-  const events: Supervision.Evidence[] =
-    cause === "stop" ? [{ ...die, action: "stop", terminating: true, exitCode: null }, die] : [die];
+type End = "crash" | "oom" | "stop" | "reboot" | "lost";
+
+const ended = (seen: Decisions.ObservedContainer, end: End, at: number) => {
+  const known = end !== "reboot" && end !== "lost";
   return {
-    ...state,
-    seen: {
-      ...(state.seen ?? live),
-      running: false,
-      paused: false,
-      finishedAt: die.at,
-      exitCode,
-      oomKilled: cause === "oom",
-    },
-    memory: { ...memory, events },
+    ...seen,
+    running: false,
+    paused: false,
+    finishedAt: known ? nanos(at) : null,
+    exitCode: { crash: 1, oom: 137, stop: 143, reboot: 255, lost: 255 }[end],
+    oomKilled: end === "oom",
+    rebooted: end === "reboot",
   };
 };
+
+const exited = (state: State, end: End): State => ({
+  ...state,
+  seen: ended(state.seen ?? live, end, state.at),
+});
 
 const blockers: ReadonlyArray<Decisions.Rows["blockers"]> = [
   [],
@@ -86,7 +80,12 @@ const initial = function* (readiness: Decisions.Readiness): Generator<State> {
     Arr.Do,
     Arr.bind("wanted", () => ["stopped", "running"] as const),
     Arr.bind("held", () => [false, true]),
-    Arr.bind("intent", () => [null, { containerId: live.containerId, reason: "Stop" }]),
+    Arr.bind("intent", () => [
+      null,
+      { containerId: live.containerId, reason: "Stop", at: now },
+      // The run ended a moment before this stop was recorded.
+      { containerId: live.containerId, reason: "Stop", at: now + 1 },
+    ]),
     Arr.bind("configPending", () => [false, true]),
     Arr.bind("waiting", () => blockers),
     Arr.bind("streak", () => [0, 1, 2]),
@@ -146,12 +145,9 @@ const initial = function* (readiness: Decisions.Readiness): Generator<State> {
     yield { ...state, seen: null };
     yield exited(state, "crash");
     yield exited(state, "oom");
-    yield exited(state, "stop");
-    yield {
-      ...exited(state, "stop"),
-      seen: { ...live, startedAt: nanos(now + 1) },
-      at: now + 1,
-    };
+    yield exited(state, "reboot");
+    yield exited(state, "lost");
+    yield { ...state, seen: { ...live, startedAt: nanos(now + 1) }, at: now + 1 };
   }
 };
 
@@ -216,22 +212,14 @@ const checkPaused = ({ rows, seen, at, memory, resumedAt }: State, plan: Decisio
 };
 
 const checkPower = ({ rows, seen }: State, plan: Decisions.Plan) => {
-  const { action, close } = plan;
+  const { action } = plan;
   const running = seen?.running === true;
   if (rows.held)
     assert.ok(action._tag === "none" || action._tag === "probe", "operation owns power");
   if (plan.row === null) return;
-  if (plan.wanted !== null) assert.strictEqual(close?.cause, "manual stop");
   if (rows.intent !== null) {
     assert.strictEqual(plan.closeIntent, !running);
     if (running && !rows.held) assert.strictEqual(action._tag, "stop");
-    if (close !== null) {
-      assert.strictEqual(
-        close.cause === "planned stop",
-        rows.intent.containerId === close.containerId,
-        "a stop belongs to its container",
-      );
-    }
   } else assert.isFalse(plan.closeIntent);
   if (action._tag === "unpause" || action._tag === "stop") {
     assert.ok(running && action.containerId === seen.containerId);
@@ -287,21 +275,19 @@ const checkRecovering = ({ rows, memory, recovering }: State, plan: Decisions.Pl
   }
 };
 
-const checkCause = ({ rows, seen, memory }: State, plan: Decisions.Plan) => {
+const checkCause = ({ rows, seen }: State, plan: Decisions.Plan) => {
   const { close } = plan;
-  const running = seen?.running === true;
-  if (
-    close !== null &&
-    rows.intent === null &&
-    seen?.running === false &&
-    !memory.events.some((e) => e.terminating)
-  ) {
-    assert.strictEqual(close.cause, seen.oomKilled ? "after OOM" : "crash");
-  }
-  if (close !== null && rows.intent === null && memory.events.some((e) => e.terminating)) {
-    assert.strictEqual(close.cause, "manual stop");
-    if (!running && !rows.held) assert.strictEqual(plan.wanted, "stopped");
-  }
+  if (close === null) return;
+  const same = seen?.containerId === close.containerId ? seen : null;
+  const shown = same !== null && same.startedAt === rows.openRun?.engineStartedAt ? same : null;
+  const endedAt = shown?.finishedAt ?? null;
+  const byItself = endedAt !== null && rows.intent !== null && endedAt < nanos(rows.intent.at);
+  if (rows.intent?.containerId === close.containerId && !byItself) {
+    assert.strictEqual(close.cause, "planned stop");
+  } else if (shown === null) assert.strictEqual(close.cause, "unknown");
+  else if (shown.rebooted) assert.strictEqual(close.cause, "engine restart");
+  else if (shown.finishedAt === null) assert.strictEqual(close.cause, "unknown");
+  else assert.strictEqual(close.cause, shown.oomKilled ? "after OOM" : "crash");
 };
 
 const checkBackoff = ({ rows, memory, at }: State, plan: Decisions.Plan) => {
@@ -325,7 +311,7 @@ const checkBackoff = ({ rows, memory, at }: State, plan: Decisions.Plan) => {
           Supervision.POLICY.backoffBaseMs * 2 ** (count - 1),
         );
       assert.strictEqual(plan.memory.due, due);
-      if (!rows.held) assert.strictEqual(plan.wakeAt, due);
+      if (!rows.held) assert.strictEqual(plan.wakeAt, rows.intent === null ? due : at);
     }
   }
   if (rows.state === "halted" && rows.wanted === "running")
@@ -395,6 +381,13 @@ const resumed = (state: State, pausedAt: number): State => {
   };
 };
 
+/** `ReconcileRows.record` keeps the intent before the engine is asked. */
+const stopped = (state: State, containerId: string) => {
+  const { rows } = state;
+  const intent = rows.intent ?? { containerId, reason: "Stopped.", at: state.at };
+  return exited(rows.openRun === null ? state : { ...state, rows: { ...rows, intent } }, "stop");
+};
+
 const advance = (state: State, plan: Decisions.Plan): State[] => {
   const { rows, seen, at } = state;
   const { action, memory, adopt, close } = plan;
@@ -402,7 +395,6 @@ const advance = (state: State, plan: Decisions.Plan): State[] => {
   const after: Decisions.Rows = {
     ...rows,
     ...plan.state,
-    wanted: plan.wanted ?? rows.wanted,
     intent: plan.closeIntent ? null : rows.intent,
     lastRun: close === null ? rows.lastRun : { cause: close.cause, exitedAt: close.exitedAt },
     openRun:
@@ -414,7 +406,7 @@ const advance = (state: State, plan: Decisions.Plan): State[] => {
   if (adopt !== null || action._tag === "start") return openRun(next, plan);
   if (rows.held && state.pausedAt !== null) return [resumed(next, state.pausedAt)];
   if (rows.held) return [{ ...next, rows: { ...after, held: false } }];
-  if (action._tag === "stop") return [exited(next, "stop")];
+  if (action._tag === "stop") return [stopped(next, action.containerId)];
   if (action._tag === "unpause" && seen !== null)
     return [{ ...next, seen: { ...seen, paused: false } }];
   if (plan.row === "queued") {
@@ -469,7 +461,7 @@ const wake = (next: State, plan: Decisions.Plan): State[] => {
 };
 
 const decided = ({ rows, seen, memory, at, recovering }: State) =>
-  Decisions.decide(rows, seen, { ...watching, recovering }, memory, { mono: at, wall: at });
+  Decisions.decide(rows, seen, { recovering }, memory, { mono: at, wall: at });
 
 const describe = (state: State) => {
   const { rows, seen, memory, at, recovering, pausedAt } = state;
@@ -505,4 +497,146 @@ it("exhausts reconciler passes through release, readiness, crash backoff and hal
   }
   assert.isAtLeast(states, 40_000);
   assert.includeMembers([...reached], ["recovering", "start"]);
+});
+
+/** When a run's `die` comes: `[]` for never, which leaves the light pass to find its end. */
+const DELIVERIES = { "at once": [0], late: [6000], never: [], twice: [0, 9000] } as const;
+type Delivery = keyof typeof DELIVERIES;
+
+const LIGHT_PASS_MS = 30_000;
+
+type Rule = (
+  rows: Decisions.Rows,
+  seen: Decisions.ObservedContainer,
+  at: number,
+  memory: Supervision.Memory,
+  died: { readonly at: number; readonly told: boolean },
+) => Decisions.Plan | null;
+
+const byContainer: Rule = (rows, seen, at, memory) =>
+  Decisions.decide(rows, seen, { recovering: false }, memory, { mono: at, wall: at });
+
+/** The rule this one replaced: an end nobody told of within five seconds is unknown. */
+const byEvent: Rule = (rows, seen, at, memory, died) => {
+  if (died.told) return byContainer(rows, seen, at, memory, died);
+  return at - died.at < 5000
+    ? null
+    : byContainer(rows, { ...seen, finishedAt: null }, at, memory, died);
+};
+
+interface Life {
+  readonly at: number;
+  readonly rows: Decisions.Rows;
+  readonly memory: Supervision.Memory;
+  readonly wakes: ReadonlyArray<number>;
+  readonly causes: ReadonlyArray<string>;
+}
+
+const recorded = (
+  { rows, memory: before, causes }: Life,
+  plan: Decisions.Plan | null,
+  at: number,
+  wakes: ReadonlyArray<number>,
+): Life => {
+  if (plan === null) return { at, rows, memory: before, wakes, causes };
+  const { close, memory, row, state, wakeAt } = plan;
+  const next = {
+    at,
+    rows: {
+      ...rows,
+      ...state,
+      lastRun: close ?? rows.lastRun,
+      openRun: close === null ? rows.openRun : null,
+    },
+    causes: close === null ? causes : [...causes, close.cause],
+  };
+  if (row === "queued") {
+    return { ...next, memory: Supervision.granted(memory, at), wakes: [...wakes, at + 1] };
+  }
+  return { ...next, memory, wakes: wakeAt === null ? wakes : [...wakes, wakeAt] };
+};
+
+/** Runs the unit once, for a second, then passes until its next start or its halt. */
+const ran = (rule: Rule, life: Life, end: "crash" | "oom", delivery: Delivery): Life => {
+  const startedAt = nanos(life.at);
+  const generation = life.rows.generation + 1;
+  const run = { runId, containerId: live.containerId, generation, engineStartedAt: startedAt };
+  const openRun = { ...run, startedAt: life.at, readyAt: life.at, readyBy: null, probe: null };
+  const diedAt = life.at + 1000;
+  const seen = ended({ ...live, startedAt }, end, diedAt);
+  const dies = DELIVERIES[delivery].map((delay) => diedAt + delay);
+  let next: Life = {
+    ...life,
+    rows: { ...life.rows, generation, openRun, state: "running", cause: null },
+    wakes: [...life.wakes, ...dies, diedAt + LIGHT_PASS_MS, diedAt + 2 * LIGHT_PASS_MS],
+  };
+  while (next.rows.state !== "halted") {
+    const at = Math.max(diedAt, Math.min(...next.wakes));
+    const wakes = next.wakes.filter((wake) => wake > at);
+    const told = next.rows.openRun === null || dies.some((die) => die <= at);
+    const plan = rule(next.rows, seen, at, next.memory, { at: diedAt, told });
+    next = recorded(next, plan, at, plan === null ? [...wakes, at + 1000] : wakes);
+    if (plan?.action._tag === "start") return { ...next, memory: Supervision.ran(next.memory) };
+  }
+  return next;
+};
+
+/** What three runs that end as `ends` say leave the unit with. */
+const lived = (rule: Rule, ends: ReadonlyArray<readonly ["crash" | "oom", Delivery]>) => {
+  const readiness = { kind: "running", intervalMs: 10, timeoutMs: 20 } as const;
+  const born: Life = {
+    at: now,
+    rows: {
+      unitId,
+      wanted: "running",
+      held: false,
+      intent: null,
+      configPending: false,
+      readiness,
+      savedReadiness: readiness,
+      blockers: [],
+      dependencyWaitMs: 50,
+      openRun: null,
+      generation: 0,
+      lastRun: null,
+      state: "starting",
+      cause: null,
+    },
+    memory: Supervision.EMPTY,
+    wakes: [],
+    causes: [],
+  };
+  const { causes, rows } = Arr.reduce(ends, born, (life, [end, delivery]) =>
+    ran(rule, life, end, delivery),
+  );
+  return { causes, state: rows.state };
+};
+
+const CAUSES = { crash: "crash", oom: "after OOM" } as const;
+
+const lifetimes = Arr.flatMap(["crash", "oom"] as const, (end) =>
+  Arr.map(["at once", "late", "never", "twice"] as const, (delivery) => [end, delivery] as const),
+);
+
+const survives = (rule: Rule) =>
+  Arr.every(lifetimes, (first) =>
+    Arr.every(lifetimes, (second) =>
+      Arr.every(lifetimes, (third) => {
+        const ends = [first, second, third];
+        const { causes, state } = lived(rule, ends);
+        return (
+          state === "halted" &&
+          Arr.join(causes, ",") ===
+            Arr.join(
+              Arr.map(ends, ([end]) => CAUSES[end]),
+              ",",
+            )
+        );
+      }),
+    ),
+  );
+
+it("counts three crashes and halts, whether a die comes at once, late, never or twice", () => {
+  assert.isTrue(survives(byContainer));
+  assert.isFalse(survives(byEvent), "the model tells a rule that waits for the event");
 });

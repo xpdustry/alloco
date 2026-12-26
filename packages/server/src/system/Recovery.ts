@@ -37,7 +37,7 @@ import { WriteSql, provideSql } from "#store/WriteSql.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as IdGuard from "./IdGuard.ts";
-import { OLD_NAME, copyDurably, dropSidecars, holdUpdaterLock } from "./UpdateParts.ts";
+import { copyDurably, dropSidecars, holdUpdaterLock } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", {
@@ -93,7 +93,7 @@ const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(functi
   if (Option.isSome(found) && !UpdateRecord.isFinal(found.value.stage)) {
     // Boot and the updater both read a missing update.json as no update: nothing rolls back then.
     return yield* refuse(
-      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then leave one node container, the one of the release this command runs from, under the name it was installed with, and remove the update's others (\`alloco node list\` shows them, \`alloco node remove <name>\` removes one): a leftover ${OLD_NAME} fails the next update. If the one to keep is ${OLD_NAME}, remove the container with the installed name and run \`alloco node rename ${OLD_NAME} <name>\` before starting it.`,
+      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then, if the node container is not of the release this command runs from, or there is none (\`alloco node list\` shows it), remove it with \`alloco node remove <name>\` and run \`alloco install\` with the options of this node.`,
     );
   }
 });

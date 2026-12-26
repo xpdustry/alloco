@@ -22,6 +22,7 @@ import {
   marked,
   PREVIOUS,
   restored,
+  rollsBack,
   runOnce,
   swapped,
   template,
@@ -67,6 +68,12 @@ const locksFree = Effect.gen(function* () {
 
 type Inside = Layer.Success<ReturnType<typeof layerFrom>> | TestClock.TestClock;
 
+/** Each world keeps its own time, so worlds run side by side without moving each other's. */
+const worldFrom =
+  (from: string) =>
+  <A, E>(body: Effect.Effect<A, E, Inside>) =>
+    Effect.provide(body, Layer.merge(layerFrom(from), TestClock.layer()));
+
 /**
  * Counts the calls a clean run makes, then, in a fresh world for each, lets the updater's
  * process die at that one call and runs the same command again.
@@ -78,9 +85,7 @@ const sweep = Effect.fn("sweep")(function* <E>(
   change: Partial<Updater.RunOptions> = {},
 ) {
   const from = yield* template;
-  // Each world keeps its own time, so worlds run side by side without moving each other's.
-  const inWorld = <A, E2>(body: Effect.Effect<A, E2, Inside>) =>
-    Effect.provide(body, Layer.merge(layerFrom(from), TestClock.layer()));
+  const inWorld = worldFrom(from);
   const total = yield* inWorld(
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
@@ -148,5 +153,34 @@ describe("Updater crash sweep", () => {
       // Still several polls and an expired deadline, with fewer identical poll calls to crash at.
       { deadlineSeconds: 3 },
     ).pipe(Effect.provide(TestStore.platform)),
+  );
+
+  const PARTS = 8;
+  it.effect.each(Arr.range(1, PARTS))(
+    "rolls back after any crash, whenever containerd starts the candidate again, part %i",
+    (part) =>
+      Effect.gen(function* () {
+        const from = yield* template;
+        const inWorld = worldFrom(from);
+        const { changes } = yield* inWorld(rollsBack({}));
+        yield* Effect.forEach(
+          Arr.filter(changes, (_, index) => index % PARTS === part - 1),
+          Effect.fnUntraced(function* (dieAt) {
+            const { calls } = yield* inWorld(rollsBack({ dieAtCall: dieAt }));
+            yield* Effect.forEach(
+              Arr.range(1, calls),
+              (atCall) =>
+                inWorld(
+                  rollsBack({
+                    lateStart: { who: "candidate", undoes: 17, every: 7, atCall },
+                    dieAtCall: dieAt,
+                  }),
+                ),
+              { concurrency: 8, discard: true },
+            );
+          }),
+          { concurrency: 1, discard: true },
+        );
+      }).pipe(Effect.provide(TestStore.platform)),
   );
 });

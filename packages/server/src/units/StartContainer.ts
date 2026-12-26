@@ -343,6 +343,7 @@ export const make = Effect.fn("StartContainer.make")(function* () {
       }
       return Option.some({ inputs, containerId: String(containerId), running: true });
     }
+    yield* readDb.read(ReconcileRows.requireEndRead(facts.unitId));
     const built = yield* desired;
     const kept = Option.filter(found, (container) => keeps(container, built));
     if (Option.isNone(kept)) {

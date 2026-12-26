@@ -99,32 +99,129 @@ describe("Updater rules", () => {
       }).pipe(Effect.provide(world)),
   );
 
-  it.effect("retries parking both nodes when each shim misses one stop", () =>
+  it.effect("retries removing both nodes when each shim misses one stop and one look", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
-      node.script.newNode = "other-build";
-      node.script.dieAfterRecording = (record) => record.stage === "rolling_back";
-      yield* runOnce(TARGET);
-      node.script.dieAfterRecording = undefined;
       const containers = yield* SelfContainers;
       const missed = new Set<string>();
+      const missOnce = <A, E, R>(what: string, call: Effect.Effect<A, E, R>) =>
+        Effect.suspend((): Effect.Effect<A, E | EngineOffline, R> => {
+          if (missed.has(what)) return call;
+          missed.add(what);
+          return Effect.andThen(
+            Queue.offer(node.answered, { url: what, pending: new Set() }),
+            EngineOffline.make({ operation: what, cause: "slow shim" }),
+          );
+        });
+      let isRollingBack = false;
       const slow = SelfContainers.of({
         ...containers,
-        stop: (id, options) =>
-          Effect.suspend(() => {
-            if (missed.has(id)) return containers.stop(id, options);
-            missed.add(id);
-            return Effect.andThen(
-              Queue.offer(node.answered, { url: "stop", pending: new Set() }),
-              EngineOffline.make({ operation: "stop", cause: "slow shim" }),
-            );
-          }),
+        stop: (id, options) => missOnce(`stop ${id}`, containers.stop(id, options)),
+        inspect: (ref) =>
+          isRollingBack ? missOnce("look", containers.inspect(ref)) : containers.inspect(ref),
       });
+      node.script.newNode = "other-build";
+      node.script.dieAfterRecording = (record) => record.stage === "rolling_back";
+      yield* runOnce(TARGET).pipe(Effect.provideService(SelfContainers, slow));
+      node.script.dieAfterRecording = undefined;
+      isRollingBack = true;
       const exit = yield* runOnce(undefined).pipe(Effect.provideService(SelfContainers, slow));
       assert.isTrue(Exit.isSuccess(exit), String(exit));
-      assert.strictEqual(missed.size, 2);
+      assert.deepStrictEqual([...missed], ["stop old-1", "look", "stop new-1"]);
       const stage = yield* stageOf(node.dataDir);
       assert.strictEqual(stage, "rolled_back");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("brings the previous node back when containerd misses each question once", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const containers = yield* SelfContainers;
+      const engine = yield* FakeSelfContainersControl;
+      const missed: Array<string> = [];
+      const offline = (what: string) =>
+        Effect.andThen(
+          Queue.offer(node.answered, { url: what, pending: new Set() }),
+          EngineOffline.make({ operation: what, cause: "no answer" }),
+        );
+      const isFirst = (what: string) => {
+        if (missed.includes(what)) return false;
+        missed.push(what);
+        return true;
+      };
+      const flaky = SelfContainers.of({
+        ...containers,
+        inspectImage: (ref) =>
+          Effect.suspend(() =>
+            isFirst("image") ? offline("image") : containers.inspectImage(ref),
+          ),
+        // The container is made, and only the answer is lost.
+        create: (spec) =>
+          Effect.tap(containers.create(spec), () =>
+            isFirst("create") ? offline("create") : Effect.void,
+          ),
+        start: (id) =>
+          Effect.suspend(() => (isFirst("start") ? offline("start") : containers.start(id))),
+      });
+      node.script.newNode = "other-build";
+      node.script.dieAfterRecording = (record) => record.stage === "awaiting_previous";
+      yield* runOnce(TARGET);
+      node.script.dieAfterRecording = undefined;
+      const exit = yield* runOnce(undefined).pipe(Effect.provideService(SelfContainers, flaky));
+      assert.isTrue(Exit.isSuccess(exit), String(exit));
+      assert.deepStrictEqual(missed, ["image", "create", "start"]);
+      assert.lengthOf(engine.all(), 1);
+      const stage = yield* stageOf(node.dataDir);
+      assert.strictEqual(stage, "rolled_back");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("changes no node when a new update is refused after an earlier one", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const fs = yield* FileSystem.FileSystem;
+      const engine = yield* FakeSelfContainersControl;
+      yield* runOnce(TARGET);
+      const earlier = yield* UpdateRecord.read(node.dataDir);
+      assert.strictEqual(Option.getOrUndefined(earlier)?.stage, "done");
+      // Another node of this host, which its operator keeps from restarting.
+      engine.seed({
+        id: "other-1",
+        name: "alloco-b",
+        image: "busybox",
+        running: true,
+        restartPolicy: "no",
+        labels: {},
+        env: {},
+      });
+      const settingsFile = `${node.dataDir}/other.json`;
+      const text = yield* fs.readFileString(`${node.dataDir}/launch.json`);
+      yield* fs.writeFileString(
+        settingsFile,
+        text.replace(/"name":\s*"alloco"/u, '"name":"alloco-b"'),
+      );
+      const before = engine.calls().length;
+      const exit = yield* drive(
+        Updater.run({
+          dataDir: node.dataDir,
+          updateId: "upd-next",
+          target: TARGET,
+          settingsFile,
+          container: "alloco",
+          pollEvery: POLL,
+        }),
+      );
+      assert.isTrue(Exit.isFailure(exit), String(exit));
+      assert.deepStrictEqual(
+        engine
+          .calls()
+          .slice(before)
+          .filter((call) => !/^(?:inspect|list)/u.test(call)),
+        [],
+      );
+      assert.strictEqual(engine.byName("alloco-b")?.restartPolicy, "no");
+      const kept = yield* UpdateRecord.read(node.dataDir);
+      assert.deepStrictEqual(kept, earlier);
     }).pipe(Effect.provide(world)),
   );
 

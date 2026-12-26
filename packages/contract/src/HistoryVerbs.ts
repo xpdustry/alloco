@@ -11,8 +11,6 @@ export type Verb =
   | "unit.start.failed"
   | "unit.ready.timedOut"
   | "unit.stop"
-  | "unit.stopped.outside"
-  | "unit.restarted.outside"
   | "unit.restarted.applied"
   | "unit.stopped.drift"
   | "unit.halted"
@@ -92,8 +90,6 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "unit.start.failed",
     "unit.ready.timedOut",
     "unit.stop",
-    "unit.stopped.outside",
-    "unit.restarted.outside",
     "unit.restarted.applied",
     "unit.stopped.drift",
     "unit.halted",
