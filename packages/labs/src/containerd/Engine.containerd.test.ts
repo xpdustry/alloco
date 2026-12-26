@@ -2,7 +2,7 @@
  * The containerd engine against a real containerd, runc and kernel, as root:
  * `bun run test:containerd`. Its storage must have project quotas, on ext4 or XFS.
  */
-import { Ownership } from "@alloco/contract";
+import { Ids, Ownership } from "@alloco/contract";
 import {
   Containers,
   Leases,
@@ -17,6 +17,7 @@ import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import * as TestTar from "@alloco/runtime/engine/TestTar.ts";
 import { NodeArchitecture } from "@alloco/runtime/host/Architecture.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -578,23 +579,130 @@ rm /big; echo after > /small && cat /small`,
     ),
   );
 
-  it.effect("adopts an unrecorded start and waits for an outstanding probe to leave", () =>
+  it.effect(
+    "finishes a created task on the same PID with its pipes and bridge after a restart",
+    () =>
+      Effect.gen(function* () {
+        const network = {
+          name: "lab-created",
+          kind: "project-network",
+          subnet: "10.88.5.0/24",
+        } as const;
+        const { id, bridge, pid } = yield* Effect.scoped(
+          withFaults(
+            Effect.fnUntraced(function* (faults) {
+              const engine = yield* Engine;
+              yield* engine.pullImage(ALPINE);
+              const bridge = yield* engine.createNetwork(network);
+              const id = yield* engine.createContainer(
+                serverSpec('echo ready; while read -r line; do echo "got $line"; done; sleep 60', {
+                  console: true,
+                  network: { mode: "bridge", network: network.name, ipv4Address: "10.88.5.10" },
+                }),
+              );
+              faults.set(Tasks.Start.path, "refused");
+              yield* refuses(engine.startContainer(id), "EngineError");
+              const pid = yield* sh(
+                `ctr -n alloco tasks ls | awk '$1 == "${id}" && $3 == "CREATED" {print $2}'`,
+              );
+              assert.isNotEmpty(pid);
+              return { id, bridge, pid };
+            }),
+          ),
+        );
+        yield* withFaults(
+          Effect.fnUntraced(function* () {
+            const engine = yield* Engine;
+            yield* Effect.addFinalizer(() =>
+              Effect.orDie(
+                Effect.andThen(
+                  engine.removeContainer(id, { force: true }),
+                  engine.removeNetwork(bridge),
+                ),
+              ),
+            );
+            const session = yield* engine.attach(id);
+            yield* engine.startContainer(id);
+            assert.strictEqual(String((yield* stateOf(id)).pid), pid);
+            yield* session.write(new TextEncoder().encode("again\n"));
+            const said = yield* until(session.output, "got again");
+            assert.include(
+              Option.getOrElse(said, () => ""),
+              "ready",
+            );
+            assert.include(
+              Option.getOrElse(said, () => ""),
+              "got again",
+            );
+            const net = yield* exec(id, "ip -4 addr; cat /etc/hosts");
+            assert.include(net.stdout, "10.88.5.10/24");
+            assert.include(net.stdout, "10.88.5.10\t");
+          }, Effect.scoped),
+        );
+      }),
+  );
+
+  it.effect("only the runner may finish a worker whose create reply was lost", () =>
     withFaults(
       Effect.fnUntraced(function* (faults) {
         const engine = yield* Engine;
-        const ref = yield* probedImage("adopted", "true");
-        const id = yield* create(serverSpec("sleep 60", { image: ref }));
-        faults.set(Containers.Update.path, "refused");
-        yield* refuses(engine.startContainer(id), "EngineError");
+        const runner = yield* WorkerRunner.WorkerRunner.pipe(Effect.provide(WorkerRunner.layer));
+        yield* engine.pullImage(ALPINE);
+        const dir = yield* volume("created-worker", 1000);
+        const id = yield* Effect.acquireRelease(
+          runner.create({
+            operationId: yield* Ids.make("op"),
+            stepIdx: 0,
+            image: ALPINE,
+            kind: "file-helper",
+            command: ["sh", "-ec", "echo once >> /v/effects"],
+            user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+            mounts: [{ type: "folder", source: dir, target: "/v" }],
+          }),
+          (id) => Effect.orDie(runner.remove(id)),
+        );
+        faults.set(Tasks.Create.path, "answer lost");
+        yield* refuses(runner.start(id), "EngineError");
         faults.clear();
-        yield* sh(`ctr -n alloco tasks exec -d --exec-id alloco-health ${id} sleep 60`);
-        yield* engine.startContainer(id);
-        yield* yields(stateFields(id), { status: "running", running: true, isDated: true });
-        yield* eventually(stateOf(id), ({ health }) => health === "unhealthy");
-        yield* sh(`ctr -n alloco tasks kill --exec-id alloco-health -s SIGKILL ${id}`);
-        yield* eventually(stateOf(id), ({ health }) => health === "healthy");
+        yield* refuses(engine.startContainer(id), "EngineConflict");
+        yield* runner.start(id);
+        yield* engine.waitContainer(id);
+        yield* yields(sh(`cat ${dir}/effects`), "once");
       }),
     ),
+  );
+
+  it.effect("adopts an unrecorded start and replaces its hanging health check", () =>
+    Effect.gen(function* () {
+      const id = yield* Effect.scoped(
+        withFaults(
+          Effect.fnUntraced(function* (faults) {
+            const engine = yield* Engine;
+            const ref = yield* probedImage("adopted", "true");
+            const id = yield* engine.createContainer(serverSpec("sleep 60", { image: ref }));
+            faults.set(Containers.Update.path, "refused");
+            yield* refuses(engine.startContainer(id), "EngineError");
+            yield* yields(
+              sh(
+                `ctr -n alloco tasks exec -d --exec-id alloco-health ${id} sleep 60 && echo running`,
+              ),
+              "running",
+            );
+            return id;
+          }),
+        ),
+      );
+      yield* withFaults(
+        Effect.fnUntraced(function* () {
+          const engine = yield* Engine;
+          yield* Effect.addFinalizer(() =>
+            Effect.orDie(engine.removeContainer(id, { force: true })),
+          );
+          yield* yields(stateFields(id), { status: "running", running: true, isDated: true });
+          yield* eventually(stateOf(id), ({ health }) => health === "healthy");
+        }, Effect.scoped),
+      );
+    }),
   );
 
   it.effect("adopts a container whose start was not recorded, and shares its pipes at once", () =>

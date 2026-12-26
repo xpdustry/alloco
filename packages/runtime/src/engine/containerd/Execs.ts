@@ -55,7 +55,7 @@ export const make = (dependencies: {
       Effect.ignore(connection.call(Tasks.DeleteProcess, key, ask)),
       close,
     );
-    // DeleteProcess refuses a running exec. A failed reservation never authorizes a kill.
+    // DeleteProcess refuses a running exec.
     const abandon =
       probe === "health" ? forget : Effect.andThen(discard(connection, key, ask), close);
     const reserve = Effect.gen(function* () {
@@ -64,7 +64,14 @@ export const make = (dependencies: {
         resources,
       );
       const spec = yield* Records.process.pack(operation, process);
-      yield* connection.call(Tasks.Exec, { ...key, ...paths, spec }, ask);
+      // Only our watcher uses this ID, so a previous engine can leave a probe in its way.
+      yield* connection
+        .call(Tasks.Exec, { ...key, ...paths, spec }, ask)
+        .pipe(
+          Effect.tapErrorTag("EngineConflict", () =>
+            probe === "health" ? discard(connection, key, ask) : Effect.void,
+          ),
+        );
       return output;
     });
 

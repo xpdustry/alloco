@@ -388,7 +388,7 @@ export interface EngineShape {
   readonly listContainers: (labels?: Labels) => Call<ReadonlyArray<ContainerSummary>>;
   /** Lists live containers and those whose state cannot be read across all installations (unfiltered) to detect external volume mounts. */
   readonly listLiveMounters: Call<ReadonlyArray<LiveMounter>>;
-  readonly startContainer: (id: ContainerId) => Call<void>;
+  readonly startContainer: (id: ContainerId, caller?: "worker") => Call<void>;
   readonly stopContainer: (
     id: ContainerId,
     options?: { readonly timeoutSeconds?: number },

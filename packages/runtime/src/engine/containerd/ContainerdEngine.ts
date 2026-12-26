@@ -915,7 +915,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       : Effect.void;
 
   const startContainer: EngineShape["startContainer"] = Effect.fn("Engine.startContainer")(
-    function* (id) {
+    function* (id, caller) {
       const operation = "start container";
       const ask = askOf(operation, id);
       yield* tasks.withKey(
@@ -927,13 +927,21 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
               yield* keepRunning(operation, found);
               return yield* watchHealth(found, before.pid, { onlyIfMissing: true });
             }
-            yield* free(operation, id, before, deleteTask(operation, id));
+            const worker = isStepWorker(found.container);
+            const created =
+              before?.status === TaskStatus.created && (!worker || caller === "worker")
+                ? before
+                : null;
+            if (created === null) yield* free(operation, id, before, deleteTask(operation, id));
             yield* prepareStart(operation, found);
-            const { pid } = yield* createTask(operation, found);
+            const { pid } = created ?? (yield* createTask(operation, found));
+            const settings = settingsOf(found.created);
+            if (created !== null && settings !== null) yield* consoles.adopt(id, settings);
             yield* connect(operation, found, pid).pipe(
               Effect.onError(() =>
                 Effect.ignore(
                   Effect.gen(function* () {
+                    if (created !== null) return;
                     const task = yield* taskOf(operation, id);
                     if (task?.status !== TaskStatus.created || task.pid !== pid) return;
                     yield* connection.call(Tasks.Delete, { container_id: id }, ask);
@@ -943,7 +951,6 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
               ),
             );
             const at = yield* timeNow;
-            const worker = isStepWorker(found.container);
             if (worker) yield* recordStart(operation, id, { at, pid });
             yield* startTask(connection, id, pid, ask);
             if (!worker) yield* recordStart(operation, id, { at, pid });

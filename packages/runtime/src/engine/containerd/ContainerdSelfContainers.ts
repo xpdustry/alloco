@@ -245,6 +245,8 @@ export const make = Effect.fn("SelfContainers.make")(function* (socketPath: stri
       Effect.fnUntraced(function* (free) {
         const task = yield* taskOf(operation, id);
         if (task?.status === TaskStatus.running) return;
+        if (task?.status === TaskStatus.created)
+          return yield* startTask(connection, id, task.pid, ask);
         yield* free(operation, id, task, deleteTask(operation, id));
         const rootfs = yield* snapshots.mounts(operation, id);
         const uri = `file://${logPath}`;
