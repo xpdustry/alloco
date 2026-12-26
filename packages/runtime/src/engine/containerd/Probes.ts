@@ -16,6 +16,7 @@ import * as Healthcheck from "./Healthcheck.ts";
 interface Probe {
   readonly output: Stream.Stream<OutputChunk, EngineError>;
   readonly exitCode: Effect.Effect<number, EngineFailure>;
+  readonly exited: Effect.Effect<number | null, EngineFailure>;
   readonly kill: Effect.Effect<void, EngineFailure>;
 }
 
@@ -35,18 +36,6 @@ export const make = Effect.fnUntraced(function* (dependencies: {
   const pids = new Map<string, number>();
   const watchers = yield* FiberMap.make<string>();
 
-  const probe = Effect.fn("Probes.probe")(function* ({ plan, run }: Subject) {
-    const { output, exitCode, kill } = yield* run;
-    return yield* exitCode.pipe(
-      Attached.alongside(Effect.ignore(Bounded.drain(output))),
-      Effect.map((code) => code === 0),
-      Effect.timeoutOrElse({
-        duration: plan.timeout,
-        orElse: () => Effect.as(Effect.ignore(kill), false),
-      }),
-    );
-  }, Effect.scoped);
-
   const settle = Effect.fnUntraced(function* (id: string, state: Healthcheck.State) {
     const before = states.get(id);
     states.set(id, state);
@@ -61,6 +50,27 @@ export const make = Effect.fnUntraced(function* (dependencies: {
       Clock.currentTimeMillis,
       (now) => now - begun < Duration.toMillis(plan.startPeriod),
     );
+    let pending: Probe | undefined;
+    const probe = Effect.fn("Probes.probe")(function* () {
+      const previous = pending;
+      pending = undefined;
+      if (previous !== undefined && (yield* previous.exited) === null) {
+        pending = previous;
+        return yield* Effect.as(Effect.ignore(previous.kill), false);
+      }
+      const check = yield* subject.run;
+      return yield* check.exitCode.pipe(
+        Attached.alongside(Effect.ignore(Bounded.drain(check.output))),
+        Effect.map((code) => code === 0),
+        Effect.timeoutOrElse({
+          duration: plan.timeout,
+          orElse: () => {
+            pending = check;
+            return Effect.as(Effect.ignore(check.kill), false);
+          },
+        }),
+      );
+    }, Effect.scoped);
     const pass = Effect.gen(function* () {
       const state = states.get(id) ?? Healthcheck.STARTING;
       const isEarly = (yield* inStartPeriod) && state.health === "starting";
@@ -68,7 +78,7 @@ export const make = Effect.fnUntraced(function* (dependencies: {
       const liveness = yield* livenessOf(id);
       if (liveness !== "running") return liveness === "paused";
       const wasEarly = yield* inStartPeriod;
-      const passed = yield* probe(subject).pipe(
+      const passed = yield* probe().pipe(
         Effect.catchIf(
           (error) => error._tag !== "EngineOffline",
           () => Effect.succeed(false),

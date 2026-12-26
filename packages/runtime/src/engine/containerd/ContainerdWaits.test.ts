@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing";
 
 import { EngineConflict, EngineError, EngineNotFound, EngineOffline } from "../EngineErrors.ts";
 import { Tasks, TaskStatus } from "./ContainerdMessages.ts";
-import { abandoning, discard, exitOf, untilTaskIsFree } from "./ContainerdWaits.ts";
+import { discard, exitOf, untilTaskIsFree } from "./ContainerdWaits.ts";
 import * as TestConnection from "./TestConnection.ts";
 
 const ASK = { operation: "wait", target: { kind: "container", id: "c" } } as const;
@@ -72,10 +72,10 @@ it.effect("deletes a process it could not kill, and waits for one it did", () =>
     const refused = EngineConflict.make({ operation: "kill", detail: "not running" });
     const created = TestConnection.make([
       TestConnection.on(Tasks.Kill, () => Effect.fail(refused)),
-      TestConnection.on(Tasks.Delete, () => Effect.succeed({})),
+      TestConnection.on(Tasks.DeleteProcess, () => Effect.succeed({})),
     ]);
-    yield* discard(created.connection, TASK, ASK);
-    assert.deepStrictEqual(created.calls, ["Kill", "Delete"]);
+    yield* discard(created.connection, { ...TASK, exec_id: "e" }, ASK);
+    assert.deepStrictEqual(created.calls, ["Kill", "DeleteProcess"]);
     const running = TestConnection.make([
       TestConnection.on(Tasks.Kill, () => Effect.succeed({})),
       TestConnection.on(Tasks.Wait, () => Effect.succeed({ exit_status: 137 })),
@@ -83,32 +83,6 @@ it.effect("deletes a process it could not kill, and waits for one it did", () =>
     ]);
     yield* discard(running.connection, { ...TASK, exec_id: "e" }, ASK);
     assert.deepStrictEqual(running.calls, ["Kill", "Wait", "DeleteProcess"]);
-  }),
-);
-
-const taken = EngineError.make({
-  operation: "start",
-  detail: "mkdir /run/containerd/io.containerd.runtime.v2.task/alloco/c: file exists",
-});
-
-it.effect("starts again after a task that something else is creating, and leaves it alone", () =>
-  Effect.gen(function* () {
-    let tries = 0;
-    let abandoned = 0;
-    const creating = Effect.suspend(() => {
-      tries += 1;
-      return tries < 3 ? Effect.fail(taken) : Effect.succeed("started");
-    });
-    const starting = abandoning(
-      creating,
-      Effect.sync(() => {
-        abandoned += 1;
-      }),
-    );
-    const fiber = yield* Effect.forkChild(untilTaskIsFree(() => starting));
-    yield* TestClock.adjust("1 second");
-    const outcome = yield* Fiber.join(fiber);
-    assert.deepStrictEqual([outcome, tries, abandoned], ["started", 3, 0]);
   }),
 );
 
@@ -135,39 +109,26 @@ it.effect("starts again after each way containerd loses a race", () =>
   }),
 );
 
-it.effect("abandons a task whose creation failed for another reason, once", () =>
+it.effect("never takes a created task away from another starter", () =>
   Effect.gen(function* () {
-    let abandoned = 0;
-    const starting = abandoning(
-      Effect.fail(failed),
-      Effect.sync(() => {
-        abandoned += 1;
-      }),
-    );
-    const error = yield* Effect.flip(untilTaskIsFree(() => starting));
-    assert.deepStrictEqual([error, abandoned], [failed, 1]);
-  }),
-);
-
-it.effect("leaves a created task to whoever made it for 5 seconds, then removes it", () =>
-  Effect.gen(function* () {
-    let removed = 0;
+    let removed = false;
     const fiber = yield* Effect.forkChild(
-      untilTaskIsFree((free) =>
-        free(
-          "start",
-          "c",
-          { status: TaskStatus.created },
-          Effect.sync(() => {
-            removed += 1;
-          }),
+      Effect.result(
+        untilTaskIsFree((free) =>
+          free(
+            "start",
+            "c",
+            { status: TaskStatus.created },
+            Effect.sync(() => {
+              removed = true;
+            }),
+          ),
         ),
       ),
     );
-    yield* TestClock.adjust("4 seconds");
-    assert.strictEqual(removed, 0);
-    yield* TestClock.adjust("2 seconds");
-    yield* Fiber.join(fiber);
-    assert.strictEqual(removed, 1);
+    yield* TestClock.adjust("12 seconds");
+    const result = yield* Fiber.join(fiber);
+    assert.isFalse(removed);
+    assert.strictEqual(result._tag === "Failure" && result.failure._tag, "EngineConflict");
   }),
 );

@@ -11,7 +11,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
+import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -66,11 +66,10 @@ import {
 import * as Restarts from "./ContainerdRestarts.ts";
 import * as Volumes from "./ContainerdVolumes.ts";
 import {
-  abandoning,
-  discard,
   exitOf,
   type Process,
   processOf,
+  startTask,
   UNKNOWN_EXIT,
   untilTaskIsFree,
 } from "./ContainerdWaits.ts";
@@ -644,7 +643,9 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
    */
   const lookLocked = Effect.fnUntraced(function* (operation: string, id: string) {
     const seen = yield* look(operation, id);
-    if (seen.process === null || !seen.lacksStart) return seen;
+    if (seen.process === null || !isLive(seen.process)) return seen;
+    yield* watchRun(seen.found, seen.process.pid, true);
+    if (!seen.lacksStart) return seen;
     const at = yield* timeNow;
     const started = yield* recordStart(operation, id, { at, pid: seen.process.pid });
     return { ...seen, started };
@@ -824,7 +825,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const plan = Healthcheck.planOf(created.healthcheck);
     if (plan === null) return Effect.void;
     const run = Effect.flatMap(commandOf("check health", found, { cmd: plan.command }), (process) =>
-      execs.run("check health", id, process),
+      execs.run("check health", id, process, "health"),
     );
     return Effect.asVoid(probes.watch({ id, pid, plan, run }, options));
   };
@@ -856,27 +857,27 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       }),
     );
 
-  const watchEnd = (found: Found) => {
+  const endings = yield* FiberMap.make<string>();
+  const watchRun = Effect.fnUntraced(function* (found: Found, pid: number, onlyIfMissing = false) {
+    yield* watchHealth(found, pid, { onlyIfMissing });
     const operation = "disconnect container";
     const { id, created } = found;
-    return created.network === null
-      ? Effect.void
-      : ended(operation, id).pipe(
-          Effect.andThen(
-            disconnectEnded(operation, id).pipe(
-              Loops.retry({
-                while: (error) => error._tag === "EngineOffline",
-                schedule: Schedule.spaced("1 second"),
-              }),
-            ),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("an ended container is still on its network", { id, error }),
-          ),
-          Background.forkIn(owner),
-          Effect.asVoid,
-        );
-  };
+    if (created.network === null) return;
+    yield* ended(operation, id).pipe(
+      Effect.andThen(
+        disconnectEnded(operation, id).pipe(
+          Loops.retry({
+            while: (error) => error._tag === "EngineOffline",
+            schedule: Schedule.spaced("1 second"),
+          }),
+        ),
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("an ended container is still on its network", { id, error }),
+      ),
+      Background.run(endings, `${id}:${pid}`, { onlyIfMissing }),
+    );
+  });
 
   /** Writes what the container reads at its start, and opens the network it joins. */
   const prepareStart = Effect.fnUntraced(function* (operation: string, found: Found) {
@@ -887,6 +888,20 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     if (!linux.namespaces.some(({ type }) => type === "network")) return;
     yield* etc.write(operation, id, { hostname, resolvConf });
   });
+
+  /** A task that was made while a disk was away has the directory below it, also once it is back. */
+  const hasItsVolumes = ({ created }: Found, pid: number) =>
+    Effect.forEach(
+      created.mounts,
+      ({ type, source, destination }) =>
+        type === "volume" && destination !== undefined
+          ? volumes.isElsewhere(pid, { source, destination })
+          : Effect.succeed(false),
+      { concurrency: 1 },
+    ).pipe(
+      Effect.map((elsewhere) => !elsewhere.includes(true)),
+      Effect.orElseSucceed(() => false),
+    );
 
   /** A container that was kept, or whose disk went away meanwhile, must not start on what is left. */
   const requireVolumes = (operation: string, { created }: Found) =>
@@ -956,8 +971,37 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
         )
       : Effect.void;
 
+  const recoverInBackground = (id: string, action: Effect.Effect<void, EngineFailure>) =>
+    action.pipe(
+      Loops.retry({
+        while: (error) => error._tag === "EngineOffline",
+        schedule: Schedule.spaced("1 second"),
+      }),
+      Effect.catchTags({ EngineNotFound: () => Effect.void }),
+      Effect.catch((error) => Effect.logWarning("container recovery failed", { id, error })),
+      Background.forkIn(owner),
+    );
+
+  const recoverStart = Effect.fnUntraced(function* (operation: string, found: Found, pid: number) {
+    const { id } = found;
+    let task = yield* taskOf(operation, id);
+    if (task?.status === TaskStatus.created && task.pid === pid) {
+      // The shim serializes Delete with Start and refuses to delete a running task.
+      yield* connection.call(Tasks.Delete, { container_id: id }, askOf(operation, id)).pipe(
+        Effect.catchIf(
+          (error) => error._tag !== "EngineOffline",
+          () => Effect.void,
+        ),
+      );
+      task = yield* taskOf(operation, id);
+    }
+    if (task !== null && task.pid !== pid) return;
+    if (isLive(task)) return yield* watchRun(found, pid, true);
+    yield* networks.disconnect(operation, id);
+  });
+
   const startContainer: EngineShape["startContainer"] = Effect.fn("Engine.startContainer")(
-    function* (id) {
+    function* (id, caller) {
       const operation = "start container";
       const ask = askOf(operation, id);
       yield* tasks.withKey(
@@ -966,34 +1010,51 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
           Effect.fnUntraced(function* (free) {
             const { found, process: before } = yield* lookLocked(operation, id);
             if (before !== null && isLive(before)) {
-              yield* keepRunning(operation, found);
-              return yield* watchHealth(found, before.pid, { onlyIfMissing: true });
+              return yield* keepRunning(operation, found);
             }
-            yield* free(operation, id, before, deleteTask(operation, id));
+            const worker = isStepWorker(found.container);
             yield* requireVolumes(operation, found);
+            const unfinished =
+              before?.status === TaskStatus.created && (!worker || caller === "worker")
+                ? before
+                : null;
+            const isAstray = unfinished !== null && !(yield* hasItsVolumes(found, unfinished.pid));
+            if (isAstray) yield* recoverStart(operation, found, unfinished.pid);
+            const created = isAstray ? null : unfinished;
+            if (created === null) {
+              const left = isAstray ? yield* taskOf(operation, id) : before;
+              yield* free(operation, id, left, deleteTask(operation, id));
+            }
             yield* prepareStart(operation, found);
-            const abandon = Effect.andThen(
-              discard(connection, { container_id: id }, ask),
-              Effect.ignore(networks.disconnect(operation, id)),
-            );
-            yield* Effect.acquireUseRelease(
-              abandoning(createTask(operation, found), abandon),
-              Effect.fnUntraced(function* ({ pid }) {
-                // Again, now that its mounts are made: they stay what they are from here on.
-                yield* requireVolumes(operation, found);
-                yield* connect(operation, found, pid);
-                const at = yield* timeNow;
-                // A reboot loses the task and its exit code. Workers need proof that Start was never sent.
-                const worker = isStepWorker(found.container);
-                if (worker) yield* recordStart(operation, id, { at, pid });
-                yield* connection.call(Tasks.Start, { container_id: id }, ask);
-                if (!worker) yield* recordStart(operation, id, { at, pid });
-                yield* keepRunning(operation, found);
-                yield* watchHealth(found, pid);
-                yield* watchEnd(found);
+            const { pid } = created ?? (yield* createTask(operation, found));
+            const at = yield* Effect.gen(function* () {
+              // Again, now that its mounts are made: they stay what they are from here on.
+              yield* requireVolumes(operation, found);
+              const settings = settingsOf(found.created);
+              if (created !== null && settings !== null) yield* consoles.adopt(id, settings);
+              yield* connect(operation, found, pid);
+              const at = yield* timeNow;
+              if (worker) yield* recordStart(operation, id, { at, pid });
+              yield* startTask(connection, id, pid, ask);
+              yield* watchRun(found, pid);
+              return at;
+            }).pipe(
+              Effect.onError(() => {
+                const retry = Effect.flatMap(find(operation, id), (current) =>
+                  recoverStart(operation, current, pid),
+                );
+                return recoverStart(operation, found, pid).pipe(
+                  Effect.catchTags({
+                    EngineOffline: () => recoverInBackground(id, tasks.withKey(id, retry)),
+                  }),
+                  Effect.catch((error) =>
+                    Effect.logWarning("could not clean up an interrupted start", { id, error }),
+                  ),
+                );
               }),
-              (_, exit) => (Exit.isSuccess(exit) ? Effect.void : abandon),
             );
+            if (!worker) yield* recordStart(operation, id, { at, pid });
+            yield* keepRunning(operation, found);
           }),
         ),
       );
@@ -1316,8 +1377,6 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
   const adopt = Effect.fnUntraced(function* (operation: string, id: string) {
     const { found, process } = yield* lookLocked(operation, id);
     if (process === null || !isLive(process)) return;
-    yield* watchHealth(found, process.pid, { onlyIfMissing: true });
-    yield* watchEnd(found);
     if (!Restarts.isWatched(found.container.labels)) yield* keepRunning(operation, found);
     const settings = settingsOf(found.created);
     if (settings !== null) yield* consoles.adopt(id, settings);
@@ -1366,18 +1425,9 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const operation = "adopt containers";
     const all = yield* owned(operation);
     const attached = yield* networks.attached;
-    const recover = (id: string, action: Effect.Effect<void, EngineFailure>) =>
-      action.pipe(
-        Loops.retry({
-          while: (error) => error._tag === "EngineOffline",
-          schedule: Schedule.spaced("1 second"),
-        }),
-        Effect.catchTags({ EngineNotFound: () => Effect.void }),
-        Effect.catch((error) => Effect.logWarning("a container was not adopted", { id, error })),
-        Background.forkIn(owner),
-      );
-    for (const id of attached) yield* recover(id, disconnectEnded(operation, id));
-    for (const { id } of all) yield* recover(id, tasks.withKey(id, adopt(operation, id)));
+    for (const id of attached) yield* recoverInBackground(id, disconnectEnded(operation, id));
+    for (const { id } of all)
+      yield* recoverInBackground(id, tasks.withKey(id, adopt(operation, id)));
   }).pipe(
     Loops.retry({
       while: (error) => error._tag === "EngineOffline",

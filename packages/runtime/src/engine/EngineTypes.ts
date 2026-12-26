@@ -392,7 +392,7 @@ export interface EngineShape {
     ref: string,
     archive: Stream.Stream<Uint8Array, E>,
   ) => Effect.Effect<ImageInspect, EngineFailure | E>;
-  readonly removeImage: (ref: string) => Call<void>;
+  readonly removeImage: (ref: string, expectedDigest?: string) => Call<void>;
   readonly listImageTags: (repository: string) => Call<ReadonlyArray<string>>;
   readonly listImages: Call<ReadonlyArray<ImageSummary>>;
 
@@ -401,7 +401,7 @@ export interface EngineShape {
   readonly listContainers: (labels?: Labels) => Call<ReadonlyArray<ContainerSummary>>;
   /** Lists live containers and those whose state cannot be read across all installations (unfiltered) to detect external volume mounts. */
   readonly listLiveMounters: Call<ReadonlyArray<LiveMounter>>;
-  readonly startContainer: (id: ContainerId) => Call<void>;
+  readonly startContainer: (id: ContainerId, caller?: "worker") => Call<void>;
   readonly stopContainer: (
     id: ContainerId,
     options?: { readonly timeoutSeconds?: number },
