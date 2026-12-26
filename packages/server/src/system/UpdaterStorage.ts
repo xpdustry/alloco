@@ -4,8 +4,13 @@
  * beside it under `machine`: one file, replaced whole. A write is a new file that is synced and
  * renamed, then a receipt that names that write. Only the writer makes the receipt, after its own
  * sync succeeded: a record without its receipt is visible, and may not survive a power cut.
+ *
+ * What is beside `machine` never changes its meaning: boot, and every release since v2026.12.14,
+ * reads there who may open the store and whether the update has ended. Only `machine` has a
+ * format that can. Of a format it does not know, a release reads `release`, and leaves an update
+ * that has not ended to that one.
  */
-import { FileMode } from "@alloco/contract";
+import { FileMode, VERSION } from "@alloco/contract";
 import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import type * as Driver from "@alloco/core/machines/Driver.ts";
 import * as Machine from "@alloco/core/machines/Machine.ts";
@@ -38,19 +43,29 @@ const File = Schema.fromJsonString(
   Schema.Struct({
     ...UpdateRecord.UpdateRecord.fields,
     stage: UpdateRecord.StageOnDisk,
-    machine: Stored.pipe(Schema.optionalKey),
+    machine: Schema.Struct({ release: Schema.String, state: Schema.Unknown }).pipe(
+      (known) => Schema.StructWithRest(known, [Schema.Record(Schema.String, Schema.Unknown)]),
+      Schema.optionalKey,
+    ),
   }),
 );
 const decodeFile = Schema.decodeUnknownEffect(File);
 const encodeFile = Schema.encodeEffect(File);
+const decodeStored = Schema.decodeUnknownEffect(Stored);
 
 class UpdateRecordRefused extends Schema.TaggedError<UpdateRecordRefused>()("UpdateRecordRefused", {
   path: Schema.String,
-  /** `legacy`: an update of a release without the machine has not ended. `large`: too long. */
-  why: Schema.Literals(["legacy", "large"]),
+  /**
+   * `legacy`: an update of a release without the machine has not ended. `format`: one of a release
+   * with another format has not. `large`: too long.
+   */
+  why: Schema.Literals(["legacy", "format", "large"]),
   detail: Schema.String,
 }) {
   override get message() {
+    if (this.why === "format") {
+      return `${this.path} is fine, and holds ${this.detail}. This alloco is ${VERSION} and cannot read how far it got. Nothing changed. Finish it with the alloco of that release: \`alloco update resume\`.`;
+    }
     return this.why === "legacy"
       ? `${this.path} holds ${this.detail}, which a release before this one started and has not finished. Finish it with that release: \`alloco update resume\`.`
       : `The update record would be ${this.detail} long, and ${this.path} is read up to ${MAX_BYTES} bytes. Nothing was written.`;
@@ -58,7 +73,8 @@ class UpdateRecordRefused extends Schema.TaggedError<UpdateRecordRefused>()("Upd
 }
 
 /**
- * A settled update of a release before the machine, as the machine that ended there: the update
+ * A settled update of a release before the machine, or with a format this one does not know, as
+ * the machine that ended there: the update
  * that ran under its ID is still the answer to that ID. Its write is named after the record, so
  * the next update replaces this one and no other. That release did not record the times it gave
  * the update. A state that has ended does not use them.
@@ -79,8 +95,15 @@ const ended = (legacy: UpdateRecord.UpdateRecord): Driver.Stored => {
     moves: 0,
     state:
       stage === "done"
-        ? { _tag: "Done", ...update, ...times, backup }
-        : { _tag: "RolledBack", ...update, ...times, backup, failure: failure ?? "" },
+        ? { format: Updater.version, _tag: "Done", ...update, ...times, backup }
+        : {
+            format: Updater.version,
+            _tag: "RolledBack",
+            ...update,
+            ...times,
+            backup,
+            failure: failure ?? "",
+          },
   };
 };
 
@@ -101,21 +124,27 @@ export const make = Effect.fnUntraced(function* (dir: string) {
   });
 
   /**
-   * The file as it is, and the machine's record in it. A file without one is of a release before
-   * the machine: its update has ended once it is settled, until then it is not ours.
+   * The file as it is, and the machine's record in it. Without one that this release reads, the
+   * update has ended once it is settled, and until then it is not ours.
    */
   const stored = Effect.fnUntraced(function* () {
     const found = yield* text(`${ID}.json`);
     if (Option.isNone(found)) return undefined;
     const { machine, ...onDisk } = yield* decodeFile(found.value);
     const legacy = { ...onDisk, stage: UpdateRecord.stageOnDisk(onDisk.stage) };
-    if (machine !== undefined) return { content: found.value, machine };
+    if (machine !== undefined && Updater.reads(machine.state)) {
+      return { content: found.value, machine: yield* decodeStored(machine) };
+    }
     const settled = yield* Effect.provideService(UpdateRecord.isSettled(dir, legacy), Host, host);
     if (settled) return { content: found.value, machine: ended(legacy) };
     return yield* UpdateRecordRefused.make({
       path,
-      why: "legacy",
-      detail: `update ${legacy.updateId} to ${legacy.to.version}`,
+      ...(machine === undefined
+        ? { why: "legacy", detail: `update ${legacy.updateId} to ${legacy.to.version}` }
+        : {
+            why: "format",
+            detail: `update ${legacy.updateId} to ${legacy.to.version}, which alloco ${machine.release} runs`,
+          }),
     });
   });
 
@@ -136,7 +165,7 @@ export const make = Effect.fnUntraced(function* (dir: string) {
       deadlineSeconds,
       startedAt,
       updatedAt: yield* Clock.currentTimeMillis,
-      machine,
+      machine: { release: VERSION, ...machine },
     });
     const bytes = new TextEncoder().encode(`${content}\n`);
     if (bytes.length <= MAX_BYTES) return bytes;
@@ -153,7 +182,7 @@ export const make = Effect.fnUntraced(function* (dir: string) {
     write: string,
     next: (
       content: string | undefined,
-    ) => Effect.Effect<Uint8Array, Schema.SchemaError | UpdateRecordRefused>,
+    ) => Effect.Effect<Uint8Array, Schema.SchemaError | Machine.OtherFormat | UpdateRecordRefused>,
   ) {
     yield* Bounded.retry(host.acquireStoreLock(`${dir}/${ID}.lock`), waiting);
     const now = yield* stored();

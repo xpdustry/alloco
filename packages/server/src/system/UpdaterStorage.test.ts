@@ -5,6 +5,7 @@ import * as Machine from "@alloco/core/machines/Machine.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { assert, describe, it, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -16,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as BootGuard from "./BootGuard.ts";
 import * as Before from "./TestUpdateRecord20261214.ts";
+import Golden from "./TestUpdaterFormats.json" with { type: "json" };
 import { initial } from "./TestUpdaterMachine.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 import { begin, mayBoot, settled, stageOf, Updater } from "./UpdaterMachine.ts";
@@ -272,6 +274,101 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
           const state = yield* begin(driver, ID, initial);
           assert.deepStrictEqual([state._tag, state.updateId], ["HandingOver", "u1"]);
         }).pipe(Effect.scoped),
+    );
+
+    /** Puts a golden record there as a later release would: with a format and fields of its own. */
+    const later = Effect.fnUntraced(function* (dir: string, tag: string) {
+      const fs = yield* FileSystem.FileSystem;
+      const golden = Golden[1].find(({ machine }) => machine.state._tag === tag);
+      assert.isDefined(golden);
+      const state = { format: Updater.version + 1, _tag: "Unheard", of: "this release" };
+      const text = yield* encodeJson({ ...golden, machine: { release: "2999.1.0", state } });
+      yield* fs.writeFileString(`${dir}/${ID}.json`, text);
+      return text;
+    });
+
+    it.effect(
+      "boots who may boot from a record of a later format, and leaves the update alone",
+      () =>
+        Effect.gen(function* () {
+          const { dir, driver, file } = yield* setup();
+          const boots = [
+            ["Settling", [true, false]],
+            ["Accepted", [true, false]],
+            ["RollingBack", [false, false]],
+            ["Returned", [false, true]],
+          ] as const;
+          for (const [tag, may] of boots) {
+            const text = yield* later(dir, tag);
+            const record = yield* Effect.map(UpdateRecord.read(dir), Option.getOrThrow);
+            const lets = [candidate, previous].map((ticket) => BootGuard.refusal(record, ticket));
+            assert.deepStrictEqual(
+              lets.map((refusal) => refusal === undefined),
+              [...may],
+              tag,
+            );
+            const isHeld = yield* UpdateRecord.unsettled(dir);
+            assert.isTrue(isHeld, "it takes no changes");
+            const said = yield* stops(driver.start(ID, { ...initial, updateId: "u9" }), "store");
+            assert.include(said, "is fine, and holds update u1 to 2, which alloco 2999.1.0 runs");
+            assert.notInclude(said, "unreadable");
+            const after = yield* file("json");
+            assert.strictEqual(after, text);
+          }
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect.each(["Done", "RolledBack"])(
+      "goes on after an update that a later release ended as %s",
+      (tag) =>
+        Effect.gen(function* () {
+          const { dir, driver } = yield* setup();
+          yield* later(dir, tag);
+          const record = yield* Effect.map(UpdateRecord.read(dir), Option.getOrThrow);
+          assert.isUndefined(BootGuard.refusal(record, previous));
+          const isHeld = yield* UpdateRecord.unsettled(dir);
+          assert.isFalse(isHeld, "it takes changes");
+          const same = yield* begin(driver, ID, initial);
+          assert.deepStrictEqual([same._tag, same.updateId], [tag, "u1"]);
+          const next = yield* begin(driver, ID, { ...initial, updateId: "u2" });
+          assert.deepStrictEqual([next._tag, next.updateId], ["HandingOver", "u2"]);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect("reads the golden records of every format, and writes those of this one", () =>
+      Effect.gen(function* () {
+        const { fs, dir, storage } = yield* setup();
+        const formats = Object.entries(Golden);
+        assert.deepStrictEqual(
+          formats.map(([format]) => Number(format)),
+          Arr.range(1, Updater.version),
+          "each format has its records in TestUpdaterFormats.json",
+        );
+        const cause = { _tag: "Started" } as const;
+        for (const [format, records] of formats) {
+          for (const golden of records) {
+            const { release: _, ...machine } = golden.machine;
+            const text = yield* encodeJson(golden);
+            yield* fs.writeFileString(`${dir}/${ID}.json`, text);
+            const record = yield* Effect.map(UpdateRecord.read(dir), Option.getOrThrow);
+            const found = yield* Effect.map(storage.read(), Option.getOrThrow);
+            const state = yield* Machine.decode(Updater, found.state);
+            assert.strictEqual(record.stage, stageOf(state));
+            if (Number(format) !== Updater.version) continue;
+            assert.strictEqual(state._tag, golden.machine.state._tag);
+            yield* storage.apply({ id: ID, expected: machine.write, next: machine, cause });
+            const written = yield* fs
+              .readFileString(`${dir}/${ID}.json`)
+              .pipe(Effect.flatMap(decodeJson));
+            assert.deepStrictEqual(written, golden);
+          }
+          if (Number(format) !== Updater.version) continue;
+          assert.sameMembers(
+            records.map(({ machine }) => machine.state._tag),
+            Object.keys(Updater.table.states),
+          );
+        }
+      }).pipe(Effect.scoped),
     );
 
     it.effect("refuses a record longer than it is read, before it replaces the one there", () =>

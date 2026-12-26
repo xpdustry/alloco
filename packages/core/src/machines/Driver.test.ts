@@ -149,13 +149,13 @@ const first = { tries: 0, until: 3_600_000 };
 const trying: Machine.State<typeof Latch> = { _tag: "Trying", ...first };
 const opened: Machine.State<typeof Latch> = { _tag: "Opened", tries: 1 };
 /** A record another writer stored. */
-const foreign = (revision: number, state: unknown, holder = 1): Driver.Stored => ({
+const foreign = (revision: number, state: Machine.Tagged, holder = 1): Driver.Stored => ({
   revision,
   write: `someone.${revision}`,
   holder,
   owner: "someone",
   moves: revision,
-  state,
+  state: { format: 1, ...state },
 });
 
 const stoppedBy = <A, R>(effect: Effect.Effect<A, Driver.Stopped, R>) =>
@@ -192,10 +192,24 @@ describe("Driver", () => {
       const { revision, holder, moves, state } = disk.row();
       assert.deepStrictEqual(
         { revision, holder, moves, state },
-        { revision: 1, holder: 1, moves: 1, state: opened },
+        { revision: 1, holder: 1, moves: 1, state: { format: 1, ...opened } },
       );
       const ended = yield* driver.step(ID);
       assert.strictEqual(ended._tag, "Final");
+    }),
+  );
+
+  it.effect("stops at a record of a later format, and leaves it as it is", () =>
+    Effect.gen(function* () {
+      const { driver, disk, tickets } = yield* latch(open);
+      const later = foreign(3, { format: 2, _tag: "Unheard" });
+      disk.rows.set(ID, later);
+      yield* stops(driver.step(ID), "format");
+      yield* stops(
+        driver.start(ID, first, () => true),
+        "format",
+      );
+      assert.deepStrictEqual([disk.row(), tickets], [later, []]);
     }),
   );
 
@@ -351,7 +365,7 @@ describe("Driver", () => {
         disk.fail.push("lost");
         disk.after.push(driver.send(ID, { _tag: "Ping" }));
         yield* stops(driver.send(ID, { _tag: "Crash" }), "store");
-        assert.deepStrictEqual(disk.row().state, { _tag: "Active", n: 1 });
+        assert.deepStrictEqual(disk.row().state, { format: 1, _tag: "Active", n: 1 });
         assert.strictEqual(disk.row().revision, 2);
       }),
   );
@@ -473,7 +487,12 @@ describe("Driver", () => {
         ],
       );
       yield* stops(one.driver.step(ID), "superseded");
-      assert.deepStrictEqual(disk.row().state, { _tag: "Trying", tries: 1, until: first.until });
+      assert.deepStrictEqual(disk.row().state, {
+        format: 1,
+        _tag: "Trying",
+        tries: 1,
+        until: first.until,
+      });
     }),
   );
 

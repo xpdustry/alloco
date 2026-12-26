@@ -68,7 +68,7 @@ describe("Machine", () => {
   it.effect("stores a state as plain JSON, and refuses one that is none of its own", () =>
     Effect.gen(function* () {
       const encoded = yield* Latch.encode(trying);
-      assert.deepStrictEqual(encoded, { _tag: "Trying", tries: 0, until: 100 });
+      assert.deepStrictEqual(encoded, { format: 1, _tag: "Trying", tries: 0, until: 100 });
       const decoded = yield* Latch.decode(encoded);
       assert.deepStrictEqual(decoded, trying);
       const other = yield* Effect.exit(Latch.decode({ _tag: "Ajar" }));
@@ -233,4 +233,46 @@ describe("a table that forgets something does not compile", () => {
     // @ts-expect-error Deadline cannot be declared
     Machine.question("door", { Deadline: {} });
   });
+});
+
+describe("the format of a stored state", () => {
+  const Box = (version: number, upgrades?: Machine.Untyped["table"]["upgrades"]) =>
+    Machine.define({
+      id: "Box",
+      version,
+      ...(upgrades === undefined ? {} : { upgrades }),
+      initial: "Open",
+      signals: {},
+      states: { Open: { about: "it is open", final: true, data: { size: Schema.Int } } },
+      on: { Open: {} },
+    });
+  const old = { format: 1, _tag: "Open", width: 4 };
+
+  it.effect("is stored with it, and takes every step from an older one", () =>
+    Effect.gen(function* () {
+      const box = Box(3, {
+        1: ({ width, ...state }) => ({ ...state, length: width }),
+        2: ({ length, ...state }) => ({ ...state, size: length }),
+      });
+      const state = yield* box.decode(old);
+      assert.deepStrictEqual(state, { _tag: "Open", size: 4 });
+      const stored = yield* box.encode(state);
+      assert.deepStrictEqual(stored, { format: 3, _tag: "Open", size: 4 });
+    }),
+  );
+
+  it.effect("is refused when it is newer, has no step, or is not there", () =>
+    Effect.gen(function* () {
+      const says = [
+        [Box(1), { ...old, format: 2 }, "has format 2, of a later release"],
+        [Box(3, { 2: (state) => state }), old, "format 1, which this release cannot bring to 3"],
+        [Box(1), { _tag: "Open", size: 4 }, "does not say which format"],
+      ] as const;
+      for (const [box, stored, why] of says) {
+        assert.isFalse(box.reads(stored));
+        const refused = yield* Effect.flip(box.decode(stored));
+        assert.include(refused.message, why);
+      }
+    }),
+  );
 });

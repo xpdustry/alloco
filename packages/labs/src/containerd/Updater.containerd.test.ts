@@ -213,6 +213,11 @@ const BEFORE = {
   },
 } as const;
 
+const Recorded = Schema.Struct({
+  machine: Schema.Struct({ state: Schema.Struct({ _tag: Schema.String }) }),
+});
+const decodeRecorded = Schema.decodeUnknownEffect(Schema.fromJsonString(Recorded));
+
 /** The `alloco` of that release, kept in the lab's directory from one run to the next. */
 const releasedBefore = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -770,9 +775,9 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* containers.start(first);
         yield* answering(versionOf(1));
 
-        const stateNow = Effect.map(
-          fs.readFileString(`${data}/update.json`),
-          (text) => /"machine":\{.*"state":\{"_tag":"([A-Za-z]+)"/u.exec(text)?.[1],
+        const stateNow = fs.readFileString(`${data}/update.json`).pipe(
+          Effect.flatMap(decodeRecorded),
+          Effect.map(({ machine }) => machine.state._tag),
         );
         // The updater ends as its process would, once the record of `cut` is on disk and before
         // anything is done in that state.

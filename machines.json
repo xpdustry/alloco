@@ -3,6 +3,7 @@
     {
       "file": "packages/server/src/system/UpdaterMachine.ts",
       "id": "Updater",
+      "version": 1,
       "initial": "HandingOver",
       "signals": [
         "Resume"
@@ -114,6 +115,7 @@
           "asks": "handOver",
           "waits": null,
           "until": "until",
+          "shape": "8049892571ba",
           "holds": []
         },
         {
@@ -138,6 +140,7 @@
           "asks": "startCandidate",
           "waits": null,
           "until": "until",
+          "shape": "63885ef4537e",
           "holds": [
             "copied"
           ]
@@ -164,6 +167,7 @@
           "asks": "candidate",
           "waits": null,
           "until": "until",
+          "shape": "49f5b5ed7ccd",
           "holds": [
             "copied"
           ]
@@ -190,6 +194,7 @@
           "asks": "candidate",
           "waits": null,
           "until": "until",
+          "shape": "0e3952e7b261",
           "holds": [
             "copied"
           ]
@@ -217,6 +222,7 @@
           "asks": "stayedReady",
           "waits": null,
           "until": "until",
+          "shape": "edbc67e12745",
           "holds": [
             "copied"
           ]
@@ -242,6 +248,7 @@
           "asks": "recorded",
           "waits": null,
           "until": null,
+          "shape": "b8d0bf77a1f0",
           "holds": [
             "copied",
             "accepted"
@@ -269,6 +276,7 @@
           "asks": "dropCopies",
           "waits": null,
           "until": "until",
+          "shape": "d7bb8c8565b9",
           "holds": [
             "copied",
             "accepted"
@@ -297,6 +305,7 @@
           "asks": null,
           "waits": "a person does what `needs` says, then runs `alloco update resume`",
           "until": null,
+          "shape": "7849c850f3cf",
           "holds": [
             "copied"
           ]
@@ -324,6 +333,7 @@
           "asks": "restoreStore",
           "waits": null,
           "until": "until",
+          "shape": "ff35e26f44ae",
           "holds": [
             "rollingBack"
           ]
@@ -351,6 +361,7 @@
           "asks": "startPrevious",
           "waits": null,
           "until": "until",
+          "shape": "5c825f9b8601",
           "holds": [
             "rollingBack",
             "restored"
@@ -380,6 +391,7 @@
           "asks": "previous",
           "waits": null,
           "until": "until",
+          "shape": "18306755da13",
           "holds": [
             "rollingBack",
             "restored"
@@ -407,6 +419,7 @@
           "asks": "recorded",
           "waits": null,
           "until": null,
+          "shape": "94f5fee3cde8",
           "holds": [
             "rollingBack",
             "restored"
@@ -436,6 +449,7 @@
           "asks": null,
           "waits": "a person does what `needs` says, then runs `alloco update resume`",
           "until": null,
+          "shape": "87f8ad0434ff",
           "holds": [
             "rollingBack"
           ]
@@ -461,6 +475,7 @@
           "asks": null,
           "waits": null,
           "until": null,
+          "shape": "b97eafe796e7",
           "holds": [
             "copied",
             "accepted"
@@ -488,6 +503,7 @@
           "asks": null,
           "waits": null,
           "until": null,
+          "shape": "6b017781c036",
           "holds": [
             "rollingBack",
             "restored"

@@ -129,9 +129,10 @@ export class Stopped extends Schema.TaggedError<Stopped>()("MachineStopped", {
    * `absent`: no record is stored, which says nothing about whether one should be. `store`: the
    * storage cannot tell what it has, and a write that was under way may or may not have landed.
    * `superseded`: another driver owns the record. `unconfirmed`: the record may not survive a
-   * power cut yet, so a reader must not act on it.
+   * power cut yet, so a reader must not act on it. `format`: another release wrote it, in a format
+   * this one cannot read. Nothing is wrong with it.
    */
-  reason: Schema.Literals(["absent", "store", "superseded", "unconfirmed"]),
+  reason: Schema.Literals(["absent", "store", "superseded", "unconfirmed", "format"]),
   detail: Schema.String,
 }) {
   override get message() {
@@ -326,7 +327,12 @@ export const untyped = Effect.fnUntraced(function* <E, R>(
     if (row.owner !== self && mine.has(id)) {
       return yield* stopped(id, "superseded", `${row.owner} took it from ${self}`);
     }
-    const state = yield* Effect.orDie(machine.decode(row.state));
+    const state = yield* machine.decode(row.state).pipe(
+      Effect.catchTags({
+        MachineOtherFormat: ({ message }) => stopped(id, "format", message),
+        SchemaError: Effect.die,
+      }),
+    );
     return { row, state };
   });
 

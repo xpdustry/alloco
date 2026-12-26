@@ -210,6 +210,7 @@ export const settled = (state: Machine.State<typeof Updater>) =>
 
 export const Updater = Machine.define({
   id: "Updater",
+  version: 1,
   initial: "HandingOver",
   states: {
     HandingOver: {

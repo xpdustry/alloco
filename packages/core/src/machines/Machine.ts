@@ -5,6 +5,7 @@
  */
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 /** The fields of a state or an event: schemas that need no service to decode. */
@@ -157,6 +158,13 @@ type Sound<S extends States, G extends Signals> = {
 
 export interface Spec<S extends States, G extends Signals, I extends keyof S & string> {
   readonly id: string;
+  /**
+   * The format of its stored states, 1 when absent. `bun run gen:machines` refuses a change to
+   * the states or their fields under the same number: a release out there reads the old ones.
+   */
+  readonly version?: number;
+  /** Per older version, what makes a stored state of it one of the next. Without it, it is refused. */
+  readonly upgrades?: Readonly<Record<number, (stored: Tagged) => Tagged>>;
   readonly states: S;
   /** What may arrive from outside at any time: a person, the API, an event of the engine. */
   readonly signals: G;
@@ -176,6 +184,21 @@ export class Defect extends Schema.TaggedError<Defect>()("MachineDefect", {
 }) {
   override get message() {
     return `${this.machine} in ${this.state} got ${this.event}: ${this.reason}`;
+  }
+}
+
+/** A stored state this release cannot read: a later one wrote it, or an older one without a step. */
+export class OtherFormat extends Schema.TaggedError<OtherFormat>()("MachineOtherFormat", {
+  machine: Schema.String,
+  found: Schema.NullOr(Schema.Int),
+  known: Schema.Int,
+}) {
+  override get message() {
+    const { machine, found, known } = this;
+    if (found === null) return `The record of ${machine} does not say which format it has.`;
+    return found > known
+      ? `The record of ${machine} has format ${found}, of a later release. This one reads up to ${known}.`
+      : `The record of ${machine} has format ${found}, which this release cannot bring to ${known}.`;
   }
 }
 
@@ -207,6 +230,8 @@ interface Branch {
 /** A table as the driver and the tools read it: by the names of its states and events. */
 interface Table {
   readonly id: string;
+  readonly version?: number;
+  readonly upgrades?: Readonly<Record<number, (stored: Tagged) => Tagged>>;
   readonly initial: string;
   readonly states: States;
   readonly signals: Signals;
@@ -220,7 +245,11 @@ export interface Untyped {
   readonly table: Table;
   /** Every event by the name `describe` gives it, with the fields it carries. */
   readonly events: Readonly<Record<string, Fields>>;
-  readonly decode: (stored: unknown) => Effect.Effect<Tagged, Schema.SchemaError>;
+  readonly version: number;
+  /** Whether `decode` takes the format of `stored`: this one, or one that has every step to it. */
+  readonly reads: (stored: unknown) => boolean;
+  readonly decode: (stored: unknown) => Effect.Effect<Tagged, Schema.SchemaError | OtherFormat>;
+  /** The state as it is stored, with its `format`. */
   readonly encode: (state: Tagged) => Effect.Effect<unknown, Schema.SchemaError>;
   /** What `event` does in `state`. Dies with a `Defect` on an impossible one. */
   readonly plan: (state: Tagged, event: Happened) => Effect.Effect<Planned>;
@@ -321,6 +350,9 @@ const wrong = (table: Table) => {
   });
   return [
     ...reserved.map((name) => `${name} is a name of the driver`),
+    ...Object.entries(table.states)
+      .filter(([, state]) => "format" in state.data)
+      .map(([name]) => `${name} has a field format, which every stored state has already`),
     ...(table.initial in table.states ? [] : [`${table.initial} is not a state`]),
     ...states,
   ];
@@ -329,8 +361,14 @@ const wrong = (table: Table) => {
 /** The name of one branch of a cell, the same for `plan` and `describe`. */
 const branchName = (from: string, event: string, index: number) => `${from}/${event}/${index}`;
 
+const formatOf = Schema.decodeUnknownOption(
+  Schema.StructWithRest(Schema.Struct({ format: Schema.Int, _tag: Schema.String }), [
+    Schema.Record(Schema.String, Schema.Unknown),
+  ]),
+);
+
 const build = (table: Table): Untyped => {
-  const { id, states, on } = table;
+  const { id, states, on, version = 1, upgrades = {} } = table;
   const problems = wrong(table);
   if (problems.length > 0) {
     throw new Error(`The table of ${id} is wrong. ${problems.join(". ")}.`);
@@ -340,8 +378,32 @@ const build = (table: Table): Untyped => {
       Object.entries(states).map(([name, state]) => Schema.TaggedStruct(name, state.data)),
     ),
   );
-  const decode = Schema.decodeUnknownEffect(State);
-  const encode = Schema.encodeUnknownEffect(State);
+  const decodeState = Schema.decodeUnknownEffect(State);
+  const encodeState = Schema.encodeUnknownEffect(State);
+  const encode = (state: Tagged) =>
+    Effect.map(encodeState(state), (fields): unknown => Object.assign({ format: version }, fields));
+  /** `stored` in this format, or the format it has when no steps lead from there to here. */
+  const current = (
+    stored: unknown,
+  ): { readonly state: Tagged } | { readonly found: number | null } => {
+    const read = Option.getOrUndefined(formatOf(stored));
+    if (read === undefined) return { found: null };
+    const { format: found, ...fields } = read;
+    let state: Tagged = fields;
+    if (found > version) return { found };
+    for (let format = found; format < version; format++) {
+      const step = upgrades[format];
+      if (step === undefined) return { found };
+      state = step(state);
+    }
+    return { state };
+  };
+  const reads = (stored: unknown) => "state" in current(stored);
+  const decode = Effect.fnUntraced(function* (stored: unknown) {
+    const now = current(stored);
+    if ("state" in now) return yield* decodeState(now.state);
+    return yield* OtherFormat.make({ machine: id, found: now.found, known: version });
+  });
   const plan = Effect.fnUntraced(function* (state: Tagged, event: Happened) {
     const defect = (kind: Defect["kind"], reason: string) =>
       Effect.die(Defect.make({ machine: id, state: state._tag, event: event._tag, kind, reason }));
@@ -373,7 +435,7 @@ const build = (table: Table): Untyped => {
     }
     return { _tag: "Moved" as const, next, branch };
   });
-  return { id, table, events: eventsOf(table), decode, encode, plan };
+  return { id, version, table, events: eventsOf(table), reads, decode, encode, plan };
 };
 
 /** Throws when the table is wrong in a way its types did not catch. */
@@ -391,21 +453,22 @@ export const define = <
 export const decode = <M extends Untyped>(
   machine: M,
   stored: unknown,
-): Effect.Effect<State<M>, Schema.SchemaError> =>
+): Effect.Effect<State<M>, Schema.SchemaError | OtherFormat> =>
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the machine's own schema decoded it: it is one of the states its table was typed with.
-  machine.decode(stored) as unknown as Effect.Effect<State<M>, Schema.SchemaError>;
+  machine.decode(stored) as unknown as Effect.Effect<State<M>, Schema.SchemaError | OtherFormat>;
 
 const kindOf = (state: StateSpec) =>
   state.asks !== undefined ? "asks" : state.waits !== undefined ? "waits" : "final";
 
 /** A machine as plain data, for a tool that draws it. */
-export const describe = ({ table }: Untyped) => {
+export const describe = ({ table, version }: Untyped) => {
   const questions = new Map<string, Question>();
   for (const state of Object.values(table.states)) {
     if (state.asks !== undefined) questions.set(state.asks.name, state.asks);
   }
   return {
     id: table.id,
+    version,
     initial: table.initial,
     signals: Object.keys(table.signals),
     facts: Object.keys(table.facts ?? {}),
