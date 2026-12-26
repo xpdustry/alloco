@@ -9,6 +9,7 @@ import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { VolumeRecord } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/VolumeService.ts";
+import { EngineWatcher } from "#units/EngineWatcher.ts";
 
 import { asCaller, call, snapshot } from "./HandlerContext.ts";
 import { concealed, type Known, problems } from "./ProblemMap.ts";
@@ -52,11 +53,14 @@ export const layer = HttpApiBuilder.group(
     const backups = yield* Backups;
     const files = yield* ManagedFiles;
     const patches = yield* KeyPatches;
+    const watcher = yield* EngineWatcher;
 
     const changeVolume = <E extends Known, R>(
       id: Ids.VolumeId,
       change: (principal: Principal) => Effect.Effect<VolumeRecord, E, R>,
     ) => call((principal) => Effect.map(change(principal), volumeOf)).pipe(concealed(id));
+
+    const action = "volume.acceptDirectory";
 
     return handlers
       .handle("listVolumes", ({ params }) =>
@@ -123,6 +127,30 @@ export const layer = HttpApiBuilder.group(
             }),
           ),
         ).pipe(concealed(params.volumeId)),
+      )
+      .handle("getVolumeDirectory", ({ params }) =>
+        call((principal) =>
+          Effect.andThen(
+            // Its paths and sizes are the node's, as Node Health shows them.
+            authorizer.read(principal, (viewer) => viewer.require("node.health.read", {})),
+            watcher.directoryOf(params.volumeId),
+          ),
+        ).pipe(concealed(params.volumeId)),
+      )
+      .handle("acceptVolumeDirectory", ({ params: { volumeId: volume }, payload }) =>
+        call((principal) =>
+          authorizer
+            .admits(principal, [{ action, targets: { volume } }])
+            .pipe(
+              Effect.andThen(watcher.acceptDirectory(volume, payload.identity)),
+              Effect.andThen(
+                authorizer.run(principal, action, { volume }, () =>
+                  Effect.succeed({ result: undefined }),
+                ),
+              ),
+              Effect.andThen(watcher.directoryOf(volume)),
+            ),
+        ).pipe(concealed(volume)),
       )
       .handle("listManagedFiles", ({ params }) =>
         snapshot("files", files.list, params.unitId).pipe(concealed(params.unitId)),

@@ -154,10 +154,10 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           yield* TestLifecycle.stopNow(scene.admin, unit.id);
           yield* Lab.host("mv", [directory, `${directory}.moved`]);
           const started = yield* Effect.flip(TestLifecycle.startNow(unit.id));
-          assert.include(started.message, "is lost; it is never recreated empty");
+          assert.include(started.message, `alloco volume accept-directory ${scene.volume.id}`);
           const backedUp = yield* ran(backups.backup(scene.admin, scene.volume.id));
           assert.strictEqual(backedUp.state, "failed");
-          assert.include(backedUp.error ?? "", "is lost; it is never recreated empty");
+          assert.include(backedUp.error ?? "", "Alloco did not delete them");
           const scheduled = yield* ran(backups.scheduled(scene.volume.id));
           assert.strictEqual(scheduled.state, "failed");
           const restored = yield* ran(
@@ -182,19 +182,34 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           yield* Effect.flip(TestLifecycle.startNow(unit.id));
           yield* engineBack;
           const empty = yield* Effect.flip(TestLifecycle.startNow(unit.id));
-          assert.include(empty.message, "is lost; it is never recreated empty");
+          assert.include(empty.message, "Alloco did not delete them");
           yield* Lab.host("rmdir", [directory]);
-          const { projectId } = yield* host.getVolumeProject(`${directory}.moved`);
-          yield* host.setVolumeQuota(`${directory}.moved`, {
-            projectId,
-            bytesCap: 0,
-            inodesCap: 0,
-          });
           yield* Lab.host("mv", [`${directory}.moved`, directory]);
-          yield* Effect.flip(TestLifecycle.startNow(unit.id));
+          yield* TestLifecycle.startNow(unit.id);
+          yield* TestLifecycle.stopNow(scene.admin, unit.id);
+
+          // Its files on another disk: only a person can say that they are the volume.
+          const { projectId } = yield* host.getVolumeProject(directory);
+          yield* Lab.host("mv", [directory, `${directory}.old`]);
+          yield* Lab.host("cp", ["-a", `${directory}.old`, directory]);
           yield* engineBack;
+          yield* Effect.flip(TestLifecycle.startNow(unit.id));
+          const watcher = yield* EngineWatcher;
+          const shown = yield* watcher.directoryOf(scene.volume.id);
+          assert.deepInclude(shown, { directory, state: "refused" });
+          assert.isAbove(shown.files, 0);
+          yield* host.setVolumeQuota(`${directory}.old`, { projectId, bytesCap: 0, inodesCap: 0 });
+          yield* watcher.acceptDirectory(scene.volume.id, shown.identity ?? "");
           const { bytesCap } = yield* host.getVolumeQuotaUsage(directory, projectId);
           assert.isAbove(bytesCap, 0, "its disk limit is applied before its server starts");
+          yield* TestLifecycle.startNow(unit.id);
+          yield* TestLifecycle.stopNow(scene.admin, unit.id);
+          yield* Lab.host("mv", [directory, `${directory}.new`]);
+          yield* Lab.host("mv", [`${directory}.old`, directory]);
+          yield* engineBack;
+          yield* Effect.flip(TestLifecycle.startNow(unit.id));
+          yield* Lab.host("mv", [directory, `${directory}.old`]);
+          yield* Lab.host("mv", [`${directory}.new`, directory]);
           yield* TestLifecycle.startNow(unit.id);
           yield* Lab.noLockOrderViolations;
         }),

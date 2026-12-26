@@ -92,6 +92,7 @@ export const ConflictCode = Schema.Literals([
   "volume_has_backups",
   "volume_changed",
   "volume_in_use",
+  "volume_unavailable",
   "volume_unmeasurable",
 ]).annotate({
   identifier: "ConflictCode",

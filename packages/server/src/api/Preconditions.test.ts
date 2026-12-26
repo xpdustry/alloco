@@ -119,6 +119,9 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "storage.deleteVolume": REMOVES,
   "storage.updateVolumeCap": REVISION,
   "storage.setVolumeBackupPolicy": REVISION,
+  "storage.acceptVolumeDirectory": {
+    none: "names the directory the person was shown: another disk mounted since refuses it",
+  },
   "storage.createManagedFile": CREATES,
   "storage.previewManagedFile": READS,
   "storage.updateManagedFile": { base: ["body.revision"] },

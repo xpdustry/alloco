@@ -1,6 +1,7 @@
 import { type Access, Errors } from "@alloco/contract";
 import type * as ConsoleErrors from "@alloco/runtime/console/ConsoleErrors.ts";
 import type * as EngineErrors from "@alloco/runtime/engine/EngineErrors.ts";
+import { NOT_THE_VOLUME } from "@alloco/runtime/host/VolumeRoots.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
@@ -213,7 +214,13 @@ const handlers = {
   UploadTooLarge: (big) =>
     Errors.PayloadTooLarge.make({ detail: big.detail, limitBytes: big.limitBytes }),
   ConsoleRingError: defect,
-  HostFsError: defect,
+  HostFsError: (error) =>
+    error.detail === NOT_THE_VOLUME
+      ? conflict(
+          "volume_unavailable",
+          "The files of this volume are not in its directory on the node. Its disk is probably not mounted. Nothing was deleted. Node Health says what to do.",
+        )
+      : undefined,
   SymlinkRefused: defect,
   QuotaError: defect,
   EngineError: defect,

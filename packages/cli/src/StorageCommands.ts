@@ -1,6 +1,8 @@
 import { Bytes, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { Argument, Command, Flag } from "effect/cli";
+import { Argument, Command, Flag, Prompt } from "effect/cli";
+import * as Console from "effect/Console";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -156,6 +158,54 @@ const volumeDelete = Command.make(
     ).pipe(Effect.andThen(Render.done(`deleted ${volume}`, { volumeId: volume }))),
 ).pipe(Command.withDescription("Delete an unmounted volume, and its backups if asked to"));
 
+const directoryLines = (found: Runtime.VolumeDirectory) =>
+  Render.fields([
+    ["volume", found.volumeId],
+    ["directory", found.directory],
+    ["state", found.state],
+    ["files", `${found.files}${found.isComplete ? "" : " or more"}`],
+    ["size", `${Bytes.format(found.bytes)}${found.isComplete ? "" : " or more"}`],
+    ["newest file", found.newestAt === null ? "-" : DateTime.formatIso(found.newestAt)],
+  ]);
+
+const showDirectory = Render.answer(Runtime.VolumeDirectory, directoryLines);
+
+const volumeAcceptDirectory = Command.make(
+  "accept-directory",
+  {
+    volume: Args.volume,
+    yes: Flag.Boolean("yes").pipe(
+      Flag.withDescription("Accept what is there without asking"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ volume, yes }) =>
+    Effect.gen(function* () {
+      const params = { volumeId: volume };
+      const found = yield* Calls.send((api) => api.storage.getVolumeDirectory({ params }));
+      const { identity } = found;
+      if (identity === null) {
+        return yield* usage(`${found.directory} does not exist. Mount the volume's disk first`);
+      }
+      if (found.state === "accepted") return yield* showDirectory(found);
+      if (!yes) {
+        for (const line of directoryLines(found)) yield* Console.error(line);
+        const accepted = yield* Prompt.run(
+          Prompt.Confirm({ message: "Use this directory as the volume from now on?" }),
+        );
+        if (!accepted) return yield* usage("nothing was changed");
+      }
+      const now = yield* Calls.send((api) =>
+        api.storage.acceptVolumeDirectory({ params, payload: { identity } }),
+      );
+      return yield* showDirectory(now);
+    }),
+).pipe(
+  Command.withDescription(
+    "Show what is in a volume's directory, then accept it as the volume, after you moved its files to a new disk or when it is empty on purpose. It does not check that the files are complete",
+  ),
+);
+
 const policyId = Args.orNone(Ids.BackupPolicyId, "<policy>");
 
 const policyChoice = Argument.String("policy").pipe(
@@ -220,6 +270,7 @@ export const volume = Command.make("volume").pipe(
     volumeCap,
     volumeUsage,
     volumeDelete,
+    volumeAcceptDirectory,
     volumeBackupPolicy,
     ...transfers,
   ]),

@@ -67,7 +67,7 @@ import { EngineWatcher } from "./EngineWatcher.ts";
 import * as LostVolumes from "./LostVolumes.ts";
 import { NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
 import type { UnitStarts } from "./reconciler/StartAdmission.ts";
-import { expectValue } from "./TestLifecycle.ts";
+import { backedUp, expectValue } from "./TestLifecycle.ts";
 import {
   awaitActivity,
   awaitStarted,
@@ -224,6 +224,9 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         });
         const [gone, copied, partly, nested, vast, intact, empty] = volumes;
         assert.ok(gone && copied && partly && nested && vast && intact && empty);
+        const unused = yield* volume(scene, "unused");
+        yield* backedUp(gone.id);
+        yield* backedUp(empty.id);
         const engine = yield* Engine;
         const host = yield* Host;
         const readDb = yield* ReadDb;
@@ -236,10 +239,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         const engineVolume = ({ id }: { readonly id: string }) =>
           objectName(engine.installation, id);
-        yield* Effect.forEach(volumes, (each) => engine.removeVolume(engineVolume(each)), {
-          concurrency: 1,
-          discard: true,
-        });
+        yield* Effect.forEach(
+          [...volumes, unused],
+          (each) => engine.removeVolume(engineVolume(each)),
+          { concurrency: 1, discard: true },
+        );
         yield* control.removeTree(gone.directory);
         for (const { directory } of [copied, partly, nested, vast, intact]) {
           yield* control.addFile(`${directory}/world.dat`);
@@ -280,6 +284,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.sameMembers(
           Arr.map(lost, ({ id }) => id),
           [gone.id, empty.id],
+          "an empty volume that never had files is taken as it is",
         );
         yield* control.addDirectory(`${gone.directory}/lost+found`);
         yield* control.addFile(`${empty.directory}/start-empty`);
@@ -411,6 +416,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           [hung.id, frozen.id],
           "an engine that hangs on a volume has its record, which the fake does not",
         );
+        yield* backedUp(frozen.id);
         const world = `${frozen.directory}/world.dat`;
         yield* control.removeTree(world);
         const stillEmpty = yield* LostVolumes.adopt(engine, host, readDb, unanswered);
@@ -453,6 +459,35 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
         assert.strictEqual(offline._tag, "EngineOffline");
       }),
+  );
+
+  it.effect("starts on another directory only once a person accepted the one they were shown", () =>
+    onNode(function* (scene) {
+      const paper = yield* server(scene, "paper");
+      const data = yield* volume(scene, "paper-data");
+      yield* mount(paper.id, data.id, "/data");
+      const engine = yield* Engine;
+      const control = yield* FakeEngineControl;
+      const host = yield* FakeHostControl;
+      const watcher = yield* EngineWatcher;
+      yield* control.replaceDirectory(objectName(engine.installation, data.id));
+      yield* host.addFile(`${data.directory}/world.dat`);
+      yield* watcher.onEngineBack;
+      const refused = yield* Effect.flip(startNow(paper.id));
+      assert.include(refused.message, `alloco volume accept-directory ${data.id}`);
+      const shown = yield* watcher.directoryOf(data.id);
+      assert.deepInclude(shown, { state: "refused", files: 1 });
+      yield* host.mountOver(data.directory);
+      const identity = shown.identity ?? "";
+      const stale = yield* Effect.flip(watcher.acceptDirectory(data.id, identity));
+      assert.deepInclude(stale, { _tag: "Conflict", code: "stale_revision" });
+      yield* Effect.flip(startNow(paper.id));
+      const again = yield* watcher.directoryOf(data.id);
+      yield* watcher.acceptDirectory(data.id, again.identity ?? "");
+      yield* startNow(paper.id);
+      const used = yield* watcher.directoryOf(data.id);
+      assert.strictEqual(used.state, "accepted");
+    }),
   );
 
   it.effect("starts a server once the disk that hung at recovery shows its files", () =>
@@ -555,7 +590,12 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       yield* watcher.start;
       yield* TestClock.adjust("5 seconds");
       yield* check(watcher.status, (status) => assert.strictEqual(status, "ready"));
-      yield* expectValue(LostVolumes.findLost(engine, readDb), { lost: [], unread: [] });
+      yield* expectValue(LostVolumes.findLost(engine, readDb), {
+        lost: [],
+        unread: [],
+        untold: [],
+        elsewhere: [],
+      });
       yield* expectValue(recovered, 1);
       yield* expectValue(recovery, []);
     }),

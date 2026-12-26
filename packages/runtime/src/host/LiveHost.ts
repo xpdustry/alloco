@@ -40,6 +40,7 @@ import * as NodeInspection from "./NodeInspection.ts";
 import { hostGid, hostUid } from "./Ownership.ts";
 import * as PathGuard from "./PathGuard.ts";
 import * as ProjectQuota from "./ProjectQuota.ts";
+import * as VolumeRoots from "./VolumeRoots.ts";
 
 export interface Options {
   /** Root prefix for `/proc`, `/sys`, and `/dev` (overridden by fixture tests). */
@@ -182,6 +183,20 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     );
   };
 
+  /** Closes `dir` and fails when `target` is a volume's path and `dir` is not that volume. */
+  const requireVolumes = (
+    libc: Native.Libc,
+    operation: string,
+    target: string,
+    dir: Native.DirFd,
+  ): Effect.Effect<void, HostFsError> =>
+    Effect.suspend(() => {
+      const detail = VolumeRoots.refusalOf(target, dir);
+      if (detail === undefined) return Effect.void;
+      libc.close(dir);
+      return Effect.fail(HostFsError.make({ operation, path: target, detail }));
+    });
+
   const openDir = (
     libc: Native.Libc,
     operation: string,
@@ -190,9 +205,11 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     statPath: string,
   ): Effect.Effect<PathGuard.OpenResult<Native.DirFd>, HostFsError> => {
     const opened = libc.openDirAt(dirfd, name);
-    return opened.ok
-      ? Effect.succeed({ _tag: "directory", dir: opened.value })
-      : classifyOpenFailure(operation, statPath, opened.errno);
+    if (!opened.ok) return classifyOpenFailure(operation, statPath, opened.errno);
+    return Effect.as(requireVolumes(libc, operation, statPath, opened.value), {
+      _tag: "directory",
+      dir: opened.value,
+    });
   };
 
   const diskUsage = yield* DiskUsageCache.make(Walks.measure, options?.diskUsageMaxAgeMs);
@@ -731,7 +748,9 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     const unlinked = libc.unlinkAt(dirFd, name, flags);
     if (unlinked.ok) return Effect.succeed("removed");
     if (unlinked.errno === Native.ENOENT) return Effect.succeed("missing");
-    if (unlinked.errno === Native.ENOTEMPTY || unlinked.errno === Native.EEXIST) {
+    // The root of a mounted disk goes with its mount only.
+    const { EBUSY, EEXIST, ENOTEMPTY } = Native;
+    if ([EBUSY, EEXIST, ENOTEMPTY].includes(unlinked.errno)) {
       return Effect.succeed("kept");
     }
     return Effect.fail(failedCall("remove", target, unlinked.errno));
@@ -786,6 +805,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
   ) {
     const opened = libc.openDirAt(parentFd, name);
     if (opened.ok) {
+      yield* requireVolumes(libc, "remove", target, opened.value);
       yield* Walks.clear(opened.value, target);
       return yield* unlinkIn(libc, parentFd, name, Native.AT_REMOVEDIR, target);
     }
@@ -931,6 +951,8 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     setVolumeQuota: quota.setVolumeQuota,
     getVolumeQuotaUsage: quota.getVolumeQuotaUsage,
     getVolumeProject: quota.getVolumeProject,
+    lookAtRoot: VolumeRoots.look,
+    expectRoot: VolumeRoots.expect,
     walkDiskUsage: diskUsage.walk,
     invalidateDiskUsageCache: diskUsage.invalidate,
     walkTree: (dir, visit, options) => Walks.measure(dir, undefined, visit, options),

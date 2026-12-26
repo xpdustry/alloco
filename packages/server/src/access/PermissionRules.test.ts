@@ -105,6 +105,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "volume.update": ["target or mounters = volumes.manage"],
   "volume.setBackupPolicy": ["target or mounters = backups.manage"],
   "volume.delete": ["project = volumes.delete"],
+  "volume.acceptDirectory": ["node = node.settings"],
   "volume.restore": ["target or mounters = backups.manage", "mounters = power.control"],
   "backup.list": ["target or mounters = files.read"],
   "backup.create": ["target or mounters = files.write"],

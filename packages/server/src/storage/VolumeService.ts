@@ -655,7 +655,12 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     if (backing === null) return;
     const { allocation } = backing;
     const name = backing.target.engineVolume;
-    yield* engine.removeVolume(name).pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
+    yield* engine.removeVolume(name).pipe(
+      Effect.catchTags({
+        // Its files are on a disk that is away. They are deleted once it is back.
+        EngineNotFound: (error) => (error.refused === undefined ? Effect.void : Effect.fail(error)),
+      }),
+    );
     yield* host.removeTree(allocation.directory);
     yield* host.invalidateDiskUsageCache(allocation.directory);
     const now = yield* Clock.currentTimeMillis;
@@ -707,15 +712,26 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     return claimed;
   });
 
+  /** Said once each: the disk of one can be away for weeks, and every sweep tries it again. */
+  const awaitingDisk = new Set<Ids.VolumeId>();
+
   const finishOrLeave = (volume: Ids.VolumeId) =>
     finishDelete(volume).pipe(
       Effect.as(true),
-      Effect.catch((error) =>
-        Effect.as(
-          Effect.logWarning("a deleted volume's data stays until the next sweep", error),
+      Effect.catch((error) => {
+        if (error._tag !== "EngineNotFound") {
+          return Effect.as(
+            Effect.logWarning("a deleted volume's data stays until the next sweep", error),
+            false,
+          );
+        }
+        if (awaitingDisk.has(volume)) return Effect.succeed(false);
+        awaitingDisk.add(volume);
+        return Effect.as(
+          Effect.logWarning("a deleted volume's data stays until its disk is back", error),
           false,
-        ),
-      ),
+        );
+      }),
     );
 
   const finishDeletes: Shape["finishDeletes"] = Effect.gen(function* () {

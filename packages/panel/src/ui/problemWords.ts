@@ -66,6 +66,8 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
     "Delete this volume’s backups before deleting the volume, or delete both together.",
   volume_changed: "The volume changed while the archive uploaded. Import it again.",
   volume_in_use: "This volume is still mounted by a server.",
+  volume_unavailable:
+    "The volume's disk is probably not mounted on the node. Its files were not deleted.",
   volume_unmeasurable:
     "This volume's size could not be measured. Reduce its file count or folder depth, then try the backup again.",
 };

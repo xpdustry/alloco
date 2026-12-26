@@ -20,8 +20,19 @@ export class EngineNotFound extends Schema.TaggedError<EngineNotFound>()("Engine
   operation: Schema.String,
   kind: Schema.Literals(["container", "network", "volume", "image", "path"]),
   id: Schema.String,
+  /** For a volume with a record: what is at `directory` was not accepted as it. */
+  refused: Schema.optionalKey(
+    Schema.Struct({
+      directory: Schema.String,
+      /** Another directory was, so nothing but an operator may accept this one. */
+      isReplaced: Schema.Boolean,
+    }),
+  ),
 }) {
   override get message() {
+    if (this.refused !== undefined) {
+      return `${this.operation}: ${this.refused.directory} is not the directory of the volume ${this.id}. Its disk is probably not mounted.`;
+    }
     return `${this.operation}: no ${this.kind} ${this.id}`;
   }
 }

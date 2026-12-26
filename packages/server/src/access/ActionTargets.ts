@@ -75,6 +75,7 @@ export type ActionTargets = ExactActionTargets<{
   readonly "volume.update": Volume;
   readonly "volume.setBackupPolicy": Volume;
   readonly "volume.delete": Volume;
+  readonly "volume.acceptDirectory": Volume;
   readonly "volume.restore": Volume;
   readonly "backup.list": InTenant | Volume | Backup;
   readonly "backup.create": Volume;

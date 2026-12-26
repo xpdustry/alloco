@@ -110,7 +110,7 @@ export const preparedMounts = (engine: EngineShape, inputs: ContainerSpec.SpecIn
       VolumeLost: (lost) =>
         Conflict.make({
           code: "unit_not_startable",
-          detail: `${lost.message}. Put its directory back with its files and restart Alloco, or detach the volume.`,
+          detail: lost.message,
         }),
     }),
   );

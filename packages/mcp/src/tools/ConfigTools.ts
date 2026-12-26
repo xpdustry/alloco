@@ -123,6 +123,7 @@ const IntegrationsEdit = Schema.Union([
 const VolumeEdit = Schema.Union([
   op("create", { projectId: ProjectId, ...Runtime.VolumeCreate.fields }),
   op("cap", { volumeId: VolumeId, ...Runtime.VolumeCapUpdate.fields }),
+  op("accept_directory", { volumeId: VolumeId, ...Runtime.VolumeDirectoryAccept.fields }),
   op("delete", {
     volumeId: VolumeId,
     deleteBackups: Schema.optionalKey(
@@ -134,7 +135,7 @@ const VolumeEdit = Schema.Union([
   }),
 ]).annotate({
   description:
-    "`create` a volume in a project, capped in bytes against its disk budget; `cap` changes the cap (send the volume's `revision`; refused below what it holds); `delete` an unmounted volume and its data.",
+    "`create` a volume in a project, capped in bytes against its disk budget; `cap` changes the cap (send the volume's `revision`; refused below what it holds); `accept_directory` uses the directory with this `identity` as the volume from now on. It does not say that its files are complete. Read it with alloco_volume_directory, show the user what is in it, and accept it only when they say so; `delete` an unmounted volume and its data.",
 });
 
 export const definitions = [
@@ -236,8 +237,14 @@ export const definitions = [
     parameters: Schema.Struct({ projectId: ProjectId }),
     success: Schema.Struct({ volumes: Runtime.VolumeList.fields.volumes }),
   }),
+  tool("alloco_volume_directory", READS, {
+    description:
+      "Show what is in a volume's directory on the node (files, size, newest file), and whether alloco knows it as the volume. `refused` usually means that its disk is not mounted. Needs `node.read`, and `node.settings` to accept it.",
+    parameters: Schema.Struct({ volumeId: VolumeId }),
+    success: Runtime.VolumeDirectory,
+  }),
   tool("alloco_volume_edit", CHANGES, {
-    description: `Create, re-cap or delete one volume per call. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
+    description: `Create, re-cap, accept or delete one volume per call. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
     parameters: Schema.Struct({ edit: VolumeEdit }),
     success: changed(Schema.NullOr(Runtime.Volume)),
   }),
@@ -448,6 +455,17 @@ const volumeEdit = (
         params: { volumeId: edit.volumeId },
         payload: Struct.omit(edit, ["op", "volumeId"]),
       });
+    case "accept_directory":
+      return Effect.andThen(
+        api.storage.acceptVolumeDirectory({
+          params: { volumeId: edit.volumeId },
+          payload: { identity: edit.identity },
+        }),
+        Effect.map(
+          api.storage.getVolume({ params: { volumeId: edit.volumeId } }),
+          (read) => read.volume,
+        ),
+      );
     case "delete":
       return emptied(
         api.storage.deleteVolume({
@@ -544,5 +562,7 @@ export const handlers = (api: V1) =>
           volumes: list.volumes,
         })),
       ),
+    alloco_volume_directory: ({ volumeId }) =>
+      call(api.storage.getVolumeDirectory({ params: { volumeId } })),
     alloco_volume_edit: ({ edit }) => change(volumeEdit(api, edit)),
   });

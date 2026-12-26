@@ -6,6 +6,7 @@ import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
 import type { Lsm } from "../host/HostResults.ts";
+import type { DirectoryIdentity } from "../host/VolumeRoots.ts";
 import type { EngineError, EngineFailure, EngineOffline } from "./EngineErrors.ts";
 import type { Kind, Labels } from "./Labels.ts";
 import type { MaskedBytes, MaskedText } from "./Masking.ts";
@@ -107,7 +108,10 @@ export interface LiveMounter {
     readonly type: string;
     readonly name: string | null;
     readonly source: string;
+    readonly destination?: string;
     readonly readOnly: boolean;
+    /** The container has another directory than the one at `source` now: a disk came or went since. */
+    readonly isElsewhere?: boolean;
   }>;
 }
 
@@ -206,12 +210,19 @@ export interface VolumeCreateSpec {
   readonly labels?: Labels;
   /** The host directory that has the volume's data. The engine keeps the data itself without one. */
   readonly device?: string;
+  /**
+   * The directory at `device` that was accepted as the volume, also in place of an earlier one.
+   * `null` records that none was. Without it, a new volume takes the directory that is there.
+   */
+  readonly root?: DirectoryIdentity | null;
 }
 
 export interface VolumeInspect {
   readonly name: string;
   readonly labels: Labels;
   readonly mountpoint: string;
+  /** The directory accepted as the volume, when it has one of its own. */
+  readonly root?: DirectoryIdentity;
   readonly options: Labels;
 }
 
@@ -365,7 +376,7 @@ export interface EngineShape {
   readonly listNetworks: (labels?: Labels) => Call<ReadonlyArray<NetworkInspect>>;
   readonly removeNetwork: (id: NetworkId) => Call<void>;
 
-  /** Never looks at `device`: `inspectVolume` answers `EngineNotFound` for as long as it is missing. */
+  /** `inspectVolume` answers `EngineNotFound` for as long as the accepted directory is not at `device`. */
   readonly createVolume: (spec: VolumeCreateSpec) => Call<VolumeInspect>;
   readonly inspectVolume: (name: string) => Call<VolumeInspect>;
   readonly listVolumes: (labels?: Labels) => Call<ReadonlyArray<VolumeInspect>>;

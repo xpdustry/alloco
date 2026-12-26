@@ -5,6 +5,7 @@
  * full unit reconciliation, operation recovery, storage/build cleanup), and lightweight periodic
  * reconciliation sweeps in between (and an immediate pass for a unit whose operation locks change).
  */
+import type { Ids } from "@alloco/contract";
 import * as Background from "@alloco/core/fibers/Background.ts";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
@@ -51,6 +52,12 @@ interface Shape {
   /** Runs a lightweight reconciler sweep and resolves once a pass finishes after this call. */
   readonly reconcile: Effect.Effect<void>;
   readonly passes: Effect.Effect<number>;
+  readonly directoryOf: (volume: Ids.VolumeId) => ReturnType<typeof LostVolumes.describeDirectory>;
+  /** Accepts the directory with this `identity` as the volume, then starts what waited for it. */
+  readonly acceptDirectory: (
+    volume: Ids.VolumeId,
+    identity: string,
+  ) => Effect.Effect<void, Effect.Error<ReturnType<typeof LostVolumes.acceptVolume>>>;
   /**
    * Starts periodic engine pings, event-stream drop recovery (with exponential backoff) and
    * periodic reconciliations for the lifetime of the scope.
@@ -139,6 +146,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     new Set(),
   );
   const lookingAgain = yield* FiberHandle.make<void, never>();
+  const afterAccept = yield* FiberHandle.make<void, never>();
   const lookAgain = Effect.gen(function* () {
     const before = yield* Ref.get(unanswered);
     const left = yield* LostVolumes.adopt(engine, host, readDb, before);
@@ -148,6 +156,15 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     yield* Ref.set(healthAt, null);
     yield* Ref.set(capsUnapplied, true);
   });
+
+  const acceptDirectory: Shape["acceptDirectory"] = Effect.fn("EngineWatcher.acceptDirectory")(
+    function* (volume, identity) {
+      yield* LostVolumes.acceptVolume(engine, host, readDb, volume, identity);
+      yield* Ref.set(healthAt, null);
+      yield* Ref.set(capsUnapplied, true);
+      yield* Background.runOnly(afterAccept)(reconcile);
+    },
+  );
 
   // Only a finished adoption makes the engine ready. Otherwise it is offline, and the tick retries.
   const recover = Effect.gen(function* () {
@@ -328,6 +345,8 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     onEngineBack,
     reconcile,
     passes: Ref.get(passes),
+    directoryOf: (volume) => LostVolumes.describeDirectory(engine, host, readDb, volume),
+    acceptDirectory,
     start,
   });
 });

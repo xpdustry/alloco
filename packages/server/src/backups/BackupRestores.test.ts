@@ -219,13 +219,16 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         activity,
         (entry) => entry._tag === "restartFailed" || entry._tag === "restarted",
       );
-      assert.include(ended._tag === "restartFailed" ? ended.reason : ended._tag, "is lost");
+      assert.include(
+        ended._tag === "restartFailed" ? ended.reason : ended._tag,
+        "are not in its directory",
+      );
       const after = yield* engine.inspectContainer(container);
       assert.isFalse(after.state.running);
     }),
   );
 
-  it.effect("never backs up, restores or starts on a lost engine volume, nor makes it again", () =>
+  it.effect("never backs up, restores or starts on another directory than the volume's", () =>
     onNode(function* (scene, backups) {
       const done = yield* ran(backups.backup(scene.admin, scene.volume.id));
       assert.strictEqual(done.state, "done");
@@ -234,21 +237,21 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const [found] = yield* engine.listVolumes({ [Label.volume]: scene.volume.id });
       assert.isDefined(found);
       if (found === undefined) return;
-      yield* engine.removeVolume(found.name);
+      yield* (yield* FakeEngineControl).replaceDirectory(found.name);
       const before = (yield* workerJobs).length;
 
       const manual = yield* ran(backups.backup(scene.admin, scene.volume.id));
       assert.strictEqual(manual.state, "failed");
-      assert.include(manual.error, "is lost; it is never recreated empty");
+      assert.include(manual.error, `alloco volume accept-directory ${scene.volume.id}`);
       const scheduled = yield* ran(backups.scheduled(scene.volume.id));
       assert.strictEqual(scheduled.state, "failed");
       const restore = yield* ran(backups.restore(scene.admin, good.id, { keepStopped: false }));
       assert.strictEqual(restore.state, "failed");
-      assert.include(restore.error, "is lost; it is never recreated empty");
+      assert.include(restore.error, "Alloco did not delete them");
       yield* expectValue(backupRows, [["manual", "done", 1]]);
 
       const started = yield* Effect.flip(server(scene, "paper", "game"));
-      assert.include(started.message, "is lost; it is never recreated empty");
+      assert.include(started.message, "Alloco did not delete them");
       assert.strictEqual((yield* workerJobs).length, before, "no worker ran");
       yield* expectValue(engine.listContainers({ [Label.kind]: "server" }), []);
       const made = yield* Effect.flip(engine.inspectVolume(found.name));

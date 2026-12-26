@@ -309,6 +309,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       ),
   });
 
+  yield* volumes.expectAll;
+
   const containerdTask = (operation: string, id: string) =>
     processOf(connection, { container_id: id }, askOf(operation, id));
 
@@ -747,6 +749,23 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       })),
     );
 
+  /** Marks a volume that is mounted from another directory than the one there now, if that can be read. */
+  const elsewhere = (operation: string, id: string) => (mount: LiveMounter["mounts"][number]) => {
+    const { source, destination } = mount;
+    if (mount.type !== "volume" || destination === undefined) {
+      return Effect.succeed(mount);
+    }
+    return taskOf(operation, id).pipe(
+      Effect.flatMap((process) =>
+        process === null
+          ? Effect.succeed(false)
+          : volumes.isElsewhere(process.pid, { source, destination }),
+      ),
+      Effect.orElseSucceed(() => false),
+      Effect.map((isElsewhere) => (isElsewhere ? { ...mount, isElsewhere } : mount)),
+    );
+  };
+
   const listLiveMounters: EngineShape["listLiveMounters"] = Effect.gen(function* () {
     const operation = "list containers";
     const all = yield* stored(operation);
@@ -764,7 +783,9 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
           name: own.name,
           state,
           labels: container.labels,
-          mounts: own.mounts,
+          mounts: yield* Effect.forEach(own.mounts, elsewhere(operation, container.id), {
+            concurrency: 1,
+          }),
         };
         return [mounter];
       }),
@@ -865,6 +886,23 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     yield* etc.write(operation, id, { hostname, resolvConf });
   });
 
+  /** A container that was kept, or whose disk went away meanwhile, must not start on what is left. */
+  const requireVolumes = (operation: string, { created }: Found) =>
+    Effect.forEach(
+      created.mounts,
+      ({ type, name }) =>
+        type === "volume" && name !== null
+          ? volumes.locate(operation, name).pipe(
+              // Its caller would take "not found" for a missing container.
+              Effect.catchTags({
+                EngineNotFound: (error) =>
+                  EngineConflict.make({ operation, detail: error.message }),
+              }),
+            )
+          : Effect.void,
+      { concurrency: 1, discard: true },
+    );
+
   const connect = Effect.fnUntraced(function* (operation: string, found: Found, pid: number) {
     const { id, created, container } = found;
     if (created.network === null) return;
@@ -930,6 +968,7 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
               return yield* watchHealth(found, before.pid, { onlyIfMissing: true });
             }
             yield* free(operation, id, before, deleteTask(operation, id));
+            yield* requireVolumes(operation, found);
             yield* prepareStart(operation, found);
             const abandon = Effect.andThen(
               discard(connection, { container_id: id }, ask),
@@ -938,6 +977,8 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
             yield* Effect.acquireUseRelease(
               abandoning(createTask(operation, found), abandon),
               Effect.fnUntraced(function* ({ pid }) {
+                // Again, now that its mounts are made: they stay what they are from here on.
+                yield* requireVolumes(operation, found);
                 yield* connect(operation, found, pid);
                 const at = yield* timeNow;
                 // A reboot loses the task and its exit code. Workers need proof that Start was never sent.

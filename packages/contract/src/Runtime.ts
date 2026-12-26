@@ -172,6 +172,29 @@ export const VolumeUsageSnapshot = Schema.Struct({ cursor: Cursor, usage: Volume
   identifier: "VolumeUsageSnapshot",
 });
 
+export const VolumeDirectory = Schema.Struct({
+  volumeId: Ids.VolumeId,
+  directory: Schema.String,
+  state: Schema.Literals(["accepted", "refused", "missing"]),
+  files: Count,
+  bytes: Count,
+  /** When the newest file in it was changed. */
+  newestAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  isComplete: Schema.Boolean,
+  identity: Schema.NullOr(Schema.String),
+}).annotate({
+  identifier: "VolumeDirectory",
+  description:
+    "What is in a volume's directory on the node now. `refused` means that it is not the directory alloco knows as the volume, such as when its disk is not mounted: nothing starts on it, and it is not backed up. `newestAt` is when its newest file was changed. The counts are partial without `isComplete`. Send `identity` to accept this directory and no other.",
+});
+export type VolumeDirectory = typeof VolumeDirectory.Type;
+
+export const VolumeDirectoryAccept = Schema.Struct({ identity: Schema.String }).annotate({
+  identifier: "VolumeDirectoryAccept",
+  description:
+    "Accepts the directory you were shown as the volume, after you moved its files to a new disk or when it is empty on purpose. It does not say that its files are complete. Returns `stale_revision` if another directory is there now, and `volume_in_use` while a server runs on the volume.",
+});
+
 export const ManagedFile = Schema.Struct({
   id: Ids.ManagedFileId,
   unitId: Ids.UnitId,

@@ -13,6 +13,7 @@ import { EngineNotFound, EngineOffline } from "@alloco/runtime/engine/EngineErro
 import { ContainerId, type ContainerInspect } from "@alloco/runtime/engine/EngineTypes.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
+import { NOT_THE_VOLUME } from "@alloco/runtime/host/VolumeRoots.ts";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -42,6 +43,8 @@ const symlinkRefused = (error: { readonly path: string }) =>
     code: "start_safety_failed",
     detail: `${error.path} is a symlink: alloco refuses to follow it.`,
   });
+
+const isAway = (detail: string) => detail === "ENOENT" || detail === NOT_THE_VOLUME;
 
 const quotaFailed = (error: { readonly errno: string }) =>
   Conflict.make({
@@ -165,8 +168,9 @@ export const make = Effect.fn("StartUnit.make")(function* () {
     const over = yield* volumes.overCapVolumes(unitId).pipe(
       Effect.catchTags({
         NotFound: () => Effect.succeed([]),
-        // The check for lost volumes, later in the start, says what to do about a missing directory.
-        QuotaError: (error) => (error.errno === "ENOENT" ? Effect.succeed([]) : quotaFailed(error)),
+        // The check for lost volumes, later in the start, says what to do about these.
+        QuotaError: (error) => (isAway(error.errno) ? Effect.succeed([]) : quotaFailed(error)),
+        HostFsError: (error) => (isAway(error.detail) ? Effect.succeed([]) : Effect.fail(error)),
       }),
     );
     yield* refuseHeldPorts(unitId);

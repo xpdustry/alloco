@@ -74,7 +74,15 @@ type Entry =
 
 const visitedOf = (entry: Entry): Visited =>
   entry.type === "directory"
-    ? { type: "directory", size: 4096, uid: entry.uid, gid: entry.gid, nlink: 2, inode: "" }
+    ? {
+        type: "directory",
+        size: 4096,
+        uid: entry.uid,
+        gid: entry.gid,
+        nlink: 2,
+        inode: "",
+        modifiedMs: entry.modifiedAt * 1000,
+      }
     : entry.type === "file"
       ? {
           type: "file",
@@ -83,6 +91,7 @@ const visitedOf = (entry: Entry): Visited =>
           gid: entry.gid ?? HOST_ROOT_GID,
           nlink: 1,
           inode: "",
+          modifiedMs: entry.modifiedAt * 1000,
         }
       : {
           type: "symlink",
@@ -91,6 +100,7 @@ const visitedOf = (entry: Entry): Visited =>
           gid: HOST_ROOT_GID,
           nlink: 1,
           inode: "",
+          modifiedMs: entry.modifiedAt * 1000,
         };
 
 interface Quota {
@@ -163,6 +173,8 @@ interface Shape {
     path: string,
     effect: Effect.Effect<void>,
   ) => Effect.Effect<void>;
+  /** Makes another directory out of `dir`, as a disk does that is mounted on it. */
+  readonly mountOver: (dir: string) => Effect.Effect<void>;
   /** Injects `errno` on quota updates at `dir` until cleared with `undefined`. */
   readonly failQuota: (dir: string, errno: string | undefined) => Effect.Effect<void>;
   /** Injects `errno` on writes and directory creations under `root` until cleared with `undefined`. */
@@ -241,6 +253,7 @@ const make = Effect.gen(function* () {
   };
   const usages = new Map<string, Usage>();
   const cgroups = new Map<string, CgroupMetrics>();
+  const mounts = new Map<string, number>();
   const intercepts = new Map<string, Effect.Effect<void>>();
   const failingQuotas = new Map<string, string>();
   const failingWrites = new Map<string, string>();
@@ -594,6 +607,13 @@ const make = Effect.gen(function* () {
           return Effect.succeed(projects.get(dir) ?? { projectId: 0, inherit: false });
         }),
       ),
+    lookAtRoot: (dir) =>
+      Effect.sync(() =>
+        entries.get(dir)?.type === "directory"
+          ? Option.some({ inode: "2", born: String(mounts.get(dir) ?? 1) })
+          : Option.none(),
+      ),
+    expectRoot: () => Effect.void,
     walkDiskUsage: diskUsage.walk,
     walkTree: walk,
     invalidateDiskUsageCache: (dir) =>
@@ -922,6 +942,10 @@ const make = Effect.gen(function* () {
     interceptOnce: (operation, path, effect) =>
       Effect.sync(() => {
         intercepts.set(`${operation} ${path}`, effect);
+      }),
+    mountOver: (dir) =>
+      Effect.sync(() => {
+        mounts.set(dir, (mounts.get(dir) ?? 1) + 1);
       }),
     failQuota: (dir, errno) =>
       Effect.sync(() => {

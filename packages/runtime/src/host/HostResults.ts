@@ -19,6 +19,7 @@ import type {
 import type { ProjectAttr, QuotaUsage } from "./Native.ts";
 import type { HostGid, HostUid } from "./Ownership.ts";
 import type { Route } from "./Proc.ts";
+import type { DirectoryIdentity } from "./VolumeRoots.ts";
 
 export type { ProjectAttr, QuotaUsage };
 
@@ -197,6 +198,12 @@ export interface HostShape {
   readonly getVolumeProject: (
     dir: string,
   ) => Effect.Effect<ProjectAttr, QuotaUnavailable | QuotaError>;
+  /** Looks at the directory at `dir`, also when it is not the volume's; `None` when there is none. */
+  readonly lookAtRoot: (
+    dir: string,
+  ) => Effect.Effect<Option.Option<DirectoryIdentity>, HostFsError>;
+  /** From now on every call on `dir` fails unless it is this directory; `null` fails them all. */
+  readonly expectRoot: (dir: string, identity: DirectoryIdentity | null) => Effect.Effect<void>;
   /** Runs a cached, bounded `lstat`-only disk usage walk; returns `unmeasured` if limits are hit. */
   readonly walkDiskUsage: (
     dir: string,

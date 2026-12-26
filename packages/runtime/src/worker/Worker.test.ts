@@ -862,7 +862,7 @@ describe("runtime/worker/WorkerRunner", () => {
         assert.strictEqual(saved.logs, "finished");
         const failure = yield* Effect.flip(runner.run(lost));
         assert.include(failure, { _tag: "WorkerInvalidSpec" });
-        assert.include(failure.message, "alloco.test.gone is lost; it is never recreated empty");
+        assert.include(failure.message, "Alloco did not delete them");
         yield* expect(liveContainers, []);
         const made = yield* engine.inspectVolume("alloco.test.gone").pipe(Effect.flip);
         assert.strictEqual(made._tag, "EngineNotFound");

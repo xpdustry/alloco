@@ -16,6 +16,7 @@ const DirFd = Brand.nominal<DirFd>();
 export const AT_FDCWD: DirFd = DirFd(-100);
 export const ENOENT = 2;
 const EAGAIN = 11;
+export const EBUSY = 16;
 export const EEXIST = 17;
 export const ENOTDIR = 20;
 export const ELOOP = 40;
@@ -175,6 +176,7 @@ const SIGNATURES = {
   syscall: { args: ["i64", "i64", "i64", "i64", "buffer"], returns: "i64" },
   mkfifo: { args: ["cstring", "u32"], returns: "i32" },
   fcntl: { args: ["i32", "i32", "i32"], returns: "i32" },
+  fstatfs: { args: ["i32", "buffer"], returns: "i32" },
   write: { args: ["i32", "buffer", "u64"], returns: "i64" },
   __errno_location: { args: [], returns: "ptr" },
 } as const;
@@ -206,6 +208,25 @@ const checked = <A>(result: number | bigint, value: () => A): Outcome<A> =>
 export const projectAttrOf = (fd: number): Outcome<ProjectAttr> => {
   const attr = Buffer.alloc(FSXATTR_BYTES);
   return checked(bindings().libc.ioctl(fd, FS_IOC_FSGETXATTR, attr), () => readProjectAttr(attr));
+};
+
+/** `_IOR(0x15, 0, struct fsuuid2)` from `linux/fs.h`: a length byte, then the UUID. */
+const FS_IOC_GETFSUUID = 0x80_11_15_00n;
+const EXT4_MAGIC = 0xef_53n;
+
+/** What names the file system `fd` is on, as far as it stays the same across reboots. */
+export const fileSystemIdOf = (
+  fd: number,
+): { readonly uuid?: string | undefined; readonly fsid?: string | undefined } => {
+  const { libc } = bindings();
+  const named = Buffer.alloc(17);
+  // `struct statfs`: `f_type` first, `f_fsid` after seven 64-bit fields.
+  const stats = Buffer.alloc(120);
+  const isExt4 = libc.fstatfs(fd, stats) === 0 && stats.readBigUInt64LE(0) === EXT4_MAGIC;
+  return {
+    uuid: libc.ioctl(fd, FS_IOC_GETFSUUID, named) === 0 ? named.toString("hex", 1) : undefined,
+    fsid: isExt4 ? stats.toString("hex", 56, 64) : undefined,
+  };
 };
 
 /** `_IOW(0x94, 13, struct file_clone_range)` from `linux/fs.h`. */

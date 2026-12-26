@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { QuotaError, QuotaUnavailable } from "./HostErrors.ts";
 import type { HostShape } from "./HostResults.ts";
 import * as Native from "./Native.ts";
+import * as VolumeRoots from "./VolumeRoots.ts";
 
 export const inodeCapOf = Bytes.inodeCapOf;
 
@@ -56,6 +57,10 @@ export const make = (native: Effect.Effect<Native.Libc, string>) => {
         const dirFd = yield* Effect.acquireRelease(Effect.succeed(opened.value), (fd) =>
           Effect.sync(() => libc.close(fd)),
         );
+        const refusal = VolumeRoots.refusalOf(dir, dirFd);
+        if (refusal !== undefined) {
+          return yield* QuotaError.make({ path: dir, operation: "open", errno: refusal });
+        }
         return yield* use(libc, dirFd);
       }),
     );

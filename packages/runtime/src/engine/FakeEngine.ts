@@ -158,6 +158,8 @@ interface Shape {
   /** Marks `ref` absent until pulled (as `image` says), causing `createContainer` to fail with `EngineNotFound`. */
   readonly missingImage: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<void>;
   readonly setImageSize: (ref: string, bytes: number) => Effect.Effect<void>;
+  /** Takes the volume's directory away, as a disk does that is not mounted, until one is accepted. */
+  readonly replaceDirectory: (name: string) => Effect.Effect<void>;
   /** Fails the next `times` calls to `operation` before acting (`"offline"` -> `EngineOffline`, `"server"` -> HTTP 500, `"registry-timeout"` -> a registry that stayed silent). */
   readonly failNext: (
     operation: string,
@@ -379,6 +381,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   const containers = new Map<ContainerId, FakeContainer>();
   const networks = new Map<NetworkId, NetworkInspect>();
   const volumes = new Map<string, VolumeInspect>();
+  const replaced = new Set<string>();
   const images = new Map<string, ImageInspect>();
   /** What the registry holds: each tag's digest, and what pulling `repository@digest` gives. */
   const published = new Map<string, string>();
@@ -627,6 +630,14 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     if (volume === undefined || !isOwned("volume", installation, volume.labels)) {
       return yield* notFound(operation, "volume", name);
     }
+    if (replaced.has(name)) {
+      return yield* EngineNotFound.make({
+        operation,
+        kind: "volume",
+        id: name,
+        refused: { directory: volume.mountpoint, isReplaced: true },
+      });
+    }
     return volume;
   });
 
@@ -759,6 +770,13 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     createVolume: Effect.fn("FakeEngine.createVolume")(function* (spec) {
       yield* gate("create volume");
       const labels = { ...spec.labels, ...owner, [Label.kind]: spec.kind };
+      if (spec.root === null) {
+        return { name: spec.name, labels, mountpoint: spec.device ?? "", options: {} };
+      }
+      if (spec.root !== undefined) {
+        replaced.delete(spec.name);
+        volumes.delete(spec.name);
+      }
       const existing = volumes.get(spec.name);
       if (existing !== undefined) {
         const ours = carries(existing.labels, labels);
@@ -1156,6 +1174,10 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     disconnect: Ref.set(online, false),
     reconnect: Ref.set(online, true),
     setCapacity: (next) => Ref.set(capacity, next),
+    replaceDirectory: (name) =>
+      Effect.sync(() => {
+        replaced.add(name);
+      }),
     failNext: (operation, times = 1, as = "offline") =>
       Effect.sync(() => {
         failing.set(operation, [

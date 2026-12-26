@@ -31,6 +31,8 @@ export const fence = (host: HostShape): HostShape => {
     setVolumeQuota: fenced("setVolumeQuota", host.setVolumeQuota),
     getVolumeQuotaUsage: fenced("getVolumeQuotaUsage", host.getVolumeQuotaUsage),
     getVolumeProject: fenced("getVolumeProject", host.getVolumeProject),
+    lookAtRoot: fenced("lookAtRoot", host.lookAtRoot),
+    expectRoot: host.expectRoot,
     walkDiskUsage: fenced("walkDiskUsage", host.walkDiskUsage),
     walkTree: fenced("walkTree", host.walkTree),
     invalidateDiskUsageCache: host.invalidateDiskUsageCache,

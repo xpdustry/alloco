@@ -432,6 +432,8 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: (ids) => ({ json: { backupPolicyId: ids.policyId, revision: 1 } }),
   },
   "storage.getVolumeUsage": {},
+  "storage.getVolumeDirectory": NODE,
+  "storage.acceptVolumeDirectory": { ...NODE, request: body({ identity: "2" }) },
   "storage.listManagedFiles": {},
   "storage.createManagedFile": { ...ADMINISTERS, request: body({ target: "/x", content: "" }) },
   "storage.previewManagedFile": { request: body({ content: "x" }) },

@@ -6,6 +6,9 @@ import * as Option from "effect/Option";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import type { HostFsError } from "../../host/HostErrors.ts";
+import { mountInfo } from "../../host/Proc.ts";
+import * as VolumeRoots from "../../host/VolumeRoots.ts";
 import {
   EngineBadRequest,
   EngineConflict,
@@ -30,6 +33,8 @@ const Stored = Schema.Struct({
   labels: Schema.Record(Schema.String, Schema.String),
   /** A directory its maker manages; `null` when the engine keeps the data itself. */
   device: Schema.NullOr(Schema.String),
+  /** The directory accepted at `device`. Missing until one is, as in records of older versions. */
+  root: Schema.optionalKey(VolumeRoots.DirectoryIdentity),
 });
 type Stored = typeof Stored.Type;
 const file = JsonFile.make(Stored);
@@ -49,44 +54,55 @@ export const make = (dependencies: {
   const recordOf = (name: string) => `${homeOf(name)}/volume.json`;
   const pathOf = ({ name, device }: Stored) => device ?? `${homeOf(name)}/data`;
 
-  const failed = (operation: string) => (error: PlatformError.PlatformError | Schema.SchemaError) =>
-    EngineError.make({ operation, detail: error.message });
+  const failed =
+    (operation: string) =>
+    (error: PlatformError.PlatformError | Schema.SchemaError | HostFsError) =>
+      EngineError.make({ operation, detail: error.message });
 
   const viewOf = (stored: Stored): VolumeInspect => ({
     name: stored.name,
     labels: stored.labels,
     mountpoint: pathOf(stored),
+    ...(stored.root === undefined ? {} : { root: stored.root }),
     options: stored.device === null ? {} : { device: stored.device },
   });
 
-  const isDirectory = (path: string) =>
-    fs.stat(path).pipe(
-      Effect.map(({ type }) => type === "Directory"),
-      JsonFile.orWhenMissing(false),
-    );
+  const lookAt = (operation: string, path: string) =>
+    Effect.mapError(VolumeRoots.look(path), failed(operation));
 
-  /**
-   * Also `None` when the directory is gone. That drops the record, so that a directory made in its
-   * place is not taken for the volume until alloco has checked it and records it again.
-   */
-  const read = Effect.fnUntraced(function* (operation: string, name: string) {
+  const readOwned = Effect.fnUntraced(function* (operation: string, name: string) {
     if (!NAME.test(name)) return Option.none<Stored>();
     const stored = yield* Effect.mapError(file.read(fs, recordOf(name)), failed(operation));
-    if (Option.isNone(stored)) return stored;
-    const isThere = yield* Effect.mapError(isDirectory(pathOf(stored.value)), failed(operation));
-    if (isThere) return stored;
-    if (stored.value.device !== null) {
-      yield* Effect.mapError(fs.remove(recordOf(name), { force: true }), failed(operation));
-    }
-    return Option.none<Stored>();
+    return Option.filter(stored, ({ labels }) => isOwned("volume", installation, labels));
   });
 
+  /** What is at the volume's path: the volume, something else, or nothing. */
+  const stateOf = Effect.fnUntraced(function* (operation: string, stored: Stored) {
+    const found = yield* lookAt(operation, pathOf(stored));
+    if (Option.isNone(found)) return "missing";
+    if (stored.device === null) return "itself";
+    return stored.root !== undefined && VolumeRoots.isSame(stored.root, found.value)
+      ? "itself"
+      : "other";
+  });
+
+  const refuse = (operation: string, name: string, stored: Option.Option<Stored>) =>
+    EngineNotFound.make({
+      operation,
+      kind: "volume",
+      id: name,
+      ...Option.match(stored, {
+        onNone: () => ({}),
+        onSome: ({ device, root }) =>
+          device === null ? {} : { refused: { directory: device, isReplaced: root !== undefined } },
+      }),
+    });
+
   const find = Effect.fnUntraced(function* (operation: string, name: string) {
-    const stored = yield* read(operation, name);
-    if (Option.isNone(stored) || !isOwned("volume", installation, stored.value.labels)) {
-      return yield* EngineNotFound.make({ operation, kind: "volume", id: name });
-    }
-    return stored.value;
+    const stored = yield* readOwned(operation, name);
+    if (Option.isNone(stored)) return yield* refuse(operation, name, stored);
+    const state = yield* stateOf(operation, stored.value);
+    return state === "itself" ? stored.value : yield* refuse(operation, name, stored);
   });
 
   const inspectVolume: Shape["inspectVolume"] = (name) =>
@@ -102,11 +118,6 @@ export const make = (dependencies: {
       });
     }
     const known = yield* Effect.mapError(file.read(fs, recordOf(name)), failed(operation));
-    const stored: Stored = {
-      name,
-      labels: { ...spec.labels, [Label.installation]: installation, [Label.kind]: kind },
-      device,
-    };
     if (Option.isSome(known)) {
       if (!isOwned("volume", installation, known.value.labels)) {
         return yield* EngineConflict.make({
@@ -114,8 +125,17 @@ export const make = (dependencies: {
           detail: `The volume ${name} belongs to a different installation.`,
         });
       }
-      return yield* inspectVolume(name);
+      if (spec.root === undefined) return yield* inspectVolume(name);
     }
+    const isTaken = device !== null && spec.root === undefined;
+    const taken = isTaken ? yield* lookAt(operation, device) : Option.none();
+    const root = spec.root ?? Option.getOrNull(taken);
+    const stored: Stored = {
+      name,
+      labels: { ...spec.labels, [Label.installation]: installation, [Label.kind]: kind },
+      device,
+      ...(root === null ? {} : { root }),
+    };
     yield* Effect.gen(function* () {
       yield* fs.makeDirectory(homeOf(name), { recursive: true, mode: PRIVATE_DIR });
       if (device === null) {
@@ -124,6 +144,7 @@ export const make = (dependencies: {
       }
     }).pipe(Effect.mapError(failed(operation)));
     yield* Effect.mapError(file.write(fs, recordOf(name), stored), failed(operation));
+    if (device !== null) yield* VolumeRoots.expect(device, root);
     return viewOf(stored);
   });
 
@@ -132,22 +153,28 @@ export const make = (dependencies: {
   ) {
     const operation = "list volumes";
     const names = yield* Effect.mapError(JsonFile.names(fs, dir), failed(operation));
-    const found = yield* Effect.forEach(names, (name) => read(operation, name), {
-      concurrency: 8,
-    });
+    const found = yield* Effect.forEach(
+      names,
+      (name) =>
+        find(operation, name).pipe(
+          Effect.asSome,
+          Effect.catchTags({ EngineNotFound: () => Effect.succeedNone }),
+        ),
+      { concurrency: 8 },
+    );
     return Arr.map(
-      Arr.filter(
-        Arr.getSomes(found),
-        (stored) =>
-          isOwned("volume", installation, stored.labels) && carries(stored.labels, labels),
-      ),
+      Arr.filter(Arr.getSomes(found), (stored) => carries(stored.labels, labels)),
       viewOf,
     );
   });
 
   const removeVolume: Shape["removeVolume"] = Effect.fn("Engine.removeVolume")(function* (name) {
     const operation = "remove volume";
-    yield* find(operation, name);
+    const stored = yield* readOwned(operation, name);
+    if (Option.isNone(stored)) return yield* refuse(operation, name, stored);
+    const state = yield* stateOf(operation, stored.value);
+    // The disk of a volume with something else in its place may come back.
+    if (state === "other") return yield* refuse(operation, name, stored);
     const user = yield* userOf(name);
     if (Option.isSome(user)) {
       return yield* EngineConflict.make({
@@ -161,5 +188,37 @@ export const make = (dependencies: {
   /** Where the volume is on the host, for a mount. */
   const locate = (operation: string, name: string) => Effect.map(find(operation, name), pathOf);
 
-  return { createVolume, inspectVolume, listVolumes, removeVolume, locate };
+  /**
+   * Whether the process has another directory at its mount than the one at `source` now. Its view
+   * does not change when a disk is mounted over, or unmounted from, the path it was started on.
+   */
+  const isElsewhere = Effect.fnUntraced(function* (
+    pid: number,
+    { source, destination }: { readonly source: string; readonly destination: string },
+  ) {
+    // A mount point the kernel lists has no symbolic links, which would lead out of the container.
+    const mounts = yield* fs.readFileString(`/proc/${pid}/mountinfo`);
+    if (!mountInfo(mounts).some(({ mountPoint }) => mountPoint === destination)) return false;
+    const [used, now] = yield* Effect.all(
+      [VolumeRoots.look(`/proc/${pid}/root${destination}`), VolumeRoots.look(source)],
+      { concurrency: 1 },
+    );
+    return Option.exists(
+      used,
+      (root) => !Option.exists(now, (there) => VolumeRoots.isSame(root, there)),
+    );
+  });
+
+  /** Tells the host of every directory accepted before this start, so that it opens no other. */
+  const expectAll = Effect.gen(function* () {
+    const names = yield* JsonFile.names(fs, dir);
+    for (const name of names) {
+      const stored = yield* Effect.option(file.read(fs, recordOf(name)));
+      const known = Option.getOrNull(Option.flatten(stored));
+      if (known?.device == null) continue;
+      yield* VolumeRoots.expect(known.device, known.root ?? null);
+    }
+  }).pipe(Effect.mapError(failed("read volumes")));
+
+  return { createVolume, inspectVolume, listVolumes, removeVolume, locate, isElsewhere, expectAll };
 };

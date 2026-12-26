@@ -554,6 +554,7 @@ const ACTION_LOAD_POLICIES = {
   "volume.update": DIRECT_LOAD,
   "volume.setBackupPolicy": DIRECT_LOAD,
   "volume.delete": DIRECT_LOAD,
+  "volume.acceptDirectory": DIRECT_LOAD,
   "volume.restore": DIRECT_LOAD,
   "backup.list": RESOLVED_LOAD,
   "backup.create": DIRECT_LOAD,

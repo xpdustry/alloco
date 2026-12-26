@@ -215,6 +215,8 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   // Only a volume no server mounts is deleted, and that one is its project's alone: deleting is a
   // power of the project, as creating is.
   "volume.delete": on("volumes.delete", "project"),
+  // Only who runs the node knows which disk belongs there.
+  "volume.acceptDirectory": node("node.settings"),
   "volume.restore": {
     needs: [
       ["backups.manage", "volume"],

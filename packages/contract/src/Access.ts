@@ -154,6 +154,7 @@ export const Action = Schema.Literals([
   "volume.update",
   "volume.setBackupPolicy",
   "volume.delete",
+  "volume.acceptDirectory",
   "volume.restore",
   "backup.list",
   "backup.create",

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 
 import { HostFsError } from "./HostErrors.ts";
 import * as Native from "./Native.ts";
+import * as VolumeRoots from "./VolumeRoots.ts";
 
 export const MAX_WALK_DEPTH = 128;
 export const MAX_WALK_ENTRIES = 2_000_000;
@@ -47,6 +48,8 @@ export interface Measured {
 export interface WalkOptions {
   /** Also read the Linux quota project attribute on regular files. */
   readonly fileProjects?: boolean;
+  /** Walks this directory only, also when it is not accepted as the volume's. */
+  readonly root?: VolumeRoots.DirectoryIdentity;
 }
 
 export interface Visited {
@@ -56,6 +59,7 @@ export interface Visited {
   readonly gid: number;
   readonly nlink: number;
   readonly inode: string;
+  readonly modifiedMs: number;
   /** On opened directories, and on regular files when `fileProjects` is set; project 0 without projects. */
   readonly project?: Native.ProjectAttr;
 }
@@ -80,12 +84,15 @@ const visitedOf = (info: NodeFS.Stats): Visited => ({
   gid: info.gid,
   nlink: info.nlink,
   inode: `${info.dev}:${info.ino}`,
+  modifiedMs: info.mtimeMs,
 });
 
 const codeOf = (error: unknown) =>
   error instanceof Error && "code" in error && typeof error.code === "string"
     ? error.code
-    : String(error);
+    : error instanceof Error
+      ? error.message
+      : String(error);
 
 const failed = (operation: string, target: string) => (error: unknown) =>
   HostFsError.make({ operation, path: target, detail: codeOf(error) });
@@ -316,13 +323,18 @@ const measuring = (
   };
 };
 
-const openTop = (dir: string): number | undefined => {
+const openTop = (dir: string, root?: VolumeRoots.DirectoryIdentity): number | undefined => {
+  let fd: number;
   try {
-    return NodeFS.openSync(dir, DIR_FLAGS);
+    fd = NodeFS.openSync(dir, DIR_FLAGS);
   } catch (error) {
     if (codeOf(error) === "ENOTDIR" || codeOf(error) === "ELOOP") return undefined;
     throw error;
   }
+  const refusal = VolumeRoots.refusalOf(dir, fd, root);
+  if (refusal === undefined) return fd;
+  NodeFS.closeSync(fd);
+  throw new Error(refusal);
 };
 
 /** Measures disk usage and inode count under `dir` via pinned `O_NOFOLLOW` handles, counting hard-linked inodes once while passing every name to `visit`. */
@@ -332,7 +344,10 @@ export const measure = Effect.fn("Host.measureTree")(function* (
   visit?: Visit,
   options?: WalkOptions,
 ) {
-  const top = yield* Effect.try({ try: () => openTop(dir), catch: failed("walk", dir) });
+  const top = yield* Effect.try({
+    try: () => openTop(dir, options?.root),
+    catch: failed("walk", dir),
+  });
   if (top === undefined) {
     const info = yield* Effect.try({
       try: () => NodeFS.lstatSync(dir),

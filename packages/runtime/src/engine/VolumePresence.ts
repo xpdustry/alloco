@@ -2,7 +2,7 @@ import type { Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { EngineBadRequest } from "./EngineErrors.ts";
+import { EngineBadRequest, EngineNotFound } from "./EngineErrors.ts";
 import type {
   ContainerCreateSpec,
   EngineShape,
@@ -15,10 +15,15 @@ import { Label, type Labels, carries } from "./Labels.ts";
 export class VolumeLost extends Schema.TaggedError<VolumeLost>()("VolumeLost", {
   engineVolume: Schema.String,
   volumeId: Schema.NullOr(Schema.String),
+  refused: EngineNotFound.fields.refused,
 }) {
   override get message() {
-    const which = this.volumeId === null ? "" : `volume ${this.volumeId}'s `;
-    return `${which}engine volume ${this.engineVolume} is lost; it is never recreated empty`;
+    const { volumeId, refused } = this;
+    if (volumeId === null) {
+      return `The engine volume ${this.engineVolume} is lost. Alloco never makes it again empty.`;
+    }
+    const where = refused === undefined ? "in its directory" : `at ${refused.directory}`;
+    return `The files of volume ${volumeId} are not ${where}. The disk they are on is probably not mounted. Alloco did not delete them. Mount the disk and try again. If you moved the files, or the volume is empty on purpose, run: alloco volume accept-directory ${volumeId}`;
   }
 }
 
@@ -92,7 +97,12 @@ const present = <K extends VolumeKind>(
   expected: Labels,
   volumeId: Ids.VolumeId | null,
 ) => {
-  const lost = Effect.fail(VolumeLost.make({ engineVolume: name, volumeId }));
+  const lost = ({ refused }: Pick<EngineNotFound, "refused"> = {}) =>
+    VolumeLost.make({
+      engineVolume: name,
+      volumeId,
+      ...(refused === undefined ? {} : { refused }),
+    });
   return engine.inspectVolume(name).pipe(
     Effect.flatMap((found) =>
       found.name === name &&
@@ -102,9 +112,9 @@ const present = <K extends VolumeKind>(
         ...expected,
       })
         ? Effect.succeed(new PresentVolume(kind, engine.installation, name))
-        : lost,
+        : Effect.fail(lost()),
     ),
-    Effect.catchTags({ EngineNotFound: () => lost }),
+    Effect.catchTags({ EngineNotFound: (error) => Effect.fail(lost(error)) }),
   );
 };
 
