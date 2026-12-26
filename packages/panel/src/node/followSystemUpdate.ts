@@ -14,7 +14,7 @@ import {
   GetSystemUpdate,
   ListSystemBackups,
 } from "../account/shared/accountOrgNodeApi.ts";
-import { FollowedUpdate, isSettled, progressOf, UpdateProgress } from "./updateProgress.ts";
+import { FollowedUpdate, isEnded, progressOf, UpdateProgress } from "./updateProgress.ts";
 
 export class FollowSystemUpdate extends Query.Service<FollowSystemUpdate>()(
   "panel/FollowSystemUpdate",
@@ -23,7 +23,7 @@ export class FollowSystemUpdate extends Query.Service<FollowSystemUpdate>()(
     success: UpdateProgress,
     staleTime: "2 seconds",
     refetchInterval: (result) =>
-      AsyncResult.isSuccess(result) && isSettled(result.value) ? undefined : "2 seconds",
+      AsyncResult.isSuccess(result) && isEnded(result.value) ? undefined : "2 seconds",
   },
 ) {
   static readonly layer = FollowSystemUpdate.toLayer(
