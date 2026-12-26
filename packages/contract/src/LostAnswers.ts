@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import type { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpClientError, type HttpClientRequest, type HttpClientResponse } from "effect/http";
 import * as Predicate from "effect/Predicate";
 
 /** The requests that change nothing although they are not GETs. */
@@ -22,12 +22,23 @@ const isChange = ({ method, url }: HttpClientRequest.HttpClientRequest) =>
 export const isLostStatus = (request: HttpClientRequest.HttpClientRequest, status: number) =>
   LOST_STATUSES.has(status) && isChange(request);
 
-/** Fails as lost when the answer to a change is cut off, or is a page of something in between. */
+/** Fails as lost when the answer to a change is cut off or empty, or is a page of something in between. */
 export const whole = (response: HttpClientResponse.HttpClientResponse) =>
   response.status < 300 &&
+  response.status !== 204 &&
   isChange(response.request) &&
-  /^(?:application\/json|text\/html)\b/u.test(response.headers["content-type"] ?? "")
-    ? Effect.as(response.json, response)
+  /^(?:application\/json\b|text\/html\b|$)/u.test(response.headers["content-type"] ?? "")
+    ? response.json.pipe(
+        Effect.andThen(response.text),
+        Effect.filterOrFail(
+          (text) => text !== "",
+          () =>
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.EmptyBodyError({ request: response.request, response }),
+            }),
+        ),
+        Effect.as(response),
+      )
     : Effect.succeed(response);
 
 /** Whether a failed request is a change that the node may have made: its answer never arrived whole. */

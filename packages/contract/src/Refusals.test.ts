@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import * as LostAnswers from "./LostAnswers.ts";
 import * as Refusals from "./Refusals.ts";
 
 const request = HttpClientRequest.get("http://127.0.0.1/v1/units/u/files");
@@ -85,6 +86,28 @@ describe("Refusals.read", () => {
         [reveal._tag, exported._tag, claim._tag],
         ["unreachable", "unreachable", "unanswered"],
       );
+    }),
+  );
+
+  it.effect("takes an empty answer to a change for a lost one, unless it is a 204", () =>
+    Effect.gen(function* () {
+      const lost = (method: "GET" | "POST", status: number, type?: string) =>
+        LostAnswers.whole(
+          HttpClientResponse.fromWeb(
+            HttpClientRequest.make(method)("http://node.test/v1/backups/b/restore"),
+            new Response(null, {
+              status,
+              headers: type === undefined ? {} : { "content-type": type },
+            }),
+          ),
+        ).pipe(Effect.match({ onFailure: LostAnswers.isLost, onSuccess: () => false }));
+      const answers = yield* Effect.all([
+        lost("POST", 200, "application/json"),
+        lost("POST", 202),
+        lost("POST", 204, "application/json"),
+        lost("GET", 200, "application/json"),
+      ]);
+      assert.deepStrictEqual(answers, [true, true, false, false]);
     }),
   );
 
