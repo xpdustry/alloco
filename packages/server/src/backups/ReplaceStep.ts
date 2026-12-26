@@ -10,7 +10,7 @@ import * as Schema from "effect/Schema";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
 import { ownershipIn } from "#storage/VolumeOwnership.ts";
-import { recordWrite, finishWrite, fetchVolume } from "#storage/VolumeRows.ts";
+import { recordWrite, clearWrite, fetchVolume } from "#storage/VolumeRows.ts";
 import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
@@ -165,29 +165,6 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
         }
         const row = yield* finished(input.backupId);
         const request = yield* restoreWorker(found, directory, row, input.workerImage);
-        const run = context
-          .runWorker(request)
-          .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
-        // Commit the pin with the phase before the worker starts, so the prior copy is kept
-        // whatever the worker does to the volume.
-        const startWriting = checkpoint
-          .commit(
-            Effect.map(
-              recordWrite(volume.id, context.operationId, "restore", input.backupId),
-              (events) => ({
-                events,
-                result: undefined,
-                checkpoint: { phase: "writing" as const, attempt: first },
-              }),
-            ),
-          )
-          .pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                writing = true;
-              }),
-            ),
-          );
         yield* writers.whileQuiet(
           context,
           [target],
@@ -203,8 +180,19 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
                     : "A server mounted the volume again before the restore could start.",
                 });
               }
-              yield* startWriting;
-              yield* run;
+              yield* context.createWorker(request);
+              // A created worker cannot write until the marker and its phase commit together.
+              yield* checkpoint.commit(
+                Effect.map(recordWrite(volume, context.operationId), ({ events }) => ({
+                  events,
+                  result: undefined,
+                  checkpoint: { phase: "writing" as const, attempt: first },
+                })),
+              );
+              writing = true;
+              yield* context
+                .runWorker(request)
+                .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
               yield* verifyVolume(input.volumeId);
             }),
           ),
@@ -213,7 +201,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
         // the worker without it, and blame the volume for an archive it could not open.
         yield* checkpoint.commit(
           Effect.gen(function* () {
-            const completed = yield* finishWrite({ volume: input.volumeId });
+            const { events: completed } = yield* clearWrite(volume);
             const sql = yield* WriteSql;
             const now = yield* Clock.currentTimeMillis;
             const expired = yield* sql`
@@ -265,11 +253,14 @@ ${warning} ${advice} Abandon leaves the volume blocked for servers and backups.`
           }
           return checkpoint
             .commit(
-              Effect.map(finishWrite({ operation: context.operationId }), (events) => ({
-                events,
-                result: undefined,
-                checkpoint: { phase: "fetched" as const },
-              })),
+              Effect.gen(function* () {
+                const current = yield* fetchVolume(input.volumeId);
+                const events =
+                  current.incomplete?.operation === context.operationId
+                    ? (yield* clearWrite(current)).events
+                    : [];
+                return { events, result: undefined, checkpoint: { phase: "fetched" as const } };
+              }),
             )
             .pipe(Effect.andThen(ended(error)));
         }),

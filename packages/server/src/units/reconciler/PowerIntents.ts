@@ -152,6 +152,7 @@ export const makePowerIntents = Effect.fnUntraced(function* ({
     if (yield* ReconcileRows.lockedByOther(unitId, stop.operationId)) {
       return yield* OperationBusy.make({ locks: [Locks.unitLock(unitId)] });
     }
+    if (stop.wanted === "running") yield* requireComplete({ unit: unitId });
     // Already stopped and already wanted as asked: a no-op stop records nothing.
     if (stop.containerId === null && (yield* ReconcileRows.stoppedAs(unitId, stop.wanted))) {
       return { result: undefined, events: [] };

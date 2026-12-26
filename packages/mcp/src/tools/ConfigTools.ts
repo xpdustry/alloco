@@ -122,10 +122,7 @@ const IntegrationsEdit = Schema.Union([
 
 const VolumeEdit = Schema.Union([
   op("create", { projectId: ProjectId, ...Runtime.VolumeCreate.fields }),
-  op("accept-files", {
-    volumeId: VolumeId,
-    revision: Schema.optionalKey(Runtime.AcceptVolumeFiles.fields.revision),
-  }),
+  op("accept-files", { volumeId: VolumeId }),
   op("cap", { volumeId: VolumeId, ...Runtime.VolumeCapUpdate.fields }),
   op("delete", {
     volumeId: VolumeId,
@@ -241,7 +238,7 @@ export const definitions = [
     success: Schema.Struct({ volumes: Runtime.VolumeList.fields.volumes }),
   }),
   tool("alloco_volume_edit", CHANGES, {
-    description: `Create, re-cap or delete one volume per call. For accept-files, omit revision to inspect incomplete files first. Show the person the interrupted operation, time, file count and safety backup. Never accept on your own. Only after the person explicitly confirms, send accept-files with the reviewed revision to unblock servers and backups and release the safety backup. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
+    description: `Create, re-cap or delete one volume per call. Accept-files only previews an interrupted restore. Show the person the result and the command. Only they may accept. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
     parameters: Schema.Struct({ edit: VolumeEdit }),
     success: changed(Schema.NullOr(Runtime.Volume)),
   }),
@@ -447,12 +444,11 @@ const volumeEdit = (
         params: { projectId: edit.projectId },
         payload: Struct.omit(edit, ["op", "projectId"]),
       });
-    case "accept-files": {
-      const params = { volumeId: edit.volumeId };
-      return edit.revision === undefined
-        ? Effect.map(api.storage.getVolume({ params }), (v) => v.volume)
-        : api.storage.acceptVolumeFiles({ params, payload: { revision: edit.revision } });
-    }
+    case "accept-files":
+      return Effect.map(
+        api.storage.previewVolumeFiles({ params: { volumeId: edit.volumeId } }),
+        (v) => v.volume,
+      );
     case "cap":
       return api.storage.updateVolumeCap({
         params: { volumeId: edit.volumeId },
@@ -554,5 +550,13 @@ export const handlers = (api: V1) =>
           volumes: list.volumes,
         })),
       ),
-    alloco_volume_edit: ({ edit }) => change(volumeEdit(api, edit)),
+    alloco_volume_edit: ({ edit }) =>
+      Effect.map(change(volumeEdit(api, edit)), ({ result }) =>
+        edit.op === "accept-files" && result?.incomplete !== undefined
+          ? {
+              result,
+              next: `Show the preview to the person. Only they may confirm with ${Runtime.acceptFilesCommand(result)}.`,
+            }
+          : { result },
+      ),
   });

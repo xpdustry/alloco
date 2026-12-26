@@ -257,28 +257,16 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
   );
 
   it.effect.each([
-    { when: "succeeded", state: "done", pin: false, blocked: false },
-    { when: "failed without changing files", state: "failed", pin: false, blocked: false },
-    { when: "was abandoned outside writing", state: "cancelled", pin: false, blocked: false },
-    { when: "was abandoned during writing", state: "cancelled", pin: true, blocked: true },
-    { when: "was followed by a run", state: "cancelled", pin: true, run: "later", blocked: false },
-    { when: "has no runs left", state: "cancelled", pin: true, run: "pruned", blocked: true },
-    {
-      when: "has a running server but no runs left",
-      state: "cancelled",
-      pin: true,
-      run: "live",
-      blocked: false,
-    },
-    {
-      when: "is still open despite a later run",
-      state: "needs_attention",
-      pin: true,
-      run: "later",
-      blocked: true,
-    },
-  ])("migrates a restore that $when", ({ state, pin, run, blocked }) =>
+    { run: "ready", blocked: false },
+    { run: "unready", blocked: true },
+    { run: "reader", blocked: true },
+    { run: "pruned", blocked: true },
+    { run: "live", blocked: false },
+    { run: "unfinished", blocked: true },
+    { run: "no pin", blocked: false },
+  ])("migrates a restore with $run", ({ run, blocked }) =>
     Effect.gen(function* () {
+      const pin = run !== "no pin";
       const directory = yield* TestStore.dataDir;
       const file = TestStore.databaseFile(directory);
       yield* builtThrough(directory, 40);
@@ -291,22 +279,29 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           UPDATE operation_step SET tag = 'lifecycle.backup.store', state = 'done',
             checkpoint_json = '{"input":{"kind":"safety","backupId":"${ID("bak")}"}}';
         `);
-        db.prepare("UPDATE operation SET state = ?, finished_at = ?").run(
-          state,
-          state === "needs_attention" ? null : 150,
-        );
-        if (state !== "needs_attention") db.exec("DELETE FROM operation_lock");
+        if (run !== "unfinished")
+          db.exec(
+            "UPDATE operation SET state='cancelled', finished_at=150; DELETE FROM operation_lock",
+          );
         if (pin) db.exec("UPDATE volume SET restore_safety_id = (SELECT id FROM backup)");
-        if (run === "later") db.exec("UPDATE run SET started_at = 200, exited_at = 300");
+        db.exec("UPDATE run SET started_at = 200, ready_at = 201, exited_at = 300");
+        if (run === "unready") db.exec("UPDATE run SET ready_at = NULL");
+        if (run === "reader") db.exec("UPDATE mount SET read_only = 1");
         if (run === "pruned" || run === "live") db.exec("DELETE FROM run");
         if (run === "live")
           db.exec("UPDATE unit SET wanted_state = 'running', observed_state = 'running'");
       });
       yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
       const rows = withFile(file, (db) =>
-        db.prepare("SELECT restore_safety_id, interrupted_write IS NOT NULL FROM volume").values(),
+        db
+          .prepare(
+            "SELECT restore_safety_id, interrupted_write IS NOT NULL, (SELECT kind FROM backup) FROM volume",
+          )
+          .values(),
       );
-      assert.deepStrictEqual(rows, [[pin ? ID("bak") : null, Number(blocked)]]);
+      assert.deepStrictEqual(rows, [
+        [blocked ? ID("bak") : null, Number(blocked), pin && !blocked ? "manual" : "safety"],
+      ]);
     }),
   );
 

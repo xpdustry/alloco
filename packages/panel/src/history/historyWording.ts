@@ -495,6 +495,8 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     said(`Revealed secret ${text(detail["key"]) ?? ""}`.trim(), "", "person", "plain"),
   "volume.export": (detail) =>
     said(`Exported volume ${text(detail["volume"]) ?? ""}`.trim(), "", "backup", "plain"),
+  "volume.acceptFiles": (detail) =>
+    said(`Accepted files in volume ${text(detail["volume"]) ?? ""}`.trim(), "", "backup", "plain"),
   "volume.import": (detail) =>
     said(
       `Imported an archive into volume ${text(detail["volume"]) ?? ""}`.trim(),

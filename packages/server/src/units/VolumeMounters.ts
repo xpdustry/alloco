@@ -175,12 +175,7 @@ export const make = Effect.gen(function* () {
     if (writer.resumeTo !== "running") return;
     const unit = writer.writer;
     if (writer.quiesced === "stopped") {
-      yield* reconciler.startFor(unit, { operationId }).pipe(
-        Effect.catchIf(
-          (error) => error._tag === "Conflict" && error.code === "volume_incomplete",
-          () => Effect.void,
-        ),
-      );
+      yield* reconciler.startFor(unit, { operationId });
       return;
     }
     yield* reconciler.unpauseFor(unit);
