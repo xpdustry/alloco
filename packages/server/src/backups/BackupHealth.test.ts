@@ -16,9 +16,9 @@ const world = volume("world");
 const uploads = volume("uploads");
 
 const scheduled = (
-  overdue: ReadonlyArray<Catalog.HealthVolume>,
+  failed: ReadonlyArray<Catalog.HealthVolume>,
   unscheduled: ReadonlyArray<Catalog.HealthVolume>,
-) => scheduledBackups({ paced: 2, waiting: [], overdue, unscheduled }, 0);
+) => scheduledBackups({ paced: 2, waiting: [], failed, late: [], unscheduled }, 0);
 
 describe("backup health", () => {
   it("explains only the backup problems it found", () => {
@@ -27,7 +27,7 @@ describe("backup health", () => {
       title: "Backups are late",
       found: "No recent scheduled backup of world.",
     });
-    assert.match(late.fix ?? "", /^Open the backups[^.]*\. Check the destination[^.]*\.$/u);
+    assert.match(late.fix ?? "", /^Open the failed backup[^.]*\. Check the destination[^.]*\.$/u);
 
     const never = scheduled([], [world, uploads]);
     assert.deepInclude(never, {

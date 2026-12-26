@@ -3,9 +3,11 @@
  *
  * Submits a scheduled backup for each prepared volume whose last backup is older than its
  * policy's shortest kept tier interval (skipping busy volumes and cooling down failed ones for
- * `RETRY_AFTER` so an unreachable destination does not repeatedly pause writers). After a boot it
- * submits nothing until the servers that boot starts are through their start queue, for
- * `STARTS_WAIT` at most. Only scheduled backups wait: one a person asks for is never held.
+ * `RETRY_AFTER` so an unreachable destination does not repeatedly pause writers). A pass submits
+ * only as many as can copy now, the oldest due first: a backup that waits would keep its servers
+ * locked. After a boot it submits nothing until the servers that boot starts are through their
+ * start queue, for `STARTS_WAIT` at most, and later nothing for a volume whose server is still
+ * starting. Only scheduled backups wait: one a person asks for is never held.
  *
  * Age is the max of monotonic elapsed time since first observation and wall-clock elapsed time:
  * monotonic time prevents backward wall-clock jumps from stalling backups, while wall-clock time
@@ -28,6 +30,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -35,6 +38,7 @@ import type * as Scope from "effect/Scope";
 import * as Struct from "effect/Struct";
 
 import * as HealthVolumes from "#storage/HealthVolumes.ts";
+import { startingUntil } from "#storage/VolumeRows.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { type Query, ReadSql } from "#store/ReadSql.ts";
@@ -44,6 +48,7 @@ import { WriteSql } from "#store/WriteSql.ts";
 
 import * as BackupHealth from "./BackupHealth.ts";
 import { Backups } from "./BackupService.ts";
+import { COPIES_AT_ONCE } from "./CopyStep.ts";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -79,7 +84,14 @@ const Candidate = Schema.Struct({
   last_at: Schema.NullOr(Schema.Int),
   done_id: Schema.NullOr(Ids.BackupId),
   done_at: Schema.NullOr(Schema.Int),
+  /** Its last scheduled backup to fail, by when it was submitted: the clock may have gone back. */
+  failed_id: Schema.NullOr(Ids.OperationId),
   failed_at: Schema.NullOr(Schema.Int),
+  failed_error: Schema.NullOr(Schema.String),
+  /** Its last scheduled backup has not ended: until `store` begins, no backup row says so. */
+  underway: Schema.Literals([0, 1]),
+  /** Until when a server that writes to it may still be starting, if one is. */
+  starting_until: Schema.NullOr(Schema.Int),
 });
 type Candidate = typeof Candidate.Type;
 
@@ -174,6 +186,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       ORDER BY b.seq DESC LIMIT 1
     )`;
 
+  /** The prepared volumes that follow a policy. */
   const candidates = readDb.read(
     ReadSql.use((sql) =>
       sql`
@@ -182,16 +195,24 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
         ${ofVolume(sql, "b.created_at", "b.state IN ('running', 'done')")} AS last_at,
         ${ofVolume(sql, "b.id", "b.state = 'done'")} AS done_id,
         ${ofVolume(sql, "b.created_at", "b.state = 'done'")} AS done_at,
-        (
-          -- The scheduler is the only system actor that submits backups.
-          SELECT max(coalesce(o.finished_at, o.created_at)) FROM operation o
-          WHERE o.kind = 'volume.backup' AND o.state = 'failed' AND o.actor = 'system'
-            AND o.volume_id = v.id
-        ) AS failed_at
+        f.id AS failed_id, coalesce(f.finished_at, f.created_at) AS failed_at,
+        f.error AS failed_error,
+        EXISTS (
+          SELECT 1 FROM operation o
+          WHERE o.kind = 'volume.backup' AND o.state = 'running' AND o.finished_at IS NULL
+            AND o.actor = 'system' AND o.volume_id = v.id
+        ) AS underway,
+        ${startingUntil(sql, sql.literal("v.id"))} AS starting_until
       FROM volume v
       JOIN project j ON j.id = v.project_id AND j.deleted_at IS NULL
       JOIN backup_policy p ON p.id = v.backup_policy_id AND p.deleted_at IS NULL
       JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
+      LEFT JOIN operation f ON f.rowid = (
+        -- The scheduler is the only system actor that submits backups.
+        SELECT max(o.rowid) FROM operation o
+        WHERE o.kind = 'volume.backup' AND o.state = 'failed' AND o.actor = 'system'
+          AND o.volume_id = v.id
+      )
       WHERE v.deleted_at IS NULL AND v.backup_policy_id IS NOT NULL
         AND json_extract(a.preparation_json, '$.engineVolume') IS NOT NULL
       ORDER BY v.id
@@ -216,16 +237,19 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     ),
   );
 
-  const isDue = (row: Candidate, every: number, current: Now) => {
+  /** For how long the volume has been due, or due again after a failure; `null` if it is not. */
+  const dueFor = (row: Candidate, every: number, current: Now) => {
     const sinceLast =
       row.last_id === null || row.last_at === null
         ? Number.POSITIVE_INFINITY
         : age(`last ${row.volume_id}`, row.last_id, row.last_at, current);
     const sinceFailure =
-      row.failed_at === null
+      row.failed_id === null || row.failed_at === null
         ? Number.POSITIVE_INFINITY
-        : age(`failed ${row.volume_id}`, String(row.failed_at), row.failed_at, current);
-    return sinceLast >= every && sinceFailure >= Math.min(every, RETRY_AFTER);
+        : age(`failed ${row.volume_id}`, row.failed_id, row.failed_at, current);
+    const since = Math.min(sinceLast - every, sinceFailure - Math.min(every, RETRY_AFTER));
+    const due = row.underway === 0 && (row.starting_until ?? 0) <= current.wall && since >= 0;
+    return due ? since : null;
   };
 
   const timeWithout = (row: Candidate, current: Now) =>
@@ -269,6 +293,17 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     reported.set(finding.id, { said, at: current.mono });
   });
 
+  /** Backups that hold their servers' locks: once a volume is copied, its backup lets go of them. */
+  const copying = readDb.read(
+    ReadSql.use((sql) =>
+      sql`
+        SELECT count(DISTINCT o.id) AS count FROM operation_lock l
+        CROSS JOIN operation o ON o.id = l.operation_id
+        WHERE o.kind = 'volume.backup' AND o.state = 'running'
+      `.pipe(Rows.count),
+    ),
+  );
+
   const submit = (volume: Ids.VolumeId) =>
     backups.scheduled(volume).pipe(
       Effect.as(Option.some(volume)),
@@ -281,7 +316,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
             Option.none(),
           ),
         NotFound: () => Effect.succeedNone,
-        // Volume mounts changed mid-submission; retry on the next pass.
+        // What it was planned from changed meanwhile; the next pass looks again.
         Conflict: () => Effect.succeedNone,
       }),
     );
@@ -310,13 +345,21 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
     );
     const overdue = Arr.flatMap(paced, ({ row, every }) => {
       const without = timeWithout(row, current);
-      const note =
+      if (without < OVERDUE_INTERVALS * every) return [];
+      const last =
         row.done_at === null
           ? "No scheduled backup has succeeded yet"
           : `Last scheduled backup ${agoOf(without)}`;
-      return without < OVERDUE_INTERVALS * every
-        ? []
-        : [{ id: row.volume_id, note, action: "check_backups" as const, why: "late" as const }];
+      const failure =
+        row.done_at === null || (row.failed_at ?? 0) > row.done_at ? row.failed_error : null;
+      return [
+        {
+          id: row.volume_id,
+          note: failure === null ? last : `${last}. The latest one failed: ${failure}`,
+          action: "check_backups" as const,
+          why: failure === null ? ("late" as const) : ("failed" as const),
+        },
+      ];
     });
     const choosing = [
       ...Arr.map(
@@ -330,14 +373,15 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       ...Arr.map(choosing, (each) => ({ ...each, action: "choose_backup_policy" as const })),
     ];
     const named = listed.length === 0 ? [] : yield* readDb.read(HealthVolumes.describe(listed));
-    const those = (reason: "late" | "never" | "undecided") =>
+    const those = (reason: "failed" | "late" | "never" | "undecided") =>
       Arr.filterMap(named, ({ why, ...volume }) =>
         why === reason ? Result.succeed(volume) : Result.failVoid,
       );
     const scheduled = {
       paced: paced.length,
       waiting: Arr.flatMap(paced, ({ row }) => (row.done_id === null ? [row.volume_name] : [])),
-      overdue: those("late"),
+      failed: those("failed"),
+      late: those("late"),
       unscheduled: those("never"),
     };
     yield* report(BackupHealth.scheduledBackups(scheduled, current.wall), current);
@@ -351,11 +395,22 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       return [];
     }
     if (yield* awaitingStarts(current)) return [];
-    const due = Arr.filter(paced, ({ row, every }) => isDue(row, every, current));
-    const submitted = yield* Effect.forEach(due, ({ row }) => submit(row.volume_id), {
-      concurrency: 1,
-    });
-    return Arr.getSomes(submitted);
+    const due = Arr.sort(
+      Arr.flatMap(paced, ({ row, every }) => {
+        const since = dueFor(row, every, current);
+        return since === null ? [] : [{ volume: row.volume_id, since }];
+      }),
+      Order.mapInput(Order.flip(Order.Number), ({ since }: { readonly since: number }) => since),
+    );
+    if (due.length === 0) return [];
+    const places = COPIES_AT_ONCE - (yield* copying);
+    const submitted: Array<Ids.VolumeId> = [];
+    for (const { volume } of due) {
+      if (submitted.length >= places) break;
+      const accepted = yield* submit(volume);
+      submitted.push(...Option.toArray(accepted));
+    }
+    return submitted;
   }).pipe(Effect.withSpan("BackupScheduler.tickOnce"));
 
   const part = <A, E>(name: string, effect: Effect.Effect<A, E>) =>

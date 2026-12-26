@@ -376,13 +376,15 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
     return yield* worker.resume({ ...request, operationId, stepIdx }, from, hooks);
   });
 
-  const createWorker: StepContext["createWorker"] = Effect.fn("Steps.createWorker")(function* (request) {
-    const from = yield* resumePoint((yield* Ref.get(current)).worker);
-    if (from.phase !== "fresh") return from.containerId;
-    const containerId = yield* worker.create({ ...request, operationId, stepIdx });
-    yield* recordWorker({ phase: "created", containerId });
-    return containerId;
-  });
+  const createWorker: StepContext["createWorker"] = Effect.fn("Steps.createWorker")(
+    function* (request) {
+      const from = yield* resumePoint((yield* Ref.get(current)).worker);
+      if (from.phase !== "fresh") return from.containerId;
+      const containerId = yield* worker.create({ ...request, operationId, stepIdx });
+      yield* recordWorker({ phase: "created", containerId });
+      return containerId;
+    },
+  );
 
   const discardWorker: StepContext["discardWorker"] = Effect.gen(function* () {
     const found = yield* worker.findContainers(operationId, stepIdx);

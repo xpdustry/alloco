@@ -108,7 +108,7 @@ const copyJob = ({ exclude, leaveOut, heldBytes, pauses }: Measured, maxBytes: n
   });
 
 /** Copies that share the disk make each other's pauses longer. */
-const COPIES_AT_ONCE = 2;
+export const COPIES_AT_ONCE = 2;
 
 /** The largest archive written while a server is paused, where no snapshot can be made. */
 const PAUSED_ARCHIVE_BYTES = 256 * Bytes.MiB;
