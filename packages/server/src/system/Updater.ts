@@ -265,24 +265,26 @@ const atName = Effect.fn("Updater.atName")(function* (run: Run) {
   return yield* containers.inspect(run.settings.name);
 });
 
-const parkOld = Effect.fn("Updater.parkOld")(
-  function* (run: Run, record: Record, required: boolean = false) {
-    const containers = yield* SelfContainers;
-    const old = yield* containers.inspect(record.from.containerId);
-    if (Option.isNone(old)) {
-      if (required)
-        return yield* refuse("handover", `container ${record.from.containerId} is gone`);
-      return;
-    }
-    yield* parkContainer(old.value, run.timing);
-    if (old.value.name !== OLD_NAME) yield* containers.rename(old.value.id, OLD_NAME);
-  },
-  Bounded.retry({
-    times: 2,
-    schedule: Schedule.spaced("500 millis"),
-    while: (error) => error._tag === "EngineOffline",
-  }),
-);
+const PARK_RETRY = {
+  times: 2,
+  schedule: Schedule.spaced("500 millis"),
+  while: (error: { readonly _tag: string }) => error._tag === "EngineOffline",
+};
+
+const parkOld = Effect.fn("Updater.parkOld")(function* (
+  run: Run,
+  record: Record,
+  required: boolean = false,
+) {
+  const containers = yield* SelfContainers;
+  const old = yield* containers.inspect(record.from.containerId);
+  if (Option.isNone(old)) {
+    if (required) return yield* refuse("handover", `container ${record.from.containerId} is gone`);
+    return;
+  }
+  yield* parkContainer(old.value, run.timing);
+  if (old.value.name !== OLD_NAME) yield* containers.rename(old.value.id, OLD_NAME);
+}, Bounded.retry(PARK_RETRY));
 
 const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Record) {
   const path = yield* Path.Path;
@@ -550,9 +552,8 @@ const revive = Effect.fn("Updater.revive")(function* (run: Run, record: Record) 
   return rolledBack;
 });
 
-const restore = Effect.fn("Updater.restore")(function* (run: Run, record: Record) {
+const parkCandidate = Effect.fn("Updater.parkCandidate")(function* (run: Run, record: Record) {
   const containers = yield* SelfContainers;
-  const path = yield* Path.Path;
   const found = yield* atName(run);
   if (
     Option.isSome(found) &&
@@ -562,6 +563,11 @@ const restore = Effect.fn("Updater.restore")(function* (run: Run, record: Record
     yield* dropFailed;
     yield* containers.rename(found.value.id, FAILED_NAME);
   }
+}, Bounded.retry(PARK_RETRY));
+
+const restore = Effect.fn("Updater.restore")(function* (run: Run, record: Record) {
+  const path = yield* Path.Path;
+  yield* parkCandidate(run, record);
   yield* parkOld(run, record);
   const backup = record.backup;
   if (backup !== null) {

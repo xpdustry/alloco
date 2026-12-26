@@ -839,7 +839,14 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     return created.network === null
       ? Effect.void
       : ended(operation, id).pipe(
-          Effect.andThen(disconnectEnded(operation, id)),
+          Effect.andThen(
+            disconnectEnded(operation, id).pipe(
+              Loops.retry({
+                while: (error) => error._tag === "EngineOffline",
+                schedule: Schedule.spaced("1 second"),
+              }),
+            ),
+          ),
           Effect.catch((error) =>
             Effect.logWarning("an ended container is still on its network", { id, error }),
           ),

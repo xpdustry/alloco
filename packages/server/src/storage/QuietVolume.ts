@@ -123,7 +123,7 @@ export const liveMounters = Effect.fn("QuietVolume.liveMounters")(function* (
 export const judge = (mounters: ReadonlyArray<Mounter>, policy: Policy) => {
   const others = Arr.filter(mounters, (mounter) => !mounter.ownWorker);
   const mayQuiesce = (mounter: Mounter) =>
-    mounter.state !== "unknown" && mounter.unit !== null && policy.allowed.has(mounter.unit);
+    mounter.unit !== null && policy.allowed.has(mounter.unit);
   return {
     quiesce: Arr.filter(others, mayQuiesce),
     blockers: Arr.filter(others, (mounter) => !mayQuiesce(mounter) && !mounter.readOnly),

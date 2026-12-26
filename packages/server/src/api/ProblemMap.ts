@@ -100,7 +100,6 @@ const forbidden = (
 const defect = () => undefined;
 const unauthenticated = () => Errors.Unauthenticated.make({});
 
-const engineOffline = () => Errors.EngineOffline.make({});
 const notFound = (id: string) => Errors.NotFound.make({ id });
 
 type Outage =
@@ -201,7 +200,10 @@ const handlers = {
   KeyPatchError: (bad) => invalid("key_patch_error", bad.message),
   FilesPathRefused: filesProblem,
   FilesHelperFailed: filesProblem,
-  EngineOffline: engineOffline,
+  EngineOffline: (error) =>
+    error.containerId === undefined
+      ? Errors.EngineOffline.make({})
+      : Errors.Unavailable.make({ service: "engine", detail: error.message }),
   EngineRecovering: (recovering) =>
     Errors.Unavailable.make({ service: "engine", detail: recovering.message }),
   BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),

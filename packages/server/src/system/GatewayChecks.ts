@@ -1,5 +1,4 @@
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
-import { EngineError } from "@alloco/runtime/engine/EngineErrors.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import type { NodeProbe as HostProbe } from "@alloco/runtime/host/HostResults.ts";
 import * as Arr from "effect/Array";
@@ -25,7 +24,7 @@ export const gatewayPorts = (
   probe: Pick<HostProbe, "portsFree">,
   { httpPort, httpsPort }: GatewayPorts.GatewayPorts,
   serving: boolean,
-  foreign: ReadonlyArray<ForeignGateway> = [],
+  foreign: ReadonlyArray<ForeignGateway> | null = [],
 ): Check => {
   const both = `${httpPort} and ${httpsPort}`;
   const title = `Ports ${both}`;
@@ -37,6 +36,16 @@ export const gatewayPorts = (
     ],
     " and ",
   );
+  if (foreign === null) {
+    return {
+      id: "gateway-ports",
+      status: "report",
+      title,
+      found: "Other gateways could not be checked.",
+      effect: "Another gateway may be serving these ports.",
+      fix: "Check that containerd can read the containers on this host, then try again.",
+    };
+  }
   const [first] = foreign;
   if (first !== undefined) {
     const named = Arr.dedupe(
@@ -124,12 +133,13 @@ export const makeGatewayChecks = Effect.gen(function* () {
     lastError: { readonly tag: string; readonly detail: string } | null,
   ) {
     const live = yield* engine.listLiveMounters.pipe(
-      Effect.mapError((error) =>
-        error._tag === "EngineOffline"
-          ? error
-          : EngineError.make({ operation: "check foreign gateways", detail: error.message }),
+      Effect.catchIf(
+        (error) => error._tag !== "EngineOffline",
+        () => Effect.succeed(null),
       ),
     );
+    if (live === null)
+      return lastError?.tag === NOT_OURS ? [{ seen: lastError.detail, container: null }] : null;
     const containers = Arr.filterMap(live, (found): Result.Result<ForeignGateway, void> => {
       if (found.labels[Label.kind] !== "gateway") return Result.failVoid;
       const owner = Identity.whose(engine.installation, { labels: found.labels });
