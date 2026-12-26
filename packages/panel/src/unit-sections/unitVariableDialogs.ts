@@ -75,10 +75,14 @@ const valueFields = (
     checked: generated,
     set: (generate) => ({ ...draft, secret: true, generate, value: Redacted.make("") }),
   };
-  return generated ? [choice] : [typed, choice];
+  if (!generated) return [typed, choice];
+  const problem = accessProblem(draft, subject);
+  return problem === null
+    ? [choice]
+    : [choice, { kind: "aside", key: "access", tone: "warning", words: problem }];
 };
 
-const fieldsOf = (
+export const fieldsOf = (
   draft: VariableDraft,
   subject: Subject,
 ): ReadonlyArray<FormField<VariableDraft>> => {
@@ -125,7 +129,7 @@ const fieldsOf = (
                 }),
             checked: isSecret,
             disabled: !writes[isSecret ? "value" : "secret"],
-            set: (secret) => ({ ...draft, secret }),
+            set: (secret) => ({ ...draft, secret, generate: false }),
           },
         ] satisfies ReadonlyArray<FormField<VariableDraft>>)
       : []),

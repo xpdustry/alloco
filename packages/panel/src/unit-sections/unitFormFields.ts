@@ -159,7 +159,7 @@ export const UnitCheckbox = <M>(
     .key(options.key)
     .class(
       cn(
-        "flex cursor-pointer gap-2 text-sm select-none has-disabled:cursor-not-allowed has-disabled:opacity-50",
+        "flex cursor-pointer gap-2 text-sm select-none has-disabled:cursor-not-allowed has-disabled:opacity-50 pointer-coarse:min-h-11",
         options.hint === undefined ? "items-center" : "items-start",
       ),
     )

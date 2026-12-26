@@ -8,8 +8,8 @@ import { notice } from "../ui/notices.ts";
 import { UnitDialogEvents } from "./makeUnitDialog.ts";
 import { configuredUnit, staleRevision, testVariable } from "./TestUnitSections.ts";
 import { recipeIn, recipeVariables } from "./unitRecipeFacts.ts";
-import { VariableDialog, VariableDialogMessage } from "./unitVariableDialogs.ts";
-import { renamed, type VariableSubject } from "./unitVariableDraft.ts";
+import { fieldsOf, VariableDialog, VariableDialogMessage } from "./unitVariableDialogs.ts";
+import { renamed, type VariableDraft, type VariableSubject } from "./unitVariableDraft.ts";
 import { EditVariable, type VariableOwner } from "./unitVariablesApi.ts";
 
 const subject = {
@@ -86,6 +86,27 @@ describe("VariableDialog", () => {
         .emitted(UnitDialogEvents.Closed({ saved: true }));
     }),
   );
+
+  it("asks for a value again once Secret was off, though Generate was on before", () => {
+    const generated = { key: "MOTD", secret: true, value: Redacted.make(""), generate: true };
+    const toggled = (draft: VariableDraft, secret: boolean) => {
+      const field = fieldsOf(draft, subject).find(({ key }) => key === "secret");
+      return field?.kind === "check" ? field.set(secret) : assert.fail("no Secret box");
+    };
+    const typedIn = { ...toggled(generated, false), value: Redacted.make("mine") };
+    const back = toggled(typedIn, true);
+    assert.isTrue(fieldsOf(back, subject).some(({ key }) => key === "value"));
+    assert.strictEqual(Redacted.value(back.value), "mine");
+  });
+
+  it("says who may not save a generated secret", () => {
+    const draft = { key: "MOTD", secret: true, value: Redacted.make(""), generate: true };
+    const told = fieldsOf(draft, { ...subject, writes: { value: true, secret: false } });
+    assert.deepNestedInclude(
+      told.find(({ kind }) => kind === "aside"),
+      { words: "You do not have permission to save secret variables on this server." },
+    );
+  });
 
   it("clears a typed secret when the new name takes a plain value", () => {
     const recipe = recipeIn(
