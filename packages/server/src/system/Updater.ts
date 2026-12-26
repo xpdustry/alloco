@@ -296,13 +296,20 @@ const begin = Effect.fn("Updater.begin")(function* (
   return record;
 });
 
-const LOOK_TRIES = 5;
+/** Asks containerd again for a while: a call that breaks says nothing about the containers. */
+const persistently =
+  ({ timing }: Run) =>
+  <A, E extends { readonly _tag: string }, R>(ask: Effect.Effect<A, E, R>) =>
+    Bounded.retry(ask, {
+      times: 5,
+      schedule: Schedule.spaced(timing.pollEvery),
+      while: ({ _tag }) => _tag === "EngineOffline" || _tag === "EngineError",
+    });
 
-/** Asks containerd again for a while: that it does not answer says nothing about the container. */
 const atName = Effect.fn("Updater.atName")(function* (run: Run) {
   const containers = yield* SelfContainers;
   return yield* containers.inspect(run.settings.name).pipe(
-    Bounded.retry({ times: LOOK_TRIES, schedule: Schedule.spaced(run.timing.pollEvery) }),
+    persistently(run),
     Effect.catch((error) =>
       undecided(
         "inspect",
@@ -366,28 +373,27 @@ const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Reco
 
 /**
  * Starts the container for `role`, creating it if absent. Refuses without touching any other
- * container that holds `settings.name`.
+ * container that holds `settings.name`. When a call breaks it looks again, so a container that was
+ * created after all is found and not made twice.
  */
-const ensureNode = Effect.fn("Updater.ensureNode")(function* (
-  run: Run,
-  record: Record,
-  role: UpdateRecord.Role,
-  image: NodeImage,
-) {
-  const containers = yield* SelfContainers;
-  const found = yield* atName(run);
-  if (Option.isSome(found)) {
-    if (isMadeBy(run, record, role)(found.value)) return yield* containers.start(found.value.id);
-    return yield* refuse(
-      "start",
-      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make. Look at it first with \`alloco node logs ${run.settings.name}\`, then stop it with \`alloco node stop ${run.settings.name}\`. If you need it, run \`alloco node rename ${run.settings.name} NAME\`, else \`alloco node remove ${run.settings.name}\`. Then run \`alloco update resume\``,
+const ensureNode = Effect.fn("Updater.ensureNode")(
+  function* (run: Run, record: Record, role: UpdateRecord.Role, image: NodeImage) {
+    const containers = yield* SelfContainers;
+    const found = yield* atName(run);
+    if (Option.isSome(found)) {
+      if (isMadeBy(run, record, role)(found.value)) return yield* containers.start(found.value.id);
+      return yield* refuse(
+        "start",
+        `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make. Look at it first with \`alloco node logs ${run.settings.name}\`, then stop it with \`alloco node stop ${run.settings.name}\`. If you need it, run \`alloco node rename ${run.settings.name} NAME\`, else \`alloco node remove ${run.settings.name}\`. Then run \`alloco update resume\``,
+      );
+    }
+    const id = yield* containers.create(
+      nodeSpec(run.settings, image, { updateId: record.updateId, role }),
     );
-  }
-  const id = yield* containers.create(
-    nodeSpec(run.settings, image, { updateId: record.updateId, role }),
-  );
-  yield* containers.start(id);
-});
+    yield* containers.start(id);
+  },
+  (starting, run) => persistently(run)(starting),
+);
 
 /** Uses the monotonic clock so wall-clock jumps mid-update cannot shift deadlines. */
 const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
@@ -493,7 +499,7 @@ const restartAlways = Effect.fn("Updater.restartAlways")(function* (run: Run) {
   const containers = yield* SelfContainers;
   const node = yield* atName(run);
   if (Option.isNone(node) || node.value.restartPolicy === "always") return;
-  yield* containers.setRestartPolicy(node.value.id, "always");
+  yield* containers.setRestartPolicy(node.value.id, "always").pipe(persistently(run));
 });
 
 const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
@@ -552,16 +558,23 @@ const startAndCheck = Effect.fn("Updater.startAndCheck")(function* (before: Run,
   return done;
 });
 
-const previousImage = Effect.fn("Updater.previousImage")(function* (record: Record) {
+const previousImage = Effect.fn("Updater.previousImage")(function* (run: Run, record: Record) {
   const containers = yield* SelfContainers;
   const { image, imageId, digest } = record.from;
   const wanted: NodeImage = { id: imageId, digest: digest ?? undefined };
-  const here = yield* containers.inspectImage(imageId);
+  const here = yield* containers.inspectImage(imageId).pipe(persistently(run));
   if (Option.isSome(here)) return wanted;
   // Only a digest-pinned reference guarantees pulling the exact previous image.
   if (image.includes("@sha256:")) {
-    yield* containers.pullImage(image).pipe(Effect.ignore);
-    const pulled = yield* containers.inspectImage(image);
+    yield* containers.pullImage(image).pipe(
+      Bounded.retry({
+        times: 5,
+        schedule: Schedule.spaced(run.timing.pollEvery),
+        while: ({ _tag }) => _tag === "EngineOffline",
+      }),
+      Effect.ignore,
+    );
+    const pulled = yield* containers.inspectImage(image).pipe(persistently(run));
     if (Option.isSome(pulled) && pulled.value.id === imageId) return wanted;
   }
   return yield* refuse(
@@ -573,7 +586,7 @@ const previousImage = Effect.fn("Updater.previousImage")(function* (record: Reco
 const revive = Effect.fn("Updater.revive")(function* (run: Run, record: Record) {
   const settings = yield* readSettings(record.settingsFile);
   const revived: Run = { ...run, settings, base: baseUrlOf(settings) };
-  const image = yield* previousImage(record);
+  const image = yield* previousImage(run, record);
   yield* ensureNode(revived, record, "previous", image);
   const { digest } = record.from;
   const failed = yield* awaitReady(revived, "previous", 0, ({ version, buildId }) =>
@@ -739,14 +752,9 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
   const found = yield* UpdateRecord.read(options.dataDir);
   if (Option.isSome(found)) {
     const record = found.value;
-    const finished = UpdateRecord.isFinal(record.stage);
-    if (!finished) yield* refuseElsewhere(options.dataDir, record);
-    const current = yield* runOf(
-      options,
-      finished ? options.settingsFile : record.settingsFile,
-      record,
-    );
-    if (!finished) {
+    if (!UpdateRecord.isFinal(record.stage)) {
+      yield* refuseElsewhere(options.dataDir, record);
+      const current = yield* runOf(options, record.settingsFile, record);
       if (options.target !== undefined && !sameTarget(record, options.target)) {
         return yield* UpdateRefused.make({
           detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco update resume\` to finish it first.`,
@@ -754,8 +762,11 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
       }
       return yield* forward(current, record);
     }
-    yield* forward(current, record);
-    if (options.target === undefined || options.updateId === record.updateId) return record;
+    // A new update leaves it alone: its own settings have not been checked yet.
+    if (options.target === undefined || options.updateId === record.updateId) {
+      const current = yield* runOf(options, options.settingsFile, record);
+      return yield* forward(current, record);
+    }
   }
   if (options.target === undefined) {
     return yield* UpdateRefused.make({
