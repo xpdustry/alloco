@@ -203,9 +203,9 @@ describe("recipes/cli/RecipeCommand", () => {
         [["test", "r.yaml", "--set", "1st=x"], /^invalid --set: expected KEY=VALUE, or KEY/u],
         [
           ["test", "r.yaml", "--set", "GONE"],
-          /^--set GONE: that environment variable is not set$/u,
+          /^--set: that environment variable is not set or empty$/u,
         ],
-        [["test", "r.yaml", "--set", "A=1", "--set", "A=2"], /^duplicate --set key "A"$/u],
+        [["test", "r.yaml", "--set", "A=1", "--set", "A=2"], /^--set: a key is given twice$/u],
         [["test", "r.yaml", "--start=maybe"], /--start/u],
         [["test", "r.yaml"], missingImage, {}],
         [["test", "r.yaml"], missingImage, { ALLOCO_IMAGE: "" }],
@@ -227,6 +227,8 @@ interface Scenario {
   readonly saveSent?: Deferred.Deferred<void>;
   /** Workers never exit; the run is interrupted once the first one starts. */
   readonly interruptOnWorker?: boolean;
+  /** What every worker and the fake game print first. */
+  readonly says?: string;
 }
 
 /** The code `runCli` reports for a run it interrupted. */
@@ -266,6 +268,7 @@ const engineSide = Effect.fn("engineSide")(function* (
         );
       }),
     );
+    if (scenario.says !== undefined) yield* print(id, scenario.says);
     yield* print(id, "Starting minecraft server");
     yield* print(id, 'Done (1.2s)! For help, type "help"');
   });
@@ -279,6 +282,7 @@ const engineSide = Effect.fn("engineSide")(function* (
       const chunk = new TextEncoder().encode("tar bytes");
       yield* control.writeOutput(id, { stream: "stdout", chunk });
     }
+    if (scenario.says !== undefined) yield* print(id, scenario.says);
     yield* control.exit(id, { exitCode: exits.shift() ?? 0 });
   });
 
@@ -437,6 +441,23 @@ layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer), { buildPerTest: true }
       }),
     );
 
+    it.effect("masks its secrets in what a step and the server print", () =>
+      Effect.gen(function* () {
+        const secret = "hunter2abc\nsecond-line-of-it";
+        const sets = { MC_VERSION: "1.21.4", RCON_PASSWORD: secret };
+        const says = `using ${secret}`;
+        const failed = yield* runCli(PAPER, { sets }, { says, workerExits: [0, 1] });
+        assert.strictEqual(failed.code, Runner.EXIT.failed);
+        const started = yield* runCli(PAPER, { sets, start: true }, { says });
+        assert.strictEqual(started.code, Runner.EXIT.passed, Arr.join(started.lines, "\n"));
+        for (const { lines } of [failed, started]) {
+          const said = Arr.join(lines, "\n");
+          assert.include(said, "using [REDACTED]");
+          assert.notMatch(said, /hunter2abc|second-line-of-it/u);
+        }
+      }),
+    );
+
     it.effect("makes up the secrets a recipe generates, and says which checks it skips", () =>
       Effect.gen(function* () {
         const app = `
@@ -555,6 +576,8 @@ readiness: { type: tcp, port: 5432 }
           assert.isTrue(has(missing.lines, /MC_VERSION is required/u));
           const unknown = yield* runCli(PAPER, { sets: { MC_VERSION: "1", NOPE: "x" } });
           assert.strictEqual(unknown.code, Runner.EXIT.invalid);
+          assert.isTrue(has(unknown.lines, /--set: a key is no variable of paper\. It has: /u));
+          assert.isFalse(has(unknown.lines, /NOPE/u), "it may be the secret itself");
           const unreadable = yield* runCli(PAPER, { recipePath: "/nonexistent/recipe.yaml" });
           assert.strictEqual(unreadable.code, Runner.EXIT.invalid);
           assert.deepStrictEqual(unreadable.volumes, []);

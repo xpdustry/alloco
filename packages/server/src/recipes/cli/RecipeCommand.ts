@@ -19,13 +19,13 @@ const setsOf = Effect.fnUntraced(function* (pairs: ReadonlyArray<string>) {
     const key = groups?.["key"];
     if (key === undefined)
       return yield* invalid("invalid --set: expected KEY=VALUE, or KEY to read $KEY");
-    if (sets[key] !== undefined) return yield* invalid(`duplicate --set key "${key}"`);
+    if (sets[key] !== undefined) return yield* invalid("--set: a key is given twice");
     const value = groups?.["value"];
     if (value !== undefined) typed.push(key);
     sets[key] =
       value ??
       (yield* Config.String(key).pipe(
-        Effect.catch(() => invalid(`--set ${key}: that environment variable is not set`)),
+        Effect.catch(() => invalid("--set: that environment variable is not set or empty")),
       ));
   }
   return { sets, typed };
