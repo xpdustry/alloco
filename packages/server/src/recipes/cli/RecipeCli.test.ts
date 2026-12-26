@@ -118,26 +118,37 @@ const refusal = Effect.fn("refusal")(function* (
 describe("recipes/cli/RecipeCommand", () => {
   it.effect("parses every flag, in both spellings", () =>
     Effect.gen(function* () {
-      const invocation = yield* invoke([
-        "test",
-        "/work/paper.yaml",
-        "--set",
-        "MC_VERSION=1.21.4",
-        "--set=MOTD=a=b c",
-        "--set",
-        "database__client=mysql",
-        "--start",
-        "--out",
-        "/work/out",
-        "--keep",
-        "--image=alloco/alloco:1",
-        "--socket",
-        "/run/containerd/containerd.sock",
-      ]);
+      const invocation = yield* invoke(
+        [
+          "test",
+          "/work/paper.yaml",
+          "--set",
+          "MC_VERSION=1.21.4",
+          "--set=MOTD=a=b c",
+          "--set",
+          "database__client=mysql",
+          "--set",
+          "RCON_PASSWORD",
+          "--start",
+          "--out",
+          "/work/out",
+          "--keep",
+          "--image=alloco/alloco:1",
+          "--socket",
+          "/run/containerd/containerd.sock",
+        ],
+        { RCON_PASSWORD: "from=the env" },
+      );
       assert.strictEqual(invocation.code, Runner.EXIT.passed);
       assert.deepStrictEqual(invocation.args, {
         recipePath: "/work/paper.yaml",
-        sets: { MC_VERSION: "1.21.4", MOTD: "a=b c", database__client: "mysql" },
+        sets: {
+          MC_VERSION: "1.21.4",
+          MOTD: "a=b c",
+          database__client: "mysql",
+          RCON_PASSWORD: "from=the env",
+        },
+        typed: ["MC_VERSION", "MOTD", "database__client"],
         start: true,
         out: "/work/out",
         keep: true,
@@ -153,6 +164,7 @@ describe("recipes/cli/RecipeCommand", () => {
       assert.deepStrictEqual(defaults.args, {
         recipePath: "r.yaml",
         sets: {},
+        typed: [],
         start: false,
         out: undefined,
         keep: false,
@@ -188,7 +200,11 @@ describe("recipes/cli/RecipeCommand", () => {
         [["test", "r.yaml", "--force"], /Unrecognized flag: --force/u],
         [["test", "r.yaml", "--out"], /Missing value for flag --out/u],
         [["test", "r.yaml", "--out="], /flag --out/u],
-        [["test", "r.yaml", "--set", "1st=x"], /^invalid --set "1st=x": expected KEY=VALUE$/u],
+        [["test", "r.yaml", "--set", "1st=x"], /^invalid --set: expected KEY=VALUE, or KEY/u],
+        [
+          ["test", "r.yaml", "--set", "GONE"],
+          /^--set GONE: that environment variable is not set$/u,
+        ],
         [["test", "r.yaml", "--set", "A=1", "--set", "A=2"], /^duplicate --set key "A"$/u],
         [["test", "r.yaml", "--start=maybe"], /--start/u],
         [["test", "r.yaml"], missingImage, {}],
@@ -332,6 +348,7 @@ const runCli = Effect.fn("runCli")(function* (
           {
             recipePath,
             sets: {},
+            typed: [],
             start: false,
             out: undefined,
             keep: false,
@@ -404,6 +421,19 @@ layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer), { buildPerTest: true }
         const outcome = yield* runCli(typed, { sets: { MC_VERSION: "1.21.4" }, start: true });
         assert.strictEqual(outcome.code, Runner.EXIT.passed, Arr.join(outcome.lines, "\n"));
         assert.isTrue(has(outcome.lines, /^ready: Done \(1\.2s\)! For help/u));
+      }),
+    );
+
+    it.effect("refuses a secret typed on the command line, without repeating it", () =>
+      Effect.gen(function* () {
+        const sets = { MC_VERSION: "1.21.4", RCON_PASSWORD: "hunter2abc" };
+        const typed = yield* runCli(PAPER, { sets, typed: ["MC_VERSION", "RCON_PASSWORD"] });
+        assert.strictEqual(typed.code, Runner.EXIT.invalid);
+        const said = Arr.join(typed.lines, "\n");
+        assert.include(said, "Set $RCON_PASSWORD and pass --set RCON_PASSWORD");
+        assert.notInclude(said, "hunter2abc");
+        const read = yield* runCli(PAPER, { sets, typed: ["MC_VERSION"] });
+        assert.strictEqual(read.code, Runner.EXIT.passed, Arr.join(read.lines, "\n"));
       }),
     );
 

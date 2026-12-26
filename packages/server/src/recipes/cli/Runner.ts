@@ -42,6 +42,8 @@ const OUT_FILE = FileMode.of({
 export interface RecipeTestArgs {
   readonly recipePath: string;
   readonly sets: Readonly<Record<string, string>>;
+  /** The keys of `sets` whose value was typed on the command line. */
+  readonly typed: ReadonlyArray<string>;
   readonly start: boolean;
   readonly out: string | undefined;
   readonly keep: boolean;
@@ -73,6 +75,14 @@ class OutRefused extends Schema.TaggedError<OutRefused>()("OutRefused", {
   }
 }
 
+class SecretTyped extends Schema.TaggedError<SecretTyped>()("SecretTyped", {
+  key: Schema.String,
+}) {
+  override get message() {
+    return `--set ${this.key}: a secret never goes on the command line. Set $${this.key} and pass --set ${this.key}`;
+  }
+}
+
 /** Outside the address pool of a node on the same host, by default. */
 const SUBNET = "10.254.254.0/24";
 const SECRET_VERSION = "recipe-test";
@@ -80,7 +90,12 @@ const GiB = 1024 ** 3;
 const MAX_OUT_BYTES = 256 * GiB;
 const DEFAULT_STOP_GRACE_SECONDS = 10;
 const LOG_TAIL_LINES = 40;
-const INVALID_TAGS = new Set(["RecipeInvalid", "RecipeValuesInvalid", "RecipeUnreadable"]);
+const INVALID_TAGS = new Set([
+  "RecipeInvalid",
+  "RecipeValuesInvalid",
+  "RecipeUnreadable",
+  "SecretTyped",
+]);
 
 const skippedFeatures = (recipe: Recipe, info: EngineInfo): ReadonlyArray<string> => [
   "disk quotas: throwaway volumes have no byte or inode cap",
@@ -378,6 +393,8 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
       );
     const { recipe, hash } = yield* Effect.fromResult(Parser.parseNew(text));
     yield* say(`recipe ${recipe.slug} ${hash}`);
+    const secret = args.typed.find((key) => recipe.variables[key]?.secret === true);
+    if (secret !== undefined) return yield* SecretTyped.make({ key: secret });
     const given = withMadeUp(recipe, args.sets);
     for (const name of given.names) yield* say(`made up: ${name}`);
     const values = yield* Effect.fromResult(
