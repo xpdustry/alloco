@@ -101,10 +101,10 @@ layer(BunServices.layer, { buildPerTest: true })("consoles after a restart", (it
       yield* exit;
       yield* consoles.settled("c");
       const file = yield* fs.readFileString(`${dir}/logs/c/00000001.log`);
-      assert.include(file, " stdout F a [secret] b\n");
+      assert.include(file, " stdout F a [alloco_secret] b\n");
       assert.notInclude(file, "s3cr3t");
       const logged = yield* Stream.runCollect(logs.read("c"));
-      assert.strictEqual(textOf(logged), "a [secret] b\nends s3c");
+      assert.strictEqual(textOf(logged), "a [alloco_secret] b\nends s3c");
     }),
   );
 

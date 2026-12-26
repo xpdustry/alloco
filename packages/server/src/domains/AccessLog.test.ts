@@ -162,7 +162,7 @@ layer(BunFileSystem.layer, { buildPerTest: true })("domains/AccessLog", (it) => 
       const log = yield* scene({ live: linesFrom(0, [{ unit: "unit_a", uri }]) });
       const page = yield* log.read("unit_a", { limit: 5 });
       const probed = yield* log.read("unit_a", { limit: 5, path: "p%40ss" });
-      assert.deepStrictEqual(uris(page), ["/hook?to=[secret]"]);
+      assert.deepStrictEqual(uris(page), ["/hook?to=[alloco_secret]"]);
       assert.deepStrictEqual(uris(probed), []);
     }),
   );

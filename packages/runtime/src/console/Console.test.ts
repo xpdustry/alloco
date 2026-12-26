@@ -571,8 +571,8 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroke
         yield* output(id, "key s3c\u001B[Kr3t-value\n");
         yield* broker.waitForLine(UNIT, "key", { afterSeq: 0, timeoutMs: 1000 });
         const ring = yield* broker.readAfter(UNIT, 0);
-        assert.deepStrictEqual(texts(ring.lines), ["[secret] now", "key [secret]"]);
-        assert.deepStrictEqual(told, ["[secret] now"]);
+        assert.deepStrictEqual(texts(ring.lines), ["[alloco_secret] now", "key [alloco_secret]"]);
+        assert.deepStrictEqual(told, ["[alloco_secret] now"]);
         const stdin = yield* control.stdinOf(id);
         assert.deepStrictEqual(
           Arr.map(stdin, (bytes) => decoder.decode(bytes)),

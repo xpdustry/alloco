@@ -1256,15 +1256,25 @@ const runtimeCases: ReadonlyArray<Case> = [
         });
         yield* engine.startContainer(id);
         const read = yield* Fiber.join(attached);
-        assert.deepStrictEqual(read, Option.some("[secret] [secret]\n"));
+        assert.deepStrictEqual(read, Option.some("[alloco_secret] [alloco_secret]\n"));
         const logged = yield* readUntil(engine.logs(id, { follow: true }), "\n");
-        assert.deepStrictEqual(logged, Option.some("[secret] [secret]\n"));
+        assert.deepStrictEqual(logged, Option.some("[alloco_secret] [alloco_secret]\n"));
         const stored = yield* made.subject.observe.storedLog(id);
         assert.notInclude(stored ?? "", SECRET);
         const ran = yield* shell(id, 'echo "out $TOKEN"; echo "err $TOKEN" >&2');
-        assert.deepInclude(ran, { stdout: "out [secret]\n", stderr: "err [secret]\n" });
+        assert.deepInclude(ran, {
+          stdout: "out [alloco_secret]\n",
+          stderr: "err [alloco_secret]\n",
+        });
+        const asking = yield* create(made, "asking", {
+          env: { TOKEN: { secret: Redacted.make(SECRET), version: "1" } },
+          entrypoint: ["sh", "-c", `printf 'say ${SECRET.slice(0, 4)}'; exec sleep 60`],
+        });
+        yield* engine.startContainer(asking);
+        const prompt = yield* readUntil(engine.logs(asking, { follow: true }), SECRET.slice(0, 4));
+        assert.deepStrictEqual(prompt, Option.some(`say ${SECRET.slice(0, 4)}`));
         const maskText = yield* engine.maskText(id);
-        assert.strictEqual(maskText(`a ${SECRET}`), "a [secret]");
+        assert.strictEqual(maskText(`a ${SECRET}`), "a [alloco_secret]");
       }),
     ),
   },

@@ -1,5 +1,6 @@
 import type { Ids } from "@alloco/contract";
 import * as Attached from "@alloco/core/fibers/Attached.ts";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -11,7 +12,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
 import { Engine } from "#engine/Engine.ts";
 import { type EngineFailure, EngineOffline } from "#engine/EngineErrors.ts";
@@ -218,11 +218,17 @@ const make = Effect.gen(function* () {
     if (inspect.state.status === "removing" || inspect.state.status === "dead") {
       return yield* vanished(containerId)();
     }
-    const none: ReadonlyArray<Masking.MaskedBytes> = [];
-    const tail = yield* engine.logs(containerId).pipe(
-      Stream.runFold(
-        () => none,
-        (kept, { chunk }) => [Masking.tailOf([...kept, chunk], maxLogBytes)],
+    let kept: Array<Masking.MaskedBytes> = [];
+    let bytes = 0;
+    yield* engine.logs(containerId).pipe(
+      Bounded.each(({ chunk }) =>
+        Effect.sync(() => {
+          kept.push(chunk);
+          bytes += chunk.length;
+          if (bytes < 2 * maxLogBytes) return;
+          kept = [Masking.tailOf(kept, maxLogBytes)];
+          bytes = maxLogBytes;
+        }),
       ),
       Effect.catchTags({
         EngineNotFound: vanished(containerId),
@@ -238,7 +244,7 @@ const make = Effect.gen(function* () {
     return {
       containerId,
       exitCode: inspect.state.exitCode,
-      logs: Masking.decode(Masking.tailOf(tail, maxLogBytes)),
+      logs: Masking.decode(Masking.tailOf(kept, maxLogBytes)),
     };
   });
 

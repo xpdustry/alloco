@@ -143,7 +143,7 @@ layer(Lab.platform, { excludeTestServices: true })(
               "-c",
               `cat ${dir}/node-*/engine/logs/${build.id}/*.log`,
             ]);
-            assert.include(shipped, "[secret]");
+            assert.include(shipped, "[alloco_secret]");
             assert.notInclude(shipped, LAB_SECRET);
             assert.include(shipped, `stdout F Build ${build.id} succeeded`);
             yield* fs.writeFileString(

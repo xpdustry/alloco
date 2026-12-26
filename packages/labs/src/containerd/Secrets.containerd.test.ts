@@ -18,6 +18,7 @@ import * as Lab from "./Lab.ts";
 const API_KEY = `Kx7/qP"9\\z&Lm 42wT`;
 const NEXT_KEY = "second-Vb83-value";
 const SHARED = "shared-Jq51-value";
+const DATABASE_URL = `postgres://app:${SHARED}@db/app`;
 const PEM = [
   "-----BEGIN PRIVATE KEY-----",
   "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
@@ -39,6 +40,8 @@ leak() {
   printf 'url ?key=%s\n' "$(printf %s "$API_KEY" | sed 's/&/%26/g;s/ /%20/g;s/"/%22/g;s,/,%2F,g;s/\\/%5C/g')"
   for user in a ab abc; do printf "$user:%s" "$API_KEY" | base64; done
   echo "$PEM" | sed 's/^/INFO /'
+  echo "$PEM" | base64 | sed 's/^/wrapped /'
+  printf 'dsn postgres://%s:%s' app "$SHARED"; sleep 0.5; echo "@db/app"
   cat /etc/app.conf
   echo "leaked $1"
 }
@@ -74,6 +77,7 @@ volumes:
 variables:
   API_KEY: { secret: true, required: true }
   PEM: { secret: true, required: true }
+  DATABASE_URL: { secret: true, required: true }
 managedFiles:
   - target: /etc/leak.sh
     content: |
@@ -90,11 +94,16 @@ const needlesOf = (value: string) => [
   ...value.split("\n").filter((line) => !line.startsWith("-----")),
   encodeURIComponent(value),
   value.replaceAll("\\", "\\\\").replaceAll('"', '\\"'),
-  ...Arr.map(["", "a", "ab"], (before) =>
-    Buffer.from(`${before}${value}`).toString("base64").slice(4, 20),
-  ),
+  ...Arr.flatMap(["", "a", "ab"], (before) => {
+    const line = value.split("\n").at(1) ?? value;
+    const encoded = Buffer.from(`${before}${line}`).toString("base64").slice(4, -4);
+    return encoded.match(/.{12}/gu) ?? [];
+  }),
 ];
-const NEEDLES = Arr.flatMap([API_KEY, NEXT_KEY, SHARED, PEM], needlesOf);
+const NEEDLES = [
+  "postgres://app",
+  ...Arr.flatMap([API_KEY, NEXT_KEY, SHARED, DATABASE_URL, PEM], needlesOf),
+];
 
 const showsNone = (where: string, text: string) => {
   // A body escapes the output it has as JSON.
@@ -194,7 +203,18 @@ const setSecret = Effect.fn("SecretsLab.setSecret")(function* (
   return yield* Lab.encodeJson(sent.json);
 });
 
-const LINES = ["raw", "error", "soon", "late", "color", "binary", "json", "url"] as const;
+const LINES = [
+  "raw",
+  "error",
+  "soon",
+  "late",
+  "color",
+  "binary",
+  "json",
+  "url",
+  "wrapped",
+  "dsn",
+] as const;
 
 layer(Lab.platform, { excludeTestServices: true })("Lab: secrets in output", (it) => {
   it.effect("keeps every secret of a server out of its logs, the API and alloco's files", () =>
@@ -224,13 +244,14 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: secrets in output", (it
               variables: [
                 { key: "API_KEY", kind: "secret", value: API_KEY },
                 { key: "PEM", kind: "secret", value: PEM },
+                { key: "DATABASE_URL", kind: "secret", value: DATABASE_URL },
               ],
               start: true,
             });
             yield* Lab.ask(unit.id, "leak one", "leaked one");
             const ran = yield* exec(scene, unit.id, 'echo "$API_KEY"; echo "$PEM" >&2');
             showsNone("exec", ran);
-            assert.include(ran, "[secret]");
+            assert.include(ran, "[alloco_secret]");
 
             // The process still has the first value once the variable has the next one.
             const marked = yield* setSecret(scene, `units/${unit.id}`, "PIN", "1234", null);
@@ -245,8 +266,8 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: secrets in output", (it
 
             const shown = yield* searchApi(scene, unit.id);
             for (const word of LINES) assert.include(shown, `${word} `);
-            assert.include(shown, "heard [secret] again");
-            assert.include(shown, "installing with [secret]");
+            assert.include(shown, "heard [alloco_secret] again");
+            assert.include(shown, "installing with [alloco_secret]");
             const engine = yield* Engine;
             const [server] = yield* engine.listContainers({
               [Label.unit]: unit.id,
@@ -270,8 +291,8 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: secrets in output", (it
             for (const when of ["start", "one", "two", "later", "four"]) {
               assert.include(text, `leaked ${when}`);
             }
-            assert.include(text, "soon [secret]\n");
-            assert.include(text, "INFO [secret]");
+            assert.include(text, "soon [alloco_secret]\n");
+            assert.include(text, "INFO [alloco_secret]");
             const files = yield* searchDisk([persisted.root, persisted.store]);
             for (const kept of [/\/engine\/logs\/[0-9a-f]{64}\/\d+\.log$/u, /\/console\/unt_/u]) {
               assert.isTrue(

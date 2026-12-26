@@ -1,6 +1,6 @@
 # Secrets in output
 
-Alloco replaces secrets with `[secret]` in everything a server, build, worker or `unit exec` prints. It does so where it reads the output, before a log file, the console or a client has it. Nobody can turn this off. `alloco variable reveal` shows a value.
+Alloco replaces secrets with `[alloco_secret]` in everything a server, build, worker or `unit exec` prints. It does so where it reads the output, before a log file, the console or a client has it. Nobody can turn this off. `alloco variable reveal` shows a value.
 
 ## Which values
 
@@ -8,15 +8,17 @@ Alloco replaces secrets with `[secret]` in everything a server, build, worker or
 - The secret arguments of a build, and the registry and Git credentials Alloco gives it.
 - Secrets that a recipe makes up, which are `secret` variables too.
 
-A value that was replaced stays masked while the process that started with it runs, also after Alloco restarts.
+A value that was replaced stays masked while the process that started with it runs, also after Alloco restarts. A running process that prints a new value within milliseconds of someone saving it can still show it.
 
-A value is masked as it is, line by line, URL-encoded, JSON-escaped and in base64. Other forms are not recognised, such as hex, a hash, or a value printed in reverse.
+Each line of a value is masked on its own: as it is, URL-encoded, JSON-escaped and in base64, wrapped or not. Colour codes inside a secret do not matter. In base64, a few characters at the ends of a line can stay visible. Other forms are not recognised, such as hex, a hash, or a value printed in reverse.
 
-A value needs at least 6 characters, 3 of them different. Shorter ones, such as `1234` or `true`, would also hide ordinary text. The variables page, `alloco variable list` and a build's log say which secrets are too short.
+A line needs at least 6 characters, 3 of them different. Shorter ones, such as `1234` or `true`, would also hide ordinary text. The variables page, `alloco variable list` and a build's log say which secrets are too short.
+
+Secrets of more than about 20 KB in total can be too many to look for in every form. Alloco then masks the values as they are first, and says in its own log that some forms are left out.
 
 ## Output in pieces
 
-Output that ends like the start of a secret waits up to 100 ms for the rest. After that, up to 3 characters are shown and a longer start becomes `[secret]`. The rest of the secret is masked whenever it comes. If Alloco is killed, it can lose at most those waiting bytes.
+Output that ends like the start of a secret waits up to 100 ms for the rest. After that, up to 7 characters are shown and a longer start becomes `[alloco_secret]`. The rest of the secret is masked whenever it comes. If Alloco is killed, it can lose at most those waiting bytes.
 
 ## What is not masked
 

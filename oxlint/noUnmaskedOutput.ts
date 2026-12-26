@@ -5,8 +5,8 @@ import { posixFilename } from "./utils.ts";
 /** The one module that turns output into `MaskedBytes` and `MaskedText`. */
 const MASKING = /(?:^|\/)engine\/Masking\.ts$/u;
 const TEST = /(?:\.test\.ts|\/(?:Test|Fake)[A-Z]\w*\.ts)$/u;
-/** They write lines of their own next to a build's. */
-const OWN_TEXT = /(?:^|\/)builds\/Build(?:Steps|Kit)\.ts$/u;
+/** It writes lines of its own next to a build's. */
+const OWN_TEXT = /(?:^|\/)builds\/BuildSteps\.ts$/u;
 /** `Consoles` masks what processes print. `LiveHost` reads the images that builds make. */
 const FIFO_READERS = /(?:^|\/)(?:containerd\/Consoles|host\/LiveHost)\.ts$/u;
 

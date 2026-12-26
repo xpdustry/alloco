@@ -21,10 +21,10 @@ describe("engine/KnownSecrets", () => {
         { concurrency: 1 },
       );
       assert.deepStrictEqual(all, [
-        "[secret] [secret]",
-        "[secret] [secret]",
-        "[secret] replaced-value",
-        "[secret] replaced-value",
+        "[alloco_secret] [alloco_secret]",
+        "[alloco_secret] [alloco_secret]",
+        "[alloco_secret] replaced-value",
+        "[alloco_secret] replaced-value",
       ]);
     }),
   );

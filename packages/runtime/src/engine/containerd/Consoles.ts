@@ -13,7 +13,7 @@ import * as Stream from "effect/Stream";
 import * as Fifo from "../../host/Fifo.ts";
 import type * as Native from "../../host/Native.ts";
 import { EngineError, type EngineFailure, EngineOffline } from "../EngineErrors.ts";
-import type { AttachSession, OutputChunk } from "../EngineTypes.ts";
+import type { AttachSession, OutputChunk, RawChunk } from "../EngineTypes.ts";
 import * as Masking from "../Masking.ts";
 import type * as Logs from "./Logs.ts";
 
@@ -41,20 +41,12 @@ const chunksOf = (
   mask: Masking.Mask,
   readers: Readonly<Record<OutputChunk["stream"], Fifo.Reader>>,
 ) => {
-  const maskers = { stdout: mask.masker(), stderr: mask.masker() };
   const tagged = (stream: OutputChunk["stream"]) =>
-    Masking.through(readers[stream].bytes, maskers[stream]).pipe(
-      Stream.map((chunk): OutputChunk => ({ stream, chunk })),
+    readers[stream].bytes.pipe(
+      Stream.map((chunk): RawChunk => ({ stream, chunk })),
       Stream.mapError(({ message }) => EngineError.make({ operation, detail: message })),
     );
-  return {
-    output: Stream.merge(tagged("stdout"), tagged("stderr")),
-    /** What a masker still holds when reading stops early. */
-    rest: () =>
-      (["stdout", "stderr"] as const)
-        .map((stream): OutputChunk => ({ stream, chunk: maskers[stream].flush() }))
-        .filter(({ chunk }) => chunk.length > 0),
-  };
+  return Masking.masked(mask, Stream.merge(tagged("stdout"), tagged("stderr")));
 };
 
 interface Stdin {

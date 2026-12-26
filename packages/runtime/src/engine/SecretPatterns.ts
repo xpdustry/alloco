@@ -1,31 +1,31 @@
-/** The byte sequences that show a secret: its value, its lines, and the ways programs encode them. */
 import * as Arr from "effect/Array";
 
-export const MARKER = "[secret]";
+import { type Pattern, sizeOf } from "./SecretMatcher.ts";
+
+export const MARKER = "[alloco_secret]";
 const MIN_CHARS = 6;
 const MIN_DIFFERENT = 3;
-/** Longer patterns are cut into pieces of this size, so output is never held back for longer ones. */
-const PIECE_BYTES = 64;
-/** Encodings of more secrets than this are left out: the patterns of a server stay in memory. */
-const MAX_ENCODED_BYTES = 1024 * 1024;
+/** Longer lines match in pieces of this size, so output is never held back for longer ones. */
+const PIECE = 64;
+/** What the patterns of one container may add up to: at most 15 bytes of memory for each of these. */
+const MAX_BYTES = 336 * 1024;
 
 const encoder = new TextEncoder();
 
-/** Whether a value can be masked. A short or repetitive one would also hide ordinary text. */
-export const isMaskable = (value: string) => {
-  const text = value.trim();
-  return text.length >= MIN_CHARS && new Set(text).size >= MIN_DIFFERENT && !MARKER.includes(text);
-};
-
 const PEM_BOUNDARY = /^-----[A-Z ]+-----$/u;
 
-const partsOf = (value: string) => [
-  value.trim(),
-  ...Arr.filter(
-    Arr.map(value.split("\n"), (line) => line.trim()),
-    (line) => !PEM_BOUNDARY.test(line),
-  ),
-];
+const linesOf = (value: string) =>
+  Arr.filter(
+    Arr.map(value.toWellFormed().split("\n"), (line) => line.trim()),
+    (line) =>
+      line.length >= MIN_CHARS &&
+      new Set(line).size >= MIN_DIFFERENT &&
+      !MARKER.includes(line) &&
+      !PEM_BOUNDARY.test(line),
+  );
+
+/** Whether a value can be masked. A short or repetitive one would also hide ordinary text. */
+export const isMaskable = (value: string) => linesOf(value).length > 0;
 
 const percent = (char: string) =>
   `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`;
@@ -39,6 +39,7 @@ const urlEncoded = (text: string) => {
     strict,
     strict.replaceAll("%2F", "/"),
     strict.replaceAll("%20", "+"),
+    new URLSearchParams([["", text]]).toString().slice(1),
   ];
   return Arr.flatMap(uppercase, (one) => [
     one,
@@ -61,44 +62,45 @@ const jsonEscaped = (text: string) => {
 };
 
 /**
- * The characters of `bytes` in base64 that do not depend on what is around them, for each of the
+ * The characters of `text` in base64 that do not depend on what is around them, for each of the
  * three places in a group where they can start.
  */
-const base64 = (bytes: Uint8Array) =>
+const base64 = (text: string) =>
   Arr.flatMap([0, 1, 2], (before) => {
-    const text = Buffer.concat([new Uint8Array(before), bytes]).toString("base64");
-    const from = Math.ceil((before * 8) / 6);
-    const to = Math.floor(((before + bytes.length) * 8) / 6);
-    const own = text.slice(from, to);
+    const bytes = encoder.encode(text);
+    const all = Buffer.concat([new Uint8Array(before), bytes]).toString("base64");
+    const own = all.slice(
+      Math.ceil((before * 8) / 6),
+      Math.floor(((before + bytes.length) * 8) / 6),
+    );
     return [own, own.replaceAll("+", "-").replaceAll("/", "_")];
   });
 
-const piecesOf = (pattern: Uint8Array): ReadonlyArray<Uint8Array> => {
-  if (pattern.length <= PIECE_BYTES) return [pattern];
-  const pieces: Array<Uint8Array> = [];
-  for (let at = 0; at + PIECE_BYTES < pattern.length; at += PIECE_BYTES) {
-    pieces.push(pattern.subarray(at, at + PIECE_BYTES));
-  }
-  return [...pieces, pattern.subarray(pattern.length - PIECE_BYTES)];
-};
-
-export const ofAll = (values: Iterable<string>): ReadonlyArray<Uint8Array> => {
-  const parts = Arr.filter(
-    [...new Set(Arr.flatMap(Arr.fromIterable(values), (value) => partsOf(value.toWellFormed())))],
-    isMaskable,
+/** `isWhole` is false when there are too many secrets to look for in every form. */
+export const ofAll = (values: Iterable<string>) => {
+  const lines = [...new Set(Arr.flatMap(Arr.fromIterable(values), linesOf))].toSorted(
+    (a, b) => a.length - b.length,
   );
-  const texts = new Set(parts);
-  let encoded = 0;
-  for (const part of parts) {
-    for (const text of [
-      ...urlEncoded(part),
-      ...jsonEscaped(part),
-      ...base64(encoder.encode(part)),
-    ]) {
-      if (texts.has(text) || encoded + text.length > MAX_ENCODED_BYTES) continue;
-      encoded += text.length;
-      texts.add(text);
-    }
-  }
-  return Arr.flatMap([...texts], (text) => piecesOf(encoder.encode(text)));
+  const patterns: Array<Pattern> = [];
+  let bytes = 0;
+  const add = (texts: ReadonlyArray<string>, piece: number, step: number) =>
+    [...new Set(texts)].every((text) => {
+      const pattern = { bytes: encoder.encode(text), piece, step };
+      bytes += sizeOf(pattern);
+      if (bytes <= MAX_BYTES) patterns.push(pattern);
+      return bytes <= MAX_BYTES;
+    });
+  const isWhole =
+    add(lines, PIECE, PIECE) &&
+    lines.every(
+      (line) =>
+        add(
+          [...urlEncoded(line), ...jsonEscaped(line)].filter((text) => text !== line),
+          PIECE,
+          PIECE,
+        ) &&
+        // Programs wrap base64 at any place: 11 characters of it always have a whole piece.
+        add(base64(line), 8, 4),
+    );
+  return { patterns, isWhole };
 };

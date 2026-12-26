@@ -42,7 +42,6 @@ import {
   ContainerId,
   type ContainerInspect,
   type LogOptions,
-  type OutputChunk,
   type RawChunk,
   type EngineShape,
   type LiveMounter,
@@ -51,7 +50,7 @@ import {
 import { createRefusal } from "../Hardening.ts";
 import * as KnownSecrets from "../KnownSecrets.ts";
 import { carries, isOwned, Label, type Labels } from "../Labels.ts";
-import type * as Masking from "../Masking.ts";
+import * as Masking from "../Masking.ts";
 import { backendSpec } from "../VolumePresence.ts";
 import * as AppArmor from "./AppArmor.ts";
 import * as Consoles from "./Consoles.ts";
@@ -1163,24 +1162,6 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
       }),
     );
 
-  /** Covers what was written before a value was a secret, and files that containerd writes. */
-  const maskedAgain = <E>(mask: Masking.Mask, chunks: Stream.Stream<RawChunk, E>) => {
-    const maskers = { stdout: mask.masker(), stderr: mask.masker() };
-    const pushed = Stream.map(chunks, ({ stream, chunk }): OutputChunk => ({
-      stream,
-      chunk: maskers[stream].push(chunk),
-    }));
-    const rest = Stream.suspend(() =>
-      Stream.fromIterable(
-        (["stdout", "stderr"] as const).map((stream): OutputChunk => ({
-          stream,
-          chunk: maskers[stream].flush(),
-        })),
-      ),
-    );
-    return Stream.filter(Stream.concat(pushed, rest), ({ chunk }) => chunk.length > 0);
-  };
-
   /** Reads a live container's output again after a restart, for a follower that came first. */
   const readOn = Effect.fnUntraced(function* (operation: string, id: string) {
     const { found, process } = yield* lookLocked(operation, id);
@@ -1196,12 +1177,13 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
         if (created.output === "streamed") return Stream.empty;
         const mask = yield* maskOf(operation, id);
         if (created.output === "file") {
-          return maskedAgain(mask, Stream.fromIterableEffect(fileLines(id, given)));
+          return Masking.masked(mask, Stream.fromIterableEffect(fileLines(id, given))).output;
         }
         const process = yield* taskOf(operation, id);
         if (!isLive(process)) yield* consoles.settled(id);
         else if (given.follow === true) yield* tasks.withKey(id, readOn(operation, id));
-        return maskedAgain(mask, logs.read(id, given));
+        // Covers what was written before a value was a secret.
+        return Masking.masked(mask, logs.read(id, given)).output;
       }),
     );
 

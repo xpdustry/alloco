@@ -282,7 +282,7 @@ const outcomeOf = (
 
 const logsOf = (ran: Ran) => {
   if (Result.isSuccess(ran)) return ran.success.logs;
-  return "logs" in ran.failure ? ran.failure.logs : Masking.ownText("");
+  return "logs" in ran.failure ? ran.failure.logs : Masking.EMPTY;
 };
 
 /**

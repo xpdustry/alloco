@@ -1,4 +1,3 @@
-/** Follows the secrets of servers whose output the engine masks, their project's included. */
 import { Access, Ids } from "@alloco/contract";
 import * as EventBus from "@alloco/core/events/EventBus.ts";
 import * as Background from "@alloco/core/fibers/Background.ts";
@@ -9,7 +8,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import type * as Redacted from "effect/Redacted";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { ReadDb } from "#store/ReadDb.ts";
@@ -19,10 +17,12 @@ import * as Environment from "./Environment.ts";
 
 interface Held {
   readonly unit: Ids.UnitId;
-  versions: ReadonlyArray<Ids.SecretVersionId>;
+  /** Those that `values` are of, or `undefined` until all of them could be read. */
+  versions: string | undefined;
   values: ReadonlyArray<Redacted.Redacted<string>>;
-  asked: number;
-  answered: number;
+  readonly now: () => Held["values"];
+  /** The last refresh that began: it alone may answer. */
+  turn: number;
 }
 
 const isUnit = Schema.is(Ids.UnitId);
@@ -36,36 +36,38 @@ const make = Effect.gen(function* () {
 
   const refresh = Effect.fn("ServerSecrets.refresh")(
     function* (held: Held) {
-      held.asked += 1;
-      const turn = held.asked;
+      held.turn += 1;
+      const { turn } = held;
       const { own, project } = yield* readDb.read(Environment.read(held.unit));
-      const versions = Arr.map(
-        Environment.secretsOf([...own, ...project]),
-        ({ version }) => version,
+      const entries = Environment.secretsOf([...own, ...project]);
+      const versions = Arr.join(
+        Arr.map(entries, ({ version }) => version),
+        " ",
       );
-      if (Arr.join(versions, " ") === Arr.join(held.versions, " ")) return;
-      const opened = yield* Effect.forEach(
-        versions,
-        (version) => Effect.result(secrets.decryptVersion(version)),
+      if (versions === held.versions) return;
+      const [values, unreadable] = yield* Effect.partition(
+        entries,
+        ({ version }) => secrets.decryptVersion(version),
         { concurrency: 1 },
       );
-      // An answer that a later one overtook is out of date.
-      if (turn < held.answered) return;
-      held.answered = turn;
-      held.versions = versions;
-      held.values = Arr.filterMap(opened, (one) => one);
-      const [unreadable] = Arr.filter(opened, Result.isFailure);
-      if (unreadable !== undefined) {
+      if (turn !== held.turn) return;
+      held.values = values;
+      held.versions = unreadable.length === 0 ? versions : undefined;
+      if (unreadable.length > 0) {
         yield* Effect.logWarning("a secret that cannot be read is not masked in output", {
           unitId: held.unit,
-          error: unreadable.failure,
+          error: unreadable[0],
         });
       }
     },
-    (refreshed, { unit }) =>
-      Effect.catch(refreshed, (error) =>
-        Effect.logWarning("changed secrets are not masked in output yet", { unitId: unit, error }),
-      ),
+    (refreshed, held) =>
+      Effect.catch(refreshed, (error) => {
+        held.versions = undefined;
+        return Effect.logWarning("changed secrets are not masked in output yet", {
+          unitId: held.unit,
+          error,
+        });
+      }),
   );
 
   const refreshAll = Effect.suspend(() =>
@@ -74,9 +76,11 @@ const make = Effect.gen(function* () {
 
   const follow = (signal: EventBus.Signal) => {
     if (signal._tag === "overflow" || signal._tag === "reset") return refreshAll;
-    if (signal._tag !== "event" || signal.event.type !== "resource.changed") return Effect.void;
-    const { scope } = signal.event;
-    const place = isTenantScope(scope) ? Access.parseScope(scope) : undefined;
+    if (signal._tag !== "event") return Effect.void;
+    const { event } = signal;
+    if (event.type === "resource.deleted") units.delete(event.resourceId ?? "");
+    if (event.type !== "resource.changed" || event.data.kind !== "variables") return Effect.void;
+    const place = isTenantScope(event.scope) ? Access.parseScope(event.scope) : undefined;
     if (place?.kind === "project") return refreshAll;
     const held = place?.kind === "unit" ? units.get(place.id) : undefined;
     return held === undefined ? Effect.void : refresh(held);
@@ -94,11 +98,16 @@ const make = Effect.gen(function* () {
   return KnownSecrets.of({
     of: Effect.fn("ServerSecrets.of")(function* (unit) {
       if (!isUnit(unit)) return () => [];
-      const known = units.get(unit);
-      const held = known ?? { unit, versions: [], values: [], asked: 0, answered: 0 };
+      const held: Held = units.get(unit) ?? {
+        unit,
+        versions: undefined,
+        values: [],
+        now: () => held.values,
+        turn: 0,
+      };
       units.set(unit, held);
-      if (held.answered === 0) yield* refresh(held);
-      return () => held.values;
+      if (held.versions === undefined) yield* refresh(held);
+      return held.now;
     }),
   });
 });

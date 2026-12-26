@@ -24,15 +24,13 @@ export class KnownSecrets extends Context.Service<KnownSecrets, Shape>()(
 const NONE: Secrets = [];
 
 /** The mask of a container that started with `started`. */
-export const maskOf = (
-  known: KnownSecrets["Service"],
-  { [Label.unit]: unit, [Label.kind]: kind }: Labels,
-  started: Secrets,
-) =>
+export const maskOf = (known: KnownSecrets["Service"], labels: Labels, started: Secrets) => {
+  const { [Label.unit]: unit, [Label.kind]: kind } = labels;
   // Other workers only handle files, which may contain secrets and are not output.
-  unit !== undefined && (kind === "server" || kind === "installer")
-    ? Effect.map(known.of(unit), (current) => Masking.make(started, current))
-    : Effect.succeed(Masking.make(started));
+  return unit !== undefined && (kind === "server" || kind === "installer")
+    ? Effect.map(known.of(unit), (current) => Masking.make(started, current, labels))
+    : Effect.succeed(Masking.make(started, undefined, labels));
+};
 
 /** For commands without a store: they only mask what each container started with. */
 export const none = KnownSecrets.of({ of: () => Effect.succeed(() => NONE) });

@@ -158,7 +158,7 @@ const isWorkerOutcome = (error: {
 
 const isMaskedText = Schema.is(Masking.MaskedText);
 const workerLogs = (error: StepDefinitions.RunWorkerFailure) =>
-  "logs" in error && isMaskedText(error.logs) ? error.logs : Masking.ownText("");
+  "logs" in error && isMaskedText(error.logs) ? error.logs : Masking.EMPTY;
 
 const HolderRow = Schema.Struct({ id: Ids.OperationId });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });

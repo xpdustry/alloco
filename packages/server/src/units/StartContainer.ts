@@ -190,23 +190,6 @@ export const make = Effect.fn("StartContainer.make")(function* () {
       (pairs) => new Map(pairs),
     );
 
-  /** Project secrets that a variable of the server hides: a managed file can still show them. */
-  const hiddenSecrets = Effect.fnUntraced(function* (
-    { environment }: ContainerSpec.SpecInputs,
-    opened: ReadonlyMap<Ids.SecretVersionId, unknown>,
-  ) {
-    const versions = Arr.filter(
-      Arr.map(Environment.secretsOf(environment.project), ({ version }) => version),
-      (version) => !opened.has(version),
-    );
-    const found = yield* Effect.forEach(
-      versions,
-      (version) => Effect.option(secrets.decryptVersion(version)),
-      { concurrency: 1 },
-    );
-    return Arr.getSomes(found);
-  });
-
   const inspectRecorded = (containerId: string | null) =>
     containerId === null
       ? Effect.succeedNone
@@ -232,15 +215,12 @@ export const make = Effect.fn("StartContainer.make")(function* () {
       gid: inputs.spec.user.gid,
     });
     const files = Arr.map(materialized, (file) => file.mount);
-    const spec = {
-      ...ContainerSpec.build(inputs, {
-        installation: engine.installation,
-        managed: files,
-        env,
-        ipv6,
-      }),
-      alsoSecret: yield* hiddenSecrets(inputs, opened),
-    };
+    const spec = ContainerSpec.build(inputs, {
+      installation: engine.installation,
+      managed: files,
+      env,
+      ipv6,
+    });
     const sources = Arr.map(materialized, (file) => file.mount.source);
     return { spec, hash: Hardening.specHash(spec), sources, files };
   });

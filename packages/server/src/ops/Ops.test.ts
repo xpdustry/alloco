@@ -1316,13 +1316,13 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const stored = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
             const journaled = Arr.join(Arr.map(Arr.flatten(stored), String), "\n");
             assert.notInclude(journaled, "hunter2");
-            assert.include(journaled, "password=[secret]");
+            assert.include(journaled, "password=[alloco_secret]");
           }),
         );
         const seen = yield* Ref.get(failures);
         assert.deepStrictEqual(seen, [
-          "WorkerFailed: password=[secret]\n",
-          "WorkerTimedOut: password=[secret]\n",
+          "WorkerFailed: password=[alloco_secret]\n",
+          "WorkerTimedOut: password=[alloco_secret]\n",
         ]);
       }),
     ),

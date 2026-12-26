@@ -18,7 +18,9 @@ import { join, NOWHERE, refusal, select, volume } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Recipes } from "#recipes/RecipeService.ts";
 import { recipeYaml } from "#recipes/TestRecipes.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
+import { SecretNotFound } from "#store/StoreErrors.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
@@ -1050,6 +1052,63 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         yield* variables.edit(admin, shared, [secret("TOKEN", "replaced-too")]);
         const both = yield* settled("replaced-too");
         assert.deepStrictEqual(both, ["1234", "replaced", "replaced-too"]);
+      }),
+    );
+
+    it.effect(
+      "reads secrets again only when variables change or some could not be read, and forgets deleted servers",
+      catalogTest(function* ({ admin, org }) {
+        const units = yield* Units;
+        const project = yield* (yield* Projects).create(admin, org, { name: "main" });
+        const make = (name: string) => units.create(admin, project.id, { name, kind: "game" });
+        const readDb = yield* ReadDb;
+        const secrets = yield* Secrets;
+        let reads = 0;
+        let isBroken = false;
+        const context = yield* Layer.build(ServerSecrets.layer).pipe(
+          Effect.provideService(ReadDb, {
+            ...readDb,
+            read: (...given) => {
+              reads += 1;
+              return readDb.read(...given);
+            },
+          }),
+          Effect.provideService(Secrets, {
+            ...secrets,
+            decryptVersion: (version) =>
+              isBroken
+                ? Effect.fail(SecretNotFound.make({ secretVersionId: version }))
+                : secrets.decryptVersion(version),
+          }),
+        );
+        const known = Context.get(context, KnownSecrets);
+        const settled = Effect.repeat(Effect.yieldNow, { times: 200 });
+
+        const plain = yield* make("plain");
+        yield* known.of(plain.id);
+        yield* known.of(plain.id);
+        assert.strictEqual(reads, 1, "a server without secrets is known too");
+        yield* units.update(admin, plain.id, { revision: plain.revision, name: "renamed" });
+        yield* settled;
+        assert.strictEqual(reads, 1, "a new name changes no secret");
+
+        const own = { kind: "unit", id: plain.id } as const;
+        isBroken = true;
+        yield* (yield* Variables).edit(admin, own, [
+          { op: "set", key: "TOKEN", kind: "secret", value: "s3cr3t-value" },
+        ]);
+        yield* settled;
+        isBroken = false;
+        const now = yield* known.of(plain.id);
+        assert.deepStrictEqual(Arr.map(now(), Redacted.value), ["s3cr3t-value"]);
+
+        const before = reads;
+        yield* known.of(plain.id);
+        assert.strictEqual(reads, before);
+        yield* retire(plain.id);
+        yield* settled;
+        const gone = yield* known.of(plain.id);
+        assert.deepStrictEqual(gone(), [], "a deleted server is forgotten");
       }),
     );
   });

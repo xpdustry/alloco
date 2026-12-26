@@ -452,7 +452,7 @@ layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer), { buildPerTest: true }
         assert.strictEqual(started.code, Runner.EXIT.passed, Arr.join(started.lines, "\n"));
         for (const { lines } of [failed, started]) {
           const said = Arr.join(lines, "\n");
-          assert.include(said, "using [secret]");
+          assert.include(said, "using [alloco_secret]");
           assert.notMatch(said, /hunter2abc|second-line-of-it/u);
         }
       }),

@@ -190,11 +190,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
           Arr.some(made?.env ?? [], (line) => /^(GONE|OLD)=/u.test(line)),
           "a removed variable reaches nothing",
         );
-        assert.deepStrictEqual(
-          made?.secrets,
-          ["hunter2", "project-token", "server-level"],
-          "masked in its output, the project's secret under a server variable included",
-        );
+        assert.deepStrictEqual(made?.secrets, ["hunter2", "server-level"], "masked in its output");
 
         const host = yield* FakeHostControl;
         const rendered = yield* host.entry(`${TestLifecycle.MANAGED}/${unit}/${file.id}`);

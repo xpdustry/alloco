@@ -207,10 +207,10 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
         ],
       });
       assert.deepStrictEqual(lines, [
-        "#5 echo [secret]",
-        "#5 [secret] seen",
+        "#5 echo [alloco_secret]",
+        "#5 [alloco_secret] seen",
         "#5 done",
-        "#6 [secret] again",
+        "#6 [alloco_secret] again",
       ]);
     }),
   );
@@ -230,8 +230,8 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
       const { lines } = yield* delivered(live, `${long}#9 done\n#10 ${secret}\n`, 0, { args });
       const all = Arr.join(lines, "\n");
       for (const fragment of ["S3C", "CR3", "VALUE", "LUE"]) assert.notInclude(all, fragment);
-      assert.include(all, "[secret]");
-      assert.strictEqual(lines.at(-1), "#10 [secret]");
+      assert.include(all, "[alloco_secret]");
+      assert.strictEqual(lines.at(-1), "#10 [alloco_secret]");
     }),
   );
 
@@ -247,7 +247,7 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
         Option.some(`{"containerimage.digest":"${digest}"}`),
       );
       assert.deepStrictEqual(outcome, { status: "ok", digest });
-      assert.deepStrictEqual(lines, ["#1 RUN 1", "#2 exporting [secret]"]);
+      assert.deepStrictEqual(lines, ["#1 RUN 1", "#2 exporting [alloco_secret]"]);
       const missing = yield* delivered("#1 done\n", "#1 done\n");
       assert.deepInclude(missing.outcome, { status: "failed" });
     }),

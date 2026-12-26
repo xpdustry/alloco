@@ -551,13 +551,16 @@ export const make = Effect.fn("AccessLog.make")(function* (options: Options = {}
     return (yield* rolledSince(source)) ? "rolled" : undefined;
   });
 
+  const masks = new WeakMap<() => unknown, Masking.Mask>();
+
   const readPage = Effect.fnUntraced(function* (unitId: string, query: Query) {
     const sources = yield* files;
     const from = resume(sources, cursorOf(query.cursor));
     // The file a cursor named is gone: so is everything older.
     if (from === undefined) return { requests: [], next: null };
     const secrets = yield* knownSecrets.of(unitId);
-    const mask = Masking.make([], secrets);
+    const mask = masks.get(secrets) ?? Masking.make([], secrets);
+    masks.set(secrets, mask);
     const scan = scanOf(unitId, query, scanBytes, mask.text);
     for (let index = from.index; index < sources.length; index += 1) {
       const source = sources[index];
