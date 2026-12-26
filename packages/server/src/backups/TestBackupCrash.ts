@@ -110,6 +110,8 @@ interface Machine {
   readonly bucket: TestS3.Stub | undefined;
   readonly unsafe: () => ReadonlyArray<string>;
   readonly forgiveUnsafe: () => void;
+  /** Whether a copy that starts from now on never ends by itself. */
+  readonly hangCopies: (hang: boolean) => void;
   readonly violations: () => ReadonlyArray<string>;
 }
 
@@ -123,6 +125,7 @@ interface Seen {
   readonly snapshot: boolean;
   /** The bound the last snapshot's copy was measured to, which its pack must keep. */
   bound: number | undefined;
+  hangs: boolean;
   /** Whether servers grew the volume after the last snapshot, so a measurement would change. */
   grown: boolean;
 }
@@ -188,6 +191,7 @@ const archiveOut = Effect.fn("archiveOut")(function* (
     ? yield* serversOutside(["exited", "paused"], "copy")
     : yield* serversOutside(["running"], "pack");
   seen.unsafe.push(...outside);
+  if (copying && seen.hangs) return yield* Effect.never;
   const fs = yield* FileSystem.FileSystem;
   yield* Effect.orDie(fs.makeDirectory(out, { recursive: true }));
   const host = yield* FakeHost.FakeHostControl;
@@ -256,12 +260,18 @@ const runHelper = (decide: ReturnType<typeof helperOf>) =>
     if (Option.isNone(found)) return;
     const kind = found.value.resolved.labels[Label.kind];
     if (kind !== "helper" && kind !== "installer") return;
-    const outcome = yield* decide(found.value.resolved);
-    if (outcome.logs !== "") {
-      const chunk = new TextEncoder().encode(outcome.logs);
-      yield* control.appendLogs(id, [{ stream: "stderr", chunk }]);
-    }
-    yield* TestWorker.exit(id, outcome.exitCode);
+    const working = Effect.gen(function* () {
+      const outcome = yield* decide(found.value.resolved);
+      if (outcome.logs !== "") {
+        const chunk = new TextEncoder().encode(outcome.logs);
+        yield* control.appendLogs(id, [{ stream: "stderr", chunk }]);
+      }
+      yield* TestWorker.exit(id, outcome.exitCode);
+    });
+    // A node that boots removes the worker the last one left, which kills it wherever it is.
+    const engine = yield* Engine;
+    const killed = Effect.ignore(engine.waitContainer(id));
+    yield* Effect.raceFirst(killed, working);
   });
 
 const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
@@ -288,6 +298,7 @@ const machineFor = Effect.fn("machineFor")(function* (
     refuse,
     snapshot,
     bound: undefined,
+    hangs: false,
     grown: false,
   };
   yield* Queue.take(starts).pipe(
@@ -313,6 +324,9 @@ const machineFor = Effect.fn("machineFor")(function* (
     unsafe: () => [...seen.unsafe],
     forgiveUnsafe: () => {
       seen.unsafe.length = 0;
+    },
+    hangCopies: (hang) => {
+      seen.hangs = hang;
     },
     violations: () => [...violations],
   };
@@ -759,6 +773,13 @@ interface Shard {
  */
 type Fate = "dies" | "stops" | "fills";
 
+interface Sweep {
+  readonly fate: Fate;
+  readonly servers: number;
+  /** Whether a copy that starts after the fated call hangs until its container is removed. */
+  readonly copyHangs?: boolean;
+}
+
 const PAUSED_AT_MOST = "20 seconds";
 
 /** Whatever a node that ends in order leaves, no server of it is paused. */
@@ -770,14 +791,17 @@ const nonePaused = (node: Machine, when: string) =>
 /** Submits the scenario's operation on a node whose `fate` comes at `call`. */
 const fated = Effect.fn("fated")(function* (
   crash: TestCrash.Crash,
-  fate: Exclude<Fate, "dies">,
+  { fate, copyHangs = false }: Sweep,
   call: number,
   node: Machine,
   submitting: ReturnType<typeof submitted>,
 ) {
   const reached = yield* Deferred.make<void>();
   const failpoints = yield* FailpointsControl;
-  const arrive = Effect.asVoid(Deferred.succeed(reached, undefined));
+  const arrive = Effect.andThen(
+    Effect.sync(() => node.hangCopies(copyHangs)),
+    Deferred.succeed(reached, undefined),
+  ).pipe(Effect.asVoid);
   crash.watch(
     call,
     fate === "stops"
@@ -794,16 +818,12 @@ const fated = Effect.fn("fated")(function* (
   yield* nonePaused(node, `full disk from call ${call}`);
 });
 
-interface Sweep {
-  readonly fate: Fate;
-  readonly servers: number;
-}
-
 const sweep = Effect.fn("TestBackupCrash.sweep")(function* (
   scenario: Scenario,
   shard: Shard,
-  { fate, servers }: Sweep,
+  how: Sweep,
 ) {
+  const { fate, servers } = how;
   const { machine: node, loggers } = yield* machineFor(
     scenario === "importRefused",
     scenario === "snapshot" || scenario === "offsite",
@@ -844,7 +864,7 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (
           yield* converged(scenario, scene, node, done + 1);
           known = yield* operationsOf(scenario);
           if (fate !== "dies") {
-            return yield* fated(crash, fate, call, node, submitted(scenario, scene));
+            return yield* fated(crash, how, call, node, submitted(scenario, scene));
           }
           yield* crash.attempt(
             Effect.andThen(
@@ -867,6 +887,7 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (
         yield* Effect.replicateEffect(Effect.yieldNow, 200);
         // A worker the stopped node left reads on beside running servers: its copy is never used.
         node.forgiveUnsafe();
+        node.hangCopies(false);
       }
       last = call;
     }
@@ -900,7 +921,7 @@ const CRASHES: Sweep = { fate: "dies", servers: SERVERS.length };
 export const suite = (scenario: Scenario, shard: Shard, how: Sweep = CRASHES) =>
   layer(TestStore.platform)(`${scenario} crash sweep`, (it) => {
     it.effect(
-      `converges, leaving none of ${how.servers} paused, where the node ${how.fate} at any one call, every ${shard.of} from call ${shard.index + 1}`,
+      `converges, leaving none of ${how.servers} paused, where the node ${how.fate} at any one call${how.copyHangs === true ? " and the copy hangs" : ""}, every ${shard.of} from call ${shard.index + 1}`,
       () =>
         Effect.map(sweep(scenario, shard, how), (total) => {
           assert.isAbove(total, 40);

@@ -83,6 +83,8 @@ interface FakeContainer {
   stats: ContainerStats;
   readonly detachedFrom: Set<string>;
   ignoresStop: boolean;
+  /** Never confirmed frozen, so `freeze` keeps asking. */
+  freezesLate: boolean;
   /** Done once a signal it ignores came. */
   readonly signalled: Deferred.Deferred<void>;
   health: string | null;
@@ -183,6 +185,8 @@ interface Shape {
   readonly detachNetwork: (id: ContainerId, network: string) => Effect.Effect<void>;
   /** Makes `id` ignore SIGTERM so `stopContainer` waits out its timeout before sending SIGKILL. */
   readonly ignoreStopSignal: (id: ContainerId) => Effect.Effect<void>;
+  /** Keeps `freeze` of `id` asking for good, as the kernel does while a process waits for its disk. */
+  readonly freezeLate: (id: ContainerId) => Effect.Effect<void>;
   /** Waits until `id`, made to ignore SIGTERM, is sent one by `killContainer`. */
   readonly signalled: (id: ContainerId) => Effect.Effect<void>;
   /** Stops and starts `id`, as an operator does by hand. */
@@ -561,6 +565,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       stats: emptyStats,
       detachedFrom: new Set(),
       ignoresStop: false,
+      freezesLate: false,
       signalled: yield* Deferred.make<void>(),
       health: null,
       restarting: false,
@@ -981,6 +986,10 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           detail: "The container is not running.",
         });
       }
+      while (container.freezesLate) {
+        container.status = "paused";
+        yield* Effect.sleep("5 millis");
+      }
       container.status = "paused";
       yield* containerEvent(container, "pause");
     }),
@@ -1262,6 +1271,10 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     ignoreStopSignal: (id) =>
       Effect.map(existing(id), (container) => {
         container.ignoresStop = true;
+      }),
+    freezeLate: (id) =>
+      Effect.map(existing(id), (container) => {
+        container.freezesLate = true;
       }),
     setRestarting: (id, restarting) =>
       Effect.map(existing(id), (container) => {

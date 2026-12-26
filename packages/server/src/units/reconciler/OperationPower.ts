@@ -5,7 +5,9 @@ import type { Freezer } from "@alloco/runtime/engine/EngineTypes.ts";
 import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 
 import { Authorizer } from "#access/Authorizer.ts";
@@ -116,6 +118,19 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
   const whilePaused: Shape["whilePaused"] = Effect.fn("UnitReconciler.whilePaused")(
     function* (holds, atMost, use) {
       const taken = new Map<Ids.UnitId, Freezer>();
+      const resuming = yield* Deferred.make<void>();
+      const noneFreezing = Latch.makeUnsafe(true);
+      /** `engine.freeze` asks until the kernel confirms it, which would undo a resume that began. */
+      const freeze = (freezer: Freezer) =>
+        Effect.acquireUseRelease(
+          noneFreezing.close,
+          () =>
+            Effect.raceFirst(
+              Effect.as(Deferred.await(resuming), false),
+              Effect.as(engine.freeze(freezer), true),
+            ),
+          () => noneFreezing.open,
+        ).pipe(Effect.flatMap((frozen) => (frozen ? Effect.void : Effect.never)));
       const pause = ({ hold, freezer }: (typeof holds)[number]) =>
         unitLocks.withKey(hold.unitId, () =>
           Effect.gen(function* () {
@@ -123,17 +138,21 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
             const { mono } = yield* now;
             taken.set(hold.unitId, freezer);
             pauses.set(hold.unitId, { since: mono, until: null });
-            yield* engine.freeze(freezer);
+            yield* freeze(freezer);
           }),
         );
       // Neither the unit's lock nor the store is asked: either may be waiting for a full disk.
-      const resume = Effect.suspend(() =>
+      const thaw = Effect.suspend(() =>
         Effect.forEach(
           Arr.filter(Array.from(taken), ([unitId]) => pauses.get(unitId)?.until === null),
           ([unitId, freezer]) => Effect.exit(Effect.andThen(engine.thaw(freezer), resumed(unitId))),
           { concurrency: "unbounded" },
         ),
       ).pipe(Effect.flatMap(Effect.all), Effect.asVoid);
+      const resume = Deferred.succeed(resuming, undefined).pipe(
+        Effect.andThen(noneFreezing.await),
+        Effect.andThen(thaw),
+      );
       // Beside `use`, not after it: ending a call to an engine that hangs takes longer than `atMost`.
       const deadline = Effect.sleep(atMost).pipe(
         Effect.ensuring(Effect.ignore(resume)),
