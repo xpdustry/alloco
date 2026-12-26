@@ -461,6 +461,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "person.view.started": (d) => access(`Started viewing as ${member(d)}`),
   "person.view.ended": (d) => access(`Stopped viewing as ${member(d)}`),
   "system.backup.created": () => said("Backed up the alloco database", "", "backup", "plain"),
+  "system.buildCache.cleared": () => said("Cleared the build cache", "", "delete", "plain"),
   "system.backup.deleted": () => said("Deleted an alloco database backup", "", "delete", "plain"),
   "system.update.started": (detail) =>
     said(

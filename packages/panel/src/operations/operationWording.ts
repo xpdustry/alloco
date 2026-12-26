@@ -45,6 +45,7 @@ const STEP_LABELS: Readonly<Record<OperationSteps.Tag, string>> = {
   "build.fetch": "Fetch the source",
   "build.buildkit": "Build the image",
   "build.cleanup": "Clean up",
+  "build.clearCache": "Wait for running builds, then empty the build cache",
 };
 
 const isStepTag = (tag: string): tag is OperationSteps.Tag => Object.hasOwn(STEP_LABELS, tag);

@@ -164,6 +164,7 @@ interface Shape {
   readonly removeScratch: (build: Ids.BuildId) => Effect.Effect<void, DiskFailure>;
   /** Empties the project's cache so its next build starts cold; its quota id stays the project's. */
   readonly dropCache: (project: Ids.ProjectId) => Effect.Effect<void, DiskFailure>;
+  readonly clearCaches: Effect.Effect<void, DiskFailure>;
   /**
    * Empties the project's cache unless the kernel counts it as a trimmed one: for a builder that
    * ended without trimming it, or where nothing says whether it did.
@@ -460,6 +461,10 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
         : { names: [], truncated: false },
     );
 
+  const clearCaches: Shape["clearCaches"] = Effect.flatMap(listed(CACHE), ({ names }) =>
+    Effect.forEach(Arr.filter(names, isProject), dropCache, { concurrency: 1, discard: true }),
+  );
+
   const sweep: Shape["sweep"] = Effect.gen(function* () {
     const [scratches, caches, pipes] = yield* Effect.all(
       [listed(SCRATCH), listed(CACHE), listed(PIPES)],
@@ -504,6 +509,7 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     cacheFull,
     removeScratch,
     dropCache,
+    clearCaches,
     trimCache,
     cacheBytes,
     sweep,

@@ -114,6 +114,15 @@ export class UpdateBuildSettings extends UiHttpApi.CommandService<UpdateBuildSet
   })).pipe(Layer.provide(UpdateBuildSettings.layer));
 }
 
+export class ClearBuildCache extends UiHttpApi.CommandService<ClearBuildCache>()(
+  "panel/ClearBuildCache",
+  { ...contract, group: "system", endpoint: "clearBuildCache", invalidates: () => [] },
+) {
+  static readonly layerLasting = lasting(ClearBuildCache, () => ({
+    refused: "Could not clear the build cache",
+  })).pipe(Layer.provide(ClearBuildCache.layer));
+}
+
 export class UpdateStartSettings extends UiHttpApi.CommandService<UpdateStartSettings>()(
   "panel/UpdateStartSettings",
   {
@@ -341,6 +350,7 @@ export const NodeCommandsLive = Layer.mergeAll(
   RevokePersonSessions.layerLasting,
   UpdateNodeSettings.layerLasting,
   UpdateBuildSettings.layerLasting,
+  ClearBuildCache.layerLasting,
   UpdateStartSettings.layerLasting,
   UpdateDockerHubCredential.layerLasting,
   CreateSystemBackup.layerLasting,

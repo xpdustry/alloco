@@ -78,11 +78,14 @@ export const specs = {
   fetch: StepDefinitions.spec(BUILD_STEPS.fetch, Limited, Schema.Never),
   build: StepDefinitions.spec(BUILD_STEPS.build, Limited, BuildState),
   cleanup: StepDefinitions.spec(BUILD_STEPS.cleanup, Build, Schema.Never),
+  clearCache: StepDefinitions.spec(BUILD_STEPS.clearCache, Schema.Struct({}), Schema.Never),
 };
 
 export interface Options {
   /** Pinned alloco worker image the git fetch runs in. */
   readonly workerImage: string;
+  /** Runs once a clear has emptied the build cache, so node health shows the new sizes. */
+  readonly checkHealth: Effect.Effect<void>;
   readonly cancelPoll?: Duration.Input | undefined;
 }
 
@@ -155,6 +158,7 @@ const isWorkerOutcome = (error: {
 const workerLogs = (error: { readonly _tag: string }) =>
   "logs" in error && typeof error.logs === "string" ? error.logs : "";
 
+const HolderRow = Schema.Struct({ id: Ids.OperationId });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 const NamesRow = Schema.Struct({ project: Schema.String, organisation: Schema.String });
 const CredentialRow = Schema.Struct({
@@ -835,6 +839,34 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     cleanupContext: discardOnAbandon,
   });
 
+  /** Nothing ends an operation that needs attention, so a clear does not wait for one. */
+  const cacheComesFree = ReadSql.use((sql) =>
+    sql`
+      SELECT o.id FROM operation_lock l JOIN operation o ON o.id = l.operation_id
+      WHERE l.resource_key = ${Locks.nodeBuildsLock} AND o.state = 'needs_attention'
+    `.pipe(Rows.oneOption(HolderRow)),
+  ).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: ({ id }) =>
+          StepFailed.make({
+            reason: `Operation ${id} needs attention and keeps the build cache. Retry or abandon it, then clear the cache again.`,
+          }),
+      }),
+    ),
+  );
+
+  const clearCache = StepDefinitions.define(specs.clearCache, {
+    run: Effect.fn("BuildSteps.clearCache")(function* (context) {
+      yield* Locks.waitFor(context, Locks.nodeBuildsLock, cacheComesFree, cancelPoll).pipe(
+        Effect.provideService(ReadDb, readDb),
+      );
+      yield* disks.clearCaches;
+      yield* options.checkHealth;
+    }),
+  });
+
   return BuildSteps.of({
     steps: {
       [BUILD_STEPS.turn]: turn,
@@ -842,6 +874,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       [BUILD_STEPS.fetch]: fetch,
       [BUILD_STEPS.build]: build,
       [BUILD_STEPS.cleanup]: cleanup,
+      [BUILD_STEPS.clearCache]: clearCache,
     },
   });
 });

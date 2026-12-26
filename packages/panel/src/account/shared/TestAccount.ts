@@ -55,3 +55,4 @@ const answering =
 
 export const bodyOf = answering(200);
 export const createdBody = answering(201);
+export const acceptedBody = answering(202);

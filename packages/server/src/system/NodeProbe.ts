@@ -355,8 +355,11 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     );
 
   const seenOf = (report: Catalog.NodeHealthReport): ReadonlyArray<Check> =>
-    // Sizes move with every write: only what the text rounds them to counts as a change.
-    Arr.map(report.checks, (check) => Struct.omit(check, ["ranAt", "storage"]));
+    // Sizes move with every write: only the build cache and what the text rounds the others to count.
+    Arr.map(report.checks, (check) => ({
+      ...Struct.omit(check, ["ranAt", "storage"]),
+      buildCache: check.storage?.buildCacheBytes ?? 0,
+    }));
 
   const announced = yield* Ref.make(
     Option.none<{ readonly seen: ReadonlyArray<Check>; readonly at: number }>(),

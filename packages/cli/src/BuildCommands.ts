@@ -1,4 +1,4 @@
-import { Builds as Wire, Bytes, Ids, System } from "@alloco/contract";
+import { Backups, Builds as Wire, Bytes, Ids, System } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
@@ -476,7 +476,29 @@ const settings = Command.make("settings").pipe(
   Command.withSubcommands([settingsGet, settingsSet]),
 );
 
+const showCleared = Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [
+  ended === null
+    ? `clearing the build cache; ${Calls.startedLine(operationId)}`
+    : `cleared the build cache (${operationId})`,
+]);
+
+const clearCache = Command.make("clear-cache", {}, () =>
+  Calls.sendFollowed((api) => api.system.clearBuildCache()).pipe(Effect.flatMap(showCleared)),
+).pipe(
+  Command.withDescription(
+    "Empty every project's build cache once no build runs. The next builds are slower (node.recipes)",
+  ),
+);
+
 export const build = Command.make("build").pipe(
   Command.withDescription("Build container images from Git repositories"),
-  Command.withSubcommands([buildList, buildGet, buildCreate, buildLog, buildCancel, settings]),
+  Command.withSubcommands([
+    buildList,
+    buildGet,
+    buildCreate,
+    buildLog,
+    buildCancel,
+    clearCache,
+    settings,
+  ]),
 );

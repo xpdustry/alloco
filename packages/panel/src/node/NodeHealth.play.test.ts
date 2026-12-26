@@ -5,11 +5,12 @@ import * as Effect from "effect/Effect";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { at, bodyOf, cursor, orgId, testMe } from "../account/shared/TestAccount.ts";
+import { acceptedBody, at, bodyOf, cursor, orgId, testMe } from "../account/shared/TestAccount.ts";
 import { answerReads, stageOf } from "../account/shared/TestStage.ts";
 import { refusal } from "../api/TestNode.ts";
 import { PanelTest, pass } from "../api/TestPanel.ts";
 import { policyWith, volumeWith } from "../backups/TestBackups.ts";
+import { AT, operationWith } from "../operations/TestOperations.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { toast } from "../unit-sections/TestUnitSections.ts";
 import { NodeScreen } from "./NodeScreen.ts";
@@ -31,6 +32,7 @@ const stage = (search: string) =>
 
 const PROJECT = volumeWith().projectId;
 const PAPER = Ids.UnitId.make("unt_3rjwbb");
+const CLEARING = Ids.OperationId.make("op_3rjwbb");
 const POLICY = policyWith();
 
 const idOf = (index: number) => Ids.VolumeId.make(`vol_${String(index).padStart(6, "2")}`);
@@ -113,6 +115,18 @@ const picker = (index: number) =>
 const link = (name: string) => HtmlLocator.role("link", { name });
 const option = (name: string) => HtmlLocator.role("option", { name });
 const button = (name: string | RegExp) => HtmlLocator.role("button", { name });
+
+const storageWith = (buildCacheBytes: number): Catalog.HealthStorage => ({
+  availableBytes: 30 * Bytes.GiB,
+  totalBytes: 346 * Bytes.GiB,
+  neededBytes: 5 * Bytes.GiB,
+  volumeBytes: 130 * Bytes.GiB,
+  largestVolumes: [{ volume: subject(2), bytes: 117 * Bytes.GiB }],
+  buildCacheBytes,
+  imageBytes: 14 * Bytes.GiB,
+  backupBytes: null,
+  otherBytes: null,
+});
 
 layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
   it.effect("sets a volume's backup policy on its row", () =>
@@ -289,17 +303,7 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
 
   it.effect("shows what uses the disk, and links to the build limit only with a cache", () =>
     Effect.gen(function* () {
-      const storage: Catalog.HealthStorage = {
-        availableBytes: 30 * Bytes.GiB,
-        totalBytes: 346 * Bytes.GiB,
-        neededBytes: 5 * Bytes.GiB,
-        volumeBytes: 130 * Bytes.GiB,
-        largestVolumes: [{ volume: subject(2), bytes: 117 * Bytes.GiB }],
-        buildCacheBytes: 0,
-        imageBytes: 14 * Bytes.GiB,
-        backupBytes: null,
-        otherBytes: null,
-      };
+      const storage = storageWith(0);
       const { play } = yield* answerHealth(
         [check({ id: "storage-headroom", storage })],
         undefined,
@@ -309,6 +313,51 @@ layer(PanelTest, { buildPerTest: true })("Node Health actions", (it) => {
         yield* play.expect(Locator.text(text)).toHaveCount(1);
       yield* play.expect(link(nameOf(2))).toHaveCount(1);
       yield* play.expect(link("Build disk limit")).toHaveCount(0);
+      yield* play.expect(button("Clear build cache")).toHaveCount(0);
+    }),
+  );
+
+  it.effect("clears the build cache, and says why a clear failed", () =>
+    Effect.gen(function* () {
+      const { node, play } = yield* answerHealth(
+        [check({ id: "storage-headroom", storage: storageWith(14 * Bytes.GiB) })],
+        undefined,
+        "?check=storage-headroom",
+      );
+      const answerClear = (changes: Partial<Runtime.Operation>) =>
+        node.answer(
+          `GET /v1/operations/${CLEARING}`,
+          bodyOf(Runtime.OperationSnapshot, {
+            cursor,
+            operation: operationWith({ id: CLEARING, kind: "build.clearCache", ...changes }),
+          }),
+        );
+      yield* node.answer(
+        "DELETE /v1/system/builds/cache",
+        acceptedBody(Backups.OperationAccepted, { operationId: CLEARING }),
+      );
+      yield* answerClear({ state: "running", finishedAt: null });
+      yield* play.expect(Locator.text(/^Clear the build cache to free 14 GiB\./u)).toHaveCount(1);
+      yield* play.click(button("Clear build cache"));
+      yield* pass(100);
+      yield* play.expect(Locator.text(/^Clearing the build cache\./u)).toHaveCount(1);
+      yield* answerClear({ state: "failed", error: "Disk error.", finishedAt: AT });
+      yield* pass(10_000);
+      yield* play
+        .expect(Locator.text("Could not clear the build cache. Disk error."))
+        .toHaveCount(1);
+    }),
+  );
+
+  it.effect("shows no clear to someone who may not do it", () =>
+    Effect.gen(function* () {
+      const { play } = yield* answerHealth(
+        [check({ id: "storage-headroom", storage: storageWith(14 * Bytes.GiB) })],
+        () => deny,
+        "?check=storage-headroom",
+      );
+      yield* play.expect(link("Build disk limit")).toHaveCount(1);
+      yield* play.expect(button("Clear build cache")).toHaveCount(0);
     }),
   );
 });

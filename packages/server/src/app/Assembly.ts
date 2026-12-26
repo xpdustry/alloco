@@ -50,6 +50,7 @@ import type { Discord } from "#system/discord/DiscordWebhook.ts";
 import * as Retention from "#system/HistoryRetention.ts";
 import { MetricsLoop } from "#system/MetricsLoop.ts";
 import * as NodeBuild from "#system/NodeBuild.ts";
+import { NodeProbe } from "#system/NodeProbe.ts";
 import * as NodeSettings from "#system/NodeSettings.ts";
 import * as SelfUpdate from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
@@ -173,9 +174,16 @@ export const buildDomain = <
     }),
     RecipeSteps.layer,
     UnitSteps.layer,
-    BuildSteps.layer({
-      workerImage: node.workerImage,
-    }).pipe(Layer.provide(RegistryAuths.layer)),
+    Layer.unwrap(
+      Effect.map(NodeProbe, ({ runSystem }) =>
+        BuildSteps.layer({
+          workerImage: node.workerImage,
+          checkHealth: Effect.catch(Effect.asVoid(runSystem), (error) =>
+            Effect.logWarning("node health kept its old sizes", error),
+          ),
+        }),
+      ),
+    ).pipe(Layer.provide(RegistryAuths.layer)),
   );
   const dataDir = node.dataDir;
   /** An update or restart not settled yet, which scheduled backups wait out. */

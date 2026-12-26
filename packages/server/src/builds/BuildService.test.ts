@@ -331,6 +331,34 @@ const restartsOnce =
     };
   };
 
+/** Alloco shuts down once, after the clear took its lock and removed what `first` removes. */
+const stopsClearing =
+  (first: { current: Effect.Effect<void> }): Rewire =>
+  (steps) => {
+    const clear = steps["build.clearCache"];
+    if (clear === undefined) return steps;
+    let armed = true;
+    return {
+      ...steps,
+      "build.clearCache": {
+        ...clear,
+        run: (context, journaled) =>
+          clear.run(
+            {
+              ...context,
+              commitStepData: (body) =>
+                Effect.tap(context.commitStepData(body), () => {
+                  if (!armed) return Effect.void;
+                  armed = false;
+                  return Effect.andThen(first.current, Effect.interrupt);
+                }),
+            },
+            journaled,
+          ),
+      },
+    };
+  };
+
 /** The step a failure that ended its operation stopped at. */
 const failedStep = (operation: {
   readonly steps: ReadonlyArray<{ readonly state: string; readonly tag: string }>;
@@ -1632,6 +1660,90 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           assert.deepInclude(log, { done: true });
         }),
       ),
+  );
+
+  it.effect("clears every build cache once the running build ends", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const hang = hanging(started);
+      let first = true;
+      yield* world(
+        ({ admin, org }) =>
+          Effect.gen(function* () {
+            const builds = yield* Builds;
+            const host = yield* FakeHostControl;
+            const project = yield* TestAccess.project(org, "web");
+            const other = yield* TestAccess.project(org, "other");
+            yield* host.addDirectory(cacheOf(other));
+            const { buildId } = yield* builds.create(admin, project, source);
+            yield* Deferred.await(started);
+
+            const clearing = yield* builds.clearCache(admin);
+            yield* TestClock.adjust("1 minute");
+            const [waiting] =
+              yield* TestAccess.select`SELECT state FROM operation WHERE id = ${clearing}`;
+            assert.deepStrictEqual(waiting, ["running"]);
+            const kept = yield* host.entry(cacheOf(other));
+            assert.isDefined(kept, "nothing is removed under a running build");
+
+            yield* builds.cancel(admin, buildId);
+            yield* TestClock.adjust("1 second");
+            assert.strictEqual((yield* settled(clearing)).state, "done");
+            for (const cleared of [project, other]) {
+              const entry = yield* host.entry(cacheOf(cleared));
+              assert.isUndefined(entry);
+            }
+            const { build } = yield* buildOnce(admin, project);
+            assert.strictEqual(build.state, "succeeded");
+            const remaining = yield* leftovers;
+            assert.deepStrictEqual(remaining, CLEAN);
+          }),
+        (body) => {
+          if (!isBuild(body) || !first) return Effect.succeedNone;
+          first = false;
+          return hang(body);
+        },
+      );
+    }),
+  );
+
+  it.effect(
+    "finishes a clear that a restart stopped halfway, and holds new builds until then",
+    () => {
+      const removed: { current: Effect.Effect<void> } = { current: Effect.void };
+      return world(
+        ({ admin, org }) =>
+          Effect.gen(function* () {
+            const builds = yield* Builds;
+            const operationRunner = yield* OperationRunner;
+            const host = yield* FakeHostControl;
+            const project = yield* TestAccess.project(org, "web");
+            const other = yield* TestAccess.project(org, "other");
+            for (const dir of ["", "/cache"]) yield* host.addDirectory(`${VOLUMES}/.builds${dir}`);
+            for (const each of [project, other]) yield* host.addDirectory(cacheOf(each));
+            removed.current = Effect.asVoid(host.removeTree(cacheOf(project)));
+
+            const clearing = yield* builds.clearCache(admin);
+            yield* settled(clearing);
+            const half = yield* host.entry(cacheOf(other));
+            assert.isDefined(half);
+            const refused = yield* Effect.flip(builds.create(admin, project, source));
+            assert.deepInclude(refused, { _tag: "Conflict", code: "build_busy" });
+
+            const resumed = yield* operationRunner.resumeAll;
+            assert.deepStrictEqual(resumed, [clearing]);
+            const { build } = yield* buildOnce(admin, project);
+            assert.strictEqual(build.state, "succeeded", "the build waited for the clear");
+            assert.strictEqual((yield* settled(clearing)).state, "done");
+            const entry = yield* host.entry(cacheOf(other));
+            assert.isUndefined(entry);
+          }),
+        undefined,
+        undefined,
+        undefined,
+        stopsClearing(removed),
+      );
+    },
   );
 
   it.effect("sweeps what finished builds and deleted projects left, and nothing in use", () =>

@@ -1,6 +1,7 @@
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
+import { OperationAccepted } from "../Backups.ts";
 import { TooManyRequests } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import * as System from "../System.ts";
@@ -103,6 +104,10 @@ export class SystemGroup extends HttpApiGroup.make("system")
     HttpApiEndpoint.put("updateBuildSettings", "/system/builds", {
       payload: System.RevisedBuildSettings,
       success: System.RevisedBuildSettings,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.delete("clearBuildCache", "/system/builds/cache", {
+      success: OperationAccepted.pipe(HttpApiSchema.status(202)),
       error: SharedRefusals,
     }),
     HttpApiEndpoint.get("getStartSettings", "/system/starts", {
