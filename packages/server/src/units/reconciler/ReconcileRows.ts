@@ -443,6 +443,13 @@ export interface Opening {
 
 const millisOf = (nanos: bigint) => Number(nanos / 1_000_000n);
 
+const endStopIntents = (unitId: Ids.UnitId, at: number) =>
+  WriteSql.use((sql) =>
+    sql`UPDATE stop_intent SET ended_at = ${at} WHERE unit_id = ${unitId} AND ended_at IS NULL`.pipe(
+      Effect.asVoid,
+    ),
+  );
+
 /**
  * Opens a run row keyed by `(container, StartedAt)`, closing any other open run as unseen.
  * Idempotent if a row for the same start is already open.
@@ -465,6 +472,8 @@ export const openRun = Effect.fn("ReconcileRows.openRun")(function* (run: Openin
       ${run.ready ? null : run.readyBy})
     ON CONFLICT (container_id, engine_started_at) DO NOTHING
   `;
+  // A stop asked for before this run, whose pass never came, is not for it.
+  yield* endStopIntents(run.unitId, at);
 });
 
 const unitChanged = (unitId: Ids.UnitId, at: number) =>
@@ -514,6 +523,18 @@ export const extendReadiness = Effect.fn("ReconcileRows.extendReadiness")(functi
   return [];
 });
 
+/** Whether `runId` is still the unfinished run of `containerId`. */
+export const isOpenRun = (runId: Ids.RunId, containerId: string | null) =>
+  ReadSql.use((sql) =>
+    Effect.map(
+      sql`
+        SELECT 1 FROM run
+        WHERE id = ${runId} AND container_id = ${containerId} AND exited_at IS NULL
+      `.values,
+      (rows) => rows.length > 0,
+    ),
+  );
+
 const closeRun = (close: Decisions.Closing, span: RunSpan | null) =>
   WriteSql.use((sql) =>
     sql`
@@ -561,13 +582,6 @@ export const recordStopIntent = (
       INSERT INTO stop_intent (unit_id, container_id, reason, recorded_at)
       VALUES (${unitId}, ${intent.containerId}, ${intent.reason}, ${intent.at})
     `.pipe(Effect.asVoid),
-  );
-
-const endStopIntents = (unitId: Ids.UnitId, at: number) =>
-  WriteSql.use((sql) =>
-    sql`UPDATE stop_intent SET ended_at = ${at} WHERE unit_id = ${unitId} AND ended_at IS NULL`.pipe(
-      Effect.asVoid,
-    ),
   );
 
 /**

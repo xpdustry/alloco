@@ -23,6 +23,7 @@ export interface RecordInput {
 
 /** A record as Cloudflare holds it, read by id. */
 export interface LiveRecord {
+  readonly comment: string | null;
   readonly type: string;
   readonly name: string;
   readonly content: string;
@@ -99,6 +100,9 @@ const Envelope = Schema.Struct({
   success: Schema.Boolean,
   errors: Schema.Array(Message),
   result: Schema.optionalKey(Schema.Unknown),
+  result_info: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ total_pages: Schema.optionalKey(Schema.Int) })),
+  ),
 });
 
 const Zones = Schema.Array(
@@ -117,6 +121,7 @@ const Records = Schema.Array(
   }),
 );
 const Live = Schema.Struct({
+  comment: Schema.optionalKey(Schema.NullOr(Schema.String)),
   type: Schema.String,
   name: Schema.String,
   content: Schema.optionalKey(Schema.String),
@@ -150,6 +155,7 @@ const make = Effect.fn("CloudflareDns.make")(function* (options: CloudflareDnsOp
     operation: string,
     request: HttpClientRequest.HttpClientRequest,
     result: Schema.Codec<A, I>,
+    onPages?: (total: number) => void,
   ): Effect.Effect<A, CloudflareDnsError> => {
     const failed = (detail: string, status?: number) =>
       CloudflareDnsError.make({ operation, detail, ...(status === undefined ? {} : { status }) });
@@ -165,6 +171,8 @@ const make = Effect.fn("CloudflareDns.make")(function* (options: CloudflareDnsOp
         const said = envelope.errors.map((error) => `${error.message} (${error.code})`).join("; ");
         return yield* failed(said === "" ? `HTTP ${response.status}` : said, response.status);
       }
+      const pages = envelope.result_info?.total_pages;
+      if (pages !== undefined) onPages?.(pages);
       return yield* decodeResult(envelope.result).pipe(
         Effect.mapError(() => failed("Cloudflare answered with an unexpected result")),
       );
@@ -212,24 +220,32 @@ const make = Effect.fn("CloudflareDns.make")(function* (options: CloudflareDnsOp
   const findZone: Shape["findZone"] = (token, zone) =>
     Effect.map(readZone(token, zone), (found) => found.id);
 
-  const listRecords: Shape["listRecords"] = (token, zoneId, name) =>
-    Effect.map(
-      call(
-        "listRecords",
-        HttpClientRequest.get(recordsUrl(zoneId)).pipe(
-          HttpClientRequest.setUrlParams({ "name.exact": name, per_page: "100" }),
-          HttpClientRequest.bearerToken(token),
-        ),
-        Records,
-      ),
-      (records) =>
-        records.map((record) => ({
-          id: record.id,
-          type: record.type,
-          name: record.name,
-          comment: record.comment ?? null,
-        })),
-    );
+  const listRecords: Shape["listRecords"] = Effect.fn("CloudflareDns.listRecords")(
+    function* (token, zoneId, name) {
+      const found: FoundRecord[] = [];
+      let pages: number | undefined;
+      for (let page = 1; pages === undefined || page <= pages; page++) {
+        const records = yield* call(
+          "listRecords",
+          HttpClientRequest.get(recordsUrl(zoneId)).pipe(
+            HttpClientRequest.setUrlParams({
+              "name.exact": name,
+              per_page: "100",
+              page: String(page),
+            }),
+            HttpClientRequest.bearerToken(token),
+          ),
+          Records,
+          (total) => {
+            pages = total;
+          },
+        );
+        for (const record of records) found.push({ ...record, comment: record.comment ?? null });
+        if (pages === undefined && records.length < 100) break;
+      }
+      return found;
+    },
+  );
 
   const readRecord: Shape["readRecord"] = (token, zoneId, id) =>
     Effect.map(
@@ -241,6 +257,7 @@ const make = Effect.fn("CloudflareDns.make")(function* (options: CloudflareDnsOp
       (record) => ({
         type: record.type,
         name: record.name,
+        comment: record.comment ?? null,
         content: record.content ?? "",
         proxied: record.proxied ?? false,
       }),

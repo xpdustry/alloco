@@ -189,6 +189,11 @@ layer(TestStore.platform, { buildPerTest: true })("uploading while packing", (it
       const done = yield* ran(backups.scheduled(scene.volume.id));
       assert.strictEqual(done.state, "done", done.error ?? "");
       assert.lengthOf(yield* Ref.get(scene.script.packs), 1);
+      assert.strictEqual(
+        yield* Ref.get(scene.script.follows),
+        1,
+        "only the first upload may follow the growing archive",
+      );
       const record = yield* firstRecord(scene);
       const stored = stub.objects.get(`node-a/${yield* keyOf(record.id)}`) ?? "";
       assert.strictEqual(sha256Hex(stored), sha256Hex(ARCHIVE));

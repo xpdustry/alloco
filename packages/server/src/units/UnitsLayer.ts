@@ -7,6 +7,7 @@ import * as NodeProbe from "#system/NodeProbe.ts";
 import * as EnginePhase from "./EnginePhase.ts";
 import * as EngineWatcher from "./EngineWatcher.ts";
 import * as ImageCollector from "./ImageCollector.ts";
+import * as UnitContainers from "./UnitContainers.ts";
 import * as UnitReconciler from "./UnitReconciler.ts";
 
 export interface Options extends NodeProbe.Options, UnitReconciler.Options {
@@ -15,7 +16,8 @@ export interface Options extends NodeProbe.Options, UnitReconciler.Options {
 
 /** Operation steps need the reconciler before the operation runner can be built. */
 export const core = (options: Options = {}) =>
-  UnitReconciler.layer(options).pipe(
+  UnitContainers.layer.pipe(
+    Layer.provideMerge(UnitReconciler.layer(options)),
     Layer.provideMerge(NodeProbe.layer(options)),
     Layer.provideMerge(NodeHealth.layer),
     Layer.provideMerge(ImageCollector.layer({ workerImage: options.workerImage })),
