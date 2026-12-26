@@ -15,6 +15,9 @@ const AuditHistory = Component.lazy("AuditHistory", () =>
 const FilesPanel = Component.lazy("FilesPanel", () =>
   import("../files/FilesPanel.ts").then((module) => module.FilesPanel),
 );
+const ModsPanel = Component.lazy("ModsPanel", () =>
+  import("../mods/ModsPanel.ts").then((module) => module.ModsPanel),
+);
 const UnitDomainsPanel = Component.lazy("UnitDomainsPanel", () =>
   import("../unit-sections/UnitDomainsPanel.ts").then((module) => module.UnitDomainsPanel),
 );
@@ -68,6 +71,7 @@ export const ServerSection = <M>(
     files: () => [
       FilesPanel(h, { key: "files", props: { ...props, projectId, ...files }, fallback }),
     ],
+    mods: () => [ModsPanel(h, { key: "mods", props, fallback })],
     backups: () => [
       VolumeBackupsPanel(h, {
         key: "backups",

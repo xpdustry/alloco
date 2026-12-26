@@ -11,6 +11,7 @@ import * as Places from "#tools/CatalogTools.ts";
 import * as Config from "#tools/ConfigTools.ts";
 import * as Files from "#tools/FileTools.ts";
 import * as History from "#tools/HistoryTools.ts";
+import * as Mods from "#tools/ModTools.ts";
 import * as Operations from "#tools/OperationTools.ts";
 import * as Runtime from "#tools/RuntimeTools.ts";
 import * as System from "#tools/SystemTools.ts";
@@ -28,6 +29,7 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
     ...Config.handlers(api),
     ...Operations.handlers(api),
     ...Backups.handlers(api),
+    ...Mods.handlers(api),
     ...Builds.handlers(api),
     ...History.handlers(api),
     ...Access.handlers(api, origin),

@@ -21,6 +21,7 @@ export const ENOTDIR = 20;
 export const ELOOP = 40;
 export const ENOTEMPTY = 39;
 export const AT_REMOVEDIR = 0x2_00;
+export const RENAME_NOREPLACE = 1;
 
 const O_CLOEXEC = 0o200_0000;
 const DIR_OPEN_FLAGS =
@@ -130,7 +131,14 @@ export interface Libc {
   /** Opens with `O_CREAT | O_EXCL | O_NOFOLLOW`; fails on any existing entry including symlinks. */
   readonly createFileAt: (dirfd: DirFd, name: string, mode: number) => Outcome<number>;
   readonly openFileAt: (dirfd: DirFd, name: string) => Outcome<number>;
-  readonly renameAt: (fromDir: DirFd, from: string, toDir: DirFd, to: string) => Outcome<void>;
+  /** `RENAME_NOREPLACE` in `flags` fails with `EEXIST` if `to` exists. */
+  readonly renameAt: (
+    fromDir: DirFd,
+    from: string,
+    toDir: DirFd,
+    to: string,
+    flags?: number,
+  ) => Outcome<void>;
   /** Hard-links `from` to `to` without following symlinks; returns `EEXIST` if `to` exists. */
   readonly linkAt: (fromDir: DirFd, from: string, toDir: DirFd, to: string) => Outcome<void>;
   /** Removes an empty directory with `AT_REMOVEDIR` or unlinks any other entry with `0`. */
@@ -167,7 +175,7 @@ const SIGNATURES = {
   flock: { args: ["i32", "i32"], returns: "i32" },
   openat: { args: ["i32", "cstring", "i32", "u32"], returns: "i32" },
   mkdirat: { args: ["i32", "cstring", "u32"], returns: "i32" },
-  renameat: { args: ["i32", "cstring", "i32", "cstring"], returns: "i32" },
+  renameat2: { args: ["i32", "cstring", "i32", "cstring", "u32"], returns: "i32" },
   linkat: { args: ["i32", "cstring", "i32", "cstring", "i32"], returns: "i32" },
   unlinkat: { args: ["i32", "cstring", "i32"], returns: "i32" },
   close: { args: ["i32"], returns: "i32" },
@@ -305,10 +313,10 @@ const bind = (): Libc => {
       const fd = libc.openat(dirfd, name, READ_FILE_FLAGS, 0);
       return checked(fd, () => fd);
     },
-    renameAt: (fromDir, from, toDir, to) =>
+    renameAt: (fromDir, from, toDir, to, flags = 0) =>
       from.includes("\0") || to.includes("\0")
         ? INVALID_PATH
-        : checked(libc.renameat(fromDir, from, toDir, to), () => undefined),
+        : checked(libc.renameat2(fromDir, from, toDir, to, flags), () => undefined),
     linkAt: (fromDir, from, toDir, to) =>
       from.includes("\0") || to.includes("\0")
         ? INVALID_PATH

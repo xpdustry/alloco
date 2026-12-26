@@ -28,6 +28,7 @@ import * as GatewayHandlers from "./GatewayHandlers.ts";
 import * as HealthHandlers from "./HealthHandlers.ts";
 import * as HistoryHandlers from "./HistoryHandlers.ts";
 import * as Security from "./HttpSecurity.ts";
+import * as ModsHandlers from "./ModsHandlers.ts";
 import * as OperationsHandlers from "./OperationsHandlers.ts";
 import * as PanelAssets from "./PanelAssets.ts";
 import * as Authentication from "./RequestAuthentication.ts";
@@ -67,6 +68,7 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
       ConsoleHandlers.layer,
       GatewayHandlers.layer,
       FilesHandlers.layer,
+      ModsHandlers.layer,
       BackupsHandlers.layer,
       BuildsHandlers.layer,
       SystemHandlers.layer,

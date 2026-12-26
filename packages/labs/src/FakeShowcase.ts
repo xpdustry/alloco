@@ -21,6 +21,8 @@ import { Projects } from "@alloco/server/catalog/ProjectService.ts";
 import { Units } from "@alloco/server/catalog/UnitService.ts";
 import type * as DnsCheck from "@alloco/server/domains/DnsCheck.ts";
 import { Domains } from "@alloco/server/domains/DomainService.ts";
+import { storedZip } from "@alloco/server/mods/FakeModSources.ts";
+import { Mods } from "@alloco/server/mods/ModsService.ts";
 import { OperationRunner } from "@alloco/server/ops/OperationRunner.ts";
 import { fetchVolume, type VolumeRecord } from "@alloco/server/storage/VolumeRows.ts";
 import { Volumes } from "@alloco/server/storage/VolumeService.ts";
@@ -467,6 +469,13 @@ const MINUTE = 60;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+const pluginJar = (name: string, version: string) =>
+  storedZip({
+    "plugin.json": `{"name":"${name}","displayName":"${name}","version":"${version}","main":"com.xpdustry.${name}.Plugin","minGameVersion":"146"}`,
+  });
+
+const TURRETS = "aurora-labs/frontier-turrets";
+
 /** What a Mindustry server keeps next to its jar; `size` pads a file to look its part. */
 const mindustryFiles = (
   server: string,
@@ -475,13 +484,18 @@ const mindustryFiles = (
   readonly ago: number;
   readonly content?: string;
   readonly size?: number;
+  readonly bytes?: Uint8Array;
 }> => [
-  { path: "server-release.jar", ago: 9 * DAY, size: 412_000 },
+  {
+    path: "server-release.jar",
+    ago: 9 * DAY,
+    bytes: storedZip({ "version.properties": "type=official\nbuild=146\n" }),
+  },
   { path: "config", ago: 2 * MINUTE },
   { path: "config/mods", ago: 3 * DAY },
-  { path: "config/mods/distributor.jar", ago: 3 * DAY, size: 96_000 },
-  { path: "config/mods/imperium.jar", ago: 1 * DAY, size: 188_000 },
-  { path: "config/mods/flex.jar", ago: 6 * DAY, size: 41_000 },
+  { path: "config/mods/distributor.jar", ago: 3 * DAY, bytes: pluginJar("distributor", "4.1.0") },
+  { path: "config/mods/imperium.jar", ago: 1 * DAY, bytes: pluginJar("imperium", "2.3.7") },
+  { path: "config/mods/flex.jar", ago: 6 * DAY, bytes: pluginJar("flex", "1.4.2") },
   { path: "config/maps", ago: 14 * DAY },
   { path: "config/maps/frozen-forest.msav", ago: 14 * DAY, size: 61_000 },
   { path: "config/maps/ancient-caldera.msav", ago: 14 * DAY, size: 83_000 },
@@ -534,12 +548,14 @@ const seedMindustry = Effect.fn("FakeShowcase.seedMindustry")(function* (
   const owner = { uid: hostUid(1000), gid: hostGid(1000) };
   for (const file of mindustryFiles(server)) {
     const path = `${record.allocation.directory}/${file.path}`;
-    if (file.content === undefined && file.size === undefined) yield* host.addDirectory(path);
-    else {
+    if (file.content === undefined && file.size === undefined && file.bytes === undefined) {
+      yield* host.addDirectory(path);
+    } else {
       const bytes =
-        file.content === undefined
+        file.bytes ??
+        (file.content === undefined
           ? new Uint8Array(file.size ?? 0)
-          : new TextEncoder().encode(file.content);
+          : new TextEncoder().encode(file.content));
       yield* host.addFile(path, bytes, owner);
     }
     yield* host.setModifiedAt(path, now - file.ago);
@@ -718,6 +734,7 @@ export const seed = Effect.fn("FakeShowcase.seed")(function* (
   const projects = yield* Projects;
   const unitChanges = yield* UnitChanges;
   const units = yield* Units;
+  const mods = yield* Mods;
   const volumes = yield* Volumes;
   const runner = yield* OperationRunner;
   const backups = yield* Backups;
@@ -787,10 +804,21 @@ export const seed = Effect.fn("FakeShowcase.seed")(function* (
       const change = yield* unitChanges.create(admin, project.id, unitInput(server, ids));
       ids.set(server.name, change.unit.id);
       if (change.operationId !== null) yield* runner.awaitOperation(change.operationId);
+      if (spec.name === "mindustry" && server.workingDir === "/data") {
+        const { revision } = change.unit;
+        const mods = { game: "mindustry", directory: "/data/config/mods" } as const;
+        yield* unitChanges.update(admin, change.unit.id, { revision, mods });
+      }
       yield* claim(change.unit.id, server.domains ?? []);
     }
     for (const volume of (yield* volumes.list(admin, project.id)).value)
       yield* settle(spec, volume);
+    for (const server of spec.name === "mindustry" ? spec.servers : []) {
+      const id = ids.get(server.name);
+      if (server.workingDir === "/data" && id !== undefined) {
+        yield* mods.change(admin, id, { action: "install", repo: TURRETS });
+      }
+    }
     made.set(spec.name, { project: project.id, units: ids });
   });
 

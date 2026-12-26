@@ -60,6 +60,11 @@ export const ConflictCode = Schema.Literals([
   "key_patch_conflict",
   "last_node_admin",
   "managed_file_conflict",
+  "mod_no_release",
+  "mod_no_source",
+  "mod_too_new",
+  "mods_from_recipe",
+  "mods_off",
   "name_taken",
   "node_disk_full",
   "operation_not_recoverable",
@@ -255,10 +260,17 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     title: "Service unavailable",
   },
   {
-    service: Schema.Literals(["gateway", "backup_store", "updater", "node", "engine"]),
+    service: Schema.Literals([
+      "gateway",
+      "backup_store",
+      "updater",
+      "node",
+      "engine",
+      "mod_source",
+    ]),
     detail: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "Reason the service is unavailable, such as a system backup error or an update failure. When `service` is `node`, alloco is completing a restart or update and temporarily rejects mutations; retry after the `Retry-After` delay. When `service` is `engine`, the engine is back and alloco is recording its volumes again; retry in a moment.",
+        "Reason the service is unavailable, such as a system backup error, an update failure, or GitHub refusing a mod download. When `service` is `node`, alloco is completing a restart or update and temporarily rejects mutations; retry after the `Retry-After` delay. When `service` is `engine`, the engine is back and alloco is recording its volumes again; retry in a moment.",
     }),
   },
 ) {}

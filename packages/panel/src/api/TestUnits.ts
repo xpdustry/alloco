@@ -26,6 +26,7 @@ export const unitWith = (rest: Partial<Catalog.Unit> = {}): Catalog.Unit => ({
   setup: null,
   config: null,
   startsAfter: [],
+  mods: null,
   revision: 3,
   createdAt: AT,
   ...rest,

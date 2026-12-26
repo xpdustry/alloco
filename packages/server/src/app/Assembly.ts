@@ -40,6 +40,8 @@ import type * as CaddyContainerOptions from "#domains/CaddyContainer.ts";
 import type { CloudflareDns } from "#domains/CloudflareDns.ts";
 import { Domains } from "#domains/DomainService.ts";
 import * as GatewayPorts from "#domains/GatewayPorts.ts";
+import * as ModSources from "#mods/ModSources.ts";
+import * as Mods from "#mods/ModsService.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TokenExpiry from "#ops/TokenExpiry.ts";
 import * as RecipeSteps from "#recipes/RecipeSteps.ts";
@@ -123,6 +125,8 @@ export const buildDomain = <
   RR,
   WE,
   WR,
+  ME,
+  MR,
 >(
   node: NodeOptions,
   platform: {
@@ -139,6 +143,8 @@ export const buildDomain = <
     readonly releases: Layer.Layer<HttpClient.HttpClient, RE, RR>;
     /** Discord's webhooks, where organisations get their problems. */
     readonly discord: Layer.Layer<Discord, WE, WR>;
+    /** Reaches GitHub, where mods and plugins come from. */
+    readonly modSources: Layer.Layer<HttpClient.HttpClient, ME, MR>;
     /** How readiness checks ask a server on its bridge; the node's own sockets unless given. */
     readonly probe?: UnitProbes.Probe;
   },
@@ -228,7 +234,17 @@ export const buildDomain = <
   );
   const retention = Retention.layer({ volumesDir: node.volumesDir });
   const discord = DiscordDelivery.layer.pipe(Layer.provide(platform.discord));
-  return Layer.mergeAll(scheduler, VolumeWatch.layer, TokenExpiry.layer, retention, discord).pipe(
+  const mods = Mods.layer.pipe(
+    Layer.provide(ModSources.layer.pipe(Layer.provide(platform.modSources))),
+  );
+  return Layer.mergeAll(
+    scheduler,
+    VolumeWatch.layer,
+    TokenExpiry.layer,
+    retention,
+    discord,
+    mods,
+  ).pipe(
     Layer.provideMerge(services),
     // Placed below EngineWatcher and above OperationRunner.
     Layer.provideMerge(Builds.layer),

@@ -71,6 +71,7 @@ export const entryOf = (
   name: string,
   info: FileSystem.File.Info,
   target: string,
+  stamp = "",
 ): Effect.Effect<DirEntry, HostFsError> =>
   Effect.try({
     try: (): DirEntry => ({
@@ -82,6 +83,7 @@ export const entryOf = (
         onSome: (mtime) => Math.floor(mtime.getTime() / 1000),
       }),
       mode: FileMode.fromStat(info.mode),
+      stamp,
     }),
     catch: fsError("list", target),
   });
@@ -121,6 +123,20 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
         () => Effect.succeedNone,
       ),
     );
+
+  // Effect's `File.Info` does not have the change time, and its modification time stops at milliseconds.
+  const stampOf = (target: string) =>
+    Effect.tryPromise({
+      try: () =>
+        NodeFS.promises.lstat(target, { bigint: true }).then(
+          (found) => Option.some(`${found.dev}:${found.ino}:${found.ctimeNs}:${found.size}`),
+          (cause: unknown) => {
+            if (errnoCodeOf(cause) === "ENOENT") return Option.none<string>();
+            throw cause;
+          },
+        ),
+      catch: fsError("stat", target),
+    });
 
   const acquireStoreLock: HostShape["acquireStoreLock"] = Effect.fn("Host.acquireStoreLock")(
     function* (target) {
@@ -497,6 +513,11 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
       ),
     );
 
+  const stampAt: HostShape["stampAt"] = (rootDir, relPath) =>
+    withParent("stat", rootDir, relPath, Option.none<string>(), (fd, name) =>
+      stampOf(`/proc/self/fd/${fd}/${name}`),
+    );
+
   const statPath: HostShape["statPath"] = (rootDir, relPath) =>
     withParent("stat", rootDir, relPath, Option.none<PathInfo>(), (fd, name, target) =>
       lstatAt(rootDir, fd, name, target),
@@ -512,11 +533,18 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     const found = yield* Effect.forEach(
       first.names,
       (name) =>
-        lstatOptional(`/proc/self/fd/${fd}/${name}`).pipe(
-          Effect.mapError(fsError("list", target)),
-          Effect.flatMap((info): Effect.Effect<ReadonlyArray<DirEntry>, HostFsError> =>
-            Option.isSome(info)
-              ? Effect.map(entryOf(name, info.value, target), Arr.of)
+        Effect.all(
+          [
+            lstatOptional(`/proc/self/fd/${fd}/${name}`).pipe(
+              Effect.mapError(fsError("list", target)),
+            ),
+            stampOf(`/proc/self/fd/${fd}/${name}`),
+          ],
+          { concurrency: 1 },
+        ).pipe(
+          Effect.flatMap(([info, stamp]): Effect.Effect<ReadonlyArray<DirEntry>, HostFsError> =>
+            Option.isSome(info) && Option.isSome(stamp)
+              ? Effect.map(entryOf(name, info.value, target, stamp.value), Arr.of)
               : Effect.succeed([]),
           ),
         ),
@@ -609,21 +637,30 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
   const writeStreamToFile: HostShape["writeStreamToFile"] = (rootDir, relPath, content, write) =>
     Effect.flatMap(native.pipe(Effect.mapError(fsError("write", rootDir))), (libc) =>
       withParent("write", rootDir, relPath, noParent, (fd, name, target, rootFd) =>
-        writeInto(libc, rootFd, fd, name, target, write, replaceWith, (file) => {
-          let total = 0;
-          return Bounded.each(content, (chunk) => {
-            total += chunk.length;
-            return total > write.maxBytes
-              ? Effect.fail(
-                  HostFsError.make({
-                    operation: "write",
-                    path: target,
-                    detail: `larger than ${write.maxBytes} bytes`,
-                  }),
-                )
-              : writeAll(target, file, chunk);
-          }).pipe(Effect.map(() => total));
-        }),
+        writeInto(
+          libc,
+          rootFd,
+          fd,
+          name,
+          target,
+          write,
+          write.createOnly === true ? linkNew : replaceWith,
+          (file) => {
+            let total = 0;
+            return Bounded.each(content, (chunk) => {
+              total += chunk.length;
+              return total > write.maxBytes
+                ? Effect.fail(
+                    HostFsError.make({
+                      operation: "write",
+                      path: target,
+                      detail: `larger than ${write.maxBytes} bytes`,
+                    }),
+                  )
+                : writeAll(target, file, chunk);
+            }).pipe(Effect.map(() => total));
+          },
+        ),
       ).pipe(Effect.flatMap(requireParent("write", rootDir, relPath))),
     );
 
@@ -746,6 +783,33 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
           const flags = found.value.type === "directory" ? Native.AT_REMOVEDIR : 0;
           return yield* unlinkIn(libc, fd, name, flags, target);
         }),
+      ),
+    );
+
+  const renameFileAt: HostShape["renameFileAt"] = (rootDir, from, to) =>
+    Effect.flatMap(native.pipe(Effect.mapError(fsError("rename", rootDir))), (libc) =>
+      withParent("rename", rootDir, from, "missing" as const, (fromFd, name, source) =>
+        withParent("rename", rootDir, to, "missing" as const, (toFd, toName, target) =>
+          Effect.gen(function* () {
+            const found = yield* lstatAt(rootDir, fromFd, name, source);
+            if (Option.isNone(found)) return "missing" as const;
+            if (found.value.type !== "file") {
+              return yield* HostFsError.make({
+                operation: "rename",
+                path: source,
+                detail: "not a file",
+              });
+            }
+            const moved = libc.renameAt(fromFd, name, toFd, toName, Native.RENAME_NOREPLACE);
+            if (!moved.ok && moved.errno === Native.EEXIST) {
+              return yield* FileExists.make({ path: target });
+            }
+            if (!moved.ok) return yield* failedCall("rename", target, moved.errno);
+            yield* syncFd("rename", target, toFd);
+            if (fromFd !== toFd) yield* syncFd("rename", source, fromFd);
+            return "renamed" as const;
+          }),
+        ),
       ),
     );
 
@@ -938,6 +1002,8 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     writeFileAt,
     createFileAt,
     writeStreamToFile,
+    renameFileAt,
+    stampAt,
     verifyNoSymlinkPath,
     statPath,
     statRoot,

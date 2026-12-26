@@ -2,6 +2,9 @@
 # survival. An update fetches the latest release again.
 #
 # The server runs its arguments as console commands, comma-separated.
+#
+# Mods and plugins are jar or zip files in /srv/config/mods. Players need the server's content mods,
+# at the same version, to join. Plugins run on the server only.
 slug: mindustry
 name: Mindustry
 icon: mindustry
@@ -25,6 +28,7 @@ readiness: { doneLine: Opened a server on port, timeoutMs: 120000 }
 lifecycle:
   save: { command: save alloco, doneLine: "Saved to " }
   stop: [ exit ]
+mods: { game: mindustry, directory: /srv/config/mods }
 wipe:
   - { volume: srv, path: server.jar }
 install:

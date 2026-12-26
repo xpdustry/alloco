@@ -40,6 +40,9 @@ import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import type * as CaddySync from "#domains/CaddySync.ts";
+import * as FakeModSources from "#mods/FakeModSources.ts";
+import * as ModSources from "#mods/ModSources.ts";
+import * as Mods from "#mods/ModsService.ts";
 import { writeCheckpoint } from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
@@ -116,7 +119,10 @@ const zone = (directory: string, options: Options) => {
     probe: options.readiness ?? UnitProbes.accepting,
   };
   const backupsDir = backupsDirOf(directory);
-  return Layer.mergeAll(
+  const mods = Mods.layer.pipe(
+    Layer.provide(ModSources.layer.pipe(Layer.provide(FakeModSources.client))),
+  );
+  const services = Layer.mergeAll(
     UnitsLayer.top(lifecycle),
     Files.layer({ volumesDir: VOLUMES, workerImage: WORKER }),
     Backups.layer({ workerImage: WORKER, backupsDir, volumesDir: VOLUMES }),
@@ -177,8 +183,10 @@ const zone = (directory: string, options: Options) => {
     Layer.provideMerge(workersOf(options.helpers)),
     Layer.provideMerge(FakeHost.layer),
     Layer.provideMerge(FakeDiscord.layer),
+    Layer.provideMerge(FakeModSources.layer),
     Layer.provideMerge(silent),
   );
+  return mods.pipe(Layer.provideMerge(services));
 };
 
 export interface World {

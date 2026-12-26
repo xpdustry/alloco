@@ -50,6 +50,7 @@ const TABLES = [
   "managed_file",
   "membership",
   "metric_rollup",
+  "mod_source",
   "mount",
   "operation",
   "operation_lock",
@@ -120,6 +121,7 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "run.ready_probe_json": "a readiness check's answer",
   "unit.applied_limits_json": "resource limits",
   "unit.limits_json": "resource limits",
+  "unit.mods_json": "a game and a folder path",
   "volume_allocation.preparation_json": "how a volume was prepared",
 };
 

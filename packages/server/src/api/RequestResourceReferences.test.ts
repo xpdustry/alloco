@@ -501,6 +501,11 @@ const TARGETS: ReadonlyArray<Row> = [
     "volume",
     (_, volumeId) => ({ volumeId }),
   ),
+  on("mods.changeMods", "POST", (a) => `/v1/units/${a.unit}/mods/changes`)(
+    "body.volumeId",
+    "volume",
+    (_, volumeId) => ({ action: "remove", volumeId, path: "x.jar", sha256: "0".repeat(64) }),
+  ),
 ];
 
 const absentLike = (id: string) => `${id.slice(0, id.lastIndexOf("_"))}_${NOWHERE}`;

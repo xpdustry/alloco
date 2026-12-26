@@ -641,6 +641,8 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "volume",
             "volume_allocation",
             "mount",
+            // One row per mod file Alloco installed in a volume, gone with the volume or the mod.
+            "mod_source",
             // What people pinned, gone with the project or server.
             "pin",
             "managed_file",

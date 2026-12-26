@@ -8,6 +8,7 @@ import * as Places from "#tools/CatalogTools.ts";
 import * as Config from "#tools/ConfigTools.ts";
 import * as Files from "#tools/FileTools.ts";
 import * as History from "#tools/HistoryTools.ts";
+import * as Mods from "#tools/ModTools.ts";
 import * as Operations from "#tools/OperationTools.ts";
 import * as Runtime from "#tools/RuntimeTools.ts";
 import * as System from "#tools/SystemTools.ts";
@@ -28,6 +29,7 @@ export const definitions = [
   ...Config.definitions,
   ...Operations.definitions,
   ...Backups.definitions,
+  ...Mods.definitions,
   ...Builds.definitions,
   ...History.definitions,
   ...Access.definitions,

@@ -160,6 +160,9 @@ const TABLE: Readonly<Record<string, Precondition>> = {
     none: "sets the panel hostname, and the DNS integration and origin lock asked; ones left out stay",
   },
   "gateway.reconcileGateway": ACTS,
+  "mods.changeMods": {
+    none: "installs only where nothing is, and every other change names the sha256 it changes, checked as it changes",
+  },
   "files.writeFile": { oneOf: ["header.if-match", "query.createOnly"] },
   "files.makeDirectory": { none: "makes what is missing and never replaces anything" },
   "files.renameFile": { none: "never replaces what its new name already names" },

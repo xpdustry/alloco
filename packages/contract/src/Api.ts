@@ -11,6 +11,7 @@ import { FilesGroup } from "./api/FilesGroup.ts";
 import { GatewayGroup } from "./api/GatewayGroup.ts";
 import { HealthGroup } from "./api/HealthGroup.ts";
 import { HistoryGroup } from "./api/HistoryGroup.ts";
+import { ModsGroup } from "./api/ModsGroup.ts";
 import { OperationsGroup } from "./api/OperationsGroup.ts";
 import { RuntimeGroup } from "./api/RuntimeGroup.ts";
 import { StorageGroup } from "./api/StorageGroup.ts";
@@ -42,6 +43,7 @@ export {
   CatalogGroup,
   ConsoleGroup,
   FilesGroup,
+  ModsGroup,
   GatewayGroup,
   HealthGroup,
   HistoryGroup,
@@ -64,6 +66,7 @@ export class Api extends HttpApi.make("alloco")
   .add(ConsoleGroup)
   .add(GatewayGroup)
   .add(FilesGroup)
+  .add(ModsGroup)
   .add(BackupsGroup)
   .add(BuildsGroup)
   .add(SystemGroup)

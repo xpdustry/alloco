@@ -289,6 +289,24 @@ export const UnitRuntime = Schema.Struct({
 });
 export type UnitRuntime = typeof UnitRuntime.Type;
 
+export const ModGame = Schema.Literals(["mindustry"]).annotate({ identifier: "ModGame" });
+export type ModGame = typeof ModGame.Type;
+
+export const UnitMods = Schema.Struct({
+  game: ModGame,
+  directory: Schema.String.check(
+    Schema.isPattern(/^\/(?:(?!\.\.?(?:\/|$))[^/\0]+(?:\/(?!\.\.?(?:\/|$))[^/\0]+)*)?$/u, {
+      message: "must be an absolute, normalized path",
+    }),
+    Schema.isMaxLength(4096),
+  ),
+}).annotate({
+  identifier: "UnitMods",
+  description:
+    "The mods folder inside one of the server's volumes and the game its mods are for. A recipe server's comes from its recipe.",
+});
+export type UnitMods = typeof UnitMods.Type;
+
 export const Unit = Schema.Struct({
   id: Ids.UnitId,
   projectId: Ids.ProjectId,
@@ -303,6 +321,7 @@ export const Unit = Schema.Struct({
   setup: Schema.NullOr(UnitSetup),
   config: Schema.NullOr(UnitConfig),
   startsAfter: Schema.Array(Ids.UnitId),
+  mods: Schema.NullOr(UnitMods),
   revision: Revision,
   createdAt: Schema.DateTimeUtcFromString,
 }).annotate({
@@ -791,6 +810,12 @@ export const UnitUpdate = Schema.Struct({
   ),
   startsAfter: Ids.UnitId.pipe(Schema.Array, Schema.optionalKey),
   mounts: MountInput.pipe(Schema.Array, Schema.check(Schema.isMaxLength(64)), Schema.optionalKey),
+  mods: Schema.optionalKey(
+    Schema.NullOr(UnitMods).annotate({
+      description:
+        "Turns the mod manager on for a server without a recipe, or off with `null`. A recipe server's mods come from its recipe.",
+    }),
+  ),
 }).annotate({
   identifier: "UnitUpdate",
   description:

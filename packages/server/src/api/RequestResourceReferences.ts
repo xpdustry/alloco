@@ -100,6 +100,7 @@ export const REQUEST_ID_POLICIES = {
   "backups.updateBackupPolicy": { "body.destination.integrationId": POLICY },
   "backups.deleteBackupPolicy": { "query.replacement": POLICY },
   "backups.restoreBackup": { "body.volumeId": "target" },
+  "mods.changeMods": { "body.volumeId": "target" },
   "builds.createBuild": {
     "body.integrationId": BUILD_SOURCE,
     "body.argsFrom": BUILD_ARGS,

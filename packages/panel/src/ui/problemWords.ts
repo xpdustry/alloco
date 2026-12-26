@@ -1,6 +1,7 @@
 import { Access, Bytes, Errors, MissingRights } from "@alloco/contract";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 
 const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   already_exists: "This resource already exists.",
@@ -26,6 +27,11 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   last_node_admin:
     "At least one active person must keep every Node and Access permission on the node. Give someone else Node Admin first.",
   managed_file_conflict: "A managed file already exists at that path.",
+  mod_no_release: "This repository does not have a release with a .jar or .zip file.",
+  mod_no_source: "Alloco does not know where this file came from, so it cannot download it again.",
+  mod_too_new: "This mod needs a newer game build than the server runs.",
+  mods_from_recipe: "This server's recipe decides where its mods go.",
+  mods_off: "This server does not have the mod manager on. Turn it on in Settings.",
   name_taken: "That name is already in use.",
   node_disk_full: "Not enough disk space on the node. Free up space and try again.",
   compression_stopped: "Stopped. Nothing was created.",
@@ -75,6 +81,7 @@ const UNAVAILABLE: Readonly<Record<Errors.Unavailable["service"], string>> = {
   updater: "The update could not go ahead.",
   node: "alloco is finishing a restart or update.",
   engine: "The engine is back, and alloco is recording its volumes again.",
+  mod_source: "GitHub did not give the mod.",
 };
 
 const VALIDATION: Readonly<Record<Errors.ValidationCode, string>> = {
@@ -164,6 +171,7 @@ const decode = Schema.decodeUnknownOption(
     of("validation", { code: Errors.ValidationCode }),
     of("conflict", {
       code: Errors.ConflictCode,
+      detail: Schema.optionalKey(Schema.String),
       capacity: Schema.optionalKey(Schema.Array(Errors.Capacity)),
     }),
     of("busy", {}),
@@ -173,7 +181,10 @@ const decode = Schema.decodeUnknownOption(
     }),
     of("not-found", {}),
     of("unauthenticated", {}),
-    of("unavailable", { service: Errors.Unavailable.fields.service }),
+    of("unavailable", {
+      service: Errors.Unavailable.fields.service,
+      detail: Schema.optionalKey(Schema.String),
+    }),
     of("engine-offline", {}),
     of("payload-too-large", {}),
     of("range-not-satisfiable", {}),
@@ -196,7 +207,12 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
     case "https://alloco.dev/problems/validation":
       return words(VALIDATION[problem.code]);
     case "https://alloco.dev/problems/conflict":
-      return words(CONFLICT[problem.code], (problem.capacity ?? []).map(shortfall));
+      return words(
+        CONFLICT[problem.code],
+        problem.code === "mod_too_new" && problem.detail !== undefined
+          ? [problem.detail]
+          : (problem.capacity ?? []).map(shortfall),
+      );
     case "https://alloco.dev/problems/busy":
       return words("Another operation is in progress. Try again once it finishes.");
     case "https://alloco.dev/problems/forbidden":
@@ -208,7 +224,11 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
     case "https://alloco.dev/problems/unauthenticated":
       return words("Your session has expired. Please sign in again.");
     case "https://alloco.dev/problems/unavailable":
-      return words(UNAVAILABLE[problem.service], ["Try again in a moment."]);
+      return words(UNAVAILABLE[problem.service], [
+        problem.service === "mod_source" && problem.detail !== undefined
+          ? `${Str.capitalize(problem.detail)}.`
+          : "Try again in a moment.",
+      ]);
     case "https://alloco.dev/problems/engine-offline":
       return words("The container engine is offline.", ["alloco will reconnect automatically."]);
     case "https://alloco.dev/problems/payload-too-large":

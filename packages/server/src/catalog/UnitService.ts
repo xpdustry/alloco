@@ -162,6 +162,8 @@ const checkLimits = (limits: Catalog.UnitLimits) =>
 const limitsJson = (limits: Catalog.UnitLimits) =>
   encodeLimits(limits).pipe(Effect.catchTags({ SchemaError: Effect.die }));
 
+const encodeMods = Schema.encodeEffect(Schema.fromJsonString(Catalog.UnitMods));
+
 /** Allocates the lowest unused and unfenced IP in `project.subnet`. */
 const freeAddress = Effect.fn("Units.freeAddress")(function* (project: Catalog.Project) {
   const sql = yield* ReadSql;
@@ -518,7 +520,11 @@ export interface RecordUpdate {
   readonly revision: number;
   readonly limits?: Catalog.UnitLimits | undefined;
   readonly startsAfter?: ReadonlyArray<Ids.UnitId> | undefined;
+  readonly mods?: Catalog.UnitMods | null | undefined;
 }
+
+const sameMods = (a: Catalog.UnitMods | null, b: Catalog.UnitMods | null) =>
+  a?.game === b?.game && a?.directory === b?.directory;
 
 const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
   a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
@@ -532,7 +538,8 @@ export const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.Uni
 const recordChanges = (unit: Catalog.Unit, input: RecordUpdate) =>
   (input.name !== undefined && input.name !== unit.name) ||
   (input.limits !== undefined && !sameLimits(input.limits, unit.limits)) ||
-  (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter));
+  (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter)) ||
+  (input.mods !== undefined && !sameMods(input.mods, unit.mods));
 
 /** The answer to an edit made against a revision of `unit` that is no longer its own. */
 export const staleUnit = (unit: Catalog.Unit, requested: number) =>
@@ -569,9 +576,21 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
     );
     yield* writeDependencies(unit.id, wanted);
   }
+  if (input.mods !== undefined && !sameMods(input.mods, unit.mods) && unit.recipeId !== null) {
+    return yield* Conflict.make({
+      code: "mods_from_recipe",
+      detail: "This server's mods come from its recipe. Change the recipe to change them.",
+    });
+  }
+  const mods = input.mods === undefined ? unit.mods : input.mods;
+  const modsJson =
+    unit.recipeId === null && mods !== null
+      ? yield* encodeMods(mods).pipe(Effect.catchTags({ SchemaError: Effect.die }))
+      : null;
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     UPDATE unit SET name = ${name}, limits_json = ${yield* limitsJson(limits)},
+      mods_json = ${modsJson},
       revision = revision + 1, updated_at = ${now}
     WHERE id = ${unit.id}
   `;

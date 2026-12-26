@@ -68,6 +68,7 @@
       { "name": "builds", "patterns": ["packages/server/src/builds/**"] },
       { "name": "units", "patterns": ["packages/server/src/units/**"] },
       { "name": "system", "patterns": ["packages/server/src/system/**"] },
+      { "name": "mods", "patterns": ["packages/server/src/mods/**"] },
       { "name": "shell", "patterns": ["packages/server/src/shell/**"] },
       { "name": "api", "patterns": ["packages/server/src/api/**"] },
       { "name": "app", "patterns": ["packages/server/src/app/**"] },
@@ -169,6 +170,7 @@
           "backups",
           "builds",
           "system",
+          "mods",
         ],
       },
       {
@@ -191,6 +193,10 @@
         ],
       },
       {
+        "from": "mods",
+        "allow": ["contract", "core", "runtime", "store", "access", "catalog", "storage", "system"],
+      },
+      {
         "from": "api",
         "allow": [
           "contract",
@@ -207,6 +213,7 @@
           "builds",
           "units",
           "system",
+          "mods",
         ],
       },
       {
@@ -230,6 +237,7 @@
           "units",
           "system",
           "api",
+          "mods",
         ],
       },
       {
@@ -255,6 +263,7 @@
           "api",
           "app",
           "scripts",
+          "mods",
         ],
       },
       { "from": "scripts", "allow": ["core", "mcp", "system", "app"] },

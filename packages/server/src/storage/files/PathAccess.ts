@@ -6,6 +6,7 @@
  */
 import { Bytes, FileMode, Ids } from "@alloco/contract";
 import * as Crypto from "@alloco/core/crypto/Crypto.ts";
+import * as Bounded from "@alloco/core/fibers/Bounded.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import { HostFsError, type SymlinkRefused } from "@alloco/runtime/host/HostErrors.ts";
 import type { PathInfo } from "@alloco/runtime/host/HostResults.ts";
@@ -171,6 +172,22 @@ interface ReplacedFile {
   readonly inodes: number;
   readonly existing?: PathInfo;
 }
+
+/** SHA-256 hex of the regular file at `relPath`, streamed from disk; `None` when it is absent or not a file. */
+const digestAt = Effect.fn("Files.digestAt")(function* (
+  host: Host["Service"],
+  directory: string,
+  relPath: string,
+) {
+  const found = yield* host.statPath(directory, relPath);
+  if (Option.isNone(found) || found.value.type !== "file") return Option.none<string>();
+  const hash = Crypto.sha256Stream();
+  return yield* host.streamFile(directory, relPath, { size: found.value.size }).pipe(
+    Bounded.each((chunk) => Effect.sync(() => hash.update(chunk))),
+    Effect.map(() => Option.some(hash.digestHex())),
+    Effect.catchTags({ FileUnreadable: () => Effect.succeedNone }),
+  );
+});
 
 export const replacedFileAt = (host: Host["Service"], directory: string, relPath: string | null) =>
   relPath === null
@@ -371,10 +388,8 @@ export const make = Effect.fn("Files.makePathAccess")(function* (guard: Guard = 
       });
     }
     if (base.ifMatch === ANY_VERSION) return;
-    const current = yield* host
-      .readFile(located.directory, located.relPath, { maxBytes: DEFAULT_READ_BYTES })
-      .pipe(Effect.catchTags({ FileUnreadable: () => Effect.succeedNone }));
-    if (Option.isSome(current) && versionOf(current.value.content) === base.ifMatch) return;
+    const current = yield* digestAt(host, located.directory, located.relPath);
+    if (Option.isSome(current) && `"${current.value}"` === base.ifMatch) return;
     return yield* Conflict.make({
       code: "stale_revision",
       detail: Option.isNone(current)

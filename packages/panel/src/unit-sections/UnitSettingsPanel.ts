@@ -29,7 +29,7 @@ import { RelativeTime } from "../ui/RelativeTime.ts";
 import { sharedServers } from "./serverPicks.ts";
 import { SourceSection } from "./SourceSection.ts";
 import { type KnownServer, StartOrderNames } from "./StartOrderNames.ts";
-import { LimitsDialog, ProcessDialog, StartOrderDialog } from "./unitEditDialogs.ts";
+import { LimitsDialog, ProcessDialog, saveUnit, StartOrderDialog } from "./unitEditDialogs.ts";
 import { QuietValue } from "./unitFormFields.ts";
 import { sectionColumn, UnitSectionRead } from "./UnitSectionRead.ts";
 import { SaveUnit, UnitContextLive, UnitSectionsClient } from "./unitSectionsApi.ts";
@@ -40,6 +40,7 @@ const UnitSettingsMessage = UiSchema.TaggedEnum({
   ClickedEdit: { editing: Editing },
   ClosedEdit: {},
   ClickedRetry: {},
+  ToggledMods: {},
 });
 type UnitSettingsMessage = typeof UnitSettingsMessage.Type;
 type H = Html.H<UnitSettingsMessage>;
@@ -213,6 +214,41 @@ const RuntimeGroup = (h: H, unit: Catalog.Unit) =>
       ]),
     ],
   });
+
+/** A server without a recipe turns the mod manager on here; a recipe server's recipe decides. */
+const ModsSettings = (h: H, unit: Catalog.Unit, gate: Gate) =>
+  Group(h, {
+    id: h.id("mods"),
+    title: "Mods",
+    icon: "package",
+    actions:
+      unit.recipeId !== null
+        ? []
+        : [
+            GatedButton(h, {
+              key: "mods",
+              props: {
+                label: unit.mods === null ? "Turn on" : "Turn off",
+                name: "Mindustry mods",
+                gate,
+              },
+              onEmit: { Pressed: () => UnitSettingsMessage.ToggledMods() },
+            }),
+          ],
+    children: [
+      Row(h, "Mindustry mods", [
+        unit.mods === null
+          ? QuietValue(h, "Off")
+          : h.span.class("font-mono wrap-anywhere").children(unit.mods.directory),
+      ]),
+    ],
+  });
+
+/** Mindustry keeps mods in `config/mods` beside server.jar, which sits at a volume's root. */
+const modsOf = (unit: Catalog.Unit): Catalog.UnitMods | null =>
+  unit.mods !== null
+    ? null
+    : { game: "mindustry", directory: `${unit.config?.mounts[0]?.target ?? "/data"}/config/mods` };
 
 const MountsGroup = (h: H, volumes: string | null, mounts: Catalog.UnitConfig["mounts"]) =>
   Group(h, {
@@ -466,6 +502,16 @@ const UnitSettingsPanelNoDeps = Html.component({
     ClickedEdit: ($, { editing }) => $.evolve({ editing }),
     ClosedEdit: ($) => $.evolve({ editing: null }),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
+    ToggledMods: ($) => {
+      const unit = retainedQueryValue($.queries.unit)?.unit;
+      if (unit === undefined) return $.model;
+      const settled = () => Component.noop;
+      return $.run(
+        saveUnit(unit, { mods: modsOf(unit) }, "save").pipe(
+          Command.match({ onSuccess: settled, onFailure: settled }),
+        ),
+      );
+    },
   },
   view: (h, model) =>
     sectionColumn(h).children(
@@ -512,6 +558,9 @@ const UnitSettingsPanelNoDeps = Html.component({
                   servers: org === undefined || !complete ? null : { ...names, org, home },
                   before,
                 }),
+                unit.recipeId === null && unit.config === null
+                  ? null
+                  : ModsSettings(h, unit, gate("config")),
               ),
             ),
             LimitsDialog(h, {

@@ -193,14 +193,20 @@ const insert = (db: BunSqlite.Database, table: string, given: Given) => {
   ).run(...Object.values(row));
 };
 
+const SINCE_BASELINE: ReadonlyArray<readonly [table: string, given: Given]> = [
+  ["unit_source", { place: "current", image_ref: "nginx:1" }],
+  ["mod_source", { sha256: "0".repeat(64) }],
+];
+
 const seed = (db: BunSqlite.Database) => {
   db.exec("PRAGMA foreign_keys = ON");
   for (const [table, given] of ROWS) insert(db, table, given);
   for (const n of [1, 2]) {
     db.exec(`UPDATE unit SET desired_spec_id = '${ID("spc", n)}' WHERE id = '${ID("unt", n)}'`);
   }
-  const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'unit_source'").get();
-  if (has !== null) insert(db, "unit_source", { place: "current", image_ref: "nginx:1" });
+  const has = db.prepare<unknown, [string]>("SELECT 1 FROM sqlite_schema WHERE name = ?");
+  for (const [table, given] of SINCE_BASELINE)
+    if (has.get(table) !== null) insert(db, table, given);
 };
 
 const rowCounts = (file: string) =>
