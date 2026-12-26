@@ -16,7 +16,7 @@ import { CheckAccess, GetProject, ListVolumes } from "../api/sharedQueries.ts";
 import { followChoice } from "../browser/localChoices.ts";
 import { ConsolePanel, isPinned, pinKey } from "../console/ConsolePanel.ts";
 import { folderAbove, linkOf, searchFor } from "../files/filesPlace.ts";
-import { GoTo, LeavePlace } from "../navigation/Navigation.ts";
+import { GoTo } from "../navigation/Navigation.ts";
 import { paths, RecipeOrigin, ServerTab } from "../navigation/routes.ts";
 import { ask, Asked, ShellDialogs } from "../shell/ShellDialogs.ts";
 import { accentOf } from "../ui/accent.ts";
@@ -47,6 +47,7 @@ import { deployActionOf } from "../unit-sections/unitSourceView.ts";
 import { deleteWords } from "./consequences.ts";
 import { consoleOf } from "./consoleLink.ts";
 import { FreedBudget } from "./FreedBudget.ts";
+import { LeaveServer } from "./LeaveServer.ts";
 import { Maintenance } from "./Maintenance.ts";
 import { Range, RANGES } from "./metrics.ts";
 import { Overview } from "./Overview.ts";
@@ -720,7 +721,9 @@ export const ServerPage = Html.component({
         $.evolve({ asking: null, problem: null })
           .send(ToastProvider, notice("success", `${name} deleted`))
           .run(
-            LeavePlace.make({ id: $.props.unitId, home: upOf($.queries).to }).pipe(Command.asNoop),
+            LeaveServer.make({ unitId: $.props.unitId, home: upOf($.queries).to }).pipe(
+              Command.asNoop,
+            ),
           ),
       FailedEdit: ({ edit, problem }) =>
         $.model.asking === edit

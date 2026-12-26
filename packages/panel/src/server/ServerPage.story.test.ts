@@ -5,8 +5,8 @@ import { Story } from "effect/ui/testing";
 
 import { DeleteUnit, PowerUnit, RenameUnit } from "../api/serverCommands.ts";
 import { unitWith } from "../api/TestUnits.ts";
-import { LeavePlace } from "../navigation/Navigation.ts";
 import type { Problem } from "../ui/problem.ts";
+import { LeaveServer } from "./LeaveServer.ts";
 import { ServerMessage, ServerPage } from "./ServerPage.ts";
 
 const { id, projectId, name, revision } = unitWith();
@@ -37,7 +37,7 @@ describe("ServerPage", () => {
             RenameUnit,
             { success: [{ unit: unitWith(), operationId: null }], error: [unreachable] },
           ],
-          [LeavePlace, {}],
+          [LeaveServer, {}],
           [DeleteUnit, { success: [accepted], error: [unreachable] }],
         ],
         transition: ({ before, message, after }) => {

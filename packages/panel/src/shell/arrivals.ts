@@ -5,6 +5,7 @@ import type { Query } from "effect/ui";
 
 import { ListTokens } from "../account/shared/accountOrgNodeApi.ts";
 import { GetUnit } from "../api/queries.ts";
+import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { GetProject, GetRecipe } from "../api/sharedQueries.ts";
 import type { Route } from "../navigation/routes.ts";
 import { loadScreen } from "./screens.ts";
@@ -12,7 +13,10 @@ import { loadScreen } from "./screens.ts";
 const HOLD = "500 millis";
 
 const settled = <A, E, R>(read: Stream.Stream<AsyncResult.AsyncResult<A, E>, never, R>) =>
-  Stream.filter(read, (result) => !AsyncResult.isInitial(result));
+  Stream.filter(
+    read,
+    (result) => AsyncResult.isFailure(result) || retainedQueryValue(result) !== null,
+  );
 
 /** Reads what the heading of a route's screen says. Every other heading is fixed. */
 const headingOf = (

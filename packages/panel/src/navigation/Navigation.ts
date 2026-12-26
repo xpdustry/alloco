@@ -175,22 +175,6 @@ export class Navigation extends Context.Service<
   static readonly layer = (router: Router) => Layer.effect(Navigation, Navigation.make(router));
 }
 
-/** Leaves the screens of something that has just been deleted, whatever is unsaved there. */
-export class LeavePlace extends Command.Service<LeavePlace>()("panel/LeavePlace", {
-  args: { id: Schema.String, home: Schema.String },
-  success: Schema.Void,
-  error: Schema.Never,
-}) {
-  static readonly layer = LeavePlace.toLayer(
-    Effect.map(
-      Navigation,
-      ({ leave }) =>
-        ({ id, home }) =>
-          leave((location) => location.includes(id), home, { unguarded: true }),
-    ),
-  );
-}
-
 /** Keeps a choice in the address of the screen on show, as a reload or a shared link needs. */
 export class ReplaceView extends Command.Service<ReplaceView>()("panel/ReplaceView", {
   args: { name: Schema.String, value: Schema.NullOr(Schema.String) },
