@@ -5,6 +5,7 @@ import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import type { ImageId, SelfContainer, SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -58,6 +59,11 @@ export const UPDATE_LABEL = "alloco.update";
 export const DATABASE = "alloco.db";
 export const LAUNCH_FILE = "launch.json";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+export const DEFAULT_SETTLE_SECONDS = 15;
+/** Uses the monotonic clock so wall-clock jumps mid-update cannot shift deadlines. */
+export const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) =>
+  Number(nanos / 1_000_000n),
+);
 const PROBE_TIMEOUT = Duration.seconds(5);
 const REMOVE_TRIES = 10;
 
@@ -156,6 +162,7 @@ const ReadyBody = Schema.Struct({
 
 export interface ReadyAnswer extends Schema.Schema.Type<typeof ReadyBody> {
   readonly ready: boolean;
+  readonly readyId?: string | undefined;
 }
 
 export const lacking = (answer: ReadyAnswer) =>
@@ -183,7 +190,11 @@ export const probeReady = Effect.fn("UpdateParts.probeReady")(function* (
       response.status === 200 || response.status === 503
         ? response.pipe(
             HttpClientResponse.schemaBodyJson(ReadyBody),
-            Effect.map((body): ReadyAnswer => ({ ...body, ready: response.status === 200 })),
+            Effect.map((body): ReadyAnswer => ({
+              ...body,
+              ready: response.status === 200,
+              readyId: response.headers["x-alloco-ready"],
+            })),
             Effect.asSome,
           )
         : Effect.succeedNone,
