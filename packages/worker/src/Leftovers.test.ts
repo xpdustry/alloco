@@ -4,6 +4,7 @@
  * acts only on a journal whose MAC proves alloco wrote it for that very staging, never moves a
  * path alloco manages for a server, and never removes a staging that may hold an original.
  */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -12,6 +13,7 @@ import { assert, describe, it, vi } from "@effect/vitest";
 
 import { compress } from "./Compress.ts";
 import { extract } from "./Extract.ts";
+import { remove } from "./FileMutations.ts";
 import { sweep } from "./Leftovers.ts";
 import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
 import * as MergeJournal from "./MergeJournal.ts";
@@ -20,6 +22,7 @@ import { put, scratch, tarOf, TEST_KEY, TEST_SWEEP, tree } from "./TestTrees.ts"
 
 const STAGING = ".alloco-extract-op";
 const SECRET = "db-password=top-secret";
+const UNPRIVILEGED = { tags: ["unprivileged"] };
 
 const inodeOf = (path: string) => {
   const stat = NodeFS.lstatSync(path, { bigint: true });
@@ -171,6 +174,63 @@ describe("Recovery of a merge journal", () => {
       "alloco-unrestored-op": "a server's own file",
       [`${kept[0]}/f`]: "old f",
     });
+  });
+
+  const failure = (code: string, errno: number) =>
+    Object.assign(new Error(`${code}: read`), { code, errno, syscall: "read" });
+
+  it.each([
+    ["EIO", -5],
+    ["EMFILE", -24],
+    ["ENOMEM", -12],
+  ])(
+    "deletes nothing while the journal cannot be read (%s), then undoes the merge",
+    (code, errno) => {
+      const root = swapped();
+      const before = tree(root);
+      const read = vi.spyOn(MergeJournal.durable, "read").mockImplementation(() => {
+        throw failure(code, errno);
+      });
+      try {
+        assert.throws(
+          () => inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP)),
+          `${STAGING}.journal cannot be read`,
+        );
+      } finally {
+        read.mockRestore();
+      }
+      assert.deepStrictEqual(tree(root), before);
+      inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP));
+      assert.deepStrictEqual(tree(root), { out: "/", "out/f": "old f" });
+    },
+  );
+
+  it("undoes the merge from a journal whose mode was changed (unprivileged)", UNPRIVILEGED, () => {
+    const root = swapped();
+    put(root, "gone", "gone");
+    NodeFS.chmodSync(NodePath.join(root, `${STAGING}.journal`), 0o000);
+    remove({ volume: root, path: "gone", exclude: [] }, TEST_KEY);
+    assert.deepStrictEqual(tree(root), { out: "/", "out/f": "old f" });
+  });
+
+  it("deletes nothing for a journal of alloco's own that it cannot parse", () => {
+    const root = naming(() => signed(TEST_KEY, STAGING, { version: 2 }));
+    put(root, `${STAGING}/f`, "old f");
+    const before = tree(root);
+    assert.throws(() => inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP)), "cannot be read");
+    assert.deepStrictEqual(tree(root), before);
+  });
+
+  it.each([
+    ["a folder", (path: string) => NodeFS.mkdirSync(path)],
+    ["a symlink", (path: string) => NodeFS.symlinkSync("/etc/passwd", path)],
+    ["a FIFO", (path: string) => NodeChildProcess.execFileSync("mkfifo", [path])],
+  ])("sweeps %s in a journal's place: alloco writes only files", (_, make) => {
+    const root = NodePath.join(scratch(), "v");
+    put(root, "kept", "kept");
+    make(NodePath.join(root, `${STAGING}.journal`));
+    inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP));
+    assert.deepStrictEqual(tree(root), { kept: "kept" });
   });
 
   it("makes the journal durable, then its name, before anything moves", () => {

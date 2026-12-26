@@ -12,8 +12,8 @@ import * as Schema from "effect/Schema";
 
 import { NEW_FILE } from "./FileModeBits.ts";
 import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
-import { at, join, type Root } from "./SafeDirectoryTree.ts";
-import { errnoCode, reasonOf } from "./WorkerRefusals.ts";
+import { at, join, openRegular, type Root } from "./SafeDirectoryTree.ts";
+import { errnoCode, isMissing, reasonOf } from "./WorkerRefusals.ts";
 
 const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFS.constants;
 
@@ -96,7 +96,10 @@ export const end = (root: Root, staging: string) => {
   syncRoot(root);
 };
 
-export const durable = { sync: (fd: number) => NodeFS.fsyncSync(fd) };
+export const durable = {
+  sync: (fd: number) => NodeFS.fsyncSync(fd),
+  read: (fd: number) => NodeFS.readFileSync(fd, "utf8"),
+};
 
 const syncRoot = (root: Root) => {
   const fd = NodeFS.openSync(`/proc/self/fd/${root.fd}`, NodeFS.constants.O_RDONLY);
@@ -107,25 +110,38 @@ const syncRoot = (root: Root) => {
   }
 };
 
+const unreadable = (name: string, cause: unknown) =>
+  new Error(
+    `${name} cannot be read: ${reasonOf(cause)}. It records how to undo an interrupted extraction. Nothing was deleted. Try again`,
+    { cause },
+  );
+
+/** The journal alloco wrote for `staging`, or `undefined` if none is there or its MAC is wrong. */
 const read = (root: Root, staging: string, key: Buffer): Journal | undefined => {
-  let text: string;
-  try {
-    const fd = NodeFS.openSync(at(root.fd, journalOf(staging)), O_NOFOLLOW);
-    try {
-      text = NodeFS.readFileSync(fd, "utf8");
-    } finally {
-      NodeFS.closeSync(fd);
-    }
-  } catch {
-    // Unreadable: a journal is renamed into place only once whole, so nothing moved under it.
-    return undefined;
-  }
+  const name = journalOf(staging);
+  const text = textOf(root, name);
+  if (text === undefined) return undefined;
   const mac = Buffer.from(text.slice(0, MAC_HEX), "hex");
   const json = text.slice(MAC_HEX + 1);
   const expected = macOf(key, staging, json);
   if (text[MAC_HEX] !== "\n" || mac.length !== expected.length) return undefined;
   if (!NodeCrypto.timingSafeEqual(mac, expected)) return undefined;
-  return Result.getOrUndefined(decodeJournal(json));
+  return Result.getOrThrowWith(decodeJournal(json), (error) => unreadable(name, error));
+};
+
+const textOf = (root: Root, name: string): string | undefined => {
+  try {
+    const fd = openRegular(root, name);
+    if (fd === undefined) return undefined;
+    try {
+      return durable.read(fd);
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+    throw unreadable(name, error);
+  }
 };
 
 export const takesKept = (path: string, keep: ReadonlyArray<string>) =>
@@ -174,7 +190,10 @@ export const keepAside = (staging: string, keptAs: string, rename: Rename): stri
   }
 };
 
-/** Rolls back an interrupted merge for `staging` if its journal MAC verifies, keeping `staging` aside if rollback is incomplete. */
+/**
+ * Rolls back an interrupted merge for `staging` if its journal MAC verifies, keeping `staging` aside
+ * if rollback is incomplete. Throws, changing nothing, if the journal cannot be read.
+ */
 export const recover = (
   root: Root,
   staging: string,
