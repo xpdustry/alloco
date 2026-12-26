@@ -14,19 +14,31 @@ export const portOf = (value: string) => {
 
 const blank = (typed: string) => Str.isEmpty(typed.trim());
 
-export const typedRange = (from: string, to: string): PortSpan | null => {
-  const fromPort = portOf(from);
-  const toPort = blank(to) ? fromPort : portOf(to);
-  return fromPort === null || toPort === null || fromPort > toPort ? null : { fromPort, toPort };
+export const STEPS: ReadonlyArray<number> = [1, 10, 100];
+
+export const countOf = (value: string) => {
+  const count = Number(value);
+  return Str.isNonEmpty(value.trim()) && Number.isInteger(count) && count >= 1 ? count : null;
 };
 
-export const rangeProblem = (from: string, to: string): string | null => {
-  if ([from, to].some((typed) => !blank(typed) && portOf(typed) === null)) {
-    return `Ports must be between 1 and ${MAX_PORT}.`;
-  }
-  if (blank(from)) return blank(to) ? null : "Enter a start port.";
-  return typedRange(from, to) === null
-    ? "End port must be greater than or equal to start port."
+export const sizedSpan = (start: string, size: string): PortSpan | null => {
+  const fromPort = portOf(start);
+  const count = countOf(size);
+  if (fromPort === null || count === null || fromPort + count - 1 > MAX_PORT) return null;
+  return { fromPort, toPort: fromPort + count - 1 };
+};
+
+export const roomToMax = (fromPort: number) => MAX_PORT - fromPort + 1;
+
+export const sizeProblem = (start: string, size: string): string | null => {
+  if (blank(start)) return "Enter a start port.";
+  const fromPort = portOf(start);
+  if (fromPort === null) return `Start port must be between 1 and ${MAX_PORT}.`;
+  if (blank(size)) return "Enter how many ports.";
+  const count = countOf(size);
+  if (count === null) return "Enter a whole number of ports, 1 or more.";
+  return fromPort + count - 1 > MAX_PORT
+    ? `That ends at ${fromPort + count - 1}, past ${MAX_PORT}. From ${fromPort}, ${roomToMax(fromPort)} ports fit.`
     : null;
 };
 

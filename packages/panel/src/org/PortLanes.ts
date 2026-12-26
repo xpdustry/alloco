@@ -2,29 +2,29 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { Mount } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { Input } from "effect/ui/kit";
 
 import { Button, PlainButton } from "../ui/Button.ts";
-import { cn } from "../ui/cn.ts";
 import { plural } from "../ui/format.ts";
 import { Icon } from "../ui/Icons.ts";
 import { RemoveButton } from "../ui/RemoveButton.ts";
-import { INPUT } from "../ui/TextField.ts";
 import {
   freeBlock,
   type Lane,
   laneOf,
   laneProblem,
+  laneRoom,
   type Neighbour,
   NEW_RANGE_SIZE,
   nextKey,
   POOL_START,
   putBack,
+  shrinkBlock,
   spanOf,
   splitLane,
   strandedBy,
 } from "./portLayout.ts";
-import { MAX_PORT, type PortSpan, rangeLabel, sizeOf, usedIn } from "./portRanges.ts";
+import { type PortSpan, rangeLabel, sizeOf, usedIn } from "./portRanges.ts";
+import { PortBox, SizeSteps } from "./PortSize.ts";
 
 const FocusFirstInput = Mount.makeStream("FocusFirstInput", {}, (row: HTMLElement) =>
   Stream.fromEffect(
@@ -36,50 +36,27 @@ const FocusFirstInput = Mount.makeStream("FocusFirstInput", {}, (row: HTMLElemen
   ).pipe(Stream.drain),
 );
 
-const ErrorWithFix = <M>(
-  h: Html.H<M>,
-  message: string,
-  fix: { readonly label: string; readonly onPress: M } | null,
-) =>
+interface Fix<M> {
+  readonly label: string;
+  readonly onPress: M;
+}
+
+const ErrorWithFix = <M>(h: Html.H<M>, message: string, fixes: ReadonlyArray<Fix<M>>) =>
   h.p
-    .class("flex flex-wrap items-center gap-x-2 text-xs text-destructive")
+    .class("flex flex-wrap items-center gap-x-3 text-xs text-destructive")
     .attr("role", "alert")
     .children(
       message,
-      fix === null
-        ? null
-        : PlainButton(h)
-            .class(
-              "touch-target relative rounded-sm font-medium text-foreground underline underline-offset-4 focus-ring pointer-coarse:min-h-11",
-            )
-            .on("click", fix.onPress)
-            .children(fix.label),
+      fixes.map((fix) =>
+        PlainButton(h)
+          .key(fix.label)
+          .class(
+            "touch-target relative rounded-sm font-medium text-foreground underline underline-offset-4 focus-ring pointer-coarse:min-h-11",
+          )
+          .on("click", fix.onPress)
+          .children(fix.label),
+      ),
     );
-
-const PortBox = <M>(
-  h: Html.H<M>,
-  options: {
-    readonly label: string;
-    readonly value: string;
-    readonly placeholder?: string;
-    readonly invalid: boolean;
-    readonly disabled: boolean;
-    readonly onUpdate: (value: string) => M;
-  },
-) =>
-  Input(h, {
-    element: h.input.class(cn(INPUT, "w-24 font-mono tabular-nums")).attrs({
-      type: "text",
-      inputmode: "numeric",
-      autocomplete: "off",
-      maxlength: `${MAX_PORT}`.length.toString(),
-      placeholder: options.placeholder,
-      "aria-label": options.label,
-      "aria-invalid": options.invalid ? "true" : undefined,
-    }),
-    props: { disabled: options.disabled, value: options.value },
-    onUpdate: ({ value }) => options.onUpdate(value),
-  });
 
 const inUseText = (ports: ReadonlyArray<number>) => {
   if (ports.length === 1) return `Port ${ports[0]} is still in use.`;
@@ -119,17 +96,23 @@ export const PortLanes = <M>(
       lanes.flatMap((lane) => (lane.key === key ? next : [lane])),
       null,
     );
-  const append = (from: string, to: string) => onLanes([...lanes, { key: fresh, from, to }], fresh);
+  const append = (span: PortSpan | null) =>
+    onLanes(
+      [...lanes, span === null ? { key: fresh, start: "", size: "1" } : laneOf(span, fresh)],
+      fresh,
+    );
   const stillInUse = ({ ports, was }: (typeof stranded)[number]) =>
     ErrorWithFix(
       h,
       inUseText(ports),
       was === null
-        ? null
-        : {
-            label: `Restore ${rangeLabel(was)}`,
-            onPress: onLanes(putBack(lanes, original, ports), null),
-          },
+        ? []
+        : [
+            {
+              label: `Restore ${rangeLabel(was)}`,
+              onPress: onLanes(putBack(lanes, original, ports), null),
+            },
+          ],
     );
   const removedBefore = (index: number) =>
     removed
@@ -158,37 +141,56 @@ export const PortLanes = <M>(
     const named = span === null ? `range ${index + 1}` : rangeLabel(span);
     const inUse = span === null ? 0 : usedIn(span, used);
     const row = h.li
-      .key(`lane:${lane.key}`)
+      .key(`range:${lane.key}`)
       .class("flex flex-col gap-1.5 px-4 py-2.5")
+      .attr("data-range-key", `${lane.key}`)
       .children(
-        h.div.class("flex flex-wrap items-center gap-x-3 gap-y-1.5").children(
+        h.div.class("flex flex-wrap items-center gap-x-3 gap-y-2 phone:gap-x-2").children(
           h.span.class("size-2 shrink-0 rounded-full bg-addr-port").attr("aria-hidden", "true"),
           h.span.class("flex items-center gap-1.5 text-xs text-muted-foreground").children(
             PortBox(h, {
               label: `Start port of ${named}`,
-              value: lane.from,
+              value: lane.start,
               invalid,
               disabled,
-              onUpdate: (from) => replace(lane.key, [{ ...lane, from }]),
+              className: "phone:w-20",
+              onUpdate: (start) => replace(lane.key, [{ ...lane, start }]),
             }),
-            "to",
+            h.span.class("phone:hidden").attr("aria-hidden", "true").children("+"),
             PortBox(h, {
-              label: `End port of ${named}`,
-              value: lane.to,
-              placeholder: lane.from.trim(),
+              label: `Number of ports in ${named}`,
+              value: lane.size,
               invalid,
               disabled,
-              onUpdate: (to) => replace(lane.key, [{ ...lane, to }]),
+              className: "w-18 phone:w-14",
+              onUpdate: (size) => replace(lane.key, [{ ...lane, size }]),
             }),
+            lane.size.trim() === "1" ? "port" : "ports",
           ),
-          span === null
-            ? null
-            : h.span
-                .class("text-xs text-muted-foreground tabular-nums")
+          h.span
+            .class("flex flex-wrap items-center gap-x-3 gap-y-2 phone:order-last phone:basis-full")
+            .children(
+              SizeSteps(h, {
+                key: `range:${lane.key}`,
+                what: named,
+                size: lane.size,
+                room: laneRoom(lanes, index, neighbours),
+                shrink: span === null ? null : shrinkBlock(span, used),
+                disabled,
+                onSize: (size) => replace(lane.key, [{ ...lane, size }]),
+              }),
+              h.span
+                .class("flex min-w-0 items-baseline gap-2 text-xs tabular-nums")
+                .attr("aria-live", "polite")
                 .children(
-                  `${sizeOf(span).toLocaleString("en-GB")} ${sizeOf(span) === 1 ? "port" : "ports"}`,
-                  inUse > 0 ? h.span.class("text-foreground").children(`, ${inUse} used`) : null,
+                  h.span
+                    .class("font-mono text-sm text-foreground")
+                    .children(span === null ? "–" : rangeLabel(span)),
+                  inUse > 0
+                    ? h.span.class("text-muted-foreground").children(`${inUse} used`)
+                    : null,
                 ),
+            ),
           h.span.class("ml-auto flex items-center gap-1").children(
             Button(h, {
               variant: "ghost",
@@ -200,7 +202,7 @@ export const PortLanes = <M>(
               children: ["Split"],
             }),
             RemoveButton(h, {
-              key: `lane:${lane.key}`,
+              key: `range:${lane.key}`,
               label: `Remove ${named}`,
               disabled,
               onPress: replace(lane.key, []),
@@ -214,12 +216,10 @@ export const PortLanes = <M>(
           : ErrorWithFix(
               h,
               problem.message,
-              problem.fix === null
-                ? null
-                : {
-                    label: `Use ${rangeLabel(problem.fix)}`,
-                    onPress: replace(lane.key, [laneOf(problem.fix, lane.key)]),
-                  },
+              problem.fixes.map((fix) => ({
+                label: fix.label,
+                onPress: replace(lane.key, [laneOf(fix.span, lane.key)]),
+              })),
             ),
       );
     return added === lane.key ? row.onMount(FocusFirstInput()) : row;
@@ -243,7 +243,7 @@ export const PortLanes = <M>(
         variant: "ghost",
         size: "sm",
         disabled,
-        onPress: append(single === null ? "" : `${single.fromPort}`, ""),
+        onPress: append(single),
         children: [Icon(h, "plus"), "Add single port"],
       }),
       Button(h, {
@@ -251,7 +251,7 @@ export const PortLanes = <M>(
         size: "sm",
         className: "text-muted-foreground",
         disabled: disabled || room === null,
-        onPress: append(`${room?.fromPort ?? ""}`, `${room?.toPort ?? ""}`),
+        onPress: append(room),
         children: [Icon(h, "plus"), "Add range"],
       }),
     ),

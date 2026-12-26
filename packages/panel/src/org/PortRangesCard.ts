@@ -35,7 +35,7 @@ import {
 import { HATCH, PortMap } from "./PortMap.ts";
 import { rangeLabel, rangesOf, rangeWords, sizeOf, usedIn } from "./portRanges.ts";
 
-const LaneModel = Schema.Struct({ key: Schema.Int, from: Schema.String, to: Schema.String });
+const LaneModel = Schema.Struct({ key: Schema.Int, start: Schema.String, size: Schema.String });
 
 const PortRangesMessage = UiSchema.TaggedEnum({
   ClickedAdd: {},
@@ -355,85 +355,93 @@ export const PortRangesCard = Html.component({
                   .children("Usage counts shown are minimum values until all servers load."),
               )
             : null,
-          editing === null
-            ? ranges.length === 0
-              ? EmptyState(h, {
-                  icon: "globe",
-                  title: "No public port ranges",
-                  description: "Servers can still serve HTTP traffic through configured domains.",
-                })
-              : h.ul
-                  .class("divide-y divide-border/60 border-t py-1")
-                  .attr("aria-label", "Port ranges")
-                  .children(
-                    ranges.map((range) => {
-                      const size = sizeOf(range);
-                      const inUse = usedIn(range, used);
-                      return h.li
-                        .key(range.id)
-                        .class(
-                          "grid grid-cols-range-phone items-center gap-x-2 px-4 py-2 text-xs sm:grid-cols-range sm:gap-x-4 sm:text-sm",
-                        )
-                        .children(
-                          h.span
-                            .class("flex items-center gap-2 font-mono")
-                            .children(
-                              h.span
-                                .class("size-2 shrink-0 rounded-full bg-addr-port")
-                                .attr("aria-hidden", "true"),
-                              rangeLabel(range),
-                            ),
-                          h.span
+          h.div
+            .class("flex flex-col")
+            .attrs({ "data-slot": "port-ranges", "data-editing": `${editing !== null}` })
+            .children(
+              editing === null
+                ? ranges.length === 0
+                  ? EmptyState(h, {
+                      icon: "globe",
+                      title: "No public port ranges",
+                      description:
+                        "Servers can still serve HTTP traffic through configured domains.",
+                    })
+                  : h.ul
+                      .class("divide-y divide-border/60 border-t py-1")
+                      .attr("aria-label", "Port ranges")
+                      .children(
+                        ranges.map((range, index) => {
+                          const size = sizeOf(range);
+                          const inUse = usedIn(range, used);
+                          return h.li
+                            .key(`range:${index}`)
+                            .attr("data-range-key", `${index}`)
                             .class(
-                              "relative hidden h-1.5 overflow-hidden rounded-full bg-muted/40 sm:block",
-                            )
-                            .style(HATCH)
-                            .attr("aria-hidden", "true")
-                            .children(
-                              h.span
-                                .class("absolute inset-y-0 left-0 rounded-full bg-addr-port")
-                                .style({ width: `${(inUse / size) * 100}%` }),
-                            ),
-                          h.span
-                            .class(
-                              "text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+                              "grid grid-cols-range-phone items-center gap-x-2 px-4 py-2 text-xs sm:grid-cols-range sm:gap-x-4 sm:text-sm",
                             )
                             .children(
                               h.span
-                                .class("text-foreground")
-                                .children(`${complete ? "" : "≥ "}${inUse}`),
-                              ` of ${size} used`,
-                            ),
-                          h.span.class("justify-self-end").children(
-                            RemoveButton(h, {
-                              key: `release:${range.id}`,
-                              label: `Release ${rangeWords(range)}`,
-                              gate: release,
-                              onPress: Message.ClickedRelease({ range }),
-                            }),
-                          ),
-                        );
-                    }),
-                  )
-            : UnsavedForm(h, {
-                name: NAME,
-                frozen: saving,
-                moved,
-                problem,
-                onSubmit: Message.Submitted(),
-                onRestart: Message.Ordered({ order: "discard" }),
-                children: [
-                  PortLanes(h, {
-                    lanes: editing.lanes,
-                    original,
-                    neighbours,
-                    used,
-                    disabled: false,
-                    added: editing.added,
-                    onLanes: (changed, added) => Message.ChangedLanes({ lanes: changed, added }),
+                                .class("flex items-center gap-2 font-mono")
+                                .children(
+                                  h.span
+                                    .class("size-2 shrink-0 rounded-full bg-addr-port")
+                                    .attr("aria-hidden", "true"),
+                                  rangeLabel(range),
+                                ),
+                              h.span
+                                .class(
+                                  "relative hidden h-1.5 overflow-hidden rounded-full bg-muted/40 sm:block",
+                                )
+                                .style(HATCH)
+                                .attr("aria-hidden", "true")
+                                .children(
+                                  h.span
+                                    .class("absolute inset-y-0 left-0 rounded-full bg-addr-port")
+                                    .style({ width: `${(inUse / size) * 100}%` }),
+                                ),
+                              h.span
+                                .class(
+                                  "text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+                                )
+                                .children(
+                                  h.span
+                                    .class("text-foreground")
+                                    .children(`${complete ? "" : "≥ "}${inUse}`),
+                                  ` of ${size} used`,
+                                ),
+                              h.span.class("justify-self-end").children(
+                                RemoveButton(h, {
+                                  key: `release:${range.id}`,
+                                  label: `Release ${rangeWords(range)}`,
+                                  gate: release,
+                                  onPress: Message.ClickedRelease({ range }),
+                                }),
+                              ),
+                            );
+                        }),
+                      )
+                : UnsavedForm(h, {
+                    name: NAME,
+                    frozen: saving,
+                    moved,
+                    problem,
+                    onSubmit: Message.Submitted(),
+                    onRestart: Message.Ordered({ order: "discard" }),
+                    children: [
+                      PortLanes(h, {
+                        lanes: editing.lanes,
+                        original,
+                        neighbours,
+                        used,
+                        disabled: false,
+                        added: editing.added,
+                        onLanes: (changed, added) =>
+                          Message.ChangedLanes({ lanes: changed, added }),
+                      }),
+                    ],
                   }),
-                ],
-              }),
+            ),
         ],
       }),
       adding
