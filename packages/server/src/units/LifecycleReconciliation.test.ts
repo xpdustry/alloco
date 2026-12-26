@@ -324,6 +324,62 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
+  it.effect("gives up on a volume whose inspection hangs, and stops at an offline engine", () =>
+    onNode(function* (scene) {
+      const hung = yield* volume(scene, "hung");
+      const fine = yield* volume(scene, "fine");
+      const engine = yield* Engine;
+      const host = yield* Host;
+      const readDb = yield* ReadDb;
+      const engineVolume = ({ id }: { readonly id: string }) => objectName(engine.installation, id);
+      yield* Effect.forEach([hung, fine], (each) => engine.removeVolume(engineVolume(each)), {
+        concurrency: 1,
+        discard: true,
+      });
+      const stalled: EngineShape = {
+        ...engine,
+        inspectVolume: (name) =>
+          name === engineVolume(hung) ? Effect.never : engine.inspectVolume(name),
+      };
+      const adopting = yield* Effect.forkChild(LostVolumes.adopt(stalled, host, readDb));
+      yield* TestClock.adjust("2 minutes");
+      yield* Fiber.join(adopting);
+      const lost = yield* LostVolumes.findLost(engine, readDb);
+      assert.deepStrictEqual(
+        Arr.map(lost, ({ id }) => id),
+        [hung.id],
+      );
+      yield* engine.removeVolume(engineVolume(fine));
+      yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
+      const offline = yield* Effect.flip(LostVolumes.adopt(engine, host, readDb));
+      assert.strictEqual(offline._tag, "EngineOffline");
+    }),
+  );
+
+  it.effect("stays offline when its recovery fails, then recovers on the next tick", () =>
+    onNode(function* (scene) {
+      const lost = yield* volume(scene, "lost");
+      const engine = yield* Engine;
+      const readDb = yield* ReadDb;
+      const watcher = yield* EngineWatcher;
+      const recovered = Effect.map(
+        scene.logged,
+        (events) => events.filter((event) => event === "engine.recovered").length,
+      );
+      yield* engine.removeVolume(objectName(engine.installation, lost.id));
+      yield* (yield* EnginePhase).tell("lost");
+      yield* (yield* FakeEngineControl).failNext("inspect volume", 1, "offline");
+      yield* watcher.onEngineBack;
+      yield* expectValue(watcher.status, "offline");
+      yield* expectValue(recovered, 0);
+      yield* watcher.start;
+      yield* TestClock.adjust("5 seconds");
+      yield* check(watcher.status, (status) => assert.strictEqual(status, "ready"));
+      yield* expectValue(LostVolumes.findLost(engine, readDb), []);
+      yield* expectValue(recovered, 1);
+    }),
+  );
+
   it.effect("tells a missing AppArmor from one whose profiles cannot be loaded", () =>
     onNode(function* () {
       const host = yield* Host;

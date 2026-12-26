@@ -12,10 +12,12 @@ import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -125,16 +127,25 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     return answers;
   });
 
-  // The phase leaves `recovering` however adoption ends: a volume it could not record stays lost.
+  // Only a finished adoption makes the engine ready. Otherwise it is offline, and the tick retries.
   const recover = Effect.gen(function* () {
     const began = yield* monoMillis;
-    yield* step("volumes", LostVolumes.adopt(engine, host, readDb)).pipe(
-      Effect.ensuring(
-        Effect.flatMap(phase.tell("recovered"), (now) =>
-          Effect.flatMap(monoMillis, (ended) =>
-            logger.emit("engine.recovered", { phase: now, durationMs: ended - began }),
-          ),
-        ),
+    yield* LostVolumes.adopt(engine, host, readDb).pipe(
+      Effect.onExit((exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.gen(function* () {
+              const before = yield* phase.current;
+              const now = yield* phase.tell("recovered");
+              if (before === now) return;
+              const ended = yield* monoMillis;
+              yield* logger.emit("engine.recovered", { durationMs: ended - began });
+            })
+          : phase.tell("lost"),
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("engine.recovery.failed", cause),
       ),
     );
   });
@@ -167,6 +178,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     if (full) {
       yield* Ref.update(passes, (n) => n + 1);
       yield* recover;
+      if ((yield* phase.current) !== "ready") return;
     }
     yield* step("boot", full ? reconciler.engineBack : reconciler.boot);
     const monoNow = yield* monoMillis;
@@ -180,7 +192,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
     }
     if (full) {
       yield* reconciler.reconcileAll;
-      if ((yield* phase.current) === "ready") yield* step("operations", operationRunner.resumeAll);
+      yield* step("operations", operationRunner.resumeAll);
     } else {
       yield* reconciler.sweep;
     }

@@ -7,6 +7,7 @@ import { inodeCapOf } from "@alloco/runtime/host/ProjectQuota.ts";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -33,6 +34,9 @@ const RecordedRow = Schema.Struct({
 type Recorded = typeof RecordedRow.Type;
 
 const NAMED = 10;
+
+/** Longer than a walk of the volume's files may take. */
+const ADOPTION_TIMEOUT = Duration.minutes(2);
 
 const recordedVolumes = ReadSql.use((sql) =>
   sql`
@@ -157,8 +161,8 @@ const explain = (escape: Escape, projectId: number, directory: string) =>
  * Records the volumes the engine does not know, from their directories. A database restored on a
  * new host has their files but none of the engine's records. The engine refuses a missing
  * directory, so a volume whose files are gone stays lost, and so does one whose files escape its
- * hard cap or whose name another installation holds. A volume that fails stays lost and does not
- * stop the others.
+ * hard cap or whose name another installation holds. A volume that fails or takes too long stays
+ * lost and does not stop the others. An offline engine stops them all.
  */
 export const adopt = Effect.fn("LostVolumes.adopt")(function* (
   engine: EngineShape,
@@ -224,8 +228,11 @@ export const adopt = Effect.fn("LostVolumes.adopt")(function* (
     (row) =>
       knows(engine, row).pipe(
         Effect.flatMap((present) => (present ? Effect.void : adoptOne(row))),
+        Effect.timeout(ADOPTION_TIMEOUT),
         Effect.catchCauseIf(
-          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            !Cause.hasInterruptsOnly(cause) &&
+            !Option.exists(Cause.findErrorOption(cause), (error) => error._tag === "EngineOffline"),
           (cause) =>
             Effect.logWarning("volume.adoption.failed", cause).pipe(
               Effect.annotateLogs({ volumeId: row.id, directory: row.directory }),
