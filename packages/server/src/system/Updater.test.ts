@@ -524,6 +524,55 @@ both("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  /** For how long the candidate had said ready at every look, without a break, when it was accepted. */
+  const readyFor = (looks: ReadonlyArray<{ readonly at: number; readonly ready: boolean }>) => {
+    const unbroken = looks.slice(looks.findLastIndex((look) => !look.ready) + 1);
+    return (unbroken.at(-1)?.at ?? 0) - (unbroken[0]?.at ?? 0);
+  };
+  const SETTLE = 5;
+
+  it.effect("accepts a candidate once every look of a settle period in a row said ready", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      yield* finishes(runOnce({ settleSeconds: SETTLE }), "done");
+      assert.isAtLeast(readyFor(node.looks()), SETTLE * 1000);
+      assert.isTrue(node.looks().every((look) => look.ready));
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect.each(["silent", "unready"] as const)(
+    "starts the settle period again after a look in its middle that is %s",
+    (said) =>
+      Effect.gen(function* () {
+        const node = yield* UpdateWorld;
+        node.script.candidateSays = (answer) => (answer === 4 ? said : undefined);
+        yield* finishes(runOnce({ settleSeconds: SETTLE }), "done");
+        const looks = node.looks();
+        assert.deepStrictEqual(
+          looks.slice(0, 4).map((look) => look.ready),
+          [true, true, true, false],
+        );
+        // What it said before the break counts for nothing: the whole period again after it.
+        assert.isAtLeast(readyFor(looks), SETTLE * 1000);
+      }).pipe(Effect.provide(world)),
+  );
+
+  it.effect(
+    "does not accept a candidate at a last look of the settle period that is unhealthy",
+    () =>
+      Effect.gen(function* () {
+        const node = yield* UpdateWorld;
+        // The look that would end the settle period. The machine watches it afresh: one look more.
+        const last = (byMachine() ? 2 : 1) + SETTLE;
+        node.script.candidateSays = (answer) => (answer === last ? "unready" : undefined);
+        yield* finishes(runOnce({ settleSeconds: SETTLE }), "done");
+        const looks = node.looks();
+        assert.isFalse(looks[last - 1]?.ready);
+        assert.isTrue(looks.slice(0, last - 1).every((look) => look.ready));
+        assert.isAtLeast(readyFor(looks), SETTLE * 1000);
+      }).pipe(Effect.provide(world)),
+  );
+
   it.effect("records rolled_back only once the previous node answers ready", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;

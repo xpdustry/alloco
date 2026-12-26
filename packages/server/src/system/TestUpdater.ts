@@ -19,6 +19,7 @@ import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
 import { afterAll, assert, beforeAll, describe } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -104,6 +105,8 @@ interface Script {
   oldBuild: string | undefined;
   oldSurvivesStop: boolean;
   flipAfter: number | undefined;
+  /** What the candidate says at its Nth answer, in place of what this script says: once each. */
+  candidateSays: ((answer: number) => "unready" | "silent" | undefined) | undefined;
   writesOnBoot: boolean;
   /** Defects on the Nth (1-based) intercepted host, lock, engine, or HTTP call before executing it. */
   dieAtCall: number | undefined;
@@ -170,6 +173,8 @@ interface Shape {
   readonly changes: () => ReadonlyArray<number>;
   /** The recorded stage each time `BootGuard` let a candidate that started late use the store. */
   readonly lateBoots: () => ReadonlyArray<string>;
+  /** Every answer of the candidate: when it gave it, and whether it said ready. */
+  readonly looks: () => ReadonlyArray<{ readonly at: number; readonly ready: boolean }>;
 }
 
 export class UpdateWorld extends Context.Service<UpdateWorld, Shape>()(
@@ -281,6 +286,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
     oldSurvivesStop: false,
     crashLoop: false,
     flipAfter: undefined,
+    candidateSays: undefined,
     writesOnBoot: true,
     dieAtCall: undefined,
     dieAfterRecording: undefined,
@@ -454,40 +460,50 @@ const make = Effect.fn("TestUpdater.make")(function* (
   });
 
   let candidateAnswers = 0;
+  const looks: Array<{ readonly at: number; readonly ready: boolean }> = [];
   const answer = (request: Incoming) =>
-    Effect.map(onDisk, (record) => {
-      const node = control
-        .all()
-        .find(
-          ({ running, env: { ALLOCO_UPDATE_ID: ticket } }) =>
-            running && BootGuard.refusal(record, ticket) === undefined,
-        );
-      if (node === undefined) return unavailable(request);
-      if (holdsStore() && booted?.id !== node.id) {
-        // It found the store locked and exited: containerd starts it again.
-        control.seed({ ...node, restartCount: node.restartCount + 1 });
-        return unavailable(request);
-      }
-      if (!isCandidate(node.labels)) return asPrevious(request, node);
-      const digest = node.env["ALLOCO_IMAGE_DIGEST"] ?? TARGET.version;
-      candidateAnswers += 1;
-      if (candidateAnswers === script.exitsAfter) {
-        control.seed({ ...node, running: false, watched: false });
-      }
-      if (script.flipAfter !== undefined && candidateAnswers > script.flipAfter) {
-        return notReady(request, TARGET.version, digest);
-      }
-      switch (script.newNode) {
-        case "down":
+    Effect.map(
+      Effect.all([onDisk, Clock.currentTimeMillis], { concurrency: 1 }),
+      ([record, at]) => {
+        const said = <A>(ready: boolean, response: A) => {
+          looks.push({ at, ready });
+          return response;
+        };
+        const node = control
+          .all()
+          .find(
+            ({ running, env: { ALLOCO_UPDATE_ID: ticket } }) =>
+              running && BootGuard.refusal(record, ticket) === undefined,
+          );
+        if (node === undefined) return unavailable(request);
+        if (holdsStore() && booted?.id !== node.id) {
+          // It found the store locked and exited: containerd starts it again.
+          control.seed({ ...node, restartCount: node.restartCount + 1 });
           return unavailable(request);
-        case "no-engine":
-          return notReady(request, TARGET.version, digest);
-        case "other-build":
-          return ready(request, TARGET.version, "sha256:other");
-        case "ready":
-          return ready(request, TARGET.version, digest);
-      }
-    });
+        }
+        if (!isCandidate(node.labels)) return asPrevious(request, node);
+        const digest = node.env["ALLOCO_IMAGE_DIGEST"] ?? TARGET.version;
+        candidateAnswers += 1;
+        if (candidateAnswers === script.exitsAfter) {
+          control.seed({ ...node, running: false, watched: false });
+        }
+        const instead = script.candidateSays?.(candidateAnswers);
+        if (instead === "silent") return said(false, unavailable(request));
+        if (instead === "unready" || candidateAnswers > (script.flipAfter ?? Number.MAX_VALUE)) {
+          return said(false, notReady(request, TARGET.version, digest));
+        }
+        switch (script.newNode) {
+          case "down":
+            return said(false, unavailable(request));
+          case "no-engine":
+            return said(false, notReady(request, TARGET.version, digest));
+          case "other-build":
+            return said(false, ready(request, TARGET.version, "sha256:other"));
+          case "ready":
+            return said(true, ready(request, TARGET.version, digest));
+        }
+      },
+    );
 
   /** Tells `driver` that the updater goes on to sleep. */
   const sleepsNext = (url: string) =>
@@ -610,6 +626,7 @@ const make = Effect.fn("TestUpdater.make")(function* (
       recorded: () => [...recorded],
       changes: () => [...changes],
       lateBoots: () => [...lateBoots],
+      looks: () => [...looks],
     }),
     client,
     host: crashingHost,
