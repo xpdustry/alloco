@@ -26,7 +26,6 @@ import * as GatewayClaims from "#domains/GatewayClaims.ts";
 import * as OfflineStore from "#store/OfflineStore.ts";
 import * as Preflight from "#store/Preflight.ts";
 
-import * as DockerNode from "./DockerNode.ts";
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import { imageOf, type Manifest } from "./Manifest.ts";
@@ -142,12 +141,6 @@ interface CurrentLaunch {
   readonly settings: Option.Option<UpdateRecord.LaunchSettings>;
 }
 
-const envOf = ({ settings, text }: CurrentLaunch) =>
-  Option.orElse(
-    Option.map(settings, ({ env }) => env),
-    () => DockerNode.envOf(text),
-  );
-
 const currentLaunch = Effect.fn("Installer.currentLaunch")(function* ({
   layout,
 }: Pick<Run, "layout">) {
@@ -159,26 +152,6 @@ const currentLaunch = Effect.fn("Installer.currentLaunch")(function* ({
     const text = new TextDecoder().decode(content);
     return { content, text, settings: decodeLaunch(text) };
   });
-});
-
-/**
- * Refuses a root that a node on Docker still uses: both nodes would write to one database. Once its
- * containers are gone, `--reconfigure` replaces its `launch.json`.
- */
-const checkDocker = Effect.fn("Installer.checkDocker")(function* (run: Run) {
-  const found = yield* currentLaunch(run);
-  if (Option.isNone(found) || !DockerNode.isDockerLaunch(found.value.text)) return;
-  const shift = DockerNode.ownerShiftOf(found.value.text);
-  if (Option.isSome(shift)) {
-    yield* require(run, `Docker's userns-remap shifted the owners of this node's files by ${shift.value}. This release does not shift owners, so servers could not use their files. Subtract ${shift.value} from the user and group ID of every file under ${run.layout.root} that has shifted IDs. Then remove ALLOCO_USERNS_OFFSET from ${run.layout.launchFile} and run install.sh again. You can also install with another --root and restore backups there.`);
-  }
-  const problem = `${DockerNode.REINSTALL} ${DockerNode.REMOVE} Then run install.sh again with --reconfigure.`;
-  if (!run.reconfigure) return yield* require(run, problem);
-  if (run.dryRun) return;
-  const host = yield* Host;
-  yield* Effect.scoped(host.acquireStoreLock(`${run.layout.dataDir}/store.lock`)).pipe(
-    Effect.catchTags({ LockHeld: () => refuse(problem) }),
-  );
 });
 
 /** Refuses to proceed while an update is in progress or `update.json` is unreadable. */
@@ -682,7 +655,6 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   };
   if (run.dryRun) yield* say("dry run: every step is only shown");
   const storageDir = yield* checkHost(run);
-  yield* checkDocker(run);
   const found = yield* existingNode(run);
   const dataDirs = yield* dataDirsOf(run, found);
   yield* lockUpdates(run, dataDirs);
@@ -692,7 +664,9 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   yield* say("resolving images");
   const pinned = yield* pin(run, run.image);
   const current = yield* currentLaunch(run);
-  const currentEnv = Option.getOrUndefined(Option.flatMap(current, envOf));
+  const currentEnv = Option.getOrUndefined(
+    Option.flatMap(current, ({ settings }) => settings),
+  )?.env;
   const release = yield* releaseImages(run, node, pinned, currentEnv);
   const builderImage = release.builder === undefined ? undefined : yield* pin(run, release.builder);
   const gatewayImage = release.gateway === undefined ? undefined : yield* pin(run, release.gateway);
@@ -706,7 +680,6 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   yield* checkGatewayPorts(run, launch);
   const text = yield* encodeLaunch(launch);
   const plan = yield* planLaunch(run, launch, current);
-  const wasDocker = Option.exists(current, ({ text: kept }) => DockerNode.isDockerLaunch(kept));
 
   yield* makeDirectories(run);
   if (plan.write) yield* writeLaunch(run, text, plan.previous);
@@ -718,6 +691,5 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   for (const line of InstallSettings.closingWords(run, Option.getOrUndefined(bootstrapCode))) {
     yield* say(line);
   }
-  if (wasDocker) yield* warn(DockerNode.IMAGES_NOT_KEPT);
   return text;
 }, Effect.scoped);

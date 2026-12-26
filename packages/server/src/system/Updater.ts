@@ -636,13 +636,7 @@ const runOf = Effect.fn("Updater.runOf")(function* (
       (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
       () => readSettings(path.join(options.dataDir, UpdateRecord.SETTINGS_COPY)),
     ),
-    Effect.catchTags({
-      NodeRunsOnDocker: ({ message }) => UpdateRefused.make({ detail: message }),
-    }),
-    Effect.catchIf(
-      (error) => error._tag !== "UpdateRefused",
-      (error) => failedAs("settings")(Effect.fail(error)),
-    ),
+    failedAs("settings"),
   );
   const run: Run = {
     dataDir: options.dataDir,

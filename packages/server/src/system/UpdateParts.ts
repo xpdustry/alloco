@@ -13,7 +13,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as DockerNode from "./DockerNode.ts";
 import { type LaunchSettings, LaunchSettingsJson, type Role, ticketOf } from "./UpdateRecord.ts";
 
 class UpdateStepFailed extends Schema.TaggedError<UpdateStepFailed>()("UpdateStepFailed", {
@@ -233,12 +232,6 @@ export const nodeSpec = <Id extends string = ImageId>(
 
 const decodeSettings = Schema.decodeUnknownEffect(LaunchSettingsJson);
 
-class NodeRunsOnDocker extends Schema.TaggedError<NodeRunsOnDocker>()("NodeRunsOnDocker", {}) {
-  override get message() {
-    return DockerNode.REINSTALL;
-  }
-}
-
 /** Why `container` is not the node that uses `dataDir`, if it is not. */
 export const otherNode = ({ name, env }: SelfContainer, dataDir: string) =>
   env["ALLOCO_DATA_DIR"] === dataDir
@@ -248,6 +241,5 @@ export const otherNode = ({ name, env }: SelfContainer, dataDir: string) =>
 export const readSettings = Effect.fn("UpdateParts.readSettings")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const text = yield* fs.readFileString(file);
-  if (DockerNode.isDockerLaunch(text)) return yield* NodeRunsOnDocker.make({});
   return yield* decodeSettings(text);
 });

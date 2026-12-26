@@ -44,23 +44,6 @@ esac`,
 printf 'ln %s\\n' "$*" >>"$STUB/calls"`,
   systemctl: `#!/usr/bin/env bash
 exit 0`,
-  docker: `#!/usr/bin/env bash
-[[ "$1 $2" == "--host unix:///var/run/docker.sock" ]] || { echo "asked another daemon: $*" >&2; exit 9; }
-shift 2
-case "$*" in
-  info) exit "\${DOCKER_EXIT:-0}" ;;
-  "ps -aq --filter label=alloco.installation") printf '%s' "\${DOCKER_LABELLED_IDS:-\${DOCKER_LABELLED:+ids}}" ;;
-  "ps -aq --filter label=org.opencontainers.image.title=alloco")
-    [[ -z \${DOCKER_NODE_PS_FAIL:-} ]] || exit 1
-    printf '%s' "\${DOCKER_NODE_DATA:+node1}" ;;
-  "inspect --format {{range"*) printf '%s\\n' "$DOCKER_NODE_DATA" ;;
-  "inspect --format {{with"*) printf '%s\\n' "\${DOCKER_GATEWAY_DATA:-}" ;;
-  "inspect --format {{printf"*)
-    [[ -z \${DOCKER_INSPECT_FAIL:-} || "$*" != *"$DOCKER_INSPECT_FAIL" ]] || exit 1
-    printf '%s\\n' "$DOCKER_LABELLED" ;;
-  "network ls"*) printf '%s' "\${DOCKER_NETWORKS:-}" ;;
-esac
-exit "\${DOCKER_EXIT:-0}"`,
   curl: `#!/usr/bin/env bash
 printf 'curl %s\\n' "$*" >>"$STUB/calls"
 while [[ $# -gt 0 ]]; do
@@ -267,95 +250,6 @@ describe("install.sh", () => {
     assert.strictEqual(dry.status, 0, dry.stderr);
     assert.isFalse(NodeFS.existsSync(`${dry.dir}/.local`));
     assert.deepStrictEqual(dry.calls, []);
-  });
-
-  it("says how to remove only the Docker containers that belong to the root", () => {
-    const docker = "docker --host unix:///var/run/docker.sock";
-    const left = {
-      DOCKER_NODE_DATA: "/srv/alloco/data",
-      DOCKER_LABELLED: [
-        "gate1 ins_a gateway /srv/alloco/run/gateway",
-        "serv1 ins_a server",
-        "probe1 ins_a helper",
-        "gate2 ins_b gateway /srv/alloco-two/run/gateway",
-        "serv2 ins_b server",
-        "serv3 ins_c server",
-      ].join("\n"),
-      DOCKER_NETWORKS: "net1 ins_a\nnet2 ins_b\n",
-      DOCKER_GATEWAY_DATA: "ins_a.gateway.data /var/lib/docker/volumes/ins_a.gateway.data/_data",
-    };
-    const args = ["--image", "x/y:1", "--root", "/srv/alloco"];
-    const refused = shim([...args, "--reconfigure"], left);
-    assert.strictEqual(refused.status, 1);
-    const lines = refused.stderr.split("\n");
-    const commands = lines
-      .filter((line) => line.startsWith("  "))
-      .map((line) => line.replace(/docker-\d{14}$/u, "docker-TIME"));
-    const volumes = "/srv/alloco/engine/volumes";
-    assert.deepStrictEqual(commands, [
-      `  ${docker} stop node1`,
-      `  ${docker} rm -f probe1`,
-      `  ${docker} stop -t 120 gate1 serv1`,
-      "  cp -a /srv/alloco/data /srv/alloco/data.docker-TIME",
-      `  install -d -m 0700 /srv/alloco/engine ${volumes} ${volumes}/ins_a.gateway.data`,
-      `  cp -aT /var/lib/docker/volumes/ins_a.gateway.data/_data ${volumes}/ins_a.gateway.data/data`,
-      `  ${docker} rm node1 gate1 serv1`,
-      `  ${docker} network rm net1`,
-      `  ${docker} inspect serv3`,
-    ]);
-    assert.include(refused.stderr, "Stop every server in the panel first, so that games save.");
-    assert.include(refused.stderr, "Images that this node built from Git do not move.");
-    assert.include(refused.stderr, "run install.sh again with --reconfigure");
-    assert.deepStrictEqual(refused.run, []);
-    const dry = shim([...args, "--dry-run"], left);
-    assert.strictEqual(dry.status, 0, dry.stderr);
-    assert.include(dry.stderr, "warning: This release requires containerd");
-  });
-
-  it("only offers to inspect Docker containers it cannot tie to a root", () => {
-    const unknown = shim(["--image", "x/y:1"], {
-      DOCKER_LABELLED: "serv1 ins_a server",
-      DOCKER_NETWORKS: "net1 ins_a\n",
-    });
-    assert.strictEqual(unknown.status, 1);
-    assert.include(unknown.stderr, "may belong to another installation: serv1 net1");
-    assert.notMatch(unknown.stderr, /docker \S+ \S+ (?:stop|rm|network rm)/u);
-    const others = shim(["--image", "x/y:1"], {
-      DOCKER_NODE_DATA: "/srv/alloco-two/data",
-      DOCKER_LABELLED: "gate2 ins_b gateway /srv/alloco-two/run/gateway",
-    });
-    assert.strictEqual(others.status, 0, others.stderr);
-    const stopped = shim(["--image", "x/y:1"], { DOCKER_EXIT: "1" });
-    assert.strictEqual(stopped.status, 0, stopped.stderr);
-  });
-
-  it("does not cross nested roots and preserves known leftovers on inspect failures", () => {
-    const nested = shim(["--image", "x/y:1", "--root", "/srv/alloco", "--dry-run"], {
-      DOCKER_LABELLED: [
-        "gate1 ins_blue gateway /srv/alloco/blue/run/gateway",
-        "serv1 ins_blue server",
-      ].join("\n"),
-      DOCKER_NETWORKS: "net_blue ins_blue\n",
-    });
-    assert.strictEqual(nested.status, 0, nested.stderr);
-    assert.notInclude(nested.stderr, "warning:");
-
-    const partial = shim(["--image", "x/y:1", "--root", "/srv/alloco"], {
-      DOCKER_NODE_DATA: "/srv/alloco/data",
-      DOCKER_LABELLED_IDS: "gone1",
-      DOCKER_INSPECT_FAIL: "gone1",
-    });
-    assert.strictEqual(partial.status, 1);
-    assert.include(partial.stderr, "stop node1");
-    assert.include(partial.stderr, "Docker did not finish inspecting every Alloco container");
-
-    const firstPsFail = shim(["--image", "x/y:1", "--root", "/srv/alloco"], {
-      DOCKER_NODE_PS_FAIL: "1",
-      DOCKER_LABELLED: "gate1 ins_a gateway /srv/alloco/run/gateway",
-    });
-    assert.strictEqual(firstPsFail.status, 1);
-    assert.include(firstPsFail.stderr, "stop -t 120 gate1");
-    assert.include(firstPsFail.stderr, "Docker did not finish inspecting every Alloco container");
   });
 
   it("resolves latest once and passes the same manifest to the pinned image", () => {
