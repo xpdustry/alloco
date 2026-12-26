@@ -61,6 +61,32 @@ describe("VariableDialog", () => {
     }),
   );
 
+  it.effect("has the node make up a secret, sending no value", () =>
+    Effect.gen(function* () {
+      const secret = { ...subject, own: [testVariable({ kind: "secret", value: null })] };
+      const story = yield* Story.make(VariableDialog, {
+        open: true,
+        subject: secret,
+        mayRestart: false,
+      });
+      story
+        .send(
+          VariableDialogMessage.Edited({
+            draft: { key: "MOTD", secret: true, value: Redacted.make(""), generate: true },
+          }),
+        )
+        .send(save);
+      assert.deepStrictEqual(story.pending[0]?.command.args, {
+        owner: subject.owner,
+        change: { op: "generate", key: "MOTD", revision: secret.own[0]?.revision },
+      });
+      story
+        .resolve(EditVariable, undefined)
+        .sent(ToastProvider, notice("success", "MOTD saved"))
+        .emitted(UnitDialogEvents.Closed({ saved: true }));
+    }),
+  );
+
   it("clears a typed secret when the new name takes a plain value", () => {
     const recipe = recipeIn(
       "{ slug: web, name: Web, runtime: { image: web, user: { uid: 1000, gid: 1000 } }, variables: { SLOTS: { type: integer } } }",

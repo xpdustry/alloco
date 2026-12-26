@@ -49,6 +49,11 @@ const VariableChange = Schema.Union([
     revision: Catalog.Variable.fields.revision.pipe(Schema.NullOr),
   }),
   Schema.Struct({
+    op: Schema.Literal("generate"),
+    key: Schema.String,
+    revision: Catalog.Variable.fields.revision.pipe(Schema.NullOr),
+  }),
+  Schema.Struct({
     op: Schema.Literal("remove"),
     key: Schema.String,
     revision: Catalog.Variable.fields.revision,
@@ -76,7 +81,7 @@ export class EditVariable extends Command.Service<EditVariable>()("panel/EditVar
       return ({ owner, change }) => {
         const payload = {
           edits: [
-            change.op === "remove" ? change : { ...change, value: Redacted.value(change.value) },
+            change.op === "set" ? { ...change, value: Redacted.value(change.value) } : change,
           ],
         };
         return (
