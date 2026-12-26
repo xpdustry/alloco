@@ -10,6 +10,7 @@
       "facts": [
         "copied",
         "rollingBack",
+        "restored",
         "accepted"
       ],
       "questions": [
@@ -33,6 +34,15 @@
           "name": "candidate",
           "answers": [
             "Ready",
+            "NotReady",
+            "Gone",
+            "Unknown"
+          ]
+        },
+        {
+          "name": "stayedReady",
+          "answers": [
+            "Stayed",
             "NotReady",
             "Gone",
             "Unknown"
@@ -81,7 +91,7 @@
       "states": [
         {
           "name": "HandingOver",
-          "about": "The old node runs or is stopped. No other version has opened the store.",
+          "about": "The old node may be stopped. No other version has opened the store.",
           "data": [
             "updateId",
             "kind",
@@ -91,6 +101,8 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "until"
           ],
@@ -112,20 +124,23 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
-            "backup"
+            "backup",
+            "until"
           ],
           "kind": "asks",
           "asks": "startCandidate",
           "waits": null,
-          "until": null,
+          "until": "until",
           "holds": [
             "copied"
           ]
         },
         {
-          "name": "Checking",
-          "about": "The new version was started and may have changed the store.",
+          "name": "Awaiting",
+          "about": "The new version was started and may have changed the store. It has not said ready.",
           "data": [
             "updateId",
             "kind",
@@ -135,11 +150,11 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "backup",
             "until",
-            "readySince",
-            "lastLook",
             "notReady"
           ],
           "kind": "asks",
@@ -151,8 +166,8 @@
           ]
         },
         {
-          "name": "Unsure",
-          "about": "The time to get ready is over, and no look has found the new version not ready.",
+          "name": "Settling",
+          "about": "The new version said ready, and has to stay so for the settle period.",
           "data": [
             "updateId",
             "kind",
@@ -162,13 +177,17 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
-            "backup"
+            "backup",
+            "until",
+            "readyBy"
           ],
           "kind": "asks",
-          "asks": "candidate",
+          "asks": "stayedReady",
           "waits": null,
-          "until": null,
+          "until": "until",
           "holds": [
             "copied"
           ]
@@ -185,13 +204,16 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
-            "backup"
+            "backup",
+            "until"
           ],
           "kind": "asks",
           "asks": "keepCandidate",
           "waits": null,
-          "until": null,
+          "until": "until",
           "holds": [
             "copied",
             "accepted"
@@ -209,16 +231,46 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
-            "backup"
+            "backup",
+            "until"
           ],
           "kind": "asks",
           "asks": "dropCopies",
           "waits": null,
-          "until": null,
+          "until": "until",
           "holds": [
             "copied",
             "accepted"
+          ]
+        },
+        {
+          "name": "Paused",
+          "about": "The update cannot go on by itself. Nothing says that the new version failed.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
+            "startedAt",
+            "backup",
+            "needs",
+            "back"
+          ],
+          "kind": "waits",
+          "asks": null,
+          "waits": "a person does what `needs` says, then runs `alloco update resume`",
+          "until": null,
+          "holds": [
+            "copied"
           ]
         },
         {
@@ -233,6 +285,8 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "backup",
             "failure",
@@ -258,6 +312,8 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "backup",
             "failure",
@@ -268,7 +324,8 @@
           "waits": null,
           "until": "until",
           "holds": [
-            "rollingBack"
+            "rollingBack",
+            "restored"
           ]
         },
         {
@@ -283,6 +340,8 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "backup",
             "failure",
@@ -293,7 +352,8 @@
           "waits": null,
           "until": "until",
           "holds": [
-            "rollingBack"
+            "rollingBack",
+            "restored"
           ]
         },
         {
@@ -308,6 +368,8 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "backup",
             "failure",
@@ -334,6 +396,8 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "backup"
           ],
@@ -358,6 +422,8 @@
             "settingsFile",
             "deadlineSeconds",
             "settleSeconds",
+            "copySeconds",
+            "engineSeconds",
             "startedAt",
             "backup",
             "failure"
@@ -367,29 +433,9 @@
           "waits": null,
           "until": null,
           "holds": [
-            "rollingBack"
+            "rollingBack",
+            "restored"
           ]
-        },
-        {
-          "name": "Untouched",
-          "about": "The update was refused before it stopped, copied or changed anything.",
-          "data": [
-            "updateId",
-            "kind",
-            "from",
-            "to",
-            "imageId",
-            "settingsFile",
-            "deadlineSeconds",
-            "settleSeconds",
-            "startedAt",
-            "reason"
-          ],
-          "kind": "final",
-          "asks": null,
-          "waits": null,
-          "until": null,
-          "holds": []
         }
       ],
       "transitions": [
@@ -417,7 +463,7 @@
           "event": "handOver.Refused",
           "if": null,
           "kind": "move",
-          "to": "Untouched",
+          "to": "RollingBack",
           "reason": null
         },
         {
@@ -453,7 +499,7 @@
           "event": "startCandidate.Started",
           "if": null,
           "kind": "move",
-          "to": "Checking",
+          "to": "Awaiting",
           "reason": null
         },
         {
@@ -475,8 +521,17 @@
           "reason": "Starting again finds the container this update made. No answer does not say that it failed."
         },
         {
-          "id": "Checking/Resume/0",
-          "from": "Checking",
+          "id": "Starting/Deadline/0",
+          "from": "Starting",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "Paused",
+          "reason": null
+        },
+        {
+          "id": "Awaiting/Resume/0",
+          "from": "Awaiting",
           "event": "Resume",
           "if": null,
           "kind": "stay",
@@ -484,44 +539,35 @@
           "reason": "The update is not waiting for anyone."
         },
         {
-          "id": "Checking/candidate.Ready/0",
-          "from": "Checking",
-          "event": "candidate.Ready",
-          "if": "ready for the whole settle period",
-          "kind": "move",
-          "to": "Accepted",
-          "reason": null
-        },
-        {
-          "id": "Checking/candidate.Ready/1",
-          "from": "Checking",
-          "event": "candidate.Ready",
-          "if": "ready at the look before",
-          "kind": "move",
-          "to": "Checking",
-          "reason": null
-        },
-        {
-          "id": "Checking/candidate.Ready/2",
-          "from": "Checking",
+          "id": "Awaiting/candidate.Ready/0",
+          "from": "Awaiting",
           "event": "candidate.Ready",
           "if": null,
           "kind": "move",
-          "to": "Checking",
+          "to": "Settling",
           "reason": null
         },
         {
-          "id": "Checking/candidate.NotReady/0",
-          "from": "Checking",
+          "id": "Awaiting/candidate.NotReady/0",
+          "from": "Awaiting",
+          "event": "candidate.NotReady",
+          "if": "it says something new",
+          "kind": "move",
+          "to": "Awaiting",
+          "reason": null
+        },
+        {
+          "id": "Awaiting/candidate.NotReady/1",
+          "from": "Awaiting",
           "event": "candidate.NotReady",
           "if": null,
-          "kind": "move",
-          "to": "Checking",
-          "reason": null
+          "kind": "stay",
+          "to": null,
+          "reason": "It has until its deadline."
         },
         {
-          "id": "Checking/candidate.Gone/0",
-          "from": "Checking",
+          "id": "Awaiting/candidate.Gone/0",
+          "from": "Awaiting",
           "event": "candidate.Gone",
           "if": null,
           "kind": "move",
@@ -529,17 +575,17 @@
           "reason": null
         },
         {
-          "id": "Checking/candidate.Unknown/0",
-          "from": "Checking",
+          "id": "Awaiting/candidate.Unknown/0",
+          "from": "Awaiting",
           "event": "candidate.Unknown",
-          "if": "the look before said something",
+          "if": "the look before found it not ready",
           "kind": "move",
-          "to": "Checking",
+          "to": "Awaiting",
           "reason": null
         },
         {
-          "id": "Checking/candidate.Unknown/1",
-          "from": "Checking",
+          "id": "Awaiting/candidate.Unknown/1",
+          "from": "Awaiting",
           "event": "candidate.Unknown",
           "if": null,
           "kind": "stay",
@@ -547,8 +593,8 @@
           "reason": "One look without an answer says nothing about the new version."
         },
         {
-          "id": "Checking/Deadline/0",
-          "from": "Checking",
+          "id": "Awaiting/Deadline/0",
+          "from": "Awaiting",
           "event": "Deadline",
           "if": "the last look found it not ready",
           "kind": "move",
@@ -556,17 +602,17 @@
           "reason": null
         },
         {
-          "id": "Checking/Deadline/1",
-          "from": "Checking",
+          "id": "Awaiting/Deadline/1",
+          "from": "Awaiting",
           "event": "Deadline",
           "if": null,
           "kind": "move",
-          "to": "Unsure",
+          "to": "Paused",
           "reason": null
         },
         {
-          "id": "Unsure/Resume/0",
-          "from": "Unsure",
+          "id": "Settling/Resume/0",
+          "from": "Settling",
           "event": "Resume",
           "if": null,
           "kind": "stay",
@@ -574,40 +620,49 @@
           "reason": "The update is not waiting for anyone."
         },
         {
-          "id": "Unsure/candidate.Ready/0",
-          "from": "Unsure",
-          "event": "candidate.Ready",
+          "id": "Settling/stayedReady.Stayed/0",
+          "from": "Settling",
+          "event": "stayedReady.Stayed",
           "if": null,
           "kind": "move",
-          "to": "Checking",
+          "to": "Accepted",
           "reason": null
         },
         {
-          "id": "Unsure/candidate.NotReady/0",
-          "from": "Unsure",
-          "event": "candidate.NotReady",
+          "id": "Settling/stayedReady.NotReady/0",
+          "from": "Settling",
+          "event": "stayedReady.NotReady",
+          "if": null,
+          "kind": "move",
+          "to": "Awaiting",
+          "reason": null
+        },
+        {
+          "id": "Settling/stayedReady.Gone/0",
+          "from": "Settling",
+          "event": "stayedReady.Gone",
           "if": null,
           "kind": "move",
           "to": "RollingBack",
           "reason": null
         },
         {
-          "id": "Unsure/candidate.Gone/0",
-          "from": "Unsure",
-          "event": "candidate.Gone",
-          "if": null,
-          "kind": "move",
-          "to": "RollingBack",
-          "reason": null
-        },
-        {
-          "id": "Unsure/candidate.Unknown/0",
-          "from": "Unsure",
-          "event": "candidate.Unknown",
+          "id": "Settling/stayedReady.Unknown/0",
+          "from": "Settling",
+          "event": "stayedReady.Unknown",
           "if": null,
           "kind": "stay",
           "to": null,
-          "reason": "No answer does not say that it failed. The update goes on when the engine answers."
+          "reason": "The watch starts again. No answer does not say that it failed."
+        },
+        {
+          "id": "Settling/Deadline/0",
+          "from": "Settling",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "Paused",
+          "reason": null
         },
         {
           "id": "Accepted/Resume/0",
@@ -637,6 +692,15 @@
           "reason": "It is done again. There is no way back from here."
         },
         {
+          "id": "Accepted/Deadline/0",
+          "from": "Accepted",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "Paused",
+          "reason": null
+        },
+        {
           "id": "Clearing/Resume/0",
           "from": "Clearing",
           "event": "Resume",
@@ -662,6 +726,60 @@
           "kind": "stay",
           "to": null,
           "reason": "The copies are removed again. There is no way back from here."
+        },
+        {
+          "id": "Clearing/Deadline/0",
+          "from": "Clearing",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "Paused",
+          "reason": null
+        },
+        {
+          "id": "Paused/Resume/0",
+          "from": "Paused",
+          "event": "Resume",
+          "if": "the new version is not started",
+          "kind": "move",
+          "to": "Starting",
+          "reason": null
+        },
+        {
+          "id": "Paused/Resume/1",
+          "from": "Paused",
+          "event": "Resume",
+          "if": "the new version has not said ready",
+          "kind": "move",
+          "to": "Awaiting",
+          "reason": null
+        },
+        {
+          "id": "Paused/Resume/2",
+          "from": "Paused",
+          "event": "Resume",
+          "if": "the new version has not stayed ready",
+          "kind": "move",
+          "to": "Settling",
+          "reason": null
+        },
+        {
+          "id": "Paused/Resume/3",
+          "from": "Paused",
+          "event": "Resume",
+          "if": "the copies are not removed yet",
+          "kind": "move",
+          "to": "Clearing",
+          "reason": null
+        },
+        {
+          "id": "Paused/Resume/4",
+          "from": "Paused",
+          "event": "Resume",
+          "if": null,
+          "kind": "move",
+          "to": "Accepted",
+          "reason": null
         },
         {
           "id": "RollingBack/Resume/0",
@@ -837,15 +955,6 @@
         {
           "id": "RolledBack/Resume/0",
           "from": "RolledBack",
-          "event": "Resume",
-          "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "The update has ended."
-        },
-        {
-          "id": "Untouched/Resume/0",
-          "from": "Untouched",
           "event": "Resume",
           "if": null,
           "kind": "stay",

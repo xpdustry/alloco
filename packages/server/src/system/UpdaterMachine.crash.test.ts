@@ -10,7 +10,7 @@ describe("UpdaterMachine", () => {
 
   it.effect(
     "ends rolled back whatever two things go wrong with a version that cannot start",
-    () => explore({ ...sound, good: false }, 2),
+    () => explore({ ...sound, candidate: "broken" }, 2),
     LONG,
   );
 });

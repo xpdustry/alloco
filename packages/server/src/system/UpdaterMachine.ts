@@ -1,6 +1,8 @@
 /**
- * The update of the node container as a machine: what `Updater.ts` does by hand today. It ends on
- * a new version that stayed ready, or on the previous one with the store as it was.
+ * The update of the node container as a machine: what `Updater.ts` does by hand today. It starts
+ * once the update was checked and may stop the old node, and ends on a new version that stayed
+ * ready, or on the previous one with the store as it was. Where it cannot go on by itself it
+ * waits for a person, and says what they have to do.
  */
 import type * as Driver from "@alloco/core/machines/Driver.ts";
 import * as Machine from "@alloco/core/machines/Machine.ts";
@@ -19,10 +21,14 @@ const update = {
   to,
   imageId,
   settingsFile,
-  /** How long each stage may take before the update stops waiting for it. */
+  /** Seconds a node has to answer ready: the new version, and the previous one after a rollback. */
   deadlineSeconds: Schema.Int,
-  /** How long the new version must stay ready, look after look. */
+  /** Seconds the new version must stay ready, look after look. */
   settleSeconds: Schema.Int,
+  /** Seconds for copying the store, and for putting the copies back. */
+  copySeconds: Schema.Int,
+  /** Seconds for one thing the engine is asked to do. */
+  engineSeconds: Schema.Int,
   startedAt: Schema.Int,
 };
 const copies = Schema.Struct({
@@ -30,48 +36,71 @@ const copies = Schema.Struct({
   settings: Schema.String,
   binary: Schema.String.pipe(Schema.optionalKey),
 });
-const copied = { ...update, backup: copies };
-const failed = { ...update, backup: Schema.NullOr(copies), failure: Schema.String };
 const until = { until: Schema.Int };
+const copied = { ...update, backup: copies };
+const working = { ...copied, ...until };
+const undone = { ...update, backup: Schema.NullOr(copies), failure: Schema.String };
+const failed = { ...undone, ...until };
 const reason = { reason: Schema.String };
 const seen = { seen: Schema.String };
-const looking = {
-  ...copied,
-  ...until,
-  /** Since when every look found it ready, and when the last look that answered was. */
-  readySince: Schema.NullOr(Schema.Int),
-  lastLook: Schema.Int,
-  /** What the last look saw, when it found the new version not ready. */
-  notReady: Schema.NullOr(Schema.String),
-};
 
-/** `Refused`: nothing was stopped, copied or changed. */
-const handOver = Machine.question("handOver", { Copied: { backup: copies }, Refused: reason });
-const startCandidate = Machine.question("startCandidate", { Started: {}, Refused: reason });
-/** `Gone`: its container exited, restarted or is missing. `NotReady`: it runs and says so. */
+/** A state's `until` cuts these short: the limit here only keeps a call from hanging for ever. */
+const LONG = { within: "1 hour" } as const;
+
+/** `Refused`: it cannot be done. The old node may be stopped by then, so the update rolls back. */
+const handOver = Machine.question(
+  "handOver",
+  { Copied: { backup: copies }, Refused: reason },
+  LONG,
+);
+const startCandidate = Machine.question("startCandidate", { Started: {}, Refused: reason }, LONG);
+/**
+ * `Gone`: its container exited, restarted or is missing. `NotReady`: it runs, and says that it is
+ * not ready or does not answer. No answer of the engine is neither: that is `Unknown`.
+ */
 const candidate = Machine.question("candidate", { Ready: {}, NotReady: seen, Gone: seen });
+/**
+ * Watches the new version for the settle period, on a clock that does not go back. The watch is
+ * not stored: after a restart of the updater it starts again.
+ */
+const stayedReady = Machine.question(
+  "stayedReady",
+  { Stayed: {}, NotReady: seen, Gone: seen },
+  LONG,
+);
 /** The new version restarts by itself from now on, and the previous binary is dropped. */
-const keepCandidate = Machine.question("keepCandidate", { Kept: {} });
-const dropCopies = Machine.question("dropCopies", { Dropped: {} });
+const keepCandidate = Machine.question("keepCandidate", { Kept: {} }, LONG);
+const dropCopies = Machine.question("dropCopies", { Dropped: {} }, LONG);
 /** Removes the new version first, then puts the copies back. */
-const restoreStore = Machine.question("restoreStore", { Restored: {}, Refused: reason });
-const startPrevious = Machine.question("startPrevious", { Started: {}, Refused: reason });
+const restoreStore = Machine.question("restoreStore", { Restored: {}, Refused: reason }, LONG);
+const startPrevious = Machine.question("startPrevious", { Started: {}, Refused: reason }, LONG);
 const previous = Machine.question("previous", { Ready: {}, NotReady: seen, Gone: seen });
 
 const going = { stay: "The update is not waiting for anyone." } as const;
 const over = { stay: "The update has ended." } as const;
+const again = "Then run `alloco update resume`.";
 
-/** Two looks further apart than this were not one after the other: something did not look. */
-const LOOK_GAP = 30_000;
+type Budgets = {
+  readonly deadlineSeconds: number;
+  readonly settleSeconds: number;
+  readonly copySeconds: number;
+  readonly engineSeconds: number;
+};
+type At = { readonly at: number };
+/** A person who resumes may give the nodes another time to answer ready. */
+type Resumed = At & { readonly deadlineSeconds?: number };
 
-/** When a stage entered at `event.at` stops waiting. */
-const within = (state: { readonly deadlineSeconds: number }, event: { readonly at: number }) =>
-  event.at + state.deadlineSeconds * 1000;
-
-type Looking = Schema.Struct.Type<typeof looking>;
-const inARow = (state: Looking, event: { readonly at: number }) =>
-  state.readySince !== null && event.at - state.lastLook <= LOOK_GAP;
-const plain = (state: Looking) => Struct.omit(state, ["readySince", "lastLook", "notReady"]);
+const by = (seconds: number, event: At) => event.at + seconds * 1000;
+const engine = (state: Budgets, event: At) => by(state.engineSeconds, event);
+const copying = (state: Budgets, event: At) => by(state.copySeconds, event);
+const ready = (state: Budgets, event: At) => by(state.deadlineSeconds, event);
+/** Staying ready has a limit of its own: the settle period, and what the engine gets to answer. */
+const settling = (state: Budgets, event: At) =>
+  by(state.settleSeconds + state.engineSeconds, event);
+const resumed = <S extends Budgets>(state: S, event: Resumed) => ({
+  ...state,
+  deadlineSeconds: event.deadlineSeconds ?? state.deadlineSeconds,
+});
 
 /**
  * Which node may open the store while the update is in `state`. After an update that ended, a
@@ -81,13 +110,13 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
   switch (state._tag) {
     case "HandingOver":
     case "Starting":
-    case "Checking":
-    case "Unsure":
+    case "Awaiting":
+    case "Settling":
     case "Accepted":
     case "Clearing":
+    case "Paused":
       return "candidate";
     case "Done":
-    case "Untouched":
       return "any";
     case "RollingBack":
       return "none";
@@ -103,7 +132,7 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
 
 /** Whether nothing can change the store behind the node any more: only then it takes changes. */
 export const settled = (state: Machine.State<typeof Updater>) =>
-  state._tag === "Done" || state._tag === "RolledBack" || state._tag === "Untouched";
+  state._tag === "Done" || state._tag === "RolledBack";
 
 export const Updater = Machine.define({
   id: "Updater",
@@ -111,57 +140,70 @@ export const Updater = Machine.define({
   states: {
     HandingOver: {
       data: { ...update, ...until },
-      about: "The old node runs or is stopped. No other version has opened the store.",
+      about: "The old node may be stopped. No other version has opened the store.",
       asks: handOver,
       until: "until",
     },
     Starting: {
-      data: copied,
+      data: working,
       about: "The copies of the store and the settings are durable. The old node is stopped.",
       asks: startCandidate,
+      until: "until",
     },
-    Checking: {
-      data: looking,
-      about: "The new version was started and may have changed the store.",
+    Awaiting: {
+      data: { ...working, notReady: Schema.NullOr(Schema.String) },
+      about: "The new version was started and may have changed the store. It has not said ready.",
       asks: candidate,
       until: "until",
     },
-    Unsure: {
-      data: copied,
-      about: "The time to get ready is over, and no look has found the new version not ready.",
-      asks: candidate,
+    Settling: {
+      data: { ...working, readyBy: Schema.Int },
+      about: "The new version said ready, and has to stay so for the settle period.",
+      asks: stayedReady,
+      until: "until",
     },
     Accepted: {
-      data: copied,
+      data: working,
       about: "The new version stayed ready. Nothing rolls the store back any more.",
       asks: keepCandidate,
+      until: "until",
     },
     Clearing: {
-      data: copied,
+      data: working,
       about: "The new version restarts by itself. It takes no changes while the copies exist.",
       asks: dropCopies,
+      until: "until",
+    },
+    Paused: {
+      data: {
+        ...copied,
+        needs: Schema.String,
+        back: Schema.Literals(["Starting", "Awaiting", "Settling", "Accepted", "Clearing"]),
+      },
+      about: "The update cannot go on by itself. Nothing says that the new version failed.",
+      waits: "a person does what `needs` says, then runs `alloco update resume`",
     },
     RollingBack: {
-      data: { ...failed, ...until },
+      data: failed,
       about: "No node may open the store. The new version may have changed it.",
       asks: restoreStore,
       until: "until",
     },
     AwaitingPrevious: {
-      data: { ...failed, ...until },
+      data: failed,
       about: "The store is the copy from before the update. Only the previous version may open it.",
       asks: startPrevious,
       until: "until",
     },
     CheckingPrevious: {
-      data: { ...failed, ...until },
+      data: failed,
       about: "The previous version was started on the store from before the update.",
       asks: previous,
       until: "until",
     },
     Stuck: {
       data: {
-        ...failed,
+        ...undone,
         needs: Schema.String,
         back: Schema.Literals(["RollingBack", "AwaitingPrevious"]),
       },
@@ -174,113 +216,113 @@ export const Updater = Machine.define({
       final: true,
     },
     RolledBack: {
-      data: failed,
+      data: undone,
       about: "The previous version answered ready on the store from before the update.",
       final: true,
     },
-    Untouched: {
-      data: { ...update, ...reason },
-      about: "The update was refused before it stopped, copied or changed anything.",
-      final: true,
-    },
   },
-  signals: { Resume: {} },
+  signals: { Resume: { deadlineSeconds: Schema.Int.pipe(Schema.optionalKey) } },
   facts: {
     copied: (state) => "backup" in state && state.backup !== null,
     rollingBack: (state) => "failure" in state,
+    /** The copies were put back. They are not put back again: the previous node writes since. */
+    restored: (state) =>
+      state._tag === "AwaitingPrevious" ||
+      state._tag === "CheckingPrevious" ||
+      state._tag === "RolledBack" ||
+      (state._tag === "Stuck" && state.back === "AwaitingPrevious"),
     accepted: (state) =>
-      state._tag === "Accepted" || state._tag === "Clearing" || state._tag === "Done",
+      state._tag === "Accepted" ||
+      state._tag === "Clearing" ||
+      state._tag === "Done" ||
+      (state._tag === "Paused" && (state.back === "Accepted" || state.back === "Clearing")),
   },
   on: {
     HandingOver: {
       Resume: going,
-      Copied: { to: "Starting", data: (state, event) => ({ ...state, backup: event.backup }) },
-      Refused: { to: "Untouched", data: (state, event) => ({ ...state, reason: event.reason }) },
+      Copied: {
+        to: "Starting",
+        data: (state, event) => ({ ...state, backup: event.backup, until: engine(state, event) }),
+      },
+      Refused: {
+        to: "RollingBack",
+        data: (state, event) => ({
+          ...state,
+          backup: null,
+          failure: event.reason,
+          until: copying(state, event),
+        }),
+      },
       Unknown: { stay: "The copies are made again. Nothing has started on them." },
       Deadline: {
         to: "RollingBack",
         data: (state, event) => ({
           ...state,
           backup: null,
-          failure: `The store was not copied within ${state.deadlineSeconds}s.`,
-          until: within(state, event),
+          failure: `The store was not copied within ${state.copySeconds}s.`,
+          until: copying(state, event),
         }),
       },
     },
     Starting: {
       Resume: going,
       Started: {
-        to: "Checking",
-        data: (state, event) => ({
-          ...state,
-          readySince: null,
-          lastLook: event.at,
-          notReady: null,
-          until: within(state, event),
-        }),
+        to: "Awaiting",
+        data: (state, event) => ({ ...state, notReady: null, until: ready(state, event) }),
       },
       Refused: {
         to: "RollingBack",
         data: (state, event) => ({
           ...state,
           failure: event.reason,
-          until: within(state, event),
+          until: copying(state, event),
         }),
       },
       Unknown: {
         stay: "Starting again finds the container this update made. No answer does not say that it failed.",
       },
-    },
-    Checking: {
-      Resume: going,
-      Ready: [
-        {
-          if: "ready for the whole settle period",
-          when: (state, event) =>
-            inARow(state, event) &&
-            event.at - (state.readySince ?? event.at) >= state.settleSeconds * 1000,
-          to: "Accepted",
-          data: (state) => Struct.omit(plain(state), ["until"]),
-        },
-        {
-          if: "ready at the look before",
-          when: inARow,
-          to: "Checking",
-          data: (state, event) => ({ ...state, lastLook: event.at }),
-        },
-        {
-          to: "Checking",
-          data: (state, event) => ({
-            ...state,
-            readySince: event.at,
-            lastLook: event.at,
-            notReady: null,
-          }),
-        },
-      ],
-      NotReady: {
-        to: "Checking",
-        data: (state, event) => ({
-          ...state,
-          readySince: null,
-          lastLook: event.at,
-          notReady: event.seen,
+      Deadline: {
+        to: "Paused",
+        data: (state) => ({
+          ...Struct.omit(state, ["until"]),
+          needs: `The engine did not start the new version within ${state.engineSeconds}s. Check the engine. ${again}`,
+          back: "Starting" as const,
         }),
       },
+    },
+    Awaiting: {
+      Resume: going,
+      Ready: {
+        to: "Settling",
+        data: (state, event) => ({
+          ...Struct.omit(state, ["notReady"]),
+          readyBy: state.until,
+          until: settling(state, event),
+        }),
+      },
+      NotReady: [
+        {
+          if: "it says something new",
+          when: (state, event) => state.notReady !== event.seen,
+          to: "Awaiting",
+          data: (state, event) => ({ ...state, notReady: event.seen }),
+        },
+        { stay: "It has until its deadline." },
+      ],
       Gone: {
         to: "RollingBack",
         data: (state, event) => ({
-          ...plain(state),
+          ...Struct.omit(state, ["notReady"]),
           failure: event.seen,
-          until: within(state, event),
+          until: copying(state, event),
         }),
       },
       Unknown: [
         {
-          if: "the look before said something",
-          when: (state) => state.readySince !== null || state.notReady !== null,
-          to: "Checking",
-          data: (state) => ({ ...state, readySince: null, notReady: null }),
+          if: "the look before found it not ready",
+          when: (state) => state.notReady !== null,
+          to: "Awaiting",
+          data: (state) => ({ ...state, notReady: null }),
         },
         { stay: "One look without an answer says nothing about the new version." },
       ],
@@ -290,57 +332,136 @@ export const Updater = Machine.define({
           when: (state) => state.notReady !== null,
           to: "RollingBack",
           data: (state, event) => ({
-            ...plain(state),
-            failure: `The new version was not ready within ${state.deadlineSeconds}s: ${state.notReady}`,
-            until: within(state, event),
+            ...Struct.omit(state, ["notReady"]),
+            failure: `After ${state.deadlineSeconds}s the new version was not ready: ${state.notReady}`,
+            until: copying(state, event),
           }),
         },
-        { to: "Unsure", data: (state) => Struct.omit(plain(state), ["until"]) },
+        {
+          to: "Paused",
+          data: (state) => ({
+            ...Struct.omit(state, ["notReady", "until"]),
+            needs: `No look at the new version got an answer within ${state.deadlineSeconds}s. Check the engine. ${again}`,
+            back: "Awaiting" as const,
+          }),
+        },
       ],
     },
-    Unsure: {
+    Settling: {
       Resume: going,
-      Ready: {
-        to: "Checking",
+      Stayed: {
+        to: "Accepted",
         data: (state, event) => ({
-          ...state,
-          readySince: event.at,
-          lastLook: event.at,
-          notReady: null,
-          until: within(state, event),
+          ...Struct.omit(state, ["readyBy"]),
+          until: engine(state, event),
         }),
       },
       NotReady: {
-        to: "RollingBack",
+        to: "Awaiting",
         data: (state, event) => ({
-          ...state,
-          failure: `The new version was not ready within ${state.deadlineSeconds}s: ${event.seen}`,
-          until: within(state, event),
+          ...Struct.omit(state, ["readyBy"]),
+          notReady: event.seen,
+          until: state.readyBy,
         }),
       },
       Gone: {
         to: "RollingBack",
-        data: (state, event) => ({ ...state, failure: event.seen, until: within(state, event) }),
+        data: (state, event) => ({
+          ...Struct.omit(state, ["readyBy"]),
+          failure: event.seen,
+          until: copying(state, event),
+        }),
       },
-      Unknown: {
-        stay: "No answer does not say that it failed. The update goes on when the engine answers.",
+      Unknown: { stay: "The watch starts again. No answer does not say that it failed." },
+      Deadline: {
+        to: "Paused",
+        data: (state) => ({
+          ...Struct.omit(state, ["readyBy", "until"]),
+          needs: `The new version said ready, and no watch of ${state.settleSeconds}s got to its end. Check the engine. ${again}`,
+          back: "Settling" as const,
+        }),
       },
     },
     Accepted: {
       Resume: going,
-      Kept: { to: "Clearing", data: (state) => state },
+      Kept: { to: "Clearing", data: (state, event) => ({ ...state, until: engine(state, event) }) },
       Unknown: { stay: "It is done again. There is no way back from here." },
+      Deadline: {
+        to: "Paused",
+        data: (state) => ({
+          ...Struct.omit(state, ["until"]),
+          needs: `The new version runs, and the engine did not answer within ${state.engineSeconds}s. Check the engine. ${again}`,
+          back: "Accepted" as const,
+        }),
+      },
     },
     Clearing: {
       Resume: going,
-      Dropped: { to: "Done", data: (state) => state },
+      Dropped: { to: "Done", data: (state) => Struct.omit(state, ["until"]) },
       Unknown: { stay: "The copies are removed again. There is no way back from here." },
+      Deadline: {
+        to: "Paused",
+        data: (state) => ({
+          ...Struct.omit(state, ["until"]),
+          needs: `The new version runs, but the node takes no changes until the copies from before the update are removed. Check the data disk. ${again}`,
+          back: "Clearing" as const,
+        }),
+      },
+    },
+    Paused: {
+      Resume: [
+        {
+          if: "the new version is not started",
+          when: (state) => state.back === "Starting",
+          to: "Starting",
+          data: (state, event) => ({
+            ...Struct.omit(resumed(state, event), ["needs", "back"]),
+            until: engine(state, event),
+          }),
+        },
+        {
+          if: "the new version has not said ready",
+          when: (state) => state.back === "Awaiting",
+          to: "Awaiting",
+          data: (state, event) => ({
+            ...Struct.omit(resumed(state, event), ["needs", "back"]),
+            notReady: null,
+            until: ready(resumed(state, event), event),
+          }),
+        },
+        {
+          if: "the new version has not stayed ready",
+          when: (state) => state.back === "Settling",
+          to: "Settling",
+          data: (state, event) => ({
+            ...Struct.omit(resumed(state, event), ["needs", "back"]),
+            readyBy: ready(resumed(state, event), event),
+            until: settling(resumed(state, event), event),
+          }),
+        },
+        {
+          if: "the copies are not removed yet",
+          when: (state) => state.back === "Clearing",
+          to: "Clearing",
+          data: (state, event) => ({
+            ...Struct.omit(resumed(state, event), ["needs", "back"]),
+            until: engine(state, event),
+          }),
+        },
+        {
+          to: "Accepted",
+          data: (state, event) => ({
+            ...Struct.omit(resumed(state, event), ["needs", "back"]),
+            until: engine(state, event),
+          }),
+        },
+      ],
     },
     RollingBack: {
       Resume: going,
       Restored: {
         to: "AwaitingPrevious",
-        data: (state, event) => ({ ...state, until: within(state, event) }),
+        data: (state, event) => ({ ...state, until: engine(state, event) }),
       },
       Refused: {
         to: "Stuck",
@@ -355,7 +476,7 @@ export const Updater = Machine.define({
         to: "Stuck",
         data: (state) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The store was not restored within ${state.deadlineSeconds}s. Check the engine and the disk.`,
+          needs: `The store was not restored within ${state.copySeconds}s. Check the engine and the data disk. ${again}`,
           back: "RollingBack" as const,
         }),
       },
@@ -364,7 +485,7 @@ export const Updater = Machine.define({
       Resume: going,
       Started: {
         to: "CheckingPrevious",
-        data: (state, event) => ({ ...state, until: within(state, event) }),
+        data: (state, event) => ({ ...state, until: ready(state, event) }),
       },
       Refused: {
         to: "Stuck",
@@ -379,7 +500,7 @@ export const Updater = Machine.define({
         to: "Stuck",
         data: (state) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The previous version could not be started within ${state.deadlineSeconds}s. Read its log.`,
+          needs: `The engine did not start the previous version within ${state.engineSeconds}s. Check the engine. ${again}`,
           back: "AwaitingPrevious" as const,
         }),
       },
@@ -392,7 +513,7 @@ export const Updater = Machine.define({
         to: "Stuck",
         data: (state, event) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The previous version does not stay up (${event.seen}). Read its log.`,
+          needs: `The previous version does not stay up (${event.seen}). Read its log. ${again}`,
           back: "AwaitingPrevious" as const,
         }),
       },
@@ -401,7 +522,7 @@ export const Updater = Machine.define({
         to: "Stuck",
         data: (state) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The previous version was not ready within ${state.deadlineSeconds}s. Read its log.`,
+          needs: `The previous version was not ready within ${state.deadlineSeconds}s. Read its log. ${again}`,
           back: "AwaitingPrevious" as const,
         }),
       },
@@ -413,22 +534,21 @@ export const Updater = Machine.define({
           when: (state) => state.back === "RollingBack",
           to: "RollingBack",
           data: (state, event) => ({
-            ...Struct.omit(state, ["needs", "back"]),
-            until: within(state, event),
+            ...Struct.omit(resumed(state, event), ["needs", "back"]),
+            until: copying(state, event),
           }),
         },
         {
           to: "AwaitingPrevious",
           data: (state, event) => ({
-            ...Struct.omit(state, ["needs", "back"]),
-            until: within(state, event),
+            ...Struct.omit(resumed(state, event), ["needs", "back"]),
+            until: engine(state, event),
           }),
         },
       ],
     },
     Done: { Resume: over },
     RolledBack: { Resume: over },
-    Untouched: { Resume: over },
   },
 });
 
@@ -437,10 +557,11 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
   switch (state._tag) {
     case "HandingOver":
     case "Starting":
-    case "Checking":
-    case "Unsure":
+    case "Awaiting":
+    case "Settling":
     case "Accepted":
     case "Clearing":
+    case "Paused":
       return "running";
     case "RollingBack":
       return "rolling_back";
@@ -452,7 +573,6 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
     case "Done":
       return "done";
     case "RolledBack":
-    case "Untouched":
       return "rolled_back";
   }
 };
