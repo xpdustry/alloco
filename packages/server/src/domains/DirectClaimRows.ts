@@ -34,6 +34,7 @@ export interface Claim {
   readonly held: boolean;
   readonly dns: Gateway.DnsProvisioning;
   readonly zone: string;
+  readonly integration: Ids.IntegrationId;
   readonly through: CloudflareZone | null;
 }
 
@@ -61,6 +62,7 @@ export const find = (id: Ids.DomainClaimId) =>
           held: row.held_at !== null,
           dns: { state: row.dns_state, detail: row.dns_detail },
           zone: row.zone,
+          integration: row.integration_id,
           through:
             row.credential === null
               ? null
@@ -74,6 +76,23 @@ export const find = (id: Ids.DomainClaimId) =>
         })),
       ),
     ),
+  );
+
+const ZoneRow = Schema.Struct({
+  id: Ids.IntegrationId,
+  name: Schema.String,
+  zone: Schema.String,
+  revision: Schema.Int,
+  credential: Ids.SecretVersionId,
+});
+
+/** The zone of a Cloudflare integration that has a token. */
+export const zoneOf = (id: Ids.IntegrationId) =>
+  ReadSql.use((sql) =>
+    sql`
+      SELECT id, name, address AS zone, revision, credential_secret_version_id AS credential
+      FROM integration WHERE id = ${id}
+    `.pipe(Rows.one(ZoneRow)),
   );
 
 /** Every `direct` claim that does not hold its hostname yet. */

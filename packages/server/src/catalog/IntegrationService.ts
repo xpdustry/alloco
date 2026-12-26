@@ -699,30 +699,33 @@ const make = Effect.gen(function* () {
             WHERE dns_integration_id = ${id} AND kind = 'http'
           `,
         );
-        const direct = yield* Rows.count(
-          sql`
-            SELECT count(*) AS count FROM domain_claim
-            WHERE dns_integration_id = ${id} AND kind = 'direct'
-          `,
-        );
+        const direct = yield* sql`
+          SELECT hostname FROM domain_claim
+          WHERE dns_integration_id = ${id} AND kind = 'direct' ORDER BY hostname
+        `.pipe(Rows.all(HostnameRow));
         const records = yield* Rows.count(
-          sql`SELECT count(*) AS count FROM dns_record WHERE integration_id = ${id}`,
+          sql`
+            SELECT count(*) AS count FROM dns_record r
+            WHERE r.integration_id = ${id} AND NOT EXISTS (
+              SELECT 1 FROM domain_claim d
+              WHERE d.id = r.domain_id AND d.dns_integration_id = ${id} AND d.dns_provision = 1
+            )
+          `,
         );
         const panel = yield* panelUsing(id);
         const users = [
           ...(panel === null ? [] : [`the panel's certificate for ${panel} issues through it`]),
           ...uses(domains, "domain issues", "domains issue", "through it"),
-          ...uses(
+          ...Arr.map(
             direct,
-            "TCP or UDP port's domain is",
-            "TCP or UDP ports' domains are",
-            "kept through it",
+            ({ hostname }) =>
+              `${hostname} is kept through it (move it to another integration, or release it)`,
           ),
           ...uses(
             records,
             "DNS record alloco created is",
             "DNS records alloco created are",
-            "still to be deleted through it; alloco deletes them shortly",
+            "still to be deleted through it (alloco retries every 10 minutes, and needs the integration to have a token with DNS:Edit on the zone)",
           ),
           ...(yield* backupUsesOf(id)),
         ];

@@ -24,7 +24,7 @@ import {
   writeFlags,
   type ClaimRules,
 } from "./ClaimRules.ts";
-import type { DirectDomains } from "./DirectDomains.ts";
+import type { CheckedMove, DirectDomains } from "./DirectDomains.ts";
 import { DnsRecords } from "./DnsRecords.ts";
 import * as DomainProof from "./DomainProof.ts";
 import type { DomainReads } from "./DomainReads.ts";
@@ -44,6 +44,7 @@ interface DomainClaimsDependencies {
   readonly fetchDomain: DomainReads["fetchDomain"];
   readonly checkSoon: (id: Ids.DomainClaimId) => Effect.Effect<void>;
   readonly checkDirect: DirectDomains["checkDirect"];
+  readonly checkMove: DirectDomains["checkMove"];
   readonly updateDirect: DirectDomains["updateDirect"];
   readonly makePrimary: PrimaryDomains["makePrimary"];
   readonly checkedAt: Map<Ids.DomainClaimId, number>;
@@ -55,6 +56,7 @@ export const makeDomainClaims = Effect.fnUntraced(function* ({
   fetchDomain,
   checkSoon,
   checkDirect,
+  checkMove,
   updateDirect,
   makePrimary,
   checkedAt,
@@ -185,10 +187,16 @@ export const makeDomainClaims = Effect.fnUntraced(function* ({
     return { ...made, domain };
   });
 
-  const update: Shape["update"] = (principal, unit, id, input) =>
-    Effect.flatMap(routeChecks(input), (additionalChecks) =>
-      updated(principal, unit, id, input, additionalChecks),
-    );
+  const update: Shape["update"] = Effect.fn("Domains.checkedUpdate")(function* (
+    principal: Principal,
+    unit: Ids.UnitId,
+    id: Ids.DomainClaimId,
+    input: Gateway.DomainUpdate,
+  ) {
+    const additionalChecks = yield* routeChecks(input);
+    const checked = yield* checkMove(principal, unit, id, input);
+    return yield* updated(principal, unit, id, input, additionalChecks, checked);
+  });
 
   const updated = (
     principal: Principal,
@@ -196,6 +204,7 @@ export const makeDomainClaims = Effect.fnUntraced(function* ({
     id: Ids.DomainClaimId,
     input: Gateway.DomainUpdate,
     additionalChecks: ReadonlyArray<Policy.Check>,
+    checked: CheckedMove | null,
   ) =>
     authorizer.run(
       principal,
@@ -206,7 +215,7 @@ export const makeDomainClaims = Effect.fnUntraced(function* ({
         const located = yield* fetchUnit(target);
         const current = yield* fetchDomain(target, id);
         if (current.kind === "direct") {
-          return yield* updateDirect(located.organisationId, current, input);
+          return yield* updateDirect(located.organisationId, current, input, checked);
         }
         const next = flagsAfter(current, input);
         if (next.dnsIntegrationId !== current.dnsIntegrationId) {

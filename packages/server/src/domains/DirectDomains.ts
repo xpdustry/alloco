@@ -6,7 +6,10 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { Authorizer } from "#access/Authorizer.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { unitIn } from "#catalog/UnitRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
 
 import { supersede } from "./ClaimActivation.ts";
@@ -30,6 +33,12 @@ const NO_TOKEN: Diagnostics.CloudflareSeen = {
   error: "the integration does not have an API token",
   absent: false,
 };
+
+/** The zone a domain moves to, which Cloudflare called active when `asked`. */
+export interface CheckedMove {
+  readonly zone: DomainProof.CloudflareZone;
+  readonly asked: number;
+}
 
 const sameStanding = (one: Gateway.DnsProvisioning, other: Gateway.DnsProvisioning) =>
   one.state === other.state && one.detail === other.detail;
@@ -82,10 +91,46 @@ export const makeDirectDomains = Effect.fnUntraced(function* ({
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
 
+  /**
+   * The zone that a `direct` domain holding its hostname moves to, which Cloudflare says is active;
+   * `null` when `input` moves no such domain. Its records would otherwise go to a zone that nobody
+   * is sent to.
+   */
+  const checkMove = Effect.fn("Domains.checkMove")(function* (
+    principal: Principal,
+    unit: Ids.UnitId,
+    id: Ids.DomainClaimId,
+    input: Gateway.DomainUpdate,
+  ) {
+    const integration = input.dnsIntegrationId ?? null;
+    if (integration === null) return null;
+    const proof = yield* authorizer.authorize(principal, "network.write", {
+      scope: Access.unitScope(unit),
+    });
+    const target = yield* unitIn(proof.targets.scope);
+    const found = yield* readDb.read(DomainDirect.find(id));
+    if (Option.isNone(found)) return null;
+    const claim = found.value;
+    if (claim.unit !== target || !claim.held || claim.integration === integration) return null;
+    const zone = yield* readDb.read(
+      Effect.andThen(
+        requireDnsIntegration(claim.org, integration, claim.hostname, "direct"),
+        DomainDirect.zoneOf(integration),
+      ),
+    );
+    const within = yield* budget;
+    const asked = yield* Clock.currentTimeMillis;
+    const seen = yield* cloudflareSeen(zone, within);
+    const refusal = Diagnostics.moveRefusal(zone.zone, seen);
+    if (refusal !== null) return yield* invalid(claim.hostname, refusal);
+    return { zone, asked } satisfies CheckedMove;
+  });
+
   const updateDirect = Effect.fn("Domains.updateDirect")(function* (
     org: Ids.OrgId,
     current: Gateway.DirectDomain,
     input: Gateway.DomainUpdate,
+    checked: CheckedMove | null,
   ) {
     const sql = yield* WriteSql;
     yield* refuseHttpOnly(current.hostname, input);
@@ -99,6 +144,17 @@ export const makeDirectDomains = Effect.fnUntraced(function* ({
     const integration = input.dnsIntegrationId;
     if (integration !== undefined && integration !== current.dnsIntegrationId) {
       yield* requireDnsIntegration(org, integration, current.hostname, "direct");
+      const claim = yield* DomainDirect.find(current.id);
+      const zone = yield* DomainDirect.zoneOf(integration);
+      if (Option.exists(claim, ({ held }) => held) && !sameZone(zone, checked?.zone ?? null)) {
+        return yield* Conflict.make({
+          code: "stale_revision",
+          detail: `The domain or the integration changed while Cloudflare was asked about ${zone.zone}. Try again.`,
+        });
+      }
+      if (checked !== null) {
+        yield* DomainProof.recordZoneStatus(checked.zone, DomainProof.ACTIVE, checked.asked);
+      }
       yield* sql`
         UPDATE domain_claim
         SET dns_integration_id = ${integration}, dns_state = 'pending', dns_detail = NULL,
@@ -195,7 +251,7 @@ export const makeDirectDomains = Effect.fnUntraced(function* ({
       }),
     );
 
-  return { checkDirect, updateDirect, retryDirect };
+  return { checkDirect, checkMove, updateDirect, retryDirect };
 });
 
 export type DirectDomains = Effect.Success<ReturnType<typeof makeDirectDomains>>;

@@ -1245,6 +1245,39 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     );
 
     it.effect(
+      "has no approved claim go without proof in a zone that a moved direct domain showed active",
+      onGateway(
+        function* (scene) {
+          const domains = yield* Domains;
+          const control = yield* FakeCloudflareDns.FakeCloudflareDnsControl;
+          const rival = yield* otherOrg(scene, "rival");
+          const child = yield* cloudflare(scene, rival.id, "games.example.com");
+          const parent = yield* cloudflare(scene, rival.id);
+          const game = yield* gameUnit(scene, rival.id);
+          const play = yield* direct(scene, game, "play.games.example.com", child.id);
+          yield* approve(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
+
+          yield* control.zone("example.com", "active");
+          yield* TestClock.adjust("10 seconds");
+          yield* control.after("findZone", TestClock.adjust("1 second"));
+          yield* domains.update(scene.admin, game.unit.id, play.id, {
+            dnsIntegrationId: parent.id,
+          });
+          const claimed = yield* claim(scene, target, "web.example.com");
+          point(scene, "web.example.com");
+          const stopped = yield* checked(scene, target, claimed.id);
+          assert.strictEqual(stopped.acmeState, "waiting_for_dns");
+          const seen = yield* zoneStatusOf(parent.id);
+          assert.deepStrictEqual(seen, ["active", 10_000], "as of when Cloudflare was asked");
+        },
+        {
+          zones: [{ name: "games.example.com" }, { name: "example.com", status: "pending" }],
+        },
+      ),
+    );
+
+    it.effect(
       "keeps no slow answer about another's zone over one Cloudflare gave since",
       onGateway(
         function* (scene) {
