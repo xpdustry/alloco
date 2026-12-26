@@ -1,12 +1,18 @@
 import type { Html } from "effect/ui/html";
 
-import { followChoice, KeepChoice } from "../browser/localChoices.ts";
+import { KeepChoice } from "../browser/localChoices.ts";
 import { LabelledCheckbox } from "../ui/FormRows.ts";
 
 const KEY = "alloco_remember_me";
 
-export const followRemember = <M>(onValue: (remember: boolean) => M) =>
-  followChoice(KEY, (kept) => onValue(kept !== "off"));
+/** The choice kept on this device. A browser that refuses storage starts unticked. */
+export const keptRemember = () => {
+  try {
+    return globalThis.localStorage.getItem(KEY) !== "off";
+  } catch {
+    return false;
+  }
+};
 
 export const keepRemember = (remember: boolean) =>
   KeepChoice.make({ key: KEY, value: remember ? "on" : "off" });

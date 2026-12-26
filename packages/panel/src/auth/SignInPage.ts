@@ -10,12 +10,11 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { Imprime } from "../ui/Imprime.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { TextField } from "../ui/TextField.ts";
-import { followRemember, keepRemember, RememberMe } from "./remember.ts";
+import { keepRemember, keptRemember, RememberMe } from "./remember.ts";
 
 const SignInMessage = UiSchema.TaggedEnum({
   UpdatedUsername: { username: Schema.String },
   UpdatedPassword: { password: Schema.String },
-  FoundRemember: { remember: Schema.Boolean },
   ToggledRemember: { remember: Schema.Boolean },
   SubmittedForm: {},
   SucceededSignIn: {},
@@ -34,13 +33,20 @@ export const SignInPage = Html.component({
   }),
   message: SignInMessage,
 }).make({
-  init: () => ({ username: "", password: "", remember: true, pending: false, problem: null }),
+  init: () => ({
+    username: "",
+    password: "",
+    remember: keptRemember(),
+    pending: false,
+    problem: null,
+  }),
   update: {
     UpdatedUsername: ($, { username }) => $.evolve({ username }),
     UpdatedPassword: ($, { password }) => $.evolve({ password }),
-    FoundRemember: ($, { remember }) => $.evolve({ remember }),
     ToggledRemember: ($, { remember }) =>
-      $.evolve({ remember }).run(keepRemember(remember).pipe(Command.asNoop)),
+      $.model.pending
+        ? $.model
+        : $.evolve({ remember }).run(keepRemember(remember).pipe(Command.asNoop)),
     SubmittedForm: ($) =>
       $.model.pending || Str.isEmpty($.model.username.trim()) || Str.isEmpty($.model.password)
         ? $.model
@@ -61,7 +67,6 @@ export const SignInPage = Html.component({
     SucceededSignIn: ($) => $.evolve({ password: "" }),
     FailedSignIn: ($, { problem }) => $.evolve({ pending: false, problem }),
   },
-  subscriptions: () => [followRemember((remember) => SignInMessage.FoundRemember({ remember }))],
   head: () => [Head.title("Sign in - alloco")],
   view: (h, model) =>
     h.main

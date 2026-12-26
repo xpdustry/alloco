@@ -6,7 +6,7 @@ import { Command, Component, Head, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { SignIn } from "../api/session.ts";
-import { followRemember, keepRemember, RememberMe } from "../auth/remember.ts";
+import { keepRemember, keptRemember, RememberMe } from "../auth/remember.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
@@ -38,14 +38,13 @@ import { SignedOutFrame } from "./shared/SignedOutFrame.ts";
 
 const Field = Schema.Literals(["username", "password", "confirm"]);
 
-const AcceptInviteMessage = UiSchema.TaggedEnum({
+export const AcceptInviteMessage = UiSchema.TaggedEnum({
   LearnedQuery: { query: PageQuery },
   UpdatedField: { field: Field, value: Schema.String },
-  FoundRemember: { remember: Schema.Boolean },
   ToggledRemember: { remember: Schema.Boolean },
   ClickedSwitch: {},
   Submitted: {},
-  SucceededSignUp: { scope: Access.Scope },
+  SucceededSignUp: { scope: Access.Scope, remember: Schema.Boolean },
   SucceededJoin: { scope: Access.Scope },
   SucceededSignIn: {},
   Failed: { problem: Problem },
@@ -136,7 +135,7 @@ class SayJoined extends Command.Service<SayJoined>()("panel/SayJoined", {}) {
   );
 }
 
-const AcceptInviteScreenNoDeps = Html.component({
+export const AcceptInviteScreenNoDeps = Html.component({
   name: "AcceptInviteScreen",
   props: Schema.Struct({ signedIn: Schema.Boolean }),
   model: Schema.Struct({
@@ -163,7 +162,7 @@ const AcceptInviteScreenNoDeps = Html.component({
     code: null,
     existing: false,
     account: EMPTY,
-    remember: true,
+    remember: keptRemember(),
     tried: false,
     pending: false,
     problem: null,
@@ -177,9 +176,10 @@ const AcceptInviteScreenNoDeps = Html.component({
       $.model.pending
         ? $.model
         : $.evolve({ account: (account) => ({ ...account, [field]: value }), problem: null }),
-    FoundRemember: ($, { remember }) => $.evolve({ remember }),
     ToggledRemember: ($, { remember }) =>
-      $.evolve({ remember }).run(keepRemember(remember).pipe(Command.asNoop)),
+      $.model.pending
+        ? $.model
+        : $.evolve({ remember }).run(keepRemember(remember).pipe(Command.asNoop)),
     ClickedSwitch: ($) =>
       $.model.pending
         ? $.model
@@ -217,19 +217,19 @@ const AcceptInviteScreenNoDeps = Html.component({
       return sending.run(
         SignUpWithInvite.make({ payload: { code, username, password: account.password } }).pipe(
           Command.match({
-            onSuccess: ({ scope }) => Message.SucceededSignUp({ scope }),
+            onSuccess: ({ scope }) => Message.SucceededSignUp({ scope, remember }),
             onFailure,
           }),
         ),
       );
     },
-    SucceededSignUp: ($, { scope }) =>
+    SucceededSignUp: ($, { scope, remember }) =>
       $.evolve({ existing: true }).run(
         SignIn.make({
           payload: {
             username: $.model.account.username.trim(),
             password: $.model.account.password,
-            remember: $.model.remember,
+            remember,
           },
         }).pipe(
           Command.match({
@@ -249,10 +249,7 @@ const AcceptInviteScreenNoDeps = Html.component({
       return code === null ? $.model : $.run(PreviewAgain.make({ code }).pipe(Command.asNoop));
     },
   },
-  subscriptions: () => [
-    queryStream((query) => Message.LearnedQuery({ query })),
-    followRemember((remember) => Message.FoundRemember({ remember })),
-  ],
+  subscriptions: () => [queryStream((query) => Message.LearnedQuery({ query }))],
   head: () => [Head.title("You are invited - alloco")],
   view: (h, model) => {
     const { code, existing, account, remember, tried, pending, problem } = model;
