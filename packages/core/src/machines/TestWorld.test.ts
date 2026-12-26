@@ -93,7 +93,7 @@ describe("TestWorld", () => {
       assert.include(replayed, `replay: [{ at: ${BEGIN}, pick: "crash" }]`);
       assert.include(replayed, "the process starts again");
       const lost = yield* found(TestWorld.explore(restore(true, true), options));
-      assert.include(lost, "the fact touched was lost");
+      assert.include(lost, "loses the fact touched");
     }),
   );
 
