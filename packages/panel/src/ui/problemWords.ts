@@ -71,11 +71,11 @@ const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
 };
 
 const UNAVAILABLE: Readonly<Record<Errors.Unavailable["service"], string>> = {
-  disk: "alloco cannot read its data disk.",
+  disk: "Alloco cannot read its data disk",
   gateway: "The gateway is unavailable.",
   backup_store: "The backup store is unavailable.",
   updater: "The update could not go ahead.",
-  node: "alloco is finishing a restart or update.",
+  node: "Alloco is finishing a restart or update",
   container: "Alloco cannot read this server's state.",
   engine: "The engine is back, and alloco is recording its volumes again.",
 };
@@ -186,21 +186,26 @@ const decode = Schema.decodeUnknownOption(
 );
 
 const RETRY = "Try again in a moment.";
-
-/** What to do about a service that does not come back by itself. */
-const REMEDIES: Partial<Record<Errors.Unavailable["service"], string>> = {
-  disk: "Check the disk and reboot the host. If an update was under way, run “alloco update resume” on the host after that.",
-  node: `${RETRY} If it does not finish, run “alloco update resume” on the host.`,
+const REMEDIES = {
+  disk: "Check the disk, then reboot the host.",
+  node: `${RETRY} If it does not finish, open System in the settings.`,
 };
 
 interface Words {
   readonly title: string;
-  /** Leaves out what the node says, where the panel says all of it. */
   readonly detail?: null;
+  readonly wholeNode?: true;
   readonly points: ReadonlyArray<string>;
 }
 
 const words = (title: string, points: ReadonlyArray<string> = []): Words => ({ title, points });
+
+/** Every screen fails for the same reason, which the panel says in full. */
+const nodeWords = (title: string, point: string): Words => ({
+  ...words(title, [point]),
+  detail: null,
+  wholeNode: true,
+});
 
 const DENIED = "You don't have permission to perform this action.";
 
@@ -221,12 +226,11 @@ const describe = (problem: Option.Option.Value<ReturnType<typeof decode>>): Part
     case "https://alloco.dev/problems/unauthenticated":
       return words("Your session has expired. Please sign in again.");
     case "https://alloco.dev/problems/unavailable":
-      return {
-        ...words(UNAVAILABLE[problem.service], [REMEDIES[problem.service] ?? RETRY]),
-        ...(problem.service === "disk" ? { detail: null } : {}),
-      };
+      return problem.service === "disk" || problem.service === "node"
+        ? nodeWords(UNAVAILABLE[problem.service], REMEDIES[problem.service])
+        : words(UNAVAILABLE[problem.service], [RETRY]);
     case "https://alloco.dev/problems/engine-offline":
-      return words("The container engine is offline.", ["alloco will reconnect automatically."]);
+      return nodeWords("The container engine is offline", "Alloco will reconnect automatically.");
     case "https://alloco.dev/problems/payload-too-large":
       return words("The file is too large.");
     case "https://alloco.dev/problems/range-not-satisfiable":

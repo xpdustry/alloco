@@ -61,7 +61,7 @@ describe("problemOf", () => {
     assert.isNull(problem.detail, "said once");
     assert.strictEqual(
       sentenceOf(problem),
-      "alloco cannot read its data disk. Check the disk and reboot the host. If an update was under way, run “alloco update resume” on the host after that.",
+      "Alloco cannot read its data disk. Check the disk, then reboot the host.",
     );
   });
 
@@ -69,7 +69,7 @@ describe("problemOf", () => {
     const problem = problemOf(wire("unavailable", { status: 503, service: "node" }));
     assert.strictEqual(
       sentenceOf(problem),
-      "alloco is finishing a restart or update. Try again in a moment. If it does not finish, run “alloco update resume” on the host.",
+      "Alloco is finishing a restart or update. Try again in a moment. If it does not finish, open System in the settings.",
     );
   });
 

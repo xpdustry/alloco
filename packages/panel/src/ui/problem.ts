@@ -12,6 +12,8 @@ export const Problem = Schema.Struct({
   requestId: Schema.NullOr(Schema.String),
   status: Schema.NullOr(Schema.Finite),
   points: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What the whole node has, not only what was asked: a banner names it, not the screen. */
+  wholeNode: Schema.optionalKey(Schema.Boolean),
   /** The change was sent, and may have been made. */
   unconfirmed: Schema.optionalKey(Schema.Boolean),
 });

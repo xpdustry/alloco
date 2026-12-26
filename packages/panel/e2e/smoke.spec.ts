@@ -3333,7 +3333,8 @@ test("says to check the disk when the node cannot read it, on a screen and on a 
     service: "disk",
     detail: "from the node",
   };
-  const words = page.getByText("Check the disk and reboot the host.");
+  const words = page.getByText("Check the disk, then reboot the host.");
+  const title = page.getByText("Alloco cannot read its data disk");
   await openHome(page);
   await page.route("**/v1/**", (route) => {
     const request = route.request();
@@ -3345,9 +3346,11 @@ test("says to check the disk when the node cannot read it, on a screen and on a 
     });
   });
   await page.getByRole("link", { name: "Activity" }).first().click();
+  await expect(title).toBeVisible();
   await expect(words).toBeVisible();
+  await expect(page.getByText("Could not load activity")).toHaveCount(0);
   await page.reload();
-  await expect(page.getByText("alloco cannot read its data disk.")).toBeVisible();
+  await expect(title).toBeVisible();
   const box = await boxOf(words);
   expect(box.width, "a line, not a column of letters").toBeGreaterThan(200);
 });

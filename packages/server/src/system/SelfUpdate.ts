@@ -69,7 +69,7 @@ export type Settling = "update" | "restart" | "unreadable" | "disk";
 
 /** How to recover a node whose data disk failed: its files may all be whole. */
 export const DISK_FAILED =
-  "The data disk cannot be read. Check it and reboot the host. If an update was under way, run `alloco update resume` after that.";
+  "The data disk cannot be read. Check the disk, then reboot the host. If an update was under way, run `alloco update resume`.";
 
 /** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
