@@ -41,15 +41,18 @@ const stopHalfway = async (page: Page, volumeId: string, half: () => Half | null
   );
 };
 
-/** A real change on the node and back, which moves the volume on and tells the open page. */
-const change = async ({ call, world }: WorkerNode) => {
-  const path = `/v1/volumes/${world}`;
+/**
+ * One real change on the node, which tells the open page, and the way back. Changing it back at once
+ * would be a second change, which could close what the test opened after the first.
+ */
+const change = async (call: WorkerNode["call"], volumeId: string) => {
+  const path = `/v1/volumes/${volumeId}`;
   const { volume } = await call<{ volume: Volume }>("GET", path);
   const { backupPolicyId, backupsSkipped, revision } = volume;
   const next = { backupPolicyId: null, backupsSkipped: "elsewhere", revision };
   const moved = await call<Volume>("PUT", `${path}/backup-policy`, next);
   const back = { backupPolicyId, backupsSkipped, revision: moved.revision };
-  await call("PUT", `${path}/backup-policy`, back);
+  return () => call("PUT", `${path}/backup-policy`, back);
 };
 
 /** Backs up `world` and gives the backup's ID. A backup of an earlier test can still hold it. */
@@ -80,12 +83,16 @@ test("never keeps files that nobody looked at @mobile", async ({ page, node }) =
   await expect(dialog.getByText("412 files are there now")).toBeVisible();
   half = { ...half, operation: SECOND };
   files = 38;
-  await change(node);
-  await expect(dialog).toBeHidden();
-  await expect(page.getByText(MOVED).first()).toBeVisible();
-  await keep.click();
-  await expect(dialog.getByText("38 files are there now")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Keep the files" })).toBeEnabled();
+  const undo = await change(node.call, node.world);
+  try {
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText(MOVED).first()).toBeVisible();
+    await keep.click();
+    await expect(dialog.getByText("38 files are there now")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Keep the files" })).toBeEnabled();
+  } finally {
+    await undo();
+  }
 });
 
 test("closes the restore of a safety backup that is not the latest @mobile", async ({
@@ -93,6 +100,7 @@ test("closes the restore of a safety backup that is not the latest @mobile", asy
   node,
 }) => {
   const safety = await backUp(node);
+  let undo: () => Promise<unknown> = async () => {};
   try {
     let half: Half = { operation: FIRST, held: false, safety, available: true };
     await stopHalfway(page, node.world, () => half);
@@ -101,10 +109,11 @@ test("closes the restore of a safety backup that is not the latest @mobile", asy
     const dialog = page.getByRole("dialog", { name: "Restore world?" });
     await expect(dialog.getByRole("button", { name: "Restore", exact: true })).toBeEnabled();
     half = { operation: SECOND, held: false, safety: "bak_4rjwbb", available: true };
-    await change(node);
+    undo = await change(node.call, node.world);
     await expect(dialog).toBeHidden();
     await expect(page.getByText(MOVED).first()).toBeVisible();
   } finally {
+    await undo();
     await node.call("DELETE", `/v1/backups/${safety}`);
   }
 });
@@ -143,8 +152,12 @@ test("restores into the volume it was sent to repair @mobile", async ({ page, no
     const dialog = page.getByRole("dialog", { name: "Restore world-copy?" });
     await expect(dialog.getByText("Alloco keeps no copy of those.")).toBeVisible();
     await dialog.getByRole("button", { name: "Restore", exact: true }).click();
-    await expect.poll(() => sent).toEqual([{ keepStopped: false, volumeId: copy.id }]);
+    // Until the node answers, the dialog does not close.
+    const answered = page.getByRole("dialog", { name: /^Restore of backup from/u });
+    await expect(answered).toBeVisible();
+    expect(sent).toEqual([{ keepStopped: false, volumeId: copy.id }]);
     await page.keyboard.press("Escape");
+    await expect(answered).toBeHidden();
     // Someone else repairs it while the menu is open: the backup does not go to its own volume.
     await page
       .getByRole("button", { name: /^Backup actions for world/u })
@@ -153,7 +166,7 @@ test("restores into the volume it was sent to repair @mobile", async ({ page, no
     const restore = page.getByRole("menuitem", { name: /^Restore/u });
     await expect(restore).toBeEnabled();
     broken = false;
-    await change({ ...node, world: copy.id });
+    await change(node.call, copy.id);
     await expect(restore).toBeDisabled();
     await page.keyboard.press("Escape");
     await expect(page.getByText("The volume world-copy no longer needs a restore")).toBeVisible();
