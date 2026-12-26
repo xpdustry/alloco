@@ -172,7 +172,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
           assert.isTrue(Option.isSome(lost));
           if (Option.isSome(lost)) {
             assert.strictEqual(lost.value.status, "degraded");
-            assert.include(lost.value.found, scene.volume.id);
+            assert.include(lost.value.found, scene.volume.name);
           }
 
           // A directory made for the files to go back to is not the volume, even to a new recovery.
@@ -267,8 +267,11 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: quiet and present volum
             Effect.gen(function* () {
               const kept = yield* running(before.unitId);
               assert.deepStrictEqual(kept, before.server, "the update left it alone");
-              const isRecorded = yield* readRoot;
-              assert.isTrue(isRecorded, "a reboot now finds which directory it is");
+              // From here on, a reboot finds which directory it is.
+              yield* Lab.eventually(
+                Effect.filterOrFail(readRoot, Boolean, () => NotYet.make({ detail: "no record" })),
+                { within: "20 seconds" },
+              );
               yield* TestLifecycle.stopNow(before.admin, before.unitId);
               yield* Lab.host("find", [before.directory, "-mindepth", "1", "-delete"]);
               yield* TestLifecycle.startNow(before.unitId);

@@ -525,10 +525,9 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     exitCode: number,
     oomKilled: boolean,
   ) {
-    container.status = "exited";
-    container.exitCode = exitCode;
-    container.oomKilled = oomKilled;
-    container.finishedAt = yield* now;
+    // All at once, as containerd tells it.
+    const finishedAt = yield* now;
+    Object.assign(container, { status: "exited", exitCode, oomKilled, finishedAt });
     if (oomKilled) yield* containerEvent(container, "oom");
     yield* containerEvent(container, "die", { exitCode: String(exitCode) });
     yield* Deferred.succeed(container.exited, exitCode);
