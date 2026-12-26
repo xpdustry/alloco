@@ -21,6 +21,7 @@ import * as ContainerdEngine from "./ContainerdEngine.ts";
 import { Containers, Tasks, TaskStatus } from "./ContainerdMessages.ts";
 import * as Records from "./ContainerExtensionCodecs.ts";
 import type * as Grpc from "./Grpc.ts";
+import * as Networks from "./Networks.ts";
 import * as TestConnection from "./TestConnection.ts";
 
 const INSTALLATION = "test";
@@ -42,6 +43,19 @@ const platform = Layer.mergeAll(
 );
 
 layer(platform, { buildPerTest: true })("containers an earlier alloco left running", (it) => {
+  it.effect("leaves no bridge when its ownership record cannot be saved", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const runtime = yield* NetworkRuntime.NetworkRuntime;
+      const networks = Networks.make({ fs, dir, installation: INSTALLATION, runtime });
+      yield* fs.makeDirectory(`${dir}/red.json.next`);
+      const spec = { name: "red", kind: "project-network", subnet: "10.42.1.0/24" } as const;
+      yield* Effect.flip(networks.createNetwork(spec));
+      yield* networks.createNetwork({ ...spec, name: "blue" });
+    }),
+  );
+
   it.effect("checks the health of one whose console cannot be opened", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
