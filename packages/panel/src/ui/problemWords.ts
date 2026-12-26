@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 const CONFLICT: Readonly<Record<Errors.ConflictCode, string>> = {
   already_exists: "This resource already exists.",
   backup_destination_invalid: "The backup destination rejected this request.",
-  backup_in_use: "A restore or another operation is using this backup.",
+  backup_in_use: "This backup cannot be deleted yet.",
   backup_limit: "Manual backup limit reached. Delete a backup first.",
   backup_unavailable: "Backup archive unavailable. It is unfinished or missing.",
   bootstrap_completed: "This node is already set up.",

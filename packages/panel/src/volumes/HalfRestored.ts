@@ -15,7 +15,7 @@ import {
   ListProjectBackups,
   PreviewVolumeFiles,
 } from "../backups/backupsApi.ts";
-import { listed, serversOf } from "../backups/backupWording.ts";
+import { serversOf, theServers } from "../backups/backupWording.ts";
 import { paths } from "../navigation/routes.ts";
 import { gatesOf } from "../operations/accessChecks.ts";
 import { Button, buttonLook } from "../ui/Button.ts";
@@ -27,7 +27,7 @@ import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
-import { formatExact, RelativeTime } from "../ui/RelativeTime.ts";
+import { formatRelative, nowStream, RelativeTime } from "../ui/RelativeTime.ts";
 import { stoppedRestore } from "./stoppedRestore.ts";
 
 const HalfRestoredEvents = UiSchema.TaggedEnum({
@@ -41,6 +41,7 @@ const HalfRestoredMessage = UiSchema.TaggedEnum({
   ConfirmedKeep: {},
   SucceededKeep: {},
   FailedKeep: { problem: Problem },
+  Ticked: { now: Schema.DateTimeUtc },
 });
 type H = Html.H<typeof HalfRestoredMessage.Type>;
 
@@ -54,11 +55,9 @@ const statusOf = (volume: Runtime.Volume, waits: boolean) => {
   const stays =
     servers.length === 0
       ? "no server can use this volume"
-      : `${listed(servers)} ${servers.length === 1 ? "stays" : "stay"} stopped`;
+      : `the ${theServers(servers)} ${servers.length === 1 ? "stays" : "stay"} stopped`;
   if (waits) return `Retry to finish the restore, as ${stays} until then.`;
-  return servers.length === 0
-    ? "No server can use this volume and backups are paused."
-    : `${stays} and backups are paused.`;
+  return `${stays.charAt(0).toUpperCase()}${stays.slice(1)} and backups are paused.`;
 };
 
 /** One sentence about the files from before, which are what someone fears for. */
@@ -100,7 +99,7 @@ const OpenBackups = (h: H, orgId: Ids.OrgId, { mounters: [mounter] }: Runtime.Vo
     .class(buttonLook({ size: "sm", variant: "default" }))
     .children(Icon(h, "archive"), "Open Backups");
 
-const keepingLines = ({ incomplete }: Runtime.Volume) => {
+const keepingLines = ({ incomplete }: Runtime.Volume, now: DateTime.Utc) => {
   if (incomplete === undefined) return [];
   const { files, safetyAt, starts = [] } = incomplete;
   return [
@@ -109,10 +108,10 @@ const keepingLines = ({ incomplete }: Runtime.Volume) => {
       : `${plural(files, "file")} ${files === 1 ? "is" : "are"} there now`,
     safetyAt == null
       ? "There is no safety backup to go back to"
-      : `The safety backup from ${formatExact(DateTime.makeUnsafe(safetyAt))} is no longer protected`,
+      : `Alloco may later delete the safety backup taken ${formatRelative(DateTime.makeUnsafe(safetyAt), now)}`,
     starts.length === 0
       ? "No server starts"
-      : `${listed(starts)} ${starts.length === 1 ? "starts" : "start"}`,
+      : `The ${theServers(starts)} ${starts.length === 1 ? "starts" : "start"}`,
   ];
 };
 
@@ -127,6 +126,7 @@ export const HalfRestored = Html.component({
     keeping: Schema.Boolean,
     pending: Schema.Boolean,
     problem: Schema.NullOr(Problem),
+    now: Schema.NullOr(Schema.DateTimeUtc),
   }),
   message: HalfRestoredMessage,
   events: HalfRestoredEvents,
@@ -156,8 +156,11 @@ export const HalfRestored = Html.component({
     },
   },
 }).make({
-  init: () => ({ keeping: false, pending: false, problem: null }),
+  init: () => ({ keeping: false, pending: false, problem: null, now: null }),
+  subscriptions: ({ model }) =>
+    model.keeping ? [nowStream((now) => HalfRestoredMessage.Ticked({ now }))] : [],
   update: {
+    Ticked: ($, { now }) => $.evolve({ now }),
     ClickedRestore: ($, { backup }) => $.emit(HalfRestoredEvents.AskedRestore({ backup })),
     ClickedSteps: ($, { operationId }) => $.emit(HalfRestoredEvents.AskedSteps({ operationId })),
     ToggledKeep: ($, { keeping }) => $.evolve({ keeping, problem: null }),
@@ -184,7 +187,7 @@ export const HalfRestored = Html.component({
       ),
     FailedKeep: ($, { problem }) => $.evolve({ pending: false, problem }),
   },
-  view: (h, { keeping, pending, problem }) => {
+  view: (h, { keeping, pending, problem, now }) => {
     const { orgId, volume } = h.props;
     const stopped = stoppedRestore(volume, h.queries.operation);
     if (stopped === null) return h.div.attr("hidden", "");
@@ -251,7 +254,7 @@ export const HalfRestored = Html.component({
           open: keeping,
           title: "Keep the files as they are?",
           description: "Some files may be missing or from before the restore.",
-          lines: seen === null ? [] : keepingLines(seen),
+          lines: seen === null || now === null ? [] : keepingLines(seen, now),
           confirmLabel: "Keep the files",
           confirmDisabled: seen === null,
           pending,

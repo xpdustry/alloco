@@ -309,7 +309,7 @@ const VolumeList = (h: H, inProject: boolean, rows: ReadonlyArray<RowProps>) =>
             }),
             props.volume.incomplete === undefined
               ? null
-              : h.div.class("px-4 pb-4").children(
+              : h.div.class("px-4 pb-4 has-[>[hidden]]:hidden").children(
                   HalfRestored(h, {
                     key: "half",
                     props: { orgId: props.orgId, volume: props.volume },

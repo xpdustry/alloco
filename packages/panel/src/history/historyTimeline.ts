@@ -1,4 +1,4 @@
-import type { History } from "@alloco/contract";
+import { Catalog, type History } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 
 import { pluralOf, readVerb, times, type Plural, type Reading } from "./historyWording.ts";
@@ -23,7 +23,7 @@ const resumedAfter = (reason: unknown) => {
   switch (reason) {
     case "Stopped for a backup.":
       return "backup";
-    case "Stopped for a restore.":
+    case Catalog.STOPPED_FOR_RESTORE:
       return "restore";
     case "Stopped for an export.":
       return "export";

@@ -121,7 +121,7 @@ export class RestoreBackup extends UiHttpApi.CommandService<RestoreBackup>()(
   static readonly layerLasting = lasting(RestoreBackup, () => ({
     done: "Restore started",
     refused: "Could not restore the backup",
-    invalidates: [ListProjectBackups, ListOperations],
+    invalidates: [ListProjectBackups, ListOperations, ListVolumes],
   })).pipe(Layer.provide(RestoreBackup.layer));
 }
 
