@@ -17,16 +17,37 @@ describe("Machine", () => {
       assert.deepStrictEqual(once, {
         _tag: "Moved",
         next: { _tag: "Trying", tries: 1, until: 100 },
+        branch: 1,
         if: null,
       });
       const third = yield* Latch.plan({ ...trying, tries: 2 }, shut);
       assert.deepStrictEqual(third, {
         _tag: "Moved",
         next: { _tag: "Waiting", why: "shut by wind" },
+        branch: 0,
         if: "tried three times",
       });
       const unknown = yield* Latch.plan(trying, { _tag: "Unknown", why: "timeout", at: 1 });
-      assert.strictEqual(unknown._tag, "Stayed");
+      assert.deepStrictEqual(unknown, {
+        _tag: "Stayed",
+        reason: "one look that went unanswered says nothing about the door",
+        branch: 0,
+      });
+    }),
+  );
+
+  it.effect("gives a move what storage would: only the fields of the state it enters", () =>
+    Effect.gen(function* () {
+      const late = yield* Latch.plan(trying, { _tag: "Deadline", at: 200 });
+      assert.deepStrictEqual(late._tag === "Moved" && late.next, {
+        _tag: "Waiting",
+        why: "nobody answered in time",
+      });
+      const half = yield* Effect.exit(
+        Latch.plan({ ...trying, tries: 0.5 }, { _tag: "Open", at: 1 }),
+      );
+      assert.include(reasonOf(half), "the move to Opened builds data that state refuses");
+      assert.include(reasonOf(half), "tries");
     }),
   );
 
@@ -41,7 +62,7 @@ describe("Machine", () => {
       assert.include(reasonOf(stray), "no cell for this event");
       const refused = { _tag: "Refused", mutated: false, at: 1 };
       const lost = yield* Effect.exit(restore(true, true).plan({ _tag: "Writing" }, refused));
-      assert.include(reasonOf(lost), "the fact touched was lost");
+      assert.include(reasonOf(lost), "the move to Untouched loses the fact touched");
     }),
   );
 

@@ -10,17 +10,6 @@ const DEFINE =
 const at = (filename: string) => ruleHarness(machineModule, { filename });
 
 describe("alloco/machine-module", () => {
-  at("packages/core/src/machines/Planner.ts").valid(
-    "lets the planner import the library",
-    'import { Machine } from "@typeonce/effect-machine";',
-  );
-
-  at("packages/server/src/system/Updater.ts").invalid(
-    "reports the library anywhere else",
-    'import { MachineTest } from "@typeonce/effect-machine/testing";',
-    [/only its planner imports/u],
-  );
-
   at("packages/server/src/system/Updater.ts").invalid(
     "reports a machine outside a *Machine.ts file",
     DEFINE,

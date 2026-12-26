@@ -18,7 +18,7 @@ const MODULE = /Machine\.ts$/u;
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
 
 const isMachine = (value: unknown): value is Machine.Untyped =>
-  typeof value === "object" && value !== null && "table" in value && "compiled" in value;
+  typeof value === "object" && value !== null && "table" in value && "plan" in value;
 
 const main = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;

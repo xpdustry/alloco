@@ -7,9 +7,8 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import * as Planner from "./Planner.ts";
-
-type Fields = Planner.Fields;
+/** The fields of a state or an event: schemas that need no service to decode. */
+type Fields = Readonly<Record<string, Schema.Codec<unknown, unknown>>>;
 type Data<F extends Fields> = Schema.Struct.Type<F>;
 
 /**
@@ -123,10 +122,12 @@ export interface Spec<S extends States, G extends Signals, I extends keyof S & s
   readonly on: NoInfer<{ readonly [From in keyof S]: Row<S, G, From> }>;
 }
 
-class Defect extends Schema.TaggedError<Defect>()("MachineDefect", {
+export class Defect extends Schema.TaggedError<Defect>()("MachineDefect", {
   machine: Schema.String,
   state: Schema.String,
   event: Schema.String,
+  /** `impossible`: the table says the event cannot come there. `table`: the table is wrong. */
+  kind: Schema.Literals(["impossible", "table"]),
   reason: Schema.String,
 }) {
   override get message() {
@@ -134,21 +135,34 @@ class Defect extends Schema.TaggedError<Defect>()("MachineDefect", {
   }
 }
 
-export type Tagged = Planner.Tagged;
+/** A state or an event: its name, and the fields its schema gives it. */
+export interface Tagged {
+  readonly _tag: string;
+  readonly [field: string]: unknown;
+}
 
 /** An event as a row names it: a signal, an answer of the state's question, or `Deadline`. */
 export interface Happened extends Tagged {
   readonly at: number;
 }
 
+/** `branch`: which answer of the cell applied, counted from 0. */
 export type Planned =
-  | { readonly _tag: "Moved"; readonly next: Tagged; readonly if: string | null }
-  | { readonly _tag: "Stayed"; readonly reason: string };
+  | {
+      readonly _tag: "Moved";
+      readonly next: Tagged;
+      readonly branch: number;
+      readonly if: string | null;
+    }
+  | { readonly _tag: "Stayed"; readonly reason: string; readonly branch: number };
 
-interface Branch extends Planner.Branch {
+interface Branch {
   readonly if?: string;
+  readonly when?: (state: Tagged, event: Tagged) => boolean;
   readonly stay?: string;
   readonly impossible?: string;
+  readonly to?: string;
+  readonly data?: (state: Tagged, event: Tagged) => object;
 }
 
 /** A table as the driver and the tools read it: by the names of its states and events. */
@@ -167,8 +181,6 @@ export interface Untyped {
   readonly table: Table;
   /** Every event by the name `describe` gives it, with the fields it carries. */
   readonly events: Readonly<Record<string, Fields>>;
-  /** The same table as the library sees it, for its checker. */
-  readonly compiled: Planner.Compiled;
   readonly decode: (stored: unknown) => Effect.Effect<Tagged, Schema.SchemaError>;
   readonly encode: (state: Tagged) => Effect.Effect<unknown, Schema.SchemaError>;
   /** What `event` does in `state`. Dies with a `Defect` on an impossible one. */
@@ -199,7 +211,7 @@ const isList = (cell: Branch | ReadonlyArray<Branch>): cell is ReadonlyArray<Bra
 const branchesOf = (cell: Branch | ReadonlyArray<Branch>) => (isList(cell) ? cell : [cell]);
 
 /** The answers of a question carry its name: two states may ask questions with a `Ready`. */
-const eventName = (state: StateSpec | undefined, key: string, signals: Signals) =>
+export const eventName = (state: StateSpec | undefined, key: string, signals: Signals) =>
   state !== undefined && "asks" in state && !(key in signals) && key !== "Deadline"
     ? `${state.asks.name}.${key}`
     : key;
@@ -222,59 +234,42 @@ const eventsOf = (table: Table) => {
 };
 
 const build = (table: Table): Untyped => {
-  const { id, states, signals, on } = table;
-  const names = Object.keys(states);
+  const { id, states, on } = table;
   const State = Schema.toCodecJson(
-    Schema.Union(names.map((name) => Schema.TaggedStruct(name, states[name]?.data ?? {}))),
+    Schema.Union(
+      Object.entries(states).map(([name, state]) => Schema.TaggedStruct(name, state.data)),
+    ),
   );
-  const events = eventsOf(table);
-  const planner = Planner.compile({
-    id,
-    initial: table.initial,
-    events,
-    moved: (from, to) => {
-      for (const [name, holds] of Object.entries(table.facts ?? {})) {
-        if (!holds(from) || holds(to)) continue;
-        throw Defect.make({
-          machine: id,
-          state: from._tag,
-          event: `the move to ${to._tag}`,
-          reason: `the fact ${name} was lost`,
-        });
-      }
-    },
-    states: names.map((name) => ({
-      name,
-      fields: states[name]?.data ?? {},
-      final: "final" in (states[name] ?? {}),
-      on: Object.entries(on[name] ?? {}).map(([key, cell]) => ({
-        event: eventName(states[name], key, signals),
-        branches: branchesOf(cell),
-      })),
-    })),
-  });
+  const decode = Schema.decodeUnknownEffect(State);
+  const encode = Schema.encodeUnknownEffect(State);
   const plan = Effect.fnUntraced(function* (state: Tagged, event: Happened) {
-    const defect = (reason: string) =>
-      Effect.die(Defect.make({ machine: id, state: state._tag, event: event._tag, reason }));
+    const defect = (kind: Defect["kind"], reason: string) =>
+      Effect.die(Defect.make({ machine: id, state: state._tag, event: event._tag, kind, reason }));
     const cell = on[state._tag]?.[event._tag];
-    if (cell === undefined) return yield* defect("the state has no cell for this event");
-    const branch = branchesOf(cell).find((each) => each.when?.(state, event) ?? true);
-    if (branch === undefined) return yield* defect("no branch applies");
-    if (branch.impossible !== undefined) return yield* defect(branch.impossible);
-    if (branch.stay !== undefined) return { _tag: "Stayed" as const, reason: branch.stay };
-    const name = eventName(states[state._tag], event._tag, signals);
-    const next = yield* planner.plan(state, name, event);
-    return { _tag: "Moved" as const, next, if: branch.if ?? null };
+    if (cell === undefined) return yield* defect("table", "the state has no cell for this event");
+    const branches = branchesOf(cell);
+    const index = branches.findIndex((each) => each.when?.(state, event) ?? true);
+    const branch = branches[index];
+    if (branch === undefined) return yield* defect("table", "no branch applies");
+    if (branch.impossible !== undefined) return yield* defect("impossible", branch.impossible);
+    const { to } = branch;
+    if (to === undefined)
+      return { _tag: "Stayed" as const, reason: branch.stay ?? "", branch: index };
+    // What storage does to a state: the move must give what the state it enters holds.
+    const next = yield* encode({ ...branch.data?.(state, event), _tag: to }).pipe(
+      Effect.flatMap(decode),
+      Effect.catch((error) =>
+        defect("table", `the move to ${to} builds data that state refuses: ${error.message}`),
+      ),
+    );
+    for (const [name, holds] of Object.entries(table.facts ?? {})) {
+      if (holds(state) && !holds(next)) {
+        return yield* defect("table", `the move to ${to} loses the fact ${name}`);
+      }
+    }
+    return { _tag: "Moved" as const, next, branch: index, if: branch.if ?? null };
   });
-  return {
-    id,
-    table,
-    events,
-    compiled: planner.machine,
-    decode: Schema.decodeUnknownEffect(State),
-    encode: Schema.encodeUnknownEffect(State),
-    plan,
-  };
+  return { id, table, events: eventsOf(table), decode, encode, plan };
 };
 
 export const define = <

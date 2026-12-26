@@ -34,7 +34,7 @@ export const Latch = Machine.define({
         { to: "Trying", data: (state) => ({ ...state, tries: state.tries + 1 }) },
       ],
       Unknown: { stay: "one look that went unanswered says nothing about the door" },
-      Deadline: { to: "Waiting", data: () => ({ why: "nobody answered in time" }) },
+      Deadline: { to: "Waiting", data: (state) => ({ ...state, why: "nobody answered in time" }) },
     },
     Waiting: {
       Knock: [

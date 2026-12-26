@@ -12,7 +12,6 @@
   "dependencies": {
     "@alloco/contract": "workspace:*",
     "@effect/platform-bun": "4.2.2",
-    "@typeonce/effect-machine": "0.48.0",
     "effect": "4.2.2"
   }
 }

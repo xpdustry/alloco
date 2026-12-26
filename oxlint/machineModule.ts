@@ -4,8 +4,6 @@ import { defineRule } from "@oxlint/plugins";
 
 import { posixFilename } from "./utils.ts";
 
-const LIBRARY = /^@typeonce\/effect-machine(?:\/|$)/u;
-const PLANNER = /(?:^|\/)packages\/core\/src\/machines\/(?:Planner|TestPlanner)\.ts$/u;
 const MACHINE_MODULE = /(?:^|[/#])machines\/Machine\.ts$/u;
 const DEFINITION = /Machine\.ts$/u;
 const TEST_CODE = /(?:\.test\.ts|\/Test[A-Z]\w*\.ts)$/u;
@@ -16,7 +14,7 @@ export const machineModule = defineRule({
     type: "problem",
     docs: {
       description:
-        "A machine is defined in a file named *Machine.ts, whose test checks its table and runs it in a test world. Only the planner imports @typeonce/effect-machine.",
+        "A machine is defined in a file named *Machine.ts, whose test checks its table and runs it in a test world.",
     },
   },
   create: (context) => {
@@ -24,15 +22,7 @@ export const machineModule = defineRule({
     const machines = new Set<string>();
     return {
       ImportDeclaration(node) {
-        const source = node.source.value;
-        if (LIBRARY.test(source) && !PLANNER.test(filename)) {
-          context.report({
-            node,
-            message:
-              "Define a machine with core/machines/Machine.ts: only its planner imports @typeonce/effect-machine, so that the library can be replaced.",
-          });
-        }
-        if (!MACHINE_MODULE.test(source)) return;
+        if (!MACHINE_MODULE.test(node.source.value)) return;
         for (const specifier of node.specifiers) {
           if (specifier.type === "ImportNamespaceSpecifier") machines.add(specifier.local.name);
         }

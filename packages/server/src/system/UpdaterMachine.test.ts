@@ -15,7 +15,7 @@ describe("UpdaterMachine", () => {
     Effect.gen(function* () {
       const checked = yield* TestPlanner.check(Updater, { initial });
       assert.deepStrictEqual(checked.problems, []);
-      assert.strictEqual(checked.branches, 37);
+      assert.strictEqual(checked.branches, 39);
     }),
   );
 

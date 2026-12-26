@@ -1,30 +1,26 @@
 /**
- * Checks a machine's table without running anything outside it. With the library's checker: every
- * state can be reached, every branch of every cell is taken, no move builds data its state
- * refuses or loses a fact. And from the table itself: no state is a trap.
+ * Checks a machine's table without running anything outside it. It plans every event in every
+ * state it can reach, with the machine's own `plan`: every state is reached, every branch of
+ * every cell is taken, no move builds data its state refuses or loses a fact, and no state is
+ * without a way to a final or a waiting one.
  */
-import * as TypeonceEffectMachineTesting from "@typeonce/effect-machine/testing";
 import * as Arbitrary from "effect/Arbitrary";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import * as Machine from "./Machine.ts";
 
-interface Report {
-  readonly findings: ReadonlyArray<{
-    readonly law: string;
-    readonly message: string;
-    readonly replay?: { readonly events: ReadonlyArray<Machine.Tagged> };
-  }>;
-  readonly stats: { readonly states: number; readonly branches: { readonly total: number } };
-}
+const MAX_STATES = 50_000;
 
-interface Checker {
-  readonly check: (machine: object, options: object) => Effect.Effect<Report, Error>;
-}
+const keyOf = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const isDefect = Schema.is(Machine.Defect);
 
-// oxlint-disable-next-line typescript/consistent-type-assertions -- the checker is typed by the states and events of a machine written by hand: a table built at runtime has none to give it.
-const library = TypeonceEffectMachineTesting.MachineTest as unknown as Checker;
+type Fields = Machine.Untyped["events"][string];
+
+const draw = (fields: Fields, count: number, seed: number) =>
+  Arbitrary.sampleEffect(Arbitrary.schema(Schema.Struct(fields)), { count, seed });
 
 /** The states from which no move leads to a final or a waiting state. */
 const traps = (machine: Machine.Untyped) => {
@@ -52,43 +48,135 @@ interface Options {
 }
 
 /**
- * Two of every event, all at the same time: a time of its own for each would make every state
- * with a deadline a new one, and the search would end before the deepest branch.
+ * The events to try, by name. Those drawn all come at the same time: a time of its own for each
+ * would make every state with a deadline a new one, and the search would not end.
  */
-const samples = (machine: Machine.Untyped) =>
-  Effect.forEach(
-    Object.entries(machine.events),
-    ([name, fields], index) =>
-      Effect.map(
-        Arbitrary.sampleEffect(Arbitrary.schema(Schema.Struct(fields)), { count: 2, seed: index }),
-        (drawn) => drawn.map((payload): Machine.Happened => ({ ...payload, _tag: name, at: 0 })),
-      ),
-    { concurrency: 1 },
-  ).pipe(Effect.map((all) => all.flat()));
+const samples = Effect.fnUntraced(function* (machine: Machine.Untyped, options: Options) {
+  const byName = new Map<string, Array<Machine.Tagged>>();
+  for (const [index, [name, fields]] of Object.entries(machine.events).entries()) {
+    const drawn = yield* draw(fields, 2, index);
+    byName.set(
+      name,
+      drawn.map((payload) => ({ ...payload, _tag: name, at: 0 })),
+    );
+  }
+  for (const event of options.events ?? []) byName.get(event._tag)?.push(event);
+  return byName;
+});
 
-const named = (events: ReadonlyArray<Machine.Tagged>) =>
-  events.map((event) => event._tag).join(", ");
+/** Each branch that can be taken, as `taken` names it, with the text for one that was not. */
+const branchesOf = (machine: Machine.Untyped) => {
+  const counted = new Map<string, number>();
+  return Machine.describe(machine).transitions.flatMap((branch) => {
+    const cell = `${branch.from} ${branch.event}`;
+    const index = counted.get(cell) ?? 0;
+    counted.set(cell, index + 1);
+    if (branch.kind === "impossible") return [];
+    const how =
+      branch.to === null ? `stayed on ${branch.event}` : `took ${branch.event} to ${branch.to}`;
+    const which = branch.if === null ? "" : `, if ${branch.if}`;
+    return [
+      { from: branch.from, key: `${cell} ${index}`, missed: `${branch.from} never ${how}${which}` },
+    ];
+  });
+};
+
+interface Node {
+  readonly state: Machine.Tagged;
+  /** The events that led here. */
+  readonly via: ReadonlyArray<string>;
+}
+
+/** What a state can be given: every sample of every event its row answers. */
+const offers = (
+  machine: Machine.Untyped,
+  events: ReadonlyMap<string, ReadonlyArray<Machine.Tagged>>,
+  from: string,
+) =>
+  Object.keys(machine.table.on[from] ?? {}).flatMap((key) => {
+    const name = Machine.eventName(machine.table.states[from], key, machine.table.signals);
+    return (events.get(name) ?? []).map((sample) => ({
+      name,
+      event: { at: 0, ...sample, _tag: key },
+    }));
+  });
+
+/** What the plan gives, the text of a defect to report, or nothing for a cell that says impossible. */
+const attempt = Effect.fnUntraced(function* (
+  machine: Machine.Untyped,
+  state: Machine.Tagged,
+  event: Machine.Happened,
+) {
+  const exit = yield* Effect.exit(machine.plan(state, event));
+  if (Exit.isSuccess(exit)) return exit.value;
+  const [died] = exit.cause.reasons.filter(Cause.isDieReason);
+  const defect = isDefect(died?.defect) ? died.defect : undefined;
+  if (defect?.kind === "impossible") return undefined;
+  return defect?.message ?? Cause.pretty(exit.cause);
+});
+
+/** Plans every offer in every state that can be reached from the first one. */
+const search = Effect.fnUntraced(function* (
+  machine: Machine.Untyped,
+  events: ReadonlyMap<string, ReadonlyArray<Machine.Tagged>>,
+  first: Machine.Tagged,
+) {
+  const queue: Array<Node> = [{ state: first, via: [] }];
+  const seen = new Set([yield* keyOf(first)]);
+  const reached = new Set([first._tag]);
+  const taken = new Set<string>();
+  /** Each defect once, with the first way to it. */
+  const defects = new Map<string, string>();
+
+  for (const node of queue) {
+    const from = node.state._tag;
+    for (const { name, event } of offers(machine, events, from)) {
+      const via = [...node.via, name];
+      const planned = yield* attempt(machine, node.state, event);
+      if (planned === undefined) continue;
+      if (typeof planned === "string") {
+        if (!defects.has(planned)) defects.set(planned, `${planned}, after ${via.join(", ")}`);
+        continue;
+      }
+      taken.add(`${from} ${name} ${planned.branch}`);
+      if (planned._tag !== "Moved") continue;
+      const key = yield* keyOf(planned.next);
+      if (seen.has(key) || seen.size >= MAX_STATES) continue;
+      seen.add(key);
+      reached.add(planned.next._tag);
+      queue.push({ state: planned.next, via });
+    }
+  }
+  return { states: seen.size, reached, taken, defects: [...defects.values()] };
+});
 
 /** What is wrong with the table, and how much of it was explored. */
 export const check = Effect.fn("TestPlanner.check")(function* (
   machine: Machine.Untyped,
   options: Options = {},
 ) {
-  const drawn = yield* samples(machine);
-  const report = yield* library.check(machine.compiled, {
-    events: [...drawn, ...(options.events ?? [])],
-    limits: { maxDepth: 64, maxStates: 50_000, maxTransitions: 1_000_000 },
-    ...(options.initial === undefined ? {} : { input: options.initial }),
-  });
+  const { table } = machine;
+  const events = yield* samples(machine, options);
+  const start = table.states[table.initial];
+  const [drawn] = options.initial === undefined ? yield* draw(start?.data ?? {}, 1, 0) : [];
+  const stored = yield* machine.encode({ ...drawn, ...options.initial, _tag: table.initial });
+  const first = yield* machine.decode(stored);
+  const { states, reached, taken, defects } = yield* search(machine, events, first);
+
+  const branches = branchesOf(machine);
   return {
     problems: [
-      ...report.findings.map(
-        ({ law, message, replay }) =>
-          `${law}: ${message}${replay === undefined ? "" : ` after ${named(replay.events)}`}`,
-      ),
+      ...defects,
+      ...(states >= MAX_STATES ? [`more than ${MAX_STATES} states: the search did not end`] : []),
+      ...Object.keys(table.states)
+        .filter((name) => !reached.has(name))
+        .map((name) => `${name} is never reached`),
+      ...branches
+        .filter(({ from, key }) => reached.has(from) && !taken.has(key))
+        .map(({ missed }) => missed),
       ...traps(machine).map((state) => `${state} never reaches a final or a waiting state`),
     ],
-    states: report.stats.states,
-    branches: report.stats.branches.total,
+    states,
+    branches: branches.length,
   };
 }, Effect.orDie);

@@ -34,17 +34,16 @@ describe("TestPlanner", () => {
   it.effect("takes every branch of a sound table", () =>
     Effect.gen(function* () {
       const sound = yield* TestPlanner.check(restore(false, true));
-      assert.deepStrictEqual(sound, { problems: [], states: 6, branches: 13 });
+      assert.deepStrictEqual(sound, { problems: [], states: 6, branches: 15 });
     }),
   );
 
   it.effect("names a branch that needs a value it did not draw, until it is given one", () =>
     Effect.gen(function* () {
       const drawn = yield* TestPlanner.check(Latch);
-      assert.include(
-        drawn.problems.join("\n"),
-        'never took the "Knock" transition from "Waiting" to "Trying"',
-      );
+      assert.deepStrictEqual(drawn.problems, [
+        "Waiting never took Knock to Trying, if knocked hard",
+      ]);
       const given = yield* TestPlanner.check(Latch, {
         events: [{ _tag: "Knock", times: 3, at: 0 }],
       });
@@ -56,9 +55,10 @@ describe("TestPlanner", () => {
     Effect.gen(function* () {
       const refused = [{ _tag: "write.Refused", mutated: false, at: 0 }];
       const { problems } = yield* TestPlanner.check(restore(true, true), { events: refused });
-      assert.include(problems[0], "Restore in Writing got the move to Untouched");
-      assert.include(problems[0], "the fact touched was lost");
-      assert.include(problems[0], "after fetch.Fetched, write.Refused");
+      assert.deepStrictEqual(problems, [
+        "Restore in Writing got Refused: the move to Untouched loses the fact touched, after fetch.Fetched, write.Refused",
+        "Writing never took write.Refused to Untouched, if the attempt changed nothing",
+      ]);
     }),
   );
 
@@ -67,11 +67,13 @@ describe("TestPlanner", () => {
     () =>
       Effect.gen(function* () {
         const { problems } = yield* TestPlanner.check(Odd, { initial: { n: 0 } });
-        const all = problems.join("\n");
-        assert.include(all, 'never took the "ping.Pong" transition from "Pinging" to "Echoing"');
-        assert.include(all, "topology.noPathFromInitial");
-        assert.include(all, "Pinging never reaches a final or a waiting state");
-        assert.include(all, "Echoing never reaches a final or a waiting state");
+        assert.deepStrictEqual(problems, [
+          "Echoing is never reached",
+          "Lonely is never reached",
+          "Pinging never took ping.Pong to Echoing, if never",
+          "Pinging never reaches a final or a waiting state",
+          "Echoing never reaches a final or a waiting state",
+        ]);
       }),
   );
 });
