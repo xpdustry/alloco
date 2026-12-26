@@ -238,7 +238,7 @@ export class UploadFiles extends Command.Service<UploadFiles>()("panel/UploadFil
 
       return ({ unitId, folder, files }) =>
         transfers
-          .run({ label: "Uploading", cancellable: true }, (report) =>
+          .run({ unitId, label: "Uploading", cancellable: true }, (report) =>
             uploadAll(unitId, folder, files, report),
           )
           .pipe(
