@@ -6,7 +6,6 @@ import * as Fiber from "effect/Fiber";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import type { SqlError } from "effect/sql";
 
 import { Projects } from "#catalog/ProjectService.ts";
 import { Units } from "#catalog/UnitService.ts";
@@ -47,10 +46,7 @@ install:
 
 const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
 
-const contextOf = (
-  operationId: Ids.OperationId,
-  commits: CommitCoordinator["Service"],
-): StepDefinitions.StepContext => ({
+const contextOf = (operationId: Ids.OperationId): StepDefinitions.StepContext => ({
   operationId,
   stepIdx: 0,
   attempt: 1,
@@ -60,8 +56,7 @@ const contextOf = (
   createWorker: () => Effect.die("the wipe makes no worker"),
   discardWorker: Effect.die("the wipe makes no worker"),
   note: () => Effect.die("the wipe notes nothing"),
-  commitStepData: <A, E>(body: StepDefinitions.StepBody<A, never, E>) =>
-    commits.commit<A, E | SqlError.SqlError>(body),
+  commitStepData: () => Effect.die("the wipe commits nothing"),
 });
 
 const noState = (input: unknown): StepDefinitions.JournaledState => ({
@@ -148,10 +143,9 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
         const wipe = steps.steps[RecipeSteps.RECIPE_STEPS.wipe];
         assert.isDefined(wipe);
         const operation = yield* Ids.make("op");
-        const commits = yield* CommitCoordinator;
         const wiping = yield* Effect.forkChild(
           wipe.run(
-            contextOf(operation, commits),
+            contextOf(operation),
             noState({ unitId: game.unit, recipeRevisionId: game.revision }),
           ),
         );
@@ -169,7 +163,7 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
         assert.strictEqual(kept, "kept");
         const readDb = yield* ReadDb;
         const still = yield* readDb.read(VolumeRows.fetchVolume(game.volume));
-        assert.strictEqual(still.incomplete?.operation, operation);
+        assert.strictEqual(still.id, game.volume);
       }),
     ),
   );
@@ -192,10 +186,7 @@ layer(TestStore.platform, { buildPerTest: true })("recipes/RecipeSteps", (it) =>
           commit: () => Effect.die("a refused checkpoint is never rewritten"),
         };
         const operation = yield* Ids.make("op");
-        const commits = yield* CommitCoordinator;
-        const refused = yield* Effect.flip(
-          stopWriters.run(contextOf(operation, commits), recorded),
-        );
+        const refused = yield* Effect.flip(stopWriters.run(contextOf(operation), recorded));
         assert.strictEqual(refused._tag, "StepFailed");
         assert.include(refused.message, "Cannot read saved step progress");
       }),

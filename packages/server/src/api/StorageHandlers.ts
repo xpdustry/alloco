@@ -9,6 +9,7 @@ import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { VolumeRecord } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/VolumeService.ts";
+import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import { asCaller, call, snapshot } from "./HandlerContext.ts";
 import { concealed, type Known, problems } from "./ProblemMap.ts";
@@ -26,9 +27,6 @@ const volumeOf = (volume: VolumeRecord): Runtime.Volume => ({
   backupsSkipped: volume.backupsSkipped,
   includeManagedFiles: volume.includeManagedFiles,
   ...(volume.incomplete && { incomplete: volume.incomplete }),
-  ...(volume.earlierRestoreSafety !== null && {
-    earlierRestoreSafety: volume.earlierRestoreSafety,
-  }),
   allocation:
     volume.allocation === null
       ? null
@@ -52,6 +50,7 @@ export const layer = HttpApiBuilder.group(
   "storage",
   Effect.fn("Storage.handlers")(function* (handlers) {
     const volumes = yield* Volumes;
+    const reconciler = yield* UnitReconciler;
     const authorizer = yield* Authorizer;
     const backups = yield* Backups;
     const files = yield* ManagedFiles;
@@ -62,6 +61,11 @@ export const layer = HttpApiBuilder.group(
       change: (principal: Principal) => Effect.Effect<VolumeRecord, E, R>,
     ) => call((principal) => Effect.map(change(principal), volumeOf)).pipe(concealed(id));
 
+    const readVolume = (id: Ids.VolumeId, preview = false) =>
+      call((principal) => volumes.get(principal, id, preview)).pipe(
+        Effect.map(({ cursor, value }) => ({ cursor, volume: volumeOf(value) })),
+        concealed(id),
+      );
     return handlers
       .handle("listVolumes", ({ params }) =>
         call(volumes.list, params.projectId).pipe(
@@ -73,15 +77,11 @@ export const layer = HttpApiBuilder.group(
           Effect.map(volumes.create(principal, params.projectId, payload), volumeOf),
         ),
       )
-      .handle("getVolume", ({ params }) =>
-        call(volumes.get, params.volumeId).pipe(
-          Effect.map(({ cursor, value }) => ({ cursor, volume: volumeOf(value) })),
-          concealed(params.volumeId),
-        ),
-      )
+      .handle("getVolume", ({ params }) => readVolume(params.volumeId))
+      .handle("previewVolumeFiles", ({ params }) => readVolume(params.volumeId, true))
       .handle("acceptVolumeFiles", ({ params, payload }) =>
         changeVolume(params.volumeId, (principal) =>
-          volumes.acceptFiles(principal, params.volumeId, payload.revision),
+          volumes.acceptFiles(principal, params.volumeId, payload.revision, reconciler.wake),
         ),
       )
       .handle("updateVolumeCap", ({ params, payload }) =>

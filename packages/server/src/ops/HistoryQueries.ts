@@ -111,6 +111,7 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "domain.verified.manually": "verified without proof",
   "domain.routing.changed": "changed where requests go",
   "volume.export": "exported volume",
+  "volume.acceptFiles": "accepted files in volume",
   "volume.import": "imported an archive into volume",
   "operation.recovered": "resolved a stuck operation",
   "system.backup.created": "backed up the alloco database",

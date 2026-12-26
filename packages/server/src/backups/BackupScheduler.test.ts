@@ -241,38 +241,24 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
     onNode(({ volume, scheduler }) =>
       Effect.gen(function* () {
         const running = yield* scheduler();
-        yield* write(
-          WriteSql.use(
-            (sql) =>
-              sql`UPDATE volume_allocation SET preparation_json = '{"engineVolume":"v","seed":"started"}'`,
-          ),
-        );
+        const prepare = (json: string) =>
+          write(
+            WriteSql.use((sql) => sql`UPDATE volume_allocation SET preparation_json = ${json}`),
+          );
+        const marker = (value: string | null) =>
+          write(
+            WriteSql.use(
+              (sql) => sql`UPDATE volume SET interrupted_write = ${value} WHERE id = ${volume}`,
+            ),
+          );
+        yield* prepare('{"engineVolume":"v","seed":"started"}');
         yield* ticks(running, []);
-        yield* write(
-          WriteSql.use(
-            (sql) =>
-              sql`UPDATE volume_allocation SET preparation_json = '{"engineVolume":"v","seed":"done"}'`,
-          ),
-        );
+        yield* prepare('{"engineVolume":"v","seed":"done"}');
         yield* ticks(running, []);
-        yield* write(
-          WriteSql.use(
-            (sql) =>
-              sql`UPDATE volume_allocation SET preparation_json = '{"engineVolume":"v","handOver":true,"permissions":"done"}'`,
-          ),
-        );
-        yield* write(
-          WriteSql.use(
-            (sql) =>
-              sql`UPDATE volume SET interrupted_write = '{"kind":"restore","operation":null,"source":null,"since":null}' WHERE id = ${volume}`,
-          ),
-        );
+        yield* prepare('{"engineVolume":"v","handOver":true,"permissions":"done"}');
+        yield* marker('{"operation":null}');
         yield* ticks(running, []);
-        yield* write(
-          WriteSql.use(
-            (sql) => sql`UPDATE volume SET interrupted_write = NULL WHERE id = ${volume}`,
-          ),
-        );
+        yield* marker(null);
         yield* ticks(running, [volume]);
       }),
     ),

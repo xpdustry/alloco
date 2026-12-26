@@ -27,7 +27,7 @@ import * as Environment from "#catalog/Environment.ts";
 import * as Journal from "#ops/Journal.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import * as StepDefinitions from "#ops/StepDefinitions.ts";
-import { fetchVolume, finishWrite, recordWrite, writersOf } from "#storage/VolumeRows.ts";
+import { fetchVolume, writersOf } from "#storage/VolumeRows.ts";
 import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
@@ -264,22 +264,6 @@ const make = Effect.gen(function* () {
     }),
   });
 
-  const protect = Effect.fn("RecipeSteps.protect")(function* (
-    context: StepDefinitions.StepContext,
-    volumes: Effect.Success<ReturnType<typeof volumesOf>>,
-  ) {
-    yield* context.commitStepData(
-      Effect.gen(function* () {
-        const events = [];
-        for (const { volumeId, readOnly } of volumes) {
-          if (!readOnly)
-            events.push(...(yield* recordWrite(volumeId, context.operationId, "install")));
-        }
-        return { result: undefined, events };
-      }),
-    );
-  });
-
   const step = StepDefinitions.define(specs.step, {
     destructive: true,
     run: Effect.fn("RecipeSteps.step")(function* (context, input) {
@@ -310,13 +294,7 @@ const make = Effect.gen(function* () {
         volumes,
         RecipeRunner.runSteps(
           {
-            run: ({ request }) =>
-              context
-                .createWorker(request)
-                .pipe(
-                  Effect.andThen(protect(context, volumes)),
-                  Effect.andThen(context.runWorker(request)),
-                ),
+            run: (compiledStep) => context.runWorker(compiledStep.request),
           },
           [one],
         ),
@@ -332,15 +310,7 @@ const make = Effect.gen(function* () {
         context,
         input.unitId,
         volumes,
-        Effect.andThen(
-          protect(
-            context,
-            Arr.filter(volumes, (volume) =>
-              recipe.wipe.some((entry) => entry.volume === volume.name),
-            ),
-          ),
-          RecipeRunner.cleanWipeSet(host, volumes, recipe.wipe),
-        ),
+        RecipeRunner.cleanWipeSet(host, volumes, recipe.wipe),
       );
     }),
   });
@@ -377,12 +347,6 @@ const make = Effect.gen(function* () {
 
   const restartWriters = StepDefinitions.define(specs.restartWriters, {
     run: Effect.fn("RecipeSteps.restartWriters")(function* (context, input) {
-      yield* context.commitStepData(
-        Effect.map(finishWrite({ operation: context.operationId }), (events) => ({
-          result: undefined,
-          events,
-        })),
-      );
       const writers = yield* stoppedBy(context, input.unitId);
       const units = Arr.filterMap(writers, (writer) =>
         writer.resumeTo === "running" ? Result.succeed(writer.writer) : Result.failVoid,

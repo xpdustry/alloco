@@ -151,17 +151,24 @@ const acceptFiles = Command.make(
     Effect.gen(function* () {
       const params = { volumeId: volume };
       if (Option.isNone(confirm)) {
-        const { volume: current } = yield* Calls.send((api) => api.storage.getVolume({ params }));
+        const { volume: current } = yield* Calls.send((api) =>
+          api.storage.previewVolumeFiles({ params }),
+        );
         if (current.incomplete === undefined)
           return yield* usage("This volume has no interrupted write.");
         const count = current.incomplete.files === undefined ? " File count unavailable." : "";
+        const names = current.incomplete.starts ?? [];
+        const starts =
+          names.length > 0
+            ? ` Servers that will start: ${names.join(", ")}.`
+            : " No servers will start.";
         const release =
           current.incomplete.safety === null
             ? ""
             : " and release the safety backup from protection";
-        const confirmWith = `alloco volume accept-files ${volume} --confirm-revision ${current.revision}`;
+        const confirmWith = Runtime.acceptFilesCommand(current);
         return yield* Render.done(
-          `${Runtime.interruptedFiles(current)}${count} Use these files as they are${release}? To confirm, run ${confirmWith}`,
+          `${Runtime.interruptedFiles(current)}${count}${starts} Use these files as they are${release}? To confirm, run ${confirmWith}`,
           { incomplete: current.incomplete, confirmWith },
         );
       }

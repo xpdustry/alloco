@@ -56,21 +56,15 @@ export const BackupsSkipped = Schema.Literals(["not_needed", "elsewhere"]).annot
 });
 export type BackupsSkipped = typeof BackupsSkipped.Type;
 
-export const InterruptedWrite = Schema.Struct({
-  operation: Schema.NullOr(Ids.OperationId),
-  kind: Schema.Literals(["restore", "install"]),
-  source: Schema.NullOr(Ids.BackupId),
-  since: Schema.NullOr(Schema.Int),
-}).annotate({ identifier: "InterruptedWrite" });
-
 export const AcceptVolumeFiles = Schema.Struct({ revision: Revision }).annotate({
   identifier: "AcceptVolumeFiles",
 });
 export const Volume = Schema.Struct({
-  earlierRestoreSafety: Schema.optionalKey(Ids.BackupId),
   incomplete: Schema.optionalKey(
     Schema.Struct({
-      ...InterruptedWrite.fields,
+      operation: Schema.NullOr(Ids.OperationId),
+      safetyAt: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      starts: Schema.optionalKey(Schema.Array(Name)),
       safety: Schema.NullOr(Ids.BackupId),
       available: Schema.Boolean,
       files: Schema.optionalKey(Count),
@@ -97,20 +91,21 @@ export const Volume = Schema.Struct({
 });
 export type Volume = typeof Volume.Type;
 
+export const acceptFilesCommand = (volume: Volume) =>
+  `alloco volume accept-files ${volume.id} --confirm-revision ${volume.revision}`;
+
 export const interruptedFiles = ({ incomplete: write }: Volume) => {
   if (write === undefined) return "";
-  const time =
-    write.since === null
+  const at =
+    write.safetyAt == null
       ? ""
-      : ` since ${DateTime.formatIso(DateTime.makeUnsafe(write.since)).slice(0, 16).replace("T", " ") + " UTC"}`;
+      : " from " + DateTime.formatIso(DateTime.makeUnsafe(write.safetyAt));
   const files = write.files === undefined ? "" : ` ${write.files} files now.`;
   const safety =
     write.safety === null
       ? "No safety backup."
-      : `Safety backup ${write.safety}${write.available ? " is protected" : " is missing. Choose another backup"}.`;
-  const source = write.source === null ? "" : ` of ${write.source}`;
-  const operation = write.operation === null ? "" : ` ${write.operation}`;
-  return `Incomplete files from ${write.kind}${operation}${source}${time}.${files} Servers and backups are blocked. ${safety}`;
+      : `Safety backup ${write.safety}${at} is ${write.available ? "protected" : "missing"}.`;
+  return `An interrupted restore may have left incomplete files.${files} Servers and backups are blocked. ${safety}`;
 };
 
 export const VolumeList = Schema.Struct({

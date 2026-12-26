@@ -223,7 +223,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog/Environment", (it) =>
             attempt: 1,
             holdUnit: () => Effect.die("unexpected unit hold"),
             recordWriterStates: () => Effect.void,
-            createWorker: () => Effect.succeed(ContainerId.make("worker")),
+            createWorker: () => Effect.die("unexpected worker"),
             discardWorker: Effect.die("unexpected worker"),
             note: () => Effect.die("unexpected note"),
             commitStepData: <A, E>(body: StepDefinitions.StepBody<A, never, E>) =>
