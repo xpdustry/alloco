@@ -33,6 +33,9 @@ export const fileProblem = (
 
 export const CANCELLED = "cancelled";
 
+/** For a transfer that was cancelled, and never said how it ended. */
+export const LOOK_FIRST = "The node did not answer in time. Look for it in the folder.";
+
 export const explain = (problem: Problem) => explanationOf(problem) ?? problem.title;
 
 /** A 409 without a code says that the node is busy, which every other path would meet too. */

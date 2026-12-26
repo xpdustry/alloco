@@ -37,7 +37,7 @@ describe("FileTransferBar", () => {
       assert.deepInclude(story.pending[0]?.command.args, { folder: "/data", files: [other] });
       assert.isEmpty(story.model.asking);
       story
-        .resolve(UploadFiles, undefined)
+        .resolve(UploadFiles, false)
         .emitted(TransferEvents.Uploaded({ files: [other] }))
         .sent(ToastProvider, notice("success", "1 file uploaded"));
     }),

@@ -197,6 +197,12 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
       return;
     }
     const detail = Arr.map(problems, (problem) => problem.what).join("; ");
+    const unreadable = problems.find((problem) => problem.code === "database-unreadable");
+    if (unreadable !== undefined) {
+      return yield* SystemBackupFailed.make({
+        detail: `backup ${id} was not kept: ${unreadable.what}. ${unreadable.fix}`,
+      });
+    }
     yield* writeDb.recordIntegrity({
       sound: false,
       detail: `Backup ${id} failed the integrity check. ${detail}`,
