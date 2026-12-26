@@ -29,7 +29,7 @@ export class WorkerUnstoppable extends Schema.TaggedError<WorkerUnstoppable>()(
   },
 ) {
   override get message() {
-    return `Alloco cannot confirm that worker ${this.containerId} stopped. Check its state before retrying or abandoning the operation.`;
+    return `Alloco cannot confirm that worker ${this.containerId} stopped. Stopped servers stay down until the worker is gone. Check its state before retrying or abandoning the operation. If this keeps happening, reboot the node.`;
   }
 }
 

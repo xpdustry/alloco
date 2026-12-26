@@ -133,7 +133,7 @@ export interface StepContext {
 }
 
 /**
- * Cleanup trigger controlling what may be discarded (quiesced writers are always restored):
+ * Cleanup restores paused writers immediately. Stopped servers wait for worker exit.
  * - `attention`: step moved to `needs_attention`; worker may still be running.
  * - `resume`: boot found a `needs_attention` operation; restore writers only.
  * - `abandon`: operation is terminating and all workers are confirmed gone; safe to discard scratch/staged artifacts.
