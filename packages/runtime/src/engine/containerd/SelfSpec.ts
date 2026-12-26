@@ -1,3 +1,4 @@
+import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 
@@ -124,6 +125,7 @@ export const make = (id: string, spec: SelfSpec, image: ContainerConfig): Spec =
       DEFAULT_PATH,
       ...(image.Env ?? []),
       ...Arr.map(Object.entries(spec.env), ([name, value]) => `${name}=${value}`),
+      `ALLOCO_READY_ID=${Crypto.sha256Hex(id)}`,
     ),
     cwd: image.WorkingDir === undefined || image.WorkingDir === "" ? "/" : image.WorkingDir,
     capabilities: { bounding: CAPABILITIES, effective: CAPABILITIES, permitted: CAPABILITIES },
