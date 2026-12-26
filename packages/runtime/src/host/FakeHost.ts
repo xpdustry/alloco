@@ -379,10 +379,21 @@ const make = Effect.gen(function* () {
   const childrenOf = (path: string) =>
     Arr.filter(Array.from(entries.keys()), Str.startsWith(`${path}/`));
 
+  const stamps = new WeakMap<Entry, string>();
+  const stampOf = (entry: Entry) => {
+    const known = stamps.get(entry);
+    if (known !== undefined) return known;
+    const stamp = `${++stampCount}`;
+    stamps.set(entry, stamp);
+    return stamp;
+  };
+  let stampCount = 0;
+
   const entryOf = (name: string, entry: Entry): DirEntry => {
+    const stamp = stampOf(entry);
     if (entry.type === "symlink") {
       const { modifiedAt } = entry;
-      return { name, type: "symlink", size: entry.target.length, modifiedAt, mode: SYMLINK };
+      return { name, type: "symlink", size: entry.target.length, modifiedAt, mode: SYMLINK, stamp };
     }
     const info = infoOf(entry);
     return {
@@ -391,6 +402,7 @@ const make = Effect.gen(function* () {
       size: info.size,
       modifiedAt: entry.modifiedAt,
       mode: info.mode,
+      stamp,
     };
   };
 
@@ -436,6 +448,13 @@ const make = Effect.gen(function* () {
     closeDir: () => Effect.void,
   };
 
+  /** Linux moves a folder's mtime when an entry is created, renamed or removed in it. */
+  const touchParent = (path: string) => {
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    const found = entries.get(parent);
+    if (found?.type === "directory") entries.set(parent, { ...found, modifiedAt: nowSeconds() });
+  };
+
   const place = Effect.fn("FakeHost.place")(function* (
     root: string,
     relPath: string,
@@ -461,6 +480,7 @@ const make = Effect.gen(function* () {
       ...write,
       modifiedAt: nowSeconds(),
     });
+    touchParent(target);
   });
 
   const host: HostShape = {
@@ -629,7 +649,7 @@ const make = Effect.gen(function* () {
       root: string,
       relPath: string,
       content: Stream.Stream<Uint8Array, E>,
-      write: FileWrite & { readonly maxBytes: number },
+      write: FileWrite & { readonly maxBytes: number; readonly createOnly?: boolean },
     ) {
       yield* writable("write", root, relPath);
       const chunks: Array<Uint8Array> = [];
@@ -653,6 +673,10 @@ const make = Effect.gen(function* () {
       for (const chunk of chunks) {
         joined.set(chunk, offset);
         offset += chunk.length;
+      }
+      const target = joinVirtual(root, relPath);
+      if (write.createOnly === true && entries.has(target)) {
+        return yield* FileExists.make({ path: target });
       }
       yield* place(root, relPath, joined, write);
       return total;
@@ -740,6 +764,27 @@ const make = Effect.gen(function* () {
           return Effect.succeed(Stream.make(entry.content.slice(start, end)));
         }),
       ),
+    stampAt: (root, relPath) =>
+      Effect.map(lookup(root, relPath), ({ found }) => Option.map(found, stampOf)),
+    renameFileAt: Effect.fn("FakeHost.renameFileAt")(function* (root, from, to) {
+      yield* writable("write", root, to);
+      const source = yield* lookup(root, from);
+      if (Option.isNone(source.found)) return "missing" as const;
+      if (source.found.value.type !== "file") {
+        return yield* HostFsError.make({
+          operation: "rename",
+          path: source.path,
+          detail: "not a file",
+        });
+      }
+      const target = yield* lookup(root, to);
+      if (entries.has(target.path)) return yield* FileExists.make({ path: target.path });
+      entries.set(target.path, source.found.value);
+      entries.delete(source.path);
+      touchParent(source.path);
+      touchParent(target.path);
+      return "renamed" as const;
+    }),
     removePath: (root, relPath) =>
       Effect.andThen(
         intercepted("removePath", joinVirtual(root, relPath)),
@@ -751,6 +796,7 @@ const make = Effect.gen(function* () {
           if (Option.isNone(found)) return Effect.succeed<Removal>("missing");
           if (keeps(path, infoOf(found.value))) return Effect.succeed<Removal>("kept");
           entries.delete(path);
+          touchParent(path);
           return Effect.succeed<Removal>("removed");
         }),
       ),

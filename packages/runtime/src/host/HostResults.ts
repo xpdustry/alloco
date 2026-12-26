@@ -104,6 +104,8 @@ export interface DirEntry {
   /** Epoch seconds. */
   readonly modifiedAt: number;
   readonly mode: FileMode.FileMode;
+  /** Device, inode, change time in nanoseconds and size. A person cannot set the change time. */
+  readonly stamp: string;
 }
 
 export type DirListing =
@@ -228,8 +230,8 @@ export interface HostShape {
     root: string,
     relPath: string,
     content: Stream.Stream<Uint8Array, E>,
-    options: FileWrite & { readonly maxBytes: number },
-  ) => Effect.Effect<number, E | HostFsError | SymlinkRefused>;
+    options: FileWrite & { readonly maxBytes: number; readonly createOnly?: boolean },
+  ) => Effect.Effect<number, E | HostFsError | SymlinkRefused | FileExists>;
   /** Verifies every component of `relPath` under `root` is a real directory via pinned handles, optionally creating missing ones. */
   readonly verifyNoSymlinkPath: (
     root: string,
@@ -285,6 +287,17 @@ export interface HostShape {
     SymlinkRefused | HostFsError | FileUnreadable,
     Scope.Scope
   >;
+  /** The `DirEntry.stamp` of `relPath` under `root`, or `None` when it is missing. */
+  readonly stampAt: (
+    root: string,
+    relPath: string,
+  ) => Effect.Effect<Option.Option<string>, HostFsError | SymlinkRefused>;
+  /** Renames a file via `renameat2(RENAME_NOREPLACE)` on pinned parents; `FileExists` if `to` exists. */
+  readonly renameFileAt: (
+    root: string,
+    from: string,
+    to: string,
+  ) => Effect.Effect<"renamed" | "missing", HostFsError | SymlinkRefused | FileExists>;
   /** Unlinks one file or empty directory via `unlinkat` on its pinned parent. */
   readonly removePath: (
     root: string,

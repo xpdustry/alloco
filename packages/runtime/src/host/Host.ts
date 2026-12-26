@@ -55,6 +55,8 @@ export const fence = (host: HostShape): HostShape => {
           host.streamFile(root, relPath, options),
         ),
       ),
+    renameFileAt: fenced("renameFileAt", host.renameFileAt),
+    stampAt: fenced("stampAt", host.stampAt),
     removePath: fenced("removePath", host.removePath),
     removeTree: fenced("removeTree", host.removeTree),
     removeTreeAt: fenced("removeTreeAt", host.removeTreeAt),

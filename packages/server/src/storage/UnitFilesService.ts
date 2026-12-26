@@ -103,7 +103,7 @@ interface Download {
   ) => Stream.Stream<Uint8Array, HostFsError | SymlinkRefused | FileUnreadable>;
 }
 
-type FilesReadFailure =
+export type FilesReadFailure =
   | ReadFailure<Forbidden | NotFound>
   | FilesPathRefused
   | FilesNotFound
@@ -127,6 +127,27 @@ type FilesWriteFailure =
   | Measure
   | StoreFailure
   | CommitFailure;
+
+/** What a change expects at its path when it happens: these bytes, or nothing. */
+export type Expect = { readonly sha256: string } | "absent";
+
+/** One step, and the volume it must still land in when it acts. */
+export type Change = { readonly volume?: Ids.VolumeId } & (
+  | {
+      readonly op: "write";
+      readonly path: string;
+      readonly expect: Expect;
+      readonly bytes: number;
+      readonly content: Stream.Stream<Uint8Array>;
+    }
+  | {
+      readonly op: "rename";
+      readonly path: string;
+      readonly expect: { readonly sha256: string };
+      readonly to: string;
+    }
+  | { readonly op: "delete"; readonly path: string; readonly expect: { readonly sha256: string } }
+);
 
 interface Root {
   readonly volumeId: Ids.VolumeId;
@@ -176,6 +197,16 @@ interface Shape {
     path: string,
     content: Uint8Array,
     write?: WriteBase,
+  ) => Effect.Effect<void, FilesWriteFailure>;
+  /**
+   * Applies `changes` in order, in one volume, under its write lock. A change fails with
+   * `stale_revision` or `already_exists` unless its path holds what it expects at that moment, and
+   * every permission is checked before the first change.
+   */
+  readonly change: (
+    principal: Principal,
+    unit: Ids.UnitId,
+    change: Change,
   ) => Effect.Effect<void, FilesWriteFailure>;
   readonly mkdir: (
     principal: Principal,
@@ -457,6 +488,82 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     );
   });
 
+  const alreadyExists = (path: string) =>
+    Conflict.make({ code: "already_exists", detail: `${path} already exists.` });
+
+  const expected = (expect: Expect): WriteBase =>
+    expect === "absent" ? { createOnly: true } : { ifMatch: `"${expect.sha256}"` };
+
+  const change: Shape["change"] = Effect.fn("Files.change")(function* (principal, unit, step) {
+    if (step.op === "delete") {
+      yield* authorizer.read(principal, (viewer) => viewer.require("files.remove", { unit }));
+    }
+    const { at, to } = yield* locate(principal, unit, (place) =>
+      Effect.all(
+        {
+          at: Effect.flatMap(place(step.path, step.op === "rename" ? "move" : "change"), notRoot),
+          to: step.op === "rename" ? Effect.flatMap(place(step.to), notRoot) : Effect.succeed(null),
+        },
+        { concurrency: 1 },
+      ),
+    );
+    if (to !== null && to.volume.id !== at.volume.id) {
+      return yield* refused(at.path, "a rename must stay in one volume");
+    }
+    yield* writes.direct(
+      at.volume.id,
+      (locked) =>
+        Effect.gen(function* () {
+          yield* authorizeAt(principal, at);
+          if (step.volume !== undefined && step.volume !== at.volume.id) {
+            return yield* Conflict.make({
+              code: "stale_revision",
+              detail: `${at.path} is in another volume now. Reload and try again.`,
+            });
+          }
+          yield* checkParent(at);
+          const before = yield* host.stampAt(at.directory, at.relPath);
+          yield* checkBase(locked, at, expected(step.expect));
+          const after = yield* host.stampAt(at.directory, at.relPath);
+          if (Option.getOrNull(before) !== Option.getOrNull(after)) {
+            return yield* Conflict.make({
+              code: "stale_revision",
+              detail: `${at.path} changed while it was checked. Reload and try again.`,
+            });
+          }
+          if (step.op === "write") {
+            const replaced = yield* replacedOf(at);
+            const staged = yield* uploads.stagedFor(at.volume.id, null);
+            yield* checkRoom(
+              at.volume,
+              staged.bytes + step.bytes,
+              replaced.bytes,
+              replaced.inodes === 1 ? 0 : staged.inodes + 1,
+            );
+            yield* capped(
+              at.volume,
+              step.bytes,
+              host.writeStreamToFile(at.directory, at.relPath, step.content, {
+                ...ownerOf(at, FILE, replaced),
+                maxBytes: step.bytes,
+                createOnly: step.expect === "absent",
+              }),
+            ).pipe(Effect.catchTags({ FileExists: () => alreadyExists(at.path) }));
+          } else if (step.op === "rename" && to !== null) {
+            yield* authorizeAt(principal, to);
+            yield* checkParent(to);
+            yield* host
+              .renameFileAt(at.directory, at.relPath, to.relPath)
+              .pipe(Effect.catchTags({ FileExists: () => alreadyExists(to.path) }));
+          } else {
+            yield* host.removePath(at.directory, at.relPath);
+          }
+          yield* host.invalidateDiskUsageCache(at.directory);
+        }),
+      { serial: true },
+    );
+  });
+
   const mkdir: Shape["mkdir"] = Effect.fn("Files.mkdir")(function* (principal, unit, path) {
     yield* directWrite(principal, unit, path, (located) =>
       Effect.gen(function* () {
@@ -497,6 +604,7 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     writeFile: (principal, unit, path, content, write) =>
       writeFile(principal, unit, path, content, write).pipe(inPlace(path)),
     mkdir: (principal, unit, path) => mkdir(principal, unit, path).pipe(inPlace(path)),
+    change: (principal, unit, step) => change(principal, unit, step).pipe(inPlace(step.path)),
     rename: (principal, unit, from, to) =>
       changes.rename(principal, unit, from, to).pipe(inPlace(from)),
     remove: (principal, unit, path) => changes.remove(principal, unit, path).pipe(inPlace(path)),
