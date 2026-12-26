@@ -1,22 +1,26 @@
 import { describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 
-import { explore, sound } from "./TestUpdaterMachine.ts";
+import { explore, type Knobs, sound } from "./TestUpdaterMachine.ts";
 
-/** Some twenty thousand schedules each. */
-const LONG = { timeout: 300_000 };
+/** Some twenty thousand schedules for each world, a part of them in each test. */
+const PARTS = 12;
+const parts = Arr.range(0, PARTS - 1);
+const twoFaults = (knobs: Knobs) => (index: number) => explore(knobs, 2, { index, of: PARTS });
 
 describe("UpdaterMachine", () => {
-  it.effect("ends done or rolled back whatever two things go wrong", () => explore(sound, 2), LONG);
-
-  it.effect(
-    "rolls back no version that got ready late, whatever two things go wrong and however late the updater starts again",
-    () => explore({ ...sound, candidate: "slow", restart: "late" }, 2),
-    LONG,
+  it.effect.each(parts)(
+    "ends done or rolled back whatever two things go wrong, part %i",
+    twoFaults(sound),
   );
 
-  it.effect(
-    "ends rolled back whatever two things go wrong with a version that cannot start",
-    () => explore({ ...sound, candidate: "broken" }, 2),
-    LONG,
+  it.effect.each(parts)(
+    "rolls back no version that got ready late, whatever two things go wrong and however late the updater starts again, part %i",
+    twoFaults({ ...sound, candidate: "slow", restart: "late" }),
+  );
+
+  it.effect.each(parts)(
+    "ends rolled back whatever two things go wrong with a version that cannot start, part %i",
+    twoFaults({ ...sound, candidate: "broken" }),
   );
 });

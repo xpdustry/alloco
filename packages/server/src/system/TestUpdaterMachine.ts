@@ -334,12 +334,17 @@ export const world =
     });
 
 /** Only one updater runs: it holds its lock. */
-export const explore = (knobs: Knobs, faults: number) =>
+export const explore = (
+  knobs: Knobs,
+  faults: number,
+  part?: { readonly index: number; readonly of: number },
+) =>
   TestWorld.explore(Updater, {
     world: world(knobs),
     faults,
     exclusive: "the updater holds its lock",
     maxSteps: 400,
+    ...(part === undefined ? {} : { part }),
   });
 
 export const sound: Knobs = {

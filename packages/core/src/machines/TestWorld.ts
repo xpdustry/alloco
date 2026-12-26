@@ -80,6 +80,11 @@ interface Options<M extends Machine.Untyped, E, R> {
   /** `run`: the driver goes on by itself until it is blocked, as a command does. */
   readonly through?: "step" | "run";
   readonly maxSteps?: number;
+  /**
+   * One part of the schedules, for an exploration too long for one test: those whose first fault
+   * is at a point that leaves `index` when divided by `of`. Every part runs the one without faults.
+   */
+  readonly part?: { readonly index: number; readonly of: number };
 }
 
 const ID = "it";
@@ -490,8 +495,10 @@ export const explore = Effect.fn("TestWorld.explore")(function* <M extends Machi
     runs += 1;
     if (choices.length >= options.faults) continue;
     const from = (choices.at(-1)?.at ?? -1) + 1;
+    const { part } = options;
     for (const [at, among] of points.entries()) {
       if (at < from) continue;
+      if (choices.length === 0 && part !== undefined && at % part.of !== part.index) continue;
       for (const pick of among.slice(1)) pending.push([...choices, { at, pick }]);
     }
   }
