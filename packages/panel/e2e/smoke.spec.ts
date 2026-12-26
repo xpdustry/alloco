@@ -70,15 +70,33 @@ const section = (page: Page, name: string) =>
 
 const tab = (page: Page, name: string) => section(page, name).click();
 
-const signInAt = async (page: Page, path: string) => {
+const signInAt = async (page: Page, path: string, { remember = true } = {}) => {
   // Leave the previous screen before clearing cookies so its pending reads can finish or cancel.
   await page.goto("about:blank");
   await page.context().clearCookies();
   await page.goto(path);
   await page.getByLabel("Username").fill(ADMIN.username);
   await page.getByLabel("Password", { exact: true }).fill(ADMIN.password);
+  if (!remember) await page.getByText("Remember me", { exact: true }).click();
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 };
+
+test("signs in for a short while without Remember me, and keeps that choice @mobile", async ({
+  page,
+}) => {
+  await signInAt(page, "/", { remember: false });
+  await expect(page.getByRole("navigation").first()).toBeVisible();
+  const { sessions } = await (await page.request.get("/v1/me/sessions")).json();
+  const current = sessions.find((session: { current: boolean }) => session.current);
+  expect(Date.parse(current.expiresAt) - Date.parse(current.createdAt)).toBe(12 * 3_600_000);
+  const cookies = await page.context().cookies();
+  expect(cookies.find(({ name }) => name === "alloco_session")?.expires).toBe(-1);
+
+  await page.goto("about:blank");
+  await page.context().clearCookies();
+  await page.goto("/");
+  await expect(page.getByRole("checkbox", { name: "Remember me" })).not.toBeChecked();
+});
 
 test("filters projects and opens a matching server from Home", async ({ page }) => {
   await openHome(page);

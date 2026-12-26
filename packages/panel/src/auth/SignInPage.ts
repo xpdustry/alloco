@@ -10,10 +10,12 @@ import { ProblemBanner } from "../ui/Callout.ts";
 import { Imprime } from "../ui/Imprime.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { TextField } from "../ui/TextField.ts";
+import { keepRemember, keptRemember, RememberMe } from "./remember.ts";
 
 const SignInMessage = UiSchema.TaggedEnum({
   UpdatedUsername: { username: Schema.String },
   UpdatedPassword: { password: Schema.String },
+  ToggledRemember: { remember: Schema.Boolean },
   SubmittedForm: {},
   SucceededSignIn: {},
   FailedSignIn: { problem: Problem },
@@ -25,21 +27,36 @@ export const SignInPage = Html.component({
   model: Schema.Struct({
     username: Schema.String,
     password: Schema.String,
+    remember: Schema.Boolean,
     pending: Schema.Boolean,
     problem: Schema.NullOr(Problem),
   }),
   message: SignInMessage,
 }).make({
-  init: () => ({ username: "", password: "", pending: false, problem: null }),
+  init: () => ({
+    username: "",
+    password: "",
+    remember: keptRemember(),
+    pending: false,
+    problem: null,
+  }),
   update: {
     UpdatedUsername: ($, { username }) => $.evolve({ username }),
     UpdatedPassword: ($, { password }) => $.evolve({ password }),
+    ToggledRemember: ($, { remember }) =>
+      $.model.pending
+        ? $.model
+        : $.evolve({ remember }).run(keepRemember(remember).pipe(Command.asNoop)),
     SubmittedForm: ($) =>
       $.model.pending || Str.isEmpty($.model.username.trim()) || Str.isEmpty($.model.password)
         ? $.model
         : $.evolve({ pending: true, problem: null }).run(
             SignIn.make({
-              payload: { username: $.model.username.trim(), password: $.model.password },
+              payload: {
+                username: $.model.username.trim(),
+                password: $.model.password,
+                remember: $.model.remember,
+              },
             }).pipe(
               Command.match({
                 onSuccess: () => SignInMessage.SucceededSignIn(),
@@ -92,6 +109,11 @@ export const SignInPage = Html.component({
                   value: model.password,
                   autocomplete: "current-password",
                   onUpdate: (password) => SignInMessage.UpdatedPassword({ password }),
+                }),
+                RememberMe(h, {
+                  checked: model.remember,
+                  disabled: model.pending,
+                  onToggle: (remember) => SignInMessage.ToggledRemember({ remember }),
                 }),
                 model.problem === null ? null : ProblemBanner(h, { error: model.problem }),
                 Button(h, {
