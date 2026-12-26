@@ -101,6 +101,8 @@ export const OpenFileModel = Schema.Struct({
   saving: Schema.NullOr(Schema.String),
   /** How often this panel has replaced the file, which puts a read from before out of date. */
   writes: Schema.Finite,
+  /** A check answered during a save, which may have changed what it found. */
+  recheck: Schema.Boolean,
   restarts: Schema.Boolean,
   problem: Schema.NullOr(FileProblem),
   conflict: Schema.NullOr(Conflict),

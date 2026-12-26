@@ -188,4 +188,36 @@ describe("OpenFile", () => {
       assert.strictEqual(story.model.draft, "theirs", "the disk is read again after the save");
     }),
   );
+
+  it.effect("shows an upload that landed while a save was on its way", () =>
+    Effect.gen(function* () {
+      const story = yield* editing;
+      story
+        .send(save)
+        .keepPending(WriteFile)
+        .props({ ...props, uploaded: { round: 1, size: 3 } })
+        .resolve(ReadFileOnDisk, text("uploaded", "5"))
+        .resolve(WriteFile, { version: version("3") })
+        .sent(ToastProvider, saved)
+        .resolve(KeepDraft, undefined)
+        .resolve(ReadFileOnDisk, text("uploaded", "5"));
+      assert.strictEqual(story.model.draft, "uploaded");
+      assert.isNull(story.model.conflict);
+    }),
+  );
+
+  it.effect("tells about an upload that landed while a save failed", () =>
+    Effect.gen(function* () {
+      const story = yield* editing;
+      story
+        .send(save)
+        .keepPending(WriteFile)
+        .props({ ...props, uploaded: { round: 1, size: 3 } })
+        .resolve(ReadFileOnDisk, text("uploaded", "5"))
+        .fail(WriteFile, fileProblem("Down", null, { status: 503 }))
+        .resolve(ReadFileOnDisk, text("uploaded", "5"));
+      assert.strictEqual(story.model.draft, "a, edited");
+      assert.strictEqual(story.model.conflict?._tag, "Changed");
+    }),
+  );
 });
