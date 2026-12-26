@@ -1,5 +1,5 @@
 import { Ids, Sources } from "@alloco/contract";
-import { assert, layer } from "@effect/vitest";
+import { assert, layer, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -22,6 +22,7 @@ import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistory
 import { LocalChoices } from "../browser/localChoices.ts";
 import { FileTransfers } from "../files/fileTransfers.ts";
 import { GoTo, Navigation } from "../navigation/Navigation.ts";
+import { ServerTab } from "../navigation/routes.ts";
 import { ShellDialogs } from "../shell/ShellDialogs.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { SOURCE_FORM, UnsavedForms } from "../ui/UnsavedForms.ts";
@@ -51,16 +52,42 @@ const ServerPageTest = ServerPage.pipe(
   ]),
 );
 
-const consoleUnpinned = Layer.succeed(
+/** The console takes a while to close, and the next place is on show before it has. */
+const slowToClose = Layer.effect(
   LocalChoices,
-  LocalChoices.of({ read: () => "off", write: () => undefined, follow: () => Stream.make("off") }),
+  Effect.map(Navigation, ({ setArriving }) => {
+    const closing = Effect.sync(() => setArriving(false)).pipe(
+      Effect.andThen(Effect.repeat(Effect.yieldNow, { times: 20 })),
+    );
+    return LocalChoices.of({
+      read: () => "off",
+      write: () => undefined,
+      follow: (key) =>
+        key === "alloco_console_wrap"
+          ? Stream.never.pipe(Stream.ensuring(closing))
+          : Stream.make("off"),
+    });
+  }),
+);
+
+class SilentSocket extends EventTarget {
+  close() {}
+  send() {}
+}
+
+const silentConsole = Effect.acquireRelease(
+  Effect.sync(() => {
+    vi.stubGlobal("location", { href: "http://node.test/", origin: "http://node.test" });
+    vi.stubGlobal("WebSocket", SilentSocket);
+  }),
+  () => Effect.sync(() => vi.unstubAllGlobals()),
 );
 
 const StageMessage = UiSchema.TaggedEnum({ ClickedAway: {} });
 
 const Stage = Html.component({
   name: "Stage",
-  props: Schema.Struct({ unitId: Ids.UnitId }),
+  props: Schema.Struct({ unitId: Ids.UnitId, tab: Schema.optionalKey(ServerTab) }),
   model: Schema.Struct({ left: Schema.Boolean }),
   message: StageMessage,
 })
@@ -87,7 +114,11 @@ const Stage = Html.component({
                     ? null
                     : ServerPageTest(h, {
                         key: "page",
-                        props: { unitId: h.props.unitId, tab: "overview", search: "" },
+                        props: {
+                          unitId: h.props.unitId,
+                          tab: h.props.tab ?? "overview",
+                          search: "",
+                        },
                       }),
                 ),
             }),
@@ -101,7 +132,7 @@ const Stage = Html.component({
         CheckAccess.layerLive,
         GetProject.layerLive,
         GetNodeIdentity.layerLive,
-        consoleUnpinned,
+        slowToClose,
         FileTransfers.layer,
       ).pipe(Layer.provideMerge(PanelLive)),
     ),
@@ -246,6 +277,29 @@ layer(PanelTest, { buildPerTest: true })("ServerPage", (it) => {
       setArriving(false);
       yield* pass(20);
       yield* play.expect(toasts).toHaveCount(1);
+    }),
+  );
+
+  it.effect("says that a stop was refused while its console was still closing", () =>
+    Effect.gen(function* () {
+      yield* silentConsole;
+      const node = yield* TestNode;
+      const { setArriving } = yield* Navigation;
+      const { reply, sent } = yield* slowly("300 millis", refusal(409, "The server is busy"));
+      yield* node.answer(`POST /v1/units/${unitId}/actions/stop`, reply);
+      yield* node.answer("POST /v1/checks", allowEverything);
+      const play = yield* HtmlPlay.make(Stage, { unitId, tab: "console" });
+      yield* pass(100);
+      yield* play.click(HtmlLocator.role("button", { name: "Stop" }));
+      setArriving(true);
+      yield* pass(100);
+      const answered = yield* sent;
+      assert.isTrue(answered);
+      yield* play.click(HtmlLocator.role("button", { name: "Go elsewhere" }));
+      yield* pass(20);
+      yield* play.expect(title).toBeAbsent();
+      yield* play.expect(Locator.className("toast-root")).toHaveCount(1);
+      yield* play.expect(toast("Could not stop survival")).toHaveCount(1);
     }),
   );
 
