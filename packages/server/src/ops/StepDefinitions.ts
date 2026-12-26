@@ -75,6 +75,8 @@ export interface Committed<A, S = never> {
   readonly events?: ReadonlyArray<Events.EventDraft> | undefined;
   /** Durable step progress written in the same SQLite transaction as the domain commit. */
   readonly checkpoint?: S | undefined;
+  /** Lets go of every lock of the operation in the same commit, and wakes the servers it held. */
+  readonly releasesLocks?: boolean | undefined;
 }
 
 export type StepBody<A, S, E> = Effect.Effect<Committed<A, S>, E, Tx>;

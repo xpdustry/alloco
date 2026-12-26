@@ -893,7 +893,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           ]);
           yield* expect(held, [Locks.unitLock(paper), Locks.volumeLock(volume)]);
 
-          yield* commits.commit(Effect.as(Locks.releaseForOperation(first), { result: undefined }));
+          yield* TestStore.write(WriteSql.use((sql) => sql`DELETE FROM operation_lock`));
           yield* take(second, [Locks.unitLock(lobby), Locks.volumeLock(volume)]);
           yield* expect(held, [Locks.unitLock(lobby), Locks.volumeLock(volume)]);
           yield* take(first, [Locks.nodeBuildsLock]);
