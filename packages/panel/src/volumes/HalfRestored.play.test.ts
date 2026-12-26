@@ -75,7 +75,9 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
     Effect.gen(function* () {
       const play = yield* opened();
       yield* play.expect(words("A restore stopped halfway")).toHaveCount(1);
-      yield* play.expect(words("survival stays stopped and backups are paused.")).toHaveCount(1);
+      yield* play
+        .expect(words("The server survival stays stopped and backups are paused."))
+        .toHaveCount(1);
       yield* play.expect(Locator.text(/bak_|op_|UTC/u)).toBeAbsent();
       yield* play.click(RESTORE);
       yield* pass(100);
@@ -103,9 +105,9 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       yield* pass(100);
       yield* play.expect(words("412 files are there now")).toHaveCount(1);
       yield* play
-        .expect(Locator.text(/The safety backup from 1 Jan 1970.* is no longer protected/u))
+        .expect(Locator.text(/Alloco may later delete the safety backup taken/u))
         .toHaveCount(1);
-      yield* play.expect(words("survival and map start")).toHaveCount(1);
+      yield* play.expect(words("The servers survival and map start")).toHaveCount(1);
       yield* play.click(button("Keep the files"));
       yield* pass(100);
       yield* play.expect(toast("Files kept")).toHaveCount(1);
@@ -125,7 +127,9 @@ layer(PanelTest, { buildPerTest: true })("HalfRestored", (it) => {
       const waiting = { ...restore, state: "needs_attention", finishedAt: null } as const;
       const play = yield* opened({}, waiting);
       yield* play
-        .expect(words("Retry to finish the restore, as survival stays stopped until then."))
+        .expect(
+          words("Retry to finish the restore, as the server survival stays stopped until then."),
+        )
         .toHaveCount(1);
       yield* play.expect(RESTORE).toBeAbsent();
       yield* play.expect(KEEP).toBeAbsent();

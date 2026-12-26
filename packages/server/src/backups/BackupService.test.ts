@@ -928,6 +928,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.include(first.error ?? "", pristine);
         assert.include(yield* Effect.flip(backups.delete(scene.admin, pristine)), {
           code: "backup_in_use",
+          detail:
+            "This backup protects a volume whose restore stopped halfway. Restore it or keep the current files first.",
         });
         assert.include(yield* Effect.flip(backups.backup(scene.admin, scene.volume.id)), {
           code: "volume_incomplete",

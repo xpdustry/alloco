@@ -15,6 +15,10 @@ export const PAUSES =
 export const nounOf = ({ kind }: Pick<Backup, "kind">) =>
   kind === "uploaded" ? "upload" : kind === "export" ? "export" : "backup";
 
+/** Tells a name from the words around it. */
+export const theServers = (names: ReadonlyArray<string>) =>
+  `${names.length === 1 ? "server" : "servers"} ${listed(names)}`;
+
 export const listed = (names: ReadonlyArray<string>) =>
   names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
@@ -190,14 +194,14 @@ export const restoreHint = (
   const stops =
     servers === null
       ? `The ${action} stops all active servers using this volume.`
-      : `${listed(servers)} will stop during the ${action}.`;
+      : `The ${theServers(servers)} will stop during the ${action}.`;
   return `${stops} ${startAgain ? "Only servers that were active will restart." : "They will stay stopped afterwards."}`;
 };
 
 export const importHint = (servers: ReadonlyArray<string>, startAgain: boolean) =>
   startAgain
-    ? `${listed(servers)} will stop during the import and start again once files are extracted.`
-    : `${listed(servers)} will stay stopped after the import finishes.`;
+    ? `The ${theServers(servers)} will stop during the import and start again once files are extracted.`
+    : `The ${theServers(servers)} will stay stopped after the import finishes.`;
 
 export const uploadRefusal = (
   volume: Volume,

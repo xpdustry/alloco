@@ -48,7 +48,7 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
     const options: VolumeMounters.QuietOptions = {
       allowed: unitsOf(mounters),
       how: "restore",
-      reason: "Stopped for a restore.",
+      reason: Catalog.STOPPED_FOR_RESTORE,
       record: false,
     };
     return options;

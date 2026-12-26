@@ -268,6 +268,9 @@ export const UnitReadinessProbe = Schema.Struct({
 });
 export type UnitReadinessProbe = typeof UnitReadinessProbe.Type;
 
+/** The `cause` of a server that waits for a restore, and starts again once its volume is whole. */
+export const STOPPED_FOR_RESTORE = "Stopped for a restore.";
+
 export const UnitRuntime = Schema.Struct({
   console: Schema.optionalKey(
     Schema.Boolean.annotate({

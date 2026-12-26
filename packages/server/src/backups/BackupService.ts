@@ -10,6 +10,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Conflict } from "#store/StoreErrors.ts";
 
@@ -128,9 +129,18 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         const now = yield* Clock.currentTimeMillis;
         const claimed = yield* claimDeletion(current, now);
         if (!claimed.result) {
+          const protectedCopy = yield* ReadSql.use((sql) =>
+            sql`
+              SELECT count(*) AS count FROM volume
+              WHERE restore_safety_id = ${current.id} AND interrupted_write IS NOT NULL AND deleted_at IS NULL
+            `.pipe(Rows.count),
+          );
           return yield* Conflict.make({
             code: "backup_in_use",
-            detail: "A restore is still reading this backup; delete it once the restore is over.",
+            detail:
+              protectedCopy > 0
+                ? "This backup protects a volume whose restore stopped halfway. Restore it or keep the current files first."
+                : "An operation is using this backup. Try again when it finishes.",
           });
         }
         return { result: undefined, events: claimed.events };

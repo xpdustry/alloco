@@ -259,6 +259,9 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
   it.effect.each([
     { run: "ready", blocked: false },
     { run: "unready", blocked: true },
+    { run: "ten minutes unready", blocked: true },
+    { run: "over ten minutes unready", blocked: false },
+    { run: "still running unready", blocked: false },
     { run: "reader", blocked: true },
     { run: "pruned", blocked: true },
     { run: "live", blocked: false },
@@ -286,6 +289,14 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         if (pin) db.exec("UPDATE volume SET restore_safety_id = (SELECT id FROM backup)");
         db.exec("UPDATE run SET started_at = 200, ready_at = 201, exited_at = 300");
         if (run === "unready") db.exec("UPDATE run SET ready_at = NULL");
+        if (run === "ten minutes unready")
+          db.exec("UPDATE run SET ready_at = NULL, exited_at = started_at + 600000");
+        if (run === "over ten minutes unready")
+          db.exec("UPDATE run SET ready_at = NULL, exited_at = started_at + 600001");
+        if (run === "still running unready")
+          db.exec(
+            "UPDATE run SET ready_at = NULL, started_at = unixepoch() * 1000 - 601000, exited_at = NULL",
+          );
         if (run === "reader") db.exec("UPDATE mount SET read_only = 1");
         if (run === "pruned" || run === "live") db.exec("DELETE FROM run");
         if (run === "live")

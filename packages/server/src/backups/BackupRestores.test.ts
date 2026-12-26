@@ -1688,6 +1688,11 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const busy = yield* Effect.flip(accept);
       assert.strictEqual(busy._tag, "OperationBusy");
       yield* runner.recover(scene.admin, once.id, "abandon");
+      const again = yield* into(fresh.id);
+      const held = (yield* volumes.get(scene.admin, fresh.id)).value;
+      assert.strictEqual(held.incomplete?.operation, once.id);
+      assert.strictEqual(held.restoring, again.id, "the restore that waits now, not the first");
+      yield* runner.recover(scene.admin, again.id, "abandon");
       yield* runner.recover(scene.admin, over.id, "abandon");
       yield* Ref.set(scene.script.restoreResult, {
         status: "disk_full",
@@ -1698,6 +1703,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       assert.strictEqual(refused.state, "failed");
       const still = (yield* volumes.get(scene.admin, fresh.id)).value;
       assert.strictEqual(still.incomplete?.operation, once.id);
+      assert.isNull(still.restoring);
       const stale = yield* Effect.flip(accept);
       assert.include(stale, { code: "stale_revision" });
       yield* Ref.set(scene.script.restoreExit, 0);
@@ -1944,6 +1950,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   it.effect.each(["restore", "accept"] as const)("wakes a waiting server after %s", (action) =>
     onNode(function* (scene, backups) {
       const unit = yield* server(scene, "paper", "game");
+      const halted = yield* server(scene, "halted", "app");
+      yield* TestLifecycle.stopNow(scene.admin, halted);
       const source = yield* takeBackup(scene);
       yield* TestLifecycle.stopNow(scene.admin, unit);
       const supervisor = yield* UnitReconciler;
@@ -1956,6 +1964,12 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       );
       yield* write(
         WriteSql.use((sql) => sql`UPDATE unit SET wanted_state='running' WHERE id = ${unit}`),
+      );
+      yield* write(
+        WriteSql.use(
+          (sql) =>
+            sql`UPDATE unit SET wanted_state='running', observed_state='halted' WHERE id = ${halted}`,
+        ),
       );
       yield* (yield* EngineWatcher).start;
       yield* TestLifecycle.recorded;

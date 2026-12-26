@@ -100,6 +100,8 @@ export interface VolumeOwner {
 
 export interface VolumeRecord {
   readonly incomplete: Runtime.Volume["incomplete"];
+  /** The restore that holds the volume now, which can be a later one than `incomplete` names. */
+  readonly restoring: Ids.OperationId | null;
   readonly id: Ids.VolumeId;
   readonly projectId: Ids.ProjectId;
   readonly organisationId: Ids.OrgId;
@@ -125,6 +127,7 @@ const VolumeRow = Schema.Struct({
   ),
   restore_safety_id: Schema.NullOr(Ids.BackupId),
   safety_at: Schema.NullOr(Schema.Int),
+  restoring: Schema.NullOr(Ids.OperationId),
   id: Ids.VolumeId,
   project_id: Ids.ProjectId,
   organisation_id: Ids.OrgId,
@@ -181,7 +184,8 @@ export const volumeChanged = (
 const mountersOf = (volume: Ids.VolumeId, writableOnly: boolean) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT m.unit_id, u.name AS unit_name, u.wanted_state = 'running' AS wants_run, u.project_id, m.target, m.read_only
+      SELECT m.unit_id, u.name AS unit_name, u.project_id, m.target, m.read_only,
+        u.wanted_state = 'running' AND u.observed_state IS NOT 'halted' AS wants_run
       FROM mount m JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
       WHERE m.volume_id = ${volume} ${writableOnly ? sql`AND m.read_only = 0` : sql``}
       ORDER BY u.name, m.target
@@ -279,6 +283,8 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
       END AS backups_skipped, v.backup_managed_files,
       v.interrupted_write, v.restore_safety_id,
       (SELECT created_at FROM backup WHERE id = v.restore_safety_id AND state = 'done') AS safety_at,
+      (SELECT o.id FROM operation_lock l JOIN operation o ON o.id = l.operation_id
+        WHERE l.resource_key = 'vol:' || v.id AND o.kind = 'volume.restore') AS restoring,
       v.revision, v.created_at
     FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
     WHERE v.deleted_at IS NULL AND ${where} ORDER BY v.name
@@ -311,6 +317,7 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
                     starts: Arr.dedupe(mounters.filter((m) => m.wantsRun).map((m) => m.unitName)),
                   }),
                 },
+          restoring: row.restoring,
           backupPolicyId: row.backup_policy_id,
           backupsSkipped: row.backups_skipped,
           includeManagedFiles: row.backup_managed_files === 1,
