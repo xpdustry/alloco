@@ -1941,6 +1941,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   it.effect.each(["restore", "accept"] as const)("wakes a waiting server after %s", (action) =>
     onNode(function* (scene, backups) {
       const unit = yield* server(scene, "paper", "game");
+      const halted = yield* server(scene, "halted", "app");
+      yield* TestLifecycle.stopNow(scene.admin, halted);
       const source = yield* takeBackup(scene);
       yield* TestLifecycle.stopNow(scene.admin, unit);
       const supervisor = yield* UnitReconciler;
@@ -1953,6 +1955,12 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       );
       yield* write(
         WriteSql.use((sql) => sql`UPDATE unit SET wanted_state='running' WHERE id = ${unit}`),
+      );
+      yield* write(
+        WriteSql.use(
+          (sql) =>
+            sql`UPDATE unit SET wanted_state='running', observed_state='halted' WHERE id = ${halted}`,
+        ),
       );
       yield* (yield* EngineWatcher).start;
       yield* TestLifecycle.recorded;

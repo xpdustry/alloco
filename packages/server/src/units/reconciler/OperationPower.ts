@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import { Authorizer } from "#access/Authorizer.ts";
 import { edges } from "#catalog/UnitRows.ts";
 import * as Holds from "#ops/Holds.ts";
+import { requireComplete } from "#storage/VolumeRows.ts";
 import { stillOverCap, type Usage } from "#storage/VolumeService.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -247,16 +248,16 @@ export const makeOperationPower = Effect.fnUntraced(function* ({
       }),
     );
 
-  const restartFor: Shape["restartFor"] = (hold) =>
-    Effect.andThen(
-      stopFor(hold, { reason: "Restarting." }),
-      quiesced(hold.unitId, (unit) =>
-        Effect.andThen(
-          readDb.read(Holds.recheck(hold)),
-          Effect.asVoid(startNow(unit, { actor: SYSTEM, operationId: hold.operationId })),
-        ),
+  const restartFor: Shape["restartFor"] = Effect.fn("UnitReconciler.restartFor")(function* (hold) {
+    yield* readDb.read(requireComplete({ unit: hold.unitId }));
+    yield* stopFor(hold, { reason: "Restarting." });
+    yield* quiesced(hold.unitId, (unit) =>
+      Effect.andThen(
+        readDb.read(Holds.recheck(hold)),
+        Effect.asVoid(startNow(unit, { actor: SYSTEM, operationId: hold.operationId })),
       ),
     );
+  });
 
   const stopForDiskLimit: Shape["stopForDiskLimit"] = Effect.fn("UnitReconciler.stopForDiskLimit")(
     function* (unitId, runId, measured) {

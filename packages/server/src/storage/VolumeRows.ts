@@ -181,7 +181,8 @@ export const volumeChanged = (
 const mountersOf = (volume: Ids.VolumeId, writableOnly: boolean) =>
   ReadSql.use((sql) =>
     sql`
-      SELECT m.unit_id, u.name AS unit_name, u.wanted_state = 'running' AS wants_run, u.project_id, m.target, m.read_only
+      SELECT m.unit_id, u.name AS unit_name, u.project_id, m.target, m.read_only,
+        u.wanted_state = 'running' AND u.observed_state IS NOT 'halted' AS wants_run
       FROM mount m JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
       WHERE m.volume_id = ${volume} ${writableOnly ? sql`AND m.read_only = 0` : sql``}
       ORDER BY u.name, m.target
