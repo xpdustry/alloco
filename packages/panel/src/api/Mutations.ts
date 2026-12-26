@@ -1,33 +1,28 @@
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
 import { type Command, Query } from "effect/ui";
 
+import { Navigation } from "../navigation/Navigation.ts";
 import { failureNotice, notice, Notices } from "../ui/notices.ts";
 import { problemOf } from "../ui/problem.ts";
+import { Receipts } from "./Receipts.ts";
 
 export interface Outcome {
   readonly done?: string;
   readonly refused: string;
   readonly invalidates?: ReadonlyArray<Query.Target>;
+  /** Tells this command from the others its component waits for. */
+  readonly receipt?: string;
   /** For a command whose own invalidation ran when its screen was left, before the node had answered. */
   readonly invalidatesOnceLeft?: ReadonlyArray<Query.Target>;
 }
-
-const isScreenLeft = () =>
-  typeof document !== "undefined" &&
-  document.querySelector("[data-screen][inert], [data-page-content][inert]") !== null;
-
-/** A screen on its way out would take the answer with it. Once it is gone, a notice tells instead. */
-const untilStaying = Effect.suspend(() =>
-  isScreenLeft()
-    ? Effect.sleep("50 millis").pipe(Effect.repeat({ while: isScreenLeft }))
-    : Effect.void,
-);
 
 export class Mutations extends Context.Service<
   Mutations,
@@ -43,6 +38,7 @@ export class Mutations extends Context.Service<
     Effect.gen(function* () {
       const cache = yield* Query.Cache;
       const notices = yield* Notices;
+      const { arrived } = yield* Navigation;
       const scope = yield* Effect.scope;
 
       const tell = <A, E>({ done, refused }: Outcome, exit: Exit.Exit<A, E>) => {
@@ -58,21 +54,31 @@ export class Mutations extends Context.Service<
           <A, E, R>(outcome: Outcome, mutation: Effect.Effect<A, E, R>) =>
             Effect.uninterruptibleMask((restore) =>
               Effect.gen(function* () {
+                const receipts = yield* Effect.serviceOption(Receipts);
+                const taken = yield* Deferred.make<boolean>();
+                let held = false;
                 const running = yield* mutation.pipe(
                   Effect.tap(cache.invalidate(...(outcome.invalidates ?? []))),
                   Effect.interruptible,
+                  Effect.onExit(() => {
+                    held = Option.exists(receipts, ({ hold }) => hold(outcome.receipt, taken));
+                    return Effect.void;
+                  }),
                   Effect.forkIn(scope),
                 );
-                return yield* restore(
-                  Effect.flatten(Effect.tap(Fiber.await(running), untilStaying)),
-                ).pipe(
-                  Effect.onInterrupt(() =>
-                    Fiber.await(running).pipe(
-                      Effect.tap(cache.invalidate(...(outcome.invalidatesOnceLeft ?? []))),
-                      Effect.flatMap((exit) => tell(outcome, exit)),
-                      Effect.forkIn(scope),
-                    ),
-                  ),
+                yield* Effect.zip(Fiber.await(running), Deferred.await(taken)).pipe(
+                  Effect.filterOrFail(([, took]) => !took),
+                  Effect.tap(cache.invalidate(...(outcome.invalidatesOnceLeft ?? []))),
+                  Effect.flatMap(([exit]) => tell(outcome, exit)),
+                  Effect.ignore,
+                  Effect.forkIn(scope),
+                );
+                const settle = (took: boolean) =>
+                  Effect.suspend(() => (held ? Effect.void : Deferred.succeed(taken, took)));
+                return yield* restore(Fiber.await(running)).pipe(
+                  Effect.tap(restore(arrived).pipe(Effect.flatMap((waited) => settle(!waited)))),
+                  Effect.onInterrupt(() => settle(false)),
+                  Effect.flatten,
                 );
               }),
             ),

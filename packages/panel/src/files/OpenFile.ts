@@ -7,6 +7,7 @@ import { Command, Component, Subscription } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { expecting, Receipts } from "../api/Receipts.ts";
 import { listen } from "../browser/listen.ts";
 import { followChoice, KeepChoice } from "../browser/localChoices.ts";
 import { Badge } from "../ui/Badge.ts";
@@ -328,7 +329,7 @@ const TextPane = (
       EditorDialogs(h, model, props),
     );
 
-export const OpenFile = Html.component({
+const OpenFileNoDeps = Html.component({
   name: "OpenFile",
   props: OpenFileProps,
   model: OpenFileModel,
@@ -634,7 +635,10 @@ export const OpenFile = Html.component({
     },
     FoundBinary: ($) => $.evolve({ binary: true }),
   },
-  subscriptions: ({ model }) => [
+  subscriptions: ({ model, props }) => [
+    ...expecting([model.saving !== null, model.copyPending], (path) =>
+      path === props.path ? model.saving !== null : path !== undefined && model.copyPending,
+    ),
     followChoice(WRAP, (value) =>
       OpenFileMessage.ChangedWrap({ wrap: value === null ? null : value === "on" }),
     ),
@@ -769,3 +773,5 @@ export const OpenFile = Html.component({
       );
   },
 });
+
+export const OpenFile = OpenFileNoDeps.pipe(Component.provide(Receipts.layer));

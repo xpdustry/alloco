@@ -5,6 +5,7 @@ import { Command, Component, Mount, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 
+import { expecting, Receipts } from "../../api/Receipts.ts";
 import { returnFocusToForm } from "../../browser/focusReturn.ts";
 import { Announce } from "../../ui/Announcer.ts";
 import { Button, PlainButton } from "../../ui/Button.ts";
@@ -145,7 +146,7 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
       dirty: edit.dirty && (options.changes?.(draft, base) ?? true),
     };
   };
-  return Html.component({
+  const Form = Html.component({
     name: options.name,
     props: Schema.Struct({ saved: options.saved, locked: Schema.Boolean }),
     model: Schema.Struct({
@@ -199,12 +200,13 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
     },
     subscriptions: ({ model, props }) => {
       const { dirty, moved, blocked } = current(props.saved, model.held);
-      return holdUnsaved({
+      const unsaved = holdUnsaved({
         name: options.what,
         dirty,
         blocked: blocked !== null || moved,
         onOrder: (order) => Message.Ordered({ order }),
       });
+      return [...expecting([model.frozen], () => model.frozen), ...unsaved];
     },
     view: (h, model) => {
       const { base, draft, moved } = current(h.props.saved, model.held);
@@ -225,4 +227,5 @@ export const settingsForm = <Saved, Draft, R, RowsR>(options: {
       });
     },
   });
+  return Form.pipe(Component.provide(Receipts.layer));
 };
