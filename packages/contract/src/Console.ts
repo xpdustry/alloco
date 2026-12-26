@@ -2,7 +2,9 @@ import * as Schema from "effect/Schema";
 
 const Seq = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-export const MAX_COMMAND_CHARS = 4096;
+// Linux PIPE_BUF bounds an atomic write to the container's stdin FIFO.
+export const MAX_COMMAND_BYTES = 4096;
+export const COMMAND_TOO_LONG = `Shorten the command to at most ${MAX_COMMAND_BYTES} UTF-8 bytes including its newline.`;
 export const MAX_OUTPUT_LIMIT = 5000;
 
 export const ConsoleStream = Schema.Literals(["stdout", "stderr", "stdin"]).annotate({
@@ -24,9 +26,11 @@ export type ConsoleLine = typeof ConsoleLine.Type;
 
 const CommandLine = Schema.String.check(
   Schema.isMinLength(1),
-  Schema.isMaxLength(MAX_COMMAND_CHARS),
   Schema.isPattern(/^[^\r\n]+$/u),
-).annotate({ description: "Single command line without line breaks." });
+).annotate({
+  description:
+    "Single command line without line breaks. At most 4096 UTF-8 bytes including the newline added by the server.",
+});
 
 export const ConsoleCommand = Schema.Struct({ command: CommandLine }).annotate({
   identifier: "ConsoleCommand",
