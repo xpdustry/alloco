@@ -29,6 +29,7 @@ import * as TestLifecycle from "#units/TestLifecycle.ts";
 import * as VolumeMounters from "#units/VolumeMounters.ts";
 
 import * as BackupScheduler from "./BackupScheduler.ts";
+import type { Backups } from "./BackupService.ts";
 import * as BackupStepStates from "./BackupStepStates.ts";
 import {
   backupRows,
@@ -129,6 +130,56 @@ layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
       yield* settle;
       yield* control.reconnect;
       yield* expectValue(statesOf([game]), ["running"]);
+    }),
+  );
+
+  /** Two servers paused for a copy on a full disk, the second one's freeze never confirmed. */
+  const pausedLate = Effect.fn("pausedLate")(function* (scene: Scene, backups: Backups["Service"]) {
+    const paper = yield* server(scene, "paper", "game");
+    const web = yield* server(scene, "web", "app");
+    const control = yield* FakeEngineControl;
+    const failpoints = yield* FailpointsControl;
+    const container = yield* TestLifecycle.containerOf(web);
+    yield* control.freezeLate(container);
+    const backing = yield* Effect.forkChild(ran(backups.backup(scene.admin, scene.volume.id)));
+    yield* settle;
+    const both = statesOf([paper, web]);
+    yield* expectValue(both, ["paused", "paused"]);
+    yield* failpoints.arm("sqliteFull", Number.POSITIVE_INFINITY);
+    return { both, container, backing };
+  });
+
+  it.effect("resumes a server whose pause is still under way as the copy's time ends", () =>
+    onNode(function* (scene, backups) {
+      const control = yield* FakeEngineControl;
+      const failpoints = yield* FailpointsControl;
+      const { both, backing } = yield* pausedLate(scene, backups);
+      const first = yield* control.pauseNext("unpause container");
+      yield* TestClock.adjust("20 seconds");
+      yield* Deferred.await(first.reached);
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.succeed(first.release, undefined);
+      yield* settle;
+      yield* expectValue(both, ["running", "running"]);
+      yield* failpoints.disarm("sqliteFull");
+      yield* TestClock.adjust("5 minutes");
+      assert.include((yield* Fiber.join(backing)).error ?? "", "took too long");
+    }),
+  );
+
+  it.effect("resumes a server left paused past its copy's time as alloco starts again", () =>
+    onNode(function* (scene, backups) {
+      const engine = yield* Engine;
+      const { both, container } = yield* pausedLate(scene, backups);
+      yield* TestClock.adjust("20 seconds");
+      yield* settle;
+      const freezing = yield* Effect.forkChild(engine.freeze(yield* engine.freezerOf(container)));
+      yield* settle;
+      yield* Fiber.interrupt(freezing);
+      yield* TestClock.adjust("10 minutes");
+      yield* expectValue(both, ["running", "paused"]);
+      yield* VolumeMounters.thawInterrupted;
+      yield* expectValue(both, ["running", "running"]);
     }),
   );
 
