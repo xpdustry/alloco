@@ -1,4 +1,3 @@
-import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -17,15 +16,14 @@ import { type CaddyFailure, CaddyError } from "./DomainErrors.ts";
 import * as GatewaySettings from "./GatewaySettings.ts";
 import { scrub, type GatewayStatusStore } from "./GatewayStatus.ts";
 
-/** One config tried on Caddy: running it, refused now or on an earlier pass, or not reached. */
+/** One config tried on Caddy: running it, refused, or not reached. */
 export type Tried =
   | { readonly _tag: "synced"; readonly pushed: boolean }
   | { readonly _tag: "rejected"; readonly error: CaddyFailure; readonly detail: string }
-  | { readonly _tag: "skipped"; readonly detail: string; readonly at: number }
   | { readonly _tag: "failed"; readonly error: CaddyFailure };
 
-/** Refused configs remembered, so a pass sends neither a refused bare config nor a refused overlay again. */
-const REFUSALS_KEPT = 2;
+/** A refused config that costs the running one something to retry waits this long. */
+const REFUSED_RETRY = Duration.minutes(5);
 
 /** The config Caddy ran before a release took its log files, and the hash of that release's step. */
 interface Released {
@@ -58,13 +56,24 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
   const commits = yield* CommitCoordinator;
   const caddy = yield* Caddy;
 
-  /**
-   * Rejected config hashes, with Caddy's scrubbed reason and when: skipped until config changes or
-   * `resync` clears them, an overlaid one only until `OVERLAY_RETRY` has passed.
-   */
-  const refused = yield* Ref.make<
-    ReadonlyMap<string, { readonly detail: string; readonly at: number }>
-  >(new Map());
+  /** The overlaid config Caddy last refused, skipped for `REFUSED_RETRY` or until `resync` clears it. */
+  const refusedOverlay = yield* Ref.make<
+    Option.Option<{ readonly hash: string; readonly detail: string; readonly at: number }>
+  >(Option.none());
+
+  /** The config Caddy refused after its log files were released, under the same rule. */
+  const refusedRelease = yield* Ref.make<
+    Option.Option<{
+      readonly hash: string;
+      readonly tried: Extract<Tried, { _tag: "rejected" }>;
+      readonly at: number;
+    }>
+  >(Option.none());
+
+  const forgetRefusals = Effect.andThen(
+    Ref.set(refusedOverlay, Option.none()),
+    Ref.set(refusedRelease, Option.none()),
+  );
 
   const releaseAad = {
     table: "installation",
@@ -255,23 +264,14 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
     yield* dropReleased(Option.filter(was, (release) => release.step === running));
   });
 
-  /** Brings Caddy to `config`, unless it already runs it or refused it before, `retry` ago at most. */
+  /** Brings Caddy to `config`, unless it already runs it. */
   const tryLoad = Effect.fn("CaddySync.tryLoad")(function* (
     config: GatewayConfig.Rendered,
     running: string | null,
     secretValues: ReadonlyArray<string>,
-    retry?: Duration.Duration,
   ) {
     yield* settleReleased(running);
     if (running === config.hash) return { _tag: "synced", pushed: false } satisfies Tried;
-    const now = yield* Clock.currentTimeMillis;
-    const before = (yield* Ref.get(refused)).get(config.hash);
-    if (
-      before !== undefined &&
-      (retry === undefined || now - before.at < Duration.toMillis(retry))
-    ) {
-      return { _tag: "skipped", detail: before.detail, at: before.at } satisfies Tried;
-    }
     yield* releaseStaleLogs(config, secretValues);
     const loaded = yield* send(config.json);
     if (Result.isFailure(loaded) && loaded.failure._tag === "CaddyRejected") {
@@ -279,16 +279,6 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
       const restored = yield* restoreReleased(detail, secretValues);
       if (Result.isFailure(restored))
         return { _tag: "failed", error: restored.failure } satisfies Tried;
-      yield* Ref.update(
-        refused,
-        (known) =>
-          new Map(
-            [
-              ...Arr.filter([...known], ([hash]) => hash !== config.hash),
-              [config.hash, { detail, at: now }] as const,
-            ].slice(-REFUSALS_KEPT),
-          ),
-      );
       return { _tag: "rejected", error: loaded.failure, detail } satisfies Tried;
     }
     // Verify by reading back Caddy's active config even if `/load` failed mid-reply.
@@ -308,5 +298,64 @@ export const makeCaddyLoads = Effect.fnUntraced(function* ({
     return { _tag: "failed", error } satisfies Tried;
   });
 
-  return { describe, settleReleased, tryLoad, refused };
+  /**
+   * `tryLoad` for the config without the overlay. Retrying one that needs log files released stops
+   * the access log each time, so a refusal of it is remembered.
+   */
+  const tryBare = Effect.fn("CaddySync.tryBare")(function* (
+    config: GatewayConfig.Rendered,
+    running: string | null,
+    secretValues: ReadonlyArray<string>,
+  ) {
+    const read = yield* Ref.get(lastRead);
+    const held = Option.getOrNull(Option.flatMap(read, Option.fromNullishOr));
+    if (
+      held === null ||
+      GatewayConfig.staleLogFiles(held, Redacted.value(config.json)).length === 0
+    ) {
+      return yield* tryLoad(config, running, secretValues);
+    }
+    const now = yield* Clock.currentTimeMillis;
+    const last = yield* Ref.get(refusedRelease);
+    const before = Option.filter(
+      last,
+      ({ hash, at }) => hash === config.hash && now - at < Duration.toMillis(REFUSED_RETRY),
+    );
+    if (Option.isSome(before)) {
+      yield* settleReleased(running);
+      return before.value.tried;
+    }
+    const tried: Tried = yield* tryLoad(config, running, secretValues);
+    if (tried._tag === "rejected") {
+      yield* Ref.set(refusedRelease, Option.some({ hash: config.hash, tried, at: now }));
+    }
+    return tried;
+  });
+
+  /** `tryLoad` for a config with the overlay on top of the running `bare` one. */
+  const tryOverlay = Effect.fn("CaddySync.tryOverlay")(function* (
+    config: GatewayConfig.Rendered,
+    bare: string,
+    secretValues: ReadonlyArray<string>,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const last = yield* Ref.get(refusedOverlay);
+    const before = Option.filter(
+      last,
+      ({ hash, at }) => hash === config.hash && now - at < Duration.toMillis(REFUSED_RETRY),
+    );
+    if (Option.isSome(before)) {
+      return { _tag: "skipped", detail: before.value.detail } as const;
+    }
+    const tried: Tried = yield* tryLoad(config, bare, secretValues);
+    if (tried._tag === "rejected") {
+      yield* Ref.set(
+        refusedOverlay,
+        Option.some({ hash: config.hash, detail: tried.detail, at: now }),
+      );
+    }
+    return tried;
+  });
+
+  return { describe, settleReleased, tryBare, tryOverlay, forgetRefusals };
 });

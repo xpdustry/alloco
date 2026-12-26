@@ -332,13 +332,36 @@ describe("gateway readiness", () => {
         "No managed gateway",
         "Gateway container is missing",
         "No configuration applied yet",
-        "No configuration applied yet (rejected)",
+        "No configuration applied yet. The gateway refused it. The node's log says why.",
         "No configuration applied yet (unreachable)",
         "Serving configuration, rejected",
         "Serving configuration",
       ],
     );
   });
+
+  it.each(["admin", "anyone"] as const)(
+    "tells %s which port is taken, and what to do",
+    (reader) => {
+      const refusedFor = (detail: string) =>
+        gatewayVerdict(
+          container("running"),
+          { ...idle, lastError: { tag: "CaddyRejected", detail, at: 1 } },
+          reader,
+        ).detail;
+      assert.strictEqual(
+        refusedFor(
+          "loading config: loading new config: http app module: start: listening on :443: listen tcp :443: bind: address already in use",
+        ),
+        "No configuration applied yet. Port 443 (TCP) is used by another process on this host. " +
+          "Find it with `ss -tanp 'sport = :443'` and stop it. Alloco keeps trying.",
+      );
+      assert.include(
+        refusedFor("starting HTTP/3 QUIC listener: listen udp :443: bind: address already in use"),
+        "Port 443 (UDP) is used by another process on this host. Find it with `ss -uanp",
+      );
+    },
+  );
 
   it("says a serving gateway is in step, or how it is not", () => {
     const synced = {

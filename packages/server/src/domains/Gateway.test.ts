@@ -1465,20 +1465,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         assert.strictEqual(stateOf(refused), "rejected");
         assert.include(refused.lastError?.detail ?? "", "unknown module");
         assert.deepStrictEqual(refused.overlay, { state: "pending", detail: null });
-        // A regular pass sends nothing again and still blames nothing on the overlay.
-        const attempts = yield* control.attempts;
         const still = yield* caddySync.reconcileNow;
         assert.strictEqual(stateOf(still), "rejected");
         assert.deepStrictEqual(still.overlay, { state: "pending", detail: null });
-        const resent = yield* control.attempts;
-        assert.strictEqual(resent, attempts);
-        // A refused bare config waits for a change or a resync, however long.
-        yield* TestClock.adjust("10 minutes");
-        const later = yield* control.attempts;
-        assert.strictEqual(later, attempts);
         // Once Caddy takes the bare config again, the overlay goes on top of it.
         yield* control.rejectWhen(undefined);
-        const back = yield* caddySync.resync;
+        const back = yield* caddySync.reconcileNow;
         assert.strictEqual(stateOf(back), "synced");
         assert.strictEqual(back.overlay.state, "applied");
         scene.overlay.current = Option.none();
@@ -1488,29 +1480,46 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     it.effect(
-      "sends a refused config once, keeps saying so, and again when resync asks",
+      "tries a refused config again by itself, ever less often, until Caddy takes it",
       onGateway(function* (scene) {
         const caddySync = yield* CaddySync;
         const control = yield* FakeCaddy.FakeCaddyControl;
         yield* control.rejectWhen((config) =>
-          routesOf(config).length > 1 ? "loading config: unknown module" : undefined,
+          routesOf(config).length > 1 ? "listen tcp :443: bind: address already in use" : undefined,
         );
         const target = yield* httpUnit(scene.admin, scene.org);
         yield* served(scene, target, "play.example.com");
         const refused = yield* caddySync.reconcileNow;
         assert.strictEqual(stateOf(refused), "rejected");
-        const attempts = yield* control.attempts;
-        yield* TestClock.adjust("30 seconds");
-        yield* TestClock.adjust("30 seconds");
-        const still = yield* caddySync.status;
-        assert.strictEqual(stateOf(still), "rejected");
-        const sent2 = yield* control.attempts;
-        assert.strictEqual(sent2, attempts, "not sent again every pass");
+        yield* TestClock.adjust("2 minutes");
+        const settled = yield* control.attempts;
+        yield* TestClock.adjust("1 minute");
+        const later = yield* control.attempts;
+        assert.strictEqual(later, settled + 2, "every 30 seconds once backed off");
         yield* control.rejectWhen(undefined);
-        const resynced = yield* caddySync.resync;
-        assert.strictEqual(stateOf(resynced), "synced");
-        const sent = yield* control.attempts;
-        assert.strictEqual(sent, attempts + 1);
+        yield* TestClock.adjust("30 seconds");
+        const taken = yield* caddySync.status;
+        assert.strictEqual(stateOf(taken), "synced");
+        assert.strictEqual(taken.lastError, null);
+      }),
+    );
+
+    it.effect(
+      "reaches a gateway that just started within a second, however long it was away",
+      onGateway(function* () {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        yield* control.setOffline(true);
+        yield* caddySync.reconcileNow;
+        yield* TestClock.adjust("5 minutes");
+        yield* caddySync.forget;
+        yield* caddySync.resync;
+        yield* TestClock.adjust("100 millis");
+        yield* control.restart;
+        yield* control.setOffline(false);
+        yield* TestClock.adjust("1 second");
+        const status = yield* caddySync.status;
+        assert.strictEqual(stateOf(status), "synced");
       }),
     );
 
@@ -2119,11 +2128,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           assert.strictEqual(GatewayConfig.canonical(running), stale);
           yield* logsOpen(opened);
 
-          const attempts = yield* control.attempts;
-          yield* caddySync.reconcileNow;
-          const after = yield* control.attempts;
-          assert.strictEqual(after, attempts, "a rejected config is not reloaded");
-
           yield* control.rejectWhen(undefined);
           yield* control.loseReplyWhen(undefined);
           if (lost === "none") {
@@ -2141,6 +2145,32 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             yield* logsOpen(policies(next));
           }
         })(),
+    );
+
+    it.effect(
+      "leaves the access log alone between retries of a refused config",
+      onGateway(function* () {
+        const caddySync = yield* CaddySync;
+        const control = yield* FakeCaddy.FakeCaddyControl;
+        const current = yield* lastApplied;
+        yield* control.tamper(unrolled(current));
+        const opened = yield* openNow;
+        yield* control.rejectWhen((config) =>
+          GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
+            ? "cannot open the access log"
+            : undefined,
+        );
+        yield* becomes(caddySync.reconcileNow, "rejected");
+        const attempts = yield* control.attempts;
+        yield* becomes(caddySync.reconcileNow, "rejected");
+        assert.strictEqual(yield* control.attempts, attempts);
+        yield* logsOpen(opened);
+
+        yield* control.rejectWhen(undefined);
+        yield* TestClock.adjust("5 minutes");
+        yield* becomes(caddySync.reconcileNow, "synced");
+        yield* logsOpen(policies(current));
+      }),
     );
 
     it.effect(
@@ -2236,7 +2266,6 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         // Caddy kept running the config without logs, and refuses what the new alloco renders.
         yield* Effect.gen(function* () {
           const caddySync = yield* CaddySync;
-          const control = yield* FakeCaddy.FakeCaddyControl;
           yield* becomes(caddySync.reconcileNow, "rejected");
           yield* logsOpen(opened, "the files keep the rotation they had, not none");
           // Put back as it was, but proving its requests with this run's token, not the last one's.
@@ -2251,11 +2280,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             GatewayConfig.withProxyToken(stale, Redacted.make(String(token))),
           );
 
-          // Refused with its logs intact: nothing more is loaded, whoever asks.
-          const attempts = yield* control.attempts;
-          yield* caddySync.reconcileNow;
-          const after = yield* control.attempts;
-          assert.strictEqual(after, attempts);
+          yield* becomes(caddySync.reconcileNow, "rejected");
+          yield* logsOpen(opened, "another refusal puts them back too");
         }).pipe(
           TestStore.boot(
             stack(directory, dns, {

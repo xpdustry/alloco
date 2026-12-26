@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Str from "effect/String";
 
 import { CaddyContainer, MAX_ADMIN_RESTARTS } from "#domains/CaddyContainer.ts";
 import { type CaddySync } from "#domains/CaddySync.ts";
@@ -99,8 +100,8 @@ const fencedOf = (sync: Effect.Success<CaddySync["Service"]["status"]>) => {
 
 /**
  * Whom a check's detail is worded for. Node Health reads all of it as a node admin; `/v1/ready`
- * answers anyone, signed in or not, so it names the state a dependency is in and never a version,
- * a revision, a count or an error's text.
+ * answers anyone, signed in or not, so it names the state a dependency is in, or a host port that is
+ * taken, and never a version, a revision, a count or an error's text.
  */
 type Reader = "admin" | "anyone";
 
@@ -114,11 +115,27 @@ const servingFor = (reader: Reader, sync: Effect.Success<CaddySync["Service"]["s
   return state === "synced" ? "Serving configuration" : `Serving configuration, ${state}`;
 };
 
+const PORT_TAKEN = /listen (tcp|udp)\d? \S*:(\d+): bind: address already in use/u;
+
+const portTakenIn = (detail: string) => {
+  const [, protocol, port] = PORT_TAKEN.exec(detail) ?? [];
+  if (protocol === undefined || port === undefined) return undefined;
+  const flags = protocol === "tcp" ? "-tanp" : "-uanp";
+  return `Port ${port} (${Str.toUpperCase(protocol)}) is used by another process on this host. Find it with \`ss ${flags} 'sport = :${port}'\` and stop it. Alloco keeps trying.`;
+};
+
 const unappliedFor = (reader: Reader, sync: Effect.Success<CaddySync["Service"]["status"]>) => {
-  if (sync.lastError === null) return "No configuration applied yet";
-  return reader === "admin"
-    ? `No configuration applied yet. ${sync.lastError.detail}`
-    : `No configuration applied yet (${stateOf(sync)})`;
+  const unapplied = "No configuration applied yet";
+  if (sync.lastError === null) return unapplied;
+  const state = stateOf(sync);
+  if (state === "rejected") {
+    const taken = portTakenIn(sync.lastError.detail);
+    if (taken !== undefined) return `${unapplied}. ${taken}`;
+  }
+  if (reader === "admin") return `${unapplied}. ${sync.lastError.detail}`;
+  return state === "rejected"
+    ? `${unapplied}. The gateway refused it. The node's log says why.`
+    : `${unapplied} (${state})`;
 };
 
 /**

@@ -11,6 +11,8 @@ import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import { SELF } from "@alloco/runtime/engine/containerd/ContainerExtensionCodecs.ts";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { ADMIN } from "@alloco/server/access/TestAccess.ts";
+import { PROXY_TOKEN_HEADER } from "@alloco/server/domains/CaddyConfig.ts";
+import { scrub } from "@alloco/server/domains/GatewayStatus.ts";
 import { type Layout, layoutOf } from "@alloco/server/system/InstallSettings.ts";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -30,6 +32,9 @@ import * as Lab from "./Lab.ts";
 
 export const NAME = "alloco-lab-install";
 export const PORT = 4188;
+/** Not 80 and 443: some GitHub runners have a proxy of their own on port 443. */
+const HTTP_PORT = 4189;
+const HTTPS_PORT = 4191;
 const BASE = `http://127.0.0.1:${PORT}`;
 export const LINK = "/usr/local/bin/alloco";
 export const PROJECT = "install";
@@ -81,13 +86,42 @@ export const signIn = Effect.fn("Installed.signIn")(function* (password: string)
   return cookie.value;
 });
 
+const LOG_TAIL = 8000;
+/** Caddy may echo the header that proves its requests to the node, in JSON escaped or not. */
+const PROXY_TOKEN = new RegExp(`(${PROXY_TOKEN_HEADER}[\\\\":\\[\\s]+)[\\w-]+`, "giu");
+
+/** The end of the node's and the gateway's logs, and who has the gateway's ports, without secrets. */
+const logFailure = Effect.fn("Installed.logFailure")(function* (root: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const { binary, dataDir } = layoutOf(root);
+  const secrets = yield* Effect.forEach(
+    ["bootstrap.code", "master.key"],
+    (file) =>
+      fs.readFileString(`${dataDir}/${file}`).pipe(
+        Effect.map(Str.trim),
+        Effect.orElseSucceed(() => ""),
+      ),
+    { concurrency: 1 },
+  );
+  const reports = [
+    [binary, "node", "logs", NAME],
+    [binary, "node", "logs", "gateway"],
+    ["ss", "-Htunap", `sport = :${HTTP_PORT} or sport = :${HTTPS_PORT}`],
+  ] as const;
+  for (const [command, ...args] of reports) {
+    const ran = yield* Lab.hostRun(command, args);
+    const output = scrub(ran.output, secrets).replaceAll(PROXY_TOKEN, "$1‹redacted›");
+    yield* Effect.logError(Arr.join([command, ...args], " "), output.slice(-LOG_TAIL));
+  }
+});
+
 /** The node answering ready: containerd may take a while to start it again. */
 export const ready = Effect.flatMap(v1(), (api) =>
   Lab.eventually(api.health.ready(), { within: "4 minutes", every: "1 second" }),
 ).pipe(
   Effect.tapError(() =>
-    Effect.flatMap(Lab.hostRun("alloco", ["node", "logs", NAME]), (logs) =>
-      Effect.logError(`${NAME} never answered ready`, logs.output.slice(-8000)),
+    Effect.flatMap(Lab.hostRun("readlink", [LINK]), ({ output }) =>
+      logFailure(Str.trim(output).replace(/\/bin\/alloco$/u, "")),
     ),
   ),
 );
@@ -240,9 +274,14 @@ const make = Effect.gen(function* () {
     NAME,
     "--port",
     String(PORT),
+    "--http-port",
+    String(HTTP_PORT),
+    "--https-port",
+    String(HTTPS_PORT),
     "--node-addresses",
     "127.0.0.1",
   ]);
+  if (installed.code !== 0) yield* logFailure(root);
   assert.strictEqual(installed.code, 0, installed.output);
   yield* ready;
   const readiness = yield* Effect.flatMap(v1(), (api) => api.health.ready());
