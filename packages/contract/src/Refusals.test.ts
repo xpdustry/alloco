@@ -101,12 +101,15 @@ describe("Refusals.read", () => {
             }),
           ),
         ).pipe(Effect.match({ onFailure: LostAnswers.isLost, onSuccess: () => false }));
-      const answers = yield* Effect.all([
-        lost("POST", 200, "application/json"),
-        lost("POST", 202),
-        lost("POST", 204, "application/json"),
-        lost("GET", 200, "application/json"),
-      ]);
+      const answers = yield* Effect.all(
+        [
+          lost("POST", 200, "application/json"),
+          lost("POST", 202),
+          lost("POST", 204, "application/json"),
+          lost("GET", 200, "application/json"),
+        ],
+        { concurrency: 1 },
+      );
       assert.deepStrictEqual(answers, [true, true, false, false]);
     }),
   );
