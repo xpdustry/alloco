@@ -76,6 +76,11 @@ const damages: ReadonlyArray<
     "database-torn",
   ],
   [
+    "cut in the middle of the second page",
+    (file) => NodeFS.truncateSync(file, PAGE + 123),
+    "database-torn",
+  ],
+  [
     "its header overwritten",
     (file) => overwrite(file, 0, Buffer.alloc(100, 0x41)),
     "database-not-sqlite",

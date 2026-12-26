@@ -114,6 +114,30 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
       ),
   );
 
+  it.effect("fails an unreadable backup without changing the last store integrity result", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const db = yield* WriteDb;
+        const before = yield* db.integrity;
+        const backups = yield* SystemBackups;
+        const refused = yield* Effect.flip(backups.create(world.admin));
+        assert.strictEqual(refused._tag, "SystemBackupFailed");
+        assert.notInclude(refused.message, "live database is damaged");
+        const after = yield* db.integrity;
+        assert.deepStrictEqual(after, before);
+        const listed = yield* backups.list(world.admin);
+        assert.deepStrictEqual(listed, []);
+      }).pipe(
+        Effect.provide(TestSystem.layer()),
+        Effect.updateService(WriteDb, (db) => ({
+          ...db,
+          backup: (file) =>
+            db.backup(file).pipe(Effect.tap(() => Effect.sync(() => NodeFS.unlinkSync(file)))),
+        })),
+      ),
+    ),
+  );
+
   it.effect("refuses a backup the disk has no room for as a full disk, writing nothing", () =>
     backedUp(
       ({ world, dir, logged }) =>
