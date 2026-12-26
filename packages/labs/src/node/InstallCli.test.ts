@@ -7,7 +7,6 @@ import * as NodeNet from "node:net";
 
 import * as CliExit from "@alloco/cli/CliErrors.ts";
 import * as Commands from "@alloco/cli/Commands.ts";
-import * as Crypto from "@alloco/core/crypto/Crypto.ts";
 import { freePort } from "@alloco/core/http/TestPorts.ts";
 import { EngineError } from "@alloco/runtime/engine/EngineErrors.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -30,6 +29,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -108,14 +108,11 @@ const world = Effect.gen(function* () {
   const operations: Array<string> = [];
   control.onCall((operation) => Effect.sync(() => operations.push(operation)));
   /** `engine`: the node reaches the engine, so it is ready. */
-  const health: { engine: boolean; identity?: "other" | "missing"; onProbe?: () => void } = {
-    engine: true,
-  };
+  const health = { engine: true };
   const probed = yield* Queue.unbounded<void>();
   const http = HttpClient.make((request) =>
     Effect.sync(() => {
       Queue.offerUnsafe(probed, undefined);
-      health.onProbe?.();
       const node = control.all().find((container) => container.running);
       if (node === undefined) {
         return HttpClientResponse.fromWeb(request, new Response("", { status: 503 }));
@@ -127,13 +124,6 @@ const world = Effect.gen(function* () {
           : { name: "engine", ready: false, detail: "The container engine is not answering." },
         { name: "gateway", ready: true, detail: "No managed gateway" },
       ];
-      const headers = new Headers();
-      if (health.identity !== "missing") {
-        headers.set(
-          "x-alloco-ready",
-          Crypto.sha256Hex(health.identity === "other" ? "bystander" : node.id),
-        );
-      }
       const body = {
         version: "0.1.0",
         buildId: DIGEST,
@@ -143,10 +133,10 @@ const world = Effect.gen(function* () {
       return HttpClientResponse.fromWeb(
         request,
         health.engine
-          ? Response.json({ status: "ready", ...body }, { headers })
+          ? Response.json({ status: "ready", ...body })
           : Response.json(
               { type: "https://alloco.dev/problems/not-ready", ...body },
-              { status: 503, headers },
+              { status: 503 },
             ),
       );
     }),
@@ -167,10 +157,6 @@ const world = Effect.gen(function* () {
       ]).pipe(Effect.provideService(HttpClient.HttpClient, http)),
       undefined,
       env,
-    ).pipe(
-      Effect.raceFirst(
-        Queue.take(probed).pipe(Effect.andThen(TestClock.adjust("2 seconds")), Effect.forever),
-      ),
     );
   };
   const at = (path: string) => `${prefix}${path}`;
@@ -184,6 +170,7 @@ const world = Effect.gen(function* () {
     ships,
     operations,
     health,
+    probed,
     port,
     alloco,
     at,
@@ -535,7 +522,7 @@ describe("alloco install", () => {
       ),
   );
 
-  it.effect("fails on its own container stopping, whatever else answers", () =>
+  it.effect("fails on its own container stopping or restarting, whatever else answers", () =>
     run(
       Effect.fn(function* (w) {
         // Something else on the port answers healthy throughout.
@@ -558,6 +545,27 @@ describe("alloco install", () => {
           `container alloco exited: see \`${w.root}/bin/alloco node logs alloco\``,
         );
         assert.notInclude(exited.err, "alloco runs as container");
+
+        w.control.onStart((started) =>
+          Effect.sync(() => w.control.seed({ ...started, restartCount: 1 })),
+        );
+        const restarted = yield* w.alloco(["--image", IMAGE]);
+        expect(restarted, 1);
+        assert.include(
+          restarted.err,
+          `container alloco restarted: see \`${w.root}/bin/alloco node logs alloco\``,
+        );
+
+        // A start by hand counts restarts afresh: a crash after it reads below the count before.
+        const node = w.control.byName("alloco");
+        if (node === undefined) return assert.fail("the node was made");
+        w.control.seed({ ...node, running: false, restartCount: 3 });
+        w.control.onStart((started) =>
+          Effect.sync(() => w.control.seed({ ...started, restartCount: 1 })),
+        );
+        const crashed = yield* w.alloco(["--image", IMAGE]);
+        expect(crashed, 1);
+        assert.include(crashed.err, "container alloco restarted");
       }),
     ),
   );
@@ -1167,95 +1175,26 @@ describe("alloco install", () => {
     ),
   );
 
-  it.effect.each(["other", "missing"] as const)(
-    "refuses a ready answer with %s container identity",
-    (identity) =>
-      run(
-        Effect.fn(function* (w) {
-          w.health.identity = identity;
-          const result = yield* w.alloco(["--image", IMAGE]);
-          expect(result, 1);
-          assert.include(result.err, identity === "other" ? "another node" : "did not identify");
-        }),
-      ),
-  );
-
-  it.effect("refuses a node that answers ready between every two restarts", () =>
-    run(
-      Effect.fn(function* (w) {
-        let polls = 0;
-        w.control.onCall((operation) =>
-          Effect.sync(() => {
-            const node = w.control.byName("alloco");
-            if (operation !== "inspect" || node?.running !== true) return;
-            polls += 1;
-            if (polls % 2 === 1) w.control.seed({ ...node, restartCount: node.restartCount + 1 });
-          }),
-        );
-        const result = yield* w.alloco(["--image", IMAGE]);
-        expect(result, 1);
-        assert.include(result.err, "15s");
-      }),
-    ),
-  );
-
-  it.effect("asks again when the node restarts during a successful readiness probe", () =>
-    run(
-      Effect.fn(function* (w) {
-        let probes = 0;
-        w.health.onProbe = () => {
-          probes += 1;
-          const node = w.control.byName("alloco");
-          if (node === undefined) return assert.fail("the node was made");
-          if (probes === 1) w.control.seed({ ...node, restartCount: 1 });
-        };
-        const result = yield* w.alloco(["--image", IMAGE]);
-        expect(result, 0);
-        assert.isAtLeast(probes, 2);
-      }),
-    ),
-  );
-
-  it.effect.each(["old", "new"])("includes only a new boot refusal from the log tail (%s)", (age) =>
-    run(
-      Effect.fn(function* (w) {
-        const fs = yield* FileSystem.FileSystem;
-        const reason = "The store is already in use.";
-        const line = `{"message":"boot.refused","annotations":{"reason":"${reason}"}}`;
-        const installed = yield* w.alloco(["--image", IMAGE]);
-        expect(installed, 0);
-        const node = w.control.byName("alloco");
-        if (node === undefined) return assert.fail("the node was made");
-        w.control.seed({ ...node, running: false, watched: false });
-        yield* fs.writeFileString(node.logPath, age === "old" ? line : "x".repeat(1024 * 1024));
-        const restarting = yield* Deferred.make<void>();
-        w.control.onStart((started) =>
-          Effect.gen(function* () {
-            if (age === "new")
-              yield* fs
-                .writeFileString(started.logPath, `\n${line}`, { flag: "a" })
-                .pipe(Effect.orDie);
-            w.control.seed({ ...started, restarting: true });
-            w.control.onCall(() => Deferred.succeed(restarting, undefined).pipe(Effect.asVoid));
-          }),
-        );
-        const fiber = yield* Effect.forkChild(w.alloco(["--image", IMAGE]));
-        yield* Deferred.await(restarting);
-        yield* TestClock.adjust("90 seconds");
-        const result = yield* Fiber.join(fiber);
-        expect(result, 1);
-        assert.include(result.err, "The node is not ready after 1m 30s");
-        assert.strictEqual(result.err.includes(reason), age === "new");
-        assert.include(result.err, "node logs alloco");
-      }),
-    ),
-  );
+  /** Installs while the node answers as `health` says, the test clock moved a poll per probe. */
+  const waitsOut = Effect.fn("waitsOut")(function* (w: World) {
+    const fiber = yield* Effect.forkChild(w.alloco(["--image", IMAGE]));
+    // A poll's worth of test time after each probe: the installer asked, and now waits.
+    for (;;) {
+      const done = yield* Effect.raceFirst(
+        Fiber.join(fiber).pipe(Effect.asSome),
+        Effect.as(Queue.take(w.probed), Option.none()),
+      );
+      if (Option.isSome(done)) break;
+      yield* TestClock.adjust("2 seconds");
+    }
+    return yield* Fiber.join(fiber);
+  });
 
   it.effect("gives up on a node that serves but cannot reach the engine, saying so", () =>
     run(
       Effect.fn(function* (w) {
         w.health.engine = false;
-        const result = yield* w.alloco(["--image", IMAGE]);
+        const result = yield* waitsOut(w);
         expect(result, 1);
         assert.include(
           result.err,

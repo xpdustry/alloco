@@ -46,13 +46,11 @@ import {
   baseUrlOf,
   copyDurably,
   DATABASE,
-  DEFAULT_SETTLE_SECONDS,
   dropSidecars,
   FAILED_NAME,
   failedAs,
   holdUpdaterLock,
   lacking,
-  monotonicMillis,
   type NodeImage,
   nodeSpec,
   OLD_NAME,
@@ -107,6 +105,7 @@ const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const encodeSettings = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 const DEFAULT_DEADLINE_SECONDS = 60;
 const DEFAULT_STOP_SECONDS = 30;
+const DEFAULT_SETTLE_SECONDS = 15;
 
 type Record = UpdateRecord.UpdateRecord;
 
@@ -336,6 +335,9 @@ const ensureNode = Effect.fn("Updater.ensureNode")(function* (
   );
   yield* containers.start(id);
 });
+
+/** Uses the monotonic clock so wall-clock jumps mid-update cannot shift deadlines. */
+const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 
 /**
  * Checks whether the started container exited or crash-looped. A start resets `restartCount`, so

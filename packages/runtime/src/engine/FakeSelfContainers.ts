@@ -46,7 +46,6 @@ interface Shape {
       /** Defaults to what a start under its policy leaves. */
       readonly watched?: boolean;
       readonly mounts?: SelfContainer["mounts"];
-      readonly logPath?: string;
     },
   ) => void;
   readonly addImage: (ref: string, image: FakeImage) => void;
@@ -306,7 +305,7 @@ const make = Effect.sync(() => {
         restarting: container.restarting ?? false,
         watched: container.watched ?? (container.running && container.restartPolicy === "always"),
         mounts: container.mounts ?? [],
-        logPath: container.logPath ?? `/srv/alloco/logs/node/${container.id}.log`,
+        logPath: `/srv/alloco/logs/node/${container.id}.log`,
       });
     },
     addImage: (ref, image) => {
