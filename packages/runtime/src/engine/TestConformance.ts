@@ -1268,11 +1268,11 @@ const runtimeCases: ReadonlyArray<Case> = [
         });
         const asking = yield* create(made, "asking", {
           env: { TOKEN: { secret: Redacted.make(SECRET), version: "1" } },
-          entrypoint: ["sh", "-c", `printf 'say ${SECRET.slice(0, 4)}'; exec sleep 60`],
+          entrypoint: ["sh", "-c", `printf 'say ${SECRET.slice(0, 3)}'; exec sleep 60`],
         });
         yield* engine.startContainer(asking);
-        const prompt = yield* readUntil(engine.logs(asking, { follow: true }), SECRET.slice(0, 4));
-        assert.deepStrictEqual(prompt, Option.some(`say ${SECRET.slice(0, 4)}`));
+        const prompt = yield* readUntil(engine.logs(asking, { follow: true }), SECRET.slice(0, 3));
+        assert.deepStrictEqual(prompt, Option.some(`say ${SECRET.slice(0, 3)}`));
         const maskText = yield* engine.maskText(id);
         assert.strictEqual(maskText(`a ${SECRET}`), "a [alloco_secret]");
       }),

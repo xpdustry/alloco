@@ -381,26 +381,29 @@ const make = Effect.gen(function* () {
         `.pipe(Rows.all(SealedKeyRow)),
       ),
     );
-    const opened = yield* Effect.forEach(
+    // The project's secrets are looked for in the server's output too, and share the same room.
+    const shared =
+      owner.kind === "unit" ? (yield* readDb.read(Environment.read(owner.id))).project : [];
+    const valueOf = (version: Ids.SecretVersionId) =>
+      Effect.map(Effect.option(secrets.decryptVersion(version)), Option.map(Redacted.value));
+    const own = yield* Effect.forEach(
       sealed,
-      (row) =>
-        Effect.map(Effect.option(secrets.decryptVersion(row.secret_version_id)), (value) => ({
-          key: row.key,
-          isShown: Option.exists(value, (secret) => !Masking.isMaskable(Redacted.value(secret))),
-        })),
+      (row) => Effect.map(valueOf(row.secret_version_id), (value) => [row.key, value] as const),
       { concurrency: 1 },
     );
-    const shown = new Set(
-      Arr.map(
-        Arr.filter(opened, ({ isShown }) => isShown),
-        ({ key }) => key,
-      ),
+    const others = yield* Effect.forEach(
+      Environment.secretsOf(shared),
+      ({ version }) => valueOf(version),
+      { concurrency: 1 },
     );
-    return Arr.map(variables, (variable): Catalog.Variable =>
-      variable.kind === "secret" && shown.has(variable.key)
-        ? { ...variable, unmasked: true }
-        : variable,
-    );
+    const gapOf = Masking.gapsIn(Arr.getSomes([...Arr.map(own, ([, value]) => value), ...others]));
+    const gaps = new Map(Arr.map(own, ([key, value]) => [key, Option.map(value, gapOf)] as const));
+    return Arr.map(variables, (variable): Catalog.Variable => {
+      const gap = Option.flatten(Option.fromUndefinedOr(gaps.get(variable.key)));
+      return variable.kind === "secret" && Option.isSome(gap) && gap.value !== undefined
+        ? { ...variable, unmasked: gap.value }
+        : variable;
+    });
   });
 
   const readable = Effect.fn("Variables.readable")(function* (viewer: Viewer, owner: Owner) {

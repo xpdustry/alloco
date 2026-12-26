@@ -1027,10 +1027,24 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           Arr.map(edited, ({ key, unmasked }) => [key, unmasked]),
           [
             ["MODE", undefined],
-            ["PIN", true],
+            ["PIN", "short"],
             ["TOKEN", undefined],
           ],
         );
+        const long = Array.from({ length: 12_000 }, (_, at) => `${at}+/`)
+          .join("")
+          .slice(0, 60_000);
+        const filled = yield* variables.edit(admin, shared, [secret("BUNDLE", long)]);
+        assert.deepStrictEqual(
+          Arr.map(filled, ({ key, unmasked }) => [key, unmasked]),
+          [
+            ["BUNDLE", "long"],
+            ["TOKEN", undefined],
+          ],
+        );
+        yield* variables.edit(admin, shared, [
+          { op: "remove", key: "BUNDLE", revision: filled[0]?.revision ?? 0 },
+        ]);
         const listed = yield* variables.listUnit(admin, unit.id);
         assert.deepStrictEqual(listed.value.variables, edited);
 

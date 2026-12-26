@@ -28,8 +28,8 @@ export const maskOf = (known: KnownSecrets["Service"], labels: Labels, started: 
   const { [Label.unit]: unit, [Label.kind]: kind } = labels;
   // Other workers only handle files, which may contain secrets and are not output.
   return unit !== undefined && (kind === "server" || kind === "installer")
-    ? Effect.map(known.of(unit), (current) => Masking.make(started, current, labels))
-    : Effect.succeed(Masking.make(started, undefined, labels));
+    ? Effect.map(known.of(unit), (current) => Masking.make(started, current))
+    : Effect.succeed(Masking.make(started));
 };
 
 /** For commands without a store: they only mask what each container started with. */

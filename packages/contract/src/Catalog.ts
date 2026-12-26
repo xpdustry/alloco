@@ -428,9 +428,9 @@ export const Variable = Schema.Struct({
   key: VariableKey,
   kind: VariableKind,
   value: Schema.NullOr(VariableValue),
-  unmasked: Schema.optionalKey(Schema.Literal(true)).annotate({
+  unmasked: Schema.optionalKey(Schema.Literals(["short", "long"])).annotate({
     description:
-      "Set on a secret that logs and console output can show. Its value is too short, or repeats too few characters, to be masked.",
+      "Set on a secret that logs and console output can show. `short`: the value is too short, or repeats too few characters, to be masked. `long`: the server has too many or too long secrets to mask this one in every form, such as base64.",
   }),
   revision: Revision,
   createdAt: Schema.DateTimeUtcFromString,

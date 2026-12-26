@@ -11,7 +11,6 @@ interface Span {
 }
 
 interface Scan {
-  /** Where patterns are, in order. Those that overlap are one span. */
   readonly spans: ReadonlyArray<Span>;
   /** Where the first pattern starts that the end of the text cuts short, else the text's length. */
   readonly open: number;
@@ -28,7 +27,10 @@ const WAITS = 2;
 const END = 4;
 const NEWLINE = 0x0a;
 const ESCAPE = 0x1b;
-const BRACKET = 0x5b;
+/** The last byte of the other character that starts a code. */
+const CSI = 0x9b;
+/** Every text ends with the first bytes of one of many overlapping pieces. */
+const QUIET_BYTES = 4;
 
 const piecesIn = ({ bytes, piece, step }: Pattern) =>
   1 + Math.ceil(Math.max(0, bytes.length - piece) / step);
@@ -67,23 +69,48 @@ class Trie {
   }
 }
 
-/** `text` without its terminal codes, such as colours, and where each byte that is left was. */
-const withoutCodes = (text: Uint8Array) => {
+/** What `stripVTControlCharacters` removes, in the bytes of UTF-8. Clients show text without it. */
+const CODE =
+  // oxlint-disable-next-line no-control-regex -- these characters are what starts and ends a code.
+  /(?:\x1b|\xc2\x9b)[[\]()#;?]{0,8}(?:(?:(?:;[-\w/#&.:=?%@~]+)*|[a-zA-Z\d]+(?:;[-\w/#&.:=?%@~]*)*)?(?:\x07|\x1b\\|\xc2\x9c)|(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~])/g;
+/** Also one that the end of the text cuts short. */
+const CODE_OR_CUT = new RegExp(
+  String.raw`\x1b(?:\][-\w/#&.:=?%@~;]*\x1b?|[[()#;?]*[\d;]*)$|${CODE.source}`,
+  "g",
+);
+
+/** `text` without its terminal codes, and where each byte that is left was. */
+export const withoutCodes = (text: Uint8Array, isWhole: boolean) => {
   const bytes = new Uint8Array(text.length);
-  const places = new Int32Array(text.length);
+  const places = new Int32Array(text.length + 1);
   let length = 0;
-  for (let at = 0; at < text.length; at += 1) {
-    if (text[at] === ESCAPE) {
-      if (text[at + 1] !== BRACKET) continue;
-      at += 2;
-      while (((text[at] ?? 0) & 0xe0) === 0x20) at += 1;
-      continue;
+  let at = 0;
+  const keepTo = (end: number) => {
+    for (; at < end; at += 1) {
+      bytes[length] = text[at] ?? 0;
+      places[length] = at;
+      length += 1;
     }
-    bytes[length] = text[at] ?? 0;
-    places[length] = at;
-    length += 1;
+  };
+  const latin = Buffer.from(text.buffer, text.byteOffset, text.length).toString("latin1");
+  for (const { index, 0: code } of latin.matchAll(isWhole ? CODE : CODE_OR_CUT)) {
+    keepTo(index);
+    at = index + code.length;
   }
+  keepTo(text.length);
+  places[length] = text.length;
   return { bytes: bytes.subarray(0, length), places };
+};
+
+/** In order, with those that overlap as one. */
+const joined = (spans: ReadonlyArray<Span>) => {
+  const all: Array<{ start: number; end: number }> = [];
+  for (const { start, end } of spans.toSorted((a, b) => a.start - b.start)) {
+    const before = all.at(-1);
+    if (before !== undefined && start < before.end) before.end = Math.max(before.end, end);
+    else all.push({ start, end });
+  }
+  return all;
 };
 
 /**
@@ -115,8 +142,7 @@ export class Matcher {
     for (const pattern of patterns) {
       const { bytes, piece, step } = pattern;
       const last = Math.max(0, bytes.length - piece);
-      // Overlapping pieces are many, and most text ends with the first bytes of one.
-      const quiet = step < piece ? step : 0;
+      const quiet = step < piece ? QUIET_BYTES : 0;
       for (let index = 0; index < piecesIn(pattern); index += 1) {
         const from = Math.min(index * step, last);
         this.#add(bytes, from, Math.min(from + piece, bytes.length), quiet);
@@ -165,7 +191,7 @@ export class Matcher {
   }
 
   #search(text: Uint8Array, isWhole: boolean): Scan {
-    const spans: Array<{ start: number; end: number }> = [];
+    const spans: Array<Span> = [];
     const window = this.#window;
     let at = 0;
     while (at <= text.length - window) {
@@ -176,34 +202,37 @@ export class Matcher {
         continue;
       }
       const end = this.#matchAt(text, at);
-      if (end > at) {
-        const before = spans.at(-1);
-        if (before !== undefined && at < before.end) before.end = Math.max(before.end, end);
-        else spans.push({ start: at, end });
-      }
+      if (end > at) spans.push({ start: at, end });
       at += 1;
     }
     // No pattern has a line break.
     const tail = Math.max(text.length - this.#longest, text.lastIndexOf(NEWLINE)) + 1;
     const open = isWhole ? text.length : this.#openFrom(text, Math.max(0, tail), QUIET | WAITS);
     const wait = this.#openFrom(text, open, WAITS);
-    return { spans, open, wait, rest: text.length - open };
+    return { spans: joined(spans), open, wait, rest: text.length - open };
   }
 
   /** `isWhole`: nothing follows `text`, so its end is not the start of anything. */
   scan(text: Uint8Array, isWhole = false): Scan {
     if (this.isEmpty) return { spans: [], open: text.length, wait: text.length, rest: 0 };
-    if (!text.includes(ESCAPE)) return this.#search(text, isWhole);
-    const { bytes, places } = withoutCodes(text);
-    const { spans, open, wait, rest } = this.#search(bytes, isWhole);
+    const raw = this.#search(text, isWhole);
+    if (!text.includes(ESCAPE) && !text.includes(CSI)) return raw;
+    const { bytes, places } = withoutCodes(text, isWhole);
+    if (bytes.length === text.length) return raw;
+    // A code can have a secret inside, such as a link's address, so both count.
+    const bare = this.#search(bytes, isWhole);
+    const placeOf = (at: number) => places[at] ?? text.length;
     return {
-      spans: spans.map(({ start, end }) => ({
-        start: places[start] ?? 0,
-        end: (places[end - 1] ?? 0) + 1,
-      })),
-      open: open === bytes.length ? text.length : (places[open] ?? 0),
-      wait: wait === bytes.length ? text.length : (places[wait] ?? 0),
-      rest,
+      spans: joined([
+        ...raw.spans,
+        ...bare.spans.map(({ start, end }) => ({
+          start: placeOf(start),
+          end: placeOf(end - 1) + 1,
+        })),
+      ]),
+      open: Math.min(raw.open, placeOf(bare.open)),
+      wait: Math.min(raw.wait, placeOf(bare.wait)),
+      rest: Math.max(raw.rest, bare.rest),
     };
   }
 }

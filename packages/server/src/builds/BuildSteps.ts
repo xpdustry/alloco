@@ -712,18 +712,20 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         yield* checkpoint.write({ attempt, image: "expected" });
       }
 
-      const unmasked = Arr.filter(
-        job.args,
-        (arg) => "secret" in arg && !Masking.isMaskable(Redacted.value(arg.secret)),
+      const sealed = Arr.flatMap(job.args, (arg) =>
+        "secret" in arg ? [{ name: arg.name, value: Redacted.value(arg.secret) }] : [],
       );
-      if (unmasked.length > 0) {
-        const names = Arr.join(
-          Arr.map(unmasked, ({ name }) => name),
-          ", ",
+      const gapOf = Masking.gapsIn(Arr.map(sealed, ({ value }) => value));
+      for (const [gap, why] of [
+        ["short", "Not masked in this output, as too short or simple"],
+        ["long", "Not masked in every form in this output, as too long"],
+      ] as const) {
+        const names = Arr.map(
+          Arr.filter(sealed, ({ value }) => gapOf(value) === gap),
+          ({ name }) => name,
         );
-        yield* say(row, [
-          Masking.ownText(`Not masked in this output, as too short or simple: ${names}`),
-        ]);
+        if (names.length > 0)
+          yield* say(row, [Masking.ownText(`${why}: ${Arr.join(names, ", ")}`)]);
       }
 
       /** Runs the builder to its end; none when that ended the build. */

@@ -10,15 +10,17 @@ Alloco replaces secrets with `[alloco_secret]` in everything a server, build, wo
 
 A value that was replaced stays masked while the process that started with it runs, also after Alloco restarts. A running process that prints a new value within milliseconds of someone saving it can still show it.
 
-Each line of a value is masked on its own: as it is, URL-encoded, JSON-escaped and in base64, wrapped or not. Colour codes inside a secret do not matter. In base64, a few characters at the ends of a line can stay visible. Other forms are not recognised, such as hex, a hash, or a value printed in reverse.
+Each line of a value is masked on its own: as it is, URL-encoded, JSON-escaped and in base64, wrapped or not. Colours, links and other terminal codes inside a secret do not matter. Other forms are not recognised, such as hex, a hash, or a value printed in reverse.
 
 A line needs at least 6 characters, 3 of them different. Shorter ones, such as `1234` or `true`, would also hide ordinary text. The variables page, `alloco variable list` and a build's log say which secrets are too short.
 
-Secrets of more than about 20 KB in total can be too many to look for in every form. Alloco then masks the values as they are first, and says in its own log that some forms are left out.
+A server can have too many or too long secrets to look for in every form, from about 20 KB in total. Alloco then looks for all of them as they are first, and leaves out the other forms of the longest ones. The variables page, `alloco variable list` and a build's log say which.
 
 ## Output in pieces
 
-Output that ends like the start of a secret waits up to 100 ms for the rest. After that, up to 7 characters are shown and a longer start becomes `[alloco_secret]`. The rest of the secret is masked whenever it comes. If Alloco is killed, it can lose at most those waiting bytes.
+Output that ends like the start of a secret waits for the rest: up to 100 ms for 1 to 3 characters, which are then shown, and up to a second for more, which then become `[alloco_secret]`. The rest of the secret is masked whenever it comes. If Alloco is killed, it can lose at most those waiting bytes.
+
+At worst, the first 3 characters of a secret can be seen. In base64 it can be 8 characters where a line break cuts the secret near its start or end.
 
 ## What is not masked
 

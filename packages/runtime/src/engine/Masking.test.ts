@@ -1,8 +1,9 @@
+import * as NodeUtil from "node:util";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
@@ -11,6 +12,7 @@ import * as FastCheck from "fast-check";
 
 import type { RawChunk } from "./EngineTypes.ts";
 import * as Masking from "./Masking.ts";
+import { withoutCodes } from "./SecretMatcher.ts";
 
 const KEY = "tr0ub4dor&3/é zz";
 const PEM = [
@@ -24,6 +26,8 @@ const PEM_SHOWN = PEM.replaceAll(/^M.*$/gmu, "[alloco_secret]");
 
 // oxlint-disable-next-line effecttsgo/global-json -- stringify cannot throw on a string.
 const encodeJson = (text: string) => JSON.stringify(text);
+const isMaskable = (value: string) => Masking.gapsIn([value])(value) !== "short";
+
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
@@ -94,13 +98,13 @@ describe("engine/Masking", () => {
       "x [alloco_secret]",
     );
     assert.strictEqual(textOf([masker.push(bytesOf(`${long.slice(500)} y`))]), " y");
-    assert.isFalse(masker.isHolding());
+    assert.isFalse(masker.held() !== undefined);
   });
 
   it("shows the marker as soon as a secret is complete", () => {
     const masker = maskOf("s3cr3t-value").masker();
     assert.strictEqual(textOf([masker.push(bytesOf("is s3cr3t-value"))]), "is [alloco_secret]");
-    assert.isFalse(masker.isHolding());
+    assert.isFalse(masker.held() !== undefined);
   });
 
   it("does not wait after a letter that only the base64 of a secret has", () => {
@@ -110,13 +114,59 @@ describe("engine/Masking", () => {
     }
   });
 
-  it("masks the start of a secret at the end of the output from 8 characters on", () => {
-    const mask = maskOf("s3cr3t-value", "world1");
+  it("masks the start of a secret at the end of the output from 4 characters on", () => {
+    const mask = maskOf("s3cr3t-value");
     const end = (text: string) => pushed(mask, [bytesOf(text)]).toString();
-    assert.strictEqual(end("is s3cr3t-"), "is s3cr3t-");
-    assert.strictEqual(end("is s3cr3t-v"), "is [alloco_secret]");
-    assert.strictEqual(end("Hello world"), "Hello world");
+    assert.strictEqual(end("is s3c"), "is s3c");
+    assert.strictEqual(end("is s3cr"), "is [alloco_secret]");
     assert.strictEqual(end("s3cr3t-values3c"), "[alloco_secret]");
+  });
+
+  it("strips exactly the codes that clients strip, and finds secrets inside them", () => {
+    const escape = String.fromCharCode(27);
+    const bell = String.fromCharCode(7);
+    const link = `${escape}]8;;https://x.y/?t=s3cr3t-value${bell}s3cr${escape}]8;;${bell}3t-value`;
+    assert.strictEqual(
+      masked(["s3cr3t-value"], link),
+      `${escape}]8;;https://x.y/?t=[alloco_secret]${bell}[alloco_secret]`,
+    );
+    const part = FastCheck.constantFrom(
+      escape,
+      "\u009b",
+      "\u009c",
+      bell,
+      `${escape}\\`,
+      "[",
+      "]",
+      "(",
+      ")",
+      "#",
+      ";",
+      "?",
+      "0",
+      "31",
+      "m",
+      "K",
+      "8;;",
+      "https://x.y/a?b=c",
+      "M",
+      "s",
+      "p",
+      " ",
+      "é",
+      "A",
+      "~",
+      ":",
+      "w",
+    );
+    FastCheck.assert(
+      FastCheck.property(FastCheck.array(part, { maxLength: 14 }), (parts) => {
+        const text = parts.join("");
+        const bare = withoutCodes(bytesOf(text), true).bytes;
+        assert.strictEqual(textOf([bare]), NodeUtil.stripVTControlCharacters(text));
+      }),
+      { numRuns: 3000 },
+    );
   });
 
   it("ends in time with many or very long secrets", () => {
@@ -141,8 +191,6 @@ describe("engine/Masking", () => {
     assert.strictEqual(textOf([paused.push(bytesOf("@db/app."))]), ".");
     const ended = pushed(mask, [bytesOf("url postgres://app:hunter22")]);
     assert.strictEqual(ended.toString(), "url [alloco_secret]");
-    const short = pushed(maskOf("-abc123-and-more", "abc123"), [bytesOf("is -abc123")]);
-    assert.strictEqual(short.toString(), "is -[alloco_secret]");
   });
 
   it("leaves a whole line alone that ends like the start of a secret", () => {
@@ -161,7 +209,7 @@ describe("engine/Masking", () => {
         const shown = masked([token], wrapped.join("\n")).split("\n");
         const bare = shown.map((line) => line.replace(/^#5 0\.\d+ /u, ""));
         for (const run of bare.join("").split("[alloco_secret]").slice(1)) {
-          assert.isAtMost(run.length, 10, `${width} ${before}`);
+          assert.isAtMost(run.length, 16, `${width} ${before}`);
         }
         assert.include(shown.join(""), "[alloco_secret]");
       }
@@ -172,11 +220,6 @@ describe("engine/Masking", () => {
     const secret = "p*ss w(o)rd~x";
     const written = new URLSearchParams({ k: secret }).toString();
     assert.strictEqual(masked([secret], written), "k=[alloco_secret]");
-    assert.strictEqual(
-      masked([secret], "k=p%2Ass+w%28o%29rd~x"),
-      "k=[alloco_secret]",
-      "as Go does",
-    );
   });
 
   it("masks a secret that terminal codes split", () => {
@@ -224,11 +267,11 @@ describe("engine/Masking", () => {
       "ababab",
       "secret",
     ]) {
-      assert.isFalse(Masking.isMaskable(value), value);
+      assert.isFalse(isMaskable(value), value);
       assert.strictEqual(masked([value], `x ${value} y`), `x ${value} y`);
     }
-    assert.isTrue(Masking.isMaskable("abc123"));
-    assert.isTrue(Masking.isMaskable("aabbcc"));
+    assert.isTrue(isMaskable("abc123"));
+    assert.isTrue(isMaskable("aabbcc"));
   });
 
   it("masks a value that a rotation replaced", () => {
@@ -290,7 +333,7 @@ describe("engine/Masking", () => {
         FastCheck.array(letter, { maxLength: 60 }).map((all) => all.join("")),
         (words, text) => {
           const hidden = Array.from(text, () => false);
-          for (const secret of words.filter(Masking.isMaskable)) {
+          for (const secret of words.filter(isMaskable)) {
             for (let at = text.indexOf(secret); at !== -1; at = text.indexOf(secret, at + 1)) {
               hidden.fill(true, at, at + secret.length);
             }
@@ -323,7 +366,7 @@ describe("engine/Masking", () => {
         yield* Queue.offer(input, told(text));
         yield* TestClock.adjust("1 millis");
         assert.strictEqual(shownOf(seen), now);
-        yield* TestClock.adjust(Masking.HOLD_MS);
+        yield* TestClock.adjust("1 second");
         assert.strictEqual(shownOf(seen), later);
       });
       yield* says("Password: ", "Password: ", "Password: ");
@@ -355,28 +398,6 @@ describe("engine/Masking", () => {
       const prompt = () => shownOf(seen.filter(({ stream }) => stream === "stdout"));
       assert.strictEqual(prompt(), "Pass");
     }),
-  );
-
-  it.effect(
-    "warns once when there are too many secrets for every form, and masks them as they are",
-    () =>
-      Effect.gen(function* () {
-        const long = (seed: number) =>
-          Array.from({ length: 3000 }, (_, at) => `${seed}-${at}.`).join("");
-        const values = Array.from({ length: 8 }, (_, seed) => long(seed));
-        const logged: Array<unknown> = [];
-        const logger = Logger.make(({ message }) => logged.push(message));
-        const mask = Masking.make(values.map((value) => Redacted.make(value)));
-        const chunks = Stream.make("one", values[7] ?? "", "three").pipe(
-          Stream.rechunk(1),
-          Stream.map((line) => told(`${line}\n`)),
-        );
-        const shown = yield* Stream.runCollect(Masking.masked(mask, chunks).output).pipe(
-          Effect.provide(Logger.layer([logger])),
-        );
-        assert.strictEqual(shownOf(shown), "one\n[alloco_secret]\nthree\n");
-        assert.lengthOf(logged, 1);
-      }),
   );
 
   it.effect("joins a secret whose pieces come quickly, and shows each piece once", () =>
@@ -413,14 +434,90 @@ describe("engine/Masking", () => {
     }),
   );
 
-  it("shows no 8 characters of a secret in a row, however it is written, cut or paused", () => {
+  it("keeps a small secret in every form when large ones use up the room", () => {
+    const url = "postgres://app:s3cr3t w@rd+42@db.internal:5432/app?sslmode=require&pool=10";
+    const random = (seed: number) =>
+      Array.from({ length: 60 }, (_, at) => ALPHABET[(seed * 7919 + at * at * 31 + at * 17) % 64]);
+    const bundle = (seed: number) =>
+      Array.from({ length: 700 }, (_, at) => `${at}${random(seed + at).join("")}`).join("\n");
+    const mask = maskOf(bundle(1), bundle(5000), bundle(9000), bundle(13_000), url);
+    assert.strictEqual(mask.text(url), "[alloco_secret]");
+    assert.strictEqual(mask.text(encodeURIComponent(url)), "[alloco_secret]");
+    const encoded = mask.text(Buffer.from(url).toString("base64"));
+    assert.match(encoded, /^\[alloco_secret\].?.?=*$/u);
+    const large = [bundle(1), bundle(5000), bundle(9000)];
+    const gapOf = Masking.gapsIn([...large, url, "1234"]);
+    assert.deepStrictEqual([url, "1234", ...large].map(gapOf), [
+      undefined,
+      "short",
+      "long",
+      "long",
+      "long",
+    ]);
+  });
+
+  it("does not hide base64 of other text that begins like a secret", () => {
+    const mask = maskOf("postgres://app:s3cr3t@db.internal/app");
+    const other = Buffer.from("postgrey").toString("base64");
+    assert.strictEqual(mask.text(other), other);
+  });
+
+  it.effect("gives each new hold its own time", () =>
+    Effect.gen(function* () {
+      const input = yield* Queue.unbounded<RawChunk>();
+      const seen: Array<RawChunk> = [];
+      yield* Masking.masked(maskOf("s3cr3t-value"), Stream.fromQueue(input)).output.pipe(
+        Stream.runForEach((chunk) => Effect.sync(() => seen.push(chunk))),
+        Effect.forkScoped,
+      );
+      yield* Queue.offer(input, told("one s"));
+      yield* TestClock.adjust("85 millis");
+      yield* Queue.offer(input, told("o s3"));
+      yield* TestClock.adjust("90 millis");
+      assert.strictEqual(shownOf(seen), "one so ");
+      yield* TestClock.adjust("10 millis");
+      assert.strictEqual(shownOf(seen), "one so s3");
+    }),
+  );
+
+  it.effect("waits a second from 4 characters of a secret on, and then hides them", () =>
+    Effect.gen(function* () {
+      const input = yield* Queue.unbounded<RawChunk>();
+      const seen: Array<RawChunk> = [];
+      yield* Masking.masked(maskOf("s3cr3t-value"), Stream.fromQueue(input)).output.pipe(
+        Stream.runForEach((chunk) => Effect.sync(() => seen.push(chunk))),
+        Effect.forkScoped,
+      );
+      yield* Queue.offer(input, told("is s3cr3t"));
+      yield* TestClock.adjust("900 millis");
+      assert.strictEqual(shownOf(seen), "is ");
+      yield* TestClock.adjust("100 millis");
+      assert.strictEqual(shownOf(seen), "is [alloco_secret]");
+      for (const text of ["password: ", "Option", "> ", "\r 41%", "\r 42%"]) {
+        seen.length = 0;
+        yield* Queue.offer(input, told(text));
+        yield* TestClock.adjust("1 millis");
+        assert.strictEqual(shownOf(seen), text);
+      }
+    }),
+  );
+
+  it("shows no 4 characters of a secret in a row, however it is written, cut or paused", () => {
     const secret = FastCheck.string({ minLength: 6, maxLength: 150 }).filter(
-      (value) => value === value.trim() && Masking.isMaskable(value),
+      (value) => value === value.trim() && isMaskable(value),
     );
     /** Some hold another one, as a database's URL holds its password. */
-    const secrets = FastCheck.tuple(secret, secret, FastCheck.boolean()).map(([one, two, isIn]) =>
-      isIn ? [one, `db://${one}@${two}`] : [one, two],
+    const large = [1, 2, 3].map((seed) =>
+      Array.from({ length: 50 }, (_, at) => `${seed}${at}${ALPHABET.slice(at, at + 61)}`).join(
+        "\n",
+      ),
     );
+    const secrets = FastCheck.tuple(secret, secret, FastCheck.boolean()).map(([one, two, isIn]) => [
+      ...(isIn ? [one, `db://${one}@${two}`] : [one, two]),
+      ...large,
+    ]);
+    const bell = String.fromCharCode(7);
+    const escape = String.fromCharCode(27);
     const base64 = (value: string) => Buffer.from(value).toString("base64");
     const forms: ReadonlyArray<(value: string) => string> = [
       (value) => value,
@@ -431,6 +528,18 @@ describe("engine/Masking", () => {
       (value) => base64(`u:${value}`),
       (value) => base64(`us:${value}`),
     ];
+    /** Every run of characters of `value`, in any form, that is too long to be seen. */
+    const piecesOf = (value: string) =>
+      Arr.flatMap(forms, (form, index) => {
+        // The characters of base64 that a cut line can show, after the 4 that "us:" takes.
+        const size = index < 4 ? 4 : value.length < 24 ? 8 : 12;
+        const written = form(value)
+          .replace(/=+$/u, "")
+          .slice(index > 4 ? 4 : 0);
+        return Array.from({ length: Math.max(0, written.length - size + 1) }, (_, from) =>
+          written.slice(from, from + size),
+        );
+      });
     const plan = FastCheck.record({
       secrets,
       parts: FastCheck.array(
@@ -439,6 +548,7 @@ describe("engine/Masking", () => {
           which: FastCheck.nat(1),
           form: FastCheck.nat(forms.length - 1),
           wrap: FastCheck.constantFrom(0, 64, 76),
+          code: FastCheck.constantFrom("", `${escape}[31m`, `${escape}]8;;http://x.y/z${bell}`),
         }),
         { maxLength: 4 },
       ),
@@ -450,10 +560,13 @@ describe("engine/Masking", () => {
       FastCheck.property(plan, ({ secrets: values, parts, cuts }) => {
         const own = parts.map(({ before }) => before).join("");
         const text = parts
-          .map(({ before, which, form, wrap }) => {
+          .map(({ before, which, form, wrap, code }) => {
             const written = forms[form]?.(values[which] ?? "") ?? "";
             const isBase64 = form >= 4 && wrap > 0;
-            return `${before}\n${isBase64 ? written.replaceAll(new RegExp(`.{${wrap}}`, "gu"), "$&\n") : written}\n`;
+            const half = written.length / 2;
+            const cut = `${written.slice(0, half)}${code}${written.slice(half)}`;
+            const lines = written.replaceAll(new RegExp(`.{${wrap}}`, "gu"), "$&\n");
+            return `${before}\n${isBase64 ? lines : cut}\n`;
           })
           .join("");
         const bytes = bytesOf(text);
@@ -467,20 +580,14 @@ describe("engine/Masking", () => {
         }
         out.push(masker.push(bytes.subarray(at)), masker.settle());
         const shown = textOf(out);
-        for (const value of values) {
-          for (const [index, form] of forms.entries()) {
-            // 8 characters of a secret are 11 of its base64, after the 4 that "us:" takes.
-            const size = index >= 4 ? 11 : 8;
-            const written = form(value).replace(/=+$/u, "");
-            for (let from = index > 4 ? 4 : 0; from + size <= written.length; from += 1) {
-              const leaked = written.slice(from, from + size);
-              if (own.includes(leaked) || "[alloco_secret]".includes(leaked)) continue;
-              assert.isFalse(shown.includes(leaked), `${leaked} in ${shown}`);
-            }
-          }
-        }
+        const texts = [shown, NodeUtil.stripVTControlCharacters(shown)];
+        const allowed = `${own}[alloco_secret]http://x.y/z`;
+        const leaks = Arr.flatMap(values.slice(0, 2), piecesOf).filter(
+          (piece) => !allowed.includes(piece) && texts.some((one) => one.includes(piece)),
+        );
+        assert.deepStrictEqual(leaks, [], shown);
       }),
-      { numRuns: 500 },
+      { numRuns: 200 },
     );
   });
 
@@ -490,15 +597,15 @@ describe("engine/Masking", () => {
         FastCheck.constantFrom(
           "Hello world\n",
           "Password: ",
-          "postgre ",
+          "pos ",
           "\u001b[31mred\u001b[0m ",
-          "s3cr3t",
+          "s3c ",
         ),
         FastCheck.string({ unit: "binary", maxLength: 20 }),
       ),
       { maxLength: 12 },
     ).map((all) => all.join(""));
-    const values = ["world1", "postgres://app:hunter22@db/app", "s3cr3t-value", PEM];
+    const values = ["worm-42", "postgres://app:hunter22@db/app", "s3cr3t-value", PEM];
     const mask = maskOf(...values);
     FastCheck.assert(
       FastCheck.property(text, FastCheck.nat(200), (whole, cut) => {

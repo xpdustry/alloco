@@ -14,18 +14,21 @@ const encoder = new TextEncoder();
 
 const PEM_BOUNDARY = /^-----[A-Z ]+-----$/u;
 
+const isVaried = (line: string) => {
+  const seen = new Set<string>();
+  for (const char of line) if (seen.add(char).size === MIN_DIFFERENT) return true;
+  return false;
+};
+
 const linesOf = (value: string) =>
   Arr.filter(
     Arr.map(value.toWellFormed().split("\n"), (line) => line.trim()),
     (line) =>
       line.length >= MIN_CHARS &&
-      new Set(line).size >= MIN_DIFFERENT &&
+      isVaried(line) &&
       !MARKER.includes(line) &&
       !PEM_BOUNDARY.test(line),
   );
-
-/** Whether a value can be masked. A short or repetitive one would also hide ordinary text. */
-export const isMaskable = (value: string) => linesOf(value).length > 0;
 
 const percent = (char: string) =>
   `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`;
@@ -38,7 +41,6 @@ const urlEncoded = (text: string) => {
     component,
     strict,
     strict.replaceAll("%2F", "/"),
-    strict.replaceAll("%20", "+"),
     new URLSearchParams([["", text]]).toString().slice(1),
   ];
   return Arr.flatMap(uppercase, (one) => [
@@ -76,31 +78,75 @@ const base64 = (text: string) =>
     return [own, own.replaceAll("+", "-").replaceAll("/", "_")];
   });
 
-/** `isWhole` is false when there are too many secrets to look for in every form. */
+type Pieces = Omit<Pattern, "bytes">;
+const WHOLE: Pieces = { piece: PIECE, step: PIECE };
+/** Programs wrap base64 at any place, so its pieces overlap: enough of it always has a whole one. */
+const wrapped = (line: string): Pieces =>
+  encoder.encode(line).length < 24 ? { piece: 8, step: 4 } : { piece: 12, step: 6 };
+
+type Round = readonly [
+  forms: (line: string) => ReadonlyArray<string>,
+  pieces: (line: string) => Pieces,
+];
+const PLAIN: Round = [(line) => [line], () => WHOLE];
+/** Each is done for all secrets before the next, the shortest secret first. */
+const ROUNDS: ReadonlyArray<Round> = [
+  PLAIN,
+  [(line) => [...urlEncoded(line), ...jsonEscaped(line)], () => WHOLE],
+  [base64, wrapped],
+];
+
+/** The patterns of `lines` that are not `known`, as far as there is room. */
+const packed = (
+  lines: ReadonlyArray<string>,
+  [forms, pieces]: Round,
+  known: ReadonlyMap<string, Pattern>,
+  room: number,
+) => {
+  const added = new Map<string, Pattern>();
+  let size = 0;
+  for (const line of lines) {
+    for (const text of forms(line)) {
+      if (known.has(text) || added.has(text)) continue;
+      const pattern = { bytes: encoder.encode(text), ...pieces(line) };
+      if (size + sizeOf(pattern) > room) return { added, size, isWhole: false };
+      size += sizeOf(pattern);
+      added.set(text, pattern);
+    }
+  }
+  return { added, size, isWhole: true };
+};
+
+/** `cut` has the values that there is no room to look for in every form. */
 export const ofAll = (values: Iterable<string>) => {
-  const lines = [...new Set(Arr.flatMap(Arr.fromIterable(values), linesOf))].toSorted(
-    (a, b) => a.length - b.length,
+  const secrets = Arr.map(
+    Arr.fromIterable(values).toSorted((a, b) => a.length - b.length),
+    (value) => ({ value, lines: linesOf(value) }),
   );
-  const patterns: Array<Pattern> = [];
-  let bytes = 0;
-  const add = (texts: ReadonlyArray<string>, piece: number, step: number) =>
-    [...new Set(texts)].every((text) => {
-      const pattern = { bytes: encoder.encode(text), piece, step };
-      bytes += sizeOf(pattern);
-      if (bytes <= MAX_BYTES) patterns.push(pattern);
-      return bytes <= MAX_BYTES;
-    });
-  const isWhole =
-    add(lines, PIECE, PIECE) &&
-    lines.every(
-      (line) =>
-        add(
-          [...urlEncoded(line), ...jsonEscaped(line)].filter((text) => text !== line),
-          PIECE,
-          PIECE,
-        ) &&
-        // Programs wrap base64 at any place: 11 characters of it always have a whole piece.
-        add(base64(line), 8, 4),
-    );
-  return { patterns, isWhole };
+  const patterns = new Map<string, Pattern>();
+  let room = MAX_BYTES;
+  let whole = secrets.length;
+  for (const round of ROUNDS) {
+    for (const [index, { lines }] of secrets.slice(0, whole).entries()) {
+      const { added, size, isWhole } = packed(lines, round, patterns, room);
+      if (!isWhole) whole = index;
+      // Some of a secret as it is helps. Some of its other forms only takes room from the next round.
+      if (!isWhole && round !== PLAIN) break;
+      for (const [text, pattern] of added) patterns.set(text, pattern);
+      room -= size;
+      if (!isWhole) break;
+    }
+  }
+  const cut = new Set(Arr.map(secrets.slice(whole), ({ value }) => value));
+  return { patterns: [...patterns.values()], cut };
+};
+
+/**
+ * Why output can show one of `values`, which all go to one server or build: `short` ones would also
+ * hide ordinary text, and `long` ones are not looked for in every form.
+ */
+export const gapsIn = (values: ReadonlyArray<string>) => {
+  const { cut } = ofAll(values);
+  return (value: string) =>
+    linesOf(value).length === 0 ? "short" : cut.has(value) ? "long" : undefined;
 };

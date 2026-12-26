@@ -255,7 +255,7 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: secrets in output", (it
 
             // The process still has the first value once the variable has the next one.
             const marked = yield* setSecret(scene, `units/${unit.id}`, "PIN", "1234", null);
-            assert.include(marked, '"unmasked":true');
+            assert.include(marked, '"unmasked":"short"');
             const body = yield* bodyOf(scene, `/v1/units/${unit.id}/variables`);
             const at = /"key":"API_KEY"[^}]*?"revision":(\d+)/u.exec(body)?.[1];
             yield* setSecret(scene, `units/${unit.id}`, "API_KEY", NEXT_KEY, Number(at));
