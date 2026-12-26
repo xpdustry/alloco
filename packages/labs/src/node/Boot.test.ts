@@ -19,6 +19,7 @@ import { ReadDb } from "@alloco/server/store/ReadDb.ts";
 import { ReadSql } from "@alloco/server/store/ReadSql.ts";
 import * as TestStore from "@alloco/server/store/TestStore.ts";
 import { WriteSql } from "@alloco/server/store/WriteSql.ts";
+import { EnginePhase } from "@alloco/server/units/EnginePhase.ts";
 import { UNIT_STEPS } from "@alloco/server/units/UnitSteps.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -222,6 +223,11 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
               { concurrency: 1, discard: true },
             ),
         );
+        const phase = yield* EnginePhase;
+        yield* phase.tell("answered");
+        const recovering = yield* scheduler.tickOnce;
+        assert.deepStrictEqual(recovering, [], "held while the engine recovers");
+        yield* phase.tell("recovered");
         const first = yield* scheduler.tickOnce;
         const notYet = yield* scheduler.tickOnce;
         assert.deepStrictEqual(first, [node.volume.id]);

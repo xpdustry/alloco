@@ -1066,7 +1066,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
-      "refuses a retry and a start anyway while the engine recovers",
+      "refuses a retry, a start anyway, a create and an edit while the engine recovers",
       withSeed(
         function* ({ send, cookie, project, first }, { admin }) {
           const volume = yield* makeVolume(send, cookie, project.id, "world");
@@ -1078,11 +1078,25 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
               decision: "retry",
             }),
             send.post(`/v1/units/${first.id}/actions/cancel-wait`, cookie),
+            send.post(`/v1/projects/${project.id}/units`, cookie, {
+              name: "recovering",
+              kind: "app",
+              process: { image: "registry.example/paper@sha256:abc", user: { uid: 1, gid: 1 } },
+            }),
+            send.patch(`/v1/units/${first.id}`, cookie, {
+              revision: first.revision,
+              limits: { cpuMillis: 500, memoryMiB: 256, pidsLimit: 128 },
+            }),
           ];
           for (const call of calls) {
             const refused = yield* answersProblem(call, 503);
             assert.strictEqual(refused.type, "https://alloco.dev/problems/unavailable");
           }
+          const abandon = send.post(`/v1/operations/${String(operationId)}/recover`, cookie, {
+            decision: "abandon",
+          });
+          const settled = yield* answersProblem(abandon, 409);
+          assert.strictEqual(settled.type, "https://alloco.dev/problems/conflict");
         },
         { helpers: () => Effect.succeed({ exitCode: 0, logs: "" }) },
       ),

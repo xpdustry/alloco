@@ -83,6 +83,8 @@ layer(TestStore.platform, { buildPerTest: true })("A volume its walk could not m
             const listedAs = Effect.map(volumes.overCapVolumes(unit), (over) =>
               over.map((usage) => usage.source),
             );
+            const kernel = yield* listedAs;
+            assert.deepStrictEqual(kernel, [], "allowed: the kernel holds the cap");
             yield* Ref.set(verdict, Option.none());
             const pending = yield* listedAs;
             assert.deepStrictEqual(pending, [], "pending: the kernel may hold the cap");
