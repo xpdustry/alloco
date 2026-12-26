@@ -237,6 +237,7 @@ describe("alloco install", () => {
         yield* w.hasMode(`${w.root}/bin/alloco`, 0o755);
         const binary = yield* fs.readFileString(`${w.root}/bin/alloco`);
         assert.strictEqual(binary, "alloco 0.1.0");
+        yield* w.hasMode(`${w.root}/bin/alloco.node`, 0o644);
 
         const launch = yield* w.launch;
         assert.deepStrictEqual(launch.env, {
@@ -514,8 +515,13 @@ describe("alloco install", () => {
         const kept = yield* fs.readFileString(`${data}/launch.json`);
         assert.strictEqual(kept, docker);
 
+        const marker = `${w.root}/bin/alloco.node`;
+        const unmarked = yield* fs.exists(marker);
+        assert.isFalse(unmarked);
         const replaced = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
         expect(replaced, 0);
+        const marked = yield* fs.exists(marker);
+        assert.isTrue(marked, "a node from before the marker gets one");
         assert.notInclude(replaced.err, "certificates");
         assert.include(replaced.err, "warning: The images that this node built from Git stayed");
         const launch = yield* w.launch;

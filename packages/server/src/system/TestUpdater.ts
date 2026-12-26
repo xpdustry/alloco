@@ -28,6 +28,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BootGuard from "./BootGuard.ts";
+import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import { FAILED_NAME, OLD_NAME, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as Updater from "./Updater.ts";
@@ -478,13 +479,27 @@ export const finishes = Effect.fn("finishes")(function* <A, E, R>(
   return yield* recordedAt(stage);
 });
 
+/** The new release's binary is never on the host without its marker, not even after a crash. */
+export const marked = Effect.gen(function* () {
+  const { dataDir } = yield* UpdateWorld;
+  const fs = yield* FileSystem.FileSystem;
+  const { binary } = InstallSettings.layoutOf(dataDir.slice(0, -"/data".length));
+  if ((yield* fs.readFileString(binary)) !== TARGET.version) return;
+  const node = yield* HostBinary.nodeOf(binary);
+  assert.isTrue(Option.isSome(node));
+});
+
 /** The host's `alloco` runs, is `version`, and no copy of another is left. */
 const hostRuns = Effect.fn("hostRuns")(function* (version: string) {
   const { dataDir } = yield* UpdateWorld;
   const fs = yield* FileSystem.FileSystem;
   const binDir = InstallSettings.binDirOf(dataDir);
   const files = yield* fs.readDirectory(binDir);
-  assert.deepStrictEqual(files, ["alloco"]);
+  assert.deepStrictEqual(
+    files.filter((file) => file !== "alloco.node"),
+    ["alloco"],
+  );
+  yield* marked;
   const binary = yield* fs.readFileString(`${binDir}/alloco`);
   assert.strictEqual(binary, version);
 });

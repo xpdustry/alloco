@@ -176,7 +176,7 @@ const hostRuns = Effect.fn("hostRuns")(function* (binary: string, version: strin
   assert.strictEqual(ran.output.trim(), `alloco v${version}`);
   const fs = yield* FileSystem.FileSystem;
   const beside = yield* fs.readDirectory(binary.slice(0, binary.lastIndexOf("/")));
-  assert.deepStrictEqual(beside, ["alloco"]);
+  assert.sameMembers(beside, ["alloco", "alloco.node"]);
 });
 
 /** The output of every node that writes under `logDir`, kept after its container is removed. */
