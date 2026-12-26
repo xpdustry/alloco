@@ -245,6 +245,33 @@ describe("store preflight", () => {
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
+  it.effect("refuses a new installation beside backups it cannot read, and doctor names them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { backupsDir, backupId } = yield* seeded;
+      yield* fs.writeFileString(`${backupsDir}/${backupId}.json`, "{");
+      const dataDir = `${yield* TestStore.dataDir}/unmounted`;
+      const refusalOver = (systemBackupsDir: string) =>
+        BootGuard.layer({ dataDir, updateId: undefined, systemBackupsDir }).pipe(
+          Layer.build,
+          Effect.scoped,
+          Effect.flip,
+        );
+      const damaged = yield* refusalOver(backupsDir);
+      assert.strictEqual(damaged._tag, "BootRefused");
+      assert.include(damaged.message, `${backupId}.json`);
+      const unlistable = yield* refusalOver(`${backupsDir}/${backupId}.db`);
+      assert.strictEqual(unlistable._tag, "BootRefused");
+      yield* fs.makeDirectory(dataDir, { mode: 0o700 });
+      const doctor = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.deepStrictEqual(codesOf(doctor.problems), [
+        "database-missing",
+        "backup-manifest-unreadable",
+      ]);
+      assert.include(doctor.problems[0]?.what, "not mounted");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
   it.effect("names a data directory alloco could not write, as boot would", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

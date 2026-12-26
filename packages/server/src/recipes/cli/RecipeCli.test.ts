@@ -529,26 +529,28 @@ readiness: { type: tcp, port: 5432 }
       }),
     );
 
-    it.effect("fails with 1 when the save is never confirmed, sending no stop line", () =>
-      Effect.gen(function* () {
-        const saveSent = yield* Deferred.make<void>();
-        const fiber = yield* Effect.forkChild(
-          runCli(
-            PAPER,
-            { sets: { MC_VERSION: "1.21.4" }, start: true },
-            { confirmsSave: false, saveSent },
-          ),
-        );
-        yield* Deferred.await(saveSent);
-        yield* Effect.replicateEffect(Effect.yieldNow, 16);
-        yield* TestClock.adjust("60 seconds");
-        const outcome = yield* Fiber.join(fiber);
-        assert.strictEqual(outcome.code, Runner.EXIT.failed);
-        assert.isTrue(has(outcome.lines, /^FAIL unt_\w+ did not confirm its save: /u));
-        assert.deepStrictEqual(outcome.stdin, ["save-all flush"]);
-        assert.strictEqual(outcome.containers, 0);
-        assert.deepStrictEqual(outcome.volumes, []);
-      }),
+    it.effect(
+      "fails with 1 when the save is never confirmed, and still asks the server to stop",
+      () =>
+        Effect.gen(function* () {
+          const saveSent = yield* Deferred.make<void>();
+          const fiber = yield* Effect.forkChild(
+            runCli(
+              PAPER,
+              { sets: { MC_VERSION: "1.21.4" }, start: true },
+              { confirmsSave: false, saveSent },
+            ),
+          );
+          yield* Deferred.await(saveSent);
+          yield* Effect.replicateEffect(Effect.yieldNow, 16);
+          yield* TestClock.adjust("60 seconds");
+          const outcome = yield* Fiber.join(fiber);
+          assert.strictEqual(outcome.code, Runner.EXIT.failed);
+          assert.isTrue(has(outcome.lines, /^FAIL unt_\w+ did not confirm its save: /u));
+          assert.deepStrictEqual(outcome.stdin, ["save-all flush", "stop"]);
+          assert.strictEqual(outcome.containers, 0);
+          assert.deepStrictEqual(outcome.volumes, []);
+        }),
     );
 
     it.effect("removes the worker and the volumes when interrupted mid-step", () =>

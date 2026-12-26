@@ -409,8 +409,8 @@ layer(TestStore.platform, { buildPerTest: true })("off-site system backups", (it
         assert.deepStrictEqual(copy, original);
         const mode = (yield* fs.stat(fetched.file)).mode & 0o777;
         assert.strictEqual(mode, 0o600);
-        const [manifest] = yield* BackupManifests.readLocal(to);
-        assert.strictEqual(manifest?.createdAt, DateTime.toEpochMillis(newest.createdAt));
+        const { manifests } = yield* BackupManifests.readLocal(to);
+        assert.strictEqual(manifests[0]?.createdAt, DateTime.toEpochMillis(newest.createdAt));
 
         // One flipped byte keeps the length, so only the checksum can tell.
         const damaged = Uint8Array.from(stub.objects.get(`${folder}${old.id}.db`) ?? []);

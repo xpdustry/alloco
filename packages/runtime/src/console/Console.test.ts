@@ -175,6 +175,12 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/Ring", (it) 
       yield* appendEach(ring, numbered("line", 30));
       assert.isAbove((yield* segmentsOf(dir)).length, 2);
 
+      const matching = (first: number) =>
+        ring.lastMatching(UNIT, first, (line) => line.text === "line 5" || line.text === "line 7");
+      const latest = yield* matching(1);
+      const laterRun = yield* matching(8);
+      assert.strictEqual(latest?.seq, 7);
+      assert.isUndefined(laterRun);
       const range = yield* ring.readRange(UNIT, { firstSeq: 5, lastSeq: 24 });
       assert.deepStrictEqual(
         seqs(range.lines),
@@ -191,6 +197,8 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/Ring", (it) 
 
       yield* TestClock.adjust("8 days");
       yield* ring.append(UNIT, [draft("later")]);
+      const expired = yield* matching(1);
+      assert.isUndefined(expired);
       const aged = yield* ring.readRange(UNIT, { firstSeq: 5, lastSeq: 24 });
       assert.deepStrictEqual([aged.lines, aged.truncated, aged.available], [[], false, false]);
       const fresh = yield* ring.readRange(UNIT, { firstSeq: 31, lastSeq: null });
@@ -525,6 +533,26 @@ layer(BunFileSystem.layer, { buildPerTest: true })("runtime/console/ConsoleBroke
             [3, 3, null],
             [3, 3, 3],
           ],
+        );
+      }),
+    ),
+  );
+
+  it.effect("counts the newline and UTF-8 bytes before echoing a command", () =>
+    withBroker(
+      Effect.gen(function* () {
+        const broker = yield* ConsoleBroker.ConsoleBroker;
+        const control = yield* FakeEngine.FakeEngineControl;
+        const id = yield* container("game");
+        yield* broker.attach(UNIT, id, 1);
+        const refused = yield* Effect.flip(broker.write(UNIT, "é".repeat(2048)));
+        assert.include(refused.message, "4096 UTF-8 bytes");
+        const seq = yield* broker.write(UNIT, "x".repeat(4095));
+        assert.strictEqual(seq, 1);
+        const written = yield* control.stdinOf(id);
+        assert.deepStrictEqual(
+          Arr.map(written, (line) => line.length),
+          [4096],
         );
       }),
     ),

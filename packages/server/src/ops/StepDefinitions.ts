@@ -135,7 +135,7 @@ export interface StepContext {
 }
 
 /**
- * Cleanup trigger controlling what may be discarded (quiesced writers are always restored):
+ * Cleanup restores paused writers immediately. Stopped servers wait for worker exit.
  * - `attention`: step moved to `needs_attention`; worker may still be running.
  * - `resume`: boot found a `needs_attention` operation; restore writers only.
  * - `abandon`: operation is terminating and all workers are confirmed gone; safe to discard scratch/staged artifacts.
@@ -363,7 +363,7 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
   const runWorker: StepContext["runWorker"] = Effect.fn("Steps.runWorker")(function* (request) {
     const hooks: WorkerHooks<RunWorkerFailure, never> = {
       onCreated: (containerId) => recordWorker({ phase: "created", containerId }),
-      onStarted: (containerId, deadlineAt) =>
+      beforeStart: (containerId, deadlineAt) =>
         recordWorker({ phase: "started", containerId, deadlineAt }),
       onExited: (result) =>
         recordWorker({

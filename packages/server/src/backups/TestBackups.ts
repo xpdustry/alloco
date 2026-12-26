@@ -123,6 +123,7 @@ const makeScript = Effect.gen(function* () {
     watched: yield* Ref.make<ReadonlyArray<Ids.UnitId>>([]),
     aroundCleanup: yield* Ref.make<AroundCleanup>((context, cleanup) => cleanup(context)),
     aroundRun: yield* Ref.make<AroundRun>((_tag, run) => run),
+    follows: yield* Ref.make(0),
     beforePut: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     aroundRemove: yield* Ref.make<AroundRemove>((_key, remove) => remove),
     // Runs before each listing or sweep of the node's own backup folder: a dead mount never ends it.
@@ -287,7 +288,12 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
             // The archive grows in real time, whatever the test's clock says.
             follow: (destination, key, finished) =>
               Stream.provideService(
-                store.follow(destination, key, finished),
+                Stream.unwrap(
+                  Effect.as(
+                    Ref.update(script.follows, (count) => count + 1),
+                    store.follow(destination, key, finished),
+                  ),
+                ),
                 Clock.Clock,
                 Clock.Clock.defaultValue(),
               ),

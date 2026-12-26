@@ -49,6 +49,7 @@ export const ConflictCode = Schema.Literals([
   "compression_stopped",
   "compression_unconfirmed",
   "console_not_attached",
+  "console_command_too_long",
   "console_write_failed",
   "disk_limit_exceeded",
   "exec_limit",
@@ -255,10 +256,10 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     title: "Service unavailable",
   },
   {
-    service: Schema.Literals(["gateway", "backup_store", "updater", "node", "engine"]),
+    service: Schema.Literals(["gateway", "backup_store", "updater", "node", "engine", "container"]),
     detail: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "Reason the service is unavailable, such as a system backup error or an update failure. When `service` is `node`, alloco is completing a restart or update and temporarily rejects mutations; retry after the `Retry-After` delay. When `service` is `engine`, the engine is back and alloco is recording its volumes again; retry in a moment.",
+        "Reason the service is unavailable, such as a system backup error or an update failure. When `service` is `node`, alloco is completing a restart or update and temporarily rejects mutations; retry after the `Retry-After` delay. When `service` is `engine`, the engine is back and alloco is recording its volumes again; retry in a moment. When `service` is `container`, alloco could not read one container's state.",
     }),
   },
 ) {}

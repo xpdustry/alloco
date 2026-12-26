@@ -271,7 +271,10 @@ layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
     onNode(function* (scene, backups) {
       yield* retainOne(scene);
       const container = yield* saving(scene);
-      const scheduled = Effect.fn("scheduled")(function* (saves: boolean) {
+      const scheduled = Effect.fn("scheduled")(function* (
+        saves: boolean,
+        trusted: boolean = saves,
+      ) {
         yield* TestClock.adjust("1 hour");
         const from = (yield* TestLifecycle.stdinOf(container)).length;
         const backing = yield* Effect.forkChild(ran(backups.scheduled(scene.volume.id)));
@@ -285,7 +288,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
         const operation = yield* Fiber.join(backing);
         assert.strictEqual(operation.state, "done", operation.error ?? "");
         const [newest] = yield* recordsOf(scene);
-        assert.strictEqual(newest?.saveUnconfirmed, !saves);
+        assert.strictEqual(newest?.saveUnconfirmed, !trusted);
         return yield* Effect.map(
           recordsOf(scene),
           Arr.map((record) => record.id),
@@ -296,6 +299,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backup pauses", (it) => {
       for (let hour = 0; hour < 3; hour += 1) kept = yield* scheduled(false);
       assert.lengthOf(kept, 2, "the policy keeps one: saves that never succeed add one more");
       assert.include(kept, confirmed);
+      const unsure = yield* scheduled(true, false);
+      assert.include(unsure, confirmed, "the answer may be for the save that hung before it");
       const after = yield* scheduled(true);
       assert.lengthOf(after, 1, "a newer confirmed one takes its place");
       assert.notInclude(kept, after[0]);
