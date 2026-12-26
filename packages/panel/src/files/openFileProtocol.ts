@@ -50,7 +50,7 @@ export const OpenFileMessage = UiSchema.TaggedEnum({
   SucceededSave: { text: Schema.String, version: Files.FileVersion },
   FailedSave: { problem: FileProblem },
   Rechecked: {},
-  CheckedDisk: { found: Schema.NullOr(Conflict) },
+  CheckedDisk: { found: Schema.NullOr(Conflict), writes: Schema.Finite },
   ClickedReload: {},
   ToggledCompare: { open: Schema.Boolean },
   ToggledCopying: { open: Schema.Boolean },
@@ -99,6 +99,8 @@ export const OpenFileModel = Schema.Struct({
   base: Schema.NullOr(FileRead),
   draft: Schema.String,
   saving: Schema.NullOr(Schema.String),
+  /** How often this panel has replaced the file, which puts a read from before out of date. */
+  writes: Schema.Finite,
   restarts: Schema.Boolean,
   problem: Schema.NullOr(FileProblem),
   conflict: Schema.NullOr(Conflict),

@@ -167,4 +167,25 @@ describe("OpenFile", () => {
       assert.strictEqual(story.model.draft, "newer");
     }),
   );
+
+  it.effect("keeps a confirmed save when a read from before it answers late", () =>
+    Effect.gen(function* () {
+      const story = yield* Story.make(OpenFile, props);
+      story
+        .loaded("file", text("a", "1"))
+        .send(OpenFileMessage.Rechecked())
+        .keepPending(ReadFileOnDisk)
+        .send(edited("mine"))
+        .resolve(KeepDraft, undefined)
+        .send(save)
+        .resolve(WriteFile, { version: version("3") })
+        .sent(ToastProvider, saved)
+        .resolve(KeepDraft, undefined)
+        .resolve(ReadFileOnDisk, text("a", "1"));
+      assert.strictEqual(story.model.draft, "mine");
+      assert.isNull(story.model.conflict);
+      story.resolve(ReadFileOnDisk, text("theirs", "9"));
+      assert.strictEqual(story.model.draft, "theirs", "the disk is read again after the save");
+    }),
+  );
 });
