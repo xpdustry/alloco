@@ -86,6 +86,7 @@ import {
   toMinuteBoundary,
   unitIs,
   volume,
+  wantRunning,
   WAIT_MS,
   write,
   zone,
@@ -180,6 +181,37 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           );
         }).pipe(boot);
       }),
+  );
+
+  it.effect("holds no budget for a server it cannot afford while the engine recovers", () =>
+    Effect.gen(function* () {
+      const { boot, arrive } = yield* onMachine();
+      const { first, second } = yield* Effect.gen(function* () {
+        const scene = yield* arrive;
+        yield* write(
+          WriteSql.use(
+            (sql) =>
+              sql`UPDATE organisation SET budget_cpu_millis = 1000, budget_memory_bytes = ${1024 * MiB} WHERE id = ${scene.org}`,
+          ),
+        );
+        const first = yield* server(scene, "first");
+        const second = yield* server(scene, "second");
+        yield* startNow(first.id);
+        yield* wantRunning([second.id]);
+        yield* (yield* FakeEngineControl).reboot;
+        return { first: first.id, second: second.id };
+      }).pipe(boot);
+      yield* Effect.gen(function* () {
+        yield* (yield* UnitReconciler).boot;
+        yield* recorded;
+        yield* expectValue(budgetOf(second), []);
+        yield* (yield* EngineWatcher).onEngineBack;
+        yield* unitIs(first, (unit) => unit.state === "running");
+        yield* recorded;
+        yield* expectValue(budgetOf(second), []);
+        assert.notStrictEqual((yield* runtimeOf(second)).state, "running");
+      }).pipe(boot);
+    }),
   );
 
   it.effect(

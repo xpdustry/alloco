@@ -37,7 +37,8 @@ const seenFields = (seen: Decisions.ObservedContainer | null) => ({
  * budget. A waiting unit does count, so it is admitted when the wait begins.
  */
 const entersWait = (read: ReconcileRows.Read, plan: Decisions.Plan, memory: Supervision.Memory) =>
-  (plan.row === "queued" || plan.row === "waitingOnDependencies") &&
+  plan.row !== null &&
+  Decisions.awaitsStart(plan) &&
   !memory.admitted &&
   !BudgetUsage.holdsBudget(read.rows.state);
 
