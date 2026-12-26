@@ -580,8 +580,15 @@ rm /big; echo after > /small && cat /small`,
     ),
   );
 
-  it.effect.each(["refused", "interrupted", "unrecorded"] as const)(
-    "returns the dual-stack address and ports when a start is %s",
+  const starts = [
+    "refused",
+    "interrupted",
+    "unrecorded",
+    "offline before Start",
+    "offline during Delete",
+  ] as const;
+  it.effect.each(starts)(
+    "releases a dual-stack server's address and port when its start is %s",
     (fault) =>
       withFaults(
         Effect.fnUntraced(function* (faults) {
@@ -629,7 +636,29 @@ rm /big; echo after > /small && cat /small`,
             yield* engine.killContainer(id);
             yield* eventually(listening, (held) => !held);
           } else {
-            if (fault === "interrupted") {
+            if (fault === "offline before Start" || fault === "offline during Delete") {
+              const reached = yield* Deferred.make<void>();
+              if (fault === "offline before Start") faults.set(Tasks.Start.path, reached);
+              else {
+                faults.set(Tasks.Start.path, "refused");
+                faults.set(Tasks.Delete.path, { sent: reached });
+              }
+              const starting = yield* Effect.forkChild(engine.startContainer(id));
+              yield* Deferred.await(reached);
+              yield* Effect.gen(function* () {
+                yield* sh("systemctl stop containerd");
+                yield* refuses(engine.ping, "EngineOffline");
+                yield* Fiber.interrupt(starting);
+                yield* yields(listening, true);
+              }).pipe(Effect.ensuring(sh("systemctl start containerd")));
+              faults.clear();
+              yield* eventually(engine.ping, () => true);
+              yield* eventually(
+                engine.inspectNetwork(bridge),
+                ({ containers }) => !containers.includes(id),
+              );
+              yield* eventually(listening, (held) => !held);
+            } else if (fault === "interrupted") {
               faults.set(Tasks.Create.path, "answer lost");
               yield* refuses(engine.startContainer(id), "EngineError");
               faults.clear();

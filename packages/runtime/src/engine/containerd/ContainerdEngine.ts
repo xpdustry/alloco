@@ -917,18 +917,32 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
         )
       : Effect.void;
 
+  const recoverInBackground = (id: string, action: Effect.Effect<void, EngineFailure>) =>
+    action.pipe(
+      Loops.retry({
+        while: (error) => error._tag === "EngineOffline",
+        schedule: Schedule.spaced("1 second"),
+      }),
+      Effect.catchTags({ EngineNotFound: () => Effect.void }),
+      Effect.catch((error) => Effect.logWarning("container recovery failed", { id, error })),
+      Background.forkIn(owner),
+    );
+
   const recoverStart = Effect.fnUntraced(function* (operation: string, found: Found, pid: number) {
     const { id } = found;
     let task = yield* taskOf(operation, id);
     if (task?.status === TaskStatus.created && task.pid === pid) {
       // The shim serializes Delete with Start and refuses to delete a running task.
-      yield* Effect.ignore(
-        connection.call(Tasks.Delete, { container_id: id }, askOf(operation, id)),
+      yield* connection.call(Tasks.Delete, { container_id: id }, askOf(operation, id)).pipe(
+        Effect.catchIf(
+          (error) => error._tag !== "EngineOffline",
+          () => Effect.void,
+        ),
       );
       task = yield* taskOf(operation, id);
     }
-    if (task !== null && isLive(task)) return yield* watchRun(found, task.pid, true);
-    if (task?.status === TaskStatus.created && task.pid !== pid) return;
+    if (task !== null && task.pid !== pid) return;
+    if (isLive(task)) return yield* watchRun(found, pid, true);
     yield* networks.disconnect(operation, id);
   });
 
@@ -962,13 +976,19 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
               yield* watchRun(found, pid);
               return at;
             }).pipe(
-              Effect.onError(() =>
-                recoverStart(operation, found, pid).pipe(
+              Effect.onError(() => {
+                const retry = Effect.flatMap(find(operation, id), (current) =>
+                  recoverStart(operation, current, pid),
+                );
+                return recoverStart(operation, found, pid).pipe(
+                  Effect.catchTags({
+                    EngineOffline: () => recoverInBackground(id, tasks.withKey(id, retry)),
+                  }),
                   Effect.catch((error) =>
                     Effect.logWarning("could not clean up an interrupted start", { id, error }),
                   ),
-                ),
-              ),
+                );
+              }),
             );
             if (!worker) yield* recordStart(operation, id, { at, pid });
             yield* keepRunning(operation, found);
@@ -1342,18 +1362,9 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     const operation = "adopt containers";
     const all = yield* owned(operation);
     const attached = yield* networks.attached;
-    const recover = (id: string, action: Effect.Effect<void, EngineFailure>) =>
-      action.pipe(
-        Loops.retry({
-          while: (error) => error._tag === "EngineOffline",
-          schedule: Schedule.spaced("1 second"),
-        }),
-        Effect.catchTags({ EngineNotFound: () => Effect.void }),
-        Effect.catch((error) => Effect.logWarning("a container was not adopted", { id, error })),
-        Background.forkIn(owner),
-      );
-    for (const id of attached) yield* recover(id, disconnectEnded(operation, id));
-    for (const { id } of all) yield* recover(id, tasks.withKey(id, adopt(operation, id)));
+    for (const id of attached) yield* recoverInBackground(id, disconnectEnded(operation, id));
+    for (const { id } of all)
+      yield* recoverInBackground(id, tasks.withKey(id, adopt(operation, id)));
   }).pipe(
     Loops.retry({
       while: (error) => error._tag === "EngineOffline",

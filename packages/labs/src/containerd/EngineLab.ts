@@ -57,7 +57,11 @@ export const Live = EngineLive.layer(OPTIONS).pipe(
 
 export const FAULTY = optionsFor(`${OPTIONS.installation}-faulty`);
 
-type Fault = "refused" | "answer lost" | Deferred.Deferred<void>;
+type Fault =
+  | "refused"
+  | "answer lost"
+  | Deferred.Deferred<void>
+  | { readonly sent: Deferred.Deferred<void> };
 
 export const withFaults = Effect.fnUntraced(function* <A, E, R>(
   use: (faults: Map<string, Fault>) => Effect.Effect<A, E, R>,
@@ -69,8 +73,15 @@ export const withFaults = Effect.fnUntraced(function* <A, E, R>(
       const fault = faults.get(method.path);
       const answer = real.call(method, request, ask);
       if (fault === undefined) return answer;
-      if (typeof fault !== "string")
+      if (typeof fault !== "string") {
+        if ("sent" in fault)
+          return Effect.gen(function* () {
+            const pending = yield* Effect.forkChild(answer, { startImmediately: true });
+            yield* Deferred.succeed(fault.sent, undefined);
+            return yield* Fiber.join(pending);
+          });
         return Effect.andThen(Deferred.succeed(fault, undefined), Effect.never);
+      }
       const failure = EngineError.make({ operation: ask.operation, detail: "injected" });
       return fault === "refused" ? failure : Effect.andThen(answer, failure);
     });
