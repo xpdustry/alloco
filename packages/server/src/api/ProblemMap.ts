@@ -203,7 +203,7 @@ const handlers = {
   EngineOffline: (error) =>
     error.containerId === undefined
       ? Errors.EngineOffline.make({})
-      : Errors.Unavailable.make({ service: "engine", detail: error.message }),
+      : Errors.Unavailable.make({ service: "container", detail: error.message }),
   EngineRecovering: (recovering) =>
     Errors.Unavailable.make({ service: "engine", detail: recovering.message }),
   BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),
