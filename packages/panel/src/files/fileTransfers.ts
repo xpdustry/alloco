@@ -1,33 +1,34 @@
 import type { Ids } from "@alloco/contract";
 import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as RcMap from "effect/RcMap";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { CANCELLED, type FileProblem, fileProblem } from "./fileProblem.ts";
-
 export const Transfer = Schema.Struct({
   label: Schema.String,
   fraction: Schema.NullOr(Schema.Finite),
-  cancellable: Schema.Boolean,
+  cancel: Schema.Literals(["none", "offered", "asked"]),
 });
 type Transfer = typeof Transfer.Type;
 
 export type Report = (label: string, fraction?: number | null) => Effect.Effect<void>;
 
+/** Whether someone asked the running transfer to stop. How its work ends says whether it did. */
+export interface Cancel {
+  readonly isAsked: Effect.Effect<boolean>;
+  readonly asked: Effect.Effect<void>;
+}
+
 const makeTransfers = Effect.gen(function* () {
   const current = yield* SubscriptionRef.make<Transfer | null>(null);
-  const stop = yield* Ref.make<Deferred.Deferred<never, FileProblem> | null>(null);
   const turn = yield* Semaphore.make(1);
   const returns = yield* PubSub.unbounded<ReadonlyArray<string>>();
-  return { current, stop, turn, returns };
+  return { current, turn, returns };
 });
 
 /** What each server's files are going through, one transfer at a time per server. */
@@ -45,8 +46,8 @@ export class FileTransfers extends Context.Service<
         readonly label: string;
         readonly cancellable: boolean;
       },
-      work: (report: Report) => Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A, E | FileProblem, R>;
+      work: (report: Report, cancel: Cancel) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
   }
 >()("panel/FileTransfers") {
   static readonly layer = Layer.effect(
@@ -69,23 +70,32 @@ export class FileTransfers extends Context.Service<
           Effect.flatMap(RcMap.get(servers, unitId), ({ returns }) =>
             Effect.asVoid(PubSub.publish(returns, paths)),
           ).pipe(Effect.scoped),
-        cancel: Effect.fn("FileTransfers.cancel")(function* (unitId) {
-          const { stop } = yield* RcMap.get(servers, unitId);
-          const running = yield* Ref.get(stop);
-          if (running !== null)
-            yield* Deferred.fail(running, fileProblem("Cancelled", null, { code: CANCELLED }));
-        }, Effect.scoped),
-        run: Effect.fn("FileTransfers.run")(function* ({ unitId, label, cancellable }, work) {
-          const { current, stop, turn } = yield* RcMap.get(servers, unitId);
-          const cancelled = yield* Deferred.make<never, FileProblem>();
-          const report: Report = (next, fraction = null) =>
-            SubscriptionRef.set(current, { label: next, fraction, cancellable });
-          return yield* report(label).pipe(
-            Effect.andThen(cancellable ? Ref.set(stop, cancelled) : Effect.void),
-            Effect.andThen(Effect.raceFirst(work(report), Deferred.await(cancelled))),
-            Effect.ensuring(
-              Effect.andThen(Ref.set(stop, null), SubscriptionRef.set(current, null)),
+        cancel: (unitId) =>
+          Effect.flatMap(RcMap.get(servers, unitId), ({ current }) =>
+            SubscriptionRef.update(current, (running) =>
+              running?.cancel === "offered" ? { ...running, cancel: "asked" as const } : running,
             ),
+          ).pipe(Effect.scoped),
+        run: Effect.fn("FileTransfers.run")(function* ({ unitId, label, cancellable }, work) {
+          const { current, turn } = yield* RcMap.get(servers, unitId);
+          const report: Report = (next, fraction = null) =>
+            SubscriptionRef.update(current, (running) => ({
+              label: next,
+              fraction,
+              cancel: running?.cancel ?? (cancellable ? "offered" : "none"),
+            }));
+          const isAsked = Effect.map(
+            SubscriptionRef.get(current),
+            (running) => running?.cancel === "asked",
+          );
+          const asked = SubscriptionRef.changes(current).pipe(
+            Stream.filter((running) => running?.cancel === "asked"),
+            Stream.runHead,
+            Effect.asVoid,
+          );
+          return yield* report(label).pipe(
+            Effect.andThen(work(report, { isAsked, asked })),
+            Effect.ensuring(SubscriptionRef.set(current, null)),
             turn.withPermits(1),
           );
         }, Effect.scoped),

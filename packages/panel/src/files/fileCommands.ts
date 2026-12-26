@@ -267,7 +267,8 @@ const sourcesLabel = (paths: ReadonlyArray<string>) => {
 
 export class CompressFiles extends Command.Service<CompressFiles>()("panel/CompressFiles", {
   args: { ...UnitRef, ...Files.ArchiveCompress.fields },
-  success: Schema.Void,
+  /** Whether it was asked to stop, and had the archive in place first. */
+  success: Schema.Boolean,
   error: FileProblem,
   invalidates: relistsFolders,
 }) {
@@ -277,7 +278,7 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
       const transfers = yield* FileTransfers;
       return ({ unitId, ...payload }) => {
         const label = `Compressing ${sourcesLabel(payload.sources)} into ${nameOf(payload.archive)}`;
-        return transfers.run({ unitId, label, cancellable: true }, (report) =>
+        return transfers.run({ unitId, label, cancellable: true }, (report, cancel) =>
           Effect.gen(function* () {
             const { operationId } = yield* client.files
               .compressArchive({ params: { unitId }, payload })
@@ -286,8 +287,16 @@ export class CompressFiles extends Command.Service<CompressFiles>()("panel/Compr
               progress === undefined
                 ? Effect.void
                 : report(label, progress.total === 0 ? null : progress.done / progress.total),
-            ).pipe(Effect.onInterrupt(() => stopOperation(client, operationId)));
+            ).pipe(
+              Effect.raceFirst(
+                cancel.asked.pipe(
+                  Effect.andThen(stopOperation(client, operationId)),
+                  Effect.andThen(Effect.never),
+                ),
+              ),
+            );
             yield* transfers.announce(unitId, [payload.archive]);
+            return yield* cancel.isAsked;
           }),
         );
       };
