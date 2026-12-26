@@ -14,6 +14,7 @@ import * as Struct from "effect/Struct";
 import { imageTag } from "#builds/BuildKit.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import * as Environment from "#catalog/Environment.ts";
+import type { StoredEdit } from "#catalog/VariableService.ts";
 import { madeUpSecret } from "#recipes/format/Generated.ts";
 import { readinessOfRecipe } from "#recipes/format/RecipeReadiness.ts";
 import { recipeAt } from "#recipes/RecipeRevisions.ts";
@@ -359,7 +360,7 @@ interface Misfit {
   readonly inherited: boolean;
 }
 
-const layerOf = (edits: ReadonlyArray<Catalog.VariableEdit>): Layer =>
+const layerOf = (edits: ReadonlyArray<StoredEdit>): Layer =>
   new Map(
     Arr.flatMap(edits, (edit) => {
       if (edit.op === "keep") return [];
@@ -493,7 +494,7 @@ export const refuseMisfit = Effect.fn("UnitSpecs.refuseMisfit")(function* (
 /** Refuses edits that leave a variable the unit's pinned recipe declares the wrong kind or type. */
 export const checkRecipeEdits = Effect.fn("UnitSpecs.checkRecipeEdits")(function* (
   unit: Ids.UnitId,
-  edits: ReadonlyArray<Catalog.VariableEdit>,
+  edits: ReadonlyArray<StoredEdit>,
 ) {
   const { from } = yield* recordedProcess(unit);
   if (from === null) return;
@@ -518,7 +519,7 @@ const RecipeUnitRow = Schema.Struct({
 /** Refuses project variable edits that leave a recipe server inheriting a value it cannot take. */
 export const checkProjectEdits = Effect.fn("UnitSpecs.checkProjectEdits")(function* (
   project: Ids.ProjectId,
-  edits: ReadonlyArray<Catalog.VariableEdit>,
+  edits: ReadonlyArray<StoredEdit>,
 ) {
   const sql = yield* ReadSql;
   const units = yield* sql`

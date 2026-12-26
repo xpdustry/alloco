@@ -437,6 +437,10 @@ export const Variable = Schema.Struct({
 });
 export type Variable = typeof Variable.Type;
 
+/** How many letters and digits a secret the node makes up may have. */
+export const GENERATED_LENGTH = { minimum: 16, maximum: 256 } as const;
+export const GENERATED_LENGTH_DEFAULT = 32;
+
 export const VariableEdit = Schema.Union([
   Schema.Struct({ op: Schema.Literal("keep"), key: VariableKey }),
   Schema.Struct({
@@ -446,12 +450,22 @@ export const VariableEdit = Schema.Union([
     value: VariableValue,
     revision: Schema.NullOr(Revision),
   }),
+  Schema.Struct({
+    op: Schema.Literal("generate"),
+    key: VariableKey,
+    length: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween(GENERATED_LENGTH)).annotate({
+        description: `Number of letters and digits. ${GENERATED_LENGTH_DEFAULT} by default.`,
+      }),
+    ),
+    revision: Schema.NullOr(Revision),
+  }),
   Schema.Struct({ op: Schema.Literal("remove"), key: VariableKey, revision: Revision }),
 ])
   .annotate({
     identifier: "VariableEdit",
     description:
-      "`keep` leaves a variable unchanged, including secret values. `set` writes a value. `remove` deletes a variable. Send the revision you read, or `null` when creating a variable. If it changed, was added or was removed since that read, the entire edit returns `stale_revision` without changes. Values use `VariableValue` escaping.",
+      "`keep` leaves a variable unchanged, including secret values. `set` writes a value. `generate` makes the node store a random secret that it does not return. With `revision: null` it only creates the variable. With the revision of an existing variable it replaces the old value for good. `remove` deletes a variable. Send the revision you read, or `null` when creating a variable. If it changed, was added or was removed since that read, the entire edit returns `stale_revision` without changes. Values use `VariableValue` escaping.",
   })
   .pipe(listingChoices);
 export type VariableEdit = typeof VariableEdit.Type;

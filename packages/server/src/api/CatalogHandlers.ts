@@ -1,5 +1,6 @@
-import { Api, type Backups, type Catalog, Ids } from "@alloco/contract";
+import { Api, type Backups, Catalog, Ids } from "@alloco/contract";
 import * as Spans from "@alloco/core/fibers/Spans.ts";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -10,9 +11,10 @@ import { Projects } from "#catalog/ProjectService.ts";
 import { parentOf } from "#catalog/ResourceParentResolver.ts";
 import { resolveLink } from "#catalog/ShortLinkResolver.ts";
 import { Units } from "#catalog/UnitService.ts";
-import { type Owner, Variables } from "#catalog/VariableService.ts";
+import { type Owner, type StoredEdit, Variables } from "#catalog/VariableService.ts";
 import { CaddySync } from "#domains/CaddySync.ts";
 import { NodeIdentity } from "#domains/NodeIdentity.ts";
+import { madeUpSecret } from "#recipes/format/Generated.ts";
 import * as RecipeDrafts from "#recipes/RecipeDrafts.ts";
 import { checked, Recipes } from "#recipes/RecipeService.ts";
 import { gatewayOverlay } from "#system/GatewayChecks.ts";
@@ -29,6 +31,18 @@ import { extractResourceReferences } from "./RequestResourceReferences.ts";
 
 const projectOwner = (id: Ids.ProjectId): Owner => ({ kind: "project", id });
 const unitOwner = (id: Ids.UnitId): Owner => ({ kind: "unit", id });
+
+const withMadeUp = (edit: Catalog.VariableEdit): StoredEdit =>
+  edit.op === "generate"
+    ? {
+        op: "set",
+        key: edit.key,
+        kind: "secret",
+        value: madeUpSecret(edit.length ?? Catalog.GENERATED_LENGTH_DEFAULT),
+        revision: edit.revision,
+      }
+    : edit;
+
 const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
 
 export const layer = HttpApiBuilder.group(
@@ -56,10 +70,12 @@ export const layer = HttpApiBuilder.group(
     const engine = yield* EngineGate.make;
 
     const editVariables = (owner: Owner, edits: ReadonlyArray<Catalog.VariableEdit>) =>
-      call(variables.edit<Catalog.VariableEdit>, owner, edits, (target, sent) =>
-        target.kind === "unit"
-          ? checkRecipeEdits(target.id, sent)
-          : checkProjectEdits(target.id, sent),
+      Effect.suspend(() =>
+        call(variables.edit<StoredEdit>, owner, Arr.map(edits, withMadeUp), (target, sent) =>
+          target.kind === "unit"
+            ? checkRecipeEdits(target.id, sent)
+            : checkProjectEdits(target.id, sent),
+        ),
       );
     const revealSecret = (owner: Owner, key: string) => call(variables.reveal, owner, key);
 
