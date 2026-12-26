@@ -21,7 +21,10 @@ export const migration = Effect.gen(function* () {
         SELECT 1 FROM mount m JOIN unit u ON u.id = m.unit_id
         WHERE m.volume_id = v.id AND m.read_only = 0 AND u.deleted_at IS NULL AND (
           (u.wanted_state = 'running' AND u.observed_state = 'running' AND NOT EXISTS (SELECT 1 FROM run WHERE unit_id = u.id))
-          OR EXISTS (SELECT 1 FROM run r WHERE r.unit_id = u.id AND r.ready_at IS NOT NULL AND r.started_at > b.created_at)
+          OR EXISTS (
+            SELECT 1 FROM run r WHERE r.unit_id = u.id AND r.started_at > b.created_at
+              AND (r.ready_at IS NOT NULL OR coalesce(r.exited_at, unixepoch() * 1000) - r.started_at > 600000)
+          )
         )
       )
   `;
