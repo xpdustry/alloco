@@ -139,7 +139,7 @@ describe("cli/api unit power waits", () => {
 
   it.live("exits 7 with the cause when the start did not take", () =>
     Effect.gen(function* () {
-      const cause = "The image registry.example/paper:1 is not on this node.";
+      const cause = "The image is not on this node.\nPull it first.";
       const failed = yield* run(["unit", "start", UNIT], "start", [
         STARTING,
         unitAt({ observedState: "stopped", cause }),
@@ -147,7 +147,8 @@ describe("cli/api unit power waits", () => {
       assert.strictEqual(failed.code, EXIT.operationFailed);
       assert.deepStrictEqual(failed.err.slice(1), [
         `error: ${UNIT} did not start: it is stopped (wants running)`,
-        `  detail: ${cause}`,
+        "  detail: The image is not on this node.",
+        "    Pull it first.",
       ]);
       const halted = yield* run(["unit", "restart", UNIT, "--timeout", "5s"], "restart", [
         unitAt({ observedState: "halted" }),

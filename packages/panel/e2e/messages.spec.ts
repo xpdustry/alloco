@@ -43,6 +43,17 @@ const STATES: Readonly<Record<string, State>> = {
       });
     },
   },
+  "a stopped server whose disk is missing": {
+    path: ({ paperPath }) => paperPath,
+    title: "Nothing was deleted. Mount it, then try again.",
+    arrange: (page) =>
+      patchUnit(page, (unit) => {
+        unit.observedState = "stopped";
+        unit.wantedState = "running";
+        unit.runtime.cause =
+          "The volume's disk is probably not mounted.\nNothing was deleted. Mount it, then try again.\nIf it is empty on purpose, run:\nalloco volume accept-directory vol_2z800p";
+      }),
+  },
   "a new memory limit": {
     path: ({ paperPath }) => paperPath,
     title: "The new memory limit is live",

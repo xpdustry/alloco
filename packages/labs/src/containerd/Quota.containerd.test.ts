@@ -62,7 +62,7 @@ const escapesNow = Effect.gen(function* () {
   const host = yield* Host;
   const readDb = yield* ReadDb;
   const found = yield* LostVolumes.findEscaped(engine, host, readDb, reapplyQuota);
-  return Arr.map(found, ({ reason }) => reason);
+  return Arr.map(found, ({ reason, repair = "false" }) => ({ reason, repair }));
 });
 
 /** What the directory takes on disk, as `du` counts it: whole blocks. */
@@ -145,9 +145,9 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: volume caps", (it) => {
             yield* Lab.host("mkdir", [restored]);
             yield* Lab.host("chattr", ["-P", "-p", "0", restored]);
             const [escape] = yield* escapesNow;
-            assert.include(escape ?? "", `${restored} is not in quota project ${project}`);
-            const repair = Str.split(escape ?? "", "`")[1] ?? "false";
-            yield* Lab.host("sh", ["-c", repair]);
+            assert.isDefined(escape);
+            assert.strictEqual(escape.reason, `${restored} is not in quota project ${project}.`);
+            yield* Lab.host("sh", ["-c", escape.repair]);
             const repaired = yield* escapesNow;
             assert.deepStrictEqual(repaired, [], "the repair it names works");
             yield* Lab.noLockOrderViolations;

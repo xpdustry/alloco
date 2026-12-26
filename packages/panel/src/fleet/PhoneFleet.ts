@@ -83,7 +83,7 @@ const incidentsOf = (summaries: ReadonlyArray<Summary>): ReadonlyArray<Incident>
     .flatMap(({ project, units }) =>
       units.filter(needsAttention).map((unit) => {
         const { tone, label } = viewOf(unit);
-        const cause = unit.runtime.cause?.trim() ?? "";
+        const [cause = ""] = unit.runtime.cause?.trim().split("\n", 1) ?? [];
         return { unit, project, danger: tone === "danger", detail: cause === "" ? label : cause };
       }),
     )

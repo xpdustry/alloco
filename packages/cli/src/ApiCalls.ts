@@ -43,6 +43,12 @@ const decodeIssues = Schema.decodeUnknownOption(
   ),
 );
 
+/** The node writes each step, and each command, on a line of its own. */
+export const detailOf = (text: string): ReadonlyArray<string> => {
+  const [first = "", ...rest] = text.split("\n");
+  return [`  detail: ${first}`, ...Arr.map(rest, (line) => `    ${line}`)];
+};
+
 /** `link` is the problem's `extendUrl` as a person can open it; the wire keeps it as it came. */
 const detailLines = (
   problem: Readonly<Record<string, unknown>>,
@@ -480,7 +486,7 @@ export const ended = Effect.fn("Calls.ended")(function* (
     },
     lines: [
       `error: operation ${operationId} ${stuck ? "needs attention" : operation.state}`,
-      ...(operation.error === null ? [] : [`  detail: ${operation.error}`]),
+      ...(operation.error === null ? [] : detailOf(operation.error)),
       ...handleLines(handles),
       ...(stuck ? [`  next: alloco operation recover ${operationId} retry|abandon`] : []),
       ...hintLines,

@@ -86,18 +86,14 @@ const stateOf = (engine: EngineShape, row: Recorded) =>
     inTime,
   );
 
-/**
- * What the running containers say of the directories at their volumes' paths: the container that
- * runs on another one, by volume, and the volumes whose server runs on the one that is there.
- */
+/** The volumes with a container that runs on the directory at their path, or on another one. */
 const usedVolumes = Effect.fn("LostVolumes.usedVolumes")(function* (engine: EngineShape) {
-  const elsewhere = new Map<string, string>();
+  const elsewhere = new Set<string>();
   const proven = new Set<string>();
-  for (const { name: container, mounts } of yield* engine.listLiveMounters) {
+  for (const { mounts } of yield* engine.listLiveMounters) {
     for (const { name, isCurrent } of mounts) {
       if (name === null || isCurrent === undefined) continue;
-      if (isCurrent) proven.add(name);
-      else elsewhere.set(name, container);
+      (isCurrent ? proven : elsewhere).add(name);
     }
   }
   return { elsewhere, proven };

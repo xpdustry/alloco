@@ -208,7 +208,8 @@ const StoppedNotice = (h: H, { cause, observedAt }: Catalog.Unit["runtime"]) =>
     tone: "warning",
     title: "Stopped unexpectedly",
     children: [
-      cause === null ? null : h.p(cause),
+      // What happened and what to do. A command after them is for Node Health and the CLI.
+      ...(cause?.split("\n", 2) ?? []).map((line) => h.p.key(line).children(line)),
       observedAt === null
         ? null
         : h.p
