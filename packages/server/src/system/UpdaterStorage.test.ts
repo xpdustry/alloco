@@ -2,7 +2,6 @@ import * as BunSqlite from "bun:sqlite";
 
 import * as Driver from "@alloco/core/machines/Driver.ts";
 import * as Machine from "@alloco/core/machines/Machine.ts";
-import { Latch } from "@alloco/core/machines/TestMachines.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { assert, describe, it, layer } from "@effect/vitest";
@@ -15,92 +14,232 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as BootGuard from "./BootGuard.ts";
+import * as Before from "./TestUpdateRecord20261214.ts";
+import { initial } from "./TestUpdaterMachine.ts";
+import * as UpdateRecord from "./UpdateRecord.ts";
+import { begin, mayBoot, settled, stageOf, Updater } from "./UpdaterMachine.ts";
 import * as UpdaterStorage from "./UpdaterStorage.ts";
 
-const ID = "update";
-const first = { tries: 0, until: 3_600_000 };
-const open = { Trying: () => Effect.succeed({ _tag: "Open" } as const) };
+const ID = UpdaterStorage.ID;
+type State = Machine.State<typeof Updater>;
 
-/** Asserts that `effect` stops for `reason`. */
+/** Asserts that `effect` stops for `reason`, and gives what it said. */
 const stops = <A, R>(effect: Effect.Effect<A, Driver.Stopped, R>, reason: string) =>
   Effect.map(Effect.exit(effect), (exit) => {
     const stopped = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none();
     assert.strictEqual(Option.getOrUndefined(stopped)?.reason, reason);
+    return Option.getOrUndefined(stopped)?.detail ?? "";
   });
 
-const record = (revision: number, write: string): Driver.Stored => ({
-  revision,
-  write,
-  holder: 1,
-  owner: "someone",
-  moves: revision,
-  state: { _tag: "Trying", ...first },
+const copied = { _tag: "Copied", backup: { database: "d", settings: "s" } } as const;
+const started = { _tag: "Started" } as const;
+const ready = { _tag: "Ready" } as const;
+/** A new version that gets ready, or one that the engine refuses to start. */
+const work = (good: boolean) => ({
+  HandingOver: () => Effect.succeed(copied),
+  Starting: () =>
+    Effect.succeed(good ? started : ({ _tag: "Refused", reason: "the image is broken" } as const)),
+  Checking: () => Effect.succeed(ready),
+  Unsure: () => Effect.succeed(ready),
+  Accepted: () => Effect.succeed({ _tag: "Kept" } as const),
+  Clearing: () => Effect.succeed({ _tag: "Dropped" } as const),
+  RollingBack: () => Effect.succeed({ _tag: "Restored" } as const),
+  AwaitingPrevious: () => Effect.succeed(started),
+  CheckingPrevious: () => Effect.succeed(ready),
 });
 
-const setup = Effect.gen(function* () {
+const setup = Effect.fnUntraced(function* (good = true) {
   const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-machine-" });
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-update-" });
   const storage = yield* UpdaterStorage.make(dir);
-  const driver = yield* Driver.make(Latch, {
+  const driver = yield* Driver.make(Updater, {
     store: Driver.store(storage),
     holder: 1,
-    work: open,
+    work: work(good),
   });
   const file = (name: string) => fs.readFileString(`${dir}/${ID}.${name}`);
-  return { fs, dir, storage, driver, file };
+  /** Steps to the end, a second apart, and gives every state on the way. */
+  const walk = Effect.fnUntraced(function* <E, R>(
+    each: (state: State) => Effect.Effect<void, E, R>,
+  ) {
+    for (let steps = 0; steps < 40; steps++) {
+      const done = yield* driver.step(ID);
+      if (done._tag === "Final") return done.state;
+      if ("state" in done) yield* each(done.state);
+      yield* TestClock.adjust("1 second");
+    }
+    return assert.fail("the update did not end");
+  });
+  return { fs, dir, storage, driver, file, walk };
 });
+
+const candidate = UpdateRecord.ticketOf(initial.updateId, "candidate");
+const previous = UpdateRecord.ticketOf(initial.updateId, "previous");
+const lets = (state: State) => {
+  const may = mayBoot(state);
+  return {
+    candidate: may === "candidate" || may === "any",
+    previous: may === "previous" || may === "any" || may === "any but the candidate",
+  };
+};
 
 layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })(
   "UpdaterStorage",
   (it) => {
-    it.effect("keeps a record in a file, with a receipt that names the write it holds", () =>
+    it.effect("writes what the release before and this one read, in every state", () =>
       Effect.gen(function* () {
-        const { dir, driver, file } = yield* setup;
-        yield* driver.start(ID, first);
-        const moved = yield* driver.step(ID);
-        assert.strictEqual(moved._tag, "Moved");
-        const stored = yield* file("json");
-        const receipt = yield* file("receipt");
-        assert.include(stored, `"write":"${receipt}"`);
-        assert.include(stored, `"revision":1`);
-
-        // Another process finds it, and takes it for its own before it does anything.
-        const later = yield* UpdaterStorage.make(dir);
-        const next = yield* Driver.make(Latch, {
-          store: Driver.store(later),
-          holder: 2,
-          work: open,
-        });
-        const read = yield* next.read(ID);
-        assert.deepStrictEqual(read, { _tag: "Opened", tries: 1 });
+        const seen: Array<string> = [];
+        for (const good of [true, false]) {
+          const { dir, driver, walk } = yield* setup(good);
+          const readers = Effect.fnUntraced(function* (state: State) {
+            seen.push(state._tag);
+            const before = yield* Effect.map(Before.read(dir), Option.getOrThrow);
+            const now = yield* Effect.map(UpdateRecord.read(dir), Option.getOrThrow);
+            assert.deepStrictEqual([before.stage, now.stage], [stageOf(state), stageOf(state)]);
+            assert.deepStrictEqual(
+              {
+                candidate: BootGuard.refusal(now, candidate) === undefined,
+                previous: BootGuard.refusal(now, previous) === undefined,
+              },
+              lets(state),
+            );
+            const isSettled = yield* UpdateRecord.isSettled(dir, now);
+            assert.strictEqual(isSettled, settled(state));
+            // The release before lets any node boot once an update has ended.
+            if (Before.isFinal(before.stage)) return;
+            assert.deepStrictEqual(
+              {
+                candidate: Before.refusal(before, candidate) === undefined,
+                previous: Before.refusal(before, previous) === undefined,
+              },
+              lets(state),
+            );
+          });
+          yield* begin(driver, ID, initial);
+          const ended = yield* walk(readers);
+          yield* readers(ended);
+        }
+        for (const state of ["Starting", "Checking", "Accepted", "Clearing", "Done"]) {
+          assert.include(seen, state);
+        }
+        for (const state of ["RollingBack", "AwaitingPrevious", "CheckingPrevious", "RolledBack"]) {
+          assert.include(seen, state);
+        }
       }).pipe(Effect.scoped),
     );
 
-    it.effect("lets nobody act on a record without its receipt, and writes it again in full", () =>
+    it.effect("lets nobody act on a record without its receipt, and writes it again as it is", () =>
       Effect.gen(function* () {
-        const { fs, dir, driver, file } = yield* setup;
-        yield* driver.start(ID, first);
-        const before = yield* file("receipt");
+        const { fs, dir, driver, file } = yield* setup();
+        yield* begin(driver, ID, initial);
+        const before = yield* file("json");
         // What a power cut leaves when the record was renamed and its receipt was not written yet.
         yield* fs.writeFileString(`${dir}/${ID}.receipt`, "an-older-write");
         yield* stops(driver.read(ID), "unconfirmed");
         yield* fs.remove(`${dir}/${ID}.receipt`);
         yield* stops(driver.read(ID), "unconfirmed");
+        yield* TestClock.adjust("1 second");
         const moved = yield* driver.step(ID);
         assert.strictEqual(moved._tag, "Moved");
-        const after = yield* file("receipt");
+        const receipt = yield* file("receipt");
+        const after = yield* file("json");
+        assert.include(after, `"write":"${receipt}"`);
         assert.notStrictEqual(after, before);
-        const read = yield* driver.read(ID);
-        assert.deepStrictEqual(read, { _tag: "Opened", tries: 1 });
+
+        yield* fs.remove(`${dir}/${ID}.receipt`);
+        const state = yield* driver.start(ID, initial);
+        assert.strictEqual(state._tag, "Starting");
+        const confirmed = yield* file("json");
+        assert.strictEqual(confirmed, after);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("starts over an update that ended, and refuses another one until then", () =>
+      Effect.gen(function* () {
+        const { driver, walk, file } = yield* setup();
+        const other = { ...initial, updateId: "u2" };
+        yield* begin(driver, ID, initial);
+        const again = yield* begin(driver, ID, { ...initial, startedAt: 99 });
+        assert.deepStrictEqual([again._tag, again.startedAt], ["HandingOver", initial.startedAt]);
+        const unfinished = yield* Effect.flip(begin(driver, ID, other));
+        assert.include(unfinished.message, "Update u1 to 2 has not ended");
+        const retargeted = { ...initial, to: { ...initial.to, digest: "sha256:three" } };
+        const target = yield* Effect.flip(begin(driver, ID, retargeted));
+        assert.include(target.message, "is already the update to 2");
+
+        yield* walk(() => Effect.void);
+        const done = yield* begin(driver, ID, initial);
+        assert.strictEqual(done._tag, "Done");
+        const next = yield* begin(driver, ID, other);
+        assert.deepStrictEqual([next._tag, next.updateId], ["HandingOver", "u2"]);
+        const stored = yield* file("json");
+        assert.include(stored, `"updateId":"u2"`);
+        assert.include(stored, `"stage":"running"`);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("leaves an update of a release without the machine alone until it has ended", () =>
+      Effect.gen(function* () {
+        const { dir, driver } = yield* setup();
+        const legacy: UpdateRecord.UpdateRecord = {
+          updateId: "u0",
+          stage: "awaiting_previous",
+          from: initial.from,
+          to: initial.to,
+          imageId: initial.imageId,
+          settingsFile: initial.settingsFile,
+          backup: null,
+          failure: "it did not start",
+          startedAt: 0,
+          updatedAt: 10,
+        };
+        yield* UpdateRecord.write(dir, legacy);
+        const said = yield* stops(driver.start(ID, initial), "store");
+        assert.include(said, "update u0 to 2, which a release before this one started");
+        const kept = yield* UpdateRecord.read(dir);
+        assert.deepStrictEqual(Option.getOrThrow(kept), legacy);
+
+        yield* UpdateRecord.write(dir, { ...legacy, stage: "rolled_back" });
+        const state = yield* begin(driver, ID, initial);
+        assert.strictEqual(state._tag, "HandingOver");
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("refuses a record longer than it is read, before it replaces the one there", () =>
+      Effect.gen(function* () {
+        const { driver, walk, file } = yield* setup();
+        yield* begin(driver, ID, initial);
+        yield* walk(() => Effect.void);
+        const before = yield* file("json");
+        const long = { ...initial, updateId: "u2", settingsFile: "s".repeat(1024 * 1024) };
+        const said = yield* stops(
+          driver.start(ID, long, () => true),
+          "store",
+        );
+        assert.include(said, "Nothing was written");
+        const after = yield* file("json");
+        assert.strictEqual(after, before);
+        const state = yield* driver.read(ID);
+        assert.strictEqual(state._tag, "Done");
       }).pipe(Effect.scoped),
     );
 
     it.effect("writes only over the exact record it expects, one writer at a time", () =>
       Effect.gen(function* () {
-        const { storage, file } = yield* setup;
-        const started = { _tag: "Started" } as const;
+        const { storage, file } = yield* setup();
+        const cause = { _tag: "Started" } as const;
+        const state = yield* Updater.encode({ ...initial, _tag: "HandingOver" });
+        const record = (revision: number, write: string): Driver.Stored => ({
+          revision,
+          write,
+          holder: 1,
+          owner: "someone",
+          moves: revision,
+          state,
+        });
         const racing = ["a", "b", "c", "d"].map((write) =>
-          storage.apply({ id: ID, expected: null, next: record(0, write), cause: started }),
+          storage.apply({ id: ID, expected: null, next: record(0, write), cause }),
         );
         // The lock is tried again after a real wait.
         const landed = yield* TestClock.withLive(Effect.all(racing, { concurrency: "unbounded" }));
@@ -109,7 +248,7 @@ layer(Layer.mergeAll(Host.layer(), BunFileSystem.layer), { buildPerTest: true })
         const stored = yield* file("json");
         assert.include(stored, `"write":"${winner}"`);
 
-        const stale = { id: ID, expected: "not-it", next: record(1, "e"), cause: started };
+        const stale = { id: ID, expected: "not-it", next: record(1, "e"), cause };
         const refused = yield* storage.apply(stale);
         const gone = yield* storage.confirm(ID, record(0, "not-it"));
         const kept = yield* storage.confirm(ID, record(0, winner));

@@ -2,7 +2,9 @@
  * The update of the node container as a machine: what `Updater.ts` does by hand today. It ends on
  * a new version that stayed ready, or on the previous one with the store as it was.
  */
+import type * as Driver from "@alloco/core/machines/Driver.ts";
 import * as Machine from "@alloco/core/machines/Machine.ts";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
@@ -428,4 +430,59 @@ export const Updater = Machine.define({
     RolledBack: { Resume: over },
     Untouched: { Resume: over },
   },
+});
+
+/** The stage that a release without the machine reads in `update.json`, and its boot guard acts on. */
+export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stage => {
+  switch (state._tag) {
+    case "HandingOver":
+    case "Starting":
+    case "Checking":
+    case "Unsure":
+    case "Accepted":
+    case "Clearing":
+      return "running";
+    case "RollingBack":
+      return "rolling_back";
+    case "AwaitingPrevious":
+    case "CheckingPrevious":
+      return "awaiting_previous";
+    case "Stuck":
+      return state.back === "RollingBack" ? "rolling_back" : "awaiting_previous";
+    case "Done":
+      return "done";
+    case "RolledBack":
+    case "Untouched":
+      return "rolled_back";
+  }
+};
+
+class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRefused", {
+  updateId: Schema.String,
+  version: Schema.String,
+  /** `unfinished`: another update has not ended. `target`: the same ID names another release. */
+  why: Schema.Literals(["unfinished", "target"]),
+}) {
+  override get message() {
+    return this.why === "unfinished"
+      ? `Update ${this.updateId} to ${this.version} has not ended. Finish it first: \`alloco update resume\`.`
+      : `Update ${this.updateId} is already the update to ${this.version}. Start this one under another ID.`;
+  }
+}
+
+/**
+ * Starts `update` in place of one that has ended. The same update started again is the one that
+ * is there, wherever it has got to.
+ */
+export const begin = Effect.fn("UpdaterMachine.begin")(function* <R>(
+  driver: Driver.Driver<typeof Updater, R>,
+  id: string,
+  update: Machine.Initial<typeof Updater>,
+) {
+  const state = yield* driver.start(id, update, (ended) => ended.updateId !== update.updateId);
+  const refused = (why: UpdateRefused["why"]) =>
+    UpdateRefused.make({ updateId: state.updateId, version: state.to.version, why });
+  if (state.updateId !== update.updateId) return yield* refused("unfinished");
+  if (state.to.digest !== update.to.digest) return yield* refused("target");
+  return state;
 });

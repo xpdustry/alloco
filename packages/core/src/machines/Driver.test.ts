@@ -199,6 +199,33 @@ describe("Driver", () => {
     }),
   );
 
+  it.effect("starts again over a record whose machine has ended, when the start says so", () =>
+    Effect.gen(function* () {
+      const { driver, disk, tickets } = yield* latch(open);
+      yield* driver.start(ID, first);
+      const under = yield* driver.start(ID, { tries: 5, until: 9 }, () => true);
+      assert.deepStrictEqual(under, trying);
+      yield* driver.step(ID);
+      const kept = yield* driver.start(ID, first, () => false);
+      assert.deepStrictEqual(kept, opened);
+      const again = yield* driver.start(ID, { tries: 5, until: 3_600_000 }, (ended) => {
+        assert.deepStrictEqual(ended, opened);
+        return true;
+      });
+      assert.deepStrictEqual(again, { _tag: "Trying", tries: 5, until: 3_600_000 });
+      yield* driver.step(ID);
+      // The second run of the record does not ask under the names of the first.
+      assert.deepStrictEqual(
+        tickets.map(({ act, revision }) => [act, revision]),
+        [
+          [0, 0],
+          [2, 2],
+        ],
+      );
+      assert.deepStrictEqual(disk.causes, ["Started", "Moved", "Started", "Moved"]);
+    }),
+  );
+
   it.effect(
     "takes a failure, a defect, a throw and no answer in time for Unknown, never for an answer",
     () =>

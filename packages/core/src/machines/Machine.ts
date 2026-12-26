@@ -387,6 +387,14 @@ export const define = <
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the one place a table typed by its states becomes one read by name: the types above hold for whoever wrote it, and nothing below needs them.
   build(spec as unknown as Table);
 
+/** A stored state of `machine`, with the type of the state it is. */
+export const decode = <M extends Untyped>(
+  machine: M,
+  stored: unknown,
+): Effect.Effect<State<M>, Schema.SchemaError> =>
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- the machine's own schema decoded it: it is one of the states its table was typed with.
+  machine.decode(stored) as unknown as Effect.Effect<State<M>, Schema.SchemaError>;
+
 const kindOf = (state: StateSpec) =>
   state.asks !== undefined ? "asks" : state.waits !== undefined ? "waits" : "final";
 
