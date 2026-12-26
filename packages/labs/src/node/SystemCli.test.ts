@@ -14,12 +14,14 @@ import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContai
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
+import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
 import * as Cli from "@alloco/server/app/Cli.ts";
 import * as TestS3 from "@alloco/server/backups/store/TestS3.ts";
 import { updateCommand } from "@alloco/server/system/cli/UpdateCommand.ts";
 import * as SelfUpdate from "@alloco/server/system/SelfUpdate.ts";
 import * as TestRecovery from "@alloco/server/system/TestRecovery.ts";
 import * as TestUpdater from "@alloco/server/system/TestUpdater.ts";
+import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -368,6 +370,24 @@ describe("alloco update", () => {
       assert.strictEqual(last.code, 0, last.err);
       assert.include(last.err, "finishing update");
       yield* TestUpdater.swapped;
+    }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
+  );
+
+  it.effect("says to reboot when a disk turned read-only refuses a resume", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* TestUpdater.UpdateWorld;
+      const host = yield* Host;
+      yield* interrupted;
+      const readOnly = Host.of({
+        ...host,
+        acquireStoreLock: (path) =>
+          HostFsError.make({ operation: "open", path, detail: "EROFS: read-only file system" }),
+      });
+      const update = yield* scripted.pipe(Effect.provideService(Host, readOnly));
+      const refused = yield* update(["update", "resume", "--data-dir", dataDir]);
+      assert.strictEqual(refused.code, 1);
+      assert.include(refused.err, "EROFS");
+      assert.include(refused.err, UpdateRecord.DISK_ADVICE);
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 

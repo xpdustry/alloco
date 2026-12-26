@@ -190,9 +190,10 @@ export const candidateSays = (updateId: string) => `the candidate of ${updateId}
 const make = Effect.fn("TestUpdater.make")(function* (
   answered: Queue.Queue<Answered>,
   from: string | undefined,
+  on: string | undefined,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const root = yield* TestStore.dataDir;
+  const root = on ?? (yield* TestStore.dataDir);
   const dataDir = `${root}/data`;
   yield* fs.makeDirectory(dataDir, { mode: PRIVATE_DIRECTORY });
   const binDir = `${root}/bin`;
@@ -575,11 +576,17 @@ const make = Effect.fn("TestUpdater.make")(function* (
   };
 });
 
-export const layerFrom = (from?: string) =>
+interface Disk {
+  /** The directory to keep the world in, instead of a temporary one. */
+  readonly at: string;
+  readonly beforeSync: () => void;
+}
+
+export const layerFrom = (from?: string, disk?: Disk) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const answered = yield* Queue.unbounded<Answered>();
-      const { world, client, host, containers } = yield* make(answered, from);
+      const { world, client, host, containers } = yield* make(answered, from, disk?.at);
       return Context.make(UpdateWorld, world).pipe(
         Context.add(HttpClient.HttpClient, client),
         Context.add(Host, host),
@@ -589,7 +596,7 @@ export const layerFrom = (from?: string) =>
   ).pipe(
     Layer.provideMerge(FakeSelfContainers.layer),
     Layer.provideMerge(silent),
-    Layer.provide(HostLayer.layer()),
+    Layer.provide(HostLayer.layer(disk)),
     Layer.provideMerge(TestStore.platform),
   );
 

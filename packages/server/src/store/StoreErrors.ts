@@ -50,6 +50,20 @@ export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
   }
 }
 
+const SQLITE_IOERR = 10;
+const SQLITE_CANTOPEN = 14;
+
+/** Whether the disk below the database failed, rather than the query. */
+export const isDiskFailure = ({ cause }: StoreError) => {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 8 && Predicate.isObject(current); depth++) {
+    const code = primaryResultCode(current);
+    if (code === SQLITE_IOERR || code === SQLITE_CANTOPEN) return true;
+    current = Predicate.hasProperty(current, "cause") ? current.cause : undefined;
+  }
+  return false;
+};
+
 const PreflightProblemCode = Schema.Literals([
   "data-directory-mode",
   "data-directory-owner",

@@ -519,7 +519,7 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
     Effect.catch((error) =>
       undecided(
         "done",
-        `${record.to.version} runs, but the node takes no changes until ${run.dataDir}/${UpdateRecord.DATABASE_COPY} is removed, which failed: ${error.message}. Check the disk, then run \`alloco update resume\``,
+        `${record.to.version} runs, but the node takes no changes until ${run.dataDir}/${UpdateRecord.DATABASE_COPY} is removed, which failed: ${error.message}. ${UpdateRecord.DISK_ADVICE}`,
       ),
     ),
   );
@@ -658,7 +658,7 @@ const proceed = Effect.fn("Updater.proceed")(function* (run: Run, record: Record
             // Whoever read it uses the node by now: rolling back would undo their changes.
             return yield* refuse(
               "done",
-              `${current.to.version} runs, but the disk may lose the record of it: ${error.detail}. Check the disk, then run \`alloco update resume\``,
+              `${current.to.version} runs, but the disk may lose the record of it: ${error.detail}. ${UpdateRecord.DISK_ADVICE}`,
             );
           }
           const rolling = yield* advance(run, {

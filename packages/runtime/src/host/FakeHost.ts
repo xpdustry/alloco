@@ -167,6 +167,8 @@ interface Shape {
   readonly failQuota: (dir: string, errno: string | undefined) => Effect.Effect<void>;
   /** Injects `errno` on writes and directory creations under `root` until cleared with `undefined`. */
   readonly failWrites: (root: string, errno: string | undefined) => Effect.Effect<void>;
+  /** Injects `errno` on `readFile` under `root` until cleared with `undefined`. */
+  readonly failReads: (root: string, errno: string | undefined) => Effect.Effect<void>;
   /**
    * Injects `errno` on `removePath`, `removeTree` and `removeTreeAt` under `root` until cleared with `undefined`;
    * `removeTreeAt` also fails for `root` itself. `ENOTEMPTY` makes it keep an existing tree, as a concurrent writer would.
@@ -244,6 +246,7 @@ const make = Effect.gen(function* () {
   const intercepts = new Map<string, Effect.Effect<void>>();
   const failingQuotas = new Map<string, string>();
   const failingWrites = new Map<string, string>();
+  const failingReads = new Map<string, string>();
   const failingRemovals = new Map<string, string>();
   const writable = (operation: string, root: string, relPath: string) =>
     Effect.suspend(() => {
@@ -697,7 +700,19 @@ const make = Effect.gen(function* () {
       ),
     readFile: (root, relPath, { maxBytes }) =>
       Effect.flatMap(
-        Effect.andThen(intercepted("readFile", joinVirtual(root, relPath)), lookup(root, relPath)),
+        Effect.andThen(
+          intercepted("readFile", joinVirtual(root, relPath)),
+          Effect.suspend(() => {
+            const errno = failingReads.get(root);
+            return errno === undefined
+              ? lookup(root, relPath)
+              : HostFsError.make({
+                  operation: "read",
+                  path: joinVirtual(root, relPath),
+                  detail: errno,
+                });
+          }),
+        ),
         ({ path, found }) => {
           if (Option.isNone(found)) return Effect.succeed(Option.none<FileRead>());
           const entry = found.value;
@@ -927,6 +942,11 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         if (errno === undefined) failingQuotas.delete(dir);
         else failingQuotas.set(dir, errno);
+      }),
+    failReads: (root, errno) =>
+      Effect.sync(() => {
+        if (errno === undefined) failingReads.delete(root);
+        else failingReads.set(root, errno);
       }),
     failWrites: (root, errno) =>
       Effect.sync(() => {
