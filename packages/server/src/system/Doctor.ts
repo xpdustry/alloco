@@ -177,7 +177,9 @@ const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) 
             what: error.message,
             fix: error.isDiskError
               ? UpdateRecord.DISK_ADVICE
-              : `run \`alloco node list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`alloco node start\``,
+              : error.isNewer === true
+                ? "run `alloco update resume` with the alloco it names"
+                : `run \`alloco node list\`: once no alloco-updater runs, move ${dataDir}/update.json aside and run \`alloco node start\``,
           },
         ],
       }),

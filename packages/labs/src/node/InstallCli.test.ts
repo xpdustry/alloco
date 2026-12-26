@@ -1045,7 +1045,7 @@ describe("alloco install", () => {
         yield* fs.writeFileString(updateFile, '{"stage":"done"}');
         const unreadable = yield* w.alloco(["--image", IMAGE]);
         expect(unreadable, 1);
-        assert.include(unreadable.err, "Cannot read the update record");
+        assert.include(unreadable.err, "update.json is unreadable");
         assert.deepStrictEqual(w.control.calls(), []);
         const rolledBack = yield* record("rolled_back");
         yield* fs.writeFileString(updateFile, rolledBack);

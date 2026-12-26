@@ -3,7 +3,7 @@
  * a scripted `/v1/ready` responder that enforces `BootGuard.refusal`. Every handled request is
  * queued so `driver` advances `TestClock` only after the updater is waiting on its next poll.
  */
-import { FileMode } from "@alloco/contract";
+import { FileMode, VERSION } from "@alloco/contract";
 import { silent } from "@alloco/core/observability/Logger.ts";
 import {
   EngineConflict,
@@ -17,7 +17,7 @@ import { ImageId, type SelfContainer } from "@alloco/runtime/engine/SelfObjects.
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as HostLayer from "@alloco/runtime/host/Host.ts";
 import { HostFsError } from "@alloco/runtime/host/HostErrors.ts";
-import { afterAll, assert, beforeAll, describe } from "@effect/vitest";
+import { assert } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -41,16 +41,18 @@ import * as BootGuard from "./BootGuard.ts";
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import { failedLogOf, sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
-import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 import * as UpdaterRun from "./UpdaterRun.ts";
+import type { RunOptions, Target } from "./UpdateSteps.ts";
 
 const OLD_VERSION = "0.0.9";
+/** The node runs the release that updates it. */
+const OWN_LABELS = { "org.opencontainers.image.version": VERSION };
 const OLD_DIGEST = "sha256:old";
 export const OLD_IMAGE = "ghcr.io/xpdustry/alloco@sha256:old";
-export const TARGET: Updater.Target = {
+export const TARGET: Target = {
   image: "ghcr.io/xpdustry/alloco@sha256:new",
-  version: "0.1.0",
+  version: "2026.12.20",
   digest: "sha256:new",
 };
 export const POLL = Duration.seconds(1);
@@ -119,44 +121,11 @@ interface Script {
   dead: boolean;
 }
 
+/** The update as `alloco update` runs it, from the release that the node runs. */
+export const run = (options: Omit<RunOptions, "version"> & Partial<RunOptions>) =>
+  UpdaterRun.run({ version: VERSION, ...options });
+
 /** What `takesChange` leaves in the database. */
-export const RUNNERS = ["Updater.ts", "the machine"] as const;
-type Runner = (typeof RUNNERS)[number];
-let runner: Runner = "Updater.ts";
-
-/**
- * The scenarios of `body`, once run by `Updater.ts` and once by the machine with the same steps:
- * both are held to the same ones. The files of one worker share this module, so the choice goes
- * back when a suite has ended.
- */
-export const both = (
-  name: string,
-  body: (by: Runner) => void,
-  runners: ReadonlyArray<Runner> = RUNNERS,
-) => {
-  describe.each(runners)(`${name}, run by %s`, (by) => {
-    beforeAll(() => {
-      runner = by;
-    });
-    afterAll(() => {
-      runner = "Updater.ts";
-    });
-    body(by);
-  });
-};
-
-/** The scenarios of what `Updater.ts` does not do. */
-export const byTheMachine = (name: string, body: () => void) => both(name, body, ["the machine"]);
-
-/** Where the two differ by design, a scenario says what it expects of each. */
-export const byMachine = () => runner === "the machine";
-
-/** The update as `by` runs it, for a scenario that names who runs it. */
-export const runBy = (by: Runner) => (options: Updater.RunOptions) =>
-  by === "Updater.ts" ? Updater.run(options) : UpdaterRun.run(options);
-
-export const run = (options: Updater.RunOptions) => runBy(runner)(options);
-
 export const USERS_CHANGE = "a change of a user";
 
 interface Shape {
@@ -265,8 +234,16 @@ const make = Effect.fn("TestUpdater.make")(function* (
   yield* fs.writeFileString(`${dataDir}/launch.json`, settings);
   const control = yield* FakeSelfContainers.FakeSelfContainersControl;
   const containers = yield* SelfContainers;
-  control.addImage(OLD_IMAGE, { id: OLD_IMAGE_ID, repoDigests: [OLD_IMAGE] });
-  control.addRemote(OLD_IMAGE, { id: OLD_IMAGE_ID, repoDigests: [OLD_IMAGE] });
+  control.addImage(OLD_IMAGE, {
+    id: OLD_IMAGE_ID,
+    repoDigests: [OLD_IMAGE],
+    labels: OWN_LABELS,
+  });
+  control.addRemote(OLD_IMAGE, {
+    id: OLD_IMAGE_ID,
+    repoDigests: [OLD_IMAGE],
+    labels: OWN_LABELS,
+  });
   control.seed({
     id: OLD_ID,
     name: "alloco",
@@ -278,7 +255,11 @@ const make = Effect.fn("TestUpdater.make")(function* (
     env: { ...env, ALLOCO_IMAGE_DIGEST: OLD_DIGEST },
     logPath: `${logDir}/${OLD_ID}.log`,
   });
-  control.addImage(TARGET.image, { id: IMAGE_ID, repoDigests: [TARGET.image] });
+  control.addImage(TARGET.image, {
+    id: IMAGE_ID,
+    repoDigests: [TARGET.image],
+    labels: { "org.opencontainers.image.version": TARGET.version },
+  });
   control.addImageFile(IMAGE_ID, "/usr/local/bin/alloco", `${root}/shipped`);
   const script: Script = {
     blind: undefined,
@@ -303,9 +284,8 @@ const make = Effect.fn("TestUpdater.make")(function* (
   const changes: Array<number> = [];
   let late: Effect.Effect<void> = Effect.void;
   /** The run ends here, as its process would. */
-  const crashed = (how: string) =>
+  const crashed = (_how: string) =>
     Effect.suspend(() => {
-      if (!byMachine()) return Effect.die(how);
       script.dead = true;
       return Effect.interrupt;
     });
@@ -686,7 +666,7 @@ const pollPending = (fiber: Fiber.Fiber<unknown, unknown>, answered: Answered) =
       const { timestamp, sleeps } = clock.stateUnsafe();
       // The machine's driver starts a clock for every question, which is no poll: a poll is due
       // in a poll's time.
-      const within = byMachine() ? Duration.toMillis(POLL) : Number.POSITIVE_INFINITY;
+      const within = Duration.toMillis(POLL);
       return sleeps.some(
         ([due, latch]) => !answered.pending.has(latch) && due - timestamp <= within,
       );
@@ -740,11 +720,9 @@ export const UPDATE_ID = "upd-test";
 export const PREVIOUS = UpdateRecord.ticketOf(UPDATE_ID, "previous");
 const SETTLE_SECONDS = 3;
 
-export const runOptions = (
-  dataDir: string,
-  change: Partial<Updater.RunOptions> = {},
-): Updater.RunOptions => ({
+export const runOptions = (dataDir: string, change: Partial<RunOptions> = {}): RunOptions => ({
   dataDir,
+  version: VERSION,
   updateId: UPDATE_ID,
   target: TARGET,
   settingsFile: `${dataDir}/launch.json`,
@@ -757,7 +735,7 @@ export const runOptions = (
 });
 
 /** One updater run to its end: its exit, as the updater container would see it go. */
-export const runOnce = Effect.fn("runOnce")(function* (change: Partial<Updater.RunOptions> = {}) {
+export const runOnce = Effect.fn("runOnce")(function* (change: Partial<RunOptions> = {}) {
   const { dataDir } = yield* UpdateWorld;
   return yield* drive(run(runOptions(dataDir, change)));
 });
@@ -776,7 +754,7 @@ export const crashes = Effect.fn("crashes")(function* <A, E, R>(
   run: Effect.Effect<Exit.Exit<A, E>, never, R>,
 ) {
   const exit = yield* run;
-  const how = byMachine() ? "Interrupt" : "Die";
+  const how = "Interrupt";
   assert.isTrue(Exit.isFailure(exit) && exit.cause.reasons.some((reason) => reason._tag === how));
 });
 
@@ -812,6 +790,15 @@ const hostRuns = Effect.fn("hostRuns")(function* (version: string) {
   yield* marked;
   const binary = yield* fs.readFileString(`${binDir}/alloco`);
   assert.strictEqual(binary, version);
+});
+
+/** The release of the host's `alloco`, which has to be whole. */
+export const hostVersion = Effect.gen(function* () {
+  const { dataDir } = yield* UpdateWorld;
+  const fs = yield* FileSystem.FileSystem;
+  const binary = yield* fs.readFileString(`${InstallSettings.binDirOf(dataDir)}/alloco`);
+  assert.include([OLD_VERSION, TARGET.version], binary);
+  return binary === OLD_VERSION ? VERSION : binary;
 });
 
 /** The swap left one node, the new one, running under the node's name and restarted by the engine. */

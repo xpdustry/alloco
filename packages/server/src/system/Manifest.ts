@@ -6,6 +6,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 
+import { compareVersions } from "./ReleaseVersion.ts";
+
 const OptionalImage = Schema.NonEmptyString.pipe(Schema.NullOr, Schema.optional);
 
 const Manifest = Schema.Struct({
@@ -15,6 +17,13 @@ const Manifest = Schema.Struct({
     gateway: OptionalImage,
     builder: OptionalImage,
   }),
+  /**
+   * The oldest alloco whose updater may put this release on a node, and the format of the update
+   * records this release writes. An older one leaves it to the `alloco` of this release.
+   */
+  updater: Schema.Struct({ oldest: Schema.NonEmptyString, format: Schema.Int }).pipe(
+    Schema.optionalKey,
+  ),
 });
 export type Manifest = typeof Manifest.Type;
 
@@ -48,5 +57,9 @@ export const read = Effect.fn("Manifest.read")(function* (file: string) {
     ),
   );
 });
+
+/** Whether the updater of alloco `version` is too old to put the release of `updater` on a node. */
+export const isTooOld = (updater: Manifest["updater"], version: string) =>
+  updater !== undefined && (compareVersions(version, updater.oldest) ?? 0) < 0;
 
 export const imageOf = (image: string | null | undefined) => image ?? undefined;

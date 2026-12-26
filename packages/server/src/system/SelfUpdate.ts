@@ -1,6 +1,6 @@
 /**
  * One-click updates and restarts from Node › System. The node checks its release feed, then starts the offline
- * updater (`alloco update run`, `Updater.ts`) from the new release's image in a sibling container
+ * updater (`alloco update run`, `UpdaterRun.ts`) from the image it runs itself, in a sibling container
  * (`alloco-updater`): the updater stops and replaces this very container, so it never runs in the
  * node process. The sibling mounts what the node mounts, taken from `launch.json`.
  *
@@ -177,6 +177,11 @@ const hostCommandsOf = ({ env }: UpdateRecord.LaunchSettings): Wire.HostCommands
   };
 };
 
+const updateOnHost = ({ env, name }: UpdateRecord.LaunchSettings) => {
+  const dataDir = env["ALLOCO_DATA_DIR"] ?? "";
+  return `${InstallSettings.hostCommandOf(dataDir)} update run --container ${name} --manifest ${dataDir}/${MANIFEST_FILE}`;
+};
+
 type Verb = "update" | "restart";
 
 const unmanaged = (verb: Verb) =>
@@ -299,6 +304,10 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           builderImage: Manifest.imageOf(found.manifest.images.builder) ?? null,
           checkedAt: DateTime.makeUnsafe(found.checkedAt),
           upToDate: Releases.isUpToDate(found, running),
+          hostCommand:
+            typeof settings !== "string" && Manifest.isTooOld(found.manifest.updater, VERSION)
+              ? updateOnHost(settings)
+              : null,
         })),
       ),
       hostCommands: typeof settings === "string" ? null : hostCommandsOf(settings),
@@ -311,9 +320,32 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
 
   const status: Shape["status"] = (principal) => Effect.andThen(readable(principal), statusNow);
 
+  const writeManifest = Effect.fn("SelfUpdate.writeManifest")(function* (
+    dir: string,
+    release: Releases.Release,
+  ) {
+    const text = yield* Effect.orDie(Manifest.encode(release.manifest));
+    yield* host
+      .writeFileAt(dir, MANIFEST_FILE, new TextEncoder().encode(`${text}\n`), {
+        mode: PRIVATE_FILE,
+      })
+      .pipe(
+        Effect.mapError((error) =>
+          UpdaterUnavailable.make({
+            detail: "The release manifest could not be written for the updater.",
+            cause: error,
+          }),
+        ),
+      );
+  });
+
   const check: Shape["check"] = Effect.fn("SelfUpdate.check")(function* (principal) {
     yield* readable(principal);
     const release = yield* Releases.fetchLatest(manifestUrl).pipe(Effect.provideContext(context));
+    // What the command for the host reads.
+    if (dataDir !== undefined && Manifest.isTooOld(release.manifest.updater, VERSION)) {
+      yield* writeManifest(dataDir, release);
+    }
     const checkedAt = yield* Clock.currentTimeMillis;
     yield* Ref.set(checked, Option.some({ ...release, checkedAt }));
     return yield* statusNow;
@@ -410,24 +442,14 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   ) {
     yield* refuseRunning;
     yield* refuseBusy;
-    const image = yield* releaseImage(release);
+    yield* releaseImage(release);
+    // The node's own alloco updates it: no release reads an update record of a later one.
+    const { id: ownImage } = yield* runningImage(settings);
     const updateId = yield* Ids.unprefixed();
-    const spec = updaterSpec(settings, image.id, updateId);
+    const spec = updaterSpec(settings, ownImage, updateId);
     if (typeof spec === "string") return yield* conflict("update_unsupported")(spec);
     yield* dropLeftover;
-    const text = yield* Effect.orDie(Manifest.encode(release.manifest));
-    yield* host
-      .writeFileAt(dir, MANIFEST_FILE, new TextEncoder().encode(`${text}\n`), {
-        mode: PRIVATE_FILE,
-      })
-      .pipe(
-        Effect.mapError((error) =>
-          UpdaterUnavailable.make({
-            detail: "The release manifest could not be written for the updater.",
-            cause: error,
-          }),
-        ),
-      );
+    yield* writeManifest(dir, release);
     const containerId = yield* containers.create(spec).pipe(Effect.mapError(engineDown));
     const started: Wire.SystemUpdateStarted = {
       updateId,
@@ -491,6 +513,11 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
         if (Releases.isUpToDate(release.value, running)) {
           return yield* conflict("update_unavailable")(
             `This node already runs ${VERSION}, the latest release.`,
+          );
+        }
+        if (Manifest.isTooOld(release.value.manifest.updater, VERSION)) {
+          return yield* conflict("update_unavailable")(
+            `Alloco ${VERSION} cannot update itself to ${release.value.manifest.version}. Run on the host:\n\n  ${updateOnHost(settings)}`,
           );
         }
         const { containerId, started } = yield* prepareUpdater(dataDir, settings, release.value);

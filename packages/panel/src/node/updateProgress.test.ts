@@ -2,7 +2,12 @@ import type { System } from "@alloco/contract";
 import { describe, expect, it } from "@effect/vitest";
 
 import { at } from "../account/shared/TestAccount.ts";
-import { type FollowedUpdate, progressOf, UPDATE_WAIT_MS } from "./updateProgress.ts";
+import {
+  type FollowedUpdate,
+  offeredRelease,
+  progressOf,
+  UPDATE_WAIT_MS,
+} from "./updateProgress.ts";
 
 const followed: FollowedUpdate = {
   updateId: "u2",
@@ -64,4 +69,19 @@ describe("following an update", () => {
     expect(probe(status(null), 20_000)).toEqual({ _tag: "Stalled" });
     expect(probe(status("running", { needsRecovery: true }))).toEqual({ _tag: "Interrupted" });
   });
+});
+
+it("offers no button for a release that only the host can install", () => {
+  const available = {
+    version: "1.1.0",
+    allocoImage: "alloco@sha256:1",
+    gatewayImage: null,
+    builderImage: null,
+    checkedAt: at("01"),
+    upToDate: false,
+    hostCommand: null,
+  };
+  expect(offeredRelease(status(null, { available }))).toBe(available);
+  const onHost = { ...available, hostCommand: "alloco update run" };
+  expect(offeredRelease(status(null, { available: onHost }))).toBeNull();
 });

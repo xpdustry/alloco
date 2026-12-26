@@ -1,3 +1,4 @@
+import { VERSION } from "@alloco/contract";
 import * as Logger from "@alloco/core/observability/Logger.ts";
 import * as SelfContainers from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import * as Host from "@alloco/runtime/host/Host.ts";
@@ -8,8 +9,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as Manifest from "../Manifest.ts";
-import * as Updater from "../Updater.ts";
 import * as UpdateRecord from "../UpdateRecord.ts";
+import * as UpdaterRun from "../UpdaterRun.ts";
+import type { Target } from "../UpdateSteps.ts";
 import { OfflineFailed, usage } from "./Failure.ts";
 import { dataDir, node, socket, valued } from "./Flags.ts";
 import { refuseInsideNode } from "./Init.ts";
@@ -104,6 +106,12 @@ const runFlags = {
   ).pipe(Flag.optional),
   deadlineSeconds: deadlineSeconds("60"),
   container: node,
+  fromFormat: Flag.Int("from-format").pipe(
+    Flag.withDescription(
+      "Update a node of an older release that left it to this alloco, which prints this flag",
+    ),
+    Flag.optional,
+  ),
 };
 
 const resumeFlags = {
@@ -148,12 +156,13 @@ const manifestTarget = Effect.fn("UpdateCommand.manifestTarget")(function* (file
   if (builderImage !== undefined && digestOf(builderImage) === undefined) {
     return yield* unpinned("builder", builderImage);
   }
-  const target: Updater.Target = {
+  const target: Target = {
     image,
     version: manifest.version,
     digest,
     gatewayImage,
     builderImage,
+    ...(manifest.updater === undefined ? {} : { updater: manifest.updater }),
   };
   return target;
 });
@@ -227,8 +236,9 @@ const runUpdate = Effect.fn("UpdateCommand.runUpdate")(function* (
       "--restart takes the running image as --target-image, --target-version and --target-digest",
     );
   }
-  const record = yield* Updater.run({
+  const record = yield* UpdaterRun.run({
     dataDir: args.dataDir,
+    version: VERSION,
     updateId: Option.getOrUndefined(args.updateId),
     target: Option.isSome(args.manifest)
       ? yield* manifestTarget(args.manifest.value)
@@ -238,6 +248,8 @@ const runUpdate = Effect.fn("UpdateCommand.runUpdate")(function* (
     settingsFile: Option.getOrElse(args.settingsFile, () => `${args.dataDir}/launch.json`),
     deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
     container: args.container,
+    manifest: Option.getOrUndefined(args.manifest),
+    fromFormat: Option.getOrUndefined(args.fromFormat),
   }).pipe(withDiskAdvice);
   yield* report(json, record);
 });
@@ -256,8 +268,9 @@ const resumeUpdate = Effect.fn("UpdateCommand.resumeUpdate")(function* (
   yield* refuseInsideNode("update resume");
   const isSettled = yield* UpdateRecord.isSettled(args.dataDir, left);
   yield* Console.error(resuming(left, isSettled));
-  const record = yield* Updater.run({
+  const record = yield* UpdaterRun.run({
     dataDir: args.dataDir,
+    version: VERSION,
     settingsFile: `${args.dataDir}/launch.json`,
     deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
     container: left.from.name,

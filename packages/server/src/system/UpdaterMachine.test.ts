@@ -32,8 +32,6 @@ const well: Work = {
   Judging: () => Effect.succeed(isReady),
   Settling: (state) => watch(state.settleSeconds),
   Clearing: () => Effect.succeed({ _tag: "Dropped" } as const),
-  Accepted: () => Effect.succeed({ _tag: "Recorded" } as const),
-  Returned: () => Effect.succeed({ _tag: "Recorded" } as const),
   RollingBack: () => Effect.succeed({ _tag: "Restored" } as const),
   AwaitingPrevious: () => Effect.succeed(started),
   CheckingPrevious: () => Effect.succeed(isReady),
@@ -272,18 +270,6 @@ describe("an update, as the one before the machine behaves", () => {
       assert.strictEqual(blocked._tag, "Paused");
       // The time of the state is 5 seconds, and the call was cut at the limit of its question.
       assert.include("needs" in blocked && blocked.needs, "not started the new version in 1800s");
-    }),
-  );
-
-  it.effect("waits for a host binary that takes longer to put back than a look", () =>
-    Effect.gen(function* () {
-      const slow = Effect.as(Effect.sleep("31 seconds"), isReady);
-      const { run } = yield* update({
-        Starting: () => refused,
-        CheckingPrevious: () => slow,
-      });
-      const ended = yield* run;
-      assert.strictEqual(ended._tag, "RolledBack");
     }),
   );
 

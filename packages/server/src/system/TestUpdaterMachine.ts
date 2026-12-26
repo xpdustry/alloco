@@ -259,8 +259,6 @@ export const world =
                 }),
               ),
             ),
-          Accepted: () => Effect.succeed({ _tag: "Recorded" } as const),
-          Returned: () => Effect.succeed({ _tag: "Recorded" } as const),
           Clearing: () =>
             engine("candidate.keep", Effect.void).pipe(
               Effect.andThen(

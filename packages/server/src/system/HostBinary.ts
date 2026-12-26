@@ -11,13 +11,15 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as InstallSettings from "./InstallSettings.ts";
-import { copyDurably, verifyCopy } from "./UpdateParts.ts";
+import { copyDurably } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 /** Where `docker/alloco.Dockerfile` puts it. */
 const IN_IMAGE = "/usr/local/bin/alloco";
 const NAME = "alloco";
-const COPY = "alloco.before-update";
+/** The `alloco` of a release that has to update the node itself, beside the node's own. */
+export const nameOf = (version: string) => `${NAME}.${version}`;
+const isOfVersion = (name: string) => /^alloco\.\d/u.test(name);
 const EXECUTABLE = FileMode.of({
   owner: { r: true, w: true, x: true },
   group: { r: true, x: true },
@@ -52,31 +54,33 @@ const mark = Effect.fn("HostBinary.mark")(function* (binDir: string) {
 });
 
 /** Replaces the host's binary with the one in `image`. A running one goes on undisturbed. */
-export const place = Effect.fn("HostBinary.place")(function* (binDir: string, image: ImageId) {
+export const place = Effect.fn("HostBinary.place")(function* (
+  binDir: string,
+  image: ImageId,
+  name = NAME,
+) {
   const containers = yield* SelfContainers;
   // First: a crash before the copy leaves the marker beside the node's previous binary, or none.
   yield* mark(binDir);
   yield* containers.withImageFile(image, IN_IMAGE, (source) =>
-    copyDurably(source, binDir, NAME, EXECUTABLE),
+    copyDurably(source, binDir, name, EXECUTABLE),
   );
 });
 
-/** Copies the host's binary for `restore`, and returns the copy's SHA-256. */
-export const keep = Effect.fn("HostBinary.keep")(function* (binDir: string) {
+/** Whether the host has an `alloco` of the node. */
+export const isPlaced = (binDir: string, name = NAME) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(`${binDir}/${name}`));
+
+/** Removes each `alloco` that updated the node itself, or was to. */
+export const dropOthers = Effect.fn("HostBinary.dropOthers")(function* (binDir: string) {
   const fs = yield* FileSystem.FileSystem;
-  const binary = `${binDir}/${NAME}`;
-  if (!(yield* fs.exists(binary))) return Option.none<string>();
-  return yield* Effect.asSome(copyDurably(binary, binDir, COPY));
+  const host = yield* Host;
+  const names = yield* fs.readDirectory(binDir);
+  yield* Effect.forEach(names.filter(isOfVersion), (name) => host.removePath(binDir, name), {
+    concurrency: 1,
+    discard: true,
+  });
 });
-
-export const restore = Effect.fn("HostBinary.restore")(function* (binDir: string, sha256: string) {
-  const copy = `${binDir}/${COPY}`;
-  yield* verifyCopy(copy, sha256);
-  yield* copyDurably(copy, binDir, NAME, EXECUTABLE);
-});
-
-export const drop = (binDir: string) =>
-  Effect.flatMap(Host, (host) => host.removePath(binDir, COPY));
 
 /** The node that `binary` belongs to; none if it is a standalone CLI. */
 export const nodeOf = Effect.fn("HostBinary.nodeOf")(function* (binary: string) {

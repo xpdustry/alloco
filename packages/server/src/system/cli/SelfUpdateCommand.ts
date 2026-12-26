@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import * as Releases from "../Releases.ts";
+import { compareVersions } from "../ReleaseVersion.ts";
 import * as CliRelease from "./CliRelease.ts";
 import { OfflineFailed } from "./Failure.ts";
 import { fields, type JsonSetting, print } from "./Output.ts";
@@ -89,7 +89,7 @@ const selfUpdate = Effect.fn("SelfUpdateCommand.selfUpdate")(function* (
 ) {
   const running = yield* CliRelease.standalone;
   const latest = yield* CliRelease.latestVersion;
-  const order = Releases.compareVersions(latest, VERSION);
+  const order = compareVersions(latest, VERSION);
   if (order === undefined) {
     return yield* failed(`cannot tell whether ${latest} is newer than ${VERSION}`);
   }

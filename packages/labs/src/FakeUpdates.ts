@@ -8,6 +8,7 @@ import type * as Manifest from "@alloco/server/system/Manifest.ts";
 import * as NodeSettings from "@alloco/server/system/NodeSettings.ts";
 import { UPDATER_LABEL, UPDATER_NAME } from "@alloco/server/system/SelfUpdate.ts";
 import * as TestSystem from "@alloco/server/system/TestSystem.ts";
+import * as TestUpdateRecord from "@alloco/server/system/TestUpdateRecord.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -115,7 +116,10 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
         labels: { "org.opencontainers.image.version": RELEASE.version },
       });
       const write = (record: UpdateRecord.UpdateRecord) =>
-        UpdateRecord.write(dataDir, record).pipe(Effect.provideService(Host, host), Effect.orDie);
+        TestUpdateRecord.write(dataDir, record).pipe(
+          Effect.provideService(Host, host),
+          Effect.orDie,
+        );
       control.onStart((container) => {
         const updateId = container.labels[UPDATER_LABEL];
         if (container.name !== UPDATER_NAME || updateId === undefined) return Effect.void;

@@ -1,965 +1,498 @@
 {
   "1": [
     {
-      "updateId": "u1",
-      "kind": "restart",
-      "stage": "running",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": null,
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "HandingOver",
-          "updateId": "u1",
-          "kind": "restart",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "until": 5000
+      "revision": 0,
+      "write": "1.a.0",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 0,
+      "state": {
+        "format": 1,
+        "_tag": "HandingOver",
+        "updateId": "u1",
+        "kind": "restart",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 0,
-        "write": "1.a.0",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 0
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "until": 5000
       }
     },
     {
-      "updateId": "u1",
-      "stage": "running",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Starting",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "until": 5000
+      "revision": 1,
+      "write": "1.a.1",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 1,
+      "state": {
+        "format": 1,
+        "_tag": "Starting",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 1,
-        "write": "1.a.1",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 1
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "until": 5000
       }
     },
     {
-      "updateId": "u1",
-      "stage": "running",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Awaiting",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "until": 5000
+      "revision": 2,
+      "write": "1.a.2",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 2,
+      "state": {
+        "format": 1,
+        "_tag": "Awaiting",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 2,
-        "write": "1.a.2",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 2
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "until": 5000
       }
     },
     {
-      "updateId": "u1",
-      "stage": "running",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Judging",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "until": 5000
+      "revision": 3,
+      "write": "1.a.3",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 3,
+      "state": {
+        "format": 1,
+        "_tag": "Judging",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 3,
-        "write": "1.a.3",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 3
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "until": 5000
       }
     },
     {
-      "updateId": "u1",
-      "stage": "running",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Settling",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "until": 5000,
-          "readyBy": 5
+      "revision": 4,
+      "write": "1.a.4",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 4,
+      "state": {
+        "format": 1,
+        "_tag": "Settling",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 4,
-        "write": "1.a.4",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 4
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "until": 5000,
+        "readyBy": 5
       }
     },
     {
-      "updateId": "u1",
-      "stage": "accepted",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Accepted",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          }
+      "revision": 5,
+      "write": "1.a.5",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 5,
+      "state": {
+        "format": 1,
+        "_tag": "Clearing",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 5,
-        "write": "1.a.5",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 5
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "until": 5000
       }
     },
     {
-      "updateId": "u1",
-      "stage": "done",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Clearing",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "until": 5000
+      "revision": 6,
+      "write": "1.a.6",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 6,
+      "state": {
+        "format": 1,
+        "_tag": "Paused",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 6,
-        "write": "1.a.6",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 6
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "needs": "check the engine",
+        "back": "Clearing"
       }
     },
     {
-      "updateId": "u1",
-      "stage": "done",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Paused",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "needs": "check the engine",
-          "back": "Clearing"
+      "revision": 7,
+      "write": "1.a.7",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 7,
+      "state": {
+        "format": 1,
+        "_tag": "RollingBack",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 7,
-        "write": "1.a.7",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 7
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "failure": "it did not start",
+        "until": 5000
       }
     },
     {
-      "updateId": "u1",
-      "stage": "rolling_back",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": "it did not start",
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "RollingBack",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "failure": "it did not start",
-          "until": 5000
+      "revision": 8,
+      "write": "1.a.8",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 8,
+      "state": {
+        "format": 1,
+        "_tag": "AwaitingPrevious",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 8,
-        "write": "1.a.8",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 8
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": null,
+        "failure": "it did not start",
+        "until": 5000
       }
     },
     {
-      "updateId": "u1",
-      "stage": "awaiting_previous",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": null,
-      "failure": "it did not start",
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "AwaitingPrevious",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": null,
-          "failure": "it did not start",
-          "until": 5000
+      "revision": 9,
+      "write": "1.a.9",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 9,
+      "state": {
+        "format": 1,
+        "_tag": "CheckingPrevious",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 9,
-        "write": "1.a.9",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 9
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "failure": "it did not start",
+        "until": 5000,
+        "seen": "it never answered"
       }
     },
     {
-      "updateId": "u1",
-      "stage": "awaiting_previous",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": "it did not start",
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "CheckingPrevious",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "failure": "it did not start",
-          "until": 5000,
-          "seen": "it never answered"
+      "revision": 10,
+      "write": "1.a.10",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 10,
+      "state": {
+        "format": 1,
+        "_tag": "Stuck",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 10,
-        "write": "1.a.10",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 10
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        },
+        "failure": "it did not start",
+        "needs": "check the disk",
+        "back": "RollingBack"
       }
     },
     {
-      "updateId": "u1",
-      "stage": "awaiting_previous",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss"
-      },
-      "failure": "it did not start",
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Returned",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss"
-          },
-          "failure": "it did not start"
+      "revision": 11,
+      "write": "1.a.11",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 11,
+      "state": {
+        "format": 1,
+        "_tag": "Done",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 11,
-        "write": "1.a.11",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 11
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
+        },
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
+        }
       }
     },
     {
-      "updateId": "u1",
-      "stage": "rolling_back",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": "it did not start",
-      "deadlineSeconds": 5,
-      "startedAt": 0,
+      "release": "0.0.0",
       "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Stuck",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          },
-          "failure": "it did not start",
-          "needs": "check the disk",
-          "back": "RollingBack"
+      "revision": 12,
+      "write": "1.a.12",
+      "holder": 1,
+      "owner": "1.a",
+      "moves": 12,
+      "state": {
+        "format": 1,
+        "_tag": "RolledBack",
+        "updateId": "u1",
+        "from": {
+          "containerId": "old-1",
+          "name": "alloco",
+          "image": "alloco:1",
+          "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digest": null
         },
-        "revision": 12,
-        "write": "1.a.12",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 12
-      }
-    },
-    {
-      "updateId": "u1",
-      "stage": "done",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss",
-        "binary": "bbbb"
-      },
-      "failure": null,
-      "deadlineSeconds": 5,
-      "startedAt": 0,
-      "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "Done",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss",
-            "binary": "bbbb"
-          }
+        "to": {
+          "image": "alloco:2",
+          "version": "2",
+          "digest": "sha256:two"
         },
-        "revision": 13,
-        "write": "1.a.13",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 13
-      }
-    },
-    {
-      "updateId": "u1",
-      "stage": "rolled_back",
-      "from": {
-        "containerId": "old-1",
-        "name": "alloco",
-        "image": "alloco:1",
-        "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "digest": null
-      },
-      "to": {
-        "image": "alloco:2",
-        "version": "2",
-        "digest": "sha256:two"
-      },
-      "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "settingsFile": "/data/launch.json",
-      "backup": {
-        "database": "dddd",
-        "settings": "ssss"
-      },
-      "failure": "it did not start",
-      "deadlineSeconds": 5,
-      "startedAt": 0,
-      "updatedAt": 0,
-      "machine": {
-        "release": "0.0.0",
-        "state": {
-          "format": 1,
-          "_tag": "RolledBack",
-          "updateId": "u1",
-          "from": {
-            "containerId": "old-1",
-            "name": "alloco",
-            "image": "alloco:1",
-            "imageId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "digest": null
-          },
-          "to": {
-            "image": "alloco:2",
-            "version": "2",
-            "digest": "sha256:two"
-          },
-          "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "settingsFile": "/data/launch.json",
-          "deadlineSeconds": 5,
-          "settleSeconds": 2,
-          "copySeconds": 5,
-          "engineSeconds": 5,
-          "startedAt": 0,
-          "backup": {
-            "database": "dddd",
-            "settings": "ssss"
-          },
-          "failure": "it did not start"
+        "imageId": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settingsFile": "/data/launch.json",
+        "deadlineSeconds": 5,
+        "settleSeconds": 2,
+        "copySeconds": 5,
+        "engineSeconds": 5,
+        "startedAt": 0,
+        "backup": {
+          "database": "dddd",
+          "settings": "ssss"
         },
-        "revision": 14,
-        "write": "1.a.14",
-        "holder": 1,
-        "owner": "1.a",
-        "moves": 14
+        "failure": "it did not start"
       }
     }
   ]

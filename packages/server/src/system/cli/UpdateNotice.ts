@@ -16,7 +16,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import * as Releases from "../Releases.ts";
+import { compareVersions } from "../ReleaseVersion.ts";
 import * as CliRelease from "./CliRelease.ts";
 
 const EVERY = Duration.days(1);
@@ -67,7 +67,7 @@ const look = Effect.gen(function* () {
   yield* CliRelease.standalone;
   if (!(yield* claim)) return;
   const latest = yield* CliRelease.latestVersion.pipe(Effect.timeout(PATIENCE));
-  if ((Releases.compareVersions(latest, VERSION) ?? 0) <= 0) return;
+  if ((compareVersions(latest, VERSION) ?? 0) <= 0) return;
   yield* Console.error(
     `\nalloco ${latest} is out (this is ${VERSION}). Update with: alloco self-update`,
   );

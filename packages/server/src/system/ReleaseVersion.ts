@@ -11,3 +11,11 @@ export const parseVersion = (value: string) => {
   if (!Number.isSafeInteger(build)) return undefined;
   return { year: Number(match[1]), month: Number(match[2]), build, dev: match[4] !== undefined };
 };
+
+/** A development build precedes the corresponding release. */
+export const compareVersions = (left: string, right: string): number | undefined => {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  if (a === undefined || b === undefined) return undefined;
+  return a.year - b.year || a.month - b.month || a.build - b.build || Number(b.dev) - Number(a.dev);
+};

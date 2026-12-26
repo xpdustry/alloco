@@ -18,13 +18,18 @@ import * as TestStore from "#store/TestStore.ts";
 import * as TestLifecycle from "#units/TestLifecycle.ts";
 
 import * as Releases from "./Releases.ts";
+import { compareVersions } from "./ReleaseVersion.ts";
 import { MANIFEST_FILE, SelfUpdate, UPDATER_LABEL, UPDATER_NAME } from "./SelfUpdate.ts";
 import * as TestSystem from "./TestSystem.ts";
+import * as TestUpdateRecord from "./TestUpdateRecord.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 const { RELEASE } = TestSystem;
 const RELEASE_ID = ImageId.make(`sha256:${"d".repeat(64)}`);
 const NODE_ID = "node-1";
+const OLD_IMAGE = "ghcr.io/xpdustry/alloco:old";
+const OLD_ID = ImageId.make(`sha256:${"c".repeat(64)}`);
+const OWN_LABELS = { "org.opencontainers.image.version": VERSION };
 const DATA = "/srv/alloco/data";
 
 /** `launch.json` as `install.sh` writes it for `--root /srv/alloco`. */
@@ -79,12 +84,14 @@ const updating = <A, E, R>(
         containers.seed({
           id: NODE_ID,
           name: "alloco",
-          image: "ghcr.io/xpdustry/alloco:old",
+          image: OLD_IMAGE,
+          imageId: OLD_ID,
           running: true,
           restartPolicy: "always",
           labels: {},
           env: {},
         });
+        containers.addImage(OLD_IMAGE, { id: OLD_ID, repoDigests: [], labels: OWN_LABELS });
         containers.addRemote(RELEASE.images.alloco, {
           id: RELEASE_ID,
           repoDigests: [RELEASE.images.alloco],
@@ -160,7 +167,7 @@ describe("Releases", () => {
       ["1.2.3", "2026.1.0", undefined],
     ];
     for (const [left, right, sign] of cases) {
-      const order = Releases.compareVersions(left, right);
+      const order = compareVersions(left, right);
       assert.strictEqual(
         order === undefined ? undefined : Math.sign(order),
         sign,
@@ -232,7 +239,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
       updating(({ admin }) =>
         Effect.gen(function* () {
           const updates = yield* SelfUpdate;
-          yield* UpdateRecord.write(DATA, RECORD("rolled_back"));
+          yield* TestUpdateRecord.write(DATA, RECORD("rolled_back"));
           const rolledBack = yield* updates.status(admin);
           assert.isTrue(rolledBack.supported);
           assert.deepStrictEqual(
@@ -251,7 +258,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           );
           assert.isFalse(rolledBack.inProgress);
           assert.isFalse(rolledBack.needsRecovery);
-          yield* UpdateRecord.write(DATA, RECORD("running"));
+          yield* TestUpdateRecord.write(DATA, RECORD("running"));
           const interrupted = yield* updates.status(admin);
           assert.isFalse(interrupted.inProgress);
           assert.isTrue(interrupted.needsRecovery);
@@ -437,13 +444,14 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         assert.isDefined(updater);
         assert.strictEqual(started.containerId, updater?.id);
         assert.deepInclude(updater, {
-          image: RELEASE_ID,
+          // The updater is the one of the release that the node runs.
+          image: OLD_ID,
           running: true,
           restartPolicy: "no",
           env: { ALLOCO_CONTAINERD_SOCKET: "/run/containerd/containerd.sock" },
           mounts: UPDATER_MOUNTS,
           labels: {
-            "org.opencontainers.image.version": RELEASE.version,
+            ...OWN_LABELS,
             [UPDATER_LABEL]: started.updateId,
           },
           cmd: [
@@ -533,7 +541,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
               Effect.gen(function* () {
                 containers.seed({ ...updater, running: false });
                 const updateId = updater.labels[UPDATER_LABEL] ?? "";
-                if (begins) yield* UpdateRecord.write(DATA, { ...RECORD("running"), updateId });
+                if (begins) yield* TestUpdateRecord.write(DATA, { ...RECORD("running"), updateId });
               }).pipe(
                 Effect.provideService(Host, host),
                 Effect.orDie,
@@ -557,6 +565,26 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         ),
     );
   });
+
+  it.effect("shows the command for the host for a release that does not trust its updater", () =>
+    updating(
+      ({ admin }) =>
+        Effect.gen(function* () {
+          const updates = yield* SelfUpdate;
+          const containers = yield* FakeSelfContainersControl;
+          const host = yield* FakeHostControl;
+          const { available } = yield* updates.check(admin);
+          const command = `/srv/alloco/bin/alloco update run --container alloco --manifest ${DATA}/${MANIFEST_FILE}`;
+          assert.strictEqual(available?.hostCommand, command);
+          const written = yield* host.entry(`${DATA}/${MANIFEST_FILE}`);
+          assert.strictEqual(written?.type, "file");
+          const detail = yield* detailOf(updates.start(admin));
+          assert.include(detail, command);
+          assert.isUndefined(containers.byName(UPDATER_NAME));
+        }),
+      { releases: release({ ...RELEASE, updater: { oldest: RELEASE.version, format: 1 } }) },
+    ),
+  );
 
   it.effect("refuses to start when the confirmed image no longer matches the checked release", () =>
     updating(({ admin }) =>
@@ -584,10 +612,10 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         yield* refusedAs(updates.start(admin), "update_unavailable");
         yield* updates.check(admin);
         for (const stage of ["running", "rolling_back", "awaiting_previous"] as const) {
-          yield* UpdateRecord.write(DATA, RECORD(stage));
+          yield* TestUpdateRecord.write(DATA, RECORD(stage));
           yield* refusedAs(updates.start(admin), "update_in_progress");
         }
-        yield* UpdateRecord.write(DATA, {
+        yield* TestUpdateRecord.write(DATA, {
           ...RECORD("done"),
           backup: { database: "0", settings: "0" },
         });
@@ -596,7 +624,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         yield* refusedAs(updates.start(admin), "update_in_progress");
         yield* refusedAs(updates.restart(admin), "update_in_progress");
         // A rolled-back update keeps its copy, and nothing restores it again.
-        yield* UpdateRecord.write(DATA, RECORD("rolled_back"));
+        yield* TestUpdateRecord.write(DATA, RECORD("rolled_back"));
         yield* updates.start(admin);
         assert.isDefined(containers.byName(UPDATER_NAME));
       }),
@@ -715,7 +743,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
   );
 
   describe("restart", () => {
-    const RUNNING_ID = ImageId.make(`sha256:${"5".repeat(64)}`);
+    const RUNNING_ID = OLD_ID;
     const RUNNING_DIGEST = `sha256:${"6".repeat(64)}`;
 
     /** The image the node container runs, as an install pulled it: by its digest. */
@@ -829,9 +857,9 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           const updates = yield* SelfUpdate;
           const users = yield* Users;
           const authenticator = yield* Authenticator;
-          yield* UpdateRecord.write(DATA, RECORD("running"));
+          yield* TestUpdateRecord.write(DATA, RECORD("running"));
           yield* refusedAs(updates.restart(admin), "update_in_progress");
-          yield* UpdateRecord.write(DATA, RECORD("done"));
+          yield* TestUpdateRecord.write(DATA, RECORD("done"));
           yield* users.create(admin, { username: "eve", password: TestAccess.PASSWORD });
           const { principal: eve } = yield* authenticator.login("eve", TestAccess.PASSWORD);
           yield* refusedAs(updates.restart(eve), "Forbidden");

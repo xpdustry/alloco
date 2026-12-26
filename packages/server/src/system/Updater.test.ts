@@ -39,10 +39,8 @@ import {
   TARGET,
   UPDATE_ID,
   UpdateWorld,
-  both,
-  byMachine,
-  byTheMachine,
 } from "./TestUpdater.ts";
+import * as TestUpdateRecord from "./TestUpdateRecord.ts";
 import { sha256Of, UPDATE_LABEL } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 import * as UpdaterRun from "./UpdaterRun.ts";
@@ -132,7 +130,7 @@ const leapingWallClock = Effect.fn("leapingWallClock")(function* <A, E, R>(
   return yield* Effect.provideService(effect, Clock.Clock, leaping);
 });
 
-both("Updater", () => {
+describe("Updater", () => {
   it.effect("swaps the node, holding the store lock only while it copies", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
@@ -188,7 +186,10 @@ both("Updater", () => {
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
       yield* keepsCopy(runOnce());
-      const next = yield* finishes(runOnce({ updateId: "upd-next" }), "done");
+      const next = yield* finishes(
+        runOnce({ updateId: "upd-next", version: TARGET.version }),
+        "done",
+      );
       assert.strictEqual(next.updateId, "upd-next");
       const isHeld = yield* UpdateRecord.unsettled(node.dataDir);
       assert.isFalse(isHeld);
@@ -253,7 +254,7 @@ both("Updater", () => {
       const record = yield* finishes(runOnce(), "done");
       const unsettled2 = yield* UpdateRecord.unsettled(node.dataDir);
       assert.isFalse(unsettled2);
-      yield* UpdateRecord.write(node.dataDir, { ...record, stage: "running" });
+      yield* TestUpdateRecord.write(node.dataDir, { ...record, stage: "running" });
       const unsettled3 = yield* UpdateRecord.unsettled(node.dataDir);
       assert.isTrue(unsettled3);
       const fs = yield* FileSystem.FileSystem;
@@ -298,7 +299,7 @@ both("Updater", () => {
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(
         record.failure,
-        `check: 0.1.0 failed to start: after ${DEADLINE_SECONDS}s, it does not answer. Read its log: ${node.failedLog(UPDATE_ID)}`,
+        `check: ${TARGET.version} failed to start: after ${DEADLINE_SECONDS}s, it does not answer. Read its log: ${node.failedLog(UPDATE_ID)}`,
       );
       assert.strictEqual(record.backup?.database, original);
       yield* restored(record);
@@ -319,7 +320,7 @@ both("Updater", () => {
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(
         record.failure,
-        `check: 0.1.0 failed to start: the container restarted 2 time(s) during startup. Read its log: ${node.failedLog(UPDATE_ID)}`,
+        `check: ${TARGET.version} failed to start: the container restarted 2 time(s) during startup. Read its log: ${node.failedLog(UPDATE_ID)}`,
       );
       // Well before the deadline: nothing waits on a node that cannot boot.
       assert.isBelow(record.updatedAt - record.startedAt, DEADLINE_SECONDS * 1000);
@@ -477,7 +478,7 @@ both("Updater", () => {
       const node = yield* UpdateWorld;
       node.script.newNode = "other-build";
       const record = yield* finishes(runOnce(), "rolled_back");
-      assert.include(record.failure, "the node answering runs 0.1.0 (sha256:other)");
+      assert.include(record.failure, `the node answering runs ${TARGET.version} (sha256:other)`);
       yield* restored(record);
     }).pipe(Effect.provide(world)),
   );
@@ -506,7 +507,7 @@ both("Updater", () => {
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
       // The machine watches the settle period afresh once the candidate said ready: one look more.
-      node.script.exitsAfter = byMachine() ? 5 : 4;
+      node.script.exitsAfter = 5;
       const record = yield* finishes(runOnce(), "rolled_back");
       assert.include(record.failure ?? "", "exited while it was checked");
     }).pipe(Effect.provide(world)),
@@ -590,7 +591,7 @@ both("Updater", () => {
       Effect.gen(function* () {
         const node = yield* UpdateWorld;
         // The look that would end the settle period. The machine watches it afresh: one look more.
-        const last = (byMachine() ? 2 : 1) + SETTLE;
+        const last = 2 + SETTLE;
         node.script.candidateSays = (answer) => (answer === last ? "unready" : undefined);
         yield* finishes(runOnce({ settleSeconds: SETTLE }), "done");
         const looks = node.looks();
@@ -610,7 +611,7 @@ both("Updater", () => {
         "The previous release is not ready: after 3s, it does not answer. Run `alloco node logs alloco`",
       );
       const left = yield* recordedAt("awaiting_previous");
-      assert.include(left.failure, "check: 0.1.0 failed to start");
+      assert.include(left.failure, `check: ${TARGET.version} failed to start`);
       // Only the previous node, made again, may boot meanwhile.
       assert.isUndefined(BootGuard.refusal(left, PREVIOUS));
       assert.isDefined(BootGuard.refusal(left, UPDATE_ID));
@@ -954,7 +955,7 @@ both("Updater", () => {
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
       const done = yield* finishes(runOnce(), "done");
-      yield* UpdateRecord.write(node.dataDir, {
+      yield* TestUpdateRecord.write(node.dataDir, {
         ...done,
         settingsFile: "/elsewhere/data/launch.json",
       });
@@ -975,16 +976,16 @@ both("Updater", () => {
       const containers = yield* FakeSelfContainersControl;
       const before = containers.calls();
       yield* stops(
-        runOnce({ updateId: "upd-a" }),
+        runOnce({ updateId: "upd-a", version: TARGET.version }),
         "Update ID upd-a is already in use by the running node",
       );
       assert.deepStrictEqual(containers.calls(), before);
       // A rollback's previous node names its update too.
       node.script.newNode = "down";
-      yield* finishes(runOnce({ updateId: "upd-b" }), "rolled_back");
+      yield* finishes(runOnce({ updateId: "upd-b", version: TARGET.version }), "rolled_back");
       yield* fs.remove(`${node.dataDir}/update.json`);
       yield* stops(
-        runOnce({ updateId: "upd-b" }),
+        runOnce({ updateId: "upd-b", version: TARGET.version }),
         "Update ID upd-b is already in use by the running node",
       );
     }).pipe(Effect.provide(world)),
@@ -1078,17 +1079,7 @@ both("Updater", () => {
   );
 });
 
-byTheMachine("What Updater.ts does not do", () => {
-  it.effect.each(["2026.12.14", "2026.12.14-dev", "2025.3.1"])(
-    "does not start release %s, whose node takes changes before the end of the update is confirmed",
-    (version) =>
-      Effect.gen(function* () {
-        const old = { ...TARGET, version };
-        yield* stops(runOnce({ target: old }), "Releases up to 2026.12.14 take changes before");
-        yield* untouched;
-      }).pipe(Effect.provide(world)),
-  );
-
+describe("Updater limits", () => {
   it.effect("rolls nothing back while neither the new version nor the engine answers", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
@@ -1169,13 +1160,13 @@ byTheMachine("What Updater.ts does not do", () => {
               return gone("start");
             }),
           ),
-        // It is away for the next copy of the host's `alloco`, and back for the one after.
-        withImageFile: (image, file, use) =>
+        // It is away for the next look at a container, and back for the one after.
+        inspect: (ref) =>
           Effect.suspend(() => {
-            if (!isAway) return containers.withImageFile(image, file, use);
+            if (!isAway) return containers.inspect(ref);
             isAway = false;
             reads += 1;
-            return gone("read");
+            return gone("inspect");
           }),
       });
       const once = SelfContainers.of({

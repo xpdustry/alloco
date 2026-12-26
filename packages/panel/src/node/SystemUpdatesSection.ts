@@ -361,6 +361,18 @@ export const SystemUpdatesSection = Html.component({
                           title: "Updating from the panel is off",
                           children: [read.unsupportedReason],
                         }),
+                    busy || typeof read.available?.hostCommand !== "string"
+                      ? null
+                      : Callout(h, {
+                          tone: "note",
+                          title: `Update to ${read.available.version} from the host`,
+                          children: hostCommand(
+                            h,
+                            "This version cannot install it from the panel. Run this as root on the host.",
+                            read.available.hostCommand,
+                            "Update command",
+                          ),
+                        }),
                     followed !== null &&
                     (!isEnded(progress) || read.record?.updateId === followed.updateId)
                       ? Followed(

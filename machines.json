@@ -52,13 +52,6 @@
           ]
         },
         {
-          "name": "recorded",
-          "answers": [
-            "Recorded",
-            "Unknown"
-          ]
-        },
-        {
           "name": "dropCopies",
           "answers": [
             "Dropped",
@@ -88,7 +81,6 @@
             "Ready",
             "NotReady",
             "Gone",
-            "Refused",
             "Unknown"
           ]
         }
@@ -140,7 +132,7 @@
           "asks": "startCandidate",
           "waits": null,
           "until": "until",
-          "shape": "63885ef4537e",
+          "shape": "d662f7557a10",
           "holds": [
             "copied"
           ]
@@ -167,7 +159,7 @@
           "asks": "candidate",
           "waits": null,
           "until": "until",
-          "shape": "49f5b5ed7ccd",
+          "shape": "1dc2ee40c8e5",
           "holds": [
             "copied"
           ]
@@ -194,7 +186,7 @@
           "asks": "candidate",
           "waits": null,
           "until": "until",
-          "shape": "0e3952e7b261",
+          "shape": "61690aad4f02",
           "holds": [
             "copied"
           ]
@@ -222,41 +214,14 @@
           "asks": "stayedReady",
           "waits": null,
           "until": "until",
-          "shape": "edbc67e12745",
+          "shape": "119f7b4a9b2e",
           "holds": [
             "copied"
           ]
         },
         {
-          "name": "Accepted",
-          "about": "The new version stayed ready, and nothing rolls it back. A release before this one removes the copies as soon as it reads `done`: that comes once this is on disk.",
-          "data": [
-            "updateId",
-            "kind",
-            "from",
-            "to",
-            "imageId",
-            "settingsFile",
-            "deadlineSeconds",
-            "settleSeconds",
-            "copySeconds",
-            "engineSeconds",
-            "startedAt",
-            "backup"
-          ],
-          "kind": "asks",
-          "asks": "recorded",
-          "waits": null,
-          "until": null,
-          "shape": "b8d0bf77a1f0",
-          "holds": [
-            "copied",
-            "accepted"
-          ]
-        },
-        {
           "name": "Clearing",
-          "about": "The new version stayed ready. Nothing rolls the store back any more, and it takes no changes while the copies exist.",
+          "about": "The new version stayed ready, and nothing rolls it back. The host gets its `alloco`, then the copies go: it takes no changes while they exist.",
           "data": [
             "updateId",
             "kind",
@@ -276,7 +241,7 @@
           "asks": "dropCopies",
           "waits": null,
           "until": "until",
-          "shape": "d7bb8c8565b9",
+          "shape": "390957f78333",
           "holds": [
             "copied",
             "accepted"
@@ -305,7 +270,7 @@
           "asks": null,
           "waits": "a person does what `needs` says, then runs `alloco update resume`",
           "until": null,
-          "shape": "7849c850f3cf",
+          "shape": "099679d7e96b",
           "holds": [
             "copied"
           ]
@@ -333,7 +298,7 @@
           "asks": "restoreStore",
           "waits": null,
           "until": "until",
-          "shape": "ff35e26f44ae",
+          "shape": "35cafe3474d5",
           "holds": [
             "rollingBack"
           ]
@@ -361,7 +326,7 @@
           "asks": "startPrevious",
           "waits": null,
           "until": "until",
-          "shape": "5c825f9b8601",
+          "shape": "b1ca36351370",
           "holds": [
             "rollingBack",
             "restored"
@@ -391,35 +356,7 @@
           "asks": "previous",
           "waits": null,
           "until": "until",
-          "shape": "18306755da13",
-          "holds": [
-            "rollingBack",
-            "restored"
-          ]
-        },
-        {
-          "name": "Returned",
-          "about": "The previous version is ready, and the host's `alloco` is back. Its copy is not needed again: a release before this one removes it as soon as it reads `rolled_back`.",
-          "data": [
-            "updateId",
-            "kind",
-            "from",
-            "to",
-            "imageId",
-            "settingsFile",
-            "deadlineSeconds",
-            "settleSeconds",
-            "copySeconds",
-            "engineSeconds",
-            "startedAt",
-            "backup",
-            "failure"
-          ],
-          "kind": "asks",
-          "asks": "recorded",
-          "waits": null,
-          "until": null,
-          "shape": "94f5fee3cde8",
+          "shape": "cfbf7c1d2f84",
           "holds": [
             "rollingBack",
             "restored"
@@ -449,7 +386,7 @@
           "asks": null,
           "waits": "a person does what `needs` says, then runs `alloco update resume`",
           "until": null,
-          "shape": "87f8ad0434ff",
+          "shape": "2966116560d1",
           "holds": [
             "rollingBack"
           ]
@@ -475,7 +412,7 @@
           "asks": null,
           "waits": null,
           "until": null,
-          "shape": "b97eafe796e7",
+          "shape": "2315e6199243",
           "holds": [
             "copied",
             "accepted"
@@ -503,7 +440,7 @@
           "asks": null,
           "waits": null,
           "until": null,
-          "shape": "6b017781c036",
+          "shape": "f0b642063010",
           "holds": [
             "rollingBack",
             "restored"
@@ -733,7 +670,7 @@
           "event": "stayedReady.Stayed",
           "if": null,
           "kind": "move",
-          "to": "Accepted",
+          "to": "Clearing",
           "reason": null
         },
         {
@@ -789,33 +726,6 @@
           "kind": "move",
           "to": "Paused",
           "reason": null
-        },
-        {
-          "id": "Accepted/Resume/0",
-          "from": "Accepted",
-          "event": "Resume",
-          "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "Nothing is left to wait for."
-        },
-        {
-          "id": "Accepted/recorded.Recorded/0",
-          "from": "Accepted",
-          "event": "recorded.Recorded",
-          "if": null,
-          "kind": "move",
-          "to": "Clearing",
-          "reason": null
-        },
-        {
-          "id": "Accepted/recorded.Unknown/0",
-          "from": "Accepted",
-          "event": "recorded.Unknown",
-          "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "It is asked again."
         },
         {
           "id": "Clearing/Resume/0",
@@ -1003,7 +913,7 @@
           "event": "previous.Ready",
           "if": null,
           "kind": "move",
-          "to": "Returned",
+          "to": "RolledBack",
           "reason": null
         },
         {
@@ -1034,15 +944,6 @@
           "reason": null
         },
         {
-          "id": "CheckingPrevious/previous.Refused/0",
-          "from": "CheckingPrevious",
-          "event": "previous.Refused",
-          "if": null,
-          "kind": "move",
-          "to": "Stuck",
-          "reason": null
-        },
-        {
           "id": "CheckingPrevious/previous.Unknown/0",
           "from": "CheckingPrevious",
           "event": "previous.Unknown",
@@ -1059,33 +960,6 @@
           "kind": "move",
           "to": "Stuck",
           "reason": null
-        },
-        {
-          "id": "Returned/Resume/0",
-          "from": "Returned",
-          "event": "Resume",
-          "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "Nothing is left to wait for."
-        },
-        {
-          "id": "Returned/recorded.Recorded/0",
-          "from": "Returned",
-          "event": "recorded.Recorded",
-          "if": null,
-          "kind": "move",
-          "to": "RolledBack",
-          "reason": null
-        },
-        {
-          "id": "Returned/recorded.Unknown/0",
-          "from": "Returned",
-          "event": "recorded.Unknown",
-          "if": null,
-          "kind": "stay",
-          "to": null,
-          "reason": "It is asked again."
         },
         {
           "id": "Stuck/Resume/0",

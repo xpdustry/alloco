@@ -82,7 +82,11 @@ export const isUnderWay = (progress: UpdateProgress | null) =>
 
 export const offeredRelease = (status: UpdateStatus) => {
   const { supported, inProgress, needsRecovery, available } = status;
-  return supported && !inProgress && !needsRecovery && available?.upToDate === false
+  return supported &&
+    !inProgress &&
+    !needsRecovery &&
+    available?.upToDate === false &&
+    available.hostCommand === null
     ? available
     : null;
 };

@@ -439,6 +439,10 @@ export const SystemRelease = Schema.Struct({
   builderImage: Schema.NullOr(Schema.String),
   checkedAt: Schema.DateTimeUtcFromString,
   upToDate: Schema.Boolean,
+  hostCommand: Schema.NullOr(Schema.String).annotate({
+    description:
+      "Command that updates the node from its host, when this release does not trust the updater of the running one. Null when the node updates itself.",
+  }),
 }).annotate({
   identifier: "SystemRelease",
   description:

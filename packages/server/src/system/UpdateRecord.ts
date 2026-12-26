@@ -2,19 +2,19 @@
  * Persists `update.json` outside SQLite so boot can read it before opening the store.
  * Writes atomically via temp file, fsync, rename, and directory fsync.
  */
-import { FileMode } from "@alloco/contract";
-import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
-import { BindMount, ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
+import * as Machine from "@alloco/core/machines/Machine.ts";
+import { BindMount } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as UpdaterMachine from "./UpdaterMachine.ts";
+
 const FILE = "update.json";
 export const DATABASE_COPY = "update.alloco.db";
 export const SETTINGS_COPY = "update.settings.json";
 
-const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const MAX_BYTES = 1024 * 1024;
 
 export const LaunchSettings = Schema.Struct({
@@ -45,47 +45,12 @@ export const Stage = Schema.Literals([
 ]);
 export type Stage = typeof Stage.Type;
 
-/**
- * The stage as `update.json` has it. `accepted` is `running` to everyone who reads the record here.
- * v2026.12.14 cannot read it and stops: it would roll a version back whose changes were taken.
- */
-export const StageOnDisk = Schema.Literals([...Stage.literals, "accepted"]);
-export const stageOnDisk = (stage: typeof StageOnDisk.Type): Stage =>
-  stage === "accepted" ? "running" : stage;
-
+/** An update as everyone but the updater sees it, and as releases before the machine stored it. */
 export const UpdateRecord = Schema.Struct({
-  updateId: Schema.NonEmptyString,
-  /** `restart` recreates the node with the image it ran, so settings that apply on restart do. */
-  kind: Schema.Literals(["update", "restart"]).pipe(Schema.optionalKey),
+  ...UpdaterMachine.about,
   stage: Stage,
-  from: Schema.Struct({
-    containerId: ContainerId,
-    name: Schema.String,
-    image: Schema.String,
-    imageId: ImageId,
-    digest: Schema.NullOr(Schema.String),
-  }),
-  to: Schema.Struct({
-    image: Schema.NonEmptyString,
-    version: Schema.NonEmptyString,
-    digest: Schema.NonEmptyString,
-    /** The release's gateway and builder images, set in the candidate's `launch.json`. */
-    gatewayImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
-    builderImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
-  }),
-  imageId: ImageId,
-  settingsFile: Schema.NonEmptyString,
-  /**
-   * SHA-256 digests of the pre-update copies, which rollback verifies before restoring. `binary` is
-   * the host's `alloco`, absent when the update does not replace it.
-   */
-  backup: Schema.NullOr(
-    Schema.Struct({
-      database: Schema.String,
-      settings: Schema.String,
-      binary: Schema.String.pipe(Schema.optionalKey),
-    }),
-  ),
+  /** SHA-256 digests of the copies from before the update. */
+  backup: Schema.NullOr(Schema.Struct({ database: Schema.String, settings: Schema.String })),
   failure: Schema.NullOr(Schema.String),
   /** Seconds a node has to answer ready, when the run that started the update set it. */
   deadlineSeconds: Schema.Int.pipe(Schema.optionalKey),
@@ -96,25 +61,6 @@ export type UpdateRecord = typeof UpdateRecord.Type;
 
 export const isFinal = (stage: Stage) => stage === "done" || stage === "rolled_back";
 
-/** Whether `target` is what `record` puts on the node: the same release, in the same way. */
-export const sameTarget = (
-  record: Pick<UpdateRecord, "kind" | "to">,
-  target: {
-    readonly image: string;
-    readonly version: string;
-    readonly digest: string;
-    readonly gatewayImage?: string | undefined;
-    readonly builderImage?: string | undefined;
-    readonly restart?: boolean | undefined;
-  },
-) =>
-  (record.kind === "restart") === (target.restart === true) &&
-  record.to.image === target.image &&
-  record.to.version === target.version &&
-  record.to.digest === target.digest &&
-  record.to.gatewayImage === target.gatewayImage &&
-  record.to.builderImage === target.builderImage;
-
 export type Role = "candidate" | "previous";
 
 /**
@@ -124,21 +70,76 @@ export type Role = "candidate" | "previous";
 export const ticketOf = (updateId: string, role: Role) =>
   role === "candidate" ? updateId : `${updateId}.previous`;
 
-const RecordJson = Schema.fromJsonString(UpdateRecord);
-const RecordOnDisk = Schema.fromJsonString(
-  Schema.Struct({ ...UpdateRecord.fields, stage: StageOnDisk }),
+/** The machine's record as `update.json` keeps it. Every release can read `release`: who wrote it. */
+export const Stored = Schema.Struct({
+  release: Schema.String,
+  updatedAt: Schema.Int,
+  revision: Schema.Int,
+  write: Schema.NonEmptyString,
+  holder: Schema.Int,
+  owner: Schema.String,
+  moves: Schema.Int,
+  state: Schema.Unknown,
+});
+const Json = Schema.fromJsonString(
+  Schema.Struct({
+    release: Schema.String.pipe(Schema.optionalKey),
+    state: Schema.Unknown.pipe(Schema.optionalKey),
+  }),
 );
-const decodeOnDisk = Schema.decodeEffect(RecordOnDisk);
-const decodeRecord = (text: string) =>
-  Effect.map(decodeOnDisk(text), (record): UpdateRecord => ({
-    ...record,
-    stage: stageOnDisk(record.stage),
-  }));
-const encodeRecord = Schema.encodeEffect(RecordJson);
+const decodeHead = Schema.decodeUnknownEffect(Json);
+const decodeStored = Schema.decodeUnknownEffect(Schema.fromJsonString(Stored));
+const decodeBefore = Schema.decodeUnknownEffect(Schema.fromJsonString(UpdateRecord));
 
-/** Once a filesystem has seen a disk error, only mounting it again brings it back. */
-export const DISK_ADVICE =
-  "Check the data disk and reboot the host. Then run `alloco update resume`.";
+/**
+ * `text` as the record it is: of the machine, or of the release before it, whose updater put the
+ * first release with the machine on the node. That one can go in the release after.
+ */
+export const decode = Effect.fnUntraced(function* (text: string) {
+  const { release: by, state } = yield* decodeHead(text);
+  if (state === undefined) {
+    return { _tag: "Before", record: yield* decodeBefore(text) } as const;
+  }
+  // First: a later release may keep the rest of the file in another shape too.
+  const decoded = yield* Effect.mapError(Machine.decode(UpdaterMachine.Updater, state), (error) =>
+    error._tag === "MachineOtherFormat" && by !== undefined
+      ? NewerRecord.make({ release: by })
+      : error,
+  );
+  const { release, updatedAt, ...stored } = yield* decodeStored(text);
+  return { _tag: "Machine", release, updatedAt, stored, state: decoded } as const;
+});
+
+/** An update as it is shown, from the state of its machine. */
+const shown = (state: Machine.State<typeof UpdaterMachine.Updater>, updatedAt: number) => {
+  const { updateId, from, to, imageId, settingsFile, deadlineSeconds, startedAt } = state;
+  const record: UpdateRecord = {
+    updateId,
+    ...(state.kind === undefined ? {} : { kind: state.kind }),
+    stage: UpdaterMachine.stageOf(state),
+    from,
+    to,
+    imageId,
+    settingsFile,
+    backup: "backup" in state ? state.backup : null,
+    failure: "failure" in state ? state.failure : null,
+    deadlineSeconds,
+    startedAt,
+    updatedAt,
+  };
+  return record;
+};
+
+export const { DISK_ADVICE } = UpdaterMachine;
+
+/** The machine's record has a format of a later release. */
+class NewerRecord extends Schema.TaggedError<NewerRecord>()("NewerRecord", {
+  release: Schema.String,
+}) {
+  override get message() {
+    return `This update belongs to alloco ${this.release}. This alloco is older and cannot read its record, so nothing changed. Use alloco ${this.release} on the host.\n\n  alloco update resume`;
+  }
+}
 
 class UpdateRecordUnreadable extends Schema.TaggedError<UpdateRecordUnreadable>()(
   "UpdateRecordUnreadable",
@@ -147,9 +148,12 @@ class UpdateRecordUnreadable extends Schema.TaggedError<UpdateRecordUnreadable>(
     detail: Schema.String,
     /** The disk did not give the file, which may be whole. */
     isDiskError: Schema.Boolean,
+    /** A later release wrote the file, which is whole. `detail` says what to do. */
+    isNewer: Schema.Boolean.pipe(Schema.optionalKey),
   },
 ) {
   override get message() {
+    if (this.isNewer === true) return this.detail;
     if (this.isDiskError) return `${this.path} cannot be read (${this.detail}). ${DISK_ADVICE}`;
     return `${this.path} is unreadable (${this.detail}); repair or remove it by hand before going on.`;
   }
@@ -171,10 +175,19 @@ export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
     );
   if (Option.isNone(found)) return Option.none<UpdateRecord>();
   const text = new TextDecoder().decode(found.value.content);
-  const record = yield* decodeRecord(text).pipe(
-    Effect.mapError((error) => unreadable(error.message)),
+  const file = yield* decode(text).pipe(
+    Effect.mapError((error) =>
+      error._tag === "NewerRecord"
+        ? UpdateRecordUnreadable.make({
+            path: `${dataDir}/${FILE}`,
+            detail: error.message,
+            isDiskError: false,
+            isNewer: true,
+          })
+        : unreadable(error.message),
+    ),
   );
-  return Option.some(record);
+  return Option.some(file._tag === "Before" ? file.record : shown(file.state, file.updatedAt));
 });
 
 /**
@@ -212,14 +225,3 @@ export const unsettled = (dataDir: string) =>
         Effect.as(Effect.logWarning("update record unreadable", error.message), true),
     }),
   );
-
-export const write = Effect.fn("UpdateRecord.write")(function* (
-  dataDir: string,
-  record: UpdateRecord,
-) {
-  const host = yield* Host;
-  const text = yield* Effect.orDie(encodeRecord(record));
-  yield* host.writeFileAt(dataDir, FILE, new TextEncoder().encode(`${text}\n`), {
-    mode: PRIVATE_FILE,
-  });
-});

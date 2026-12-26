@@ -272,9 +272,12 @@ jobs:
         run: |
           builder_digest=$(docker buildx imagetools inspect "$BUILDER_IMAGE" --format '{{json .Manifest}}' | jq -r .digest)
           [[ $builder_digest == sha256:* ]]
-          jq -n --arg version "$VERSION" --arg alloco "$ALLOCO" --arg gateway "$GATEWAY" \
+          [[ -z $PREVIOUS_TAG ]] || git fetch --quiet --depth 1 origin "refs/tags/$PREVIOUS_TAG:refs/tags/$PREVIOUS_TAG"
+          updater=$(node .github/scripts/updater-manifest.mjs)
+          jq -n --argjson updater "$updater" --arg version "$VERSION" --arg alloco "$ALLOCO" --arg gateway "$GATEWAY" \
             --arg builder "${BUILDER_IMAGE%:*}@$builder_digest" \
-            '{version: $version, images: {alloco: $alloco, gateway: $gateway, builder: $builder}}' \
+            '{version: $version, images: {alloco: $alloco, gateway: $gateway, builder: $builder}}
+              + if $updater then {updater: $updater} else {} end' \
             > manifest.json
           cat manifest.json
 

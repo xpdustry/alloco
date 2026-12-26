@@ -12,16 +12,13 @@ import {
   failedLogOf,
   nodeSpec,
   probeReady,
-  sha256Of,
   UPDATE_LABEL,
 } from "@alloco/server/system/UpdateParts.ts";
 import * as UpdateRecord from "@alloco/server/system/UpdateRecord.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -70,7 +67,7 @@ const buildNode = Effect.fn("buildNode")(function* (minor: number) {
     version: versionOf(minor),
   });
   const shipped = yield* Lab.imageId(tag);
-  if (minor < 3) return yield* decodeImageId(shipped);
+  if (minor < 3 || minor > 5) return yield* decodeImageId(shipped);
   const serve = "ALLOCO_CONTAINERD_SOCKET=/nowhere/containerd.sock exec alloco serve";
   const entry =
     minor === 3
@@ -201,41 +198,6 @@ const collected = Effect.fn("collected")(function* (logDir: string) {
   return { texts: Effect.as(read, texts) };
 });
 
-/**
- * The last release that knows nothing of the machine. Its `alloco` may be the one on the host
- * when an update of the machine is cut short, and reads the record by its stage.
- */
-const BEFORE = {
-  version: "2026.12.14",
-  sha256: {
-    x64: "766488375782585084e282e3cf33434a714c1ed36356d80ecd2c7f5526ab1ea9",
-    arm64: "422e599f837c13a74b51db62b60b77bf53d3e2a6515aaf21067e2ca12f9a1e88",
-  },
-} as const;
-
-const Recorded = Schema.Struct({
-  machine: Schema.Struct({ state: Schema.Struct({ _tag: Schema.String }) }),
-});
-const decodeRecorded = Schema.decodeUnknownEffect(Schema.fromJsonString(Recorded));
-
-/** The `alloco` of that release, kept in the lab's directory from one run to the next. */
-const releasedBefore = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const { dir } = yield* Lab.settings;
-  const machine = yield* Lab.host("uname", ["-m"]);
-  const arch = machine === "aarch64" ? "arm64" : "x64";
-  const binary = `${dir}/alloco-${BEFORE.version}-${arch}`;
-  const isKept = (yield* fs.exists(binary)) && (yield* sha256Of(binary)) === BEFORE.sha256[arch];
-  if (!isKept) {
-    const url = `https://github.com/xpdustry/alloco/releases/download/v${BEFORE.version}/alloco-linux-${arch}`;
-    yield* Lab.host("curl", ["-fsSL", "--retry", "3", "-o", binary, url]);
-    yield* fs.chmod(binary, 0o755);
-  }
-  const sum = yield* sha256Of(binary);
-  assert.strictEqual(sum, BEFORE.sha256[arch]);
-  return binary;
-});
-
 layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (it) => {
   it.effect("drives alloco's own containers through the engine API", () =>
     Effect.gen(function* () {
@@ -328,119 +290,121 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
     }),
   );
 
-  it.effect.each(TestUpdater.RUNNERS)(
-    "updates to done and rolls a broken build back, run by %s",
-    (by) =>
-      Effect.gen(function* () {
-        const run = TestUpdater.runBy(by);
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const containers = yield* SelfContainers.SelfContainers;
-        const worker = yield* Lab.workerImage;
-        const [v1, v2, v3] = yield* Effect.all([buildNode(1), buildNode(2), buildNode(3)], {
-          concurrency: "unbounded",
-        });
-        const { launch, data, settingsFile, layout } = yield* launchOf(NAME, PORT, "updater");
-        yield* HostBinary.place(layout.binDir, v1);
-        yield* hostRuns(layout.binary, versionOf(1));
-        const { texts: logs } = yield* collected(launch.logDir);
+  it.effect("updates to done and rolls a broken build back", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const containers = yield* SelfContainers.SelfContainers;
+      const worker = yield* Lab.workerImage;
+      const [v1, v2, v3] = yield* Effect.all([buildNode(1), buildNode(2), buildNode(3)], {
+        concurrency: "unbounded",
+      });
+      const { launch, data, settingsFile, layout } = yield* launchOf(NAME, PORT, "updater");
+      yield* HostBinary.place(layout.binDir, v1);
+      yield* hostRuns(layout.binary, versionOf(1));
+      const { texts: logs } = yield* collected(launch.logDir);
 
-        // v1, started by hand: no digest of its own, as a node from before any update.
-        const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
-        yield* containers.start(first);
-        const v1Report = yield* answering(versionOf(1));
-        assert.strictEqual(v1Report.buildId, versionOf(1));
+      // v1, started by hand: no digest of its own, as a node from before any update.
+      const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
+      yield* containers.start(first);
+      const v1Report = yield* answering(versionOf(1));
+      assert.strictEqual(v1Report.buildId, versionOf(1));
 
-        const done = yield* run({
-          dataDir: data,
-          updateId: "lab-v1-v2",
-          // Only the builder: a gateway image would make these nodes bind 80 and 443.
-          target: { image: v2, version: versionOf(2), digest: v2, builderImage: worker },
-          settingsFile,
-          deadlineSeconds: 60,
-          settleSeconds: SETTLE_SECONDS,
-          container: NAME,
-        });
-        assert.strictEqual(done.stage, "done");
-        yield* hostRuns(layout.binary, versionOf(2));
-        const released = yield* fs.readFileString(settingsFile);
-        assert.include(released, `"ALLOCO_BUILDER_IMAGE":"${worker}"`);
-        const v2Report = yield* answering(versionOf(2));
-        assert.strictEqual(v2Report.buildId, v2);
-        const swapped = yield* nodeNamed(NAME);
-        assert.strictEqual(swapped.imageId, v2);
-        assert.strictEqual(swapped.restartPolicy, "always");
-        assert.strictEqual(swapped.env["ALLOCO_UPDATE_ID"], "lab-v1-v2");
-        const old = yield* named(first);
-        assert.isTrue(Option.isNone(old), "the old container is gone");
+      const done = yield* TestUpdater.run({
+        version: versionOf(1),
+        dataDir: data,
+        updateId: "lab-v1-v2",
+        // Only the builder: a gateway image would make these nodes bind 80 and 443.
+        target: { image: v2, version: versionOf(2), digest: v2, builderImage: worker },
+        settingsFile,
+        deadlineSeconds: 60,
+        settleSeconds: SETTLE_SECONDS,
+        container: NAME,
+      });
+      assert.strictEqual(done.stage, "done");
+      yield* hostRuns(layout.binary, versionOf(2));
+      const released = yield* fs.readFileString(settingsFile);
+      assert.include(released, `"ALLOCO_BUILDER_IMAGE":"${worker}"`);
+      const v2Report = yield* answering(versionOf(2));
+      assert.strictEqual(v2Report.buildId, v2);
+      const swapped = yield* nodeNamed(NAME);
+      assert.strictEqual(swapped.imageId, v2);
+      assert.strictEqual(swapped.restartPolicy, "always");
+      assert.strictEqual(swapped.env["ALLOCO_UPDATE_ID"], "lab-v1-v2");
+      const old = yield* named(first);
+      assert.isTrue(Option.isNone(old), "the old container is gone");
 
-        // With the update done, the boot guard lets the new node boot again.
-        yield* containers.stop(swapped.id, { timeoutSeconds: 10 });
-        yield* containers.start(swapped.id);
-        yield* answering(versionOf(2));
+      // With the update done, the boot guard lets the new node boot again.
+      yield* containers.stop(swapped.id, { timeoutSeconds: 10 });
+      yield* containers.start(swapped.id);
+      yield* answering(versionOf(2));
 
-        const rolledBack = yield* run({
-          dataDir: data,
-          updateId: "lab-v2-v3",
-          target: { image: v3, version: versionOf(3), digest: v3, builderImage: v1 },
-          settingsFile,
-          deadlineSeconds: 10,
-          container: NAME,
-        });
-        // v3 ran its migration and exited: only then did it reach the store.
-        assert.strictEqual(rolledBack.stage, "rolled_back", rolledBack.failure ?? "");
-        assert.include(rolledBack.failure, `${versionOf(3)} failed to start`);
-        // It exited, so the check failed at once, and only its log stays.
-        assert.include(rolledBack.failure, "during startup");
-        const failedLog = failedLogOf(launch, "lab-v2-v3");
-        assert.include(rolledBack.failure, failedLog);
-        const isKept = yield* fs.exists(failedLog);
-        assert.isTrue(isKept);
-        // The rollback put back the launch settings v2 ran with, its builder image too.
-        const putBack = yield* fs.readFileString(settingsFile);
-        assert.strictEqual(putBack, released);
-        yield* answering(versionOf(2));
-        yield* hostRuns(layout.binary, versionOf(2));
-        // The previous version runs in a container made again, never the one the update stopped.
-        const restored = yield* nodeNamed(NAME);
-        assert.strictEqual(restored.imageId, v2);
-        assert.notStrictEqual(restored.id, swapped.id);
-        assert.strictEqual(restored.labels[UPDATE_LABEL], "lab-v2-v3.previous");
-        assert.strictEqual(restored.restartPolicy, "always");
-        yield* containers.stop(restored.id, { timeoutSeconds: 10 });
-        const database = path.join(data, "alloco.db");
-        const store = new BunSqlite.Database(database, { readonly: true });
-        const marker = store
-          .prepare<Record<string, unknown>, []>(
-            "SELECT name FROM sqlite_master WHERE name = 'lab_v3_marker'",
-          )
-          .all();
-        store.close();
-        assert.deepStrictEqual(marker, [], "the rollback restored the store from before v3");
+      const rolledBack = yield* TestUpdater.run({
+        version: versionOf(2),
+        dataDir: data,
+        updateId: "lab-v2-v3",
+        target: { image: v3, version: versionOf(3), digest: v3, builderImage: v1 },
+        settingsFile,
+        deadlineSeconds: 10,
+        container: NAME,
+      });
+      // v3 ran its migration and exited: only then did it reach the store.
+      assert.strictEqual(rolledBack.stage, "rolled_back", rolledBack.failure ?? "");
+      assert.include(rolledBack.failure, `${versionOf(3)} failed to start`);
+      // It exited, so the check failed at once, and only its log stays.
+      assert.include(rolledBack.failure, "during startup");
+      const failedLog = failedLogOf(launch, "lab-v2-v3");
+      assert.include(rolledBack.failure, failedLog);
+      const isKept = yield* fs.exists(failedLog);
+      assert.isTrue(isKept);
+      // The rollback put back the launch settings v2 ran with, its builder image too.
+      const putBack = yield* fs.readFileString(settingsFile);
+      assert.strictEqual(putBack, released);
+      yield* answering(versionOf(2));
+      yield* hostRuns(layout.binary, versionOf(2));
+      // The previous version runs in a container made again, never the one the update stopped.
+      const restored = yield* nodeNamed(NAME);
+      assert.strictEqual(restored.imageId, v2);
+      assert.notStrictEqual(restored.id, swapped.id);
+      assert.strictEqual(restored.labels[UPDATE_LABEL], "lab-v2-v3.previous");
+      assert.strictEqual(restored.restartPolicy, "always");
+      yield* containers.stop(restored.id, { timeoutSeconds: 10 });
+      const database = path.join(data, "alloco.db");
+      const store = new BunSqlite.Database(database, { readonly: true });
+      const marker = store
+        .prepare<Record<string, unknown>, []>(
+          "SELECT name FROM sqlite_master WHERE name = 'lab_v3_marker'",
+        )
+        .all();
+      store.close();
+      assert.deepStrictEqual(marker, [], "the rollback restored the store from before v3");
 
-        const texts = yield* logs;
-        const own = yield* fs.readFileString(path.join(data, "log", "alloco.log"));
-        const boots = Arr.flatMap(own.split("\n"), (line) =>
-          line.includes('"message":"node.boot"')
-            ? [/"version":"(?<version>[^"]+)"/u.exec(line)?.groups?.["version"]]
-            : [],
-        );
-        assert.deepStrictEqual(boots, Arr.map([1, 2, 2, 2], versionOf), "v3 only migrated");
-        assert.notInclude(own, Lab.LOCK_ORDER_VIOLATION);
-        for (const [file, text] of texts) assert.notInclude(text, '"level":"INFO"', file);
-        for (const [file, text] of texts) assert.notInclude(text, Lab.LOCK_ORDER_VIOLATION, file);
-        yield* Lab.noLockOrderViolations;
-      }),
+      const texts = yield* logs;
+      const own = yield* fs.readFileString(path.join(data, "log", "alloco.log"));
+      const boots = Arr.flatMap(own.split("\n"), (line) =>
+        line.includes('"message":"node.boot"')
+          ? [/"version":"(?<version>[^"]+)"/u.exec(line)?.groups?.["version"]]
+          : [],
+      );
+      assert.deepStrictEqual(boots, Arr.map([1, 2, 2, 2], versionOf), "v3 only migrated");
+      assert.notInclude(own, Lab.LOCK_ORDER_VIOLATION);
+      for (const [file, text] of texts) assert.notInclude(text, '"level":"INFO"', file);
+      for (const [file, text] of texts) assert.notInclude(text, Lab.LOCK_ORDER_VIOLATION, file);
+      yield* Lab.noLockOrderViolations;
+    }),
   );
 
-  it.effect.each(TestUpdater.RUNNERS)(
-    "ends on a ready node or the previous one, ready again, whatever is killed or pruned, run by %s",
-    (by) =>
+  it.effect(
+    "ends on a ready node or the previous one, ready again, whatever is killed or pruned",
+    () =>
       Effect.gen(function* () {
         const containers = yield* SelfContainers.SelfContainers;
-        const [v1, v2, v4] = yield* Effect.all([buildNode(1), buildNode(2), buildNode(4)], {
-          concurrency: "unbounded",
-        });
+        const [v1, v2, v4, v6] = yield* Effect.all(
+          [buildNode(1), buildNode(2), buildNode(4), buildNode(6)],
+          {
+            concurrency: "unbounded",
+          },
+        );
         const { launch, data, settingsFile, layout } = yield* launchOf(
           FIRE_NAME,
           FIRE_PORT,
@@ -448,13 +412,16 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         );
         yield* HostBinary.place(layout.binDir, v1);
         const ready = (version: string) => readyAt(FIRE_PORT, FIRE_NAME, version);
+        /** The release the node runs, whose alloco updates it. */
+        let own = versionOf(1);
         const update = (
           updateId: string,
           image: string,
           version: string,
           settleSeconds = SETTLE_SECONDS,
         ) =>
-          TestUpdater.runBy(by)({
+          TestUpdater.run({
+            version: own,
             dataDir: data,
             updateId,
             target: { image, version, digest: image },
@@ -490,7 +457,8 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         // The updater's own process killed once the candidate exists: the next run finishes it.
         const updater = "alloco-lab-fire-updater";
         yield* Effect.addFinalizer(() => Effect.ignore(Lab.removeByHand(updater)));
-        const v2Name = yield* Lab.imageName(v2);
+        // The node runs v1, so v1 updates it.
+        const ownName = yield* Lab.imageName(v1);
         /** `alloco …` in a container of its own, as the node starts its updater. */
         const tool = (name: string, options: ReadonlyArray<string>, args: ReadonlyArray<string>) =>
           Lab.ctr([
@@ -508,7 +476,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
                 `--mount=type=bind,src=${source},dst=${target},options=rbind:rslave:${readOnly ? "ro" : "rw"}`,
             ),
             ...Arr.map(Object.entries(launch.env), ([key, value]) => `--env=${key}=${value}`),
-            v2Name,
+            ownName,
             name,
             "alloco",
             ...args,
@@ -556,9 +524,10 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* ready(versionOf(2));
         yield* fenced;
 
+        own = versionOf(2);
         // The candidate killed while it is checked: the update rolls back to v2, made again.
         const candidateKilled = yield* Effect.forkChild(
-          update("fire-killed-candidate", v1, versionOf(1), 60),
+          update("fire-killed-candidate", v6, versionOf(6), 60),
         );
         yield* Lab.eventually(
           Effect.gen(function* () {
@@ -598,310 +567,154 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       }),
   );
 
-  it.effect.each(TestUpdater.RUNNERS)(
-    "rolls back though the release that failed starts again at each step, run by %s",
-    (by) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const host = yield* Host.Host;
-        const containers = yield* SelfContainers.SelfContainers;
-        const [v1, v5] = yield* Effect.all([buildNode(1), buildNode(5)], {
-          concurrency: "unbounded",
-        });
-        const { launch, data, settingsFile, layout } = yield* launchOf(
-          LATE_NAME,
-          LATE_PORT,
-          "late",
-        );
-        yield* HostBinary.place(layout.binDir, v1);
-        const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
-        yield* containers.start(first);
-        const ready = readyAt(LATE_PORT, LATE_NAME, versionOf(1));
-        yield* ready;
+  it.effect("rolls back though the release that failed starts again at each step", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const host = yield* Host.Host;
+      const containers = yield* SelfContainers.SelfContainers;
+      const [v1, v5] = yield* Effect.all([buildNode(1), buildNode(5)], {
+        concurrency: "unbounded",
+      });
+      const { launch, data, settingsFile, layout } = yield* launchOf(LATE_NAME, LATE_PORT, "late");
+      yield* HostBinary.place(layout.binDir, v1);
+      const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
+      yield* containers.start(first);
+      const ready = readyAt(LATE_PORT, LATE_NAME, versionOf(1));
+      yield* ready;
 
-        const updateId = "late-v1-v5";
-        const previousTicket = UpdateRecord.ticketOf(updateId, "previous");
-        /**
-         * The candidate's process without its container, as when containerd was starting it while it
-         * was removed: the same image, ticket and store.
-         */
-        const late = yield* containers.create({
-          ...nodeSpec(launch, { id: v5, digest: v5 }, { updateId, role: "candidate" }),
-          name: `${LATE_NAME}-process`,
-          restartPolicy: "no",
-        });
-        const ended = Lab.eventually(
-          Effect.filterOrFail(
-            Effect.flatMap(containers.inspect(late), Effect.fromOption),
-            ({ running }) => !running,
-            () => NotYet.make({ detail: "the late process still runs" }),
-          ),
-        );
-        const storeLock = `${data}/store.lock`;
-        /** Starts the late process and waits until it has the store locked. */
-        const startAgain = Effect.gen(function* () {
-          yield* ended;
-          yield* containers.start(late);
-          yield* Lab.eventually(
-            Effect.scoped(host.acquireStoreLock(storeLock)).pipe(
-              Effect.flip,
-              Effect.mapError(() => NotYet.make({ detail: "the store is not locked" })),
-            ),
-            { every: "20 millis" },
-          );
-        }).pipe(Effect.orDie);
-
-        const isRollingBack = ({ stage }: UpdateRecord.UpdateRecord) => stage === "rolling_back";
-        const steps: Array<string> = [];
-        const once = (step: string, effect: Effect.Effect<void>) =>
-          Effect.suspend(() => {
-            if (steps.includes(step)) return Effect.void;
-            steps.push(step);
-            return effect;
-          });
-        const hasTicket = (id: string, ticket: string) =>
-          Effect.map(
-            containers.inspect(id),
-            Option.exists(({ labels }) => labels[UPDATE_LABEL] === ticket),
-          );
-        const rolledBack = yield* Effect.forkChild(
-          TestUpdater.runBy(by)({
-            dataDir: data,
-            updateId,
-            target: { image: v5, version: versionOf(5), digest: v5 },
-            settingsFile,
-            deadlineSeconds: 30,
-            stopTimeoutSeconds: 1,
-            container: LATE_NAME,
-          }).pipe(
-            Effect.provideService(SelfContainers.SelfContainers, {
-              ...containers,
-              stop: Effect.fnUntraced(function* (id, options) {
-                yield* containers.stop(id, options);
-                if (!(yield* hasTicket(id, updateId))) return;
-                // As containerd leaves it when it writes back the labels from before the stop.
-                const watched = Effect.andThen(
-                  containers.setRestartPolicy(id, "always"),
-                  containers.start(id),
-                );
-                yield* once("stopped", Effect.orDie(watched));
-              }),
-              start: Effect.fnUntraced(function* (id) {
-                if (yield* hasTicket(id, previousTicket)) {
-                  yield* once("previous node starts", startAgain);
-                }
-                yield* containers.start(id);
-              }),
-            }),
-            Effect.provideService(Host.Host, {
-              ...host,
-              acquireStoreLock: Effect.fnUntraced(function* (path) {
-                const found = yield* UpdateRecord.read(data).pipe(
-                  Effect.provideService(Host.Host, host),
-                  Effect.orDie,
-                );
-                if (path === storeLock && Option.exists(found, isRollingBack)) {
-                  yield* once("restore", startAgain);
-                }
-                yield* host.acquireStoreLock(path);
-              }),
-            }),
-          ),
-        );
-        const database = `${data}/alloco.db`;
+      const updateId = "late-v1-v5";
+      const previousTicket = UpdateRecord.ticketOf(updateId, "previous");
+      /**
+       * The candidate's process without its container, as when containerd was starting it while it
+       * was removed: the same image, ticket and store.
+       */
+      const late = yield* containers.create({
+        ...nodeSpec(launch, { id: v5, digest: v5 }, { updateId, role: "candidate" }),
+        name: `${LATE_NAME}-process`,
+        restartPolicy: "no",
+      });
+      const ended = Lab.eventually(
+        Effect.filterOrFail(
+          Effect.flatMap(containers.inspect(late), Effect.fromOption),
+          ({ running }) => !running,
+          () => NotYet.make({ detail: "the late process still runs" }),
+        ),
+      );
+      const storeLock = `${data}/store.lock`;
+      /** Starts the late process and waits until it has the store locked. */
+      const startAgain = Effect.gen(function* () {
+        yield* ended;
+        yield* containers.start(late);
         yield* Lab.eventually(
-          Effect.filterOrFail(
-            probeReady(`http://127.0.0.1:${LATE_PORT}`),
-            (report) => Option.isSome(report) && report.value.version === versionOf(5),
-            () => NotYet.make({ detail: "the candidate does not serve yet" }),
+          Effect.scoped(host.acquireStoreLock(storeLock)).pipe(
+            Effect.flip,
+            Effect.mapError(() => NotYet.make({ detail: "the store is not locked" })),
           ),
+          { every: "20 millis" },
         );
-        const writes = new BunSqlite.Database(database);
-        writes.run("CREATE TABLE lab_v5_marker (note TEXT)");
-        writes.close();
+      }).pipe(Effect.orDie);
 
-        const record = yield* Fiber.join(rolledBack);
-        assert.strictEqual(record.stage, "rolled_back", record.failure ?? "");
-        assert.deepStrictEqual(steps, ["stopped", "restore", "previous node starts"]);
-        yield* ready;
-        const previous = yield* nodeNamed(LATE_NAME);
-        assert.strictEqual(previous.labels[UPDATE_LABEL], previousTicket);
-
-        // Once more with nothing in its way but the record: the previous node is down.
-        yield* containers.stop(previous.id, { timeoutSeconds: 10 });
-        yield* startAgain;
-        const failed = yield* ended;
-        const left = yield* mine("late");
-        assert.sameMembers(
-          left.map(({ id }) => id),
-          [previous.id, late],
-        );
-        const log = yield* fs.readFileString(failed.logPath);
-        assert.include(log, "was rolled back; this container is the release that failed");
-        const store = new BunSqlite.Database(database, { readonly: true });
-        const marker = store
-          .query("SELECT name FROM sqlite_master WHERE name = 'lab_v5_marker'")
-          .all();
-        store.close();
-        assert.deepStrictEqual(marker, [], "the store is the one from before v5");
-        yield* containers.start(previous.id);
-        yield* ready;
-        const own = yield* fs.readFileString(`${data}/log/alloco.log`);
-        const boots = own
-          .split("\n")
-          .filter((line) => line.includes('"message":"node.boot"') && line.includes(versionOf(5)));
-        assert.lengthOf(boots, 1, "v5 used the store only while it was checked");
-      }),
-  );
-
-  it.effect.each([
-    { cut: "Starting", to: 2, ends: "done" },
-    { cut: "Clearing", to: 2, ends: "done" },
-    { cut: "AwaitingPrevious", to: 3, ends: "rolled_back" },
-  ] as const)(
-    "leaves an update of the machine that was cut in $cut to the alloco of v2026.12.14, which ends it $ends",
-    ({ cut, to, ends }) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const containers = yield* SelfContainers.SelfContainers;
-        const host = yield* Host.Host;
-        const before = yield* releasedBefore;
-        const [v1, target] = yield* Effect.all([buildNode(1), buildNode(to)], {
-          concurrency: "unbounded",
+      const isRollingBack = ({ stage }: UpdateRecord.UpdateRecord) => stage === "rolling_back";
+      const steps: Array<string> = [];
+      const once = (step: string, effect: Effect.Effect<void>) =>
+        Effect.suspend(() => {
+          if (steps.includes(step)) return Effect.void;
+          steps.push(step);
+          return effect;
         });
-        const { launch, data, settingsFile, layout } = yield* launchOf(NAME, PORT, "updater");
-        yield* HostBinary.place(layout.binDir, v1);
-        const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
-        yield* containers.start(first);
-        yield* answering(versionOf(1));
-
-        const stateNow = fs.readFileString(`${data}/update.json`).pipe(
-          Effect.flatMap(decodeRecorded),
-          Effect.map(({ machine }) => machine.state._tag),
+      const hasTicket = (id: string, ticket: string) =>
+        Effect.map(
+          containers.inspect(id),
+          Option.exists(({ labels }) => labels[UPDATE_LABEL] === ticket),
         );
-        // The updater ends as its process would, once the record of `cut` is on disk and before
-        // anything is done in that state.
-        const cutting = Host.Host.of({
-          ...host,
-          writeFileAt: (root, relPath, content, options) =>
-            Effect.tap(host.writeFileAt(root, relPath, content, options), () =>
-              relPath === "update.receipt"
-                ? Effect.flatMap(Effect.orDie(stateNow), (now) =>
-                    now === cut ? Effect.interrupt : Effect.void,
-                  )
-                : Effect.void,
-            ),
-        });
-        const machine = TestUpdater.runBy("the machine");
-        const exit = yield* machine({
+      const rolledBack = yield* Effect.forkChild(
+        TestUpdater.run({
           dataDir: data,
-          updateId: "lab-cut",
-          target: { image: target, version: versionOf(to), digest: target },
+          updateId,
+          version: versionOf(1),
+          target: { image: v5, version: versionOf(5), digest: v5 },
           settingsFile,
           deadlineSeconds: 30,
-          settleSeconds: SETTLE_SECONDS,
-          container: NAME,
-        }).pipe(Effect.provideService(Host.Host, cutting), Effect.exit);
-        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause), String(exit));
-        const left = yield* stateNow;
-        assert.strictEqual(left, cut);
-
-        const old = (command: string) =>
-          Lab.hostRun(before, ["update", command, "--data-dir", data]);
-        const status = yield* old("status");
-        assert.strictEqual(status.code, 0, status.output);
-        // An update that it rolled back is a failure of its command.
-        const resumed = yield* old("resume");
-        assert.strictEqual(resumed.code, ends === "done" ? 0 : 1, resumed.output);
-        if (ends === "rolled_back") assert.include(resumed.output, "update lab-cut rolled back");
-        yield* answering(versionOf(ends === "done" ? to : 1));
-
-        // The machine takes the record that release wrote of the end.
-        const record = yield* machine({ dataDir: data, settingsFile, container: NAME });
-        assert.deepStrictEqual([record.updateId, record.stage], ["lab-cut", ends]);
-        const isHeld = yield* UpdateRecord.unsettled(data);
-        assert.isFalse(isHeld);
-        yield* Lab.noLockOrderViolations;
-      }),
-  );
-
-  it.effect.each([
-    { cut: "Clearing", to: 2, ends: "done" },
-    { cut: "RolledBack", to: 3, ends: "rolled_back" },
-  ] as const)(
-    "ends $ends after v2026.12.14 cleared an unconfirmed $cut and the power went",
-    ({ cut, to, ends }) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const containers = yield* SelfContainers.SelfContainers;
-        const host = yield* Host.Host;
-        const before = yield* releasedBefore;
-        const [v1, target] = yield* Effect.all([buildNode(1), buildNode(to)], {
-          concurrency: "unbounded",
-        });
-        const { launch, data, settingsFile, layout } = yield* launchOf(NAME, PORT, "updater");
-        yield* HostBinary.place(layout.binDir, v1);
-        // The host has the released `alloco`, which the rollback puts back.
-        yield* fs.copyFile(before, layout.binary);
-        const first = yield* containers.create(nodeSpec(launch, { id: v1, digest: undefined }));
-        yield* containers.start(first);
-        yield* answering(versionOf(1));
-
-        const file = `${data}/update.json`;
-        let synced = "";
-        const cutting = Host.Host.of({
-          ...host,
-          writeFileAt: Effect.fnUntraced(function* (root, relPath, content, options) {
-            const old =
-              relPath === "update.json"
-                ? yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
-                : "";
-            yield* host.writeFileAt(root, relPath, content, options);
-            if (relPath !== "update.json") return;
-            if (!new TextDecoder().decode(content).includes(`"_tag":"${cut}"`)) return;
-            synced = old;
-            return yield* Effect.interrupt;
+          stopTimeoutSeconds: 1,
+          container: LATE_NAME,
+        }).pipe(
+          Effect.provideService(SelfContainers.SelfContainers, {
+            ...containers,
+            stop: Effect.fnUntraced(function* (id, options) {
+              yield* containers.stop(id, options);
+              if (!(yield* hasTicket(id, updateId))) return;
+              // As containerd leaves it when it writes back the labels from before the stop.
+              const watched = Effect.andThen(
+                containers.setRestartPolicy(id, "always"),
+                containers.start(id),
+              );
+              yield* once("stopped", Effect.orDie(watched));
+            }),
+            start: Effect.fnUntraced(function* (id) {
+              if (yield* hasTicket(id, previousTicket)) {
+                yield* once("previous node starts", startAgain);
+              }
+              yield* containers.start(id);
+            }),
           }),
-        });
-        const machine = TestUpdater.runBy("the machine");
-        const exit = yield* machine({
-          dataDir: data,
-          updateId: "lab-unconfirmed",
-          target: { image: target, version: versionOf(to), digest: target },
-          settingsFile,
-          deadlineSeconds: 30,
-          settleSeconds: SETTLE_SECONDS,
-          container: NAME,
-        }).pipe(Effect.provideService(Host.Host, cutting), Effect.exit);
-        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause), String(exit));
+          Effect.provideService(Host.Host, {
+            ...host,
+            acquireStoreLock: Effect.fnUntraced(function* (path) {
+              const found = yield* UpdateRecord.read(data).pipe(
+                Effect.provideService(Host.Host, host),
+                Effect.orDie,
+              );
+              if (path === storeLock && Option.exists(found, isRollingBack)) {
+                yield* once("restore", startAgain);
+              }
+              yield* host.acquireStoreLock(path);
+            }),
+          }),
+        ),
+      );
+      const database = `${data}/alloco.db`;
+      yield* Lab.eventually(
+        Effect.filterOrFail(
+          probeReady(`http://127.0.0.1:${LATE_PORT}`),
+          (report) => Option.isSome(report) && report.value.version === versionOf(5),
+          () => NotYet.make({ detail: "the candidate does not serve yet" }),
+        ),
+      );
+      const writes = new BunSqlite.Database(database);
+      writes.run("CREATE TABLE lab_v5_marker (note TEXT)");
+      writes.close();
 
-        const cli = ends === "done" ? before : layout.binary;
-        const cleared = yield* Lab.hostRun(cli, ["update", "resume", "--data-dir", data]);
-        assert.strictEqual(cleared.code, ends === "done" ? 0 : 1, cleared.output);
-        const isKept = yield* fs.exists(`${layout.binDir}/alloco.before-update`);
-        assert.isFalse(isKept, "the released alloco removed the copy");
-        const database = `${data}/alloco.db`;
-        const store = new BunSqlite.Database(database);
-        store.run("CREATE TABLE lab_change (note TEXT)");
-        store.close();
+      const record = yield* Fiber.join(rolledBack);
+      assert.strictEqual(record.stage, "rolled_back", record.failure ?? "");
+      assert.deepStrictEqual(steps, ["stopped", "restore", "previous node starts"]);
+      yield* ready;
+      const previous = yield* nodeNamed(LATE_NAME);
+      assert.strictEqual(previous.labels[UPDATE_LABEL], previousTicket);
 
-        // The power goes: the end was never on disk.
-        yield* fs.writeFileString(file, synced);
-        if (ends === "done") {
-          // The same command again, as after a reboot. That release would roll back a `running` one.
-          const again = yield* Lab.hostRun(cli, ["update", "resume", "--data-dir", data]);
-          assert.notStrictEqual(again.code, 0);
-          assert.include(again.output, "is unreadable");
-          yield* answering(versionOf(to));
-        }
-        const record = yield* machine({ dataDir: data, settingsFile, container: NAME });
-        assert.deepStrictEqual([record.updateId, record.stage], ["lab-unconfirmed", ends]);
-        yield* answering(versionOf(ends === "done" ? to : 1));
-        const left = new BunSqlite.Database(database, { readonly: true });
-        const kept = left.query("SELECT name FROM sqlite_master WHERE name = 'lab_change'").all();
-        left.close();
-        assert.lengthOf(kept, 1, "what changed after the end is still there");
-        yield* Lab.noLockOrderViolations;
-      }),
+      // Once more with nothing in its way but the record: the previous node is down.
+      yield* containers.stop(previous.id, { timeoutSeconds: 10 });
+      yield* startAgain;
+      const failed = yield* ended;
+      const left = yield* mine("late");
+      assert.sameMembers(
+        left.map(({ id }) => id),
+        [previous.id, late],
+      );
+      const log = yield* fs.readFileString(failed.logPath);
+      assert.include(log, "was rolled back; this container is the release that failed");
+      const store = new BunSqlite.Database(database, { readonly: true });
+      const marker = store
+        .query("SELECT name FROM sqlite_master WHERE name = 'lab_v5_marker'")
+        .all();
+      store.close();
+      assert.deepStrictEqual(marker, [], "the store is the one from before v5");
+      yield* containers.start(previous.id);
+      yield* ready;
+      const own = yield* fs.readFileString(`${data}/log/alloco.log`);
+      const boots = own
+        .split("\n")
+        .filter((line) => line.includes('"message":"node.boot"') && line.includes(versionOf(5)));
+      assert.lengthOf(boots, 1, "v5 used the store only while it was checked");
+    }),
   );
 });

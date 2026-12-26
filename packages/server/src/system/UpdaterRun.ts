@@ -1,7 +1,7 @@
 /**
- * An update run by the machine, with the steps that `Updater.ts` runs. It takes what `Updater.run`
- * takes and ends as it does, so that both are held to the same scenarios. `alloco update` does
- * not call it yet.
+ * An update of the node container, offline and beside the node: `alloco update` and the updater
+ * container of the panel run it. The machine of `UpdaterMachine.ts` says what comes next, and the
+ * steps of `UpdateSteps.ts` do it.
  */
 import * as Driver from "@alloco/core/machines/Driver.ts";
 import * as Machine from "@alloco/core/machines/Machine.ts";
@@ -21,8 +21,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { compareVersions } from "./Releases.ts";
-import { parseVersion } from "./ReleaseVersion.ts";
 import { failedAs, failedLogOf, refuse, undecided } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 import * as UpdaterMachine from "./UpdaterMachine.ts";
@@ -45,13 +43,6 @@ const UNHURRIED = Number.POSITIVE_INFINITY;
 /** What one call of the engine gets, and a pull: its client has no limit of its own. */
 const ENGINE_CALL = Duration.seconds(30);
 const PULL = Duration.minutes(10);
-/**
- * The last release whose node takes changes as soon as the update says `done`, also while the
- * copies are there. That is before the driver has confirmed the record, so a power cut can bring
- * the update back to where it rolls the store back, and the changes with it.
- */
-const TAKES_CHANGES_EARLY = "2026.12.14";
-
 const updateOf = (state: State): UpdateSteps.Update => ({
   ...state,
   backup: "backup" in state ? state.backup : null,
@@ -140,9 +131,9 @@ const told = <A, E extends Failed, R, const U extends string, const F extends st
   );
 
 /**
- * What the end of an update leaves behind goes: the copy of the previous `alloco`, and after an
- * accepted one the copies of the store. Only for a state the driver has confirmed, which it has
- * before it asks a handler and before `runUntilBlocked` returns.
+ * What is left to do once an update has ended, or its new version was accepted. Only for a state
+ * the driver has confirmed, which it has before it asks a handler and before `runUntilBlocked`
+ * returns.
  */
 const clear = (run: UpdateSteps.Run, state: State) =>
   Effect.andThen(
@@ -157,7 +148,7 @@ const handlers = (all: Driver.Work<typeof Updater, Unseen, Needs>) => all;
 
 /**
  * The handlers of the update. `first` is the run as the settings on disk give it. A step that
- * changes the settings gives the run to go on with, as it does in `Updater.ts`.
+ * changes the settings gives the run to go on with.
  */
 const work = (first: UpdateSteps.Run) => {
   let run = first;
@@ -216,16 +207,13 @@ const work = (first: UpdateSteps.Run) => {
       : ({ _tag: "Gone", seen: failure(state, failed) } as const);
   });
 
-  const recorded = () => Effect.succeed({ _tag: "Recorded" } as const);
-
   return handlers({
-    Accepted: recorded,
-    Returned: recorded,
     HandingOver: (state) =>
       told(
         "handover",
-        UpdateSteps.handOver(run, updateOf(state), (backup) =>
-          Effect.succeed({ _tag: "Copied", backup } as const),
+        Effect.map(
+          UpdateSteps.handOver(run, updateOf(state)),
+          (backup) => ({ _tag: "Copied", backup }) as const,
         ),
         "Refused",
         "Refused",
@@ -251,10 +239,15 @@ const work = (first: UpdateSteps.Run) => {
               : ({ _tag: "Gone", seen: error.message } as const),
           ),
       }),
+    // The binary first: the copies tell the node that the update is not over.
     Clearing: (state) =>
       told(
         "done",
-        Effect.as(clear(run, state), { _tag: "Dropped" } as const),
+        UpdateSteps.placeBinary(run, updateOf(state)).pipe(
+          failedAs("binary"),
+          Effect.andThen(clear(run, state)),
+          Effect.as({ _tag: "Dropped" } as const),
+        ),
         "Undecided",
         "Undecided",
       ),
@@ -282,11 +275,7 @@ const work = (first: UpdateSteps.Run) => {
         UNHURRIED,
         UpdateSteps.notPrevious(update),
       );
-      if (missing === undefined) {
-        // The copy it is put back from stays until the rollback is recorded: this may run again.
-        const ready = Effect.as(UpdateSteps.restoreBinary(run, update), { _tag: "Ready" } as const);
-        return yield* told("rollback", ready, "Refused", "Refused");
-      }
+      if (missing === undefined) return { _tag: "Ready" } as const;
       return yield* unready(
         "previous",
         answered,
@@ -363,7 +352,7 @@ const finish = Effect.fn("UpdaterRun.finish")(function* (
 });
 
 /**
- * Goes on with the stored update when this run is about it, as `Updater.run` decides: one that
+ * Goes on with the stored update when this run is about it, one that
  * has not ended, which is in the way of any other, or one that ended and is asked for again by
  * its ID. Gives its record, or nothing when the update that was asked for is still to start: an
  * accepted update only had its copies to remove.
@@ -377,14 +366,18 @@ const goOn = Effect.fn("UpdaterRun.goOn")(function* (
   const open = !UpdaterMachine.settled(before);
   const asked = target === undefined || options.updateId === before.updateId;
   if (!open && !asked) return undefined;
-  if (open) yield* UpdateSteps.refuseElsewhere(options.dataDir, before);
+  if (open) {
+    const writer = yield* storage.writer;
+    yield* UpdateSteps.checkWriter(options, writer, UpdaterMachine.isAccepted(before));
+    yield* UpdateSteps.refuseElsewhere(options.dataDir, before);
+  }
   const current = yield* UpdateSteps.runOf(
     options,
     open ? before.settingsFile : options.settingsFile,
     updateOf(before),
   );
   const accepted = UpdaterMachine.isAccepted(before);
-  if (open && !accepted && target !== undefined && !UpdateRecord.sameTarget(before, target)) {
+  if (open && !accepted && target !== undefined && !UpdaterMachine.sameTarget(before, target)) {
     return yield* UpdateSteps.UpdateRefused.make({
       detail: `Update ${before.updateId} to ${before.to.version} is ${UpdaterMachine.stageOf(before)}. Run \`alloco update resume\` to finish it first.`,
     });
@@ -401,19 +394,14 @@ const goOn = Effect.fn("UpdaterRun.goOn")(function* (
   return asked || !accepted ? record : undefined;
 });
 
-/** Whether a node of release `version` takes changes before the end of its update is confirmed. */
-const takesChangesEarly = (version: string) => {
-  const parsed = parseVersion(version);
-  // A build without a release version is one of this checkout, or of a later one.
-  if (parsed === undefined || parsed.year === 0) return false;
-  return (compareVersions(version, TAKES_CHANGES_EARLY) ?? 1) <= 0;
-};
-
 export const run = Effect.fn("UpdaterRun.run")(function* (options: UpdateSteps.RunOptions) {
+  const { target } = options;
+  if (target !== undefined) yield* UpdateSteps.leaveToTarget(options, target);
   yield* UpdateSteps.updaterLock(options.dataDir);
   const logger = yield* Logger;
-  const storage = yield* Effect.map(UpdaterStorage.make(options.dataDir), (files) =>
-    logged(files, logger),
+  const storage = yield* Effect.map(
+    UpdaterStorage.make(options.dataDir, options.version),
+    (files) => logged(files, logger),
   );
   const stored = yield* storage.read();
   const before = Option.isNone(stored)
@@ -423,15 +411,9 @@ export const run = Effect.fn("UpdaterRun.run")(function* (options: UpdateSteps.R
     const record = yield* goOn(options, storage, before);
     if (record !== undefined) return record;
   }
-  const { target } = options;
   if (target === undefined) {
     return yield* UpdateSteps.UpdateRefused.make({
       detail: "No update in progress. Provide the target image, version and digest to start one.",
-    });
-  }
-  if (takesChangesEarly(target.version)) {
-    return yield* UpdateSteps.UpdateRefused.make({
-      detail: `This updater does not start release ${target.version}. Releases up to ${TAKES_CHANGES_EARLY} take changes before the end of an update is safe on disk, and a power cut then loses them. It was not started. Choose a release after ${TAKES_CHANGES_EARLY}.`,
     });
   }
   const current = yield* UpdateSteps.runOf(options, options.settingsFile);

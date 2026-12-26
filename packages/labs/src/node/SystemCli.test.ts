@@ -303,19 +303,6 @@ describe("alloco update", () => {
       ];
       const bad = yield* update(["update", "run", "--data-dir", dataDir, "--target-image", "x"]);
       assert.strictEqual(bad.code, 2);
-      const done = yield* update([
-        "update",
-        "run",
-        "--data-dir",
-        dataDir,
-        "--update-id",
-        "u1",
-        ...target,
-      ]);
-      assert.strictEqual(done.code, 0, done.err);
-      assert.match(done.out, /^stage\s+done$/mu);
-      const status = yield* expect(0, ["update", "status", "--data-dir", dataDir, "--json"]);
-      assert.include(status.out, '"stage": "done"');
       world.script.newNode = "down";
       const failed = yield* update([
         "update",
@@ -330,6 +317,20 @@ describe("alloco update", () => {
       ]);
       assert.strictEqual(failed.code, 1);
       assert.include(failed.err, "update u2 rolled back");
+      world.script.newNode = "ready";
+      const done = yield* update([
+        "update",
+        "run",
+        "--data-dir",
+        dataDir,
+        "--update-id",
+        "u1",
+        ...target,
+      ]);
+      assert.strictEqual(done.code, 0, done.err);
+      assert.match(done.out, /^stage\s+done$/mu);
+      const status = yield* expect(0, ["update", "status", "--data-dir", dataDir, "--json"]);
+      assert.include(status.out, '"stage": "done"');
     }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 

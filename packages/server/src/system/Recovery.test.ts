@@ -28,6 +28,7 @@ import * as Doctor from "./Doctor.ts";
 import { storageHeadroom } from "./HostChecks.ts";
 import * as Recovery from "./Recovery.ts";
 import { PERSON_ID, seeded, sessionsOpen, USERNAME, withDatabase, yields } from "./TestRecovery.ts";
+import * as TestUpdateRecord from "./TestUpdateRecord.ts";
 import { holdUpdaterLock, sha256Of } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -171,25 +172,25 @@ describe("recover reset-password", () => {
         username: USERNAME,
         password: Redacted.make("whatever"),
       });
-      yield* UpdateRecord.write(dataDir, record("running"));
+      yield* TestUpdateRecord.write(dataDir, record("running"));
       yield* refusal(reset, `move ${dataDir}/update.json aside and run this again`);
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       const fs = yield* FileSystem.FileSystem;
       yield* fs.writeFileString(`${dataDir}/${UpdateRecord.DATABASE_COPY}`, "");
-      yield* UpdateRecord.write(dataDir, {
+      yield* TestUpdateRecord.write(dataDir, {
         ...record("done"),
         backup: { database: "0", settings: "0" },
       });
       yield* refusal(reset, "Run `alloco update resume` to finish it first");
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       // One that only a later release can finish is not given up either.
-      const machine = { release: "2999.1.0", state: { format: 99, _tag: "Unheard" } };
-      const later = yield* encodeJson({ ...record("rolling_back"), machine });
+      const state = { format: 99, _tag: "Unheard" };
+      const later = yield* encodeJson({ release: "2999.1.0", updatedAt: 1, state });
       yield* fs.writeFileString(`${dataDir}/update.json`, later);
       const said = yield* Effect.flip(reset);
-      assert.include(said.message, "which alloco 2999.1.0 runs");
+      assert.include(said.message, "belongs to alloco 2999.1.0");
       assert.notInclude(said.message, "aside");
-      yield* UpdateRecord.write(dataDir, record("rolled_back"));
+      yield* TestUpdateRecord.write(dataDir, record("rolled_back"));
       yield* reset;
       yield* yields(sessionsOpen(dataDir), 0);
     }).pipe(Effect.scoped, Effect.provide(platform)),
@@ -578,13 +579,13 @@ describe("recover restore-db", () => {
         Effect.andThen(holdUpdaterLock(dataDir), refusal(restore, "using " + dataDir)),
       );
       for (const stage of ["running", "rolling_back", "awaiting_previous"] as const) {
-        yield* UpdateRecord.write(dataDir, record(stage));
+        yield* TestUpdateRecord.write(dataDir, record(stage));
         yield* refusal(restore, `Update upd-1 is ${stage}`);
       }
       yield* fs.writeFileString(`${dataDir}/update.json`, "{");
       yield* refusal(restore, "is unreadable");
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
-      yield* UpdateRecord.write(dataDir, record("done"));
+      yield* TestUpdateRecord.write(dataDir, record("done"));
       yield* restore;
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
@@ -878,7 +879,7 @@ describe("recover doctor", () => {
         `${dataDir}/master.key`,
         FileMode.of({ owner: { r: true, w: true }, group: { r: true } }),
       );
-      yield* UpdateRecord.write(dataDir, { ...record("running"), updateId: "upd-stuck" });
+      yield* TestUpdateRecord.write(dataDir, { ...record("running"), updateId: "upd-stuck" });
       const report = yield* Effect.scoped(
         Effect.andThen(holdingLock(dataDir), Doctor.examine({ dataDir, backupsDir })),
       );
@@ -956,7 +957,7 @@ describe("boot guard", () => {
       const boot = (updateId: string | undefined) =>
         BootGuard.layer({ dataDir, updateId }).pipe(Layer.build, Effect.scoped);
       yield* boot(undefined);
-      yield* UpdateRecord.write(dataDir, record("running"));
+      yield* TestUpdateRecord.write(dataDir, record("running"));
       const refused = yield* Effect.flip(boot(undefined));
       assert.strictEqual(refused._tag, "BootRefused");
       yield* Effect.scoped(host.acquireStoreLock(`${dataDir}/store.lock`));

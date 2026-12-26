@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import * as Manifest from "./Manifest.ts";
-import { parseVersion } from "./ReleaseVersion.ts";
+import { compareVersions, parseVersion } from "./ReleaseVersion.ts";
 import { UpdaterUnavailable } from "./SystemErrors.ts";
 
 export const DEFAULT_MANIFEST_URL =
@@ -123,14 +123,6 @@ export const fetchLatest = Effect.fn("Releases.fetchLatest")(
         ),
     }),
 );
-
-/** A development build precedes the corresponding release. */
-export const compareVersions = (left: string, right: string): number | undefined => {
-  const a = parseVersion(left);
-  const b = parseVersion(right);
-  if (a === undefined || b === undefined) return undefined;
-  return a.year - b.year || a.month - b.month || a.build - b.build || Number(b.dev) - Number(a.dev);
-};
 
 /**
  * Whether `release` offers nothing to update to: it is older than the running version, or the

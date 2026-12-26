@@ -39,7 +39,6 @@ import * as BackupManifests from "./BackupManifests.ts";
 import * as IdGuard from "./IdGuard.ts";
 import { copyDurably, dropSidecars, holdUpdaterLock } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
-import * as UpdaterStorage from "./UpdaterStorage.ts";
 
 class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", {
   detail: Schema.String,
@@ -92,12 +91,6 @@ const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(functi
     }),
   );
   if (Option.isSome(found) && !(yield* UpdateRecord.isSettled(dataDir, found.value))) {
-    // Only the release that knows the format can finish it, and it can: it is not to be given up.
-    const storage = yield* UpdaterStorage.make(dataDir);
-    const unread = yield* Effect.flip(storage.read()).pipe(Effect.option);
-    if (Option.isSome(unread) && unread.value._tag === "UpdateRecordRefused") {
-      if (unread.value.why === "format") return yield* refuse(unread.value.message);
-    }
     // Boot and the updater both read a missing update.json as no update: nothing rolls back then.
     return yield* refuse(
       `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then, if the node container is not of the release this command runs from, or there is none (\`alloco node list\` shows it), remove it with \`alloco node remove <name>\` and run \`alloco install\` with the options of this node.`,

@@ -6,7 +6,7 @@
 import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -15,21 +15,12 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
-import {
-  drive,
-  liveUntil,
-  layer as world,
-  POLL,
-  TARGET,
-  UpdateWorld,
-  both,
-  run,
-} from "./TestUpdater.ts";
+import { drive, liveUntil, layer as world, POLL, TARGET, UpdateWorld, run } from "./TestUpdater.ts";
 import { sha256Of } from "./UpdateParts.ts";
-import type * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
+import type { Target } from "./UpdateSteps.ts";
 
-const runOf = (target: Updater.Target | undefined) =>
+const runOf = (target: Target | undefined) =>
   Effect.flatMap(UpdateWorld, ({ dataDir }) =>
     run({
       dataDir,
@@ -44,14 +35,14 @@ const runOf = (target: Updater.Target | undefined) =>
     }),
   );
 
-const runOnce = (target: Updater.Target | undefined) => drive(runOf(target));
+const runOnce = (target: Target | undefined) => drive(runOf(target));
 
 /**
  * Runs an update that waits on the engine alone, a poll's worth of test time at a go, each once
  * the update is done or sleeps: between two sleeps it reads and copies real files, which no count
  * of clock steps outlasts on a busy machine.
  */
-const runPolling = Effect.fn("runPolling")(function* (target: Updater.Target | undefined) {
+const runPolling = Effect.fn("runPolling")(function* (target: Target | undefined) {
   const fiber = yield* Effect.forkChild(runOf(target));
   const asleep = TestClock.testClockWith((clock) =>
     liveUntil(() => fiber.pollUnsafe() !== undefined || clock.stateUnsafe().sleeps.length > 0),
@@ -78,7 +69,7 @@ const failedTags = (exit: Exit.Exit<unknown, unknown>) =>
       )
     : [];
 
-both("Updater rules", () => {
+describe("Updater rules", () => {
   it.effect.each([UpdateRecord.DATABASE_COPY, UpdateRecord.SETTINGS_COPY])(
     "refuses a rollback from a %s that changed since it was copied, leaving the live files",
     (copy) =>

@@ -1,26 +1,49 @@
 /**
- * The update of the node container as a machine: what `Updater.ts` does by hand today. It starts
+ * The update of the node container as a machine. It starts
  * once the update was checked and may stop the old node, and ends on a new version that stayed
  * ready, or on the previous one with the store as it was. Where it cannot go on by itself it
  * waits for a person, and says what they have to do.
  */
 import type * as Driver from "@alloco/core/machines/Driver.ts";
 import * as Machine from "@alloco/core/machines/Machine.ts";
+import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
+import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import * as UpdateRecord from "./UpdateRecord.ts";
+import type { Stage } from "./UpdateRecord.ts";
 
-const { from, to, imageId, settingsFile, kind } = UpdateRecord.UpdateRecord.fields;
+/** Once a filesystem has seen a disk error, only mounting it again brings it back. */
+export const DISK_ADVICE =
+  "Check the data disk and reboot the host. Then run `alloco update resume`.";
+
+/** What an update is about, in every record of one. */
+export const about = {
+  updateId: Schema.NonEmptyString,
+  /** `restart` recreates the node with the image it ran, so settings that apply on restart do. */
+  kind: Schema.Literals(["update", "restart"]).pipe(Schema.optionalKey),
+  from: Schema.Struct({
+    containerId: ContainerId,
+    name: Schema.String,
+    image: Schema.String,
+    imageId: ImageId,
+    digest: Schema.NullOr(Schema.String),
+  }),
+  to: Schema.Struct({
+    image: Schema.NonEmptyString,
+    version: Schema.NonEmptyString,
+    digest: Schema.NonEmptyString,
+    /** The release's gateway and builder images, set in the candidate's `launch.json`. */
+    gatewayImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
+    builderImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
+  }),
+  imageId: ImageId,
+  settingsFile: Schema.NonEmptyString,
+};
 
 const update = {
-  updateId: Schema.NonEmptyString,
-  kind,
-  from,
-  to,
-  imageId,
-  settingsFile,
+  ...about,
   /** Seconds a node has to answer ready: the new version, and the previous one after a rollback. */
   deadlineSeconds: Schema.Int,
   /** Seconds the new version must stay ready, look after look. */
@@ -31,11 +54,8 @@ const update = {
   engineSeconds: Schema.Int,
   startedAt: Schema.Int,
 };
-const copies = Schema.Struct({
-  database: Schema.String,
-  settings: Schema.String,
-  binary: Schema.String.pipe(Schema.optionalKey),
-});
+/** SHA-256 digests of the copies from before the update, which a rollback checks first. */
+const copies = Schema.Struct({ database: Schema.String, settings: Schema.String });
 const until = { until: Schema.Int };
 const copied = { ...update, backup: copies };
 const working = { ...copied, ...until };
@@ -88,21 +108,7 @@ const dropCopies = Machine.question("dropCopies", { Dropped: {}, Undecided: reas
 /** Removes the new version first, then puts the copies back. */
 const restoreStore = Machine.question("restoreStore", { Restored: {}, Refused: reason }, DOING);
 const startPrevious = Machine.question("startPrevious", { Started: {}, Refused: reason }, DOING);
-/**
- * `Ready` once the host's `alloco` of before the update is back too, which is a copy as the
- * others. `Refused`: the node is ready, and that copy cannot be put back.
- */
-const previous = Machine.question(
-  "previous",
-  { Ready: {}, NotReady: seen, Gone: seen, Refused: reason },
-  DOING,
-);
-
-/**
- * Asked in a state that only has to be on disk before the next is shown. The driver confirms a
- * record before it asks, so any answer says that it is.
- */
-const recorded = Machine.question("recorded", { Recorded: {} });
+const previous = Machine.question("previous", { Ready: {}, NotReady: seen, Gone: seen });
 
 const over = { stay: "The update has ended." } as const;
 const again = "Then run `alloco update resume`.";
@@ -167,7 +173,6 @@ const anew = {
 
 /** Whether the new version was accepted: nothing rolls the store back from here. */
 export const isAccepted = (state: { readonly _tag: string; readonly back?: string }) =>
-  state._tag === "Accepted" ||
   state._tag === "Clearing" ||
   state._tag === "Done" ||
   (state._tag === "Paused" && state.back === "Clearing");
@@ -184,7 +189,6 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
     case "Awaiting":
     case "Judging":
     case "Settling":
-    case "Accepted":
       return "candidate";
     case "Paused":
       return isAccepted(state) ? "any" : "candidate";
@@ -195,7 +199,6 @@ export const mayBoot = (state: Machine.State<typeof Updater>) => {
       return "none";
     case "AwaitingPrevious":
     case "CheckingPrevious":
-    case "Returned":
       return "previous";
     case "Stuck":
       return state.back === "RollingBack" ? "none" : "previous";
@@ -244,16 +247,10 @@ export const Updater = Machine.define({
       asks: stayedReady,
       until: "until",
     },
-    Accepted: {
-      data: copied,
-      about:
-        "The new version stayed ready, and nothing rolls it back. A release before this one removes the copies as soon as it reads `done`: that comes once this is on disk.",
-      asks: recorded,
-    },
     Clearing: {
       data: working,
       about:
-        "The new version stayed ready. Nothing rolls the store back any more, and it takes no changes while the copies exist.",
+        "The new version stayed ready, and nothing rolls it back. The host gets its `alloco`, then the copies go: it takes no changes while they exist.",
       asks: dropCopies,
       until: "until",
     },
@@ -284,12 +281,6 @@ export const Updater = Machine.define({
       asks: previous,
       until: "until",
     },
-    Returned: {
-      data: undone,
-      about:
-        "The previous version is ready, and the host's `alloco` is back. Its copy is not needed again: a release before this one removes it as soon as it reads `rolled_back`.",
-      asks: recorded,
-    },
     Stuck: {
       data: {
         ...undone,
@@ -318,7 +309,6 @@ export const Updater = Machine.define({
     restored: (state) =>
       state._tag === "AwaitingPrevious" ||
       state._tag === "CheckingPrevious" ||
-      state._tag === "Returned" ||
       state._tag === "RolledBack" ||
       (state._tag === "Stuck" && state.back === "AwaitingPrevious"),
     accepted: isAccepted,
@@ -450,8 +440,11 @@ export const Updater = Machine.define({
     Settling: {
       Resume: { to: "Settling", data: anew.settling },
       Stayed: {
-        to: "Accepted",
-        data: (state) => Struct.omit(state, ["readyBy", "until"]),
+        to: "Clearing",
+        data: (state, event) => ({
+          ...Struct.omit(state, ["readyBy"]),
+          until: engine(state, event),
+        }),
       },
       NotReady: [
         {
@@ -492,11 +485,6 @@ export const Updater = Machine.define({
         }),
       },
     },
-    Accepted: {
-      Resume: { stay: "Nothing is left to wait for." },
-      Recorded: { to: "Clearing", data: anew.engine },
-      Unknown: { stay: "It is asked again." },
-    },
     Clearing: {
       Resume: { to: "Clearing", data: anew.engine },
       Dropped: { to: "Done", data: (state) => Struct.omit(state, ["until"]) },
@@ -513,7 +501,7 @@ export const Updater = Machine.define({
         to: "Paused",
         data: (state) => ({
           ...Struct.omit(state, ["until"]),
-          needs: `The new version runs, but the node takes no changes until the copies from before the update are removed. ${UpdateRecord.DISK_ADVICE}`,
+          needs: `The new version runs, but the node takes no changes until the copies from before the update are removed. ${DISK_ADVICE}`,
           back: "Clearing" as const,
         }),
       },
@@ -597,13 +585,7 @@ export const Updater = Machine.define({
         to: "CheckingPrevious",
         data: (state, event) => ({ ...anew.ready(state, event), seen: NEVER }),
       },
-      Ready: {
-        to: "Returned",
-        data: (state) => ({
-          ...Struct.omit(state, ["seen", "until"]),
-          backup: state.backup === null ? null : Struct.omit(state.backup, ["binary"]),
-        }),
-      },
+      Ready: { to: "RolledBack", data: (state) => Struct.omit(state, ["seen", "until"]) },
       // Kept to tell the person what it says. Nothing is decided on it.
       NotReady: [
         {
@@ -622,14 +604,6 @@ export const Updater = Machine.define({
           back: "AwaitingPrevious" as const,
         }),
       },
-      Refused: {
-        to: "Stuck",
-        data: (state, event) => ({
-          ...Struct.omit(state, ["seen", "until"]),
-          needs: event.reason,
-          back: "AwaitingPrevious" as const,
-        }),
-      },
       Unknown: { stay: "One look without an answer says nothing about the previous version." },
       Deadline: {
         to: "Stuck",
@@ -639,11 +613,6 @@ export const Updater = Machine.define({
           back: "AwaitingPrevious" as const,
         }),
       },
-    },
-    Returned: {
-      Resume: { stay: "Nothing is left to wait for." },
-      Recorded: { to: "RolledBack", data: (state) => state },
-      Unknown: { stay: "It is asked again." },
     },
     Stuck: {
       Resume: [
@@ -664,20 +633,14 @@ export const Updater = Machine.define({
   },
 });
 
-/**
- * The stage that a release without the machine reads in `update.json`, and its boot guard acts
- * on. That release removes the copies when it reads an end, also one a power cut can take back, so
- * the state before each end is one that needs no copy again. Until the copy of the database is
- * gone, a node that reads `done` takes no changes.
- */
-export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stage => {
+/** The stage as people and the boot guard know it. `done`: a node takes changes once the copies are gone. */
+export const stageOf = (state: Machine.State<typeof Updater>): Stage => {
   switch (state._tag) {
     case "HandingOver":
     case "Starting":
     case "Awaiting":
     case "Judging":
     case "Settling":
-    case "Accepted":
       return "running";
     case "Paused":
       return isAccepted(state) ? "done" : "running";
@@ -688,7 +651,6 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
       return "rolling_back";
     case "AwaitingPrevious":
     case "CheckingPrevious":
-    case "Returned":
       return "awaiting_previous";
     case "Stuck":
       return state.back === "RollingBack" ? "rolling_back" : "awaiting_previous";
@@ -696,6 +658,25 @@ export const stageOf = (state: Machine.State<typeof Updater>): UpdateRecord.Stag
       return "rolled_back";
   }
 };
+
+/** Whether `target` is what `update` puts on the node: the same release, in the same way. */
+export const sameTarget = (
+  update: Pick<Machine.State<typeof Updater>, "kind" | "to">,
+  target: {
+    readonly image: string;
+    readonly version: string;
+    readonly digest: string;
+    readonly gatewayImage?: string | undefined;
+    readonly builderImage?: string | undefined;
+    readonly restart?: boolean | undefined;
+  },
+) =>
+  (update.kind === "restart") === (target.restart === true) &&
+  update.to.image === target.image &&
+  update.to.version === target.version &&
+  update.to.digest === target.digest &&
+  update.to.gatewayImage === target.gatewayImage &&
+  update.to.builderImage === target.builderImage;
 
 class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRefused", {
   updateId: Schema.String,
@@ -707,7 +688,7 @@ class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRefused",
 }
 
 /**
- * Starts `update`, as `Updater.run` decides it. An update that has not ended goes on when it puts
+ * Starts `update`, as the updater decides it. An update that has not ended goes on when it puts
  * the same release on the node, whatever its ID, and is in the way of any other. One that ended
  * under the same ID is the answer, and one that ended under another ID is replaced.
  */
@@ -718,9 +699,7 @@ export const begin = Effect.fn("UpdaterMachine.begin")(function* <R>(
 ) {
   const state = yield* driver.start(id, update, (ended) => ended.updateId !== update.updateId);
   const target = { ...update.to, restart: update.kind === "restart" };
-  const same = settled(state)
-    ? state.updateId === update.updateId
-    : UpdateRecord.sameTarget(state, target);
+  const same = settled(state) ? state.updateId === update.updateId : sameTarget(state, target);
   if (same) return state;
   return yield* UpdateRefused.make({ updateId: state.updateId, version: state.to.version });
 });

@@ -19,6 +19,7 @@ import * as NodeBuild from "./NodeBuild.ts";
 import * as NodeSettings from "./NodeSettings.ts";
 import * as SelfUpdate from "./SelfUpdate.ts";
 import * as SystemLayer from "./SystemLayer.ts";
+import * as TestUpdateRecord from "./TestUpdateRecord.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 export interface Options extends SystemLayer.Options {
@@ -124,7 +125,7 @@ export const recordUpdate = Effect.fn("TestSystem.recordUpdate")(function* (
   if (at === "unreadable") {
     return yield* host.addFile(`${dataDir}/update.json`, new TextEncoder().encode("{"));
   }
-  yield* UpdateRecord.write(dataDir, {
+  yield* TestUpdateRecord.write(dataDir, {
     updateId: "u-test",
     kind,
     stage: at,

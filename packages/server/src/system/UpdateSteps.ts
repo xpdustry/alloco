@@ -23,6 +23,8 @@ import * as OfflineStore from "#store/OfflineStore.ts";
 
 import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
+import * as Manifest from "./Manifest.ts";
+import { compareVersions } from "./ReleaseVersion.ts";
 import {
   baseUrlOf,
   copyDurably,
@@ -48,6 +50,10 @@ import {
   verifyCopy,
 } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
+import { Updater } from "./UpdaterMachine.ts";
+
+/** What an image of alloco names its release in. */
+const VERSION_LABEL = "org.opencontainers.image.version";
 
 export interface Target {
   readonly image: string;
@@ -57,10 +63,21 @@ export interface Target {
   readonly builderImage?: string | undefined;
   /** Recreates the node with the image it runs: a restart, recorded as one. */
   readonly restart?: boolean | undefined;
+  /** Which updaters may put this release on a node, as its manifest says. */
+  readonly updater?: Manifest.Manifest["updater"];
 }
 
 export interface RunOptions {
   readonly dataDir: string;
+  /** The version of the alloco that runs the update: it only replaces a node of its own. */
+  readonly version: string;
+  /** The manifest `target` came from, for the command a person is shown. */
+  readonly manifest?: string | undefined;
+  /**
+   * The format of the update records of the node's own alloco, when that one left the update to
+   * this one: after a rollback it has to read what this one wrote.
+   */
+  readonly fromFormat?: number | undefined;
   /** Optional idempotency key; rerunning with an already-finished `updateId` returns that record. */
   readonly updateId?: string | undefined;
   /** Target release to start; omit to resume an unfinished update in `update.json`. */
@@ -83,6 +100,12 @@ export class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRe
   }
 }
 
+/** What happened, what to do, and the command for it on a line of its own. */
+const refused = (what: string, todo: string, command?: string) =>
+  UpdateRefused.make({
+    detail: `${what}. ${todo}${command === undefined ? "" : `\n\n  ${command}`}`,
+  });
+
 const DEFAULT_POLL = Duration.seconds(1);
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const encodeSettings = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
@@ -96,7 +119,6 @@ export type Update = Pick<
   Record,
   "updateId" | "kind" | "from" | "to" | "imageId" | "settingsFile" | "backup"
 >;
-type Backup = NonNullable<Record["backup"]>;
 
 export interface Run {
   readonly dataDir: string;
@@ -154,10 +176,11 @@ const pinnedImage = Effect.fn("UpdateSteps.pinnedImage")(function* (image: strin
       detail: `The image ${id} of the running node is gone, so a rollback could not start it again. Pull ${image} or import it with \`ctr -n alloco images import\` first.`,
     });
   }
-  if (image.includes("@sha256:")) return image;
-  const { repoDigests } = here.value;
+  const { repoDigests, labels } = here.value;
+  if (image.includes("@sha256:")) return { image, labels };
   const isSameRepository = (ref: string) => image.startsWith(`${ref.slice(0, ref.indexOf("@"))}:`);
-  return repoDigests.find(isSameRepository) ?? repoDigests[0] ?? image;
+  const digest = repoDigests.find(isSameRepository) ?? repoDigests[0];
+  return { image: digest ?? image, labels };
 });
 
 /** Pulls a release's gateway or builder image before the old node stops, so the candidate finds it. */
@@ -174,9 +197,112 @@ const releaseImage = Effect.fn("UpdateSteps.releaseImage")(function* (ref: strin
   );
 });
 
+const commandOf = (options: RunOptions, binary: string, flags = "") =>
+  `${InstallSettings.binDirOf(options.dataDir)}/${binary} update run --container ${options.container}${options.manifest === undefined ? "" : ` --manifest ${InstallSettings.shellQuote(options.manifest)}`}${flags}`;
+
+/**
+ * Only the alloco of the node replaces it, so that no release ever reads an update record of a
+ * later one. The one exception is the alloco of a release that the node's own left the update to.
+ */
+const checkVersions = (options: RunOptions, target: Target, node: string | undefined) => {
+  const own = options.version;
+  if (node === undefined) {
+    return refused(
+      "The node does not say which release it runs",
+      "Its image has no version label. Install a published release first.",
+    );
+  }
+  const isLeftToThis =
+    options.fromFormat === Updater.version &&
+    target.version === own &&
+    Manifest.isTooOld(target.updater, node);
+  if (node !== own && !isLeftToThis) {
+    return refused(
+      `This node runs alloco ${node}, and this updater is ${own}`,
+      "Only the node's own alloco updates it. Nothing changed. Run on the host:",
+      commandOf(options, "alloco"),
+    );
+  }
+  return (compareVersions(target.version, node) ?? 0) < 0
+    ? refused(
+        `${target.version} is older than ${node}, which this node runs`,
+        "An update never goes to an older release. Nothing changed.",
+      )
+    : Effect.void;
+};
+
+/** The image of `target`, which must be here and be what `target` says. */
+const targetImage = Effect.fn("UpdateSteps.targetImage")(function* (target: Target) {
+  const containers = yield* SelfContainers;
+  const image = yield* containers.inspectImage(target.image);
+  if (Option.isNone(image)) {
+    return yield* UpdateRefused.make({
+      detail: `${target.image} is not on this node. Pull it first.`,
+    });
+  }
+  const pinned =
+    image.value.id === target.digest ||
+    image.value.repoDigests.some((ref) => ref.endsWith(`@${target.digest}`));
+  if (!pinned)
+    return yield* UpdateRefused.make({ detail: `${target.image} is not ${target.digest}` });
+  return image.value;
+});
+
+/**
+ * Leaves the update to the `alloco` of `target` when that release does not trust the updater of
+ * this one. It comes first, and does as little as it can: it has to work when this updater does not.
+ */
+export const leaveToTarget = Effect.fn("UpdateSteps.leaveToTarget")(function* (
+  options: RunOptions,
+  target: Target,
+) {
+  const { updater } = target;
+  if (updater === undefined || !Manifest.isTooOld(updater, options.version)) return;
+  const what = `alloco ${options.version} cannot update this node to ${target.version}`;
+  if (updater.format !== Updater.version) {
+    return yield* refused(
+      what,
+      `Update to ${updater.oldest} first: ${target.version} keeps update records that this node could not read after a rollback. Get its manifest, then run \`alloco update run\` with it.`,
+      `curl -fsSL https://github.com/xpdustry/alloco/releases/download/v${updater.oldest}/manifest.json -o ${options.dataDir}/manifest.json`,
+    );
+  }
+  yield* releaseImage(target.image);
+  const image = yield* targetImage(target);
+  const binDir = InstallSettings.binDirOf(options.dataDir);
+  const name = HostBinary.nameOf(target.version);
+  yield* HostBinary.place(binDir, image.id, name);
+  return yield* refused(
+    what,
+    `The alloco of ${target.version} does it instead. Nothing changed. Run on the host:`,
+    commandOf(options, name, ` --from-format ${Updater.version}`),
+  );
+});
+
+/**
+ * Leaves an update that broke off to the alloco that began it: another updater may be what that
+ * release does not trust. An accepted one a later alloco may finish, as the host has it by then.
+ */
+export const checkWriter = Effect.fn("UpdateSteps.checkWriter")(function* (
+  options: RunOptions,
+  writer: string | undefined,
+  accepted: boolean,
+) {
+  if (writer === undefined || writer === options.version) return;
+  if (accepted && (compareVersions(options.version, writer) ?? 0) > 0) return;
+  const binDir = InstallSettings.binDirOf(options.dataDir);
+  const other = HostBinary.nameOf(writer);
+  const binary = (yield* HostBinary.isPlaced(binDir, other)) ? other : "alloco";
+  return yield* refused(
+    `alloco ${writer} began this update, and this alloco is ${options.version}`,
+    "Only the one that began it finishes it. Nothing changed. Run on the host:",
+    `${binDir}/${binary} update resume --data-dir ${options.dataDir}`,
+  );
+});
+
 /** The running node, once it is known to be this installation's and possible to roll back to. */
 const nodeToReplace = Effect.fn("UpdateSteps.nodeToReplace")(function* (
   options: RunOptions,
+  target: Target,
   settings: UpdateRecord.LaunchSettings,
 ) {
   const containers = yield* SelfContainers;
@@ -201,7 +327,8 @@ const nodeToReplace = Effect.fn("UpdateSteps.nodeToReplace")(function* (
       detail: `Cannot roll back container ${options.container}. Its image ID ${old.value.imageId} is invalid.`,
     });
   }
-  const image = yield* pinnedImage(old.value.image, imageId.value);
+  const { image, labels } = yield* pinnedImage(old.value.image, imageId.value);
+  yield* checkVersions(options, target, labels[VERSION_LABEL]);
   return { old: old.value, imageId: imageId.value, image };
 });
 
@@ -210,25 +337,18 @@ export const begin = Effect.fn("UpdateSteps.begin")(function* (
   target: Target,
   settings: UpdateRecord.LaunchSettings,
 ) {
-  const containers = yield* SelfContainers;
   yield* releaseImage(target.image);
-  const image = yield* containers.inspectImage(target.image);
-  if (Option.isNone(image)) {
-    return yield* UpdateRefused.make({
-      detail: `${target.image} is not on this node. Pull it first.`,
-    });
-  }
-  const pinned =
-    image.value.id === target.digest ||
-    image.value.repoDigests.some((ref) => ref.endsWith(`@${target.digest}`));
-  if (!pinned)
-    return yield* UpdateRefused.make({ detail: `${target.image} is not ${target.digest}` });
-  const { old, imageId: oldImage, image: fromImage } = yield* nodeToReplace(options, settings);
+  const image = yield* targetImage(target);
+  const {
+    old,
+    imageId: oldImage,
+    image: fromImage,
+  } = yield* nodeToReplace(options, target, settings);
   // Before anything is recorded or stopped: a restart that changed the image would be an update
   // nobody checked, recorded as a restart.
-  if (target.restart === true && image.value.id !== oldImage) {
+  if (target.restart === true && image.id !== oldImage) {
     return yield* UpdateRefused.make({
-      detail: `${target.image} is ${image.value.id}, but a restart recreates the node with the image it runs (${oldImage}). Update to change the image.`,
+      detail: `${target.image} is ${image.id}, but a restart recreates the node with the image it runs (${oldImage}). Update to change the image.`,
     });
   }
   const busy = yield* busyWith(options.dataDir);
@@ -262,7 +382,7 @@ export const begin = Effect.fn("UpdateSteps.begin")(function* (
       ...(target.gatewayImage === undefined ? {} : { gatewayImage: target.gatewayImage }),
       ...(target.builderImage === undefined ? {} : { builderImage: target.builderImage }),
     },
-    imageId: image.value.id,
+    imageId: image.id,
     settingsFile: options.settingsFile,
     backup: null,
     failure: null,
@@ -332,11 +452,7 @@ const removeCandidate = Effect.fn("UpdateSteps.removeCandidate")(function* (
  * Removes the old node, then copies the store, the settings and the host's `alloco`. `recorded`
  * gets the digests of the copies while the store is still held.
  */
-export const handOver = Effect.fn("UpdateSteps.handOver")(function* <A, E, R>(
-  run: Run,
-  record: Update,
-  recorded: (backup: Backup) => Effect.Effect<A, E, R>,
-) {
+export const handOver = Effect.fn("UpdateSteps.handOver")(function* (run: Run, record: Update) {
   const path = yield* Path.Path;
   // Never started again: a rollback makes the previous node anew, from its image.
   yield* removeContainer(record.from.containerId, run.timing);
@@ -347,14 +463,10 @@ export const handOver = Effect.fn("UpdateSteps.handOver")(function* <A, E, R>(
       if (busy !== undefined) return yield* refuse("handover", busy);
       const database = path.join(run.dataDir, DATABASE);
       yield* OfflineStore.checkpoint(database);
-      const binary =
-        record.kind === "restart" ? Option.none<string>() : yield* HostBinary.keep(run.binDir);
-      const backup = {
+      return {
         database: yield* copyDurably(database, run.dataDir, UpdateRecord.DATABASE_COPY),
         settings: yield* copyDurably(record.settingsFile, run.dataDir, UpdateRecord.SETTINGS_COPY),
-        ...Option.match(binary, { onNone: () => ({}), onSome: (sha256) => ({ binary: sha256 }) }),
       };
-      return yield* recorded(backup);
     }),
   );
 });
@@ -407,10 +519,6 @@ export const inspected = Effect.fn("UpdateSteps.inspected")(function* (
   const gone = running || restarting ? undefined : "the container exited during startup";
   return { known: true, gone } as const;
 });
-
-/** `inspected`, for a wait that goes on when the engine did not say. */
-export const exited = (run: Run, role: UpdateRecord.Role) =>
-  Effect.map(inspected(run, role), (container) => (container.known ? container.gone : undefined));
 
 /** Why the node that answers is not the new version, if it is not. */
 export const notCandidate =
@@ -488,7 +596,7 @@ const restartAlways = Effect.fn("UpdateSteps.restartAlways")(function* (run: Run
   yield* containers.setRestartPolicy(node.value.id, "always").pipe(persistently(run));
 });
 
-/** The node restarts by itself again, and the copy of the previous `alloco` goes. Neither fails. */
+/** The node restarts by itself again, and the `alloco` that ran in place of the node's goes. Neither fails. */
 export const keep = Effect.fn("UpdateSteps.keep")(function* (run: Run) {
   yield* restartAlways(run).pipe(
     Effect.catch((error) =>
@@ -497,11 +605,23 @@ export const keep = Effect.fn("UpdateSteps.keep")(function* (run: Run) {
       ),
     ),
   );
-  yield* HostBinary.drop(run.binDir).pipe(
+  yield* HostBinary.dropOthers(run.binDir).pipe(
     Effect.catch((error) =>
-      Effect.logWarning(`the copy of the previous alloco stays in ${run.binDir}: ${error.message}`),
+      Effect.logWarning(`An alloco of another release stays in ${run.binDir}: ${error.message}`),
     ),
   );
+});
+
+/**
+ * Gives the host the `alloco` of the new version. Only once that is accepted: until then an update
+ * that broke off is resumed by the alloco that began it.
+ */
+export const placeBinary = Effect.fn("UpdateSteps.placeBinary")(function* (
+  run: Run,
+  record: Update,
+) {
+  if (record.kind === "restart" || !(yield* HostBinary.isPlaced(run.binDir))) return;
+  yield* HostBinary.place(run.binDir, record.imageId);
 });
 
 /** Only called once the update is recorded as done: that the copy is gone tells the node so. */
@@ -544,10 +664,6 @@ export const startCandidate = Effect.fn("UpdateSteps.startCandidate")(function* 
   record: Update,
 ) {
   const run = yield* releaseSettings(before, record).pipe(failedAs("settings"));
-  // Before the candidate starts: whoever resumes this update by hand does so with its own release.
-  if (record.backup?.binary !== undefined) {
-    yield* HostBinary.place(run.binDir, record.imageId).pipe(failedAs("binary"));
-  }
   yield* ensureNode(run, record, "candidate", {
     id: record.imageId,
     digest: record.to.digest,
@@ -590,16 +706,6 @@ export const startPrevious = Effect.fn("UpdateSteps.startPrevious")(function* (
   const image = yield* previousImage(run, record);
   yield* ensureNode(revived, record, "previous", image);
   return revived;
-});
-
-/** Puts the previous `alloco` back on the host, once the previous node answers ready. */
-export const restoreBinary = Effect.fn("UpdateSteps.restoreBinary")(function* (
-  run: Run,
-  record: Update,
-) {
-  if (record.backup?.binary !== undefined) {
-    yield* HostBinary.restore(run.binDir, record.backup.binary);
-  }
 });
 
 /** Removes the new version and the old node, then puts the copies back, which it checks first. */
