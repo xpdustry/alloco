@@ -11,6 +11,7 @@ import {
 import type { EngineShape } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeEngineControl } from "@alloco/runtime/engine/FakeEngine.ts";
 import { Label, objectName } from "@alloco/runtime/engine/Labels.ts";
+import { unitContainerName } from "@alloco/runtime/engine/UnitContainer.ts";
 import { installationTag, straysOf } from "@alloco/runtime/engine/UnitContainer.ts";
 import * as FakeHost from "@alloco/runtime/host/FakeHost.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
@@ -114,6 +115,10 @@ import { UnitContainers } from "./UnitContainers.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 import { specOfRecipe } from "./UnitSpecs.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
+
+/** A name `unit`'s server had under other slugs, as after a rename. */
+const renamedFrom = (installation: string, unit: string) =>
+  unitContainerName(installation, unit, { organisation: "old", project: "old", unit: "old" });
 
 layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics", (it) => {
   it.effect("reports engine objects the database does not know, and leaves them in place", () =>
@@ -2298,7 +2303,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         const paper = yield* runningServer(scene, "paper");
         const id = yield* containerOf(paper.id);
         const copy = yield* engine.createContainer({
-          name: objectName(engine.installation, paper.id),
+          name: renamedFrom(engine.installation, paper.id),
           kind: "server",
           image: IMAGE,
           labels: { [Label.unit]: paper.id },
@@ -2352,7 +2357,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       const paper = yield* runningServer(scene, "paper");
       const id = yield* containerOf(paper.id);
       const copy = yield* engine.createContainer({
-        name: objectName(engine.installation, paper.id),
+        name: renamedFrom(engine.installation, paper.id),
         kind: "server",
         image: IMAGE,
         labels: { [Label.unit]: paper.id },
@@ -2391,7 +2396,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       const stray = Option.getOrThrow(
         Arr.findFirst(report.checks, (found) => found.id === "stray-servers"),
       );
-      assert.include(stray.found, objectName(engine.installation, paper.id));
+      assert.include(stray.found, renamedFrom(engine.installation, paper.id));
     }),
   );
 

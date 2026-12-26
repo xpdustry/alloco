@@ -13,8 +13,8 @@ import {
 
 const UNIT = "unt_7k2m9q";
 const TAG = installationTag("test");
-const LEGACY = `alloco.test.${UNIT}`;
 const READABLE = `acme-games-survival.${UNIT}.${TAG}`;
+const RENAMED = `acme-games-creative.${UNIT}.${TAG}`;
 const NAMES = { organisation: "Acme", project: "Games", unit: "Survival" };
 
 const container = (
@@ -93,8 +93,7 @@ describe("runtime/engine/UnitContainer", () => {
       );
     });
 
-    it("knows the legacy name and readable ones under any slugs, never another installation's", () => {
-      assert.isTrue(namedFor("test", UNIT, LEGACY));
+    it("knows its names under any slugs, never another installation's", () => {
       assert.isTrue(namedFor("test", UNIT, READABLE));
       assert.isTrue(namedFor("test", UNIT, `renamed-since.${UNIT}.${TAG}`));
       assert.isTrue(namedFor("test", UNIT, `${UNIT}.${TAG}`));
@@ -106,8 +105,8 @@ describe("runtime/engine/UnitContainer", () => {
   });
 
   describe("holders", () => {
-    it("takes the one named for the unit when none is recorded, legacy or readable", () => {
-      assert.strictEqual(holderOf([container("old", LEGACY)]), "old");
+    it("takes the one named for the unit when none is recorded, under old slugs or new", () => {
+      assert.strictEqual(holderOf([container("old", RENAMED)]), "old");
       assert.strictEqual(holderOf([container("new", READABLE)]), "new");
       assert.strictEqual(
         holderOf([container("new", READABLE), container("stray", "paper-copy")]),
@@ -122,7 +121,7 @@ describe("runtime/engine/UnitContainer", () => {
         ["exited", "running"],
       ] as const) {
         const found = [
-          container("old", LEGACY, server, states[0]),
+          container("old", RENAMED, server, states[0]),
           container("copy", READABLE, server, states[1]),
         ];
         const holding = holdingOf("test", found, recorded("old"));
@@ -133,14 +132,14 @@ describe("runtime/engine/UnitContainer", () => {
         );
       }
       assert.strictEqual(
-        holderOf([container("old", LEGACY), container("new", READABLE)], recorded("new")),
+        holderOf([container("old", RENAMED), container("new", READABLE)], recorded("new")),
         "new",
       );
       assert.strictEqual(holderOf([container("odd", "renamed-by-hand")], recorded("odd")), "odd");
     });
 
     it("refuses to pick between several named for a unit with none recorded", () => {
-      const found = [container("old", LEGACY), container("new", READABLE)];
+      const found = [container("old", RENAMED), container("new", READABLE)];
       for (const record of [NONE, recorded("gone")]) {
         const holding = holdingOf("test", found, record);
         assert.isFalse(holding.holders.has(UNIT));
@@ -156,7 +155,7 @@ describe("runtime/engine/UnitContainer", () => {
     });
 
     it("never takes another installation's, another kind's or another unit's container", () => {
-      assert.isUndefined(holdingOf("other", [container("a", LEGACY)], NONE).holders.get(UNIT));
+      assert.isUndefined(holdingOf("other", [container("a", RENAMED)], NONE).holders.get(UNIT));
       assert.isUndefined(
         holderOf([container("b", READABLE, { ...server, [Label.kind]: "helper" })]),
       );
@@ -168,7 +167,7 @@ describe("runtime/engine/UnitContainer", () => {
 
     it("reports every server-labelled container that holds no unit", () => {
       const found = [
-        container("held", LEGACY),
+        container("held", RENAMED),
         container("copy", "paper-copy"),
         container("helper", "x", { [Label.kind]: "helper" }),
       ];
