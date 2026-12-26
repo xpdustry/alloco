@@ -408,34 +408,49 @@ export const make = (dependencies: {
       Arr.filter(tagsOf(images), Str.startsWith(`${repository}:`)),
     );
 
-  const removeImage: EngineShape["removeImage"] = Effect.fn("Engine.removeImage")(function* (ref) {
-    const operation = "remove image";
-    const images = yield* named(operation, ref);
-    const users = yield* Stream.runCollect(
-      connection.stream(
-        Containers.ListStream,
-        { filters: Arr.map(images, ({ name }) => `image==${name}`) },
-        { operation },
-      ),
-    );
-    const user = users[0]?.container;
-    if (user !== undefined) {
-      return yield* EngineConflict.make({
-        operation,
-        detail: `Container ${user.id} uses the image ${ref}.`,
-      });
-    }
-    yield* Effect.forEach(
-      images,
-      ({ name }) =>
-        connection.call(
-          Images.Delete,
-          { name, sync: true },
-          { operation, target: { kind: "image", id: ref } },
+  const removeImage: EngineShape["removeImage"] = Effect.fn("Engine.removeImage")(
+    function* (ref, expectedDigest) {
+      const operation = "remove image";
+      const images = yield* named(operation, ref);
+      if (
+        expectedDigest !== undefined &&
+        images.some((image) => digestOf(image) !== expectedDigest)
+      ) {
+        return yield* EngineNotFound.make({ operation, kind: "image", id: ref });
+      }
+      const users = yield* Stream.runCollect(
+        connection.stream(
+          Containers.ListStream,
+          { filters: Arr.map(images, ({ name }) => `image==${name}`) },
+          { operation },
         ),
-      { concurrency: 1, discard: true },
-    );
-  });
+      );
+      const user = users[0]?.container;
+      if (user !== undefined) {
+        return yield* EngineConflict.make({
+          operation,
+          detail: `Container ${user.id} uses the image ${ref}.`,
+        });
+      }
+      yield* Effect.forEach(
+        images,
+        ({ name, target }) => {
+          if (target === undefined || !Oci.isDigest(target.digest)) {
+            return EngineError.make({
+              operation,
+              detail: `Image ${name} has no valid target digest.`,
+            });
+          }
+          return connection.call(
+            Images.Delete,
+            { name, target, sync: true },
+            { operation, target: { kind: "image", id: ref } },
+          );
+        },
+        { concurrency: 1, discard: true },
+      );
+    },
+  );
 
   return { resolve, inspectImage, pullImage, loadImage, listImages, listImageTags, removeImage };
 };

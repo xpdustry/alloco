@@ -13,7 +13,6 @@ import * as DnsServer from "../net/DnsServer.ts";
 import type * as Firewall from "../net/Firewall.ts";
 import * as Kernel from "../net/Kernel.ts";
 import * as NetworkRuntime from "../net/NetworkRuntime.ts";
-import * as PortRelay from "../net/PortRelay.ts";
 import type * as ContainerdEngine from "./containerd/ContainerdEngine.ts";
 import * as Grpc from "./containerd/Grpc.ts";
 import * as Engine from "./Engine.ts";
@@ -32,7 +31,7 @@ const networks = ({ installation, stateDir, hostPorts }: Options) =>
         Layer.provide(
           Kernel.layer({ installation, stateDir: path.join(stateDir, "net"), hostPorts }),
         ),
-        Layer.provide([DnsServer.layer(), PortRelay.layer]),
+        Layer.provide(DnsServer.layer()),
         Layer.provide(Layer.fresh(DnsRegistry.layer)),
       ),
     ),

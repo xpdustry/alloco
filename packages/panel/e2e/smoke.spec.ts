@@ -1655,7 +1655,7 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
     await expect(
       page
         .locator('[role="alert"], [aria-live="assertive"]')
-        .getByText("Unable to reach the node."),
+        .getByText("The change may have been made."),
     ).toBeVisible();
     await expect(backUp).toBeEnabled();
     expect(committedStatus).toBe(202);
@@ -2344,15 +2344,15 @@ test("confirms the domains released when removing a port", async ({ page, node, 
     expect(sent).toHaveLength(0);
     // A previous list of domains cannot stand in for a failed check.
     refusals.push({ method: "GET", path: `${unit}/domains`, status: 403 });
-    await page.route(
-      `**${unit}/domains`,
-      (route) => route.fulfill({ status: 403, json: { title: "Access denied" } }),
-      { times: 1 },
+    const domainsRead = `**${unit}/domains`;
+    await page.route(domainsRead, (route) =>
+      route.fulfill({ status: 403, json: { title: "Access denied" } }),
     );
     await ask();
     const confirm = dialog.getByRole("button", { name: "Remove port" });
     await expect(dialog.getByRole("alert")).toContainText("Could not check the port");
     await expect(confirm).toBeDisabled();
+    await page.unroute(domainsRead);
     await dialog.getByRole("button", { name: "Try again" }).click();
     await expect(dialog).toContainText(hostname);
     await confirm.click();
@@ -3320,4 +3320,37 @@ test("starts the project at its top when Up takes a scrolled server's place @pho
   await page.getByRole("link", { name: "Back to survival", exact: true }).click();
   await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
   await expect.poll(top).toBe(0);
+});
+
+test("says to check the disk when the node cannot read it, on a screen and on a fresh load @mobile", async ({
+  page,
+  refusals,
+}) => {
+  const problem = {
+    type: "https://alloco.dev/problems/unavailable",
+    title: "Service unavailable",
+    status: 503,
+    service: "disk",
+    detail: "from the node",
+  };
+  const words = page.getByText("Check the disk, then reboot the host.");
+  const title = page.getByText("Alloco cannot read its data disk");
+  await openHome(page);
+  await page.route("**/v1/**", (route) => {
+    const request = route.request();
+    refusals.push({ method: request.method(), path: pathOf(request.url()), status: 503 });
+    return route.fulfill({
+      status: 503,
+      contentType: "application/problem+json",
+      body: JSON.stringify(problem),
+    });
+  });
+  await page.getByRole("link", { name: "Activity" }).first().click();
+  await expect(title).toBeVisible();
+  await expect(words).toBeVisible();
+  await expect(page.getByText("Could not load activity")).toHaveCount(0);
+  await page.reload();
+  await expect(title).toBeVisible();
+  const box = await boxOf(words);
+  expect(box.width, "a line, not a column of letters").toBeGreaterThan(200);
 });

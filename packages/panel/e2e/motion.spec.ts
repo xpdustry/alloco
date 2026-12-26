@@ -2,6 +2,8 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { pressEach } from "./appear.ts";
 import {
+  holdForever,
+  holdLonger,
   holdRoute,
   isCompactViewport,
   manageKeys,
@@ -868,16 +870,6 @@ const watchScreens = async (page: Page) => {
   };
 };
 
-/** Holds the screen for as long as it takes (`HOLD` in src/shell/arrivals.ts), however slow this machine. */
-const holdLonger = () => {
-  const wait = globalThis.setTimeout.bind(globalThis);
-  Object.assign(globalThis, {
-    setTimeout: (act: TimerHandler, ms?: number, ...args: ReadonlyArray<unknown>) =>
-      ms === 500 ? 0 : wait(act, ms, ...args),
-  });
-};
-const holdForever = (page: Page) => page.addInitScript(holdLonger);
-
 const blanksIn = (looks: ReadonlyArray<Look>) =>
   looks.filter(({ heading, placeholder }) => heading === null || placeholder);
 
@@ -951,8 +943,10 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       await step(to);
       await expect(heading(page, name)).toBeVisible();
       await settledOn(page);
+      await expect
+        .poll(async () => (await looks()).length, `${to} was looked at`)
+        .toBeGreaterThan(0);
       const seen = await looks();
-      expect(seen.length, `${to} was looked at`).toBeGreaterThan(0);
       expect.soft(blanksIn(seen), to).toEqual([]);
     }
   });
@@ -1009,7 +1003,6 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await waitUntilSettled(page);
     const letGo = await holdRoute(page, READS);
     await step(node.paperPath);
-    await expect(page.locator("[data-going]")).toBeAttached();
     await expect(page.locator("[data-screen] [data-slot=skeleton]").first()).toBeVisible();
     await expect(page.locator("[data-going]")).toHaveCount(0);
     const held = (await looks()).filter((look) => look.held);
@@ -1026,33 +1019,37 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     const { step, looks } = await watchScreens(page);
     await page.goto(node.orgPath);
     await waitUntilSettled(page);
-    await later(page, READS, 100);
     for (const [to, name] of [
       [node.projectPath, "survival"],
       [node.paperPath, "paper"],
     ] as const) {
       const before = await page.title();
+      const letGo = await holdRoute(page, READS);
       await step(to);
+      await expect.poll(async () => (await looks()).some((look) => look.held)).toBe(true);
+      letGo();
       await expect(page).toHaveTitle(new RegExp(name, "u"));
       await settledOn(page);
       const seen = await looks();
       const held = seen.filter((look) => look.held);
-      expect(held.length).toBeGreaterThan(0);
       expect(new Set(held.map(({ tab }) => tab))).toEqual(new Set([before]));
       expect(new Set(held.map(({ crumb }) => crumb)).size).toBe(1);
       expect(seen.map(({ tab }) => tab)).not.toContain("Projects - alloco");
       expect(seen.map(({ tab }) => tab)).not.toContain("Servers - alloco");
+      await page.unrouteAll({ behavior: "wait" });
     }
   });
 
   test("shows only the last place asked for, and none after Back", async ({ page, node }) => {
+    await holdForever(page);
     const { step, looks } = await watchScreens(page);
     await page.goto(node.orgPath);
     await waitUntilSettled(page);
-    await later(page, READS, 100);
+    const letRead = await holdRoute(page, READS);
     await step(node.projectPath);
     const before = await looks();
     await step(`${node.paperPath}/access`);
+    letRead();
     await expect(heading(page, /paper/u)).toBeVisible();
     const headings = [...before, ...(await looks())].map((each) => each.heading);
     expect(headings).not.toContain("survival");
@@ -1137,7 +1134,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       if (request.method() === "POST" && request.url().endsWith("/stop")) sent.push(request.url());
     });
     await step(node.paperPath);
-    await expect(page.locator("[data-going]")).toBeAttached();
+    await expect(page.locator("[data-screen] [data-slot=skeleton]").first()).toBeVisible();
     await settledOn(page);
     await page.evaluate(holdLonger);
     await step("/recipes");
@@ -1325,11 +1322,14 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await step("/recipes");
     await expect(page.getByText("The node may be restarting.")).toBeVisible();
     await expect(page.locator("[data-slot=sidebar-wrapper]")).toBeVisible();
+    const again = page.waitForEvent("load");
     down = false;
+    await again;
     await expect(heading(page, "Recipes")).toBeVisible();
   });
 
   test("leaves the focus where someone moved it meanwhile", async ({ page, node }) => {
+    await holdForever(page);
     await page.goto(node.projectPath);
     await waitUntilSettled(page);
     const letGo = await holdRoute(page, READS);
@@ -1345,6 +1345,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
   });
 
   test("remembers the organisation at the click", async ({ page, node }) => {
+    await holdForever(page);
     const { step } = await watchScreens(page);
     await page.goto(node.orgPath);
     await waitUntilSettled(page);
@@ -1367,6 +1368,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
       node,
     }) => {
       await page.emulateMedia({ reducedMotion: motion });
+      await holdForever(page);
       await watchTransitions(page);
       const { step, looks } = await watchScreens(page);
       await page.goto(node.orgPath);
@@ -1404,6 +1406,7 @@ test.describe("navigates without a blank screen", { tag: ["@mobile", "@firefox"]
     await page.addInitScript(() =>
       Reflect.deleteProperty(Document.prototype, "startViewTransition"),
     );
+    await holdForever(page);
     const { step, looks } = await watchScreens(page);
     await page.goto(node.orgPath);
     await waitUntilSettled(page);

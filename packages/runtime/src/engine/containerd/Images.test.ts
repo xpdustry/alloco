@@ -5,7 +5,7 @@ import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
 
-import { Leases, Streaming, Transfer } from "./ContainerdMessages.ts";
+import { Images as Api, Leases, Streaming, Transfer } from "./ContainerdMessages.ts";
 import * as Images from "./Images.ts";
 import * as Signals from "./Signals.ts";
 import * as TestConnection from "./TestConnection.ts";
@@ -65,5 +65,28 @@ it.effect("ends a pull whose request for credentials is unreadable", () =>
       Result.getOrThrow(Streaming.Stream.response.encode({ value }));
     const error = yield* pulling([message(new Uint8Array()), message(new Uint8Array([10, 200]))]);
     assert.strictEqual(error._tag, "EngineError");
+  }),
+);
+
+it.effect("conditions image deletion on the digest that held the tag when listed", () =>
+  Effect.gen(function* () {
+    const name = "docker.io/library/server:latest";
+    const digest = `sha256:${"a".repeat(64)}`;
+    const { connection, calls } = TestConnection.make([
+      TestConnection.on(Api.List, () => Effect.succeed({ images: [{ name, target: { digest } }] })),
+      TestConnection.on(Api.Delete, (request) => {
+        assert.strictEqual(request.target?.digest, digest);
+        return Effect.succeed({});
+      }),
+    ]);
+    const images = Images.make({
+      connection,
+      architecture: "amd64",
+      resolveImage: () => Effect.succeed(digest),
+    });
+    const changed = yield* Effect.flip(images.removeImage(name, `sha256:${"b".repeat(64)}`));
+    assert.strictEqual(changed._tag, "EngineNotFound");
+    yield* images.removeImage(name);
+    assert.deepStrictEqual(calls, ["List", "List", "Delete"]);
   }),
 );

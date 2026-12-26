@@ -173,13 +173,17 @@ const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (dataDir: s
   const file = `${dataDir}/update.json`;
   const found = yield* UpdateRecord.read(dataDir).pipe(
     Effect.catchTags({
-      UpdateRecordUnreadable: () =>
-        refuse(`Cannot read the update record ${file}. Repair or remove it first.`),
+      UpdateRecordUnreadable: (error) =>
+        refuse(
+          error.isDiskError
+            ? error.message
+            : `Cannot read the update record ${file}. Repair or remove it first.`,
+        ),
     }),
   );
   if (Option.isNone(found)) return;
   const { stage } = found.value;
-  if (!UpdateRecord.isFinal(stage)) {
+  if (!(yield* UpdateRecord.isSettled(dataDir, found.value))) {
     return yield* refuse(
       `Update stage is ${stage} in ${file}. Run \`alloco update resume\` to finish it first.`,
     );

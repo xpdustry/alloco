@@ -252,6 +252,15 @@ describe("cli/Calls", () => {
       );
       assert.strictEqual(unreachable.code, EXIT.failed);
       assert.match(unreachable.err[0] ?? "", /^error: cannot reach node: /u);
+      const lost = yield* refused(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({
+            request: HttpClientRequest.post("http://127.0.0.1:4180/v1/projects/p/builds"),
+          }),
+        }),
+      );
+      assert.strictEqual(lost.code, EXIT.waitTimedOut);
+      assert.match(lost.err[0] ?? "", /the change may have been made/u);
       const odd = yield* refused({ message: "Expected a string" });
       assert.strictEqual(odd.code, EXIT.failed);
       assert.match(odd.err[0] ?? "", /unreadable response from node: Expected a string$/u);

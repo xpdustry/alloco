@@ -2,13 +2,7 @@ import type { System } from "@alloco/contract";
 import { describe, expect, it } from "@effect/vitest";
 
 import { at } from "../account/shared/TestAccount.ts";
-import {
-  type FollowedUpdate,
-  lostTrack,
-  progressOf,
-  showsFollowed,
-  UPDATE_WAIT_MS,
-} from "./updateProgress.ts";
+import { type FollowedUpdate, progressOf, UPDATE_WAIT_MS } from "./updateProgress.ts";
 
 const followed: FollowedUpdate = {
   updateId: "u2",
@@ -26,6 +20,7 @@ const status = (
     version: "1.0.0",
     supported: true,
     unsupportedReason: null,
+    hostCommands: null,
     inProgress: stage === "running",
     needsRecovery: false,
     record:
@@ -68,13 +63,5 @@ describe("following an update", () => {
   it("notices an updater that never started, and one that was interrupted", () => {
     expect(probe(status(null), 20_000)).toEqual({ _tag: "Stalled" });
     expect(probe(status("running", { needsRecovery: true }))).toEqual({ _tag: "Interrupted" });
-  });
-
-  it("says it lost track when the last status read is older than the update", () => {
-    const timedOut = probe(null, UPDATE_WAIT_MS + 1);
-    const older = status("done", { updateId: "u1" });
-    expect(lostTrack(followed, timedOut, older)).toBe(true);
-    expect(showsFollowed(followed, timedOut, older)).toBe(true);
-    expect(lostTrack(followed, timedOut, status("done"))).toBe(false);
   });
 });

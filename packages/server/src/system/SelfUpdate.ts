@@ -14,6 +14,7 @@ import * as Spans from "@alloco/core/fibers/Spans.ts";
 import * as Lease from "@alloco/core/locks/Lease.ts";
 import * as LockOrder from "@alloco/core/locks/LockOrder.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
+import type { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { SelfContainers } from "@alloco/runtime/engine/SelfContainerSpecs.ts";
 import type { ImageFound, SelfSpec } from "@alloco/runtime/engine/SelfObjects.ts";
 import { Host } from "@alloco/runtime/host/Host.ts";
@@ -25,6 +26,7 @@ import type { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import type { Forbidden } from "#access/AccessErrors.ts";
@@ -62,8 +64,12 @@ export interface Options {
 
 type Failure = UpdaterUnavailable | StoreFailure;
 
-/** What has not settled: an update, a restart, or a record no one can read to tell. */
-export type Settling = "update" | "restart" | "unreadable";
+/** What has not settled: an update, a restart, a record no one can read to tell, or a disk that does not give it. */
+export type Settling = "update" | "restart" | "unreadable" | "disk";
+
+/** How to recover a node whose data disk failed: its files may all be whole. */
+export const DISK_FAILED =
+  "The data disk cannot be read. Check the disk, then reboot the host. If an update was under way, run `alloco update resume`.";
 
 /** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
@@ -83,7 +89,7 @@ interface Shape {
     input?: Wire.SystemUpdateStart,
   ) => Effect.Effect<Wire.SystemUpdateStarted, RunFailure | Conflict | OperationBusy | Failure>;
   /**
-   * The update or restart whose record is not final yet, while there is one. A rollback restores
+   * The update or restart that is not settled yet, while there is one. A rollback restores
    * the store as it was before it began, so whatever an admin changes meanwhile would vanish.
    * An unreadable record counts as one, `unreadable`.
    */
@@ -161,6 +167,16 @@ export const updaterSpec = (
   };
 };
 
+const hostCommandsOf = ({ env }: UpdateRecord.LaunchSettings): Wire.HostCommands | null => {
+  const dataDir = env["ALLOCO_DATA_DIR"];
+  if (dataDir === undefined) return null;
+  const alloco = InstallSettings.shellQuote(InstallSettings.binaryOf(dataDir));
+  return {
+    resume: `${alloco} update resume`,
+    updaterLog: `${alloco} node logs ${UPDATER_NAME}`,
+  };
+};
+
 type Verb = "update" | "restart";
 
 const unmanaged = (verb: Verb) =>
@@ -223,23 +239,40 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
 
   const updater = containers.inspect(UPDATER_NAME).pipe(Effect.mapError(engineDown));
 
-  const record = (dir: string) =>
-    UpdateRecord.read(dir).pipe(
-      Effect.provideService(Host, host),
-      Effect.mapError((error) => UpdaterUnavailable.make({ detail: error.message })),
-    );
+  const record = (dir: string) => Effect.provideService(UpdateRecord.read(dir), Host, host);
+
+  const isSettled = (dir: string, last: UpdateRecord.UpdateRecord) =>
+    Effect.provideService(UpdateRecord.isSettled(dir, last), Host, host);
+
+  /** The last update or restart, unless it is settled. */
+  const unfinished =
+    dataDir === undefined
+      ? Effect.succeedNone
+      : Effect.gen(function* () {
+          const last = yield* record(dataDir);
+          if (Option.isNone(last)) return last;
+          return (yield* isSettled(dataDir, last.value)) ? Option.none() : last;
+        });
+
+  const settling: Shape["settling"] = unfinished.pipe(
+    Effect.map(Option.map((last): Settling => last.kind ?? "update")),
+    Effect.catch((error) =>
+      Effect.succeedSome<Settling>(error.isDiskError ? "disk" : "unreadable"),
+    ),
+  );
 
   const statusNow = Effect.gen(function* () {
     const settings = yield* launch;
     const read =
       dataDir === undefined
-        ? Option.some(Option.none<UpdateRecord.UpdateRecord>())
-        : yield* Effect.option(record(dataDir));
-    const unreadable = Option.isNone(read);
-    const last = Option.flatten(read);
+        ? Result.succeed(Option.none<UpdateRecord.UpdateRecord>())
+        : yield* Effect.result(record(dataDir));
+    const last = Result.getOrElse(read, () => Option.none());
     const reason = yield* Effect.gen(function* () {
       if (typeof settings === "string") return settings;
-      if (unreadable) return UNREADABLE_RECORD;
+      if (Result.isFailure(read)) {
+        return read.failure.isDiskError ? DISK_FAILED : UNREADABLE_RECORD;
+      }
       const node = yield* containers.inspect(settings.name);
       if (Option.isNone(node) || !node.value.running) {
         return `Container ${settings.name} is not running, so the updater cannot replace it.`;
@@ -248,7 +281,8 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     }).pipe(Effect.catch((error) => Effect.succeed(`containerd is unreachable: ${error.message}`)));
     const sibling = yield* updater.pipe(Effect.orElseSucceed(Option.none));
     const siblingRunning = Option.exists(sibling, (found) => found.running);
-    const unsettled = Option.exists(last, (found) => !UpdateRecord.isFinal(found.stage));
+    const unsettled =
+      dataDir !== undefined && Option.isSome(last) && !(yield* isSettled(dataDir, last.value));
     const release = yield* Ref.get(checked);
     const status: Wire.SystemUpdateStatus = {
       version: VERSION,
@@ -267,6 +301,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
           upToDate: Releases.isUpToDate(found, running),
         })),
       ),
+      hostCommands: typeof settings === "string" ? null : hostCommandsOf(settings),
     };
     return status;
   });
@@ -334,10 +369,12 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
         `The updater (container ${UPDATER_NAME}) is already running.`,
       );
     }
-    const last = dataDir === undefined ? Option.none() : yield* record(dataDir);
-    if (Option.exists(last, (update) => !UpdateRecord.isFinal(update.stage))) {
+    const last = yield* unfinished.pipe(
+      Effect.mapError((error) => UpdaterUnavailable.make({ detail: error.message })),
+    );
+    if (Option.isSome(last)) {
       return yield* conflict("update_in_progress")(
-        "An earlier update was interrupted before it finished. Run `alloco update status` on the host for the command that resumes it.",
+        "An earlier update was interrupted before it finished. Run `alloco update resume` on the host to finish it.",
       );
     }
   });
@@ -400,6 +437,35 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     return { containerId, started };
   });
 
+  /**
+   * Starts the updater, which stops this node soon after. When containerd's answer is lost it may
+   * run all the same: only its container and its record tell. Its container stays, with its log,
+   * until the next update.
+   */
+  const launchUpdater = Effect.fn("SelfUpdate.launchUpdater")(function* (
+    dir: string,
+    containerId: ContainerId,
+    updateId: string,
+  ) {
+    const refused = yield* Effect.flip(containers.start(containerId)).pipe(Effect.option);
+    if (Option.isNone(refused)) return;
+    const { message } = refused.value;
+    const [found, last] = yield* Effect.all(
+      [Effect.option(containers.inspect(containerId)), Effect.option(record(dir))],
+      { concurrency: "unbounded" },
+    );
+    if (Option.exists(Option.flatten(found), ({ running }) => running)) return;
+    const begun = Option.filter(Option.flatten(last), (update) => update.updateId === updateId);
+    if (Option.exists(begun, ({ stage }) => UpdateRecord.isFinal(stage))) return;
+    const isKnown = Option.isSome(found) && Option.isSome(last) && Option.isNone(begun);
+    return yield* UpdaterUnavailable.make({
+      detail: isKnown
+        ? `The updater does not run: ${message}. Its log: \`alloco node logs ${UPDATER_NAME}\``
+        : `The updater may have begun and stopped: ${message}. Run \`alloco update status\` on the host.`,
+      cause: refused.value,
+    });
+  });
+
   const start: Shape["start"] = Effect.fn("SelfUpdate.start")(function* (principal, input) {
     return yield* starting.use(() =>
       Effect.gen(function* () {
@@ -447,10 +513,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
             }),
           )
           .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
-        yield* containers.start(containerId).pipe(
-          Effect.mapError(engineDown),
-          Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
-        );
+        yield* launchUpdater(dataDir, containerId, started.updateId);
         yield* logger.emit("update.launched", {
           updateId: started.updateId,
           version: started.targetVersion,
@@ -541,29 +604,13 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
             }),
           )
           .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
-        yield* containers.start(containerId).pipe(
-          Effect.mapError(engineDown),
-          Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
-        );
+        yield* launchUpdater(dataDir, containerId, restartId);
         yield* logger.emit("restart.launched", { restartId, containerId });
         yield* bus.announceUpdating({ type: "node.updating", data: { kind: "restart" } });
         return started;
       }),
     );
   });
-
-  const settling: Shape["settling"] =
-    dataDir === undefined
-      ? Effect.succeedNone
-      : record(dataDir).pipe(
-          Effect.map((found) =>
-            Option.map(
-              Option.filter(found, (each) => !UpdateRecord.isFinal(each.stage)),
-              (each) => each.kind ?? "update",
-            ),
-          ),
-          Effect.orElseSucceed(() => Option.some<Settling>("unreadable")),
-        );
 
   return SelfUpdate.of({ status, check, start, settling, restartable, restart });
 });

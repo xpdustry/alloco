@@ -6,7 +6,7 @@ import * as Str from "effect/String";
 
 import { OperationAccepted } from "../Backups.ts";
 import { MAX_OUTPUT_LIMIT } from "../Console.ts";
-import { EngineOffline, Unavailable } from "../Errors.ts";
+import { EngineOffline } from "../Errors.ts";
 import { MAX_ACCESS_LOG_LIMIT } from "../Gateway.ts";
 import * as Ids from "../Ids.ts";
 import { MAX_PAGE_LIMIT } from "../Runtime.ts";
@@ -15,9 +15,7 @@ import { SharedRefusals } from "./SharedRefusals.ts";
 
 export { SharedRefusals };
 
-export const EngineRefusals = [...SharedRefusals, EngineOffline, Unavailable] as const;
-
-export const UpstreamRefusals = [...SharedRefusals, Unavailable] as const;
+export const EngineRefusals = [...SharedRefusals, EngineOffline] as const;
 
 export const created = <S extends Schema.Top>(schema: S) => schema.pipe(HttpApiSchema.status(201));
 export const removed = HttpApiSchema.NoContent;

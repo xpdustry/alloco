@@ -1,8 +1,10 @@
 import { VERSION } from "@alloco/contract";
+import { EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
 import { FakeSelfContainersControl } from "@alloco/runtime/engine/FakeSelfContainers.ts";
 import { ImageId } from "@alloco/runtime/engine/SelfObjects.ts";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
+import { Host } from "@alloco/runtime/host/Host.ts";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -253,6 +255,10 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           const interrupted = yield* updates.status(admin);
           assert.isFalse(interrupted.inProgress);
           assert.isTrue(interrupted.needsRecovery);
+          assert.deepStrictEqual(interrupted.hostCommands, {
+            resume: "/srv/alloco/bin/alloco update resume",
+            updaterLog: "/srv/alloco/bin/alloco node logs alloco-updater",
+          });
         }),
       ),
   );
@@ -479,6 +485,79 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
     ),
   );
 
+  describe("when containerd's answer to starting the updater is lost", () => {
+    const lost = EngineOffline.make({ operation: "start", cause: "lost" });
+
+    it.effect("takes an updater that runs as started, and leaves it alone", () =>
+      updating(({ admin }) =>
+        Effect.gen(function* () {
+          const updates = yield* SelfUpdate;
+          const containers = yield* FakeSelfContainersControl;
+          containers.onStart(() => Effect.fail(lost));
+          yield* updates.check(admin);
+          const started = yield* updates.start(admin);
+          const updater = containers.byName(UPDATER_NAME);
+          assert.strictEqual(updater?.id, started.containerId);
+          assert.isTrue(updater?.running);
+          assert.notInclude(containers.calls(), `remove:${UPDATER_NAME}`);
+        }),
+      ),
+    );
+
+    it.effect.each(["update", "restart"] as const)(
+      "keeps the container and log of an updater that stopped: %s",
+      (kind) =>
+        updating(({ admin }) =>
+          Effect.gen(function* () {
+            const updates = yield* SelfUpdate;
+            const containers = yield* FakeSelfContainersControl;
+            const host = yield* Host;
+            containers.seed({
+              id: NODE_ID,
+              name: "alloco",
+              image: "ghcr.io/xpdustry/alloco:old",
+              imageId: RELEASE_ID,
+              running: true,
+              restartPolicy: "always",
+              labels: {},
+              env: {},
+            });
+            containers.addImage("ghcr.io/xpdustry/alloco:old", {
+              id: RELEASE_ID,
+              repoDigests: [],
+              labels: { "org.opencontainers.image.version": RELEASE.version },
+            });
+            yield* updates.check(admin);
+            let begins = false;
+            containers.onStart((updater) =>
+              Effect.gen(function* () {
+                containers.seed({ ...updater, running: false });
+                const updateId = updater.labels[UPDATER_LABEL] ?? "";
+                if (begins) yield* UpdateRecord.write(DATA, { ...RECORD("running"), updateId });
+              }).pipe(
+                Effect.provideService(Host, host),
+                Effect.orDie,
+                Effect.andThen(Effect.fail(lost)),
+              ),
+            );
+            const refusal = detailOf(
+              kind === "update"
+                ? Effect.asVoid(updates.start(admin))
+                : Effect.asVoid(updates.restart(admin)),
+            );
+            const refused = yield* refusal;
+            assert.include(refused, "The updater does not run: engine offline");
+            assert.isDefined(containers.byName(UPDATER_NAME));
+            begins = true;
+            const begun = yield* refusal;
+            assert.include(begun, "may have begun and stopped");
+            assert.isDefined(containers.byName(UPDATER_NAME));
+            yield* refusedAs(updates.start(admin), "update_in_progress");
+          }),
+        ),
+    );
+  });
+
   it.effect("refuses to start when the confirmed image no longer matches the checked release", () =>
     updating(({ admin }) =>
       Effect.gen(function* () {
@@ -508,6 +587,15 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           yield* UpdateRecord.write(DATA, RECORD(stage));
           yield* refusedAs(updates.start(admin), "update_in_progress");
         }
+        yield* UpdateRecord.write(DATA, {
+          ...RECORD("done"),
+          backup: { database: "0", settings: "0" },
+        });
+        const host = yield* FakeHostControl;
+        yield* host.addFile(`${DATA}/${UpdateRecord.DATABASE_COPY}`, new Uint8Array());
+        yield* refusedAs(updates.start(admin), "update_in_progress");
+        yield* refusedAs(updates.restart(admin), "update_in_progress");
+        // A rolled-back update keeps its copy, and nothing restores it again.
         yield* UpdateRecord.write(DATA, RECORD("rolled_back"));
         yield* updates.start(admin);
         assert.isDefined(containers.byName(UPDATER_NAME));

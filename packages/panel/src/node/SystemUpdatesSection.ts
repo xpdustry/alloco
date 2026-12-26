@@ -13,19 +13,18 @@ import { CheckAccess } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { CopyValue } from "../ui/CopyValue.ts";
 import { ValueRow, WideRow } from "../ui/FormRows.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { FollowSystemUpdate, RefreshAfterUpdate } from "./followSystemUpdate.ts";
+import { hostCommand } from "./hostCommand.ts";
 import { CheckSystemUpdate, StartSystemUpdate } from "./nodeCommands.ts";
 import {
   FollowedUpdate,
-  isSettled,
-  lostTrack,
+  isEnded,
+  isUnderWay,
   offeredRelease,
-  showsFollowed,
   UpdateProgress,
 } from "./updateProgress.ts";
 
@@ -100,11 +99,12 @@ const LastUpdate = (h: Html.H<Message>, { record, needsRecovery }: Status) => {
     );
 };
 
-const HostCommand = (h: Html.H<Message>, text: string, what: string) =>
-  CopyValue(h, { key: text, props: { text, what, long: "wrap" } });
-
 const recoveryAdvice = (record: Status["record"]) => {
   const restart = kindOf(record) === "restart";
+  if (record?.stage === "done") {
+    const node = restart ? "The restarted node" : record.targetVersion;
+    return `${node} runs and stays, but alloco takes no changes until you resume.`;
+  }
   if (record?.stage !== "running")
     return restart
       ? "Resume to finish restoring alloco as it ran before the restart."
@@ -114,19 +114,18 @@ const recoveryAdvice = (record: Status["record"]) => {
     : `If ${record.targetVersion} fails its health check on resume, alloco restores the previous release and database. Changes made since the update began may be lost.`;
 };
 
-const Recovery = (h: Html.H<Message>, record: Status["record"]) =>
+const Recovery = (h: Html.H<Message>, { record, hostCommands }: Status) =>
   Callout(h, {
     tone: "warning",
     title: `The ${kindOf(record)} was interrupted`,
     children: [
       h.p("Scheduled backups are paused until it finishes or rolls back."),
       h.p(recoveryAdvice(record)),
-      h.p("Run this on the host for the full ", h.code("alloco update resume"), " command."),
-      HostCommand(h, "docker exec alloco alloco update status", "Recovery command"),
+      ...hostCommand(h, "Run this as root on the host.", hostCommands?.resume, "Resume command"),
     ],
   });
 
-const Followed = (h: Html.H<Message>, progress: UpdateProgress, record: Status["record"]) => {
+const Followed = (h: Html.H<Message>, progress: UpdateProgress, status: Status) => {
   switch (progress._tag) {
     case "Working":
       return Callout(h, {
@@ -148,15 +147,19 @@ const Followed = (h: Html.H<Message>, progress: UpdateProgress, record: Status["
         ],
       });
     case "Interrupted":
-      return Recovery(h, record);
+      return Recovery(h, status);
     case "Stalled":
       return Callout(h, {
         tone: "danger",
         raised: true,
         title: "The updater stopped before it began",
         children: [
-          h.p("Read why in its log on the host."),
-          HostCommand(h, "docker logs alloco-updater", "Updater log command"),
+          ...hostCommand(
+            h,
+            "Read why in its log, as root on the host.",
+            status.hostCommands?.updaterLog,
+            "Updater log command",
+          ),
         ],
       });
     case "TimedOut":
@@ -164,17 +167,26 @@ const Followed = (h: Html.H<Message>, progress: UpdateProgress, record: Status["
         tone: "warning",
         title: "The update has taken more than 3 minutes",
         children: [
-          h.p("Check the updater log on the host."),
-          HostCommand(h, "docker logs --tail 50 alloco-updater", "Updater log command"),
-          h.p("If the updater stopped before finishing, resume it."),
-          HostCommand(h, "docker start alloco-updater", "Resume command"),
+          ...hostCommand(
+            h,
+            "Read the updater's log, as root on the host.",
+            status.hostCommands?.updaterLog,
+            "Updater log command",
+          ),
+          ...hostCommand(
+            h,
+            "If the updater stopped before finishing, resume it.",
+            status.hostCommands?.resume,
+            "Resume command",
+          ),
         ],
       });
   }
 };
 
-const LastOutcome = (h: Html.H<Message>, { needsRecovery, inProgress, record }: Status) => {
-  if (needsRecovery) return Recovery(h, record);
+const LastOutcome = (h: Html.H<Message>, status: Status) => {
+  const { needsRecovery, inProgress, record } = status;
+  if (needsRecovery) return Recovery(h, status);
   if (inProgress)
     return Callout(h, {
       tone: "info",
@@ -217,7 +229,7 @@ export const SystemUpdatesSection = Html.component({
       query: FollowSystemUpdate,
       args: ({ model }) => model.followed ?? undefined,
       onChange: (result) =>
-        isSettled(retainedQueryValue(result)) ? Message.SettledUpdate() : undefined,
+        isEnded(retainedQueryValue(result)) ? Message.SettledUpdate() : undefined,
     },
   },
 }).make({
@@ -273,10 +285,7 @@ export const SystemUpdatesSection = Html.component({
     const gate = gateOf(gates, UPDATE);
     const status = retainedQueryValue(update);
     const progress = retainedQueryValue(following);
-    const busy =
-      (followed !== null && !isSettled(progress)) ||
-      status?.inProgress === true ||
-      lostTrack(followed, progress, status);
+    const busy = (followed !== null && isUnderWay(progress)) || status?.inProgress === true;
     const offered = status === null || busy ? null : offeredRelease(status);
     const running = status?.version ?? "";
     const target = release?.version ?? "";
@@ -352,14 +361,15 @@ export const SystemUpdatesSection = Html.component({
                           title: "Updating from the panel is off",
                           children: [read.unsupportedReason],
                         }),
-                    followed !== null && showsFollowed(followed, progress, read)
+                    followed !== null &&
+                    (!isEnded(progress) || read.record?.updateId === followed.updateId)
                       ? Followed(
                           h,
                           progress ??
                             UpdateProgress.Working({
                               label: `Updating to ${followed.targetVersion}`,
                             }),
-                          read.record,
+                          read,
                         )
                       : LastOutcome(h, read),
                   ],
