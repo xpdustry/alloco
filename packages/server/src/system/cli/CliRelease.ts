@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
 import * as HostBinary from "../HostBinary.ts";
@@ -34,21 +35,54 @@ export interface StandaloneCli {
   readonly asset: string;
 }
 
-export const Running = Context.Reference<Option.Option<StandaloneCli>>("alloco/system/Running", {
-  defaultValue: () =>
-    Bun.isStandaloneExecutable &&
-    // oxlint-disable-next-line effecttsgo/process-env -- the node image and the Nix package set it, fixed for the process.
-    process.env["ALLOCO_PACKAGED"] === undefined &&
-    HostBinary.nodeRootOf(process.execPath) === undefined
-      ? Option.some({
-          path: process.execPath,
-          // oxlint-disable-next-line alloco/no-global-process-runtime -- which binary this is, fixed when it was built.
-          asset: `alloco-${process.platform}-${process.arch}`,
-        })
-      : Option.none(),
-});
+const NOT_RELEASES: Readonly<Record<string, string>> = {
+  image:
+    "This alloco is part of a container image, so it cannot update itself. Use a newer image instead",
+  nix: "This alloco is a Nix package, so it cannot update itself. Upgrade the package instead (nix profile upgrade)",
+};
+
+/** The running binary if it is a release's, or why it is not. */
+export const Running = Context.Reference<Result.Result<StandaloneCli, string>>(
+  "alloco/system/Running",
+  {
+    defaultValue: () => {
+      if (!Bun.isStandaloneExecutable) {
+        return Result.fail(
+          "This alloco runs from a checkout, so it cannot update itself. Pull and rebuild instead",
+        );
+      }
+      // oxlint-disable-next-line effecttsgo/process-env -- the node image and the Nix package set it, fixed for the process.
+      const packaged = process.env["ALLOCO_PACKAGED"] ?? "";
+      if (packaged !== "") {
+        return Result.fail(
+          NOT_RELEASES[packaged] ??
+            `This alloco is packaged by ${packaged}, so it cannot update itself. Update the package instead`,
+        );
+      }
+      return Result.succeed({
+        path: process.execPath,
+        // oxlint-disable-next-line alloco/no-global-process-runtime -- which binary this is, fixed when it was built.
+        asset: `alloco-${process.platform}-${process.arch}`,
+      });
+    },
+  },
+);
 
 const failed = (detail: string) => OfflineFailed.make({ detail });
+
+/** The running binary, which `self-update` may replace: a release that does not belong to a node. */
+export const standalone = Effect.gen(function* () {
+  const running = yield* Running;
+  if (Result.isFailure(running)) return yield* failed(running.failure);
+  const node = yield* HostBinary.nodeOf(running.success.path);
+  if (Option.isSome(node)) {
+    const { root, marker } = node.value;
+    return yield* failed(
+      `This alloco belongs to the node in ${root}, which replaces it when it updates. Update the node in the panel under Node › System. If this is only a copy, remove ${marker}`,
+    );
+  }
+  return running.success;
+});
 
 /** GitHub's releases, or a mirror laid out like them. */
 const releasesUrl = Config.NonEmptyString("ALLOCO_RELEASES_URL").pipe(

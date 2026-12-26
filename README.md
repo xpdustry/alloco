@@ -46,7 +46,7 @@ Forward the control plane over SSH and open the setup link printed by the instal
 ssh -L 4180:127.0.0.1:4180 root@<host>
 ```
 
-The installer also puts the node's own `alloco` at `/srv/alloco/bin/alloco`, linked from `/usr/local/bin/alloco`. It is always the version the node runs: an update replaces it, and a rollback puts the previous one back.
+The installer also puts the node's own `alloco` at `/srv/alloco/bin/alloco`, linked from `/usr/local/bin/alloco`. It is always the version the node runs: an update replaces it, and a rollback puts the previous one back. `alloco.node` beside it marks it as the node's, so a copy of the binary alone works as a standalone CLI.
 
 ```sh
 sudo alloco recover doctor                # Check the node

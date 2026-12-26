@@ -139,6 +139,16 @@ describe("OpenFile", () => {
     }),
   );
 
+  it.effect("does not take a file for deleted when the disk cannot be read", () =>
+    Effect.gen(function* () {
+      const story = yield* editing;
+      story
+        .send(OpenFileMessage.Rechecked())
+        .fail(ReadFileOnDisk, fileProblem("Down", null, { status: 503 }));
+      assert.isNull(story.model.conflict);
+    }),
+  );
+
   it.effect("restarts the server only after the save lands", () =>
     Effect.gen(function* () {
       const story = yield* editing;
@@ -165,6 +175,59 @@ describe("OpenFile", () => {
       story.send(OpenFileMessage.ClickedReload()).resolve(KeepDraft, undefined);
       story.props({ ...props, uploaded: { round: 2, size: 5 } }).loaded("file", text("newer", "6"));
       assert.strictEqual(story.model.draft, "newer");
+    }),
+  );
+
+  it.effect("keeps a confirmed save when a read from before it answers late", () =>
+    Effect.gen(function* () {
+      const story = yield* Story.make(OpenFile, props);
+      story
+        .loaded("file", text("a", "1"))
+        .send(OpenFileMessage.Rechecked())
+        .keepPending(ReadFileOnDisk)
+        .send(edited("mine"))
+        .resolve(KeepDraft, undefined)
+        .send(save)
+        .resolve(WriteFile, { version: version("3") })
+        .sent(ToastProvider, saved)
+        .resolve(KeepDraft, undefined)
+        .resolve(ReadFileOnDisk, text("a", "1"));
+      assert.strictEqual(story.model.draft, "mine");
+      assert.isNull(story.model.conflict);
+      story.resolve(ReadFileOnDisk, text("theirs", "9"));
+      assert.strictEqual(story.model.draft, "theirs", "the disk is read again after the save");
+    }),
+  );
+
+  it.effect("shows an upload that landed while a save was on its way", () =>
+    Effect.gen(function* () {
+      const story = yield* editing;
+      story
+        .send(save)
+        .keepPending(WriteFile)
+        .props({ ...props, uploaded: { round: 1, size: 3 } })
+        .resolve(ReadFileOnDisk, text("uploaded", "5"))
+        .resolve(WriteFile, { version: version("3") })
+        .sent(ToastProvider, saved)
+        .resolve(KeepDraft, undefined)
+        .resolve(ReadFileOnDisk, text("uploaded", "5"));
+      assert.strictEqual(story.model.draft, "uploaded");
+      assert.isNull(story.model.conflict);
+    }),
+  );
+
+  it.effect("tells about an upload that landed while a save failed", () =>
+    Effect.gen(function* () {
+      const story = yield* editing;
+      story
+        .send(save)
+        .keepPending(WriteFile)
+        .props({ ...props, uploaded: { round: 1, size: 3 } })
+        .resolve(ReadFileOnDisk, text("uploaded", "5"))
+        .fail(WriteFile, fileProblem("Down", null, { status: 503 }))
+        .resolve(ReadFileOnDisk, text("uploaded", "5"));
+      assert.strictEqual(story.model.draft, "a, edited");
+      assert.strictEqual(story.model.conflict?._tag, "Changed");
     }),
   );
 });

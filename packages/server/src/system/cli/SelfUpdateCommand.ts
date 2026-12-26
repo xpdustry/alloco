@@ -87,25 +87,20 @@ const selfUpdate = Effect.fn("SelfUpdateCommand.selfUpdate")(function* (
   json: JsonSetting,
   check: boolean,
 ) {
-  const running = yield* CliRelease.Running;
-  if (Option.isNone(running)) {
-    return yield* failed(
-      "this alloco is not a release download, so it cannot update itself. A node replaces its own when it updates (Node › System); from Nix, upgrade the package (nix profile upgrade); from a checkout, pull and rebuild",
-    );
-  }
+  const running = yield* CliRelease.standalone;
   const latest = yield* CliRelease.latestVersion;
   const order = Releases.compareVersions(latest, VERSION);
   if (order === undefined) {
     return yield* failed(`cannot tell whether ${latest} is newer than ${VERSION}`);
   }
   const available = order > 0;
-  if (available && !check) yield* replace(running.value, latest);
+  if (available && !check) yield* replace(running, latest);
   yield* print(
     json,
     { running: VERSION, latest, available, updated: available && !check },
     (result) =>
       result.updated
-        ? [`updated ${running.value.path} from ${result.running} to ${result.latest}`]
+        ? [`updated ${running.path} from ${result.running} to ${result.latest}`]
         : fields([
             ["running", result.running],
             ["latest", result.latest],
