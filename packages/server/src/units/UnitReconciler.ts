@@ -48,9 +48,12 @@ type StartOutcome =
 interface Shape {
   /**
    * Loads the SQLite state and starts watching the engine; later calls only re-watch if needed.
-   * Every call wakes every unit it knows: the node's periodic pass relies on it.
+   * Every call wakes every unit it knows: the node's periodic pass relies on it. Only the first
+   * gathers the automatic starts, so that they go by rank.
    */
   readonly boot: Effect.Effect<void, StoreFailure>;
+  /** `boot`, gathering every automatic start again: the engine is back. */
+  readonly engineBack: Effect.Effect<void, StoreFailure>;
   /**
    * `power.start`: marks the unit wanted running and admits it; it starts in the background.
    * Returns the run it found running, `null` when its run opens later.
@@ -282,7 +285,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     views,
     queue,
   });
-  const { boot, reconcileAll, sweep, startsPending, strays } = yield* makeAdoption({
+  const { boot, engineBack, reconcileAll, sweep, startsPending, strays } = yield* makeAdoption({
     refreshAll,
     views,
     owed,
@@ -323,6 +326,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
 
   return UnitReconciler.of({
     boot,
+    engineBack,
     start,
     stop,
     restart,

@@ -64,8 +64,9 @@ export const makeAdoption = Effect.fnUntraced(function* ({
 
   const strays = yield* Ref.make<Strays>({ observedAt: null, containers: [] });
 
-  const boot: Shape["boot"] = Effect.gen(function* () {
-    if (!(yield* Ref.getAndSet(booted, true))) {
+  const wakeAll = Effect.fnUntraced(function* (gathered: boolean) {
+    const first = !(yield* Ref.getAndSet(booted, true));
+    if (first) {
       yield* commits
         .commit(Effect.as(ReconcileRows.unconfirmRunning, { result: undefined }))
         .pipe(
@@ -82,15 +83,17 @@ export const makeAdoption = Effect.fnUntraced(function* ({
         ),
       );
     } else {
-      // Units made since are gathered too, not started first come, first served. The others
-      // keep what memory learned of them.
+      // Units made since are woken too. The others keep what memory learned of them.
       yield* addUnseen.pipe(Effect.ignore);
     }
     yield* watchEngine;
     const current = yield* SubscriptionRef.get(views);
-    yield* queue.gather(current.keys());
+    if (first || gathered) yield* queue.gather(current.keys());
     yield* Effect.forEach(current.keys(), wake, { concurrency: 1, discard: true });
   });
+
+  const boot: Shape["boot"] = wakeAll(false);
+  const engineBack: Shape["engineBack"] = wakeAll(true);
 
   const startsPending: Shape["startsPending"] = Effect.sync(
     () => owed.units === null || owed.units.size > 0,
@@ -157,5 +160,5 @@ export const makeAdoption = Effect.fnUntraced(function* ({
     );
   });
 
-  return { boot, reconcileAll, sweep, startsPending, strays };
+  return { boot, engineBack, reconcileAll, sweep, startsPending, strays };
 });

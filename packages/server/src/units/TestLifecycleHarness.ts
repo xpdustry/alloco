@@ -492,10 +492,10 @@ export const wantRunning = (units: ReadonlyArray<Ids.UnitId>) =>
     ),
   );
 
-/** Every automatic start the node owes, queued together and granted by rank, as at boot. */
+/** Every automatic start the node owes, queued together and granted by rank, as when the engine is back. */
 export const automatic = Effect.gen(function* () {
   const reconciler = yield* UnitReconciler;
-  yield* reconciler.boot;
+  yield* reconciler.engineBack;
   yield* recorded;
 });
 

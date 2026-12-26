@@ -168,7 +168,7 @@ const make = Effect.fn("EngineWatcher.make")(function* () {
       yield* Ref.update(passes, (n) => n + 1);
       yield* recover;
     }
-    yield* step("boot", reconciler.boot);
+    yield* step("boot", full ? reconciler.engineBack : reconciler.boot);
     const monoNow = yield* monoMillis;
     const lastHealth = yield* Ref.get(healthAt);
     const ranHealth =
