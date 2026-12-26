@@ -2,6 +2,7 @@ import { definePlugin } from "@oxlint/plugins";
 
 import { contractModulePurity } from "./contractModulePurity.ts";
 import { loopbackServers } from "./loopbackServers.ts";
+import { machineModule } from "./machineModule.ts";
 import { namespaceEffectImports } from "./namespaceEffectImports.ts";
 import { namespaceLibraryImports } from "./namespaceLibraryImports.ts";
 import { namespaceNodeImports } from "./namespaceNodeImports.ts";
@@ -63,6 +64,7 @@ export default definePlugin({
   rules: {
     "contract-module-purity": contractModulePurity,
     "loopback-servers": loopbackServers,
+    "machine-module": machineModule,
     "namespace-effect-imports": namespaceEffectImports,
     "namespace-library-imports": namespaceLibraryImports,
     "namespace-node-imports": namespaceNodeImports,

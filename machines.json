@@ -1,0 +1,577 @@
+{
+  "machines": [
+    {
+      "file": "packages/server/src/system/UpdaterMachine.ts",
+      "id": "Updater",
+      "initial": "HandingOver",
+      "signals": [
+        "Resume"
+      ],
+      "facts": [
+        "copied",
+        "rollingBack"
+      ],
+      "questions": [
+        {
+          "name": "handOver",
+          "answers": [
+            "Copied",
+            "Refused",
+            "Unknown"
+          ]
+        },
+        {
+          "name": "startCandidate",
+          "answers": [
+            "Started",
+            "Refused",
+            "Unknown"
+          ]
+        },
+        {
+          "name": "candidate",
+          "answers": [
+            "Ready",
+            "NotReady",
+            "Gone",
+            "Unknown"
+          ]
+        },
+        {
+          "name": "restoreStore",
+          "answers": [
+            "Restored",
+            "Refused",
+            "Unknown"
+          ]
+        },
+        {
+          "name": "startPrevious",
+          "answers": [
+            "Started",
+            "Refused",
+            "Unknown"
+          ]
+        },
+        {
+          "name": "previous",
+          "answers": [
+            "Ready",
+            "NotReady",
+            "Gone",
+            "Unknown"
+          ]
+        }
+      ],
+      "states": [
+        {
+          "name": "HandingOver",
+          "about": "The old node runs or is stopped. No other version has opened the store.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "until"
+          ],
+          "kind": "asks",
+          "asks": "handOver",
+          "waits": null,
+          "until": "until"
+        },
+        {
+          "name": "Starting",
+          "about": "The copies of the store and the settings are durable. The old node is stopped.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup",
+            "until"
+          ],
+          "kind": "asks",
+          "asks": "startCandidate",
+          "waits": null,
+          "until": "until"
+        },
+        {
+          "name": "Checking",
+          "about": "The new version was started and may have changed the store.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup",
+            "until",
+            "ready"
+          ],
+          "kind": "asks",
+          "asks": "candidate",
+          "waits": null,
+          "until": "until"
+        },
+        {
+          "name": "RollingBack",
+          "about": "No node may open the store. The new version may have changed it.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup",
+            "failure",
+            "until"
+          ],
+          "kind": "asks",
+          "asks": "restoreStore",
+          "waits": null,
+          "until": "until"
+        },
+        {
+          "name": "AwaitingPrevious",
+          "about": "The store is the copy from before the update. Only the previous version may open it.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup",
+            "failure",
+            "until"
+          ],
+          "kind": "asks",
+          "asks": "startPrevious",
+          "waits": null,
+          "until": "until"
+        },
+        {
+          "name": "CheckingPrevious",
+          "about": "The previous version was started on the store from before the update.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup",
+            "failure",
+            "until"
+          ],
+          "kind": "asks",
+          "asks": "previous",
+          "waits": null,
+          "until": "until"
+        },
+        {
+          "name": "Stuck",
+          "about": "The rollback cannot go on by itself.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup",
+            "failure",
+            "needs",
+            "back"
+          ],
+          "kind": "waits",
+          "asks": null,
+          "waits": "a person does what `needs` says, then runs `alloco update resume`",
+          "until": null
+        },
+        {
+          "name": "Done",
+          "about": "The new version was ready for every look of the settle period.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup"
+          ],
+          "kind": "final",
+          "asks": null,
+          "waits": null,
+          "until": null
+        },
+        {
+          "name": "RolledBack",
+          "about": "The previous version answered ready on the store from before the update.",
+          "data": [
+            "updateId",
+            "kind",
+            "from",
+            "to",
+            "imageId",
+            "settingsFile",
+            "deadlineSeconds",
+            "looks",
+            "startedAt",
+            "backup",
+            "failure"
+          ],
+          "kind": "final",
+          "asks": null,
+          "waits": null,
+          "until": null
+        }
+      ],
+      "transitions": [
+        {
+          "from": "HandingOver",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update is not waiting for anyone."
+        },
+        {
+          "from": "HandingOver",
+          "event": "handOver.Copied",
+          "if": null,
+          "kind": "move",
+          "to": "Starting",
+          "reason": null
+        },
+        {
+          "from": "HandingOver",
+          "event": "handOver.Refused",
+          "if": null,
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "from": "HandingOver",
+          "event": "handOver.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The copies are made again. Nothing has started on them."
+        },
+        {
+          "from": "HandingOver",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "from": "Starting",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update is not waiting for anyone."
+        },
+        {
+          "from": "Starting",
+          "event": "startCandidate.Started",
+          "if": null,
+          "kind": "move",
+          "to": "Checking",
+          "reason": null
+        },
+        {
+          "from": "Starting",
+          "event": "startCandidate.Refused",
+          "if": null,
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "from": "Starting",
+          "event": "startCandidate.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "Starting again finds the container this update made."
+        },
+        {
+          "from": "Starting",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "from": "Checking",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update is not waiting for anyone."
+        },
+        {
+          "from": "Checking",
+          "event": "candidate.Ready",
+          "if": "ready for the whole settle period",
+          "kind": "move",
+          "to": "Done",
+          "reason": null
+        },
+        {
+          "from": "Checking",
+          "event": "candidate.Ready",
+          "if": null,
+          "kind": "move",
+          "to": "Checking",
+          "reason": null
+        },
+        {
+          "from": "Checking",
+          "event": "candidate.NotReady",
+          "if": "it was ready before",
+          "kind": "move",
+          "to": "Checking",
+          "reason": null
+        },
+        {
+          "from": "Checking",
+          "event": "candidate.NotReady",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "It has until its deadline."
+        },
+        {
+          "from": "Checking",
+          "event": "candidate.Gone",
+          "if": null,
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "from": "Checking",
+          "event": "candidate.Unknown",
+          "if": "it was ready before",
+          "kind": "move",
+          "to": "Checking",
+          "reason": null
+        },
+        {
+          "from": "Checking",
+          "event": "candidate.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "One look without an answer says nothing about the new version."
+        },
+        {
+          "from": "Checking",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "from": "RollingBack",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update is not waiting for anyone."
+        },
+        {
+          "from": "RollingBack",
+          "event": "restoreStore.Restored",
+          "if": null,
+          "kind": "move",
+          "to": "AwaitingPrevious",
+          "reason": null
+        },
+        {
+          "from": "RollingBack",
+          "event": "restoreStore.Refused",
+          "if": null,
+          "kind": "move",
+          "to": "Stuck",
+          "reason": null
+        },
+        {
+          "from": "RollingBack",
+          "event": "restoreStore.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The restore is done again from the copies, which it checks first."
+        },
+        {
+          "from": "RollingBack",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "Stuck",
+          "reason": null
+        },
+        {
+          "from": "AwaitingPrevious",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update is not waiting for anyone."
+        },
+        {
+          "from": "AwaitingPrevious",
+          "event": "startPrevious.Started",
+          "if": null,
+          "kind": "move",
+          "to": "CheckingPrevious",
+          "reason": null
+        },
+        {
+          "from": "AwaitingPrevious",
+          "event": "startPrevious.Refused",
+          "if": null,
+          "kind": "move",
+          "to": "Stuck",
+          "reason": null
+        },
+        {
+          "from": "AwaitingPrevious",
+          "event": "startPrevious.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "Starting again finds the container this update made."
+        },
+        {
+          "from": "AwaitingPrevious",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "Stuck",
+          "reason": null
+        },
+        {
+          "from": "CheckingPrevious",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update is not waiting for anyone."
+        },
+        {
+          "from": "CheckingPrevious",
+          "event": "previous.Ready",
+          "if": null,
+          "kind": "move",
+          "to": "RolledBack",
+          "reason": null
+        },
+        {
+          "from": "CheckingPrevious",
+          "event": "previous.NotReady",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "It has until its deadline."
+        },
+        {
+          "from": "CheckingPrevious",
+          "event": "previous.Gone",
+          "if": null,
+          "kind": "move",
+          "to": "AwaitingPrevious",
+          "reason": null
+        },
+        {
+          "from": "CheckingPrevious",
+          "event": "previous.Unknown",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "One look without an answer says nothing about the previous version."
+        },
+        {
+          "from": "CheckingPrevious",
+          "event": "Deadline",
+          "if": null,
+          "kind": "move",
+          "to": "Stuck",
+          "reason": null
+        },
+        {
+          "from": "Stuck",
+          "event": "Resume",
+          "if": "the store is not restored yet",
+          "kind": "move",
+          "to": "RollingBack",
+          "reason": null
+        },
+        {
+          "from": "Stuck",
+          "event": "Resume",
+          "if": null,
+          "kind": "move",
+          "to": "AwaitingPrevious",
+          "reason": null
+        },
+        {
+          "from": "Done",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update is finished."
+        },
+        {
+          "from": "RolledBack",
+          "event": "Resume",
+          "if": null,
+          "kind": "stay",
+          "to": null,
+          "reason": "The update was rolled back."
+        }
+      ]
+    }
+  ]
+}
