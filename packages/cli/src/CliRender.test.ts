@@ -178,7 +178,9 @@ describe("cli/api output", () => {
       assert.strictEqual(refused.code, EXIT.conflict);
       assert.include(refused.err, `  detail: ${SPELLED} is busy.`);
       assert.strictEqual(started.code, EXIT.operationFailed);
-      assert.include(started.err, `  detail: ${SPELLED}`);
+      const spelled = SPELLED.replace("\\u{a}fake", "");
+      const told = started.err.slice(started.err.indexOf(`  detail: ${spelled}`));
+      assert.deepStrictEqual(told.slice(0, 2), [`  detail: ${spelled}`, "    fake"], "indented");
     }),
   );
 
