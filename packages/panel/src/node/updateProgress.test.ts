@@ -20,6 +20,7 @@ const status = (
     version: "1.0.0",
     supported: true,
     unsupportedReason: null,
+    hostCommands: null,
     inProgress: stage === "running",
     needsRecovery: false,
     record:
