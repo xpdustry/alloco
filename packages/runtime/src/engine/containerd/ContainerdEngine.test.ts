@@ -28,7 +28,7 @@ const INSTALLATION = "test";
 const ID = ContainerId.make("c1");
 
 const platform = Layer.mergeAll(
-  NetworkRuntime.layer({ installation: INSTALLATION }).pipe(
+  NetworkRuntime.layerWithRelay({ installation: INSTALLATION }).pipe(
     Layer.provide(DnsRegistry.layer),
     Layer.provide(FakeKernel.layer),
   ),
