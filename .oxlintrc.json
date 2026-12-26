@@ -19,7 +19,8 @@
     "typescript/no-misused-promises": "error",
     "typescript/await-thenable": "error",
     "alloco/require-suppression-reason": "error",
-    "alloco/namespace-node-imports": "error"
+    "alloco/namespace-node-imports": "error",
+    "alloco/machine-module": "error"
   },
   "overrides": [
     {

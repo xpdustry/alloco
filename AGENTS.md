@@ -14,7 +14,7 @@ A single-node PaaS for web apps and game servers, for the owner, friends and sma
 | Where               | What it owns                                                 | Open first                                                                      |
 | ------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
 | `packages/contract` | API endpoints, schemas, IDs, permissions, recipe format      | `src/Api.ts`, `src/api/`, `src/RecipeFormat.ts`                                 |
-| `packages/core`     | Locks and leases, fibers, events, crypto, logs and traces    | `src/locks/Lease.ts`, `src/events/`                                             |
+| `packages/core`     | Locks and leases, state machines, fibers, events, crypto     | `src/locks/Lease.ts`, `src/machines/Machine.ts`, `src/events/`                  |
 | `packages/server`   | Node API, SQLite store, reconciler, domains, backups, builds | `src/app/Assembly.ts`, `src/units/UnitReconciler.ts`                            |
 | `packages/runtime`  | containerd engine, Linux networking, quotas, consoles        | `src/engine/LiveEngine.ts`, `src/net/NetworkRuntime.ts`, `src/host/LiveHost.ts` |
 | `packages/worker`   | File and archive jobs in their own container                 | `src/WorkerJobs.ts`                                                             |
@@ -34,6 +34,7 @@ CI picks the suites a PR needs in `.github/scripts/plan-ci.mjs`.
 | Anything                                             | `bun run check:static`                                                        |                                                                 |
 | Code                                                 | `bun run test`                                                                |                                                                 |
 | The recipe format                                    | `bun run gen:api`                                                             |                                                                 |
+| A `*Machine.ts`                                      | `bun run gen:machines`, and its test with `TestPlanner` and `TestWorld`       |                                                                 |
 | When a server starts or stops, or how a restore ends | `bun run test formal`. Add a new state to the model in `*.formal.test.ts` too |                                                                 |
 | Reconciler, crash recovery, archives                 | `bun run test:deep`                                                           |                                                                 |
 | Quotas, firewall, file ownership                     | `sudo env "PATH=$PATH" bun run test:root`                                     | Root on a throwaway Linux VM                                    |
@@ -47,6 +48,7 @@ CI picks the suites a PR needs in `.github/scripts/plan-ci.mjs`.
 
 - Use Effect and its Bun packages instead of raw platform APIs. Wrap a missing kernel or network call in one small module.
 - When you want to write "callers must" or "do not remove", put it in a type (`packages/core/src/locks/Lease.ts`) or a lint rule instead.
+- A lifecycle that survives a restart is a machine (`packages/core/src/machines/`): its table says what every event does in every state, and only its driver writes its state. No answer, a late answer and a missing row are unknown, never a no.
 - Do not add Markdown documents. What users need goes in the README, what agents need goes here, and everything else goes in the code or the PR.
 - Fakes are not proof. Try runtime, quota and network changes on a real Linux VM, and panel changes in a browser, with screenshots.
 - Comment only what code cannot say: a limit of the kernel, SQLite, a protocol or another outside tool, a public API description, or an issue link.
