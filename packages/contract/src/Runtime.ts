@@ -299,34 +299,6 @@ export const PowerActionResult = Schema.Struct({
 });
 export type PowerActionResult = typeof PowerActionResult.Type;
 
-export const RedeployRequest = Schema.Struct({
-  force: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "Restart on the image even if the registry digest matches the currently pinned digest.",
-    }),
-  ),
-}).annotate({ identifier: "RedeployRequest" });
-export type RedeployRequest = typeof RedeployRequest.Type;
-
-export const RedeployResult = Schema.Struct({
-  unitId: Ids.UnitId,
-  image: Schema.String,
-  imageDigest: Schema.String.annotate({
-    description: "Latest image digest resolved from the registry.",
-  }),
-  changed: Schema.Boolean,
-  operationId: Schema.NullOr(Ids.OperationId).annotate({
-    description:
-      "Background operation saving the digest and restarting the server, or `null` when the digest did not change and `force` was false.",
-  }),
-}).annotate({
-  identifier: "RedeployResult",
-  description:
-    "Result of checking the unit's image tag at its registry. When the digest changed (or `force` is true), an operation saves the new digest and restarts a running server; stopped servers pick it up on the next start.",
-});
-export type RedeployResult = typeof RedeployResult.Type;
-
 export const OperationStep = Schema.Struct({
   index: Count,
   tag: Schema.String,

@@ -22,12 +22,7 @@ interface UnitChangeCommitsDependencies {
   readonly workerImage: string;
 }
 
-type ChangeAction =
-  | "unit.create"
-  | "unit.update"
-  | "unit.delete"
-  | "power.update"
-  | "power.redeploy";
+type ChangeAction = "unit.create" | "unit.update" | "unit.delete" | "power.update";
 type SyncChange<A extends ChangeAction, E> = Omit<Change<A, E>, "steps">;
 type OperationChange<A extends ChangeAction, E> = SyncChange<A, E> & {
   readonly steps: Arr.NonEmptyReadonlyArray<StepDefinitions.StepDefinition>;

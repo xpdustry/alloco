@@ -77,7 +77,7 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "unit.start.failed": "failed to start startup failed",
   "unit.ready.timedOut": "stopped waiting for ready timed out",
   "unit.stop": "requested stop of stopped",
-  "unit.redeploy": "requested redeploy of redeployed on a new image digest",
+  "unit.deploy": "deployed a new image commit undo undid went back to the previous image",
   "unit.console.sent": "sent console commands to",
   "unit.exec": "ran a command in commands",
   "unit.forward": "forwarded a port of commands",

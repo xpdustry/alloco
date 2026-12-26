@@ -256,7 +256,9 @@ export const ROUTER_OPTIONS = { port: PORT, origins: [] };
 /** The node's routes as the harness wires them, answering for loopback `port`. */
 export const routesOn = (port: number) =>
   Router.layer({ ...ROUTER_OPTIONS, port }).pipe(
-    Layer.provide([UnitChanges.layer({ workerImage: WORKER_IMAGE }), Builds.layer]),
+    Layer.provide(
+      UnitChanges.layer({ workerImage: WORKER_IMAGE }).pipe(Layer.provideMerge(Builds.layer)),
+    ),
   );
 
 export const routes = routesOn(PORT);

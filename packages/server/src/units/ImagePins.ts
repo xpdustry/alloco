@@ -63,6 +63,16 @@ export const make = Effect.gen(function* () {
     return imageDigest;
   });
 
+  /** Refuses unless the image `pinOnce` answered is on this node or can be pulled again. */
+  const ensure = (project: Ids.ProjectId, image: string, imageDigest: string) =>
+    containers.ensure(project, imageDigest).pipe(
+      Effect.catchTags({
+        EngineNotFound: () =>
+          Effect.fail(StepRefused.make({ reason: BuildRows.goneDetail(image) })),
+        ImageUnresolved: (error) => Effect.fail(asRefusal(error)),
+      }),
+    );
+
   /** Re-verifies a built image inside the commit transaction so pruned builds are rejected. */
   const digestIn = (project: Ids.ProjectId, image: string, digest: string) =>
     Option.match(BuildRows.builtFrom(image), {
@@ -95,5 +105,5 @@ export const make = Effect.gen(function* () {
     return fromImage;
   });
 
-  return { pinOnce, digestIn, concrete };
+  return { pinOnce, ensure, digestIn, concrete };
 });

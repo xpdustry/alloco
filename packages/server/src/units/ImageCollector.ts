@@ -112,6 +112,8 @@ const liveSpecNames = ReadSql.use((sql) =>
     JOIN unit u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
     UNION SELECT s.image_ref FROM effective_spec s
     JOIN unit u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
+    UNION SELECT s.image_digest FROM unit_source s
+    JOIN unit u ON u.id = s.unit_id AND u.deleted_at IS NULL
   `.pipe(Rows.all(NameRow)),
 );
 

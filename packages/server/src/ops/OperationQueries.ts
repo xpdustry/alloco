@@ -1,4 +1,4 @@
-import { Access, Events, Ids, Runtime } from "@alloco/contract";
+import { Access, Events, Ids, OperationSteps, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -333,6 +333,10 @@ const problemOf = (operation: Journal.OperationRecord): Runtime.OperationProblem
       )
     : null;
 
+/** A build's error quotes its repository and its output, which are the source's to show. */
+const DEPLOY_ERROR_HIDDEN =
+  "The deploy did not finish. You need permission to read the server's settings to see why.";
+
 const describe = Effect.fn("OperationQueries.describe")(function* (
   viewer: Viewer,
   operation: Journal.OperationRecord,
@@ -343,15 +347,17 @@ const describe = Effect.fn("OperationQueries.describe")(function* (
     if (entry.output.trim() !== "") logged.add(entry.step);
   }
   // The cursor says how far the log runs, so it is offered only to who may read the log.
-  const reads = outputs.length > 0 && (yield* readsLogsOn(viewer, operation.scope));
+  const isDeploy = operation.kind === OperationSteps.DEPLOY_KIND;
+  const reads = (outputs.length > 0 || isDeploy) && (yield* readsLogsOn(viewer, operation.scope));
+  const hidden = isDeploy && !reads && operation.error !== null;
   return {
     id: operation.id,
     kind: operation.kind,
     actor: operation.actor,
     state: operation.state,
     scope: operation.scope,
-    error: operation.error,
-    problem: problemOf(operation),
+    error: hidden ? DEPLOY_ERROR_HIDDEN : operation.error,
+    problem: hidden ? null : problemOf(operation),
     steps: Arr.map(operation.steps, (step) => ({
       index: step.idx,
       tag: step.tag,

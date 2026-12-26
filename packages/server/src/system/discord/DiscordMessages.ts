@@ -37,8 +37,8 @@ export interface Problem {
 }
 
 export interface Activity {
-  /** As history files it: a start, stop or redeploy asked for, or a stop that happened. */
-  readonly verb: "starting" | "stopping" | "stopped" | "redeploy requested";
+  /** As history files it: a start or stop asked for, or a stop or deploy that happened. */
+  readonly verb: "starting" | "stopping" | "stopped" | "deployed";
   readonly unit: string;
   readonly project: string;
   readonly at: number;
@@ -202,7 +202,7 @@ const ACTIVITY_ICONS: Readonly<Record<Activity["verb"], string>> = {
   starting: "▶️",
   stopping: "⏹️",
   stopped: "⏹️",
-  "redeploy requested": "🚀",
+  deployed: "🚀",
 };
 
 /** Starts, stops and deploys, in the order they happened. Never notifies. */

@@ -241,7 +241,6 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "power.start": onUnit("power.control"),
   "power.stop": onUnit("power.control"),
   "power.restart": onUnit("power.control"),
-  "power.redeploy": onUnit("power.update"),
   "power.update": onUnit("power.update"),
   "power.startNew": on("power.control", "project"),
   // Acknowledging or resolving an alert: whoever operates what it is filed on.

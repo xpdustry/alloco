@@ -95,7 +95,7 @@ describe("system/discord/Messages", () => {
     };
     const many = Array.from({ length: 500 }, () => long);
     const activity = Array.from({ length: 500 }, () => ({
-      verb: "redeploy requested" as const,
+      verb: "deployed" as const,
       unit: "_".repeat(64),
       project: "-".repeat(64),
       at: 0,

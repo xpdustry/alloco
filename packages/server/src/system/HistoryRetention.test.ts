@@ -625,6 +625,8 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "unit",
             "unit_dependency",
             "unit_port",
+            // At most the current and the previous source of a server.
+            "unit_source",
             "port_claim",
             "domain_claim",
             // One row per path a domain routes to another port, gone with the domain or the port.

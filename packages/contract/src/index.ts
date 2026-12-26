@@ -49,6 +49,7 @@ export * as Runtime from "./Runtime.ts";
 export * as SessionEndpoints from "./api/SessionEndpoints.ts";
 export * as SharedEndpoints from "./api/SharedEndpoints.ts";
 export * as ShortIds from "./ShortIds.ts";
+export * as Sources from "./Sources.ts";
 export * as System from "./System.ts";
 export * as TemplateSyntax from "./TemplateSyntax.ts";
 export * as Terminal from "./Terminal.ts";

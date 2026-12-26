@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import * as Catalog from "../Catalog.ts";
 import * as Ids from "../Ids.ts";
 import * as Runtime from "../Runtime.ts";
+import * as Sources from "../Sources.ts";
 import { Authentication } from "./Authentication.ts";
 import {
   EngineRefusals,
@@ -31,10 +32,15 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime")
       success: Runtime.PowerActionResult,
       error: EngineRefusals,
     }),
-    HttpApiEndpoint.post("redeployUnit", "/units/:unitId/actions/redeploy", {
+    HttpApiEndpoint.get("getUnitSource", "/units/:unitId/source", {
       params: UnitParams,
-      payload: Runtime.RedeployRequest,
-      success: Runtime.RedeployResult,
+      success: Sources.UnitSourceSnapshot,
+      error: SharedRefusals,
+    }),
+    HttpApiEndpoint.post("deployUnit", "/units/:unitId/actions/deploy", {
+      params: UnitParams,
+      payload: Sources.DeployRequest,
+      success: Sources.DeployResult,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("runInstall", "/units/:unitId/actions/install", {

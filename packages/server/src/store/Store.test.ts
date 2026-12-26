@@ -74,6 +74,7 @@ const TABLES = [
   "unit",
   "unit_dependency",
   "unit_port",
+  "unit_source",
   "upload",
   "variable",
   "volume",

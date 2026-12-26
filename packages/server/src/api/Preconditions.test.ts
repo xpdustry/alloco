@@ -128,7 +128,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "runtime.startUnit": ACTS,
   "runtime.stopUnit": ACTS,
   "runtime.restartUnit": ACTS,
-  "runtime.redeployUnit": ACTS,
+  "runtime.deployUnit": ACTS,
   "runtime.runInstall": ACTS,
   "runtime.runUpdate": ACTS,
   "runtime.runReinstall": ACTS,

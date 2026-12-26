@@ -1,4 +1,4 @@
-import { Api } from "@alloco/contract";
+import { Api, OperationSteps } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import { OperationQueries } from "#ops/OperationQueries.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { Compressions, shownOutput } from "#storage/files/FileCompressions.ts";
+import { UnitChanges } from "#units/UnitChanges.ts";
 
 import * as EngineGate from "./EngineGate.ts";
 import { asCaller, call, snapshot } from "./HandlerContext.ts";
@@ -22,6 +23,7 @@ export const layer = HttpApiBuilder.group(
     const queries = yield* OperationQueries;
     const compressions = yield* Compressions;
     const gate = yield* EngineGate.make;
+    const changes = yield* UnitChanges;
 
     return handlers
       .handle("listOperations", ({ query }) =>
@@ -85,7 +87,11 @@ export const layer = HttpApiBuilder.group(
       .handle("cancelOperation", ({ params }) =>
         asCaller((principal) =>
           problems(queries.get(principal, params.operationId)).pipe(
-            Effect.tap(({ value }) => problems(compressions.stop(principal, value))),
+            Effect.tap(({ value }) =>
+              value.kind === OperationSteps.DEPLOY_KIND
+                ? problems(changes.cancelDeploy(principal, value))
+                : problems(compressions.stop(principal, value)),
+            ),
             Effect.map(({ value }) => value),
             concealed(params.operationId),
           ),

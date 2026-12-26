@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type { SqlError } from "effect/sql";
 
 import type { Forbidden } from "#access/AccessErrors.ts";
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
@@ -24,7 +25,7 @@ import { ReadSql } from "#store/ReadSql.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/StoreErrors.ts";
-import { WriteSql } from "#store/WriteSql.ts";
+import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import * as BuildArgs from "./BuildArgs.ts";
 import { BuildKit } from "./BuildKit.ts";
@@ -61,6 +62,14 @@ interface Shape {
     Wire.BuildAccepted,
     RunFailure<OperationBusy | Conflict | Invalid> | StoreFailure
   >;
+  readonly record: (
+    project: Ids.ProjectId,
+    source: Wire.BuildCreate,
+    build: Ids.BuildId,
+  ) => (
+    actor: PrincipalLoader.Actor,
+    operation: Ids.OperationId,
+  ) => Effect.Effect<void, Invalid | Conflict | SqlError.SqlError, Tx>;
   /** Requests cancellation of an active build (killing its worker or abandoning a `needs_attention` op); no-op if already finished. */
   readonly cancel: (
     principal: PrincipalLoader.Principal,
@@ -168,7 +177,14 @@ const make = Effect.gen(function* () {
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const row = yield* BuildRows.rowOf(build);
-        yield* viewer.require("build.list", { project: row.project_id });
+        const scope = row.deploy_scope;
+        const reads =
+          scope === null
+            ? null
+            : yield* viewer.decide({ action: "config.read", targets: { scope } });
+        if (reads?.status !== "allow") {
+          yield* viewer.require("build.list", { project: row.project_id });
+        }
         return BuildRows.buildOf(row);
       }),
     );
@@ -327,6 +343,7 @@ const make = Effect.gen(function* () {
     list,
     get,
     create,
+    record: recordBuild,
     cancel,
     log,
   });

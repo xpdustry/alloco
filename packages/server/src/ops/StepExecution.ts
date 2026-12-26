@@ -16,11 +16,12 @@ import type { StoreFailure } from "#store/StoreErrors.ts";
 
 import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
-import { StepFailed, StepRefused, UnknownStepTag } from "./OperationErrors.ts";
+import { StepCancelled, StepFailed, StepRefused, UnknownStepTag } from "./OperationErrors.ts";
 import { endDecided, type OperationTransitions } from "./OperationTransitions.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
 
 const isStepRefused = Schema.is(StepRefused);
+const isStepCancelled = Schema.is(StepCancelled);
 
 const interruptsOf = <E>(cause: Cause.Cause<E>): Cause.Cause<never> =>
   Cause.fromReasons(Arr.filter(cause.reasons, Cause.isInterruptReason));
@@ -227,8 +228,14 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     error: StepDefinitions.StepError,
   ) {
     const operation = yield* transition(operationId, (now) =>
-      Effect.flatMap(readOrDie(operationId), (current) =>
-        isStepRefused(error) || !destructiveStarted(current)
+      Effect.flatMap(readOrDie(operationId), (current) => {
+        if (isStepCancelled(error)) {
+          return Effect.andThen(
+            Journal.setStepState(operationId, stepIdx, "cancelled", now),
+            Journal.setOperationState(operationId, "running", error.message, now),
+          );
+        }
+        return isStepRefused(error) || !destructiveStarted(current)
           ? Journal.markStepFailed(
               operationId,
               stepIdx,
@@ -239,8 +246,8 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
           : Effect.andThen(
               Journal.setStepState(operationId, stepIdx, "needs_attention", now),
               Journal.setOperationState(operationId, "needs_attention", error.message, now),
-            ),
-      ),
+            );
+      }),
     );
     if (!endDecided(operation)) yield* cleanup(operationId, stepIdx, "attention");
   });

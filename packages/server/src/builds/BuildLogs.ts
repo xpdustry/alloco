@@ -48,13 +48,14 @@ interface Shape {
 
 export class BuildLogs extends Context.Service<BuildLogs, Shape>()("alloco/builds/BuildLogs") {}
 
+/** Lines are numbered without gaps, so the first one asked for is found by its number. */
 export const pageOf = (lines: ReadonlyArray<Line>, after: number): Page => {
-  const newer = Arr.filter(lines, (line) => line.seq > after);
-  const entries = Arr.take(newer, PAGE);
+  const start = Math.max(0, after + 1 - (lines[0]?.seq ?? 1));
+  const entries = lines.slice(start, start + PAGE);
   return {
     entries,
     next: Option.getOrElse(Arr.last(entries), () => ({ seq: after })).seq,
-    hasMore: newer.length > entries.length,
+    hasMore: lines.length > start + entries.length,
   };
 };
 

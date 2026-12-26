@@ -571,7 +571,6 @@ const ACTION_LOAD_POLICIES = {
   "power.start": DIRECT_LOAD,
   "power.stop": DIRECT_LOAD,
   "power.restart": DIRECT_LOAD,
-  "power.redeploy": DIRECT_LOAD,
   "power.update": DIRECT_LOAD,
   "power.startNew": DIRECT_LOAD,
   "alert.update": DIRECT_LOAD,

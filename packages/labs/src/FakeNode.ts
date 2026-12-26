@@ -202,6 +202,35 @@ const workingFor = (slow: Duration.Duration) => (say: TestWorker.Running["say"])
     { concurrency: 1, discard: true },
   );
 
+const BROKEN_BUILD = {
+  exitCode: 1,
+  logs: `#1 [internal] load build definition from Dockerfile
+#2 [build 1/4] FROM docker.io/library/node:24-alpine
+#3 [build 2/4] RUN npm ci
+#3 1.204 npm error code ERESOLVE
+#3 1.204 npm error ERESOLVE could not resolve
+#3 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1
+------
+ERROR: failed to solve: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1
+`,
+};
+
+/** Builds of a Dockerfile named `*.slow.*` take a while, and of one named `*.broken.*` fail. */
+const namedBuild = Effect.fn("FakeNode.namedBuild")(function* (
+  resolved: Resolved,
+  running: TestWorker.Running,
+  slowly: ReturnType<typeof workingFor>,
+) {
+  const dockerfile = Option.getOrElse(FakeBuildKit.dockerfileOf(resolved), () => "");
+  if (dockerfile.includes(".slow.")) {
+    yield* running.say("#1 [internal] load build definition from Dockerfile\n");
+    yield* running.say("#2 [build 1/4] FROM docker.io/library/node:24-alpine\n");
+    yield* running.say("#3 [build 2/4] RUN npm ci\n");
+    yield* slowly(() => Effect.void);
+  }
+  return dockerfile.includes(".broken.") ? Option.some(BROKEN_BUILD) : Option.none();
+});
+
 const helpersOf = (slowly: ReturnType<typeof workingFor>, showcase: boolean) =>
   Effect.fn("FakeNode.helpers")(function* (resolved: Resolved, running: TestWorker.Running) {
     const command = Arr.join(resolved.process.cmd ?? [], " ");
@@ -236,9 +265,12 @@ const helpersOf = (slowly: ReturnType<typeof workingFor>, showcase: boolean) =>
         logs: "gzip: stdin: unexpected end of file\ntar: Error is not recoverable\n",
       };
     }
-    const done = Option.orElse(FakeHelpers.succeeded(resolved), () =>
+    const failed = yield* namedBuild(resolved, running, slowly);
+    const done = Option.firstSomeOf([
+      failed,
+      FakeHelpers.succeeded(resolved),
       FakeHelpers.refusesReplacing(resolved),
-    );
+    ]);
     if (Option.isSome(done)) return done.value;
     if (archiving) {
       yield* packed(resolved);

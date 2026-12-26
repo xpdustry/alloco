@@ -267,10 +267,11 @@ layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
           const buildId = yield* Ids.make("bld");
           const { send } = yield* harnessOf(
             Router.layer(ROUTER_OPTIONS).pipe(
-              Layer.provide([
-                UnitChanges.layer({ workerImage: "alloco/alloco:1" }),
-                runner({ operationId, buildId }),
-              ]),
+              Layer.provide(
+                UnitChanges.layer({ workerImage: "alloco/alloco:1" }).pipe(
+                  Layer.provideMerge(runner({ operationId, buildId })),
+                ),
+              ),
             ),
             TestSystem.layer(),
           );

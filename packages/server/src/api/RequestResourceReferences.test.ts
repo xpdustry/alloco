@@ -256,6 +256,8 @@ const destination = (integrationId: string) => ({
   prefix: "",
 });
 
+const DEPLOYED = { kind: "git", repository: TestBuilds.REPOSITORY, ref: "main" };
+
 const ROWS: ReadonlyArray<Row> = [
   ...unitRows("body.process.buildId", "build", (buildId) => ({ process: { buildId } })),
   ...unitRows("body.mounts[].volumeId", "volume", (volumeId) => ({
@@ -337,6 +339,19 @@ const ROWS: ReadonlyArray<Row> = [
       { method: "POST", json: { repository: TestBuilds.REPOSITORY, ref: "main", argsFrom } },
     ],
     hidden: true,
+    forbidden: null,
+  },
+  {
+    operation: "runtime.deployUnit",
+    field: "body.source.integrationId",
+    id: "integration",
+    call: (a, integrationId) => [
+      `/v1/units/${a.unit}/actions/deploy`,
+      {
+        method: "POST",
+        json: { source: { ...DEPLOYED, integrationId } },
+      },
+    ],
     forbidden: null,
   },
   {
