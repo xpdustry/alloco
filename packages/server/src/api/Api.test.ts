@@ -1055,7 +1055,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const recovering = yield* answersProblem(Effect.succeed(refused), 503);
         assert.strictEqual(recovering.type, "https://alloco.dev/problems/unavailable");
         assert.deepInclude(refused.json, {
-          service: "node",
+          service: "engine",
           detail:
             "The engine is back, and alloco is still recording its volumes again. Try again in a moment.",
         });

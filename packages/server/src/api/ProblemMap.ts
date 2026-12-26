@@ -203,7 +203,7 @@ const handlers = {
   FilesHelperFailed: filesProblem,
   EngineOffline: engineOffline,
   EngineRecovering: (recovering) =>
-    Errors.Unavailable.make({ service: "node", detail: recovering.message }),
+    Errors.Unavailable.make({ service: "engine", detail: recovering.message }),
   BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),
   BackupDestinationInvalid: (bad) => conflict("backup_destination_invalid", bad.detail),
   UploadTooLarge: (big) =>
