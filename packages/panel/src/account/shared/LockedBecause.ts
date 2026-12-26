@@ -13,7 +13,7 @@ export const rowReason = (gate: Gate | undefined): string | null => {
 const lackedIn = ({ missing }: Gate) =>
   missing.flatMap((right) => (right.kind === "permission" ? [right.scope] : []));
 
-const listed = (names: ReadonlyArray<string>) =>
+export const listed = (names: ReadonlyArray<string>) =>
   names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
 
 export const LockedBecause = <M>(

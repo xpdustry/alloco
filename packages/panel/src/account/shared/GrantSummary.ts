@@ -6,25 +6,18 @@ import { plural } from "../../ui/format.ts";
 import { NODE_HOME } from "./accessRoles.ts";
 import { type GrantDirectory, roleNameOn } from "./grantDirectory.ts";
 import { isPermissionGrant, placeLabel, sortGrants } from "./grantPlaces.ts";
-import { workingOn } from "./tokenGrantDraft.ts";
+import { topmostOf, workingOn } from "./tokenGrantDraft.ts";
 
-type Permission = Permissions.PermissionId;
 type Grants = ReadonlyArray<Access.TokenGrant>;
 
-export const seesText = (scope: string) =>
+const seesText = (scope: string) =>
   scope === NODE_HOME ? "View status everywhere" : "Sees this place";
 
-export const seesOnly = (granted: ReadonlyArray<Permission>) =>
-  granted.length > 0 && granted.every((id) => Permissions.permissionOf(id).floor);
-
 const readGrants = (scope: string, entries: Grants) => {
-  const working = Permissions.sorted(
+  const granted = topmostOf(
     entries
       .filter(isPermissionGrant)
       .flatMap(({ permission }) => [...workingOn(scope, permission)]),
-  ).filter((id) => !Permissions.permissionOf(id).floor);
-  const granted = working.filter(
-    (id) => !working.some((other) => other !== id && Permissions.closed([other]).has(id)),
   );
   return { sees: granted.length === 0 && entries.every(isPermissionGrant), granted };
 };

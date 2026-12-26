@@ -110,6 +110,21 @@ export const refilledWith = (draft: ScopeDraft, role: Ids.RoleId): ScopeDraft =>
   stored: draft.stored,
 });
 
+/** A role that may not be given on `scope` is left behind, with all that was chosen beside it. */
+export const movedTo = (draft: ScopeDraft, scope: Access.Scope, gives: Gives): ScopeDraft =>
+  draft.role === null || gives(scope, draft.role)
+    ? draftOf(scope, draft.role, draft.beside)
+    : emptyDraft(scope);
+
+export const isUndecided = ({ role, beside }: ScopeDraft) => role === null && beside.size === 0;
+
+export const topmostOf = (held: Iterable<Permission>): ReadonlyArray<Permission> => {
+  const ids = Permissions.sorted(held).filter((id) => !isFloor(id));
+  return ids.filter(
+    (id) => !ids.some((other) => other !== id && Permissions.closed([other]).has(id)),
+  );
+};
+
 export const grantedOn = (shown: ShownScope): ReadonlyArray<Permission> =>
   Permissions.sorted(shown.permissions);
 
@@ -194,59 +209,42 @@ export const grantsOfDrafts = (drafts: ReadonlyArray<ScopeDraft>): ReadonlyArray
     ];
   });
 
-export const viewerOn = (place: Pick<Place, "kind">) =>
-  place.kind === "node" ? Access.NODE_VIEWER_ROLE_ID : Access.VIEWER_ROLE_ID;
-
-export type MayView = (scope: Access.Scope) => boolean | undefined;
+export type Gives = (scope: Access.Scope, role: string) => boolean;
 
 const widest = (
   places: ReadonlyArray<Place>,
   roots: ReadonlyArray<Place>,
-  mayView: MayView,
-  settledUnder: (scope: Access.Scope) => boolean,
-): ReadonlyArray<Place> | undefined => {
-  const found: Array<Place> = [];
-  for (const place of roots) {
-    const may = mayView(place.scope);
-    if (may === undefined) return undefined;
-    if (may) {
-      found.push(place);
-    } else if (place.kind !== "unit") {
-      if (!settledUnder(place.scope)) return undefined;
-      const below = places.filter((each) => each.within.at(-1) === place.scope);
-      const held = widest(places, below, mayView, settledUnder);
-      if (held === undefined) return undefined;
-      found.push(...held);
-    }
-  }
-  return found;
+  may: (scope: Access.Scope) => boolean,
+): ReadonlyArray<Access.Scope> =>
+  roots.flatMap(({ scope }) =>
+    may(scope)
+      ? [scope]
+      : widest(
+          places,
+          places.filter(({ within }) => within.at(-1) === scope),
+          may,
+        ),
+  );
+
+export const widestScopes = (
+  places: ReadonlyArray<Place>,
+  role: string,
+  gives: Gives,
+): ReadonlyArray<Access.Scope> => {
+  const node = places.filter(({ kind }) => kind === "node");
+  const roots = node.length > 0 ? node : places.filter(({ kind }) => kind === "org");
+  return widest(places, roots, (scope) => gives(scope, role));
 };
 
 export const startDrafts = (
   places: ReadonlyArray<Place>,
-  org: Ids.OrgId | null,
-  mayView: MayView,
-  settledUnder: (scope: Access.Scope) => boolean,
-): ReadonlyArray<ScopeDraft> | undefined => {
-  const orgs = places.filter((place) => place.kind === "org");
-  const inOrg = orgs.filter((place) => place.org === org);
-  const here = inOrg.length === 0 ? [] : widest(places, inOrg, mayView, settledUnder);
-  if (here === undefined) return undefined;
-  const held =
-    here.length > 0
-      ? here
-      : widest(
-          places,
-          org === null ? orgs : orgs.filter((place) => place.org !== org),
-          mayView,
-          settledUnder,
-        );
-  if (held === undefined) return undefined;
-  const node = places.find((place) => place.kind === "node");
-  const onNode = held.length === 0 && node !== undefined ? mayView(node.scope) : false;
-  if (onNode === undefined) return undefined;
-  const start = onNode && node !== undefined ? [node] : held;
-  return start.map((place) => filledWith(place.scope, viewerOn(place)));
+  gives: Gives,
+): ReadonlyArray<ScopeDraft> => {
+  const held = widestScopes(places, Access.VIEWER_ROLE_ID, gives);
+  if (held.length > 0) return held.map((scope) => filledWith(scope, Access.VIEWER_ROLE_ID));
+  return gives(Access.NODE_SCOPE, Access.NODE_VIEWER_ROLE_ID)
+    ? [filledWith(Access.NODE_SCOPE, Access.NODE_VIEWER_ROLE_ID)]
+    : [];
 };
 
 export const isBuiltInRole = (role: string) =>

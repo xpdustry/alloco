@@ -1,5 +1,6 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { UiSchema } from "effect/ui";
+import { Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Select } from "effect/ui/kit";
 
@@ -18,12 +19,22 @@ const SelectOption = Schema.Struct({
 });
 export type SelectOption = typeof SelectOption.Type;
 
-const SelectFieldMessage = UiSchema.TaggedEnum({
+const TakeFocus = Mount.make("TakeFocus", {}, (button: HTMLElement) =>
+  Effect.callback<typeof Component.noop>((resume) => {
+    const frame = requestAnimationFrame(() => {
+      button.focus();
+      resume(Effect.succeed(Component.noop));
+    });
+    return Effect.sync(() => cancelAnimationFrame(frame));
+  }),
+);
+
+export const SelectFieldMessage = UiSchema.TaggedEnum({
   RequestedOpen: { open: Schema.Boolean },
   Picked: { value: Schema.String },
 });
 
-const SelectFieldEvents = UiSchema.TaggedEnum({ Picked: { value: Schema.String } });
+export const SelectFieldEvents = UiSchema.TaggedEnum({ Picked: { value: Schema.String } });
 
 /** The kit reads an empty value as "nothing selected", so an "Everywhere" choice needs a value. */
 const PREFIX = "choice:";
@@ -79,6 +90,8 @@ export const SelectField = Html.component({
     /** `quiet` reads as text in a row with other text. */
     look: Schema.optionalKey(Schema.Literals(["small", "quiet", "filter", "row"])),
     align: Schema.optionalKey(Schema.Literals(["start", "end"])),
+    /** Takes the focus when the field appears, once a dialog has moved the focus it lost. */
+    focused: Schema.optionalKey(Schema.Boolean),
   }),
   model: Schema.Struct({ open: Schema.Boolean }),
   message: SelectFieldMessage,
@@ -87,10 +100,14 @@ export const SelectField = Html.component({
   init: () => ({ open: false }),
   update: {
     RequestedOpen: ($, { open }) => $.evolve({ open }),
-    Picked: ($, { value }) => $.set({ open: false }).emit(SelectFieldEvents.Picked({ value })),
+    Picked: ($, { value }) => {
+      const closed = $.set({ open: false });
+      return value === $.props.value ? closed : closed.emit(SelectFieldEvents.Picked({ value }));
+    },
   },
   view: (h, model) => {
-    const { label, labelLook = "hidden", options, value, hint, className } = h.props;
+    const { label, labelLook = "hidden", options, value, hint, className, focused } = h.props;
+    const button = focused === true ? h.button.onMount(TakeFocus()) : h.button;
     const picked = options.find((option) => option.value === value);
     return Select(h, {
       props: {
@@ -146,7 +163,7 @@ export const SelectField = Html.component({
               ),
             select
               .trigger(
-                h.button.class(
+                button.class(
                   cn(SELECT_TRIGGER, h.props.look === undefined ? undefined : LOOKS[h.props.look]),
                 ),
               )
