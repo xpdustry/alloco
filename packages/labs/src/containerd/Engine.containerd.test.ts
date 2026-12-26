@@ -20,6 +20,7 @@ import { Host } from "@alloco/runtime/host/Host.ts";
 import * as WorkerRunner from "@alloco/runtime/worker/WorkerRunner.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -579,6 +580,84 @@ rm /big; echo after > /small && cat /small`,
     ),
   );
 
+  it.effect.each(["refused", "interrupted", "unrecorded"] as const)(
+    "returns the dual-stack address and ports when a start is %s",
+    (fault) =>
+      withFaults(
+        Effect.fnUntraced(function* (faults) {
+          const engine = yield* Engine;
+          const host = yield* Host;
+          const bridge = yield* Effect.acquireRelease(
+            engine.createNetwork({
+              name: "lab-dual-start",
+              kind: "project-network",
+              subnet: "10.88.6.0/24",
+              ipv6: { subnet: "fd0a:88:6::/64" },
+            }),
+            (id) => Effect.orDie(engine.removeNetwork(id)),
+          );
+          const port = 28081;
+          const listening = Effect.map(host.portsInUse, ({ tcp }) => tcp.has(port));
+          const image = fault === "unrecorded" ? yield* probedImage("unrecorded", "true") : ALPINE;
+          const make = () =>
+            create(
+              serverSpec("sleep 60", {
+                image,
+                network: { mode: "bridge", network: bridge, ipv4Address: "10.88.6.10" },
+                ports: ["0.0.0.0", "::"].map((hostIp) => ({
+                  hostIp,
+                  hostPort: port,
+                  containerPort: 8080,
+                  protocol: "tcp" as const,
+                })),
+              }),
+            );
+          const id = yield* make();
+          if (fault === "unrecorded") {
+            const events = yield* engine.events();
+            const health = yield* events.pipe(
+              Stream.filter(
+                (event) => event.id === id && event.action === "health_status: healthy",
+              ),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            );
+            faults.set(Containers.Update.path, "refused");
+            yield* refuses(engine.startContainer(id), "EngineError");
+            const healthy = yield* Fiber.join(health).pipe(Effect.timeout("10 seconds"));
+            assert.isTrue(Option.isSome(healthy));
+            yield* engine.killContainer(id);
+            yield* eventually(listening, (held) => !held);
+          } else {
+            if (fault === "interrupted") {
+              faults.set(Tasks.Create.path, "answer lost");
+              yield* refuses(engine.startContainer(id), "EngineError");
+              faults.clear();
+              const entered = yield* Deferred.make<void>();
+              faults.set(Tasks.Start.path, entered);
+              const starting = yield* Effect.forkChild(engine.startContainer(id));
+              yield* Deferred.await(entered);
+              yield* yields(listening, true);
+              yield* Fiber.interrupt(starting);
+            } else {
+              faults.set(Tasks.Start.path, "refused");
+              yield* refuses(engine.startContainer(id), "EngineError");
+            }
+            yield* yields(listening, false);
+            yield* yields(sh(`ctr -n alloco tasks ls -q | grep ${id} || true`), "");
+          }
+          faults.clear();
+          assert.isEmpty((yield* engine.inspectNetwork(bridge)).containers);
+          yield* engine.startContainer(id);
+          yield* yields(listening, true);
+          yield* engine.stopContainer(id, { timeoutSeconds: 0 });
+          const other = yield* make();
+          yield* engine.startContainer(other);
+          yield* yields(listening, true);
+        }),
+      ),
+  );
+
   it.effect(
     "finishes a created task on the same PID with its pipes and bridge after a restart",
     () =>
@@ -600,7 +679,7 @@ rm /big; echo after > /small && cat /small`,
                   network: { mode: "bridge", network: network.name, ipv4Address: "10.88.5.10" },
                 }),
               );
-              faults.set(Tasks.Start.path, "refused");
+              faults.set(Tasks.Create.path, "answer lost");
               yield* refuses(engine.startContainer(id), "EngineError");
               const pid = yield* sh(
                 `ctr -n alloco tasks ls | awk '$1 == "${id}" && $3 == "CREATED" {print $2}'`,
@@ -680,17 +759,16 @@ rm /big; echo after > /small && cat /small`,
             const engine = yield* Engine;
             const ref = yield* probedImage("adopted", "true");
             const id = yield* engine.createContainer(serverSpec("sleep 60", { image: ref }));
-            faults.set(Containers.Update.path, "refused");
-            yield* refuses(engine.startContainer(id), "EngineError");
-            yield* yields(
-              sh(
-                `ctr -n alloco tasks exec -d --exec-id alloco-health ${id} sleep 60 && echo running`,
-              ),
-              "running",
-            );
+            faults.set(Tasks.Exec.path, "refused");
+            yield* engine.startContainer(id);
             return id;
           }),
         ),
+      );
+      yield* forgetStart(id);
+      yield* yields(
+        sh(`ctr -n alloco tasks exec -d --exec-id alloco-health ${id} sleep 60 && echo running`),
+        "running",
       );
       yield* withFaults(
         Effect.fnUntraced(function* () {
