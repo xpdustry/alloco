@@ -1,4 +1,5 @@
 /** Verifies inside a worker container that seccomp blocks quota-escaping ioctls while allowing benign ones. */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 
 import { STAGED_FILE } from "./FileModeBits.ts";
@@ -12,7 +13,6 @@ const CALLS = [
   ["setflags32", 0x40_04_66_02n],
   ["fsgetxattr", 0x80_1c_58_1fn],
 ] as const;
-const SCRATCH = "/tmp/probe";
 
 const statusFields = (): ReadonlyMap<string, string> =>
   new Map(
@@ -35,18 +35,15 @@ export const probe = async (): Promise<string> => {
     NodeFS.closeSync(fds[0]);
     NodeFS.closeSync(fds[1]);
   }
-  const scratch = NodeFS.openSync(SCRATCH, "w+", STAGED_FILE);
+  const path = `/tmp/alloco-probe-${NodeCrypto.randomUUID()}`;
+  const scratch = NodeFS.openSync(path, "wx+", STAGED_FILE);
   try {
+    NodeFS.unlinkSync(path);
     for (const [name, request] of CALLS) {
       results.push(`${name}=${ioctl(scratch, request, Buffer.alloc(32))}`);
     }
   } finally {
     NodeFS.closeSync(scratch);
-    try {
-      NodeFS.unlinkSync(SCRATCH);
-    } catch {
-      // Best-effort cleanup on shared /tmp.
-    }
   }
   const fields = statusFields();
   results.push(
