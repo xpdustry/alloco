@@ -1,4 +1,4 @@
-import { type Events, Ids } from "@alloco/contract";
+import { type Events, Ids, OperationSteps } from "@alloco/contract";
 import * as Loops from "@alloco/core/fibers/Loops.ts";
 import * as Metrics from "@alloco/core/observability/Metrics.ts";
 import * as Arr from "effect/Array";
@@ -25,6 +25,14 @@ const storageBackoff = Schedule.exponential("200 millis").pipe(
   Schedule.modifyDelay(({ duration }) =>
     Effect.succeed(Duration.min(duration, Duration.seconds(30))),
   ),
+);
+
+const captured = Schema.is(
+  Schema.Struct({
+    tag: Schema.Literal(OperationSteps.BACKUP.copy),
+    state: Schema.Literal("running"),
+    checkpoint: Schema.Struct({ state: Schema.Struct({ phase: Schema.Literal("copied") }) }),
+  }),
 );
 
 const isStoreFull = Schema.is(StoreFull);
@@ -129,6 +137,17 @@ export const makeOperationTransitions = Effect.gen(function* () {
           const { releasesLocks, ...committed } = yield* body;
           if (releasesLocks !== true) return committed;
           const now = yield* Clock.currentTimeMillis;
+          const operation = yield* readOrDie(operationId);
+          const move = yield* Lifecycle.plan(
+            operation,
+            {
+              _tag: "ReleaseLocks",
+              standalone: operation.kind === "volume.backup",
+              copied: Option.exists(Journal.currentStep(operation), captured),
+            },
+            now,
+          );
+          if (move._tag === "Stayed") return yield* Effect.die(move.reason);
           const { woken, events } = yield* releaseLocks(operationId, now);
           return {
             ...committed,

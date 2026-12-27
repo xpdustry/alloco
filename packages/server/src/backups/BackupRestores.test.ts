@@ -30,6 +30,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { Roles } from "#access/RoleService.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Units } from "#catalog/UnitService.ts";
+import { unitLock, volumeLock } from "#ops/Locks.ts";
 import { StepFailed } from "#ops/OperationErrors.ts";
 import * as OperationQueries from "#ops/OperationQueries.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
@@ -980,6 +981,45 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       assert.include(refused.message, "Raise its cap first.");
       assert.strictEqual((yield* workerJobs).length, before, "no worker ran");
     }),
+  );
+
+  it.effect(
+    "keeps the restore locks during safety upload and excludes writes through verification",
+    () =>
+      onNode(function* (scene, backups, runner) {
+        const writer = yield* server(scene, "paper", "game");
+        const record = yield* takeBackup(scene);
+        const { uploading, upload } = yield* heldUpload(scene);
+        const id = yield* backups.restore(scene.admin, record.id, { keepStopped: true });
+        yield* Deferred.await(uploading);
+        const held = TestAccess.select`
+          SELECT resource_key FROM operation_lock WHERE operation_id = ${id} ORDER BY resource_key
+        `;
+        yield* expectValue(held, [[unitLock(writer)], [volumeLock(scene.volume.id)]]);
+
+        const engine = yield* FakeEngineControl;
+        const creating = yield* engine.pauseNext("create container");
+        yield* Deferred.succeed(upload, undefined);
+        yield* Deferred.await(creating.reached);
+        const host = yield* FakeHostControl;
+        const allocation = yield* present(scene.volume.allocation ?? undefined);
+        const verified = yield* Ref.make(false);
+        yield* host.interceptOnce(
+          "invalidateDiskUsageCache",
+          allocation.directory,
+          Ref.set(verified, true),
+        );
+        const writes = yield* VolumeWrites;
+        const competing = yield* Effect.forkChild(
+          writes.exclusive(scene.volume.id, Ref.get(verified)),
+          { startImmediately: true },
+        );
+        yield* Deferred.succeed(creating.release, undefined);
+        const restored = yield* runner.awaitOperation(id);
+        assert.strictEqual(restored.state, "done", restored.error ?? "");
+        assert.isTrue(yield* Fiber.join(competing), "a writer entered before verification");
+        yield* expectValue(held, []);
+      }),
   );
 
   it.effect("stops a writer that returned between the safety backup and replacement", () =>
