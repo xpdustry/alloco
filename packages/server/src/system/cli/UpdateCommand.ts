@@ -26,7 +26,6 @@ const NEXT: Record<UpdateRecord.Next, ReadonlyArray<string>> = {
     `go on, or go back if the new version does not stay ready: \`${RESUME}\``,
     `go back to the previous version: \`${RESUME} --back\``,
   ],
-  before: [`only the alloco that began it can finish it. See how: \`${RESUME}\``],
 };
 
 const describe = (record: UpdateRecord.UpdateRecord | null): ReadonlyArray<string> =>

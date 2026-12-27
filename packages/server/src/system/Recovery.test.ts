@@ -157,11 +157,6 @@ describe("recover reset-password", () => {
         `move update.running.json and update.json out of ${dataDir} and run this again`,
       );
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.writeFileString(`${dataDir}/${UpdateRecord.DATABASE_COPY}`, "");
-      yield* put(dataDir, "done");
-      yield* refusal(reset, "Run `alloco update resume` to finish it first");
-      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       yield* put(dataDir, "rolled_back");
       yield* reset;
       yield* yields(sessionsOpen(dataDir), 0);

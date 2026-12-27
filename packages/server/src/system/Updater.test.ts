@@ -203,6 +203,26 @@ describe("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  it.effect(
+    "points an older updater to the bridge release without asking to remove its record",
+    () =>
+      Effect.gen(function* () {
+        const { dataDir } = yield* UpdateWorld;
+        const fs = yield* FileSystem.FileSystem;
+        const file = `${dataDir}/update.json`;
+        const record = (stage: "running" | "done") =>
+          `{"updateId":"${UPDATE_ID}","stage":"${stage}","to":{"version":"2026.12.15"},"failure":null,"updatedAt":1}`;
+        yield* fs.writeFileString(file, record("running"));
+        const boot = BootGuard.layer({ dataDir, updateId: UPDATE_ID });
+        const refused = yield* Effect.flip(Effect.scoped(Layer.build(boot)));
+        assert.include(refused.message, "Update to v2026.12.15");
+        assert.notInclude(refused.message, "remove");
+        yield* fs.writeFileString(file, record("done"));
+        const completed = yield* recordedAt("done");
+        assert.strictEqual(completed.next, "none");
+      }).pipe(Effect.provide(world)),
+  );
+
   it.effect("counts an update that it cannot read as one that is not over", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;
@@ -646,35 +666,28 @@ describe("Updater", () => {
       }).pipe(Effect.provide(world)),
     );
 
-    it.effect.each([1, 2])(
-      "changes nothing when the disk does not say whether it was accepted, at look %i",
-      (bad) =>
-        Effect.gen(function* () {
-          const node = yield* UpdateWorld;
-          yield* breaksOff(({ stage }) => stage === "done");
-          node.script.newNode = "down";
-          const host = yield* Host;
-          const containers = yield* FakeSelfContainersControl;
-          const calls = containers.calls();
-          for (const back of [true, false]) {
-            let looks = 0;
-            const flaky = Host.of({
-              ...host,
-              statPath: (root, relPath) =>
-                Effect.suspend(() => {
-                  looks += 1;
-                  return looks === bad
-                    ? HostFsError.make({ operation: "stat", path: relPath, detail: "EIO" })
-                    : host.statPath(root, relPath);
-                }),
-            });
-            const exit = yield* resumeOnce({ back }).pipe(Effect.provideService(Host, flaky));
-            assert.isTrue(Exit.isFailure(exit));
-          }
-          assert.deepStrictEqual(containers.calls(), calls);
-          yield* finishes(resumeOnce(), "done");
-          yield* swapped;
-        }).pipe(Effect.provide(world)),
+    it.effect("leaves the containers alone when the disk cannot confirm acceptance", () =>
+      Effect.gen(function* () {
+        const node = yield* UpdateWorld;
+        yield* breaksOff(({ stage }) => stage === "done");
+        node.script.newNode = "down";
+        const host = yield* Host;
+        const containers = yield* FakeSelfContainersControl;
+        const calls = containers.calls();
+        const flaky = Host.of({
+          ...host,
+          statPath: (root, relPath) =>
+            relPath === UpdateRecord.DATABASE_COPY
+              ? HostFsError.make({ operation: "stat", path: relPath, detail: "EIO" })
+              : host.statPath(root, relPath),
+        });
+        for (const back of [true, false]) {
+          yield* stops(resumeOnce({ back }).pipe(Effect.provideService(Host, flaky)), "EIO");
+        }
+        assert.deepStrictEqual(containers.calls(), calls);
+        yield* finishes(resumeOnce(), "done");
+        yield* swapped;
+      }).pipe(Effect.provide(world)),
     );
 
     it.effect.each([UpdateRecord.DATABASE_COPY, UpdateRecord.SETTINGS_COPY])(
@@ -695,51 +708,6 @@ describe("Updater", () => {
         }).pipe(Effect.provide(world)),
     );
   });
-
-  /** What updaters from before the marker write, in the one update that brings this release. */
-  const before = Effect.fn("before")(function* (stage: string) {
-    const { dataDir } = yield* UpdateWorld;
-    const fs = yield* FileSystem.FileSystem;
-    const record = `{"updateId":"${UPDATE_ID}","stage":"${stage}","from":{"name":"alloco"},"to":{"image":"i","version":"0.1.0","digest":"d"},"imageId":"i","settingsFile":"s","backup":{"database":"0","settings":"0","binary":"0"},"failure":null,"startedAt":1,"updatedAt":1}`;
-    yield* fs.writeFileString(`${dataDir}/update.json`, record);
-    yield* fs.writeFileString(`${dataDir}/${UpdateRecord.DATABASE_COPY}`, "copy");
-    const guard = BootGuard.layer({ dataDir, updateId: UPDATE_ID });
-    const isBooting = yield* Effect.isSuccess(Effect.scoped(Layer.build(guard)));
-    return { dataDir, isBooting };
-  });
-
-  it.effect.each(["running", "rolling_back", "awaiting_previous"])(
-    "leaves an update of the release before that is %s to the alloco of that release",
-    (stage) =>
-      Effect.gen(function* () {
-        const { dataDir, isBooting } = yield* before(stage);
-        assert.strictEqual(isBooting, stage === "running");
-        const old = `${dataDir.replace(/data$/u, "bin")}/alloco.before-update`;
-        const command = `chmod +x ${old} && ${old} update resume --data-dir ${dataDir}`;
-        for (const back of [false, true]) yield* stops(resumeOnce({ back }), command);
-        yield* stops(runOnce({ updateId: "u2" }), "is not finished");
-        const { takesChange } = yield* UpdateWorld;
-        const isTaken = yield* takesChange;
-        assert.isFalse(isTaken);
-        const containers = yield* FakeSelfContainersControl;
-        assert.deepStrictEqual(containers.calls(), []);
-      }).pipe(Effect.provide(world)),
-  );
-
-  it.effect("ends an update of the release before that only had its copy to remove", () =>
-    Effect.gen(function* () {
-      const { isBooting } = yield* before("done");
-      assert.isTrue(isBooting);
-      const { takesChange } = yield* UpdateWorld;
-      const isEarly = yield* takesChange;
-      assert.isFalse(isEarly);
-      yield* stops(resumeOnce({ back: true }), "nothing can go back");
-      const { next } = yield* Effect.flatten(resumeOnce());
-      assert.strictEqual(next, "none");
-      const isTaken = yield* takesChange;
-      assert.isTrue(isTaken);
-    }).pipe(Effect.provide(world)),
-  );
 
   it.effect("brings the previous node back when containerd misses each question once", () =>
     Effect.gen(function* () {

@@ -253,26 +253,6 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
       ),
   );
 
-  it.effect("shows the command that finishes an update of a release from before the marker", () =>
-    updating(({ admin }) =>
-      Effect.gen(function* () {
-        const host = yield* FakeHostControl;
-        const old = `{"updateId":"u0","stage":"running","to":{"version":"2026.12.15"},"failure":null,"updatedAt":2}`;
-        yield* host.addFile(`${DATA}/update.json`, new TextEncoder().encode(old));
-        const { needsRecovery, hostCommands } = yield* Effect.flatMap(SelfUpdate, (updates) =>
-          updates.status(admin),
-        );
-        assert.isTrue(needsRecovery);
-        const before = "/srv/alloco/bin/alloco.before-update";
-        assert.strictEqual(
-          hostCommands?.resume,
-          `chmod +x ${before} && ${before} update resume --data-dir ${DATA}`,
-        );
-        assert.isUndefined(hostCommands?.resumeBack);
-      }),
-    ),
-  );
-
   it.effect("checks the release feed and offers a newer release", () =>
     updating(({ admin }) =>
       Effect.gen(function* () {
@@ -595,12 +575,6 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           yield* record(stage);
           yield* refusedAs(updates.start(admin), "update_in_progress");
         }
-        yield* record("done");
-        const host = yield* FakeHostControl;
-        yield* host.addFile(`${DATA}/${UpdateRecord.DATABASE_COPY}`, new Uint8Array());
-        yield* refusedAs(updates.start(admin), "update_in_progress");
-        yield* refusedAs(updates.restart(admin), "update_in_progress");
-        // Releases from before the marker kept the copy of a rolled-back update.
         yield* record("rolled_back");
         yield* updates.start(admin);
         assert.isDefined(containers.byName(UPDATER_NAME));

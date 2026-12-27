@@ -5,7 +5,6 @@ import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 
 import * as HostBinary from "./HostBinary.ts";
 
@@ -90,24 +89,6 @@ it.effect("belongs to a node when run through a link, whatever the marker is", (
     yield* fs.makeDirectory(marker);
     const directory = yield* settingsOf(`${links}/alloco`);
     assert.deepStrictEqual(directory, ownOf(root));
-  }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-);
-
-it.effect("knows the node in the default root before it has a marker", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* installed;
-    yield* fs.remove(`${root}/bin/${MARKER}`);
-    yield* fs.remove(`${root}/engine`);
-    const inDefaultRoot = FileSystem.FileSystem.of({
-      ...fs,
-      realPath: (path) =>
-        fs.realPath(path === "/srv/alloco/bin/alloco" ? `${root}/bin/alloco` : path),
-    });
-    const found = yield* HostBinary.nodeOf(`${root}/bin/alloco`).pipe(
-      Effect.provideService(FileSystem.FileSystem, inDefaultRoot),
-    );
-    assert.deepStrictEqual(found, Option.some({ root, marker: `${root}/bin/${MARKER}` }));
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
 );
 

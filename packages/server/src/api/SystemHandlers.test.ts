@@ -1,6 +1,5 @@
 import { Access, Catalog, Errors, type Ids, System } from "@alloco/contract";
 import { FakeHostControl } from "@alloco/runtime/host/FakeHost.ts";
-import { Host } from "@alloco/runtime/host/Host.ts";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
@@ -490,15 +489,19 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           assert.deepInclude(down.json, { service: "disk", detail: DISK_FAILED });
           yield* disk.failReads(data, undefined);
 
-          // While the updater keeps its copy of the database, `done` may not be on disk yet.
-          yield* recordAt("done", "restart");
-          yield* disk.addFile(`${data}/${UpdateRecord.DATABASE_COPY}`, new Uint8Array());
+          yield* recordAt("running", "restart");
+          const marker = yield* UpdateRecord.readMarker(data).pipe(
+            Effect.flatMap(Effect.fromOption),
+          );
+          yield* UpdateRecord.writeMarker(data, {
+            ...marker,
+            copies: { database: "db", settings: "settings" },
+          });
           const early = yield* change();
           settling(early, "a restart");
           const told = yield* send.get("/v1/system/update", cookie);
           assert.deepInclude(told.json, { needsRecovery: true });
-          const files = yield* Host;
-          yield* files.removePath(data, UpdateRecord.DATABASE_COPY);
+          yield* recordAt("done", "restart");
           const saved = yield* change();
           assert.strictEqual(saved.status, 200);
         }),
