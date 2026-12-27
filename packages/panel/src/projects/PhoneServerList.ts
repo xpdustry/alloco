@@ -47,7 +47,7 @@ export const PhoneServerList = <M>(
                 Link(h, paths.server(unit.id, "overview", orgId))
                   .class(
                     cn(
-                      "truncate text-sm leading-tight font-semibold outline-none after:absolute after:inset-y-0 after:left-0 after:z-1 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring",
+                      "truncate text-sm leading-4.5 font-semibold outline-none after:absolute after:inset-y-0 after:left-0 after:z-1 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring",
                       consoles ? "after:right-12.5" : "after:right-0",
                       off && "text-muted-foreground",
                     ),

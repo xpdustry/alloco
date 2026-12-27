@@ -20,6 +20,7 @@ import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Icon } from "../ui/Icons.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { Page } from "../ui/Page.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { AlertDetail } from "./AlertDetail.ts";
@@ -51,6 +52,7 @@ const AlertsCenterMessage = UiSchema.TaggedEnum({
   PickedSeverity: { severity: SeverityChoice },
   PickedPlace: { place: Schema.NullOr(Runtime.Place) },
   ToggledFault: { key: Schema.String, open: Schema.Boolean },
+  ClickedClear: {},
   ClickedLoadMore: {},
   ClickedRetry: {},
 });
@@ -179,6 +181,7 @@ export const AlertsCenter = Html.component({
       $.evolve({
         opened: (opened) => (open ? [...opened, key] : opened.filter((each) => each !== key)),
       }),
+    ClickedClear: ($) => $.evolve({ severity: "all", place: null }),
     ClickedLoadMore: ($) => $.loadMore("alerts"),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
@@ -240,11 +243,17 @@ export const AlertsCenter = Html.component({
             ].filter(({ severity }) => model.severity === "all" || severity === model.severity);
             return [
               faults.length === 0
-                ? EmptyState(h, {
-                    icon: "success",
-                    ...(filtered ? { title: "No matching alerts" } : NOTHING[model.state]),
-                    className: "py-12",
-                  })
+                ? filtered
+                  ? NoMatch(h, {
+                      title: "No matching alerts",
+                      clear: "Clear filters",
+                      onClear: AlertsCenterMessage.ClickedClear(),
+                    })
+                  : EmptyState(h, {
+                      icon: "success",
+                      ...NOTHING[model.state],
+                      className: "py-12",
+                    })
                 : null,
               ...grouped(faults).map(({ group, rows }) =>
                 h.section

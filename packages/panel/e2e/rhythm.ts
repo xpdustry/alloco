@@ -2,7 +2,8 @@
  * The panel's rhythm, measured. A card holds rows that all start at one inset, and what it is about
  * stands above it on the same edges. A pane's bar keeps its outer controls as far from the sides as
  * from the top. What ends a row ends as far in as its first word starts. No text is squeezed to
- * nothing beside others that keep their room, and no button is left alone on a line.
+ * nothing beside others that keep their room, and no button is left alone on a line. The figures of a
+ * list stand in columns, and what unfolds keeps its first line.
  */
 
 /** Runs in the page. Says what breaks the rhythm, in words; nothing when it holds. */
@@ -50,7 +51,10 @@ export function probeRhythm(): ReadonlyArray<string> {
         part.matches('[data-slot="group-toolbar"]') ? [...part.children] : [part],
       ),
     );
-    const { heights } = boxes(controlsOf(head));
+    // Buttons that share a frame, such as the views of a list, are one control as tall as it.
+    const { heights } = boxes(
+      controlsOf(head).map((control) => control.closest('[role="group"]') ?? control),
+    );
     if (!near(parts.left, edge.left))
       problems.add(`${name}: starts ${round(parts.left - edge.left)}px in`);
     if (parts.right > edge.right + 1)
@@ -196,6 +200,106 @@ export function probeRhythm(): ReadonlyArray<string> {
       problems.add(`${words(list)}: rows without a card`);
   };
 
+  /** What each row of a list measures stands under the row above's, whatever its digits. */
+  const checkColumns = (list: Element) => {
+    const seen = new Map<number, readonly [name: string, starts: string]>();
+    for (const figures of list.querySelectorAll("[data-columns]")) {
+      const row = figures.closest("li");
+      if (row === null || row.parentElement !== list || !shown(figures)) continue;
+      const { left: outer, right, width } = row.getBoundingClientRect();
+      // The rule between two columns of rows is part of the second.
+      const left = outer + row.clientLeft;
+      // Figures that end a column line up on its right.
+      const end = getComputedStyle(figures).textAlign === "right";
+      const starts = [...figures.children]
+        .map((cell) => cell.getBoundingClientRect())
+        .map((cell) => Math.round(end ? right - cell.right : cell.left - left))
+        .join(", ");
+      const name = words(row);
+      const [other, those] = seen.get(Math.round(width)) ?? [name, starts];
+      if (those !== starts)
+        problems.add(`${name}: figures at ${starts}, not at ${those} like “${other}”`);
+      seen.set(Math.round(width), [other, those]);
+    }
+  };
+
+  /** The two lines of a phone's row, a name over its state, are level with those of its readings. */
+  const checkReadings = (readings: Element) => {
+    const lines = [...(readings.previousElementSibling?.children ?? [])];
+    const label = readings.querySelector("small");
+    const value = label?.nextElementSibling;
+    const [name, state] = lines;
+    // A row with a third line centres its readings beside all three.
+    if (!name || !state || !label || !value || lines.length > 2 || !shown(readings)) return;
+    const middle = (el: Element) => {
+      const { top, bottom } = el.getBoundingClientRect();
+      return (top + bottom) / 2;
+    };
+    for (const [one, other] of [
+      [name, label],
+      [state, value],
+    ] as const) {
+      const off = middle(other) - middle(one);
+      if (!near(off, 0))
+        problems.add(`${words(name)}: “${words(other)}” ${round(off)}px off its line`);
+    }
+  };
+
+  /** A value that unfolds grows down: what stands beside its first line stays there. */
+  const checkUnfolded = (value: Element) => {
+    const copy = value.closest('[data-slot="copy-value"]');
+    const whole = copy?.parentElement;
+    if (!copy || !whole || !shown(value)) return;
+    const line = value.getBoundingClientRect().top + 8;
+    const row = value.closest('tr, li, [data-slot="field-row"]')?.getBoundingClientRect();
+    const [above, below] = [
+      value.getBoundingClientRect().top - (row?.top ?? 0),
+      (row?.bottom ?? innerHeight) - value.getBoundingClientRect().bottom,
+    ];
+    if (row !== undefined && (above < 5 || below < 5))
+      problems.add(
+        `“${words(value)}”: ${round(above)}px above and ${round(below)}px below it in its row`,
+      );
+    const beside = [...(whole.parentElement?.children ?? [])].filter((el) => el !== whole);
+    const parts = [...whole.querySelectorAll("svg"), ...beside].filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return shown(el) && rect.bottom > value.getBoundingClientRect().top;
+    });
+    for (const part of parts) {
+      const { top, bottom } = part.getBoundingClientRect();
+      const off = (top + bottom) / 2 - line;
+      if (!near(off, 0, 2))
+        problems.add(
+          `“${words(part) || "icon"}” ${round(off)}px off the first line of “${words(value)}”`,
+        );
+    }
+  };
+
+  /** What ends a list and brings more of it answers from side to side. */
+  const checkMore = (button: Element) => {
+    const card = button.closest('[data-slot="card"]');
+    const line = button.parentElement;
+    if (!card || !line || !shown(button) || button.closest('[data-slot="empty"]')) return;
+    if (!/^(?:Load|Show) (?:more|older)/u.test(words(button))) return;
+    const { width } = button.getBoundingClientRect();
+    const room = card.clientWidth;
+    if (!near(width, room, 2))
+      problems.add(`“${words(button)}” answers on ${round(width)} of its row's ${round(room)}px`);
+  };
+
+  /** A head is as tall with a button as without one, so that a title holds still between tabs. */
+  const checkHeadHeight = (head: Element) => {
+    const line = head.querySelector("h2")?.parentElement;
+    if (!line || !shown(line)) return;
+    const tall =
+      matchMedia("(pointer: coarse)").matches &&
+      document.documentElement.dataset["shell"] === "phone"
+        ? 36
+        : 32;
+    const { height } = line.getBoundingClientRect();
+    if (height < tall - 1) problems.add(`${words(head)}: a title's line of ${round(height)}px`);
+  };
+
   const checkBar = (bar: Element) => {
     const controls = controlsOf(bar);
     if (!shown(bar) || controls.length === 0) return;
@@ -258,6 +362,11 @@ export function probeRhythm(): ReadonlyArray<string> {
     .querySelectorAll('main [data-slot="card"] :is(.ends-row svg, [data-slot="badge"])')
     .forEach(checkLevel);
   document.querySelectorAll('main [data-slot="button"]').forEach(checkWrap);
+  document.querySelectorAll("main :is(ul, ol)").forEach(checkColumns);
+  document.querySelectorAll('main [data-slot="mobile-readings"]').forEach(checkReadings);
+  document.querySelectorAll("main .value-disclosure[data-open]").forEach(checkUnfolded);
+  document.querySelectorAll('main [data-slot="card"] button').forEach(checkMore);
+  document.querySelectorAll('main [data-slot="group-head"]').forEach(checkHeadHeight);
   document.querySelectorAll("main :is(ul, ol)").forEach(checkRows);
   document
     .querySelectorAll(
@@ -426,7 +535,16 @@ export function headOf(search: string): ReadonlyArray<string> {
   const controls = head.querySelectorAll(
     '[data-quick-filter], [data-slot="select-trigger"], [data-slot="dropdown-menu-trigger"], [data-slot="button"], [role="group"]:not([data-slot])',
   );
-  return [...controls, ...(head.nextElementSibling ? [head.nextElementSibling] : [])]
+  // A status for screen readers may stand between the head and its list.
+  let list = head.nextElementSibling;
+  while (list !== null && getComputedStyle(list).position === "absolute")
+    list = list.nextElementSibling;
+  if (list === null) throw new Error(`no list under “${search}”`);
+  // Its first card's edge, as a card's border overhangs the box that a grid of them starts at.
+  const edge = list.matches('[data-slot="card"]')
+    ? list
+    : (list.querySelector('[data-slot="card"]') ?? list);
+  return [...controls, edge]
     .filter((el) => el.checkVisibility() && !el.parentElement?.closest("[data-quick-filter]"))
     .map((el) => {
       const { left, top } = el.getBoundingClientRect();

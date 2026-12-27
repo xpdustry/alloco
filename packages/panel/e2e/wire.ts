@@ -1,6 +1,7 @@
 import type {
   Access,
   Alerts,
+  Backups,
   Builds,
   Catalog,
   Gateway,
@@ -20,6 +21,7 @@ type Wire<S extends { readonly Encoded: unknown }> = Editable<S["Encoded"]>;
 export interface Schemas {
   AgentToken: Wire<typeof Access.AgentToken>;
   AlertList: Wire<typeof Alerts.AlertList>;
+  Backup: Wire<typeof Backups.Backup>;
   Build: Wire<typeof Builds.Build>;
   DomainList: Wire<typeof Gateway.DomainList>;
   HistoryEntry: Wire<typeof History.HistoryEntry>;

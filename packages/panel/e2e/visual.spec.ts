@@ -1,4 +1,4 @@
-import { expect, type CDPSession, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import { expectCompactTarget } from "./compact.ts";
 import {
@@ -14,6 +14,7 @@ import {
   checkTaskSurface,
   test,
   waitUntilSettled,
+  touchOn,
 } from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
 
@@ -61,14 +62,6 @@ const checkQuickFilter = async (page: Page, path: string) => {
   await input.press("Escape");
   await expect(input).toHaveValue("");
 };
-
-const touchOn =
-  (session: CDPSession) =>
-  (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
-    session.send("Input.dispatchTouchEvent", {
-      type,
-      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
-    });
 
 test(
   "keeps core screens overflow-free, aligned, and surface-consistent",

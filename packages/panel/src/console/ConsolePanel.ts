@@ -45,7 +45,7 @@ import { undoNotice } from "../ui/notices.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
 import { ToolbarToggle } from "../ui/ToolbarToggle.ts";
 import { Viewport } from "../ui/Viewport.ts";
-import { onUnit, rightsOf } from "../unit-sections/unitRights.ts";
+import { onUnit, type Right, rightsOf } from "../unit-sections/unitRights.ts";
 import { CommandBar } from "./CommandBar.ts";
 import { chipsForRecipe } from "./composer.ts";
 import { LogBar } from "./LogBar.ts";
@@ -81,6 +81,9 @@ export const pinKey = (unitId: Ids.UnitId) => `alloco_console_overview_${unitId}
 
 export const isPinned = (kept: string | null, unit: Catalog.Unit) =>
   kept === null ? consoleOf(unit).canType : kept === "on";
+
+const refusalOf = (read: Query.Result<typeof CheckAccess>, { allowed, missing }: Right) =>
+  missing ?? (!allowed && AsyncResult.isFailure(read) ? "Could not verify permissions." : null);
 
 const outputOf = (read: FeedRead) => (AsyncResult.isSuccess(read) ? read.value : EMPTY);
 
@@ -455,6 +458,7 @@ const ConsolePanelNoDeps = Html.component({
     const { canType } = consoleOf(unit);
     const running = isActive(unit);
     const write = rightsOf(access, RIGHTS)("console.write");
+    const refusal = refusalOf(access, write);
     const history = retainedQueryValue(h.queries.runs);
     const runs = history?.items ?? NO_RUNS;
     const past = pastOf(runs);
@@ -522,7 +526,8 @@ const ConsolePanelNoDeps = Html.component({
             unitId: unit.id,
             running,
             connected: isConnected(output),
-            refusal: write.allowed ? null : (write.missing ?? "Checking permissions…"),
+            checking: !write.allowed && refusal === null,
+            refusal,
             phone,
             chips: phone ? chipsForRecipe(unit, retainedQueryValue(recipes)?.recipes) : [],
           })
@@ -610,6 +615,7 @@ export const ConsolePreview = Html.component({
       const output = outputOf(feed);
       const { lines, ready, stream } = output;
       const write = rightsOf(access, RIGHTS)("console.write");
+      const refusal = refusalOf(access, write);
       const recent = lines.slice(-PREVIEW_LINES);
       const holes = holesOf(output);
       const from = recent.length < lines.length ? recent[0]?.seq : undefined;
@@ -698,7 +704,8 @@ export const ConsolePreview = Html.component({
                 unitId: unit.id,
                 running: isActive(unit),
                 connected: isConnected(output),
-                refusal: write.allowed ? null : (write.missing ?? "Checking permissions…"),
+                checking: !write.allowed && refusal === null,
+                refusal,
                 phone: false,
                 chips: [],
               },
@@ -722,8 +729,8 @@ export const PreviewPlaceholder = <M>(h: Html.H<M>, unit: Catalog.Unit) =>
           .class("flex h-8 items-center gap-2")
           .children(Icon(h, "console", "text-muted-foreground"), consoleOf(unit).label),
       ),
-      h.div.class("h-44 bg-background/50 sm:h-96"),
-      consoleOf(unit).canType ? h.div.class("h-12 border-t") : null,
+      h.div.class("h-44 bg-background/50 sm:h-96").attr("data-slot", "skeleton"),
+      consoleOf(unit).canType ? h.div.class("h-13.25 border-t pointer-coarse:h-16.25") : null,
     );
 
 const PhonePreviewMessage = UiSchema.TaggedEnum({ Acted: { action: LogAction } });

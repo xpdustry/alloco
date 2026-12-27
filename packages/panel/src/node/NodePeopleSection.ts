@@ -27,6 +27,7 @@ import { FoldContent, Folding } from "../ui/Fold.ts";
 import { FoldSection } from "../ui/FoldSection.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
 import { INFO_POPUP, INFO_POSITIONER, InfoPopover } from "../ui/InfoPopover.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
@@ -455,7 +456,9 @@ export const NodePeopleSection = Html.component({
       const folds = filtering ? model.filtered : model.resting;
       const shown = sections.filter(({ kept }) => kept.length > 0);
       if (shown.length === 0)
-        return [h.p.class("p-4 text-sm text-muted-foreground").children("No matching people.")];
+        return [
+          NoMatch(h, { title: "Nobody matches", onClear: Message.UpdatedText({ text: "" }) }),
+        ];
       return shown.map(({ id, label, total, kept }) =>
         FoldSection(h, {
           key: `section:${id}`,

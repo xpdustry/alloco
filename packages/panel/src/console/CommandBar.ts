@@ -39,21 +39,27 @@ const CommandBarProps = Schema.Struct({
   unitId: Ids.UnitId,
   running: Schema.Boolean,
   connected: Schema.Boolean,
+  /** Whether the reader may send commands is not known yet. */
+  checking: Schema.Boolean,
   /** Why the reader may not send commands, or null when they may. */
   refusal: Schema.NullOr(Schema.String),
   phone: Schema.Boolean,
   chips: Schema.Array(Schema.Struct({ label: Schema.String, insert: Schema.String })),
 });
 
-const blockOf = ({ refusal, running, connected }: typeof CommandBarProps.Type) => {
-  if (refusal !== null) return refusal;
-  if (!running) return "Start the server to send commands.";
-  return connected ? null : "Console is not connected.";
-};
+/** Why nobody can type, on a line of its own: it stays until someone acts. */
+const blockOf = ({ refusal, running }: typeof CommandBarProps.Type) =>
+  refusal ?? (running ? null : "Start the server to send commands.");
 
-const placeholderOf = ({ refusal, running }: typeof CommandBarProps.Type) => {
+const isReady = (props: typeof CommandBarProps.Type) =>
+  blockOf(props) === null && !props.checking && props.connected;
+
+/** Says what passes by itself in the field, where it moves nothing. */
+const placeholderOf = ({ checking, refusal, running, connected }: typeof CommandBarProps.Type) => {
+  if (checking) return "Checking permissions…";
   if (refusal !== null) return "Read-only console";
-  return running ? "Type a command" : "Server is stopped";
+  if (!running) return "Server is stopped";
+  return connected ? "Type a command" : "Console is not connected";
 };
 
 /** Keeps the phone's keyboard up while a button is pressed. */
@@ -147,7 +153,7 @@ export const CommandBar = Html.component({
         $.evolve({ draft: insert, recall: null, stashed: "" }).run(keep(insert)).run(focusField),
       Submitted: () => {
         const command = $.model.draft.trim();
-        if (Str.isEmpty(command) || blockOf($.props) !== null) return $.model;
+        if (Str.isEmpty(command) || !isReady($.props)) return $.model;
         const sent = withSent($.model.sent, command);
         return $.evolve({ draft: "", sent, recall: null, stashed: "" })
           .run(keep("", sent))
@@ -175,7 +181,8 @@ export const CommandBar = Html.component({
   view: (h, { draft, sent, recall, focused }) => {
     const { phone, chips } = h.props;
     const block = blockOf(h.props);
-    const canSend = block === null && !Str.isEmpty(draft.trim());
+    const ready = isReady(h.props);
+    const canSend = ready && !Str.isEmpty(draft.trim());
     const help = h.id("help");
     const input = (className: string) =>
       Input(h, {
@@ -201,7 +208,7 @@ export const CommandBar = Html.component({
                 ? CommandBarMessage.PressedRecall({ step: 1 })
                 : undefined,
           ),
-        props: { disabled: block !== null, value: draft },
+        props: { disabled: block !== null || h.props.checking, value: draft },
         onUpdate: ({ value }) => CommandBarMessage.UpdatedDraft({ draft: value }),
       });
     const note =
@@ -209,7 +216,7 @@ export const CommandBar = Html.component({
         ? null
         : h.p.key("help").id(help).class("px-1 text-xs text-muted-foreground").children(block);
     if (phone) {
-      const shortcuts = focused && block === null && (chips.length > 0 || sent.length > 0);
+      const shortcuts = focused && ready && (chips.length > 0 || sent.length > 0);
       return h.div.class("flex flex-col").children(
         shortcuts
           ? Shortcuts(h, {

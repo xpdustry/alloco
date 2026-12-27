@@ -13,7 +13,7 @@ import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess, ListVolumes } from "../api/sharedQueries.ts";
 import { paths } from "../navigation/routes.ts";
 import { checking } from "../operations/accessChecks.ts";
-import { Button, buttonLook, PlainButton } from "../ui/Button.ts";
+import { buttonLook, PlainButton } from "../ui/Button.ts";
 import { Callout, ProblemBanner } from "../ui/Callout.ts";
 import { ticks } from "../ui/clock.ts";
 import { cn } from "../ui/cn.ts";
@@ -25,6 +25,7 @@ import { Group } from "../ui/Group.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { Menu } from "../ui/Menu.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { failureNotice, notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { formatExact } from "../ui/RelativeTime.ts";
@@ -251,12 +252,10 @@ const FilterMenu = (h: H, { choices, filter, filterName, filtered }: Filtering) 
     key: "filter",
     props: {
       label: `Filter backups, ${filterName}`,
-      attrs: { "data-compact-control": "toolbar" },
       look: buttonLook({
         variant: "outline",
-        size: "toolbar",
         className: cn(
-          "@max-md/group:w-8 @max-md/group:px-0",
+          "@max-md/group:w-8 @max-md/group:px-0 pointer-coarse:@max-md/group:w-9",
           filtered &&
             "border-primary/30 bg-primary/10 text-primary dark:border-primary/30 dark:bg-primary/10",
         ),
@@ -324,20 +323,6 @@ const NoBackups = (
             ? "There are no backups here that you can see."
             : "Take a backup now or choose a schedule in Volumes.",
       });
-
-const NoMatch = (h: H) =>
-  h.div
-    .class(
-      "flex flex-wrap items-center justify-center gap-2 px-4 py-5 text-sm text-muted-foreground",
-    )
-    .children(
-      h.span.attr("role", "status").children("No matching backups"),
-      Button(h, {
-        size: "sm",
-        onPress: VolumeBackupsMessage.PickedFilter({ filter: "all" }),
-        children: ["Show all"],
-      }),
-    );
 
 export const VolumeBackupsPanel = Html.component({
   name: "VolumeBackupsPanel",
@@ -457,7 +442,12 @@ export const VolumeBackupsPanel = Html.component({
     const content = () => {
       if (scoped === null || now === null) return null;
       if (scoped.length === 0) return NoBackups(h, volumes, h.props);
-      if (rows.length === 0) return NoMatch(h);
+      if (rows.length === 0)
+        return NoMatch(h, {
+          title: "No matching backups",
+          clear: "Show all",
+          onClear: VolumeBackupsMessage.PickedFilter({ filter: "all" }),
+        });
       return h.div.class("@container").children(
         BackupTable(h, {
           rows,

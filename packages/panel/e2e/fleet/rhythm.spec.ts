@@ -47,3 +47,31 @@ test("opens a form as a sheet on a phone and keeps each dialog on screen @mobile
     await expect(page.getByRole("button", { name: opener, exact: true })).toBeFocused();
   }
 });
+
+test("lines the figures of every recipe up, and sets its facts apart @mobile", async ({ page }) => {
+  const { width = 0, height = 0 } = page.viewportSize() ?? {};
+  await page.goto("/recipes");
+  const rows = page.locator("[data-recipe]");
+  await expect(rows.first()).toBeVisible();
+  for (const each of isCompactViewport(page) ? [width, 360, 320] : [1920, 1440, 800]) {
+    await page.setViewportSize({ width: each, height });
+    await waitUntilSettled(page);
+    const starts = await rows.evaluateAll((all) =>
+      all.map((row) => {
+        const left = row.getBoundingClientRect().left + row.clientLeft;
+        return [...row.querySelectorAll("svg.lucide")]
+          .filter((icon) => icon.closest("button") === null)
+          .map((icon) => Math.round(icon.getBoundingClientRect().left - left));
+      }),
+    );
+    expect(starts.length).toBeGreaterThan(5);
+    expect(starts[0]).toHaveLength(3);
+    for (const one of starts) expect.soft(one, `at ${each}px`).toEqual(starts[0]);
+  }
+  if (isCompactViewport(page)) return;
+  await page.setViewportSize({ width, height });
+  const revision = rows.first().getByText(/^Revision \d+$/u);
+  await expect(revision).toBeVisible();
+  const between = revision.locator("xpath=following-sibling::*[1]");
+  expect(await between.evaluate((el) => getComputedStyle(el, "::before").content)).toBe('"·"');
+});

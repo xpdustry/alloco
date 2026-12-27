@@ -65,7 +65,7 @@ const OrganisationNameForm = settingsForm({
   ],
 });
 
-const checksOf = (orgId: Access.Organisation["id"]) =>
+export const settingsChecks = (orgId: Access.Organisation["id"]) =>
   ({
     rename: { action: "org.update", targets: { org: orgId } },
     policyRead: { action: "config.read", targets: { scope: Access.orgScope(orgId) } },
@@ -82,7 +82,7 @@ export const OrgSettingsTab = Html.component({
   queries: {
     gates: {
       query: CheckAccess,
-      args: ({ props }) => ({ checks: Object.values(checksOf(props.organisation.id)) }),
+      args: ({ props }) => ({ checks: Object.values(settingsChecks(props.organisation.id)) }),
     },
   },
 }).make({
@@ -91,7 +91,7 @@ export const OrgSettingsTab = Html.component({
   view: (h) => {
     const { organisation } = h.props;
     const { id, name } = organisation;
-    const checks = checksOf(id);
+    const checks = settingsChecks(id);
     const { gates } = h.queries;
     const rename = gateOf(gates, checks.rename);
     const policy = gateOf(gates, checks.policy);

@@ -104,7 +104,7 @@ export const DeployRecipe = Html.component({
     const recipes = retainedQueryValue(offered)?.recipes ?? null;
     const listed = retainedQueryValue(projects)?.projects ?? null;
     const decisions = decisionsOf(access);
-    if (recipes === null || listed === null || decisions === undefined)
+    if (recipes === null || listed === null || (decisions?.length ?? -1) < listed.length)
       return box.children(
         Button(h, {
           size: primary ? "default" : "sm",
@@ -114,7 +114,7 @@ export const DeployRecipe = Html.component({
       );
     if (!recipes.some(({ id }) => id === recipeId))
       return primary ? box : box.children("Unavailable");
-    const eligible = listed.filter((_, index) => decisions[index]?.status === "allow");
+    const eligible = listed.filter((_, index) => decisions?.[index]?.status === "allow");
     const [first, ...rest] = eligible;
     if (first === undefined) return box;
     const shape = {
@@ -223,7 +223,9 @@ export const DeployNotice = Html.component({
           Link(h, paths.organisation(orgId)).class(LINK).children("Organisation settings"),
         ),
       );
-    return retainedQueryValue(projects) === null ||
+    const listed = retainedQueryValue(projects)?.projects ?? null;
+    return listed === null ||
+      decisions.length < listed.length ||
       decisions.some(({ status }) => status === "allow")
       ? box
       : box.children(text.children(`No project in ${place} you can deploy to.`));

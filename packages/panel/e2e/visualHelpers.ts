@@ -2,7 +2,7 @@
  * Shared Playwright helpers for deterministic visual, layout-stability, and reduced-motion checks
  * against the local fake node.
  */
-import { expect, type Locator, type Page } from "@playwright/test";
+import { type CDPSession, expect, type Locator, type Page } from "@playwright/test";
 
 import { checkCompactControls } from "./compact.ts";
 import { test as baseTest } from "./harness.ts";
@@ -28,6 +28,15 @@ export const waitUntilSettled = async (page: Page) => {
     );
   });
 };
+
+/** A finger on the screen, for what Playwright's `tap` cannot do. Chromium only. */
+export const touchOn =
+  (session: CDPSession) =>
+  (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+    });
 
 /** Checks overflow, shell framing, and unexpected clipping inside `<main>`. */
 export const assertCleanLayout = async (page: Page, label: string) => {
@@ -118,6 +127,17 @@ export const assertSurfaceConsistency = async (page: Page, label: string) => {
   );
 };
 
+/** How far a phone sheet's cross stands from the margin that its title starts on. */
+const crossOffMargin = (dialog: Locator) =>
+  dialog.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const close = el.querySelector('[data-slot="dialog-close"] svg')?.getBoundingClientRect();
+    const title = el.querySelector('[data-slot="dialog-title"]')?.getBoundingClientRect();
+    return close === undefined || title === undefined || el.getAttribute("data-side") !== "bottom"
+      ? 0
+      : Math.round(rect.right - close.right - (title.left - rect.left));
+  });
+
 /** Portals sit outside main, so route checks alone cannot catch a broken form. */
 export const checkTaskSurface = async (dialog: Locator) => {
   await expect(dialog).toBeVisible();
@@ -169,4 +189,5 @@ export const checkTaskSurface = async (dialog: Locator) => {
       }),
     )
     .toEqual([]);
+  await expect.poll(() => crossOffMargin(dialog), "the cross stands on the margin").toBe(0);
 };

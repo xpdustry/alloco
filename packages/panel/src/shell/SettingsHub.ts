@@ -1,5 +1,6 @@
 import { Access, Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
+import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Component, Subscription, UiSchema, type View } from "effect/ui";
@@ -12,6 +13,7 @@ import { SignOut } from "../api/session.ts";
 import { CheckAccess, decisionsOf } from "../api/sharedQueries.ts";
 import { Install, InstallApp, InstallWay } from "../browser/installApp.ts";
 import { GoTo } from "../navigation/Navigation.ts";
+import { OrgTab } from "../navigation/routes.ts";
 import { PlainButton } from "../ui/Button.ts";
 import { Card } from "../ui/Card.ts";
 import { cn } from "../ui/cn.ts";
@@ -43,6 +45,8 @@ const HubMessage = UiSchema.TaggedEnum({
 const CARD = "rounded-xl bg-card ring-1 ring-foreground/10";
 const ROW =
   "flex min-h-13 w-full items-center gap-3 px-4 py-2 text-left text-sm font-medium focus-ring-inset active:bg-accent";
+
+const SKELETON = "animate-pulse rounded-md bg-muted motion-reduce:animate-none";
 
 const isTheme = Schema.is(PanelTheme);
 
@@ -132,7 +136,12 @@ const SettingsHubNoDeps = Html.component({
     const organisations = retainedQueryValue(h.queries.organisations)?.organisations ?? null;
     const organisation = organisations?.find(({ id }) => id === orgId) ?? null;
     const canCreate = decisionsOf(h.queries.access)?.at(-1)?.status === "allow";
-    const groups = openGroups(settingsGroups(me, orgId), h.queries.access);
+    const every = settingsGroups(me, orgId);
+    const open = openGroups(every, h.queries.access);
+    const finding = organisations === null && !AsyncResult.isFailure(h.queries.organisations);
+    /** Only the organisation's rows wait. The rest shows, but takes no taps: fewer rows would move it. */
+    const pending = finding || open === null;
+    const groups = pending ? every.filter(({ scope }) => scope !== "org") : open;
     const names = {
       org: organisation?.name ?? null,
       node: status.node,
@@ -222,64 +231,84 @@ const SettingsHubNoDeps = Html.component({
                     ),
                 },
               }),
-          groups === null
+          pending
             ? h.div
                 .key("pending")
-                .attr("role", "status")
+                .attrs({ role: "status", "data-slot": "skeleton" })
                 .children(
-                  h.span.class("sr-only").children("Loading settings…"),
-                  h.div.class("mb-2 ml-3 h-4 w-28 motion-safe:animate-pulse rounded-md bg-muted"),
-                  h.div.class("h-65 motion-safe:animate-pulse rounded-xl bg-muted"),
-                )
-            : groups.map(({ scope, pages }) =>
-                h.section
-                  .key(scope)
-                  .attrs({ "aria-labelledby": h.id(scope), "data-scope": scope })
-                  .children(
-                    h.h2
-                      .id(h.id(scope))
-                      .class(
-                        "flex min-w-0 items-baseline gap-1.5 px-4 pb-2 text-xs font-normal text-muted-foreground",
-                      )
-                      .children(ScopeLabel(h, scope, names[scope])),
-                    Card(h).children(
-                      h.ul.class("divide-y divide-border/60").children(
-                        pages.map(({ id, label, icon, to }) =>
-                          h.li.key(id).children(
-                            Link(h, to)
-                              .class(ROW)
-                              .children(
-                                Tile(h, [Icon(h, icon)]),
-                                h.span.class("min-w-0 flex-1 truncate").children(label),
-                                id === "node.system" && status.update !== null
-                                  ? h.span
-                                      .class("min-w-0 truncate text-xs text-info-foreground")
-                                      .children(`Update to ${status.update}`)
-                                  : null,
-                                Icon(h, "chevronRight", "text-muted-foreground"),
-                              ),
-                          ),
+                  h.span.class("sr-only").children("Loading the organisation's settings…"),
+                  h.div.class("flex h-6 px-4").children(h.div.class(SKELETON, "h-4 w-28")),
+                  Card(h).children(
+                    h.div
+                      .class("divide-y divide-border/60")
+                      .children(
+                        OrgTab.literals.map((tab) =>
+                          h.div
+                            .key(tab)
+                            .children(
+                              h.div
+                                .class("flex min-h-13 items-center gap-3 px-4 py-2")
+                                .children(
+                                  h.div.class(SKELETON, "size-8 rounded-lg"),
+                                  h.div.class(SKELETON, "h-4 w-24"),
+                                ),
+                            ),
                         ),
-                        scope === "you" ? [themeRow, installRow] : null,
+                      ),
+                  ),
+                )
+            : null,
+          groups.map(({ scope, pages }) =>
+            h.section
+              .key(scope)
+              .attrs({
+                "aria-labelledby": h.id(scope),
+                "data-scope": scope,
+                inert: pending ? "" : undefined,
+              })
+              .children(
+                h.h2
+                  .id(h.id(scope))
+                  .class(
+                    "flex min-w-0 items-baseline gap-1.5 px-4 pb-2 text-xs font-normal text-muted-foreground",
+                  )
+                  .children(ScopeLabel(h, scope, names[scope])),
+                Card(h).children(
+                  h.ul.class("divide-y divide-border/60").children(
+                    pages.map(({ id, label, icon, to }) =>
+                      h.li.key(id).children(
+                        Link(h, to)
+                          .class(ROW)
+                          .children(
+                            Tile(h, [Icon(h, icon)]),
+                            h.span.class("min-w-0 flex-1 truncate").children(label),
+                            id === "node.system" && status.update !== null
+                              ? h.span
+                                  .class("min-w-0 truncate text-xs text-info-foreground")
+                                  .children(`Update to ${status.update}`)
+                              : null,
+                            Icon(h, "chevronRight", "text-muted-foreground"),
+                          ),
                       ),
                     ),
+                    scope === "you" ? [themeRow, installRow] : null,
                   ),
-              ),
-          groups === null
-            ? null
-            : PlainButton(h)
-                .key("sign-out")
-                .class(cn(ROW, CARD, "text-destructive-foreground disabled:opacity-60"))
-                .disabled(leaving)
-                .on("click", HubMessage.ClickedSignOut())
-                .children(
-                  h.span
-                    .class(
-                      "grid size-8 shrink-0 place-items-center rounded-lg bg-destructive-surface [&_svg]:size-4.5",
-                    )
-                    .children(leaving ? Spinner(h) : Icon(h, "logout")),
-                  leaving ? "Signing out…" : "Sign out",
                 ),
+              ),
+          ),
+          PlainButton(h)
+            .key("sign-out")
+            .class(cn(ROW, CARD, "text-destructive-foreground disabled:opacity-60"))
+            .disabled(leaving || pending)
+            .on("click", HubMessage.ClickedSignOut())
+            .children(
+              h.span
+                .class(
+                  "grid size-8 shrink-0 place-items-center rounded-lg bg-destructive-surface [&_svg]:size-4.5",
+                )
+                .children(leaving ? Spinner(h) : Icon(h, "logout")),
+              leaving ? "Signing out…" : "Sign out",
+            ),
           h.p
             .key("release")
             .class("flex min-w-0 justify-center gap-2 text-xs text-muted-foreground")

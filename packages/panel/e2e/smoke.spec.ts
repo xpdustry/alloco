@@ -258,7 +258,7 @@ test("aligns server metrics as the table collapses and switches views without lo
   }
   await filter.fill("no-matching-server");
   await expect(main.getByText(/No servers match/u)).toBeVisible();
-  await main.getByRole("button", { name: "Clear filter" }).click();
+  await main.locator("[data-quick-filter]").getByRole("button", { name: "Clear filter" }).click();
   await expect(filter).toBeFocused();
   await expect(list.getByRole("link", { name: "map", exact: true })).toBeVisible();
   await page.reload();

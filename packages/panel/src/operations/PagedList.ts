@@ -3,9 +3,9 @@ import type { Query, View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
-import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { Spinner } from "../ui/Icons.ts";
+import { MoreRow } from "../ui/MoreRow.ts";
 
 interface Paged<Item, E> {
   readonly items: ReadonlyArray<Item>;
@@ -43,22 +43,12 @@ export const PagedList = <M, Item, E, const C extends View.Children<M>>(
     list === null ? null : options.children(list.items),
     list === null || list.more._tag === "End"
       ? null
-      : h.div.class("flex flex-col items-center gap-3 border-t border-border p-2").children(
-          list.more._tag === "Failed"
-            ? h.div.class("w-full").children(
-                ProblemBanner(h, {
-                  title: `Could not load older ${what}`,
-                  error: list.more.error,
-                }),
-              )
-            : null,
-          Button(h, {
-            size: "sm",
-            variant: "ghost",
-            loading: list.more._tag === "Loading",
-            onPress: options.onLoadMore,
-            children: [list.more._tag === "Failed" ? "Try again" : "Load more"],
-          }),
-        ),
+      : MoreRow(h, {
+          state: list.more._tag,
+          ...(list.more._tag === "Failed"
+            ? { problem: { title: `Could not load older ${what}`, error: list.more.error } }
+            : {}),
+          onPress: options.onLoadMore,
+        }),
   );
 };

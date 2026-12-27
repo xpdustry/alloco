@@ -81,6 +81,24 @@ test("gives an open menu and dialog 44px targets", { tag: "@touch" }, async ({ p
   await expectNoMisses(page, "customize dialog", "[role=dialog]");
 });
 
+test("gives the sheets of a header 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  for (const [path, opener] of [
+    [node.orgPath, /^Switch workspace/u],
+    [node.orgPath, /^Alerts/u],
+    [node.projectPath, /^Switch workspace/u],
+    [node.paperPath, /^Switch server/u],
+  ] as const) {
+    await page.goto(path);
+    await waitUntilSettled(page);
+    await page.getByRole("button", { name: opener }).click();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet).toBeVisible();
+    if (opener.source !== "^Alerts") await expect(sheet.getByRole("link").first()).toBeVisible();
+    await waitUntilSettled(page);
+    await expectNoMisses(page, `${opener.source} on ${path}`, "[role=dialog]");
+  }
+});
+
 test("gives the dock's places 44px targets", { tag: "@touch" }, async ({ page, node }) => {
   await checkScreens(page, [
     ["fleet", node.orgPath],

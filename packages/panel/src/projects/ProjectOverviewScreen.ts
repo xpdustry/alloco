@@ -273,7 +273,7 @@ export const ProjectOverviewScreen = Html.component({
       phoneHeading: [
         WorkspaceSwitch(h, {
           key: "switch",
-          props: { orgId, projectId, name: project.name, pinned },
+          props: { name: project.name, pinned },
         }),
       ],
       printed: true,

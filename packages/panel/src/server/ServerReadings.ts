@@ -216,9 +216,9 @@ export const PhoneReadings = <M>(
 ) =>
   h.span
     .class(
-      "grid w-25 flex-none grid-cols-2 text-right text-xs font-semibold tabular-nums max-[23rem]:w-20",
+      "grid w-25 flex-none grid-cols-2 text-right text-xs leading-4 font-semibold tabular-nums max-[23rem]:w-20 [&_small]:mb-(--line-gap,0.125rem)",
     )
-    .attr("data-slot", "mobile-readings")
+    .attrs({ "data-slot": "mobile-readings", "data-columns": "" })
     .children(
       (
         [
@@ -231,7 +231,7 @@ export const PhoneReadings = <M>(
           .key(label)
           .children(
             h.small
-              .class("block text-2xs font-normal tracking-wide text-muted-foreground")
+              .class("block text-2xs leading-4.5 font-normal tracking-wide text-muted-foreground")
               .children(label),
             " ",
             !load.active
