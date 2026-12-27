@@ -1210,8 +1210,11 @@
 }
 /* Hidden, not removed: the page keeps the height that a restored scroll position needs. */
 @utility arrives-together {
-  &[aria-busy="true"] {
-    & > * {
+  &:not([data-arriving]) > [data-slot="arriving"] {
+    display: none;
+  }
+  &[data-arriving] {
+    & > :not([data-slot="arriving"]) {
       visibility: hidden;
     }
     &::before {

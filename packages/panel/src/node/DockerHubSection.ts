@@ -114,7 +114,7 @@ export const DockerHubSection = Html.component({
     const account = retainedQueryValue(credential);
     const set = account !== null && account.username !== null;
     if (!gate.allowed)
-      return h.div.class("contents").children(gate.state === "checking" ? Awaited(h) : null);
+      return h.div.class("contents").children(Awaited(h, gate.state === "checking"));
     return h.div.class("contents").children(
       TitledGroup(h, {
         id: h.id("docker-hub"),

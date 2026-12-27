@@ -13,6 +13,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { Group } from "../ui/Group.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { Awaited } from "../ui/Together.ts";
 import { DeleteOrganisation } from "./orgCommands.ts";
 
 const OrgDeleteMessage = UiSchema.TaggedEnum({
@@ -72,7 +73,8 @@ export const OrgDeleteSection = Html.component({
     const { id, name } = h.props.organisation;
     const remove = gateOf(h.queries.gates, removeCheck(id));
     return h.div.class("contents").children(
-      remove.state === "denied"
+      Awaited(h, remove.state === "checking"),
+      remove.state === "denied" || remove.state === "checking"
         ? null
         : h.div
             .key("delete")

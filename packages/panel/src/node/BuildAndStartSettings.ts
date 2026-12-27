@@ -174,9 +174,7 @@ export const BuildAndStartSettings = Html.component({
               ],
             }),
           })
-        : starting.state === "checking"
-          ? Awaited(h)
-          : null,
+        : Awaited(h, starting.state === "checking"),
     );
   },
 });

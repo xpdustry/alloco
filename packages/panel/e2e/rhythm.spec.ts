@@ -551,36 +551,45 @@ for (const [name, path] of [
       await new Promise((resolve) => setTimeout(resolve, 40 + (asked % 4) * 60));
       await route.continue().catch(() => {});
     });
-    await page.addInitScript(() => {
-      // A page stops waiting after two seconds, which a busy machine may need for these answers.
-      const { setTimeout: wait } = globalThis;
-      Object.assign(globalThis, {
-        setTimeout: (run: () => void, ms?: number) => wait(run, ms === 2000 ? 60_000 : ms),
-      });
-      const seen: Array<string> = [];
-      Object.assign(globalThis, { seen });
-      const look = () => {
-        const heads = [...document.querySelectorAll("main h2")]
-          .filter((head) => head.checkVisibility({ visibilityProperty: true }))
-          .map((head) => `${head.id} ${Math.round(head.getBoundingClientRect().top)}`)
-          .join(", ");
-        if (heads !== "" && heads !== seen.at(-1)) seen.push(heads);
+    // The account's first card asks for nothing.
+    await page.addInitScript(
+      (first) => {
+        // A page stops waiting after two seconds, which a busy machine may need for these answers.
+        const { setTimeout: wait } = globalThis;
+        Object.assign(globalThis, {
+          setTimeout: (run: () => void, ms?: number) => wait(run, ms === 2000 ? 60_000 : ms),
+        });
+        const seen: Array<string> = [];
+        Object.assign(globalThis, { seen });
+        const look = () => {
+          const cards = [...document.querySelectorAll("main [data-slot=card]")]
+            .filter((card) => card.checkVisibility({ visibilityProperty: true }))
+            .map((card) => card.getBoundingClientRect())
+            .map(({ top, height }) => `${Math.round(top)}+${Math.round(height)}`)
+            .slice(first)
+            .join(" ");
+          if (cards !== "" && cards !== seen.at(-1)) seen.push(cards);
+          requestAnimationFrame(look);
+        };
         requestAnimationFrame(look);
-      };
-      requestAnimationFrame(look);
-    });
+      },
+      name === "your account" ? 1 : 0,
+    );
     await page.goto(path(node));
     await expect(page.locator("main h2").last()).toBeVisible({ timeout: 15_000 });
     await waitUntilSettled(page);
     await page.waitForTimeout(700);
     const seen = await page.evaluate(() => (globalThis as unknown as { seen: unknown }).seen);
-    expect(seen).toHaveLength(name === "your account" ? 2 : 1);
+    expect(seen).toHaveLength(1);
   });
 
 test("does not hold a page back for one slow section", async ({ page }) => {
   await page.route("**/v1/system/starts", () => {});
   await page.goto("/node/system");
-  await expect(page.getByRole("heading", { name: "Updates", exact: true })).toBeVisible();
+  const updates = page.locator("main h2", { hasText: "Updates" });
+  await expect(updates).toBeAttached();
+  await expect(updates).toBeHidden();
+  await expect(updates).toBeVisible();
   await expect(page.locator('main [data-slot="spinner"]:visible')).toHaveCount(1);
 });
 

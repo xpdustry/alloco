@@ -30,7 +30,7 @@ import { Spinner } from "../ui/Icons.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { Link } from "../ui/Link.ts";
 import { problemOf } from "../ui/problem.ts";
-import { Together } from "../ui/Together.ts";
+import { Awaited, Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BudgetCard } from "./BudgetCard.ts";
 import { OrgCommandsLive } from "./orgCommands.ts";
@@ -132,6 +132,7 @@ const OrgScreenNoDeps = Html.component({
         key: tab,
         stacked: tab === "settings" || tab === "budget",
         children: [
+          Awaited(h, gate.state === "checking"),
           AsyncResult.isFailure(read)
             ? ProblemBanner(h, {
                 title: "Could not refresh this organisation",

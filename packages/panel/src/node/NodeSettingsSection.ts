@@ -329,8 +329,6 @@ export const NodeSettingsSection = Html.component({
               ],
             }),
           })
-        : gateOf(h.queries.gates, EDIT).state === "checking"
-          ? Awaited(h)
-          : null,
+        : Awaited(h, gateOf(h.queries.gates, EDIT).state === "checking"),
     ),
 });

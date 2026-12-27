@@ -19,6 +19,7 @@ import { Icon, Spinner } from "../ui/Icons.ts";
 import { Menu } from "../ui/Menu.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { Awaited } from "../ui/Together.ts";
 import { scheduleOf } from "./backupPolicyDraft.ts";
 import { BackupPolicyForm } from "./BackupPolicyForm.ts";
 import { DeleteBackupPolicy, ListBackupPolicies } from "./backupsApi.ts";
@@ -152,6 +153,7 @@ export const BackupPoliciesTab = Html.component({
           : null,
       ],
       children: [
+        Awaited(h, AsyncResult.isInitial(access)),
         AsyncResult.isFailure(read)
           ? h.div.class("p-3").children(
               ProblemBanner(h, {

@@ -29,13 +29,22 @@ export const Together = <M, const C extends View.Children<M>>(
     readonly children: C;
   },
 ) => {
-  const sections = h.div.key(options.key).class("contents", options.className);
-  return (
-    options.stacked === false
-      ? sections
-      : sections.class("arrives-together").onMount(ArriveTogether())
-  ).children(options.children);
+  const sections = h.div.class("contents", options.className).children(options.children);
+  return options.stacked === false
+    ? sections.key(options.key)
+    : h.div
+        .key(options.key)
+        .class("arrives-together contents")
+        .onMount(ArriveTogether())
+        .children(
+          h.span
+            .class("sr-only")
+            .attrs({ role: "status", "data-slot": "arriving" })
+            .children("Loading…"),
+          sections,
+        );
 };
 
-/** Stands where a section may come once its permission is known. */
-export const Awaited = <M>(h: Html.H<M>) => h.div.attrs({ hidden: "", "data-awaited": "" });
+/** Keeps its page waiting for what may still add, remove or resize something, such as a permission. */
+export const Awaited = <M>(h: Html.H<M>, waits: boolean) =>
+  waits ? h.div.key("awaited").attrs({ hidden: "", "data-awaited": "" }) : null;
