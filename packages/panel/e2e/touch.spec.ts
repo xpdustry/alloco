@@ -91,7 +91,9 @@ test("gives the sheets of a header 44px targets", { tag: "@touch" }, async ({ pa
     await page.goto(path);
     await waitUntilSettled(page);
     await page.getByRole("button", { name: opener }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet).toBeVisible();
+    if (opener.source !== "^Alerts") await expect(sheet.getByRole("link").first()).toBeVisible();
     await waitUntilSettled(page);
     await expectNoMisses(page, `${opener.source} on ${path}`, "[role=dialog]");
   }

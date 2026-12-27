@@ -100,6 +100,7 @@ const OrgScreenNoDeps = Html.component({
       [403, 404].includes(problemOf(read.cause).status ?? 0);
     const check = orgTabCheck(orgId, tab);
     const gate = check === null ? ALLOWED : gateOf(gates, check);
+    const known = gateOf(h.queries.sections, settingsChecks(orgId).policyRead);
     const section = () => {
       if (missing)
         return EmptyState(h, {
@@ -142,17 +143,28 @@ const OrgScreenNoDeps = Html.component({
             ? h.div.class("contents").children(
                 OrgSettingsTab(h, { key: `settings:${orgId}`, props: { organisation } }),
                 // What the answers add stands above these: Delete must not move under a finger.
-                ...(gateOf(h.queries.sections, settingsChecks(orgId).policyRead).state ===
-                "checking"
+                ...(known.state === "checking"
                   ? [PendingBlock(h, "Loading settings")]
-                  : [
-                      BackupPoliciesTab(h, {
-                        key: `policies:${orgId}`,
-                        props: { organisationId: orgId },
-                        fallback: (result) => LazyPending(h, result),
-                      }),
-                      OrgDeleteSection(h, { key: `delete:${orgId}`, props: { organisation } }),
-                    ]),
+                  : known.state === "failed" && AsyncResult.isFailure(h.queries.sections)
+                    ? [
+                        ProblemBanner(h, {
+                          title: "Could not load the other settings",
+                          raised: false,
+                          error: h.queries.sections.cause,
+                          retry: {
+                            onPress: Message.ClickedRetry(),
+                            pending: h.queries.sections.waiting,
+                          },
+                        }),
+                      ]
+                    : [
+                        BackupPoliciesTab(h, {
+                          key: `policies:${orgId}`,
+                          props: { organisationId: orgId },
+                          fallback: (result) => LazyPending(h, result),
+                        }),
+                        OrgDeleteSection(h, { key: `delete:${orgId}`, props: { organisation } }),
+                      ]),
               )
             : null,
           tab === "budget"

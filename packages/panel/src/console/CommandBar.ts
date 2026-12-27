@@ -208,7 +208,7 @@ export const CommandBar = Html.component({
                 ? CommandBarMessage.PressedRecall({ step: 1 })
                 : undefined,
           ),
-        props: { disabled: !ready, value: draft },
+        props: { disabled: block !== null || h.props.checking, value: draft },
         onUpdate: ({ value }) => CommandBarMessage.UpdatedDraft({ draft: value }),
       });
     const note =

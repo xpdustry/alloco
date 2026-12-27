@@ -495,7 +495,7 @@ const ShellNoDeps = Html.component({
                       SearchedAll: () => ShellMessage.JumpedToPalette(),
                     },
                   }),
-              orgId === null || !phone
+              orgId === null
                 ? null
                 : WorkspaceSheet(h, {
                     key: `workspace:${orgId}`,

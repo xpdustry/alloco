@@ -139,7 +139,7 @@ const SettingsHubNoDeps = Html.component({
     const every = settingsGroups(me, orgId);
     const open = openGroups(every, h.queries.access);
     const finding = organisations === null && !AsyncResult.isFailure(h.queries.organisations);
-    /** The node's pages and the person's own need no answer: only the organisation's rows wait. */
+    /** Only the organisation's rows wait. The rest shows, but takes no taps: fewer rows would move it. */
     const pending = finding || open === null;
     const groups = pending ? every.filter(({ scope }) => scope !== "org") : open;
     const names = {
@@ -234,7 +234,7 @@ const SettingsHubNoDeps = Html.component({
           pending
             ? h.div
                 .key("pending")
-                .attr("role", "status")
+                .attrs({ role: "status", "data-slot": "skeleton" })
                 .children(
                   h.span.class("sr-only").children("Loading the organisation's settings…"),
                   h.div.class("flex h-6 px-4").children(h.div.class(SKELETON, "h-4 w-28")),
@@ -261,7 +261,11 @@ const SettingsHubNoDeps = Html.component({
           groups.map(({ scope, pages }) =>
             h.section
               .key(scope)
-              .attrs({ "aria-labelledby": h.id(scope), "data-scope": scope })
+              .attrs({
+                "aria-labelledby": h.id(scope),
+                "data-scope": scope,
+                inert: pending ? "" : undefined,
+              })
               .children(
                 h.h2
                   .id(h.id(scope))
@@ -295,7 +299,7 @@ const SettingsHubNoDeps = Html.component({
           PlainButton(h)
             .key("sign-out")
             .class(cn(ROW, CARD, "text-destructive-foreground disabled:opacity-60"))
-            .disabled(leaving)
+            .disabled(leaving || pending)
             .on("click", HubMessage.ClickedSignOut())
             .children(
               h.span
