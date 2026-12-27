@@ -663,6 +663,7 @@ export const resume = Effect.fn("Updater.resume")(function* (
   yield* updaterLock(dataDir);
   const marker = yield* UpdateRecord.readMarker(dataDir);
   if (Option.isNone(marker)) {
+    yield* UpdateRecord.readLast(dataDir);
     return yield* refuseRun(`Nothing to resume: ${dataDir} has no update under way.`);
   }
   if (

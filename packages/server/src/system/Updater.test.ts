@@ -217,6 +217,9 @@ describe("Updater", () => {
         const refused = yield* Effect.flip(Effect.scoped(Layer.build(boot)));
         assert.include(refused.message, "Update to v2026.12.15");
         assert.notInclude(refused.message, "remove");
+        yield* stops(resumeOnce(), "alloco.before-update update resume --data-dir");
+        const unchanged = yield* fs.readFileString(file);
+        assert.strictEqual(unchanged, record("running"));
         yield* fs.writeFileString(file, record("done"));
         const completed = yield* recordedAt("done");
         assert.strictEqual(completed.next, "none");

@@ -13,6 +13,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { binDirOf, shellQuote } from "./InstallSettings.ts";
+
 /** What `Marker` looks like. A release that changes it must refuse a newer one, as this does. */
 const FORMAT = 1;
 const MARKER = "update.running.json";
@@ -118,12 +120,12 @@ class UpdateRecordUnreadable extends Schema.TaggedError<UpdateRecordUnreadable>(
     isDiskError: Schema.Boolean,
     /** The later release that wrote the file, which is whole. */
     newer: Schema.String.pipe(Schema.optionalKey),
-    outdated: Schema.Boolean.pipe(Schema.optionalKey),
+    previousCommand: Schema.String.pipe(Schema.optionalKey),
   },
 ) {
   override get message() {
-    if (this.outdated === true) {
-      return "An older updater started this update. Let it roll back or finish it with that release. Update to v2026.12.15 before installing this version.";
+    if (this.previousCommand !== undefined) {
+      return `${this.detail} If the updater stopped, run this on the host:\n${this.previousCommand}`;
     }
     if (this.newer !== undefined) {
       return `Alloco ${this.newer} began this update, and this alloco is too old to read it. Finish it with the alloco of ${this.newer}: \`alloco update resume\``;
@@ -198,16 +200,24 @@ export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
           : { stage: "running", next: "either" };
     return Option.some<UpdateRecord>({ ...shown, ...way });
   }
+  return yield* readLast(dataDir);
+});
+
+export const readLast = Effect.fnUntraced(function* (dataDir: string) {
   const text = yield* readText(dataDir, FILE);
   if (Option.isNone(text)) return Option.none<UpdateRecord>();
-  const last = yield* Effect.mapError(decodeLast(text.value), (error) =>
-    UpdateRecordUnreadable.make({
-      path: `${dataDir}/${FILE}`,
-      detail: error.message,
+  const last = yield* Effect.mapError(decodeLast(text.value), (error) => {
+    const path = `${dataDir}/${FILE}`;
+    if (Option.isNone(oldUpdate(text.value))) return unreadable(path)(error);
+    const binary = shellQuote(`${binDirOf(dataDir)}/alloco.before-update`);
+    return UpdateRecordUnreadable.make({
+      path,
+      detail:
+        "An older updater started this update. Update to v2026.12.15 before installing this version.",
       isDiskError: false,
-      outdated: Option.isSome(oldUpdate(text.value)),
-    }),
-  );
+      previousCommand: `chmod u+x ${binary} && ${binary} update resume --data-dir ${shellQuote(dataDir)}`,
+    });
+  });
   return Option.some<UpdateRecord>({ ...last, next: "none" });
 });
 

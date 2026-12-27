@@ -753,6 +753,18 @@ describe("recover restore-db", () => {
 });
 
 describe("recover doctor", () => {
+  it.effect("keeps an older updater's recovery record in place", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir } = yield* seeded;
+      yield* fs.writeFileString(`${dataDir}/update.json`, '{"stage":"rolling_back"}');
+      const report = yield* Doctor.examine({ dataDir, backupsDir });
+      const problem = report.problems.find(({ code }) => code === "update-record-unreadable");
+      assert.include(problem?.fix, "alloco.before-update update resume --data-dir");
+      assert.notInclude(problem?.fix, "move");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
   it.effect("finds a healthy directory healthy, and lists its backups", () =>
     Effect.gen(function* () {
       const { dataDir, backupsDir, backupId } = yield* seeded;
