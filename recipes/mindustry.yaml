@@ -21,7 +21,7 @@ volumes:
   - { name: srv, target: /srv, sizeGiB: 5 }
 tmpfs:
   - { path: /tmp, sizeMiB: 128 }
-readiness: { doneLine: Opened a server on port, timeoutMs: 120000 }
+readiness: { type: console, doneLine: Opened a server on port, timeoutSeconds: 120 }
 lifecycle:
   save: { command: save alloco, doneLine: "Saved to " }
   stop: [ exit ]

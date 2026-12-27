@@ -46,6 +46,7 @@ const read = (file: string) => {
   if (text === undefined) throw new Error(`Missing recipe: ${file}`);
   return text;
 };
+const legacyPaper = read("../../../server/src/recipes/format/shipped/paper-8f3300ae.yaml");
 const paper = read("../../../../recipes/paper.yaml");
 const mindustry = read("../../../../recipes/mindustry.yaml");
 
@@ -516,7 +517,7 @@ describe("ready when", () => {
   });
 
   it("writes the old console line in the typed form only when the check changes", () => {
-    const draft = draftOf(paper);
+    const draft = draftOf(legacyPaper);
     expect(edit(draft, setReadinessType(draft.root, "tcp")).root["readiness"]).toEqual({
       type: "tcp",
       timeoutSeconds: 300,
@@ -525,7 +526,7 @@ describe("ready when", () => {
   });
 
   it("keeps a legacy wait in milliseconds, showing what was typed there", () => {
-    const draft = draftOf(paper);
+    const draft = draftOf(legacyPaper);
     const typed = edit(draft, setReadinessTimeout(draft.root, "abc"));
     expect(typed.root["readiness"]).toMatchObject({ timeoutMs: "abc" });
     expect(readinessTimeoutOf(typed.root)).toBe("abc");

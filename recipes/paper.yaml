@@ -37,7 +37,7 @@ keyPatches:
     format: properties
     entries:
       - { key: server-port, value: 25565 }
-readiness: { doneLine: ")! For help, type", timeoutMs: 300000 }
+readiness: { type: console, doneLine: ")! For help, type", timeoutSeconds: 300 }
 lifecycle:
   save: { command: save-all flush, doneLine: Saved the game }
   stop: [ stop ]
