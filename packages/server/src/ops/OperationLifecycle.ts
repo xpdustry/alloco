@@ -182,15 +182,15 @@ const stateOf = (operation: Journal.OperationRecord): State => {
   if (failed || Arr.some(steps, (step) => step.state === "cancelled")) {
     return { _tag: state === "running" ? "ending" : "blocked", failed };
   }
-  if (operation.abandoning === true) return { _tag: "abandoning" };
+  if (operation.abandoning) return { _tag: "abandoning" };
   return { _tag: state === "running" ? "running" : "attention" };
 };
 
 export const endingOf = (operation: Journal.OperationRecord) =>
   Operation.modes[stateOf(operation)._tag] === "unwind";
 
-export const next = (operation: Journal.OperationRecord, verified: boolean) =>
-  Operation.next(stateOf(operation), operation.steps, verified);
+export const next = (operation: Journal.OperationRecord, progress: Machine.Progress) =>
+  Operation.next(stateOf(operation), operation.steps, progress);
 
 const isState = (state: Machine.Tagged): state is State =>
   Object.hasOwn(Operation.table.states, state._tag);

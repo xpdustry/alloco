@@ -457,43 +457,61 @@ export const decode = <M extends Untyped>(
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the machine's own schema decoded it: it is one of the states its table was typed with.
   machine.decode(stored) as unknown as Effect.Effect<State<M>, Schema.SchemaError | OtherFormat>;
 
+/** Progress within one drive. A restart always starts fresh. */
+export type Progress = "fresh" | "verified" | "stopped" | "cleaned";
+
 /** Attach an ordered plan to a machine. Each pass reads the caller's current steps.
  * A restart or failed attempt requires verification before any step can run.
- * Unwind stops all workers, records cancellation, then cleans up, in that order. */
+ * Only plan cleanup after workers stop and cancellation is visible in the steps. */
 export const sequence = <M extends Untyped, Step extends object>(
   machine: M,
   options: {
-    readonly modes: {
-      readonly [K in keyof StatesOf<M>]: StatesOf<M>[K] extends { readonly final: true }
-        ? "wait"
-        : Mode;
-    };
+    readonly modes: string extends keyof StatesOf<M>
+      ? never
+      : {
+          readonly [K in keyof StatesOf<M>]: StatesOf<M>[K] extends { readonly final: true }
+            ? "wait"
+            : Mode;
+        };
     readonly done: (step: Step) => boolean;
     readonly active: (step: Step) => boolean;
     readonly needsCleanup: (step: Step) => boolean;
   },
 ) => {
-  const { modes, done, active, needsCleanup } = options;
-  const next = (state: State<M>, steps: ReadonlyArray<Step>, verified: boolean) => {
+  const { done, active, needsCleanup } = options;
+  const modes = Object.freeze({ ...options.modes });
+  const states = machine.table.states;
+  for (const [name, state] of Object.entries(states)) {
+    const mode = modes[name];
+    if (mode !== "wait" && (state.final === true || (mode !== "run" && mode !== "unwind"))) {
+      throw new Error(`Invalid sequence mode for ${machine.id} in ${name}`);
+    }
+  }
+  for (const name of Object.keys(modes)) {
+    if (!Object.hasOwn(states, name)) throw new Error(`Unknown state ${name} in ${machine.id}`);
+  }
+  const next = (state: State<M>, steps: ReadonlyArray<Step>, progress: Progress) => {
     const mode = modes[state._tag];
     if (mode === undefined) throw new Error(`No sequence mode for ${machine.id} in ${state._tag}`);
     switch (mode) {
       case "wait":
         return { _tag: "Wait" } as const;
       case "run": {
-        if (!verified) return { _tag: "Verify" } as const;
+        if (progress !== "verified") return { _tag: "Verify" } as const;
         const step = steps.find((step) => !done(step));
         return step === undefined
           ? ({ _tag: "Complete" } as const)
           : ({ _tag: "RunStep", step } as const);
       }
-      case "unwind":
-        return {
-          _tag: "Unwind",
-          stop: steps,
-          cancel: steps.filter(active),
-          clean: steps.filter((step) => active(step) || needsCleanup(step)),
-        } as const;
+      case "unwind": {
+        const cancel = steps.filter(active);
+        if (cancel.length > 0 || (progress !== "stopped" && progress !== "cleaned")) {
+          return { _tag: "StopWorkers", steps, cancel } as const;
+        }
+        return progress === "stopped"
+          ? ({ _tag: "Cleanup", steps: steps.filter(needsCleanup) } as const)
+          : ({ _tag: "Finish" } as const);
+      }
     }
   };
   return { ...machine, modes, next };
@@ -521,7 +539,7 @@ export const describe = ({ table, version, modes }: Untyped) => {
     states: Object.entries(table.states).map(([name, state]) => ({
       name,
       about: state.about,
-      ...(modes === undefined ? {} : { mode: modes[name] }),
+      ...(modes === undefined ? {} : { mode: modes[name] ?? null }),
       data: Object.keys(state.data),
       kind: kindOf(state),
       asks: state.asks?.name ?? null,

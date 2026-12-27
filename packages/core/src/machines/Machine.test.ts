@@ -290,3 +290,23 @@ describe("the format of a stored state", () => {
     }),
   );
 });
+
+it("rejects incomplete or unsafe sequence modes at construction", () => {
+  const options = {
+    done: () => false,
+    active: () => false,
+    needsCleanup: () => false,
+  };
+  const modes = { Trying: "run", Waiting: "unwind", Opened: "wait" } as const;
+  const erased: Machine.Untyped = Latch;
+  assert.throws(() => {
+    // @ts-expect-error Erasing the states loses the required modes.
+    Machine.sequence(erased, { ...options, modes: {} });
+  }, "Invalid sequence mode");
+  assert.throws(() => {
+    // @ts-expect-error A terminal state cannot launch steps.
+    Machine.sequence(Latch, { ...options, modes: { ...modes, Opened: "run" } });
+  }, "Invalid sequence mode");
+  const extra = { ...modes, Missing: "wait" };
+  assert.throws(() => Machine.sequence(Latch, { ...options, modes: extra }), "Unknown state");
+});
