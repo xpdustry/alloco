@@ -74,7 +74,8 @@ export const released = (slot: Slot, at: number) =>
 
 /** A grant or expiry can race the SQLite commit of a pass. Neither may be undone by that pass. */
 export const afterPass = (seen: Slot, planned: Slot, current: Slot): Slot => {
-  if (planned._tag === "queued" && current._tag === "held") return current;
+  if (seen._tag === "queued" && planned._tag === "queued" && current._tag === "held")
+    return current;
   if (seen._tag === "held" && current._tag === "none" && planned._tag === "held")
     return free(planned.readyBy);
   return planned;

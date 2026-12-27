@@ -461,6 +461,12 @@ describe("units/reconciler/Decisions start queue", () => {
     assert.isNull(plan.wakeAt, "a queued dependency runs no clock");
   });
 
+  it("queues a replacement without inheriting the lost run's deadline", () => {
+    const plan = decide(rows({ openRun: unready, readiness: PROBED }), null, GRANTED);
+    assert.strictEqual(plan.row, "queued");
+    assert.deepStrictEqual(afterPass(GRANTED.slot, plan.memory.slot, GRANTED.slot), QUEUED);
+  });
+
   it("a pass committing after a grant or expiry leaves the queue's change in place", () => {
     const held = Supervision.granted({ ...Supervision.EMPTY, slot: QUEUED }, NOW.mono).slot;
     assert.deepStrictEqual(afterPass(QUEUED, QUEUED, held), held);
