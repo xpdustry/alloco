@@ -14,6 +14,7 @@ import { RetryReads } from "../api/refetch.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
 import { ValueRow } from "../ui/FormRows.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
+import { Awaited } from "../ui/Together.ts";
 import { UpdateBuildSettings, UpdateStartSettings } from "./nodeCommands.ts";
 import {
   BUILD_FIELDS,
@@ -173,7 +174,7 @@ export const BuildAndStartSettings = Html.component({
               ],
             }),
           })
-        : null,
+        : Awaited(h, starting.state === "checking"),
     );
   },
 });

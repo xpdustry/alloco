@@ -88,5 +88,5 @@ export const PendingBlock = <M>(h: Html.H<M>, label: string) =>
   h.div
     .key("pending")
     .class("grid flex-1 place-items-center py-16")
-    .attrs({ role: "status", "aria-label": label })
+    .attrs({ role: "status", "aria-label": label, "data-awaited": "" })
     .children(Spinner(h, "text-muted-foreground"));

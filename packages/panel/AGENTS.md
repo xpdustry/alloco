@@ -24,6 +24,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 | Screen frame, header, section tabs     | `Page`, `ScreenHeader` (`src/ui/Page.ts`), `SectionNav`                                              |
 | Card group, header & rows              | `Group` / `GroupHead` (`src/ui/Group.ts`), `Card` (`src/ui/Card.ts`)                                 |
 | Full-bleed tool (console, logs, files) | `Pane` + `PaneBar` (`src/ui/Card.ts`), `Page` with `pane`                                            |
+| Sections that each load by themselves  | `Together`, and `Awaited` for one that waits for a permission (`src/ui/Together.ts`)                 |
 | Settings forms & rows                  | `TextRow`, `SwitchRow`, `SelectRow`, `ControlRow`, `WideRow` (`src/ui/FormRows.ts`), `holdUnsaved`   |
 | Typed multi-value inputs               | `ValueList` (`src/ui/ValueList.ts`)                                                                  |
 | Actions & menus                        | `Button`, `GatedButton`, `Menu`, `ToolbarToggle`, `RemoveButton`                                     |

@@ -1,4 +1,5 @@
 import type { Gateway } from "@alloco/contract";
+import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
@@ -14,6 +15,7 @@ import { Callout } from "../ui/Callout.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { ValueRow, WideRow } from "../ui/FormRows.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { Awaited } from "../ui/Together.ts";
 import { asSentence, gatewayFailure, isDetached, syncOf } from "./nodeHealthReport.ts";
 import { PanelHostnameForm } from "./PanelHostnameForm.ts";
 import { SyncGatewayButton } from "./SyncGatewayButton.ts";
@@ -122,6 +124,8 @@ export const GatewaySection = Html.component({
     const addresses = retainedQueryValue(identity)?.node.addresses ?? [];
     const detached = known !== null && isDetached(known, status?.container ?? null);
     return h.div.class("contents").children(
+      // Without a container, the gateway may turn out not to be connected.
+      Awaited(h, AsyncResult.isInitial(system) || AsyncResult.isInitial(identity)),
       TitledGroup(h, {
         id: h.id("gateway"),
         icon: "gateway",

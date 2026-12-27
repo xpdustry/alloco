@@ -535,6 +535,64 @@ for (const [name, late, path] of [
     expect(await cardsOn(page)).toEqual(expect.arrayContaining(loading));
   });
 
+/** Pages that stack sections which each load by themselves. */
+for (const [name, path] of [
+  ["the node's health", () => "/node"],
+  ["the node's settings", () => "/node/system"],
+  ["an organisation's settings", (node: WorkerNode) => `${node.orgPath}/settings`],
+  ["an organisation's budget", (node: WorkerNode) => `${node.orgPath}/budget`],
+  ["your account", () => "/account"],
+] as const)
+  test(`shows ${name} at once`, { tag: "@mobile" }, async ({ page, node }) => {
+    let asked = 0;
+    await page.route("**/v1/**", async (route) => {
+      // Answers come one after another, in no useful order.
+      asked += 1;
+      await new Promise((resolve) => setTimeout(resolve, 40 + (asked % 4) * 60));
+      await route.continue().catch(() => {});
+    });
+    // The account's first card asks for nothing.
+    await page.addInitScript(
+      (first) => {
+        // A page stops waiting after two seconds, which a busy machine may need for these answers.
+        const { setTimeout: wait } = globalThis;
+        Object.assign(globalThis, {
+          setTimeout: (run: () => void, ms?: number) => wait(run, ms === 2000 ? 60_000 : ms),
+        });
+        const seen: Array<string> = [];
+        Object.assign(globalThis, { seen });
+        const look = () => {
+          const cards = [...document.querySelectorAll("main [data-slot=card]")]
+            .filter((card) => card.checkVisibility({ visibilityProperty: true }))
+            .map((card) => card.getBoundingClientRect())
+            .map(({ top, height }) => `${Math.round(top)}+${Math.round(height)}`)
+            .slice(first)
+            .join(" ");
+          if (cards !== "" && cards !== seen.at(-1)) seen.push(cards);
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      },
+      name === "your account" ? 1 : 0,
+    );
+    await page.goto(path(node));
+    await expect(page.locator("main h2").last()).toBeVisible({ timeout: 15_000 });
+    await waitUntilSettled(page);
+    await page.waitForTimeout(700);
+    const seen = await page.evaluate(() => (globalThis as unknown as { seen: unknown }).seen);
+    expect(seen).toHaveLength(1);
+  });
+
+test("does not hold a page back for one slow section", async ({ page }) => {
+  await page.route("**/v1/system/starts", () => {});
+  await page.goto("/node/system");
+  const updates = page.locator("main h2", { hasText: "Updates" });
+  await expect(updates).toBeAttached();
+  await expect(updates).toBeHidden();
+  await expect(updates).toBeVisible();
+  await expect(page.locator('main [data-slot="spinner"]:visible')).toHaveCount(1);
+});
+
 test(
   "leaves as much room above a project's totals as below them",
   { tag: "@mobile" },

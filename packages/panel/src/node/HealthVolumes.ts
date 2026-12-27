@@ -20,6 +20,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
 import { plural } from "../ui/format.ts";
 import { Link } from "../ui/Link.ts";
+import { Awaited } from "../ui/Together.ts";
 
 type Volume = Catalog.HealthVolume;
 
@@ -216,6 +217,7 @@ export const HealthVolumes = Html.component({
     const rest = volumes.slice(SHOWN);
     const policy = scheduled.find(({ id }) => id === asked);
     return h.div.class("min-w-0").children(
+      Awaited(h, checksOf(volumes).length > 0 && AsyncResult.isInitial(h.queries.rights)),
       heading === null && together.length < 2
         ? null
         : h.div

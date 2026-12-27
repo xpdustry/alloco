@@ -36,6 +36,7 @@ export const ReadState = <A, E, M, const C extends View.Children<M>>(
         : h.div
             .key("loading")
             .class("grid place-items-center py-10")
+            .attr("data-awaited", "")
             .children(Spinner(h, "text-muted-foreground")),
     ];
   return [
