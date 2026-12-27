@@ -3,7 +3,6 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
-/** The schema as v2026.12.13 left it, the oldest an upgrade starts from: only a new database runs this. */
 const statements: ReadonlyArray<string> = [
   `CREATE TABLE installation (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -286,8 +285,12 @@ const statements: ReadonlyArray<string> = [
       revision INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      deleted_at INTEGER, backups_not_needed INTEGER NOT NULL DEFAULT 0
+      deleted_at INTEGER,
+      backups_not_needed INTEGER NOT NULL DEFAULT 0
       CHECK (backups_not_needed = 0 OR (backups_not_needed = 1 AND backup_policy_id IS NULL)),
+      backups_elsewhere INTEGER NOT NULL DEFAULT 0
+      CHECK (backups_elsewhere = 0 OR (backups_elsewhere = 1 AND backups_not_needed = 1)),
+      interrupted_write TEXT,
       CHECK ((owner_uid IS NULL) = (owner_gid IS NULL))
     ) STRICT`,
   `CREATE TABLE volume_allocation (
@@ -628,6 +631,7 @@ const statements: ReadonlyArray<string> = [
       finished_at INTEGER,
       -- When a transfer is deleted.
       expires_at INTEGER,
+      unsaved INTEGER NOT NULL DEFAULT 0 CHECK (unsaved IN (0, 1)),
       CHECK (state NOT IN ('done', 'missing')
         OR (size_bytes IS NOT NULL AND sha256 IS NOT NULL AND format IS NOT NULL)),
       CHECK ((kind IN ('export', 'uploaded')) = (expires_at IS NOT NULL)),
@@ -1089,6 +1093,18 @@ const statements: ReadonlyArray<string> = [
      UPDATE alert SET resolved_at = NEW.revoked_at
      WHERE resolved_at IS NULL AND subject = 'token:' || NEW.id;
    END`,
+  `CREATE TABLE unit_source (
+      unit_id TEXT NOT NULL REFERENCES unit (id),
+      place TEXT NOT NULL CHECK (place IN ('current', 'previous')),
+      image_ref TEXT NOT NULL,
+      image_digest TEXT NOT NULL,
+      build_id TEXT REFERENCES build (id),
+      ref TEXT,
+      deploy_id TEXT,
+      deployed_at INTEGER NOT NULL,
+      CHECK ((build_id IS NULL) = (ref IS NULL)),
+      PRIMARY KEY (unit_id, place)
+    ) STRICT, WITHOUT ROWID`,
 ];
 
 export const migration = Effect.gen(function* () {
