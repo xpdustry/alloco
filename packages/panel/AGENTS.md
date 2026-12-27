@@ -32,6 +32,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
 | Fields, modes and rows that change     | `Glide` (`src/ui/Glide.ts`)                                                                          |
 | Copyable values                        | `CopyValue` (`src/ui/CopyValue.ts`)                                                                  |
 | Notices, empty & error states          | `Callout` (has a title), `InlineCallout` (one line), `EmptyState`, `ProblemBanner`, `Notices`        |
+| The ends of a list                     | `MoreRow` (brings more of it), `NoMatch` (a filter hid every row, with the way back)                 |
 | Code & log views                       | `FileCodeEditor` (`src/files/CodeEditor.ts`), `src/console/LogLines.ts`                              |
 | Projects, servers & permissions        | `UnitState` (`StateBadge` / `StatePill`), `PermissionOutline` (`src/account/shared/`), `FoldSection` |
 
@@ -51,6 +52,7 @@ Extend a wrapper in `src/ui/` before you write a new one. Screens may import onl
   - Before, all in yellow: "Incomplete files from restore op_bhgsmt since 2026-12-26 16:48 UTC. Servers and backups are blocked. Restore a backup or review with `alloco volume accept-files vol_2z800p`."
   - After: **The restore did not finish**, "Its servers stay stopped until you restore a backup.", and a "Restore a backup" button.
 - **Text from the node:** a health check's `fix` is a list of steps, each a `text` or a `command`. Only our own code writes a `command`, with `InstallSettings.shellQuote` around what it fills in. A step that fails says what happened in `reason`, in a few words, and what to do in `rest`. What a program printed goes through `Printable.quoted`.
+- **Beside an unfolding value:** a label on its line takes `copy-line`, and a table cell its own padding. Mark figures that repeat in every row with `data-columns`, so that the rhythm check compares them.
 - **Folds:** put padding and borders inside the `Disclosure` panel, or the header row jumps.
 - **Motion:** use `ease-panel` and the `--duration-*` values in `src/styles/panel.css`. Move only transform and opacity, and never loop. Height moves only through `Fold`, `Disclosure` and `Glide`.
 - **What a press brings:** put fields and rows that come and go in a `Glide`, each with a key, and never one `Glide` inside another that changes with it. Set `reveals` on a control that should scroll to what it opens; folds already do. Give the focus a new place when the pressed button goes away. Sorts, filters, logs and errors show at once.
@@ -64,7 +66,7 @@ Add a new screen, fold, popup or state to the check that covers it:
 
 | Check                      | What it looks at                                                                 |
 | -------------------------- | -------------------------------------------------------------------------------- |
-| `e2e/rhythm.spec.ts`       | Alignment, headings, gaps, cut-off text                                          |
+| `e2e/rhythm.spec.ts`       | Alignment, columns, headings, gaps, cut-off and unfolded text, emptied lists     |
 | `e2e/messages.spec.ts`     | Messages: length, IDs, timestamps, commands, coloured text                       |
 | `e2e/motion.spec.ts`       | Folds, dialogs and what a press brings, frame by frame                           |
 | `e2e/touch.spec.ts`        | 44px targets that do not overlap, on phones                                      |

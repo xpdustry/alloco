@@ -24,6 +24,8 @@ export const screensOf = async (node: FleetNode) => {
     ["fleet", "/"] as const,
     ["settings", "/settings"] as const,
     ["project", running.projectPath] as const,
+    ["project activity", `${running.projectPath}/history`] as const,
+    ["recipes", "/recipes"] as const,
     ["server", running.path] as const,
     ...["console", "files", "backups", "variables", "volumes", "settings", "network"].map(
       (tab) => [`server ${tab}`, `${running.path}/${tab}`] as const,

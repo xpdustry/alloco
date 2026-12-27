@@ -118,6 +118,17 @@ export const assertSurfaceConsistency = async (page: Page, label: string) => {
   );
 };
 
+/** How far a phone sheet's cross stands from the margin that its title starts on. */
+const crossOffMargin = (dialog: Locator) =>
+  dialog.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const close = el.querySelector('[data-slot="dialog-close"] svg')?.getBoundingClientRect();
+    const title = el.querySelector('[data-slot="dialog-title"]')?.getBoundingClientRect();
+    return close === undefined || title === undefined || el.getAttribute("data-side") !== "bottom"
+      ? 0
+      : Math.round(rect.right - close.right - (title.left - rect.left));
+  });
+
 /** Portals sit outside main, so route checks alone cannot catch a broken form. */
 export const checkTaskSurface = async (dialog: Locator) => {
   await expect(dialog).toBeVisible();
@@ -169,4 +180,5 @@ export const checkTaskSurface = async (dialog: Locator) => {
       }),
     )
     .toEqual([]);
+  await expect.poll(() => crossOffMargin(dialog), "the cross stands on the margin").toBe(0);
 };

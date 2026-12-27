@@ -1,6 +1,7 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
+  boxOf,
   manageKeys,
   openChangedFile,
   patchJson,
@@ -10,7 +11,7 @@ import {
 } from "./harness.ts";
 import { probeMessages } from "./messages.ts";
 import { headOf, probeLook, probeRhythm } from "./rhythm.ts";
-import { test, waitUntilSettled } from "./visualHelpers.ts";
+import { checkTaskSurface, test, waitUntilSettled } from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
 
 const problemsOn = async (page: Page) => [
@@ -326,10 +327,182 @@ for (const [search, pathOf] of Object.entries(FILTERED)) {
       await field.fill("zz");
       await waitUntilSettled(page);
       expect.soft(await page.evaluate(headOf, search), `at ${each}px`).toEqual(before);
-      await field.fill("");
+      // A list that a filter empties says so, and leads back to all of it.
+      const none = page.getByRole("main").locator('[data-slot="card"] [data-slot="empty"]');
+      await none.getByRole("button", { name: /^Clear filters?$/u }).click();
+      await expect(field).toHaveValue("");
+      await expect(none).toHaveCount(0);
+      if (width >= 768) await expect(field).toBeFocused();
+      else await expect(page.locator("main :is(h1, h2):focus")).toHaveCount(1);
     }
   });
 }
+
+for (const [search, pathOf] of Object.entries(FILTERED).slice(0, 2)) {
+  test(`holds still as a state empties “${search}”`, { tag: "@mobile" }, async ({ page, node }) => {
+    await patchJson<{ units: Array<Schemas["Unit"]> }>(page, "**/v1/projects/*/units", (json) => {
+      json.units = json.units.filter(({ observedState }) => observedState === "running");
+    });
+    await page.goto(pathOf(node));
+    const main = page.getByRole("main");
+    await expect(page.getByRole("textbox", { name: search })).toBeVisible();
+    await waitUntilSettled(page);
+    // The filter's own button grows by its label, so only the heights are compared.
+    const tops = async () =>
+      (await page.evaluate(headOf, search)).map((each) => each.split(/ at |, /u).at(-1));
+    const before = await tops();
+    await main.getByRole("button", { name: /^Filter by state/u }).click();
+    await page.getByRole("menuitem", { name: "Attention" }).click();
+    const none = main.locator('[data-slot="card"] [data-slot="empty"]');
+    await expect(none.getByText("No servers need attention")).toBeVisible();
+    await waitUntilSettled(page);
+    expect((await tops()).at(-1)).toBe(before.at(-1));
+    // Nothing warns of zero problems.
+    await expect(main.getByRole("button", { name: /^Needs attention/u })).toHaveCount(0);
+    expect(await problemsOn(page)).toEqual([]);
+    await none.getByRole("button", { name: "Clear filter" }).click();
+    await expect(none).toHaveCount(0);
+  });
+}
+
+/** Cut at every width: longer than S3 allows, and as long as the node does. */
+const BUCKET = "long-example-bucket-for-game-backups-".repeat(7).slice(0, 220);
+
+/** Where a control stands in its row, wherever the page has scrolled to. */
+const inRow = (control: Locator) =>
+  control.evaluate((el) => {
+    const row = el.closest("tr")?.getBoundingClientRect();
+    const { left, top } = el.getBoundingClientRect();
+    return row && [Math.round(left - row.left), Math.round(top - row.top)];
+  });
+
+test(
+  "unfolds a long bucket without moving what stands beside it",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    const { backupId, operationId } = await node.call<{ backupId: string; operationId: string }>(
+      "POST",
+      `/v1/volumes/${node.world}/backups`,
+    );
+    await node.wait(operationId);
+    await patchJson<{ backups: Array<Schemas["Backup"]> }>(
+      page,
+      "**/v1/projects/*/backups",
+      ({ backups }) => {
+        for (const backup of backups)
+          backup.destination = {
+            kind: "s3",
+            integrationId: "int_01m83gn9e8ef7bz15dxksj99sv",
+            bucket: BUCKET,
+            region: "eu-west-1",
+            prefix: "",
+          };
+      },
+    );
+    const { width = 0, height = 0 } = page.viewportSize() ?? {};
+    try {
+      await page.goto(`${node.paperPath}/backups`);
+      for (const each of width < 768 ? [width, 360, 320] : [1920, 1200, 1100, 1024, 800]) {
+        await page.setViewportSize({ width: each, height });
+        const expand = page.getByRole("button", { name: "Expand bucket name" }).first();
+        await expect(expand).toBeVisible();
+        await waitUntilSettled(page);
+        expect.soft(await problemsOn(page), `folded at ${each}px`).toEqual([]);
+        const before = await inRow(expand);
+        await expand.click();
+        const collapse = page.getByRole("button", { name: "Collapse bucket name" });
+        await waitUntilSettled(page);
+        expect.soft(await inRow(collapse), `at ${each}px`).toEqual(before);
+        expect.soft(await problemsOn(page), `at ${each}px`).toEqual([]);
+        await collapse.click();
+      }
+    } finally {
+      await node.call("DELETE", `/v1/backups/${backupId}`);
+    }
+  },
+);
+
+test("keeps its rhythm as every long value unfolds", { tag: "@mobile" }, async ({ page, node }) => {
+  const { width = 0, height = 0 } = page.viewportSize() ?? {};
+  for (const tab of ["variables", "volumes", "settings", "network"])
+    for (const each of width < 768 ? [width, 320] : [1440, 800]) {
+      await page.setViewportSize({ width: each, height });
+      await page.goto(`${node.paperPath}/${tab}`);
+      await waitUntilSettled(page);
+      const folded = page.getByRole("main").getByRole("button", { name: /^Expand /u });
+      for (let left = await folded.count(); left > 0; left -= 1) await folded.first().click();
+      await waitUntilSettled(page);
+      expect.soft(await problemsOn(page), `${tab} at ${each}px`).toEqual([]);
+    }
+});
+
+test(
+  "ends a list with a row that brings more of it",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    await patchJson<{ entries: Array<Schemas["HistoryEntry"]>; nextBefore: string | null }>(
+      page,
+      /\/v1\/history\?/u,
+      (json) => {
+        json.nextBefore = json.entries.at(-1)?.id ?? null;
+      },
+    );
+    await page.goto(`${node.orgPath}/history`);
+    const more = page.getByRole("button", { name: "Load more" });
+    await more.scrollIntoViewIfNeeded();
+    await waitUntilSettled(page);
+    expect(await problemsOn(page)).toEqual([]);
+    // Its far end answers and shows that it does.
+    const { width, height } = await boxOf(more);
+    const still = await more.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await more.hover({ position: { x: width - 4, y: height / 2 } });
+    if ((page.viewportSize()?.width ?? 0) >= 768)
+      await expect
+        .poll(() => more.evaluate((el) => getComputedStyle(el).backgroundColor))
+        .not.toBe(still);
+    const asked = page.waitForRequest((request) => request.url().includes("before="));
+    await more.click({ position: { x: width - 4, y: height / 2 } });
+    await asked;
+  },
+);
+
+test("lets no row show below the dock", { tag: "@phone" }, async ({ page, node }) => {
+  await page.goto(`${node.paperPath}/settings`);
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+  await waitUntilSettled(page);
+  const { width = 0, height = 0 } = page.viewportSize() ?? {};
+  // Rows reach the edge wherever the page stands, so any word there shows in one of these. The
+  // scrollbar stands beside them.
+  for (const top of [0, 60, 120, 180]) {
+    await page
+      .locator('main [data-slot="scroll-area-viewport"]')
+      .first()
+      .evaluate((el, to) => el.scrollTo({ top: to, behavior: "instant" }), top);
+    const strip = await page.screenshot({
+      clip: { x: 16, y: height - 8, width: width - 32, height: 8 },
+    });
+    const spread = await page.evaluate(
+      async (bytes) => {
+        const image = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const context = canvas.getContext("2d");
+        if (context === null) throw new Error("no canvas");
+        context.drawImage(image, 0, 0);
+        const { data } = context.getImageData(0, 0, image.width, image.height);
+        const greens = [...data].filter((_, index) => index % 4 === 1);
+        return greens.reduce((a, b) => Math.max(a, b)) - greens.reduce((a, b) => Math.min(a, b));
+      },
+      [...strip],
+    );
+    expect.soft(spread, `scrolled by ${top}px`).toBeLessThan(12);
+  }
+});
+
+test("opens the workspaces on the sheet's margins", { tag: "@phone" }, async ({ page, node }) => {
+  await page.goto(node.orgPath);
+  await page.getByRole("button", { name: /^Switch workspace/u }).click();
+  await checkTaskSurface(page.getByRole("dialog"));
+});
 
 test(
   "keeps the recipes toolbar still as the kind changes",
