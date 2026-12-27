@@ -24,7 +24,8 @@ import {
   StepRefused,
   UnknownStepTag,
 } from "./OperationErrors.ts";
-import { endDecided, type OperationTransitions } from "./OperationTransitions.ts";
+import type * as Lifecycle from "./OperationLifecycle.ts";
+import type { OperationTransitions } from "./OperationTransitions.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
 
 const isStepRefused = Schema.is(StepRefused);
@@ -203,7 +204,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     stepIdx: number,
     error: StepDefinitions.StepError,
   ) {
-    yield* transition(operationId, (now) =>
+    yield* transition(operationId, { _tag: "Attention" }, (now) =>
       Effect.andThen(
         Journal.setStepState(operationId, stepIdx, "needs_attention", now),
         Journal.setOperationState(operationId, "needs_attention", recordedText(error), now),
@@ -266,30 +267,34 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     stepIdx: number,
     error: StepDefinitions.StepError,
   ) {
-    const operation = yield* transition(operationId, (now) =>
-      Effect.flatMap(readOrDie(operationId), (current) => {
-        if (isStepCancelled(error)) {
-          return Effect.andThen(
-            Journal.setStepState(operationId, stepIdx, "cancelled", now),
-            Journal.setOperationState(operationId, "running", recordedText(error), now),
-          );
-        }
-        return isStepRefused(error) ||
-          (error._tag !== "WorkerUnstoppable" && !destructiveStarted(current))
-          ? Journal.markStepFailed(
-              operationId,
-              stepIdx,
-              recordedText(error),
-              now,
-              isStepRefused(error) ? error.problem : undefined,
-            )
-          : Effect.andThen(
-              Journal.setStepState(operationId, stepIdx, "needs_attention", now),
-              Journal.setOperationState(operationId, "needs_attention", recordedText(error), now),
-            );
-      }),
-    );
-    if (!endDecided(operation)) yield* cleanup(operationId, stepIdx, "attention");
+    const signal = (current: Journal.OperationRecord): Lifecycle.Event => {
+      if (isStepCancelled(error)) return { _tag: "Cancelled" };
+      if (isStepRefused(error)) return { _tag: "Refused" };
+      if (error._tag === "WorkerUnstoppable") return { _tag: "Attention" };
+      return { _tag: "Failed", destructive: destructiveStarted(current) };
+    };
+    const operation = yield* transition(operationId, signal, (now, next) => {
+      if (next._tag === "attention") {
+        return Effect.andThen(
+          Journal.setStepState(operationId, stepIdx, "needs_attention", now),
+          Journal.setOperationState(operationId, "needs_attention", recordedText(error), now),
+        );
+      }
+      if (next._tag === "ending" && !next.failed) {
+        return Effect.andThen(
+          Journal.setStepState(operationId, stepIdx, "cancelled", now),
+          Journal.setOperationState(operationId, "running", recordedText(error), now),
+        );
+      }
+      return Journal.markStepFailed(
+        operationId,
+        stepIdx,
+        recordedText(error),
+        now,
+        isStepRefused(error) ? error.problem : undefined,
+      );
+    });
+    if (operation.state === "needs_attention") yield* cleanup(operationId, stepIdx, "attention");
   });
 
   /**
@@ -360,7 +365,9 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
     if (Option.isNone(cleared)) return false;
     const step = cleared.value;
     if (step.state === "waiting") {
-      yield* transition(operationId, (now) => Journal.markStepRunning(operationId, step.idx, now));
+      yield* transition(operationId, { _tag: "Started" }, (now) =>
+        Journal.markStepRunning(operationId, step.idx, now),
+      );
     }
     const { context, state } = yield* StepDefinitions.makeContext(
       { operationId, commit: commitFor(operationId), worker, readDb },
@@ -371,7 +378,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
       ? yield* holds(handler.value, step.tag, context, state)
       : ran;
     if (Result.isSuccess(outcome)) {
-      yield* transition(operationId, (now) =>
+      yield* transition(operationId, { _tag: "Verified" }, (now) =>
         Journal.setStepState(operationId, step.idx, "done", now),
       );
       return true;
@@ -403,7 +410,7 @@ export const makeStepExecution = Effect.fnUntraced(function* ({
         tag: step.tag,
         reason: outcome.failure.message,
       }).pipe(within(operation.id, step.idx));
-      yield* transition(operation.id, (now) =>
+      yield* transition(operation.id, { _tag: "Invalidated" }, (now) =>
         Journal.setStepState(operation.id, step.idx, "waiting", now),
       );
     }

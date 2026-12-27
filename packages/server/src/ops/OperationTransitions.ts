@@ -17,6 +17,7 @@ import { type Tx, WriteSql } from "#store/WriteSql.ts";
 
 import * as Holds from "./Holds.ts";
 import * as Journal from "./Journal.ts";
+import * as Lifecycle from "./OperationLifecycle.ts";
 import * as StepDefinitions from "./StepDefinitions.ts";
 
 /** Retry backoff while the disk is full: 200 ms, doubling, capped at 30 s. */
@@ -34,7 +35,7 @@ export const notFound = (operationId: Ids.OperationId) => () =>
 export const stateDone = (operationId: Ids.OperationId, now: number) =>
   Journal.setOperationState(operationId, "done", null, now);
 
-export interface Ending {
+interface Ending {
   readonly state: "cancelled" | "failed";
   readonly error: string | null;
 }
@@ -50,14 +51,6 @@ export const failureOf = (operation: Journal.OperationRecord): Option.Option<str
     Arr.findFirst(operation.steps, (step) => step.state === "failed"),
     (step) => step.checkpoint.failure ?? operation.error ?? "the step failed",
   );
-
-/**
- * Returns true once termination is irreversible in the journal (a step is `cancelled` or `failed`
- * on an open operation), allowing crash recovery to finish abandoning without re-running steps.
- */
-export const endDecided = (operation: Journal.OperationRecord) =>
-  (operation.state === "running" || operation.state === "needs_attention") &&
-  Arr.some(operation.steps, (step) => step.state === "cancelled" || step.state === "failed");
 
 const logStopped = (operation: Journal.OperationRecord) =>
   operation.state === "failed" || operation.state === "needs_attention"
@@ -148,14 +141,23 @@ export const makeOperationTransitions = Effect.gen(function* () {
   /** Changes the operation's state. One that ends lets go of its locks. */
   const transition = <E>(
     operationId: Ids.OperationId,
-    change: (now: number) => Effect.Effect<ReadonlyArray<Events.EventDraft> | void, E, Tx>,
+    event: Lifecycle.Event | ((current: Journal.OperationRecord) => Lifecycle.Event),
+    change: (
+      now: number,
+      next: Lifecycle.State,
+    ) => Effect.Effect<ReadonlyArray<Events.EventDraft> | void, E, Tx>,
   ) =>
     commit(
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const held = yield* unitsHeldBy(operationId);
-        const written = yield* change(now);
+        const current = yield* readOrDie(operationId);
+        const signal = typeof event === "function" ? event(current) : event;
+        const move = yield* Lifecycle.plan(current, signal, now);
+        if (move._tag === "Stayed") return yield* Effect.die(move.reason);
+        const written = yield* change(now, move.next);
         const done = yield* announced(operationId, now);
+        yield* Lifecycle.check(done.result, move.next);
         const released =
           done.result.finishedAt === null
             ? { woken: announceHolds(held), events: [] }
