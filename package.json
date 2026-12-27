@@ -38,6 +38,7 @@
     "test:recipes": "bun --bun vitest run --config vitest.recipes.config.ts",
     "mutate": "bun --bun ox-mutator",
     "fuzz:archives": "bun --bun vitest run --mode fuzz packages/worker/src/Fuzz.test.ts",
+    "gen:machines": "bun scripts/ExportMachines.ts",
     "gen:api": "bun run --filter @alloco/contract gen:api",
     "gen:api:check": "bun run --filter @alloco/contract gen:api:check",
     "dev": "bun run --parallel dev:panel dev:fake",
