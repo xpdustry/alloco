@@ -14,25 +14,20 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Order from "effect/Order";
 import * as PubSub from "effect/PubSub";
-import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import { NodeArchitecture } from "../../host/Architecture.ts";
 import { Host } from "../../host/Host.ts";
-import * as HostLock from "../../host/HostLock.ts";
 import * as Native from "../../host/Native.ts";
-import * as ProjectQuota from "../../host/ProjectQuota.ts";
 import { CgroupMetrics } from "../../net/CgroupMetrics.ts";
 import * as Names from "../../net/NetworkInterfaceNames.ts";
 import { NetworkRuntime } from "../../net/NetworkRuntime.ts";
 import * as Cgroups from "../Cgroups.ts";
 import * as Policy from "../ContainerPolicy.ts";
 import {
-  EngineBadRequest,
   EngineConflict,
   EngineError,
   type EngineFailure,
@@ -47,18 +42,16 @@ import {
   type LiveMounter,
   type LiveResourceUpdate,
 } from "../EngineTypes.ts";
-import { createRefusal } from "../Hardening.ts";
 import * as KnownSecrets from "../KnownSecrets.ts";
 import { carries, isOwned, isStepWorker, Label, type Labels } from "../Labels.ts";
 import * as Masking from "../Masking.ts";
-import { backendSpec } from "../VolumePresence.ts";
 import * as AppArmor from "./AppArmor.ts";
 import * as Consoles from "./Consoles.ts";
+import * as Create from "./ContainerdCreate.ts";
 import * as Events from "./ContainerdEvents.ts";
 import {
   type Container,
   Containers,
-  RuncOptions,
   Tasks,
   TaskStatus,
   type Timestamp,
@@ -82,7 +75,6 @@ import * as Healthcheck from "./Healthcheck.ts";
 import * as HostFacts from "./HostFacts.ts";
 import * as Images from "./Images.ts";
 import * as JsonFile from "./JsonFile.ts";
-import { withLease } from "./Leases.ts";
 import * as LogFiles from "./LogFiles.ts";
 import * as Logs from "./Logs.ts";
 import * as LogTargets from "./LogTargets.ts";
@@ -92,10 +84,8 @@ import * as Probes from "./Probes.ts";
 import * as Registry from "./Registry.ts";
 import * as Signals from "./Signals.ts";
 import * as Snapshots from "./Snapshots.ts";
-import * as UserNamespace from "./UserNamespace.ts";
 import * as Versions from "./Versions.ts";
 
-const RUNTIME = "io.containerd.runc.v2";
 const STOP_TIMEOUT_SECONDS = 10;
 const KILL_TIMEOUT = "30 seconds";
 const PRIVATE_DIR = FileMode.dirOf({ owner: { r: true, w: true, x: true } });
@@ -118,13 +108,6 @@ export interface Options {
   readonly onlyRemoves?: boolean;
 }
 
-const HOST_ETC = Arr.map(["/etc/hosts", "/etc/resolv.conf"], (path) => ({
-  source: path,
-  target: path,
-  readOnly: true,
-}));
-/** Keeps the snapshot it names from containerd's garbage collector while the container exists. */
-const VIEW_LABEL = `containerd.io/gc.ref.snapshot.${Snapshots.SNAPSHOTTER}`;
 const encoder = new TextEncoder();
 const LOG_LIMIT_BYTES = 10 * 1024 * 1024;
 
@@ -371,226 +354,23 @@ export const make = Effect.fn("ContainerdEngine.make")(function* <E, R>(
     Effect.withSpan("Engine.info"),
   );
 
-  const hostMountOf = Effect.fnUntraced(function* (operation: string, mount: Policy.ResolvedMount) {
-    const { kind, source, target, readOnly } = mount;
-    const isVolume = kind === "volume";
-    return {
-      source: isVolume ? yield* volumes.locate(operation, source) : source,
-      name: isVolume ? source : null,
-      target,
-      readOnly,
-    };
-  });
-
-  const invalid = (resolved: Policy.Resolved, image: Images.Resolved): string | undefined => {
-    if (OciSpec.argsOf(resolved.process, image.config).length === 0) {
-      return `The image ${resolved.image} has no command. Set one.`;
-    }
-    const isNamed = (name: string) => name !== "" && !name.includes("=");
-    if (!Object.keys(resolved.process.env).every(isNamed)) {
-      return "An environment variable has no valid name.";
-    }
-    return undefined;
-  };
-
   const logPathOf = (id: string) => LogFiles.outputOf(engineDir, id);
 
-  /** The host IDs a new container gets. No other container has them, of any installation. */
-  const reserve = Effect.fnUntraced(function* (operation: string, resolved: Policy.Resolved) {
-    const existing = yield* everyContainer(operation);
-    const namesake = Arr.findFirst(existing, ({ created }) => created.name === resolved.name);
-    if (Option.isSome(namesake)) {
-      return yield* EngineConflict.make({
-        operation,
-        detail: `The name ${resolved.name} is in use by container ${namesake.value.id}.`,
-      });
-    }
-    const projectId = ProjectQuota.lowestFree(
-      Arr.sort(
-        Arr.flatMap(existing, ({ created }) =>
-          created.projectId === null ? [] : [created.projectId],
-        ),
-        Order.Number,
-      ),
-      ProjectQuota.FIRST_PROJECT.rootfs,
-    );
-    if (!UserNamespace.mapsUsers(resolved)) return { projectId, hostBase: null };
-    const hostBase = UserNamespace.free(
-      Arr.flatMap(existing, ({ created }) => (created.hostBase === null ? [] : [created.hostBase])),
-    );
-    return Option.isSome(hostBase)
-      ? { projectId, hostBase: hostBase.value }
-      : yield* EngineError.make({
-          operation,
-          detail: "Every range of host user IDs is in use. Remove unused containers.",
-        });
+  const createContainer = Create.make({
+    node: { installation, lsm },
+    architecture,
+    initPath,
+    connection,
+    host,
+    creating,
+    everyContainer,
+    images,
+    snapshots,
+    locateVolume: volumes.locate,
+    mountsOf: etc.mountsOf,
+    logPathOf,
+    writeLogTarget: logTargets.write,
   });
-
-  const createContainer: EngineShape["createContainer"] = Effect.fn("Engine.createContainer")(
-    function* (given) {
-      const operation = "create container";
-      const spec = yield* backendSpec(installation, given);
-      const refusal = createRefusal(spec);
-      if (refusal !== undefined) {
-        return yield* EngineBadRequest.make({ operation, detail: refusal });
-      }
-      const resolved = Policy.resolve(spec, { installation, lsm });
-      const image = yield* images.resolve(operation, resolved.image);
-      const problem = invalid(resolved, image);
-      if (problem !== undefined) {
-        return yield* EngineBadRequest.make({ operation, detail: problem });
-      }
-      const imageMounts = Arr.filter(resolved.mounts, ({ kind }) => kind === "image");
-      const hostMounts = Arr.filter(resolved.mounts, ({ kind }) => kind !== "image");
-      const mounts = yield* Effect.forEach(hostMounts, (mount) => hostMountOf(operation, mount), {
-        concurrency: 1,
-      });
-      const mountedImages = yield* Effect.forEach(
-        imageMounts,
-        ({ source, target }) =>
-          Effect.map(images.resolve(operation, source), ({ chainId }) => ({ target, chainId })),
-        { concurrency: 1 },
-      );
-      const stopSignal = resolved.process.stopSignal ?? image.config.StopSignal ?? "TERM";
-      yield* Signals.parse(operation, stopSignal);
-
-      const outside = UserNamespace.outside([
-        resolved.user.uid,
-        resolved.user.gid,
-        ...resolved.groups,
-      ]);
-      if (UserNamespace.mapsUsers(resolved) && outside !== undefined) {
-        return yield* EngineBadRequest.make({
-          operation,
-          detail: `The user or group ID ${outside} is out of range. Use one from 0 to ${UserNamespace.LAST_ID}.`,
-        });
-      }
-
-      return yield* creating.use(
-        Effect.gen(function* () {
-          const { hostBase, projectId } = yield* reserve(operation, resolved);
-          const id = ContainerId.make(Crypto.randomHex(32));
-          const { network } = resolved;
-          const views = Arr.map(mountedImages, (mount, index) => ({
-            ...mount,
-            key: `${id}-${index}`,
-          }));
-          const runc = yield* Effect.fromResult(
-            RuncOptions.encode(hostBase === null ? {} : { io_uid: hostBase, io_gid: hostBase }),
-          ).pipe(
-            Effect.mapError((error) => EngineError.make({ operation, detail: error.message })),
-          );
-          const isAlways = resolved.restart === "always";
-          const make = Effect.fnUntraced(function* (lease: Grpc.LeaseId) {
-            const limitedBy = yield* snapshots.prepare(operation, lease, {
-              id,
-              chainId: image.chainId,
-              hostBase,
-              limit: { projectId, bytes: resolved.rootfs.bytes },
-            });
-            const oci = OciSpec.make({
-              id,
-              resolved,
-              image: image.config,
-              mounts,
-              etc: network.mode === "host" ? HOST_ETC : etc.mountsOf(id),
-              images: yield* Effect.forEach(
-                views,
-                ({ target, key, chainId }) =>
-                  Effect.map(snapshots.viewFor(operation, lease, { key, chainId }), (mount) => ({
-                    ...mount,
-                    target,
-                  })),
-                { concurrency: 1 },
-              ),
-              hostBase,
-              initPath,
-              architecture,
-            });
-            const created = yield* Records.created.pack(operation, {
-              name: resolved.name,
-              stopSignal,
-              console: resolved.console,
-              healthcheck: resolved.imageHealthcheck
-                ? Healthcheck.enabled(image.config.Healthcheck)
-                : null,
-              restart: resolved.restart,
-              image: resolved.image,
-              output: isAlways ? "file" : resolved.output,
-              network:
-                network.mode === "bridge"
-                  ? {
-                      name: network.network,
-                      ipv4: network.ipv4Address ?? null,
-                      aliases: network.aliases ?? [],
-                      ipv4Only: resolved.ipv4Only,
-                    }
-                  : null,
-              ports: resolved.ports,
-              views: Arr.map(views, ({ key }) => key),
-              mounts: [
-                ...Arr.map(mounts, ({ name, source, target, readOnly }) => ({
-                  type: name === null ? "bind" : "volume",
-                  name,
-                  source,
-                  destination: target,
-                  readOnly,
-                })),
-                ...Arr.map(imageMounts, ({ source, target }) => ({
-                  type: "image",
-                  name: null,
-                  source,
-                  destination: target,
-                  readOnly: true,
-                })),
-              ],
-              hostBase,
-              projectId: limitedBy,
-              secrets: Arr.map(resolved.secrets, Redacted.value),
-            });
-            const container = {
-              id,
-              labels: {
-                ...resolved.labels,
-                ...(isAlways ? Restarts.labelsFor(logPathOf(id), "always") : {}),
-                ...Record.fromEntries(
-                  Arr.map(views, ({ key }, index) => [`${VIEW_LABEL}/${index}`, key] as const),
-                ),
-              },
-              image: image.name,
-              runtime: {
-                name: RUNTIME,
-                options: { type_url: RuncOptions.typeName, value: runc },
-              },
-              spec: yield* Records.spec.pack(operation, oci),
-              snapshotter: Snapshots.SNAPSHOTTER,
-              snapshot_key: id,
-              extensions: { [Records.CREATED]: created },
-            };
-            yield* connection.call(Containers.Create, { container }, { operation, lease });
-          });
-          yield* withLease(connection, operation, make);
-          const target = LogTargets.ofContainer(id, resolved.labels);
-          if (Option.isSome(target) && (isAlways || resolved.output === "logged")) {
-            yield* logTargets
-              .write(target.value)
-              .pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("log shippers cannot find a container's log", { id, error }),
-                ),
-              );
-          }
-          return id;
-        }).pipe(
-          HostLock.exclusively(host, "containerIds"),
-          Effect.catchTags({
-            LockHeld: ({ message }) => EngineError.make({ operation, detail: message }),
-            HostFsError: ({ message }) => EngineError.make({ operation, detail: message }),
-          }),
-        ),
-      );
-    },
-  );
 
   const startOf = (operation: string, { container }: Found) => {
     const started = container.extensions[Records.STARTED];
