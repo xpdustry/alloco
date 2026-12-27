@@ -1,8 +1,3 @@
-/**
- * Starts a unit's container: runs preflight checks, reconciles or reuses the container,
- * renders managed files and key patches under volume start locks, attaches the console, and reads
- * back the engine's `StartedAt`. The caller records the resulting run.
- */
 import { Ids } from "@alloco/contract";
 import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
 import { Logger } from "@alloco/core/observability/Logger.ts";
@@ -25,7 +20,7 @@ import { requireComplete } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/VolumeService.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Conflict } from "#store/StoreErrors.ts";
-import { NodeProbe } from "#system/NodeProbe.ts";
+import { NodeCapabilities } from "#system/NodeCapabilities.ts";
 
 import * as ContainerSpec from "../ContainerSpec.ts";
 import * as EngineTime from "../EngineTime.ts";
@@ -77,7 +72,6 @@ type Launched =
       readonly containerId: string;
       readonly generation: number;
       readonly engineStartedAt: bigint;
-      /** Cgroup `oom_kill` baseline sampled immediately after start for later OOM detection. */
     }
   | { readonly _tag: "alreadyRunning"; readonly containerId: string };
 
@@ -102,7 +96,7 @@ export const make = Effect.fn("StartUnit.make")(function* () {
   const engine = yield* Engine;
   const logger = yield* Logger;
   const locks = yield* VolumeStartLocks;
-  const probe = yield* NodeProbe;
+  const node = yield* NodeCapabilities;
   const managed = yield* ManagedFiles;
   const keyPatches = yield* KeyPatches;
   const consoles = yield* ConsoleBroker;
@@ -138,26 +132,15 @@ export const make = Effect.fn("StartUnit.make")(function* () {
   });
 
   const preflight = Effect.fn("StartUnit.preflight")(function* (unitId: Ids.UnitId) {
-    const capabilities = yield* probe.capabilities;
-    if (Option.isSome(capabilities)) {
-      const { cgroup } = capabilities.value;
-      const missing = Arr.filter(
-        [
-          ["cpu", cgroup.cpu],
-          ["memory", cgroup.memory],
-          ["pids", cgroup.pids],
-        ] as const,
-        ([, present]) => !present,
-      );
-      if (missing.length > 0) {
-        return yield* Conflict.make({
-          code: "unit_not_startable",
-          detail: `This node has no ${Arr.join(
-            Arr.map(missing, ([name]) => name),
-            ", ",
-          )} cgroup controller: the server's limits could not be enforced.`,
-        });
-      }
+    const missing = yield* node.missingControllers;
+    if (missing.length > 0) {
+      return yield* Conflict.make({
+        code: "unit_not_startable",
+        detail: `This node has no ${Arr.join(
+          missing,
+          ", ",
+        )} cgroup controller: the server's limits could not be enforced.`,
+      });
     }
     const over = yield* volumes.overCapVolumes(unitId).pipe(
       Effect.catchTags({

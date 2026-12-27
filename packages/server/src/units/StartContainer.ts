@@ -1,8 +1,3 @@
-/**
- * Pre-start container reconciliation: creates the project bridge on first use, verifies mounted
- * volumes are prepared and present, renders bind-mounted managed files, and replaces the unit's
- * container whenever it no longer matches the desired spec.
- */
 import type { Ids } from "@alloco/contract";
 import { Engine } from "@alloco/runtime/engine/Engine.ts";
 import { EngineConflict, EngineOffline } from "@alloco/runtime/engine/EngineErrors.ts";
@@ -20,8 +15,6 @@ import {
   preparedMount,
   type PreparedMount,
 } from "@alloco/runtime/engine/VolumePresence.ts";
-import { Host } from "@alloco/runtime/host/Host.ts";
-import { hasPublicIpv6 } from "@alloco/runtime/host/HostResults.ts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -32,8 +25,7 @@ import * as Builtins from "#catalog/BuiltinVariables.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { Registries } from "#catalog/Registries.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
-import { optionalVariables, unsealedSecret } from "#recipes/RecipeRevisions.ts";
-import { recipeOfSpec } from "#recipes/RecipeRevisions.ts";
+import { optionalVariables, recipeOfSpec, unsealedSecret } from "#recipes/RecipeRevisions.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { TemplateInputs } from "#storage/TemplateSources.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -41,7 +33,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 import { Conflict } from "#store/StoreErrors.ts";
 import { WriteSql } from "#store/WriteSql.ts";
-import { NodeProbe } from "#system/NodeProbe.ts";
+import { NodeCapabilities } from "#system/NodeCapabilities.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
 import { EnginePhase } from "./EnginePhase.ts";
@@ -127,26 +119,18 @@ export const make = Effect.fn("StartContainer.make")(function* () {
   const commits = yield* CommitCoordinator;
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
-  const host = yield* Host;
-  const probe = yield* NodeProbe;
+  const node = yield* NodeCapabilities;
   const secrets = yield* Secrets;
   const managed = yield* ManagedFiles;
   const registries = yield* Registries;
   const phase = yield* EnginePhase;
-
-  const nodeIpv6 = Effect.flatMap(probe.capabilities, (capabilities) =>
-    Option.match(capabilities, {
-      onSome: (found) => Effect.succeed(found.ipv6),
-      onNone: () => Effect.map(host.probeIpv6, hasPublicIpv6),
-    }),
-  );
 
   const ensureNetwork = Effect.fn("StartContainer.ensureNetwork")(function* (
     unit: ReconcileRows.UnitRow,
   ) {
     const existing = yield* engine.listNetworks({ [Label.project]: unit.facts.projectId });
     if (existing.length > 0) return;
-    const ipv6 = (yield* nodeIpv6) ? Option.getOrUndefined(ipv6NetworkOf(unit.subnet)) : undefined;
+    const ipv6 = (yield* node.ipv6) ? Option.getOrUndefined(ipv6NetworkOf(unit.subnet)) : undefined;
     yield* engine
       .createNetwork({
         name: ContainerSpec.networkName(engine.installation, unit.facts.projectId),
@@ -261,7 +245,7 @@ export const make = Effect.fn("StartContainer.make")(function* () {
     const ipv6 =
       existing[0] !== undefined
         ? existing[0].ipv6
-        : (yield* nodeIpv6) && Option.isSome(ipv6NetworkOf(inputs.unit.subnet));
+        : (yield* node.ipv6) && Option.isSome(ipv6NetworkOf(inputs.unit.subnet));
     return yield* buildFresh(unitId, inputs, ipv6);
   });
 

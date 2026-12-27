@@ -22,6 +22,9 @@ export const coresOf = (millis: number) => String(millis / 1000);
 
 const CGROUP_CONTROLLERS = ["cpu", "memory", "pids"] as const;
 
+export const missingControllers = (cgroup: HostProbe["cgroup"]) =>
+  Arr.filter(CGROUP_CONTROLLERS, (controller) => cgroup.version !== "2" || !cgroup[controller]);
+
 const cgroupFound = (version: string, missing: ReadonlyArray<string>) => {
   if (version !== "2") return `cgroup ${version}`;
   return missing.length === 0
@@ -36,8 +39,8 @@ const CGROUP_FIX = [
 ];
 
 export const cgroupV2 = ({ cgroup }: Pick<HostProbe, "cgroup">): Check => {
-  const missing = Arr.filter(CGROUP_CONTROLLERS, (controller) => !cgroup[controller]);
-  const pass = cgroup.version === "2" && missing.length === 0;
+  const missing = missingControllers(cgroup);
+  const pass = missing.length === 0;
   return {
     id: "cgroup-v2",
     status: pass ? "pass" : "degraded",

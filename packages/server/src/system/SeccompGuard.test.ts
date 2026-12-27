@@ -25,15 +25,15 @@ layer(TestStore.platform, { buildPerTest: true })("system/SeccompGuard", (it) =>
               const byId = Record.fromEntries(
                 Arr.map(checks, (check) => [check.id, check] as const),
               );
-              const capabilities = yield* probe.capabilities;
+              const verdict = yield* quotaGuard.verdict;
               return {
                 seccomp: byId["seccomp"]?.status,
                 quotas: byId["project-quotas"]?.status,
-                capable: Option.getOrUndefined(capabilities)?.projectQuotas,
+                verdict: Option.getOrUndefined(verdict),
                 allowed: yield* quotaGuard.hardQuotasAllowed,
               };
             });
-            const on = { seccomp: "pass", quotas: "pass", capable: true, allowed: true } as const;
+            const on = { seccomp: "pass", quotas: "pass", verdict: true, allowed: true } as const;
             const before = yield* seen;
             assert.deepStrictEqual(before, on);
             yield* Ref.set(line, SECCOMP_GUARD_OK_LINE.replace("seccomp=2", "seccomp=0"));
@@ -41,7 +41,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/SeccompGuard", (it) =>
             assert.deepStrictEqual(without, {
               seccomp: "degraded",
               quotas: "degraded",
-              capable: false,
+              verdict: false,
               allowed: false,
             });
             yield* Ref.set(line, SECCOMP_GUARD_OK_LINE);
