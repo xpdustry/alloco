@@ -12,5 +12,6 @@ coverage/
 .DS_Store
 .idea/
 .alloco-data/
+/.cloudflare/cache/
 test-results/
 playwright-report/
