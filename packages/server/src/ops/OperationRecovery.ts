@@ -25,9 +25,10 @@ import * as Journal from "./Journal.ts";
 import type { OperationDriver } from "./OperationDriver.ts";
 import { OperationNotRecoverable } from "./OperationErrors.ts";
 import { fileHistory } from "./OperationHistory.ts";
+import * as Lifecycle from "./OperationLifecycle.ts";
 import type { OperationRunner } from "./OperationRunner.ts";
 import { type RecordedOperation, NODE_ADMIN } from "./OperationSubmission.ts";
-import { endDecided, notFound, type OperationTransitions } from "./OperationTransitions.ts";
+import { notFound, type OperationTransitions } from "./OperationTransitions.ts";
 import { within, type StepExecution } from "./StepExecution.ts";
 
 export type RecoveryDecision = "retry" | "abandon";
@@ -92,7 +93,7 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
     const operation = yield* readDb.read(readOrDie(operationId));
     // Running, or its end already decided (an abandon or step failure interrupted by a crash or
     // failed cleanup): either way, drive it on.
-    if (operation.state === "running" || endDecided(operation)) {
+    if (operation.state === "running" || Lifecycle.endingOf(operation)) {
       yield* fork(operationId);
       return true;
     }
@@ -178,12 +179,16 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
     // retried.
     const ending =
       (yield* Ref.get(abandons)).has(operationId) ||
-      (endDecided(operation) && (yield* Ref.get(driveState)).has(operationId));
-    const recoverable =
-      operation.state === "needs_attention" &&
-      !ending &&
-      (decision === "abandon" || Option.isSome(step));
-    if (!recoverable) {
+      (Lifecycle.endingOf(operation) && (yield* Ref.get(driveState)).has(operationId));
+    if (ending || (decision === "retry" && Option.isNone(step))) {
+      return yield* OperationNotRecoverable.make({ operationId, state: operation.state });
+    }
+    const move = yield* Lifecycle.plan(
+      operation,
+      { _tag: decision === "retry" ? "Retry" : "Abandon" },
+      now,
+    );
+    if (move._tag === "Stayed") {
       return yield* OperationNotRecoverable.make({ operationId, state: operation.state });
     }
     const stepIdx = Option.orElse(step, () =>
@@ -198,7 +203,9 @@ export const makeOperationRecovery = Effect.fnUntraced(function* ({
       // attempt.
       yield* Journal.setStepState(operationId, stepIdx, "waiting", now);
       yield* Journal.setOperationState(operationId, "running", null, now);
-      events = (yield* announced(operationId, now)).events;
+      const updated = yield* announced(operationId, now);
+      yield* Lifecycle.check(updated.result, move.next);
+      events = updated.events;
     }
     const appended = yield* recordRecovery(actor, operation, stepIdx, decision, now);
     const claim =
