@@ -77,10 +77,6 @@ const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
 export const exclusively = (dataDir: string) =>
   Effect.andThen(holdUpdater(dataDir), holdStore(dataDir));
 
-/**
- * Refuses while `update.json` records an update not yet settled: its rollback would put the
- * pre-update database back over the change. Called with `updater.lock` held, so no updater runs.
- */
 const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
   dataDir: string,
 ) {

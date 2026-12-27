@@ -14,7 +14,15 @@ import { NodeSelf } from "./NodeContainer.ts";
 import { NodeProbe } from "./NodeProbe.ts";
 import { SECCOMP_GUARD_OK_LINE } from "./SeccompGuard.ts";
 
-const at = Date.UTC(2026, 11, 4, 5, 0, 0);
+const done = {
+  updateId: "u-test",
+  updatedAt: Date.UTC(2026, 11, 4, 5, 0, 0),
+  kind: "update",
+  stage: "done",
+  next: "none",
+  to: { version: "0.0.1" },
+  failure: null,
+} as const;
 
 const checked = (self: typeof NodeSelf.Service | undefined) =>
   TestLifecycle.world(
@@ -47,10 +55,10 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
             }),
             storageDir: Effect.succeedNone,
             lastUpdate: Effect.succeedSome({
+              ...done,
               stage: "rolled_back",
-              version: "0.0.90",
+              to: { version: "0.0.90" },
               failure: "0.0.90 is not ready: after 60s, store: never ready",
-              at,
             }),
           });
           assert.deepInclude(restart, {
@@ -96,7 +104,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
             watched: true,
           }),
           storageDir: Effect.succeedNone,
-          lastUpdate: Effect.succeedSome({ stage: "done", version: "0.0.1", failure: null, at }),
+          lastUpdate: Effect.succeedSome(done),
         });
         assert.deepInclude(restart, { status: "pass", fix: null });
         assert.deepInclude(update, { status: "pass", fix: null });
@@ -114,11 +122,10 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
           }),
           storageDir: Effect.succeedNone,
           lastUpdate: Effect.succeedSome({
+            ...done,
             kind: "restart",
             stage: "rolled_back",
-            version: "0.0.1",
             failure: "check: The restarted node failed to start",
-            at,
           }),
         });
         assert.deepInclude(rolled.update, {
@@ -138,11 +145,10 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
           }),
           storageDir: Effect.succeedNone,
           lastUpdate: Effect.succeedSome({
+            ...done,
             kind: "restart",
             stage: "running",
-            version: "0.0.1",
-            failure: null,
-            at,
+            next: "either",
           }),
         });
         assert.include(running.update?.effect, "until the restart finishes or rolls back");

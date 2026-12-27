@@ -46,16 +46,7 @@ export const layer = (options: {
         }),
         storageDir: containers.storageDir.pipe(Effect.option),
         lastUpdate: UpdateRecord.read(options.dataDir).pipe(
-          Effect.mapBoth({
-            onSuccess: Option.map((record) => ({
-              kind: record.kind,
-              stage: record.stage,
-              version: record.to.version,
-              failure: record.failure,
-              at: record.updatedAt,
-            })),
-            onFailure: (error) => error.message,
-          }),
+          Effect.mapError((error) => error.message),
           Effect.provideService(Host, host),
         ),
       };

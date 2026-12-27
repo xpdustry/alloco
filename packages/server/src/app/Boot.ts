@@ -150,7 +150,6 @@ const PublicHttp = Layer.fresh(Client.layer);
 
 const HostLive = HostLayer.layer();
 
-/** Acquires `store.lock` before opening SQLite and validates `update.json` before serving. */
 const Guard = Layer.unwrap(
   Effect.gen(function* () {
     const dataDir = yield* DataDir;

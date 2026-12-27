@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
 import * as InstallSettings from "./InstallSettings.ts";
+import type { UpdateRecord } from "./UpdateRecord.ts";
 
 type Check = Omit<Catalog.NodeHealthCheck, "ranAt">;
 
@@ -27,22 +28,12 @@ export interface Container {
   readonly watched: boolean;
 }
 
-export interface LastUpdate {
-  /** A restart recreates the node with the image it runs; `update` when the record predates it. */
-  readonly kind?: "update" | "restart" | undefined;
-  readonly stage: "running" | "rolling_back" | "done" | "rolled_back";
-  readonly version: string;
-  readonly failure: string | null;
-  readonly at: number;
-}
-
 interface Shape {
   /** The node's own container, or `None` when running outside an installed container. */
   readonly container: Effect.Effect<Option.Option<Container>, string>;
   /** The host directory with containerd's images and root filesystems. */
   readonly storageDir: Effect.Effect<Option.Option<string>>;
-  /** Contents of `update.json`, or `None` before the first update. */
-  readonly lastUpdate: Effect.Effect<Option.Option<LastUpdate>, string>;
+  readonly lastUpdate: Effect.Effect<Option.Option<UpdateRecord>, string>;
 }
 
 /** Default `NodeSelf` for runs outside an installed container (such as tests). */
@@ -121,12 +112,13 @@ const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 const STAGES = {
   running: "is running",
   rolling_back: "is rolling back",
+  done: "still has cleanup to finish",
 } as const;
 
 const UPDATE = { id: "last-update", title: "Last update or restart" } as const;
 
 export const lastUpdateCheck = (
-  read: Result.Result<Option.Option<LastUpdate>, string>,
+  read: Result.Result<Option.Option<UpdateRecord>, string>,
   alloco: string,
 ): Option.Option<Check> => {
   if (Result.isFailure(read)) {
@@ -134,7 +126,7 @@ export const lastUpdateCheck = (
       ...UPDATE,
       status: "report",
       title: "The update record cannot be read",
-      found: `update.json is unreadable: ${read.failure}`,
+      found: read.failure,
       effect: "Updates and recovery are blocked until the update record can be read.",
       fix: [
         { text: "See how to recover it, on the host:" },
@@ -143,76 +135,49 @@ export const lastUpdateCheck = (
     });
   }
   return Option.map(read.success, (update): Check => {
-    if (update.kind === "restart") return restartCheck(update, alloco);
-    switch (update.stage) {
-      case "done":
-        return {
-          ...UPDATE,
-          status: "pass",
-          found: `Updated to ${update.version} at ${iso(update.at)}`,
-          effect: "The update completed.",
-          fix: null,
-        };
-      case "rolled_back":
-        return {
-          ...UPDATE,
-          status: "report",
-          title: "The last update was rolled back",
-          found: `The update to ${update.version} rolled back at ${iso(update.at)}: ${update.failure ?? "no reason recorded"}`,
-          effect: "The previous release is running.",
-          fix: [
-            { text: "Fix the reported problem, then retry the update." },
-            { text: "See the details on the host:" },
-            { command: `${alloco} update status` },
-          ],
-        };
-      case "running":
-      case "rolling_back":
-        return {
-          ...UPDATE,
-          status: "report",
-          title: "An update is not finished",
-          found: `The update to ${update.version} ${STAGES[update.stage]}. Last change at ${iso(update.at)}.`,
-          effect: "Scheduled backups are paused until the update finishes or rolls back.",
-          fix: [{ text: "See the next step on the host:" }, { command: `${alloco} update status` }],
-        };
-    }
-  });
-};
-
-/** A restart's record, worded as one: the release never changed. */
-const restartCheck = (restart: LastUpdate, alloco: string): Check => {
-  switch (restart.stage) {
-    case "done":
+    const { kind, stage, to, next, updatedAt, failure } = update;
+    const restart = kind === "restart";
+    const at = iso(updatedAt);
+    if (stage === "done" && next === "none") {
       return {
         ...UPDATE,
         status: "pass",
-        found: `Restarted at ${iso(restart.at)}`,
-        effect: "Alloco runs with its saved settings.",
+        found: restart ? `Restarted at ${at}` : `Updated to ${to.version} at ${at}`,
+        effect: restart ? "Alloco runs with its saved settings." : "The update completed.",
         fix: null,
       };
-    case "rolled_back":
+    }
+    const subject = restart ? "The restart" : `The update to ${to.version}`;
+    if (stage === "rolled_back") {
       return {
         ...UPDATE,
         status: "report",
-        title: "The last restart was rolled back",
-        found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
-        effect: "Alloco runs as it did before the restart; saved settings still wait for one.",
+        title: `The last ${kind} was rolled back`,
+        found: `${subject} rolled back at ${at}: ${failure ?? "no reason recorded"}`,
+        effect: restart
+          ? "Alloco runs as it did before the restart; saved settings still wait for one."
+          : "The previous release is running.",
         fix: [
-          { text: "Fix the reported problem, then restart again." },
+          {
+            text: restart
+              ? "Fix the reported problem, then restart again."
+              : "Fix the reported problem, then retry the update.",
+          },
           { text: "See the details on the host:" },
           { command: `${alloco} update status` },
         ],
       };
-    case "running":
-    case "rolling_back":
-      return {
-        ...UPDATE,
-        status: "report",
-        title: "A restart is not finished",
-        found: `The restart ${STAGES[restart.stage]}. Last change at ${iso(restart.at)}.`,
-        effect: "Scheduled backups are paused until the restart finishes or rolls back.",
-        fix: [{ text: "See the next step on the host:" }, { command: `${alloco} update status` }],
-      };
-  }
+    }
+    return {
+      ...UPDATE,
+      status: "report",
+      title: restart ? "A restart is not finished" : "An update is not finished",
+      found: `${subject} ${STAGES[stage]}. Last change at ${at}.`,
+      effect:
+        stage === "done"
+          ? `Alloco blocks changes and scheduled backups until the ${kind} finishes.`
+          : `Scheduled backups are paused until the ${kind} finishes or rolls back.`,
+      fix: [{ text: "See the next step on the host:" }, { command: `${alloco} update status` }],
+    };
+  });
 };

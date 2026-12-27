@@ -54,7 +54,6 @@ const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const MAX_LAUNCH_BYTES = 1024 * 1024;
 
 export interface Options {
-  /** Holds `launch.json` and `update.json`; unset when the node does not run from an install. */
   readonly dataDir?: string | undefined;
   /** The release feed; only ever this one, never a URL a request names. */
   readonly manifestUrl?: string | undefined;
@@ -71,9 +70,8 @@ export type Settling = "update" | "restart" | "unreadable" | "disk";
 export const DISK_FAILED =
   "The data disk cannot be read. Check the disk, then reboot the host. If an update was under way, run `alloco update resume`.";
 
-/** How to recover a node whose `update.json` no longer reads. */
 export const UNREADABLE_RECORD =
-  "update.json is unreadable: run `alloco update status` on the host.";
+  "The update record cannot be read. Run `alloco update status` on the host.";
 
 interface Shape {
   readonly status: (

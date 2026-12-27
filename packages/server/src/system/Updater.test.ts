@@ -17,11 +17,13 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import { Reactivity } from "effect/reactivity";
+import * as Result from "effect/Result";
 import type { SqlError } from "effect/sql";
 
 import { WriteSql } from "#store/WriteSql.ts";
 
 import * as BootGuard from "./BootGuard.ts";
+import { lastUpdateCheck } from "./NodeContainer.ts";
 import {
   crashes,
   DEADLINE_SECONDS,
@@ -167,6 +169,9 @@ describe("Updater", () => {
         yield* stops(runOnce().pipe(Effect.provideService(Host, failing)), says);
         const isTaken = yield* node.takesChange;
         assert.isFalse(isTaken);
+        const record = yield* UpdateRecord.read(node.dataDir);
+        const check = lastUpdateCheck(Result.succeed(record), "alloco");
+        assert.strictEqual(Option.getOrThrow(check).status, "report");
         yield* stops(resumeOnce().pipe(Effect.provideService(Host, failing)), says);
         yield* finishes(resumeOnce(), "done");
         yield* swapped;
