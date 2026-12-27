@@ -11,6 +11,18 @@ const reasonOf = (exit: Exit.Exit<unknown>) =>
   Exit.isFailure(exit) ? String(exit.cause) : "no defect";
 
 describe("Machine", () => {
+  it("applies in-memory signals with the same guards and defects", () => {
+    const knock = { _tag: "Knock", times: 1, at: 1 } as const;
+    const waiting = { _tag: "Waiting", why: "shut" } as const;
+    assert.strictEqual(Latch.transition(waiting, knock), waiting);
+    assert.deepStrictEqual(Latch.transition(waiting, { ...knock, times: 3 }), {
+      _tag: "Trying",
+      tries: 1,
+      until: 11,
+    });
+    assert.throws(() => Latch.transition({ _tag: "Opened", tries: 1 }, knock), /nobody knocks/);
+  });
+
   it.effect("moves, stays and takes the first branch that applies", () =>
     Effect.gen(function* () {
       const shut = { _tag: "Shut", by: "wind", at: 1 };

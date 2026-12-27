@@ -255,6 +255,8 @@ export interface Machine<
   G extends Signals,
   I extends keyof S & string,
 > extends Untyped {
+  /** Apply a signal in memory. State fields must support synchronous validation. */
+  readonly transition: (state: StateOf<S>, signal: SignalOf<G> & At) => StateOf<S>;
   readonly "~types"?: { readonly states: S; readonly signals: G; readonly initial: I };
 }
 
@@ -367,7 +369,7 @@ const formatOf = Schema.decodeUnknownOption(
   ]),
 );
 
-const build = (table: Table): Untyped => {
+const build = (table: Table) => {
   const { id, states, on, version = 1, upgrades = {} } = table;
   const problems = wrong(table);
   if (!Number.isSafeInteger(version) || version < 1) {
@@ -404,38 +406,66 @@ const build = (table: Table): Untyped => {
     for (let format = found; format < version; format++) state = upgrades[format]?.(state) ?? state;
     return yield* decodeState(state);
   });
-  const plan = Effect.fnUntraced(function* (state: Tagged, event: Happened) {
-    const defect = (kind: Defect["kind"], reason: string) =>
-      Effect.die(Defect.make({ machine: id, state: state._tag, event: event._tag, kind, reason }));
+  const defect = (state: Tagged, event: Happened, kind: Defect["kind"], reason: string): never => {
+    throw Defect.make({ machine: id, state: state._tag, event: event._tag, kind, reason });
+  };
+  const select = (state: Tagged, event: Happened): Planned => {
     const cell = on[state._tag]?.[event._tag];
-    if (cell === undefined) return yield* defect("table", "the state has no cell for this event");
+    if (cell === undefined)
+      return defect(state, event, "table", "the state has no cell for this event");
     const branches = branchesOf(cell);
     const index = branches.findIndex((each) => each.when?.(state, event) ?? true);
     const found = branches[index];
-    if (found === undefined) return yield* defect("table", "no branch applies");
-    if (found.impossible !== undefined) return yield* defect("impossible", found.impossible);
+    if (found === undefined) return defect(state, event, "table", "no branch applies");
+    if (found.impossible !== undefined) return defect(state, event, "impossible", found.impossible);
     const branch = branchName(
       state._tag,
       eventName(states[state._tag], event._tag, table.signals),
       index,
     );
-    const { to } = found;
-    if (to === undefined) return { _tag: "Stayed" as const, reason: found.stay ?? "", branch };
-    // What storage does to a state: the move must give what the state it enters holds.
-    const next = yield* encode({ ...found.data?.(state, event), _tag: to }).pipe(
-      Effect.flatMap(decode),
-      Effect.catch((error) =>
-        defect("table", `the move to ${to} builds data that state refuses: ${error.message}`),
-      ),
-    );
+    if (found.to === undefined) return { _tag: "Stayed", reason: found.stay ?? "", branch };
+    return { _tag: "Moved", next: { ...found.data?.(state, event), _tag: found.to }, branch };
+  };
+  const checked = (state: Tagged, event: Happened, next: Tagged) => {
     for (const [name, holds] of Object.entries(table.facts ?? {})) {
       if (holds(state) && !holds(next)) {
-        return yield* defect("table", `the move to ${to} loses the fact ${name}`);
+        return defect(state, event, "table", `the move to ${next._tag} loses the fact ${name}`);
       }
     }
-    return { _tag: "Moved" as const, next, branch };
+    return next;
+  };
+  const validate = Schema.decodeUnknownOption(Schema.toType(State));
+  const transition = (state: Tagged, event: Happened) => {
+    const move = select(state, event);
+    if (move._tag === "Stayed") return state;
+    const next = validate(move.next);
+    if (Option.isNone(next))
+      return defect(
+        state,
+        event,
+        "table",
+        `the move to ${move.next._tag} builds data that state refuses`,
+      );
+    return checked(state, event, next.value);
+  };
+  const plan = Effect.fnUntraced(function* (state: Tagged, event: Happened) {
+    const move = select(state, event);
+    if (move._tag === "Stayed") return move;
+    // What storage does to a state: the move must give what the state it enters holds.
+    const next = yield* encode(move.next).pipe(
+      Effect.flatMap(decode),
+      Effect.catch((error): Effect.Effect<never> =>
+        defect(
+          state,
+          event,
+          "table",
+          `the move to ${move.next._tag} builds data that state refuses: ${error.message}`,
+        ),
+      ),
+    );
+    return { ...move, next: checked(state, event, next) };
   });
-  return { id, version, table, events: eventsOf(table), reads, decode, encode, plan };
+  return { id, version, table, events: eventsOf(table), reads, decode, encode, plan, transition };
 };
 
 /** Throws when the table is wrong in a way its types did not catch. */
@@ -447,7 +477,7 @@ export const define = <
   spec: Spec<S, G, I> & Sound<S, G>,
 ): Machine<S, G, I> =>
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the one place a table typed by its states becomes one read by name: the types above hold for whoever wrote it, and nothing below needs them.
-  build(spec as unknown as Table);
+  build(spec as unknown as Table) as unknown as Machine<S, G, I>;
 
 /** A stored state of `machine`, with the type of the state it is. */
 export const decode = <M extends Untyped>(
