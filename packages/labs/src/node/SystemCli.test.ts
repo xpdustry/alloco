@@ -415,20 +415,6 @@ describe("alloco update", () => {
       }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
   );
 
-  it.effect("prints the command for the host on a line of its own", () =>
-    Effect.gen(function* () {
-      const { dataDir } = yield* TestUpdater.UpdateWorld;
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.writeFileString(
-        `${dataDir}/update.json`,
-        `{"updateId":"u","stage":"running","to":{"version":"0.1.0"},"failure":null,"updatedAt":1}`,
-      );
-      const refused = yield* (yield* scripted)(["update", "resume", "--data-dir", dataDir]);
-      assert.strictEqual(refused.code, 1);
-      assert.match(refused.err, /^ {2}chmod \+x \S+\/alloco\.before-update && /mu);
-    }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
-  );
-
   it.effect("runs the command the node starts its updater container with, to done", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

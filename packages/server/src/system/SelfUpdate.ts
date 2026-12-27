@@ -38,7 +38,6 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { ReadSql } from "#store/ReadSql.ts";
 import { Conflict, type NotFound, type StoreFailure } from "#store/StoreErrors.ts";
 
-import * as HostBinary from "./HostBinary.ts";
 import * as InstallSettings from "./InstallSettings.ts";
 import * as Manifest from "./Manifest.ts";
 import * as Releases from "./Releases.ts";
@@ -174,7 +173,7 @@ const hostCommandsOf = (
   const alloco = InstallSettings.hostCommandOf(dataDir);
   const resume = `${alloco} update resume`;
   return {
-    resume: next === "before" ? HostBinary.finishBefore(dataDir) : resume,
+    resume,
     ...(next === "either" ? { resumeBack: `${resume} --back` } : {}),
     updaterLog: `${alloco} node logs ${UPDATER_NAME}`,
   };

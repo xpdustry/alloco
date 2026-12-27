@@ -1,7 +1,3 @@
-/**
- * The schema's way forward (see `Schema.ts`): a database any release from the floor on built,
- * with data in it, migrates to the current schema through the real boot path.
- */
 import * as BunSqlite from "bun:sqlite";
 
 import { assert, layer } from "@effect/vitest";
@@ -11,10 +7,8 @@ import * as Preflight from "./Preflight.ts";
 import { LATEST_MIGRATION, UPGRADE_FLOOR } from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
 
-/** The oldest schema an upgrade starts from: see `UPGRADE_FLOOR` to raise it. */
 const FLOOR = UPGRADE_FLOOR.schema;
 
-/** Each schema from the floor to the latest: grows as migrations are added. */
 const STARTS = Array.from({ length: LATEST_MIGRATION - FLOOR + 1 }, (_, index) => FLOOR + index);
 
 const { builtThrough } = TestStore;
@@ -28,7 +22,6 @@ const withFile = <A>(file: string, use: (db: BunSqlite.Database) => A) => {
   }
 };
 
-/** Every table, index, trigger and view, by type and name, its SQL on one line each. */
 const ddlOf = (file: string) =>
   withFile(file, (db) =>
     db
@@ -49,7 +42,6 @@ const ID = (prefix: string, n = 1) => `${prefix}_${String(n).padStart(26, "0")}`
 const BUILT = `alloco.local/build:${ID("bld")}`;
 type Given = Readonly<Record<string, string | number>>;
 
-/** What a column that must be set refers to, unless a row says otherwise. */
 const REFERS: Given = {
   person_id: ID("per"),
   created_by_person_id: ID("per"),
@@ -86,7 +78,6 @@ const spec = (n: number, image: string): readonly [string, Given] => [
   },
 ];
 
-/** A row in every table, as a node in use has: a migration can fail on rows alone. */
 const ROWS: ReadonlyArray<readonly [table: string, given: Given]> = [
   ["bootstrap_token", { singleton: 1 }],
   ["person", { id: ID("per"), username: "ada" }],
@@ -118,9 +109,9 @@ const ROWS: ReadonlyArray<readonly [table: string, given: Given]> = [
       wanted_state: "stopped",
     },
   ]),
-  // One server on a build, one on a registry image, and one without an image yet.
   spec(1, BUILT),
   spec(2, "nginx:1"),
+  ["unit_source", { place: "current", image_ref: "nginx:1" }],
   ["unit_dependency", {}],
   ["unit_port", { id: ID("prt"), protocol: "tcp", http: 1 }],
   ["port_claim", { protocol: "tcp" }],
@@ -157,7 +148,7 @@ const ROWS: ReadonlyArray<readonly [table: string, given: Given]> = [
   ["health_finding", { id: "disk" }],
   ["alert", { id: ID("alr"), severity: "warning", scope: "node" }],
   ["discord_message", { sent_state: "open" }],
-  ["history_entry", { id: ID("aud"), unit_id: ID("unt"), verb: "unit.redeploy" }],
+  ["history_entry", { id: ID("aud"), unit_id: ID("unt"), verb: "unit.deploy" }],
   ["pin", { project_id: ID("prj") }],
 ];
 
@@ -169,7 +160,6 @@ interface Column {
   readonly pk: number;
 }
 
-/** Inserts `given`, and something valid in each other column that must be set. */
 const insert = (db: BunSqlite.Database, table: string, given: Given) => {
   const row: Record<string, string | number | Uint8Array> = { ...given };
   for (const column of db.prepare<Column, []>(`PRAGMA table_info("${table}")`).all()) {
@@ -199,8 +189,6 @@ const seed = (db: BunSqlite.Database) => {
   for (const n of [1, 2]) {
     db.exec(`UPDATE unit SET desired_spec_id = '${ID("spc", n)}' WHERE id = '${ID("unt", n)}'`);
   }
-  const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'unit_source'").get();
-  if (has !== null) insert(db, "unit_source", { place: "current", image_ref: "nginx:1" });
 };
 
 const rowCounts = (file: string) =>
@@ -235,7 +223,6 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         const empty = Object.keys(before).filter((table) => before[table] === 0);
         assert.deepStrictEqual(empty, [], "give each table a row above");
 
-        // The real boot: preflight, migrations, key ring.
         yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
 
         const after = rowCounts(file);
@@ -249,125 +236,9 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           db.prepare<Record<string, unknown>, []>("PRAGMA foreign_key_check").all(),
         );
         assert.deepStrictEqual(violations, []);
-        // What it migrated to is what a new installation gets.
         const fresh = yield* TestStore.dataDir;
         yield* builtThrough(fresh, LATEST_MIGRATION);
         assert.strictEqual(ddlOf(file), ddlOf(TestStore.databaseFile(fresh)));
       }),
-  );
-
-  it.effect.each([
-    { run: "ready", blocked: false },
-    { run: "unready", blocked: true },
-    { run: "ten minutes unready", blocked: true },
-    { run: "over ten minutes unready", blocked: false },
-    { run: "still running unready", blocked: false },
-    { run: "reader", blocked: true },
-    { run: "pruned", blocked: true },
-    { run: "live", blocked: false },
-    { run: "unfinished", blocked: true },
-    { run: "no pin", blocked: false },
-  ])("migrates a restore with $run", ({ run, blocked }) =>
-    Effect.gen(function* () {
-      const pin = run !== "no pin";
-      const directory = yield* TestStore.dataDir;
-      const file = TestStore.databaseFile(directory);
-      yield* builtThrough(directory, 40);
-      withFile(file, (db) => {
-        seed(db);
-        db.exec(`
-          UPDATE backup SET kind = 'safety', state = 'done', created_at = 100,
-            size_bytes = 12, sha256 = 'abc', format = 'tar.zst';
-          UPDATE operation SET kind = 'volume.restore', volume_id = '${ID("vol")}';
-          UPDATE operation_step SET tag = 'lifecycle.backup.store', state = 'done',
-            checkpoint_json = '{"input":{"kind":"safety","backupId":"${ID("bak")}"}}';
-        `);
-        if (run !== "unfinished")
-          db.exec(
-            "UPDATE operation SET state='cancelled', finished_at=150; DELETE FROM operation_lock",
-          );
-        if (pin) db.exec("UPDATE volume SET restore_safety_id = (SELECT id FROM backup)");
-        db.exec("UPDATE run SET started_at = 200, ready_at = 201, exited_at = 300");
-        if (run === "unready") db.exec("UPDATE run SET ready_at = NULL");
-        if (run === "ten minutes unready")
-          db.exec("UPDATE run SET ready_at = NULL, exited_at = started_at + 600000");
-        if (run === "over ten minutes unready")
-          db.exec("UPDATE run SET ready_at = NULL, exited_at = started_at + 600001");
-        if (run === "still running unready")
-          db.exec(
-            "UPDATE run SET ready_at = NULL, started_at = unixepoch() * 1000 - 601000, exited_at = NULL",
-          );
-        if (run === "reader") db.exec("UPDATE mount SET read_only = 1");
-        if (run === "pruned" || run === "live") db.exec("DELETE FROM run");
-        if (run === "live")
-          db.exec("UPDATE unit SET wanted_state = 'running', observed_state = 'running'");
-      });
-      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
-      const rows = withFile(file, (db) =>
-        db
-          .prepare(
-            "SELECT restore_safety_id, interrupted_write IS NOT NULL, (SELECT kind FROM backup) FROM volume",
-          )
-          .values(),
-      );
-      assert.deepStrictEqual(rows, [
-        [blocked ? ID("bak") : null, Number(blocked), pin && !blocked ? "manual" : "safety"],
-      ]);
-    }),
-  );
-
-  it.effect("keeps findings and names readable by the API", () =>
-    Effect.gen(function* () {
-      const directory = yield* TestStore.dataDir;
-      const file = TestStore.databaseFile(directory);
-      yield* builtThrough(directory, 41);
-      withFile(file, (db) => {
-        seed(db);
-        db.exec(`
-          UPDATE health_finding SET check_json = '{"fix":"Choose a policy."}';
-          UPDATE volume SET name = 'a' || char(10) || 'b';
-          UPDATE unit SET name = 'a' || char(8 + rowid) || 'b';
-          UPDATE recipe SET share_groups_json = '[{"name":"mods\\nshare","gid":2000}]';
-        `);
-      });
-      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
-      const rows = withFile(file, (db) =>
-        db
-          .prepare("SELECT check_json ->> '$.fix', (SELECT name FROM volume) FROM health_finding")
-          .values(),
-      );
-      assert.deepStrictEqual(rows, [['[{"text":"Choose a policy."}]', "a\ufffdb"]]);
-      const units = withFile(file, (db) =>
-        db.prepare("SELECT name FROM unit ORDER BY name").values(),
-      );
-      assert.deepStrictEqual(units.slice(0, 2), [["a\ufffdb"], ["a\ufffdb 2"]]);
-      const groups = withFile(file, (db) =>
-        db.prepare("SELECT DISTINCT share_groups_json ->> '$[0].name' FROM recipe").values(),
-      );
-      assert.deepStrictEqual(groups, [["mods\ufffdshare"]]);
-    }),
-  );
-
-  it.effect("gives each server the source of the build it runs, and history the new verb", () =>
-    Effect.gen(function* () {
-      const directory = yield* TestStore.dataDir;
-      const file = TestStore.databaseFile(directory);
-      yield* builtThrough(directory, 37);
-      withFile(file, seed);
-      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
-      const rows = withFile(file, (db) =>
-        db
-          .prepare(
-            "SELECT unit_id, place, image_ref, deployed_at, build_id, ref FROM unit_source ORDER BY unit_id",
-          )
-          .values(),
-      );
-      assert.deepStrictEqual(rows, [
-        [ID("unt", 1), "current", BUILT, 5, BUILT.slice(BUILT.indexOf("bld_")), "main"],
-        [ID("unt", 2), "current", "nginx:1", 6, null, null],
-      ]);
-      const verbs = withFile(file, (db) => db.prepare("SELECT verb FROM history_entry").values());
-      assert.deepStrictEqual(verbs, [["unit.deploy"]]);
-    }),
   );
 });

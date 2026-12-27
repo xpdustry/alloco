@@ -507,7 +507,7 @@ const end = Effect.fn("Updater.end")(function* (run: Run, marker: Marker) {
   const host = yield* Host;
   const { updateId, kind, boots, to, failure } = marker;
   const isNew = boots === "candidate";
-  const last: UpdateRecord.UpdateRecord = {
+  const last = {
     updateId,
     kind,
     stage: isNew ? "done" : "rolled_back",
@@ -515,7 +515,7 @@ const end = Effect.fn("Updater.end")(function* (run: Run, marker: Marker) {
     failure,
     updatedAt: yield* Clock.currentTimeMillis,
     next: "none",
-  };
+  } as const;
   yield* Effect.gen(function* () {
     yield* host.removePath(run.dataDir, UpdateRecord.DATABASE_COPY);
     yield* UpdateRecord.writeLast(run.dataDir, last);
@@ -661,29 +661,19 @@ export const resume = Effect.fn("Updater.resume")(function* (
 ) {
   const dataDir = (yield* Path.Path).resolve(options.dataDir);
   yield* updaterLock(dataDir);
-  const found = yield* UpdateRecord.read(dataDir);
-  if (Option.isNone(found) || found.value.next === "none") {
-    return yield* refuseRun(`Nothing to resume: ${dataDir} has no update under way.`);
-  }
-  const { next, to } = found.value;
-  if (next === "before") {
-    return yield* refuseRun(
-      `The update to ${to.version} is not finished, and only the alloco that began it can finish it. Nothing changed. Run this on the host:`,
-      HostBinary.finishBefore(dataDir),
-    );
-  }
-  if (options.back === true && next === "on") {
-    return yield* refuseRun(
-      `${to.version} was accepted, so nothing can go back. Finish the update with \`alloco update resume\`.`,
-    );
-  }
   const marker = yield* UpdateRecord.readMarker(dataDir);
   if (Option.isNone(marker)) {
-    // A release before the marker ended this update, and stopped before it removed the copy.
-    yield* UpdateRecord.writeLast(dataDir, found.value);
-    const host = yield* Host;
-    yield* host.removePath(dataDir, UpdateRecord.DATABASE_COPY);
-    return { ...found.value, next: "none" as const };
+    yield* UpdateRecord.readLast(dataDir);
+    return yield* refuseRun(`Nothing to resume: ${dataDir} has no update under way.`);
+  }
+  if (
+    options.back === true &&
+    marker.value.boots === "candidate" &&
+    (yield* UpdateRecord.isAccepted(dataDir, marker.value))
+  ) {
+    return yield* refuseRun(
+      `${marker.value.to.version} was accepted, so nothing can go back. Finish the update with \`alloco update resume\`.`,
+    );
   }
   const isBack = options.back === true || marker.value.boots === "previous";
   const failure = marker.value.failure ?? (isBack ? "Someone went back by hand." : null);

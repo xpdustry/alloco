@@ -157,11 +157,6 @@ describe("recover reset-password", () => {
         `move update.running.json and update.json out of ${dataDir} and run this again`,
       );
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.writeFileString(`${dataDir}/${UpdateRecord.DATABASE_COPY}`, "");
-      yield* put(dataDir, "done");
-      yield* refusal(reset, "Run `alloco update resume` to finish it first");
-      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       yield* put(dataDir, "rolled_back");
       yield* reset;
       yield* yields(sessionsOpen(dataDir), 0);
@@ -758,6 +753,18 @@ describe("recover restore-db", () => {
 });
 
 describe("recover doctor", () => {
+  it.effect("keeps an older updater's recovery record in place", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir } = yield* seeded;
+      yield* fs.writeFileString(`${dataDir}/update.json`, '{"stage":"rolling_back"}');
+      const report = yield* Doctor.examine({ dataDir, backupsDir });
+      const problem = report.problems.find(({ code }) => code === "update-record-unreadable");
+      assert.include(problem?.fix, "alloco.before-update update resume --data-dir");
+      assert.notInclude(problem?.fix, "move");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
   it.effect("finds a healthy directory healthy, and lists its backups", () =>
     Effect.gen(function* () {
       const { dataDir, backupsDir, backupId } = yield* seeded;

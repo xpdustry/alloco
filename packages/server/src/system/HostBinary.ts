@@ -17,14 +17,6 @@ import * as UpdateRecord from "./UpdateRecord.ts";
 /** Where `docker/alloco.Dockerfile` puts it. */
 const IN_IMAGE = "/usr/local/bin/alloco";
 const NAME = "alloco";
-/** Where updaters from before the marker keep the binary of the release before. */
-const BEFORE = "alloco.before-update";
-
-/** Finishes an update that a release from before the marker began, with the `alloco` it kept. */
-export const finishBefore = (dataDir: string) => {
-  const before = `${InstallSettings.binDirOf(dataDir)}/${BEFORE}`;
-  return `chmod +x ${before} && ${before} update resume --data-dir ${dataDir}`;
-};
 const EXECUTABLE = FileMode.of({
   owner: { r: true, w: true, x: true },
   group: { r: true, x: true },
@@ -79,9 +71,7 @@ export const nodeOf = Effect.fn("HostBinary.nodeOf")(function* (binary: string) 
   const resolve = (file: string) => fs.realPath(file).pipe(Effect.orElseSucceed(() => file));
   const real = yield* resolve(binary);
   const binDir = path.dirname(real);
-  // Updaters up to v2026.12.13 do not write the marker: https://github.com/xpdustry/alloco/issues/202
-  const unmarked = InstallSettings.layoutOf(InstallSettings.DEFAULT_ROOT).binary;
-  return (yield* isMarked(binDir)) || real === (yield* resolve(unmarked))
+  return (yield* isMarked(binDir))
     ? Option.some({ root: path.dirname(binDir), marker: path.join(binDir, MARKER) })
     : Option.none();
 });

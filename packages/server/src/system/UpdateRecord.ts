@@ -4,9 +4,6 @@
  * `update.running.json` is there from before the old node stops until the update is over. While it
  * is, the node takes no changes, and only the container it names may open the database. The copy
  * of the database goes once a node was accepted: without it, nothing is ever put back.
- *
- * `update.json` says how the last update ended. Nothing is decided by it, except for an update
- * that a release from before the marker runs: those keep all they know in it.
  */
 import { FileMode } from "@alloco/contract";
 import { ContainerId } from "@alloco/runtime/engine/EngineTypes.ts";
@@ -15,6 +12,8 @@ import { Host } from "@alloco/runtime/host/Host.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import { binDirOf, shellQuote } from "./InstallSettings.ts";
 
 /** What `Marker` looks like. A release that changes it must refuse a newer one, as this does. */
 const FORMAT = 1;
@@ -77,27 +76,18 @@ export const Marker = Schema.Struct({
 });
 export type Marker = typeof Marker.Type;
 
-/** `done` and `rolled_back` name the node that stays. Only `next` says whether that is all. */
-const Stage = Schema.Literals(["running", "rolling_back", "done", "rolled_back"]);
-export type Stage = typeof Stage.Type;
-
 const Last = Schema.Struct({
   updateId: Schema.NonEmptyString,
   kind: Kind.pipe(Schema.withDecodingDefaultKey(Effect.succeed("update" as const))),
-  /** Releases from before the marker also wrote `awaiting_previous`. */
-  stage: Schema.Union([Stage, Schema.Literal("awaiting_previous")]),
+  stage: Schema.Literals(["done", "rolled_back"]),
   to: Schema.Struct({ version: Schema.NonEmptyString }),
   failure: Schema.NullOr(Schema.String),
   updatedAt: Schema.Int,
 });
 
-/**
- * Which way an update can go: `on` or `back` alone, or `either`. `before`: only the release before
- * the marker can finish it. `none`: it is over.
- */
-export type Next = "none" | "on" | "back" | "either" | "before";
+export type Stage = (typeof Last.Type)["stage"] | "running" | "rolling_back";
+export type Next = "none" | "on" | "back" | "either";
 
-/** The last update, over or not. */
 export interface UpdateRecord extends Omit<typeof Last.Type, "stage"> {
   readonly stage: Stage;
   readonly next: Next;
@@ -110,6 +100,11 @@ const decodeMarker = Schema.decodeUnknownEffect(MarkerJson);
 const encodeMarker = Schema.encodeEffect(MarkerJson);
 const LastJson = Schema.fromJsonString(Last);
 const decodeLast = Schema.decodeUnknownEffect(LastJson);
+const oldUpdate = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ stage: Schema.Literals(["running", "rolling_back", "awaiting_previous"]) }),
+  ),
+);
 const encodeLast = Schema.encodeEffect(LastJson);
 
 /** Once a filesystem has seen a disk error, only mounting it again brings it back. */
@@ -125,9 +120,13 @@ class UpdateRecordUnreadable extends Schema.TaggedError<UpdateRecordUnreadable>(
     isDiskError: Schema.Boolean,
     /** The later release that wrote the file, which is whole. */
     newer: Schema.String.pipe(Schema.optionalKey),
+    previousCommand: Schema.String.pipe(Schema.optionalKey),
   },
 ) {
   override get message() {
+    if (this.previousCommand !== undefined) {
+      return `${this.detail} If the updater stopped, run this on the host:\n${this.previousCommand}`;
+    }
     if (this.newer !== undefined) {
       return `Alloco ${this.newer} began this update, and this alloco is too old to read it. Finish it with the alloco of ${this.newer}: \`alloco update resume\``;
     }
@@ -188,15 +187,6 @@ const hasCopy = Effect.fnUntraced(function* (dataDir: string) {
 export const isAccepted = (dataDir: string, { copies }: Pick<Marker, "copies">) =>
   copies === null ? Effect.succeed(false) : Effect.map(hasCopy(dataDir), (is) => !is);
 
-const nextOf = Effect.fnUntraced(function* (
-  dataDir: string,
-  stage: (typeof Last.Type)["stage"],
-): Effect.fn.Return<Next, UpdateRecordUnreadable, Host> {
-  if (stage === "rolled_back") return "none";
-  if (stage !== "done") return "before";
-  return (yield* hasCopy(dataDir)) ? "on" : "none";
-});
-
 export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
   const marker = yield* readMarker(dataDir);
   if (Option.isSome(marker)) {
@@ -210,12 +200,25 @@ export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
           : { stage: "running", next: "either" };
     return Option.some<UpdateRecord>({ ...shown, ...way });
   }
+  return yield* readLast(dataDir);
+});
+
+export const readLast = Effect.fnUntraced(function* (dataDir: string) {
   const text = yield* readText(dataDir, FILE);
   if (Option.isNone(text)) return Option.none<UpdateRecord>();
-  const last = yield* Effect.mapError(decodeLast(text.value), unreadable(`${dataDir}/${FILE}`));
-  const next = yield* nextOf(dataDir, last.stage);
-  const stage = last.stage === "awaiting_previous" ? "rolling_back" : last.stage;
-  return Option.some<UpdateRecord>({ ...last, stage, next });
+  const last = yield* Effect.mapError(decodeLast(text.value), (error) => {
+    const path = `${dataDir}/${FILE}`;
+    if (Option.isNone(oldUpdate(text.value))) return unreadable(path)(error);
+    const binary = shellQuote(`${binDirOf(dataDir)}/alloco.before-update`);
+    return UpdateRecordUnreadable.make({
+      path,
+      detail:
+        "An older updater started this update. Update to v2026.12.15 before installing this version.",
+      isDiskError: false,
+      previousCommand: `chmod u+x ${binary} && ${binary} update resume --data-dir ${shellQuote(dataDir)}`,
+    });
+  });
+  return Option.some<UpdateRecord>({ ...last, next: "none" });
 });
 
 /** Whether an update is not over, or cannot be read to tell (matching `BootGuard`). */
