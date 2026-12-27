@@ -60,6 +60,7 @@ import { Sidebar } from "./Sidebar.ts";
 import { SidebarKeys } from "./SidebarKeys.ts";
 import { TopBar } from "./TopBar.ts";
 import { UnsavedPill } from "./UnsavedPill.ts";
+import { WorkspaceSheet } from "./WorkspaceSwitch.ts";
 
 const AskedDialogs = Component.lazy("AskedDialogs", () =>
   import("./AskedDialogs.ts").then((module) => module.AskedDialogs),
@@ -494,6 +495,16 @@ const ShellNoDeps = Html.component({
                       SearchedAll: () => ShellMessage.JumpedToPalette(),
                     },
                   }),
+              orgId === null || !phone
+                ? null
+                : WorkspaceSheet(h, {
+                    key: `workspace:${orgId}`,
+                    props: {
+                      open: asked?._tag === "SwitchWorkspace",
+                      orgId,
+                      projectId: route._tag === "Project" ? route.projectId : null,
+                    },
+                  }),
               PanelPalette(h, {
                 key: "palette",
                 props: { open: model.palette, me, orgId },
@@ -502,7 +513,9 @@ const ShellNoDeps = Html.component({
               AskedDialogs(h, {
                 key: "asked",
                 fallback: (result) =>
-                  asked === null || asked._tag === "SwitchServer"
+                  asked === null ||
+                  asked._tag === "SwitchServer" ||
+                  asked._tag === "SwitchWorkspace"
                     ? h.div.attr("hidden", "")
                     : LazyPending(h, result, true),
               }),

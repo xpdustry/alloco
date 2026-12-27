@@ -23,6 +23,7 @@ import {
 } from "../api/sharedQueries.ts";
 import { OpenPath } from "../navigation/Navigation.ts";
 import { ORG_TAB_LABELS, OrgTab, paths } from "../navigation/routes.ts";
+import { PendingBlock } from "../projects/formFields.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Spinner } from "../ui/Icons.ts";
@@ -35,7 +36,7 @@ import { OrgCommandsLive } from "./orgCommands.ts";
 import { OrgDeleteSection } from "./OrgDeleteSection.ts";
 import { OrgIntegrationsTab } from "./OrgIntegrationsTab.ts";
 import { OrgMembersTab } from "./OrgMembersTab.ts";
-import { OrgSettingsTab } from "./OrgSettingsTab.ts";
+import { OrgSettingsTab, settingsChecks } from "./OrgSettingsTab.ts";
 import { OrgSharesTab } from "./OrgSharesTab.ts";
 import { orgTabCheck } from "./orgTabAccess.ts";
 import { PortRangesCard } from "./PortRangesCard.ts";
@@ -69,6 +70,12 @@ const OrgScreenNoDeps = Html.component({
         const check = orgTabCheck(orgId, tab);
         return check === null ? undefined : { checks: [check] };
       },
+    },
+    /** The same question as the settings tab asks, so both know at once. */
+    sections: {
+      query: CheckAccess,
+      args: ({ props: { orgId, tab } }) =>
+        tab === "settings" ? { checks: Object.values(settingsChecks(orgId)) } : undefined,
     },
   },
 }).make({
@@ -134,12 +141,18 @@ const OrgScreenNoDeps = Html.component({
           tab === "settings"
             ? h.div.class("contents").children(
                 OrgSettingsTab(h, { key: `settings:${orgId}`, props: { organisation } }),
-                BackupPoliciesTab(h, {
-                  key: `policies:${orgId}`,
-                  props: { organisationId: orgId },
-                  fallback: (result) => LazyPending(h, result),
-                }),
-                OrgDeleteSection(h, { key: `delete:${orgId}`, props: { organisation } }),
+                // What the answers add stands above these: Delete must not move under a finger.
+                ...(gateOf(h.queries.sections, settingsChecks(orgId).policyRead).state ===
+                "checking"
+                  ? [PendingBlock(h, "Loading settings")]
+                  : [
+                      BackupPoliciesTab(h, {
+                        key: `policies:${orgId}`,
+                        props: { organisationId: orgId },
+                        fallback: (result) => LazyPending(h, result),
+                      }),
+                      OrgDeleteSection(h, { key: `delete:${orgId}`, props: { organisation } }),
+                    ]),
               )
             : null,
           tab === "budget"

@@ -301,7 +301,7 @@ export const PhoneProjects = <M>(
                       Health(h, options),
                     ),
                   read === "loading"
-                    ? h.span.class(skeleton("h-8 w-20 shrink-0"))
+                    ? h.span.class(skeleton("h-8 w-25 shrink-0"))
                     : units.length === 0
                       ? null
                       : ProjectReadings(h, {
@@ -329,30 +329,66 @@ export const PhoneProjects = <M>(
     ),
   );
 
-/** Nothing to read or press shows before incidents are known, because they push the rest down. */
-export const FleetPlaceholder = <M>(h: Html.H<M>) =>
+const ROWS_GUESSED = 3;
+
+/**
+ * Nothing to read or press shows before incidents are known, because they push the rest down.
+ * Its lines stand where `Projects` puts them, on as many rows as there are projects once known.
+ */
+export const FleetPlaceholder = <M>(h: Html.H<M>, projects: number | null) =>
   h.div
     .key("placeholder")
+    .class("flex flex-col gap-3")
     .attr("role", "status")
     .children(
       h.span.class("sr-only").children("Loading servers…"),
-      h.div.class("flex min-h-11 items-center").children(h.div.class(skeleton("h-4 w-20"))),
-      h.div.class(skeleton("mt-2 mb-3 h-11")),
-      Card(h, "divide-y divide-border/64").children(
-        Array.from({ length: 7 }, (_, row) =>
-          h.div
-            .key(`${row}`)
-            .class("flex min-h-15.5 items-center gap-2.5 px-4")
+      projects === 0
+        ? null
+        : h.div
+            .class("flex flex-col gap-2")
+            .attr("data-slot", "skeleton")
             .children(
-              h.div.class(skeleton("size-9 rounded-xl")),
               h.div
-                .class("grid flex-1 gap-2")
+                .class("flex h-9 items-center gap-3")
                 .children(
-                  h.div.class(skeleton(cn("h-3.5", row % 3 === 1 ? "w-28" : "w-20"))),
-                  h.div.class(skeleton("h-1.5 w-22 rounded-full")),
+                  h.div.class(skeleton("size-8 rounded-lg")),
+                  h.div.class(skeleton("h-4 w-20")),
                 ),
-              h.div.class(skeleton("h-8 w-20")),
+              h.div
+                .class("flex gap-2")
+                .children(
+                  h.div.class(skeleton("h-9 flex-1 rounded-lg")),
+                  h.div.class(skeleton("size-9 rounded-lg")),
+                ),
             ),
-        ),
+      Card(h).children(
+        h.div
+          .class("divide-y divide-border/64")
+          .children(
+            Array.from({ length: projects ?? ROWS_GUESSED }, (_, row) =>
+              h.div
+                .key(`${row}`)
+                .children(
+                  h.div
+                    .class("flex min-h-15.5 items-center gap-2.5 py-1 pr-12.5 pl-4")
+                    .children(
+                      h.div.class(skeleton("size-9 rounded-xl")),
+                      h.div
+                        .class("grid flex-1 gap-1")
+                        .children(
+                          h.div
+                            .class("flex h-4.5 items-center")
+                            .children(
+                              h.div.class(skeleton(cn("h-3.5", row % 3 === 1 ? "w-28" : "w-20"))),
+                            ),
+                          h.div
+                            .class("flex h-4 items-center")
+                            .children(h.div.class(skeleton("h-1.5 w-22 rounded-full"))),
+                        ),
+                      h.div.class(skeleton("h-8 w-25 shrink-0")),
+                    ),
+                ),
+            ),
+          ),
       ),
     );

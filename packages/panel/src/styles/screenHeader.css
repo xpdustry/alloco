@@ -73,7 +73,7 @@ main:has([data-screen-header]) > [data-slot="scroll-area"] > [data-slot="scroll-
   z-index: 1;
 }
 /* A labelled action, such as Deploy, is a pill as tall as the round ones. */
-[data-screen-actions] button {
+[data-screen-actions] button:not([role="dialog"] *) {
   height: 2.25rem;
   min-height: 0;
   border-radius: 9999px;

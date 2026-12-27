@@ -323,7 +323,7 @@ const NoOrgFleet = (h: H, shell: ShellKind, orgs: OrgsRead, waiting: boolean) =>
   const content = () => {
     if (AsyncResult.isFailure(orgs)) return OrganisationsFailed(h, orgs);
     if (!waiting) return NoOrganisation(h);
-    return phone ? FleetPlaceholder(h) : null;
+    return phone ? FleetPlaceholder(h, null) : null;
   };
   return Page(h, {
     shell,
@@ -542,7 +542,7 @@ export const FleetNoDeps = Html.component({
     });
     const content = () => {
       if (!phone) return section;
-      if (!revealed && !failed) return FleetPlaceholder(h);
+      if (!revealed && !failed) return FleetPlaceholder(h, listed?.length ?? null);
       return h.div.key("phone").children(
         IncidentStrip(h, {
           orgId,
@@ -564,7 +564,7 @@ export const FleetNoDeps = Html.component({
             phoneHeading: [
               WorkspaceSwitch(h, {
                 key: "switch",
-                props: { orgId, projectId: null, name, pinned: false },
+                props: { name, pinned: false },
               }),
             ],
           }),

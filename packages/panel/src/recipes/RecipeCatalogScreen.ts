@@ -110,7 +110,7 @@ const RecipeRow = (
       h.div
         .key("actions")
         .class(
-          "relative col-start-2 row-start-1 flex items-center justify-end gap-1 text-foreground @max-sm:gap-0",
+          "relative col-start-2 row-start-1 flex items-center justify-end gap-1 text-foreground pointer-coarse:min-h-11 @max-sm:gap-0",
         )
         .children(
           DeployRecipe(h, {

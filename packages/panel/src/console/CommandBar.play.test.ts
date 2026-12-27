@@ -28,7 +28,15 @@ const CommandBar = CommandBarNoDeps.pipe(
 const Session = stageOf((h) => [
   CommandBar(h, {
     key: "command",
-    props: { unitId, running: true, connected: true, refusal: null, phone: true, chips: [] },
+    props: {
+      unitId,
+      running: true,
+      connected: true,
+      checking: false,
+      refusal: null,
+      phone: true,
+      chips: [],
+    },
     onEmit: { Sent: () => undefined },
   }),
 ]);

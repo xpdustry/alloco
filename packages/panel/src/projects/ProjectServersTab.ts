@@ -406,7 +406,7 @@ const ProjectServersTabNoDeps = Html.component({
         .children(shown.map((entry) => ServerCard(h, { entry, orgId, onRetry: retry })));
     };
     return h.section
-      .class("@container flex min-w-0 flex-col gap-6 desk:gap-7")
+      .class("@container flex min-w-0 flex-col gap-4 pointer-coarse:gap-3.5")
       .attr("aria-label", "Servers")
       .children(
         problem,
