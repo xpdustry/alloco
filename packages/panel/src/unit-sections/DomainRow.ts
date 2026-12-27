@@ -1,4 +1,4 @@
-import type { Catalog, Gateway } from "@alloco/contract";
+import { ApprovedDomains, type Catalog, type Gateway } from "@alloco/contract";
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
 
@@ -14,7 +14,6 @@ import { Icon } from "../ui/Icons.ts";
 import { AddressLine } from "./AddressLine.ts";
 import { NETWORK_CELL, NETWORK_ROW } from "./networkTable.ts";
 import type { Address } from "./unitAddresses.ts";
-import { isWildcard } from "./unitDomainDraft.ts";
 import {
   certificateState,
   directAddress,
@@ -162,7 +161,8 @@ export const DomainRow = <M, const C extends View.Children<M>>(
   const losesUrl =
     domain.kind === "direct" &&
     domains.some(
-      ({ kind, primary, hostname }) => primary && kind === "http" && !isWildcard(hostname),
+      ({ kind, primary, hostname }) =>
+        primary && kind === "http" && !ApprovedDomains.isWildcard(hostname),
     );
   const locked = {
     disabled: busy || !right.allowed,
@@ -246,7 +246,9 @@ export const DomainRow = <M, const C extends View.Children<M>>(
                       label: `Actions for ${domain.hostname}`,
                       toolbar: true,
                       entries: [
-                        ...(choosable && !domain.primary && !isWildcard(domain.hostname)
+                        ...(choosable &&
+                        !domain.primary &&
+                        !ApprovedDomains.isWildcard(domain.hostname)
                           ? [
                               {
                                 value: "primary",

@@ -1,14 +1,12 @@
 import * as NodeNet from "node:net";
 
+import { Gateway } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const DIGITS = /^\d+$/u;
 const ASCII = /^[!-~]+$/u;
-/** RFC 1035 maximum presentation length (excluding trailing dot). */
-export const MAX_LENGTH = 253;
-
 export type Checked =
   | { readonly hostname: string; readonly wildcard: boolean }
   | { readonly problem: string };
@@ -25,7 +23,7 @@ export const check = (input: string): Checked => {
   if (NodeNet.isIP(bare) !== 0 || Str.includes(":")(hostname)) {
     return { problem: "An IP address cannot be claimed as a domain." };
   }
-  if (hostname.length > MAX_LENGTH)
+  if (hostname.length > Gateway.MAX_HOSTNAME_LENGTH)
     return { problem: "The hostname is longer than 253 characters." };
   const labels = Str.split(hostname, ".");
   const wildcard = labels[0] === "*";

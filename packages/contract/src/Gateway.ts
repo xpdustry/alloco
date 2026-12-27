@@ -10,7 +10,20 @@ import * as Ids from "./Ids.ts";
 import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)).annotate({
+export const MAX_HOSTNAME_LENGTH = 253;
+
+export const verificationName = (hostname: string) =>
+  `_alloco-verify.${hostname.replace(/^\*\./u, "")}`;
+export const probeName = (hostname: string) => hostname.replace(/^\*\./u, "alloco-dns-check.");
+
+export const fitsVerification = (hostname: string) =>
+  verificationName(hostname).length <= MAX_HOSTNAME_LENGTH &&
+  probeName(hostname).length <= MAX_HOSTNAME_LENGTH;
+
+const Hostname = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_HOSTNAME_LENGTH),
+).annotate({
   description:
     "A DNS hostname. Prefix with `*.` to claim a wildcard (requires an HTTP port and a Cloudflare DNS integration).",
 });

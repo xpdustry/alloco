@@ -41,7 +41,6 @@ import {
   type RecordType,
 } from "./CloudflareDns.ts";
 import type { CloudflareDnsError } from "./DomainErrors.ts";
-import * as Hostnames from "./Hostnames.ts";
 import { NodeIdentity } from "./NodeIdentity.ts";
 
 interface Shape {
@@ -66,12 +65,11 @@ const WAKE_DELAY = Duration.seconds(1);
 const RETRY_AFTER_MS = 60_000;
 const KEEP_UNANSWERED_MS = Duration.toMillis(Duration.days(1));
 
-const VERIFICATION_LABEL = "_alloco-verify";
 const VERIFICATION_PREFIX = "alloco-verify=";
 
 /** Verification TXT record name and value shared with `Domains` ownership checks. */
 export const verificationOf = (hostname: string, token: string) => ({
-  name: `${VERIFICATION_LABEL}.${Hostnames.withoutWildcard(hostname)}`,
+  name: Gateway.verificationName(hostname),
   value: `${VERIFICATION_PREFIX}${token}`,
 });
 

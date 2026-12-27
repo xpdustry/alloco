@@ -67,7 +67,15 @@ layer(PanelTest, { buildPerTest: true })("UnitDomainsPanel", (it) => {
       yield* pass(100);
       yield* play.type(hostname, "map");
       yield* play.expect(words("Use a full hostname, such as map.example.org.")).toHaveCount(1);
-      yield* play.type(hostname, "*.example.org");
+      const label = "a".repeat(63);
+      const longest = `*.${label}.${label}.${label}.${"b".repeat(44)}`;
+      yield* play.type(hostname, longest + "b".repeat(16));
+      yield* play.expect(words("Use a hostname of 253 characters or fewer.")).toHaveCount(1);
+      yield* play.type(hostname, `${longest}b`);
+      yield* play
+        .expect(words("Shorten the hostname to leave room for DNS verification."))
+        .toHaveCount(1);
+      yield* play.type(hostname, longest);
       yield* play
         .expect(words("A wildcard domain needs a Cloudflare integration to issue its certificate."))
         .toHaveCount(1);

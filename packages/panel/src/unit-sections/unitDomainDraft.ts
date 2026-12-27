@@ -1,6 +1,8 @@
-import { DomainRouting, Gateway, Ids } from "@alloco/contract";
+import { ApprovedDomains, DomainRouting, Gateway, Ids } from "@alloco/contract";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import { checkHostname, isInZone } from "../account/shared/hostnames.ts";
 
 export interface DnsRecord {
   readonly type: "A" | "AAAA" | "TXT";
@@ -8,32 +10,21 @@ export interface DnsRecord {
   readonly value: string;
 }
 
-export const normalHostname = (typed: string) => {
-  const name = typed.trim().toLowerCase();
-  return name.endsWith(".") ? name.slice(0, -1) : name;
-};
-
-export const isWildcard = (hostname: string) => hostname.startsWith("*.");
-
-const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
-
-const isHostname = (hostname: string) => {
-  const labels = hostname.split(".");
-  return (
-    hostname.length <= 253 &&
-    labels.length >= 2 &&
-    labels.every((label) => LABEL.test(label)) &&
-    !/^\d+$/u.test(labels.at(-1) ?? "")
-  );
-};
-
 export const hostnameProblem = (hostname: string, kind: Gateway.Domain["kind"]) => {
-  if (kind === "http")
-    return isHostname(hostname.replace(/^\*\./u, ""))
+  if (kind === "http") {
+    const problem = checkHostname(
+      hostname,
+      "allowWildcard",
+      "Use a full hostname, such as map.example.org.",
+    );
+    if (problem !== null) return problem;
+    return Gateway.fitsVerification(hostname)
       ? null
-      : "Use a full hostname, such as map.example.org.";
-  if (isWildcard(hostname)) return "A direct domain needs one exact name. Remove the wildcard.";
-  return isHostname(hostname) ? null : "Use a full hostname, such as play.example.org.";
+      : "Shorten the hostname to leave room for DNS verification.";
+  }
+  if (ApprovedDomains.isWildcard(hostname))
+    return "A direct domain needs one exact name. Remove the wildcard.";
+  return checkHostname(hostname, "exact", "Use a full hostname, such as play.example.org.");
 };
 
 export const CloudflareZone = Schema.Struct({
@@ -49,12 +40,6 @@ export const cloudflareZones = (
   integrations
     .filter(({ kind, hasCredential }) => kind === "cloudflare" && hasCredential)
     .map(({ id, name, address }) => ({ id, name, address }));
-
-const isInZone = (hostname: string, zone: string) => {
-  const name = hostname.replace(/^\*\./u, "");
-  const apex = normalHostname(zone);
-  return name === apex || name.endsWith(`.${apex}`);
-};
 
 export const zoneChoices = (
   zones: ReadonlyArray<CloudflareZone> | null,
@@ -139,7 +124,7 @@ export const settledDns = (
 export type SettledDns = ReturnType<typeof settledDns>;
 
 export const dnsProblem = (hostname: string, dns: SettledDns) => {
-  if (isWildcard(hostname) && dns.dnsIntegrationId === null)
+  if (ApprovedDomains.isWildcard(hostname) && dns.dnsIntegrationId === null)
     return "A wildcard domain needs a Cloudflare integration to issue its certificate.";
   return dns.originLock && dns.provisionDns && !dns.proxied
     ? "Origin lock needs the Cloudflare proxy. Turn on the proxy or turn off origin lock."

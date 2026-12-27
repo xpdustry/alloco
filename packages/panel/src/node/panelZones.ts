@@ -3,29 +3,11 @@ import { AsyncResult } from "effect/reactivity";
 import * as Str from "effect/String";
 import type { Component, Query } from "effect/ui";
 
+import { checkHostname, isInZone } from "../account/shared/hostnames.ts";
 import type { ListOrganisations } from "../api/queries.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { type ListIntegrations } from "../api/sharedQueries.ts";
 import type { SelectOption } from "../ui/SelectField.ts";
-
-export const normalHostname = (input: string) => input.trim().toLowerCase().replace(/\.$/u, "");
-
-const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
-
-const isHostname = (hostname: string) => {
-  const labels = hostname.split(".");
-  return (
-    hostname.length <= 253 &&
-    labels.length >= 2 &&
-    labels.every((label) => LABEL.test(label)) &&
-    !/^\d+$/u.test(labels.at(-1) ?? "")
-  );
-};
-
-const isInZone = (hostname: string, zone: string) => {
-  const apex = normalHostname(zone);
-  return hostname === apex || hostname.endsWith(`.${apex}`);
-};
 
 export interface PanelZones {
   readonly choices: ReadonlyArray<SelectOption & { readonly value: Ids.IntegrationId }>;
@@ -80,6 +62,6 @@ export const usableIntegration = (
 };
 
 export const hostnameProblem = (hostname: string) =>
-  Str.isEmpty(hostname) || isHostname(hostname)
+  Str.isEmpty(hostname)
     ? null
-    : "Use a full hostname, such as panel.example.org.";
+    : checkHostname(hostname, "exact", "Use a full hostname, such as panel.example.org.");

@@ -8,7 +8,6 @@ import * as Option from "effect/Option";
 import { Secrets } from "#store/Secrets.ts";
 
 import { type Evidence, NO_EVIDENCE, type Checked, type Findings } from "./ClaimActivation.ts";
-import { probeName } from "./ClaimRules.ts";
 import { CloudflareDns } from "./CloudflareDns.ts";
 import { type Session, type TxtAnswer, type AddressAnswer, DnsCheck } from "./DnsCheck.ts";
 import { verificationOf } from "./DnsRecords.ts";
@@ -199,7 +198,7 @@ export const makeDomainEvidence = Effect.fnUntraced(function* ({
    * recorded as such, and takes nothing from what the others found.
    */
   const inspect = Effect.fn("Domains.inspect")(function* (checked: Checked, within: Within) {
-    const name = probeName(checked.row.hostname);
+    const name = Gateway.probeName(checked.row.hostname);
     const session = yield* dns.session(checked.settings.dnsResolvers);
     const answer = yield* within<AddressAnswer>(
       session.addresses(name, checked.cloudflare),
