@@ -55,6 +55,16 @@ export const makeManagedFileSources = Effect.fnUntraced(function* ({
   const host = yield* Host;
   const readDb = yield* ReadDb;
 
+  const rootOnly = { uid: HOST_ROOT_UID, gid: HOST_ROOT_GID, mode: ROOT_ONLY_DIR };
+
+  // Before any server starts: a file written while the directory is replaced would be lost.
+  const programs = yield* host
+    .ensureVolumeDir(managedDir, rootOnly)
+    .pipe(Effect.andThen(host.allowPrograms(managedDir)), Effect.result);
+  if (Result.isFailure(programs)) {
+    yield* Effect.logWarning("programs cannot run from managed files", programs.failure);
+  }
+
   const unitDir = (unit: Ids.UnitId) => `${managedDir}/${unit}`;
 
   const sourceOf = (file: ManagedFile) => `${unitDir(file.unitId)}/${file.id}`;
@@ -96,13 +106,19 @@ export const makeManagedFileSources = Effect.fnUntraced(function* ({
       const files = yield* filesOf(unit, false);
       if (files.length === 0) return [];
       const rendered = yield* renderAll(unit, files, inputs);
-      const rootOnly = { uid: HOST_ROOT_UID, gid: HOST_ROOT_GID, mode: ROOT_ONLY_DIR };
       yield* host.ensureVolumeDir(managedDir, rootOnly);
       const secret = Arr.findFirst(rendered, (each) => each.containsSecret);
       if (Option.isSome(secret) && !(yield* host.inMemory(managedDir))) {
         return yield* Conflict.make({
           code: "unit_not_startable",
           detail: `${secret.value.file.target} holds a secret, and this node keeps managed files on a disk at ${managedDir}. Mount the managed directory on tmpfs.`,
+        });
+      }
+      const program = Arr.findFirst(files, (file) => file.executable);
+      if (Option.isSome(program) && Result.isFailure(programs)) {
+        return yield* Conflict.make({
+          code: "unit_not_startable",
+          detail: `${program.value.target} is executable, and this node cannot run programs from ${managedDir}: ${programs.failure.message}. Fix that, then restart alloco.`,
         });
       }
       yield* host.ensureVolumeDir(unitDir(unit), rootOnly);

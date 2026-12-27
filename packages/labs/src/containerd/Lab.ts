@@ -540,6 +540,15 @@ export const engineIn = (installation: string, root: string, gatewayPorts = Gate
 export const stateDirOf = (root: string) =>
   `/run/alloco-lab/${Crypto.sha256Hex(root).slice(0, 16)}`;
 
+/** Removes what a node kept in memory, with the mount it makes where the host's /run is noexec. */
+export const removeState = Effect.fn("Lab.removeState")(function* (stateDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const managed = NodeEngine.managedDirOf(stateDir);
+  const { code } = yield* hostRun("mountpoint", ["-q", managed]);
+  if (code === 0) yield* host("umount", ["--lazy", managed]);
+  yield* fs.remove(stateDir, { recursive: true, force: true });
+});
+
 /**
  * Where a node keeps everything, to boot again from after its process died: its own directories
  * and SQLite store under `root` and `store`, kept past the lab.
@@ -628,7 +637,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
   yield* Effect.addFinalizer((exit) =>
     persisted?.keep === true && Exit.isSuccess(exit)
       ? Effect.void
-      : fs.remove(stateDir, { recursive: true, force: true }).pipe(Effect.orDie),
+      : removeState(stateDir).pipe(Effect.orDie),
   );
   // The installer makes these; the node refuses to guess at a missing parent.
   yield* Effect.forEach(

@@ -9,6 +9,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import { ChildProcessSpawner } from "effect/process";
 import * as Random from "effect/Random";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -39,6 +40,7 @@ import * as Native from "./Native.ts";
 import * as NodeInspection from "./NodeInspection.ts";
 import { hostGid, hostUid } from "./Ownership.ts";
 import * as PathGuard from "./PathGuard.ts";
+import * as ProgramMount from "./ProgramMount.ts";
 import * as ProjectQuota from "./ProjectQuota.ts";
 
 export interface Options {
@@ -114,6 +116,8 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
   const nativePipes = yield* Effect.cached(Native.loadContainers);
   const inspection = NodeInspection.make(fs, path, options.root ?? "/");
   const quota = ProjectQuota.make(native);
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const allowPrograms = ProgramMount.make(fs, spawner);
 
   const lstatOptional = (target: string) =>
     fs.lstat(target).pipe(
@@ -926,6 +930,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     probeNode: inspection.probeNode,
     storageOf: inspection.storageOf,
     inMemory: inspection.inMemory,
+    allowPrograms,
     canClone: inspection.canClone,
     probeIpv6: inspection.probeIpv6,
     portsInUse: inspection.portsInUse,

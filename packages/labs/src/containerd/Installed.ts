@@ -214,7 +214,7 @@ const uninstall = Effect.fn("Installed.uninstall")(function* (root: string) {
   }
   const link = yield* Lab.hostRun("readlink", [LINK]);
   if (Str.trim(link.output) === binary) yield* Lab.hostRun("rm", [LINK]);
-  yield* Effect.flatMap(FileSystem.FileSystem, (fs) => fs.remove(stateDir, { recursive: true }));
+  yield* Lab.removeState(stateDir);
 });
 
 /** The checkout's gateway image: given by `ALLOCO_LAB_GATEWAY_IMAGE` or built lazily here. */

@@ -1,6 +1,7 @@
 import { Ownership } from "@alloco/contract";
 import { Label } from "@alloco/runtime/engine/Labels.ts";
 import { ADMIN } from "@alloco/server/access/TestAccess.ts";
+import { managedDirOf } from "@alloco/server/system/NodeEngine.ts";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -31,6 +32,10 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         assert.include(node.words, "alloco recover doctor");
         const running = yield* Installed.nodeRuns;
         assert.isTrue(running);
+        // containerd reads managed files through this mount of the host's, made from the container.
+        const managed = managedDirOf(node.layout.stateDir);
+        const options = yield* Lab.host("findmnt", ["-no", "OPTIONS", "-T", managed]);
+        assert.notInclude(options, "noexec");
         const container = yield* Installed.nodeContainer;
         const { Labels, Spec } = yield* Lab.inspect(container);
         assert.strictEqual(Labels["containerd.io/restart.policy"], "always");

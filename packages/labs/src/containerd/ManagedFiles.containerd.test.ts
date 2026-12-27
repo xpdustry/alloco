@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
 
 import { recipeOf, signedIn, volumeIn } from "#TestNode.ts";
 
@@ -54,6 +55,11 @@ managedFiles:
     content: "eula=true"
   - target: /etc/motd.txt
     content: "hello"
+  - target: /usr/local/bin/greet
+    executable: true
+    content: |
+      #!/bin/sh
+      echo "greets as $(id -u)"
 install:
   - name: Install
     shell: { script: "true" }
@@ -133,6 +139,9 @@ layer(Lab.platform, { excludeTestServices: true })("Lab: managed files", (it) =>
           assert.deepStrictEqual(at("/etc/motd.txt"), [true]);
           const motd = yield* Lab.exec(server, ["cat", "/etc/motd.txt"]);
           assert.strictEqual(motd, "hello");
+          // Outside the volume, from the host's /run, which Debian and Ubuntu mount noexec.
+          const greeted = yield* Lab.exec(server, ["/usr/local/bin/greet"]);
+          assert.strictEqual(Str.trim(greeted), "greets as 1000");
 
           // Default backup excludes managed files: a restore brings no old copy back, a start rewrites it.
           const files = yield* Files;

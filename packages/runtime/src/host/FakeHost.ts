@@ -531,6 +531,7 @@ const make = Effect.gen(function* () {
           .find((each) => each === "/" || path === each || path.startsWith(`${each}/`));
         return at === undefined || memory.get(at) === true;
       }),
+    allowPrograms: () => Effect.void,
     canClone: (from) =>
       Effect.sync(() => !Arr.some([...uncloneable], (path) => from.startsWith(`${path}/`))),
     ensureVolumeDir: (path, owner) =>
