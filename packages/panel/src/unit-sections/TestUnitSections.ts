@@ -3,15 +3,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { Component, Subscription, type View } from "effect/ui";
+import { Component, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { HtmlLocator } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { LiveEvents } from "../api/LiveEvents.ts";
 import { TestNode } from "../api/TestNode.ts";
-import { PanelLive } from "../api/TestPanel.ts";
+import { followsEvents, PanelLive } from "../api/TestPanel.ts";
 import { unitWith } from "../api/TestUnits.ts";
 import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
 import { Toaster } from "../ui/toasts.ts";
@@ -450,12 +448,7 @@ export const stageOf = <const C extends View.Children<never>>(
     .make({
       init: () => ({}),
       update: ($) => $.model,
-      subscriptions: () => [
-        Subscription.make(
-          "live",
-          Stream.unwrap(Effect.map(LiveEvents, ({ follow }) => follow)).pipe(Stream.drain),
-        ),
-      ],
+      subscriptions: () => [followsEvents],
       view: (h) =>
         Viewport(h, {
           props: { initial: "desktop" },

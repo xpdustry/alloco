@@ -8,8 +8,7 @@ import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
 import { TestNode } from "../api/TestNode.ts";
-import { PanelTest, pass } from "../api/TestPanel.ts";
-import { PanelLive } from "../api/TestPanel.ts";
+import { PanelLive, PanelTest, pass } from "../api/TestPanel.ts";
 import { CodeHost } from "../files/FileTextEditor.ts";
 import { Navigation } from "../navigation/Navigation.ts";
 import { RecipeOrigin } from "../navigation/routes.ts";

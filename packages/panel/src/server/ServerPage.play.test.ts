@@ -6,17 +6,15 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Component, Subscription, UiSchema } from "effect/ui";
+import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
-import { LiveEvents } from "../api/LiveEvents.ts";
 import { DeleteUnit, PowerUnit, RenameUnit } from "../api/serverCommands.ts";
 import { CheckAccess, GetNodeIdentity, GetProject } from "../api/sharedQueries.ts";
 import { refusal, TestNode } from "../api/TestNode.ts";
-import { PanelTest, pass, slowly } from "../api/TestPanel.ts";
-import { PanelLive } from "../api/TestPanel.ts";
+import { followsEvents, PanelLive, PanelTest, pass, slowly } from "../api/TestPanel.ts";
 import { unitWith } from "../api/TestUnits.ts";
 import { backupsOpsAlertsHistoryLayer } from "../backups/backupsOpsAlertsHistoryLayer.ts";
 import { LocalChoices } from "../browser/localChoices.ts";
@@ -98,12 +96,7 @@ const Stage = Html.component({
   .make({
     init: () => ({ left: false }),
     update: { ClickedAway: () => ({ left: true }) },
-    subscriptions: () => [
-      Subscription.make(
-        "live",
-        Stream.unwrap(Effect.map(LiveEvents, ({ follow }) => follow)).pipe(Stream.drain),
-      ),
-    ],
+    subscriptions: () => [followsEvents],
     view: (h, { left }) =>
       Viewport(h, {
         props: { initial: "desktop" },

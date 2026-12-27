@@ -11,8 +11,7 @@ import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
 import { refusal, TestNode } from "../api/TestNode.ts";
-import { PanelTest, pass } from "../api/TestPanel.ts";
-import { PanelLive } from "../api/TestPanel.ts";
+import { followsEvents, PanelLive, PanelTest, pass } from "../api/TestPanel.ts";
 import { Toaster } from "../ui/toasts.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { accessLayer } from "./accessChecks.ts";
@@ -23,7 +22,6 @@ import {
   answerOperation,
   AT,
   doneOperation,
-  followsEvents,
   json,
   operationWith,
   stepWith,

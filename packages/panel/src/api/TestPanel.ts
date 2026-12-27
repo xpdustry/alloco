@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
+import { Subscription } from "effect/ui";
 import { TestHost } from "effect/ui/testing";
 
 import { InstallApp } from "../browser/installApp.ts";
@@ -13,6 +14,7 @@ import { Notices } from "../ui/notices.ts";
 import { PanelThemes } from "../ui/panelTheme.ts";
 import { unsavedLayer } from "../ui/unsavedLayer.ts";
 import { Screen } from "../ui/Viewport.ts";
+import { LiveEvents } from "./LiveEvents.ts";
 import { QueriesLive } from "./queries.ts";
 import { ServerClient } from "./ServerApi.ts";
 import { SessionLive } from "./SessionLive.ts";
@@ -59,7 +61,11 @@ export const PanelTest = Layer.mergeAll(
   Layer.provideMerge(TestHost.layer()),
 );
 
-/** What the app and its shell give every screen. */
+export const followsEvents = Subscription.make(
+  "live",
+  Stream.unwrap(Effect.map(LiveEvents, ({ follow }) => follow)).pipe(Stream.drain),
+);
+
 export const PanelLive = QueriesLive.pipe(Layer.provideMerge(SessionLive));
 
 export const pass = (steps: number, step: Duration.Input = "5 millis") =>

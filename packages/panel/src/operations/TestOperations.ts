@@ -3,10 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { Subscription } from "effect/ui";
 
-import { LiveEvents } from "../api/LiveEvents.ts";
 import { TestNode } from "../api/TestNode.ts";
 
 export const AT = DateTime.makeUnsafe("2026-12-01T12:00:00Z");
@@ -65,7 +62,6 @@ export const answerOperation = (operation: Runtime.Operation, seq = 1) =>
     ),
   );
 
-/** `TestNode` can only publish unit changes, so the event stream itself is answered. */
 export const answerEvents = Effect.fnUntraced(function* (
   wait: Effect.Effect<void>,
   event: Effect.Effect<string>,
@@ -81,8 +77,3 @@ export const answerEvents = Effect.fnUntraced(function* (
     }),
   );
 });
-
-export const followsEvents = Subscription.make(
-  "live",
-  Stream.unwrap(Effect.map(LiveEvents, ({ follow }) => follow)).pipe(Stream.drain),
-);
