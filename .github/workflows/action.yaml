@@ -127,7 +127,7 @@ jobs:
           unit=$(alloco unit list --project "$project" --json | jq -er '.units[] | select(.name == "xpdustry-website") | .id')
           mint() { alloco token mint --name "$1" --expires-at 1d "${@:2}" --json | jq -er .secret; }
           redeploy=$(mint redeploy --grant "power.update:$unit")
-          image_deploy=$(mint image-deploy --grant "power.control:$unit" --grant "settings.write:$unit" --grant "servers.custom:$project")
+          image_deploy=$(mint image-deploy --grant "power.update:$unit" --grant "settings.write:$unit" --grant "servers.custom:$project")
           build_deploy=$(mint build-deploy --grant "power.control:$unit" --grant "settings.write:$unit" --grant "settings.read:$project" --grant "servers.custom:$project")
           echo "::add-mask::$redeploy"
           echo "::add-mask::$image_deploy"

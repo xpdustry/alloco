@@ -24,7 +24,7 @@ inputs:
     required: false
     default: ""
   image:
-    description: Run this registry image, then restart. Without image or build, the server deploys the latest version of its source.
+    description: Deploy this registry image. The server must run a registry image already. Without image or build, the server deploys the latest version of its source.
     required: false
     default: ""
   build:
@@ -36,7 +36,7 @@ inputs:
     required: false
     default: ${{ github.sha }}
   timeout:
-    description: Longest each step (build, switch, restart) may take before the job fails. The work itself goes on.
+    description: Longest each step (build, switch, restart) may take before the job fails. The work itself goes on. A server that misses its own readiness timeout fails the job sooner.
     required: false
     default: 15m
 

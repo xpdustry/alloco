@@ -18,7 +18,7 @@ Prefer the least-privileged mode that fits how the repository ships:
 | Mode                                                | Action inputs                                                | What it runs                                                                                                                                                                     | Token grants needed                                                                                    |
 | --------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | Moving registry tag (e.g. `ghcr.io/org/app:master`) | `unit` only                                                  | `alloco unit deploy` (pulls tag again; restarts and waits for readiness if digest moved)                                                                                         | `power.update:<unit>`                                                                                  |
-| Immutable image tag (e.g. `ghcr.io/org/app:<sha>`)  | `unit`, `image`                                              | `alloco unit edit --image`, then `alloco unit restart`                                                                                                                           | `power.control:<unit>`, `settings.write:<unit>`, `servers.custom:<project>`                            |
+| Immutable image tag (e.g. `ghcr.io/org/app:<sha>`)  | `unit`, `image`                                              | `alloco unit deploy --image`                                                                                                                                                     | `power.update:<unit>`, `settings.write:<unit>`, `servers.custom:<project>`                             |
 | Git build on the node                               | `unit`, `build: true` (optional `ref`, default `github.sha`) | `alloco build create` at `ref` (reusing repo, context, Dockerfile, integration and on-node build args, secrets included), `alloco unit edit --build`, then `alloco unit restart` | `power.control:<unit>`, `settings.write:<unit>`, `settings.read:<project>`, `servers.custom:<project>` |
 | CLI only                                            | omit `unit`                                                  | Installs `alloco` on `PATH` and exports `ALLOCO_URL` for later steps (pass `ALLOCO_TOKEN` per step)                                                                              | Whatever those commands need                                                                           |
 
@@ -26,6 +26,7 @@ Rules:
 
 - Never set both `image` and `build: true`.
 - Never hardcode the unit ID in the committed workflow file; pass it via `${{ vars.ALLOCO_UNIT }}` (or `${{ secrets.ALLOCO_UNIT }}` if it should also be masked in public workflow logs).
+- `image` requires a server that runs a registry image already. It cannot switch one that runs a Git build.
 - `build: true` requires the server to have been deployed from Git once already (e.g. from the panel or via `alloco_build_create` + `alloco_unit_edit`), because the action clones the previous build's source and arguments on the node.
 - Direct reads/edits of stored secrets require `secrets.manage`, though `servers.custom` runs custom images or Git builds with the server's runtime environment—give the app its own project if isolating custom workloads matters.
 
@@ -74,7 +75,14 @@ deploy:
 - **Outputs:** `version` (installed CLI), `build-id` (when `build: true`), `image` (running digest or image when the token can read process settings), and `url` (the server's primary HTTP domain as `https://…`, when it has one).
 - **CLI-only mode:** Omit `unit` to only install the CLI and export `ALLOCO_URL` for later steps.
 
-## 5. Mint the token and configure GitHub
+## 5. Make failures visible and reversible
+
+- **Set a readiness check.** Read `unit.config.process.readiness`. With `running`, the default, the job only sees a server that crashes in its first 10 seconds. A server that hangs passes. Prefer `http`, `tcp` or `docker`, with a `timeoutSeconds` the app starts well within: the job fails once it passes.
+- **A stopped server stays stopped.** So does one that waits for others in its `startsAfter`. The job passes with a warning, because nothing checked the new image.
+- **A failed deploy is not rolled back.** If the image was pulled, it stays on the server. Go back with `alloco unit deploy <unit> --undo` or **Undo** in the panel, which returns to the last image that was ready, if there is one.
+- **An undo does not restore volumes.** If the new version migrated its database, the older one may not be able to read it. For such an app, back up first with a step that runs `alloco backup create <volume>`. That token also needs `files.write:<unit>` and `power.control:<unit>`.
+
+## 6. Mint the token and configure GitHub
 
 Minting agent tokens is person-only (MCP tokens cannot mint tokens). Give the user the exact command for the chosen mode, or point them to **Account & tokens → Agent tokens** in the panel:
 
@@ -86,7 +94,7 @@ alloco token mint --name github-<app> \
 
 # Immutable image tag
 alloco token mint --name github-<app> \
-  --grant power.control:<unit> \
+  --grant power.update:<unit> \
   --grant settings.write:<unit> \
   --grant servers.custom:<project> \
   --expires-at 365d

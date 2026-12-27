@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Deploys one server and waits until its new run is ready; any failure fails the step.
-#   image set   switch to that image, then restart
+# Deploys one server and waits until its new run is ready; any failure fails the step. A server that
+# is stopped or waits for others only takes the image at its next start: the step warns and passes.
+#   image set   deploy that image
 #   build true  build the server's Git build again at INPUT_REF, switch to it, then restart
 #   neither     check the server's image tag again; restart when its digest moved
 set -euo pipefail
@@ -21,12 +22,6 @@ esac
 
 summary() { [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || printf '%s\n' "$*" >>"$GITHUB_STEP_SUMMARY"; }
 output() { printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"; }
-
-restart() {
-  echo "::group::Restart $unit"
-  alloco unit restart "$unit" --timeout "$timeout"
-  echo "::endgroup::"
-}
 
 if [[ $build -eq 1 ]]; then
   server=$(alloco unit get "$unit" --json)
@@ -58,11 +53,12 @@ if [[ $build -eq 1 ]]; then
   alloco build log "$build_id" --follow --timeout "$timeout"
   echo "::endgroup::"
   alloco unit edit "$unit" --build "$build_id" --revision "$revision" --timeout "$timeout" >/dev/null
-  restart
+  echo "::group::Restart $unit"
+  alloco unit restart "$unit" --timeout "$timeout"
+  echo "::endgroup::"
   summary "Deployed build \`$build_id\` ($INPUT_REF) to \`$unit\`."
 elif [[ -n $image ]]; then
-  alloco unit edit "$unit" --image "$image" --timeout "$timeout" >/dev/null
-  restart
+  alloco unit deploy "$unit" --image "$image" --timeout "$timeout"
   summary "Deployed \`$image\` to \`$unit\`."
 else
   alloco unit deploy "$unit" --timeout "$timeout"
@@ -70,7 +66,13 @@ else
 fi
 
 # The server as it runs now; a token that may not read its process gets no image to show.
-now=$(alloco unit get "$unit" --json | jq -r '.unit.config.process.imageDigest // .unit.config.process.image // empty')
+server=$(alloco unit get "$unit" --json)
+if ! jq -e '.unit.runtime.ready' <<<"$server" >/dev/null; then
+  state=$(jq -r '.unit.observedState // "unknown"' <<<"$server")
+  printf '::warning title=alloco::%s\n' "$unit is $state, so nothing checked the new image. It takes it at its next start."
+  summary "\`$unit\` is $state: nothing checked the new image."
+fi
+now=$(jq -r '.unit.config.process.imageDigest // .unit.config.process.image // empty' <<<"$server")
 [[ -z $now ]] || output image "$now"
 
 # Primary non-wildcard HTTP domain (preferring primary, then non-redirect), for GitHub environments.
