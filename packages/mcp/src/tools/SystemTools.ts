@@ -73,7 +73,7 @@ export const definitions = [
     success: changed(Gateway.DomainSettings),
   }),
   tool("alloco_alerts_list", READS, {
-    description: `List visible alerts, newest first. These include dependency timeouts (\`dependency_ready_timeout\`), halted crash loops (\`crash_loop_halted\`) failed backups or certificates, and volumes close to their limit (\`volume_near_full\`). An API token warns its owner before it expires (\`token_expiring\`) and once it has (\`token_expired\`), filed on \`person:<id>\`: a token sees only those about itself. ${AT_MOST_ONE_PLACE}. \`state\` defaults to \`open\`. Check \`occurrences\` for repeats and \`acknowledgedAt\` to see if someone acknowledged the alert. Use alloco_alert_update to acknowledge or resolve it. Pass \`nextBefore\` as \`before\` for older alerts (default ${ALERT_PAGE.default}, max ${ALERT_PAGE.max}).`,
+    description: `List visible alerts, newest first. These include dependency timeouts (\`dependency_ready_timeout\`), servers that are not ready after their timeout (\`ready_timeout\`), halted crash loops (\`crash_loop_halted\`) failed backups or certificates, and volumes close to their limit (\`volume_near_full\`). An API token warns its owner before it expires (\`token_expiring\`) and once it has (\`token_expired\`), filed on \`person:<id>\`: a token sees only those about itself. ${AT_MOST_ONE_PLACE}. \`state\` defaults to \`open\`. Check \`occurrences\` for repeats and \`acknowledgedAt\` to see if someone acknowledged the alert. Use alloco_alert_update to acknowledge or resolve it. Pass \`nextBefore\` as \`before\` for older alerts (default ${ALERT_PAGE.default}, max ${ALERT_PAGE.max}).`,
     parameters: Schema.Struct({
       ...PlaceParams,
       state: Schema.optionalKey(

@@ -166,7 +166,7 @@ export const UnitReadiness = Schema.Union([
 ])
   .annotate({
     identifier: "UnitReadiness",
-    description: `Readiness check evaluated on startup for dependency ordering (\`startsAfter\`). \`running\` passes as soon as the container runs. \`tcp\` connects to \`port\`. \`http\` sends GET \`path\` on \`port\` and checks \`expectedStatus\` (any 2xx or 3xx if omitted). \`docker\` waits for a healthy container \`HEALTHCHECK\`. \`console\` waits for an output line containing \`doneLine\`. TCP and HTTP probes run every \`intervalSeconds\` (default ${READINESS_DEFAULTS.intervalSeconds}) with a \`probeTimeoutSeconds\` deadline (default ${READINESS_DEFAULTS.probeTimeoutSeconds}). If \`timeoutSeconds\` (default from node start settings) elapses, dependent servers start anyway and alloco raises an alert. Once a run becomes ready, it stays ready until it exits.`,
+    description: `Readiness check evaluated on startup for dependency ordering (\`startsAfter\`). \`running\` passes as soon as the container runs. \`tcp\` connects to \`port\`. \`http\` sends GET \`path\` on \`port\` and checks \`expectedStatus\` (any 2xx or 3xx if omitted). \`docker\` waits for a healthy container \`HEALTHCHECK\`. \`console\` waits for an output line containing \`doneLine\`. TCP and HTTP probes run every \`intervalSeconds\` (default ${READINESS_DEFAULTS.intervalSeconds}) with a \`probeTimeoutSeconds\` deadline (default ${READINESS_DEFAULTS.probeTimeoutSeconds}). If \`timeoutSeconds\` (default from node start settings) elapses, alloco raises an alert, dependent servers start anyway and a deploy that waits for it fails. Once a run becomes ready, it stays ready until it exits.`,
   })
   .pipe(listingChoices);
 export type UnitReadiness = typeof UnitReadiness.Type;
@@ -284,11 +284,13 @@ export const UnitRuntime = Schema.Struct({
   observedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   ready: Schema.Boolean,
   readyAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  readyLate: Schema.Boolean,
   readinessProbe: Schema.NullOr(UnitReadinessProbe),
+  deployId: Schema.NullOr(Ids.OperationId),
 }).annotate({
   identifier: "UnitRuntime",
   description:
-    "Latest runtime state observed by the supervisor. `cause` explains a halt, stop, or wait. `runId` and `startedAt` identify the current or last container run, and `observedAt` is when `observedState` changed. `ready` becomes `true` at `readyAt` once the run passes `config.process.readiness` and stays `true` until the run ends. `readinessProbe` holds the last probe result before `readyAt`, or `null` if no check is required or none has run yet.",
+    "Latest runtime state observed by the supervisor. `cause` explains a halt, stop, or wait. `runId` and `startedAt` identify the current or last container run, and `observedAt` is when `observedState` changed. `ready` becomes `true` at `readyAt` once the run passes `config.process.readiness` and stays `true` until the run ends. `readyLate` is `true` while the run has passed its readiness timeout without being ready: it keeps running and may still become ready. `deployId` is the deploy that put the server on its image, or `null` if the image was set another way. `readinessProbe` holds the last probe result before `readyAt`, or `null` if no check is required or none has run yet.",
 });
 export type UnitRuntime = typeof UnitRuntime.Type;
 

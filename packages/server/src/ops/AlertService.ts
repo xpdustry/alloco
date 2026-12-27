@@ -134,7 +134,8 @@ export const resolve = Effect.fn("Alerts.resolve")(function* (
  * Resolves each open `dependency_ready_timeout` alert whose late units no longer hold its unit
  * back: the unit is gone or not wanted running, or each of them is ready or no longer one it
  * waits for (not a dependency, deleted, or another organisation's no longer shared with it, as
- * the reconciler counts them).
+ * the reconciler counts them). Resolves each open `ready_timeout` alert too, once its unit is ready,
+ * halted, not wanted running or gone.
  */
 export const settleWaits = Effect.fn("Alerts.settleWaits")(function* (at: number) {
   const sql = yield* WriteSql;
@@ -165,9 +166,25 @@ export const settleWaits = Effect.fn("Alerts.settleWaits")(function* (at: number
     )
     RETURNING id, scope, acknowledged_at
   `.pipe(Rows.all(ChangedRow));
-  return ended.map((row) =>
-    changed({ ...row, kind: "dependency_ready_timeout", state: "resolved", at }),
-  );
+  const ready = yield* sql`
+    UPDATE alert SET resolved_at = ${at}
+    WHERE kind = 'ready_timeout' AND resolved_at IS NULL AND NOT EXISTS (
+      SELECT 1 FROM unit u
+      WHERE alert.subject = 'unit:' || u.id AND u.deleted_at IS NULL
+        AND u.wanted_state = 'running' AND coalesce(u.observed_state, 'new') <> 'halted'
+        AND NOT EXISTS (
+          SELECT 1 FROM run r
+          WHERE r.unit_id = u.id AND r.exited_at IS NULL AND r.ready_at IS NOT NULL
+        )
+    )
+    RETURNING id, scope, acknowledged_at
+  `.pipe(Rows.all(ChangedRow));
+  return [
+    ...ended.map((row) =>
+      changed({ ...row, kind: "dependency_ready_timeout", state: "resolved", at }),
+    ),
+    ...ready.map((row) => changed({ ...row, kind: "ready_timeout", state: "resolved", at })),
+  ];
 });
 
 /** Whether an alert of one of `kinds` is open for `subject`. */

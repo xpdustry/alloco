@@ -73,11 +73,13 @@ const stillWanted = Effect.fn("DeployStep.stillWanted")(function* (
     return yield* calledOff(build.error ?? "The deploy was cancelled.");
   }
   const { current } = yield* UnitSources.read(unitId);
+  const landed = current?.deployId ?? null;
+  // Checked first: a newer deploy of the image the server already had leaves the source as it was.
+  if (landed !== null && (yield* isNewer(landed, operationId))) {
+    return yield* calledOff("A newer deploy is already on the server.");
+  }
   if (UnitSources.standingOf(current) === from) return;
-  if (current !== null && current.deployId !== null && !undo) {
-    if (yield* isNewer(current.deployId, operationId)) {
-      return yield* calledOff("A newer deploy is already on the server.");
-    }
+  if (current !== null && landed !== null && !undo) {
     const follows =
       build === null
         ? given.includes("image") || current.image === image
@@ -118,6 +120,7 @@ export const make = Effect.gen(function* () {
     const imageDigest = yield* digestIn(located.unit.projectId, image, digest);
     const { current: held } = yield* UnitSources.read(unitId);
     if (held?.image === image && held.imageDigest === imageDigest) {
+      yield* UnitSources.confirm(unitId, operationId);
       return { result: undefined, checkpoint: { saved: true, upToDate: true } satisfies State };
     }
     const spec: ContainerSpec.UnitSpec = { ...before, image, user: user ?? before.user };

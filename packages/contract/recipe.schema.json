@@ -220,7 +220,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "Readiness check evaluated on startup for dependency ordering (`startsAfter`). `running` passes as soon as the container runs. `tcp` connects to `port`. `http` sends GET `path` on `port` and checks `expectedStatus` (any 2xx or 3xx if omitted). `docker` waits for a healthy container `HEALTHCHECK`. `console` waits for an output line containing `doneLine`. TCP and HTTP probes run every `intervalSeconds` (default 2) with a `probeTimeoutSeconds` deadline (default 2). If `timeoutSeconds` (default from node start settings) elapses, dependent servers start anyway and alloco raises an alert. Once a run becomes ready, it stays ready until it exits."
+      "description": "Readiness check evaluated on startup for dependency ordering (`startsAfter`). `running` passes as soon as the container runs. `tcp` connects to `port`. `http` sends GET `path` on `port` and checks `expectedStatus` (any 2xx or 3xx if omitted). `docker` waits for a healthy container `HEALTHCHECK`. `console` waits for an output line containing `doneLine`. TCP and HTTP probes run every `intervalSeconds` (default 2) with a `probeTimeoutSeconds` deadline (default 2). If `timeoutSeconds` (default from node start settings) elapses, alloco raises an alert, dependent servers start anyway and a deploy that waits for it fails. Once a run becomes ready, it stays ready until it exits."
     },
     "RelativePath": {
       "type": "string",

@@ -101,7 +101,40 @@ const followedRef = (build: BuildRows.Row, held: Row | null) =>
     ? (held.follows ?? build.ref)
     : build.ref;
 
-/** Records the image a server moves to and keeps the one it leaves for an undo. */
+/** Files the server's image under the deploy that found it there already. */
+export const confirm = Effect.fn("UnitSources.confirm")(function* (
+  unitId: Ids.UnitId,
+  deploy: Ids.OperationId,
+) {
+  const sql = yield* WriteSql;
+  yield* sql`
+    UPDATE unit_source SET deploy_id = ${deploy} WHERE unit_id = ${unitId} AND place = 'current'
+  `;
+});
+
+/** A run without a readiness check is ready as it starts, so one that crashes sooner was not. */
+const LASTING_MS = 10_000;
+
+/** Whether a run was ready since the server is on `held`. A start always takes the saved image. */
+const wasReady = (unitId: Ids.UnitId, held: Row) =>
+  ReadSql.use((sql) =>
+    Effect.map(
+      sql`
+        SELECT 1 FROM run WHERE unit_id = ${unitId} AND ready_at IS NOT NULL
+          AND started_at >= ${DateTime.toEpochMillis(held.deployedAt)}
+          AND NOT (
+            ready_probe_json IS NULL AND coalesce(cause, '') IN ('crash', 'after OOM')
+            AND exited_at - started_at < ${LASTING_MS}
+          ) LIMIT 1
+      `.values,
+      (rows) => rows.length > 0,
+    ),
+  );
+
+/**
+ * Records the image a server moves to. An undo goes back to the one it leaves, or to the one
+ * before if the one it leaves was never ready.
+ */
 export const record = Effect.fn("UnitSources.record")(function* (moved: {
   readonly unitId: Ids.UnitId;
   readonly recipeRevisionId: Ids.RecipeRevisionId | null;
@@ -114,16 +147,25 @@ export const record = Effect.fn("UnitSources.record")(function* (moved: {
 }) {
   const sql = yield* WriteSql;
   const { unitId, image, imageDigest, now } = moved;
-  const { current: held } = yield* read(unitId);
+  const { current: held, previous } = yield* read(unitId);
   if (held?.image === image && held.imageDigest === imageDigest) return;
   if (moved.recipeRevisionId !== null) {
     yield* sql`DELETE FROM unit_source WHERE unit_id = ${unitId}`;
   } else if (held !== null && held.imageDigest !== imageDigest) {
-    yield* sql`DELETE FROM unit_source WHERE unit_id = ${unitId} AND place = 'previous'`;
-    yield* sql`UPDATE unit_source SET place = 'previous' WHERE unit_id = ${unitId}`;
+    if (previous === null || (yield* wasReady(unitId, held))) {
+      yield* sql`DELETE FROM unit_source WHERE unit_id = ${unitId} AND place = 'previous'`;
+      yield* sql`UPDATE unit_source SET place = 'previous' WHERE unit_id = ${unitId}`;
+    } else {
+      yield* sql`
+        DELETE FROM unit_source WHERE unit_id = ${unitId}
+          AND (place = 'current' OR image_digest = ${imageDigest})
+      `;
+    }
   } else {
     yield* sql`DELETE FROM unit_source WHERE unit_id = ${unitId} AND place = 'current'`;
   }
+  // Another name for the same image: the runs it had still count.
+  const since = held?.imageDigest === imageDigest ? DateTime.toEpochMillis(held.deployedAt) : now;
   const id = BuildRows.builtFrom(image);
   const [build] = Option.isNone(id) ? [] : yield* BuildRows.selectRows({ build: id.value });
   const ref =
@@ -132,7 +174,7 @@ export const record = Effect.fn("UnitSources.record")(function* (moved: {
     INSERT INTO unit_source
       (unit_id, place, image_ref, image_digest, build_id, ref, deploy_id, deployed_at)
     VALUES (${unitId}, 'current', ${image}, ${imageDigest}, ${build?.id ?? null}, ${ref},
-      ${moved.deploy}, ${now})
+      ${moved.deploy}, ${since})
   `;
 });
 

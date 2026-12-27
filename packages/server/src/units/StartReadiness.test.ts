@@ -192,7 +192,19 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
               "web started without 1 unit it starts after: it was not ready in time.",
             ],
           ]);
-          yield* expectValue(alertEvents, [[`unit:${web.id}`, "dependency_ready_timeout", "open"]]);
+          yield* expectValue(alertEvents, [
+            [`unit:${web.id}`, "dependency_ready_timeout", "open"],
+            [`unit:${db.id}`, "ready_timeout", "open"],
+          ]);
+          yield* expectValue(alertsOn(db.id), [
+            [
+              "ready_timeout",
+              "warning",
+              1,
+              0,
+              "db runs, but is not ready after its readiness timeout.",
+            ],
+          ]);
           // The late dependency is still up, still asked, and is told so in its History.
           yield* expectRuntime(db.id, { state: "running", readyAt: null });
           yield* check(historyOf(db.id), (actual) => assert.include(actual, "unit.ready.timedOut"));
@@ -232,9 +244,10 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
           yield* check(alertEvents, (actual) =>
             assert.deepStrictEqual(
               Arr.map(actual, ([, , state]) => state),
-              ["resolved", "open", "resolved"],
+              ["resolved", "open", "resolved", "resolved"],
             ),
           );
+          yield* check(alertsOn(db.id), (actual) => assert.strictEqual(actual[0]?.[3], 1));
         },
         { probe },
       );

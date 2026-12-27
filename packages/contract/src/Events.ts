@@ -150,6 +150,7 @@ export const BackupChangedEvent = committed("backup.changed", {
 
 export const AlertKind = Schema.Literals([
   "dependency_ready_timeout",
+  "ready_timeout",
   "crash_loop_halted",
   "backup_failed",
   "certificate_failed",
@@ -159,7 +160,7 @@ export const AlertKind = Schema.Literals([
 ]).annotate({
   identifier: "AlertKind",
   description:
-    "`dependency_ready_timeout`: a server started after a dependency failed to become ready in time. `crash_loop_halted`: alloco stopped restarting a crashing server. `backup_failed`: a volume backup failed. `certificate_failed`: TLS certificate issuance or renewal failed. `volume_near_full`: a volume is close to its disk or inode limit. `token_expiring`: an API token expires within 7 days. `token_expired`: an API token has expired.",
+    "`dependency_ready_timeout`: a server started after a dependency failed to become ready in time. `ready_timeout`: a server is not ready after its readiness timeout. `crash_loop_halted`: alloco stopped restarting a crashing server. `backup_failed`: a volume backup failed. `certificate_failed`: TLS certificate issuance or renewal failed. `volume_near_full`: a volume is close to its disk or inode limit. `token_expiring`: an API token expires within 7 days. `token_expired`: an API token has expired.",
 });
 export type AlertKind = typeof AlertKind.Type;
 

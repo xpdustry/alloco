@@ -1,6 +1,7 @@
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 
 import * as Baseline from "./migrations/0042_baseline.ts";
+import * as Migration0043 from "./migrations/0043_run_ready_late.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -15,6 +16,7 @@ export const connectionPragmas = [
 
 const MIGRATIONS = {
   "0042_baseline": Baseline.migration,
+  "0043_run_ready_late": Migration0043.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

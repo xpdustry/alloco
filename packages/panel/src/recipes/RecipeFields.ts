@@ -751,7 +751,7 @@ const ReadyFields = (h: H, editor: EditorView) => {
           path: readinessTimeoutPath(root),
           label: "Give up after, in seconds",
           number: true,
-          hint: "After this timeout, dependent servers start anyway and Alloco raises an alert.",
+          hint: "After this timeout, Alloco raises an alert and dependent servers start anyway.",
           placeholder: "300",
           className: "sm:max-w-1/2",
           shown: readinessTimeoutOf(root),

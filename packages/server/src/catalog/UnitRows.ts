@@ -51,6 +51,8 @@ const UnitRow = Schema.Struct({
   observed_run_id: Schema.NullOr(Ids.RunId),
   run_started_at: Schema.NullOr(Schema.Int),
   run_ready_at: Schema.NullOr(Schema.Int),
+  run_ready_late_at: Schema.NullOr(Schema.Int),
+  deploy_id: Schema.NullOr(Ids.OperationId),
   run_ready_probe: Schema.NullOr(Schema.fromJsonString(ReadyProbe)),
   observed_at: Schema.NullOr(Schema.Int),
   observed_unconfirmed: Schema.Int,
@@ -118,12 +120,13 @@ const setupOf = (row: typeof UnitRow.Type): Catalog.UnitSetup | null =>
 /** A run is ready while alloco knows it runs; an unconfirmed one says nothing either way. */
 const readinessOf = (
   row: typeof UnitRow.Type,
-): Pick<Catalog.UnitRuntime, "ready" | "readyAt" | "readinessProbe"> => {
+): Pick<Catalog.UnitRuntime, "ready" | "readyAt" | "readyLate" | "readinessProbe"> => {
   const runs = row.observed_unconfirmed === 0 && row.observed_state === "running";
   const probe = row.run_ready_probe;
   return {
     ready: runs && row.run_ready_at !== null,
     readyAt: runs && row.run_ready_at !== null ? DateTime.makeUnsafe(row.run_ready_at) : null,
+    readyLate: runs && row.run_ready_at === null && row.run_ready_late_at !== null,
     readinessProbe:
       !runs || probe === null
         ? null
@@ -285,6 +288,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
     SELECT u.id, u.project_id, p.organisation_id, u.name, u.kind, u.recipe_id, u.bridge_ip,
       u.limits_json, u.wanted_state, u.observed_state, u.observed_cause, u.observed_run_id,
       r.started_at AS run_started_at, r.ready_at AS run_ready_at,
+      r.ready_late_at AS run_ready_late_at, src.deploy_id,
       r.ready_probe_json AS run_ready_probe, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
       u.applied_config,
       CASE WHEN ${sql.in("u.observed_state", [...CONTAINED])}
@@ -296,6 +300,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
     LEFT JOIN effective_spec s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id)
     LEFT JOIN effective_spec applied ON applied.id = u.applied_spec_id
     LEFT JOIN run r ON r.id = u.observed_run_id
+    LEFT JOIN unit_source src ON src.unit_id = u.id AND src.place = 'current'
     LEFT JOIN operation c ON c.scope = 'unit:' || u.id AND c.kind = 'unit.create'
       AND c.state <> 'done' AND u.observed_run_id IS NULL
       AND NOT EXISTS (
@@ -330,6 +335,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
         startedAt: row.run_started_at === null ? null : DateTime.makeUnsafe(row.run_started_at),
         observedAt: row.observed_at === null ? null : DateTime.makeUnsafe(row.observed_at),
         ...readinessOf(row),
+        deployId: row.deploy_id,
       },
       config: {
         process: processOf(row, checks.get(row.id) ?? RUNNING),

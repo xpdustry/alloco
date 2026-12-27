@@ -417,6 +417,107 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
     ),
   );
 
+  it.effect("an undo skips the images that never became ready", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const control = yield* FakeEngine.FakeEngineControl;
+        const images = [OTHER, NEXT, "registry.example/web:3"] as const;
+        for (const image of images) yield* control.addImage(image);
+        const to = Effect.fn("to")(function* (image: string) {
+          const result = yield* land(node, unit.id, { source: { kind: "image", image } });
+          yield* TestLifecycle.started(unit.id);
+          return result;
+        });
+        const unit = yield* created(node, {
+          name: "web",
+          kind: "app",
+          process: { image: OTHER, user: USER, cmd: ["serve"] },
+          start: true,
+        });
+        // These images have no HEALTHCHECK, so no run is ready from here on.
+        yield* edited(node, unit.id, {
+          process: { readiness: { type: "docker", timeoutSeconds: 10 } },
+        });
+        yield* to(NEXT);
+        const last = yield* to(images[2]);
+        assert.strictEqual((yield* sourceOf(node, unit.id)).previous?.image, OTHER);
+
+        const early = yield* unitOf(node, unit.id);
+        assert.deepInclude(early.runtime, {
+          ready: false,
+          readyLate: false,
+          deployId: last.operationId,
+        });
+        yield* TestClock.adjust("11 seconds");
+        const late = yield* unitOf(node, unit.id);
+        assert.deepInclude(late.runtime, { ready: false, readyLate: true });
+
+        yield* to(OTHER);
+        const back = yield* sourceOf(node, unit.id);
+        assert.strictEqual(back.current?.image, OTHER);
+        assert.isNull(back.previous, "the image to go back to is the current one again");
+        const same = yield* to(OTHER);
+        assert.strictEqual((yield* unitOf(node, unit.id)).runtime.deployId, same.operationId);
+        yield* edited(node, unit.id, { process: { image: NEXT } });
+        assert.isNull((yield* unitOf(node, unit.id)).runtime.deployId);
+      }),
+    ),
+  );
+
+  it.effect("an undo skips an image that crashed at boot, also without a readiness check", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const control = yield* FakeEngine.FakeEngineControl;
+        yield* control.addImage(OTHER);
+        yield* control.addImage(NEXT);
+        const unit = yield* created(node, {
+          name: "web",
+          kind: "app",
+          process: { image: OTHER, user: USER, cmd: ["serve"] },
+          start: true,
+        });
+        yield* land(node, unit.id, { source: { kind: "image", image: NEXT } });
+        const crashing = yield* TestLifecycle.started(unit.id);
+        yield* control.exit(crashing, { exitCode: 1 });
+        yield* TestLifecycle.unitIs(unit.id, ({ state }) => state !== "running");
+        yield* control.addImage("registry.example/web:3");
+        yield* land(node, unit.id, { source: { kind: "image", image: "registry.example/web:3" } });
+        assert.strictEqual((yield* sourceOf(node, unit.id)).previous?.image, OTHER);
+      }),
+    ),
+  );
+
+  it.effect("an older deploy gives way to a newer one of the image the server already had", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const control = yield* FakeEngine.FakeEngineControl;
+        yield* control.addImage(OTHER);
+        yield* control.addImage(NEXT);
+        const unit = yield* created(node, {
+          name: "web",
+          kind: "app",
+          process: { image: OTHER, user: USER, cmd: ["serve"] },
+          start: true,
+        });
+        const holder = yield* heldByAnother(unit.id);
+        const older = yield* deploy(node, unit.id, { source: { kind: "image", image: NEXT } });
+        yield* deployIs(node, unit.id, "deploying");
+        const newer = yield* deploy(node, unit.id, { source: { kind: "image", image: OTHER } });
+        yield* TestStore.write(
+          WriteSql.use((sql) => sql`UPDATE unit_source SET deploy_id = ${newer.operationId}`),
+        );
+        yield* holder.letGo;
+        yield* TestClock.adjust("1 second");
+        assert.strictEqual((yield* ended(older.operationId)).state, "cancelled");
+        yield* landed(newer);
+        assert.strictEqual((yield* sourceOf(node, unit.id)).current?.image, OTHER);
+      }),
+    ),
+  );
+
   it.effect("a cancelled deploy stops its build and leaves the server alone", () =>
     Effect.gen(function* () {
       const { onHelper, started } = yield* holding;
@@ -620,6 +721,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
         assert.strictEqual((yield* sourceOf(node, unit.id)).current?.buildId, first?.buildId);
 
         yield* edited(node, unit.id, { process: { image: OTHER } });
+        yield* powered(node, unit.id, "restart");
         const pulled = (yield* sourceOf(node, unit.id)).current?.imageDigest ?? "";
         yield* edited(node, unit.id, { process: { buildId: first?.buildId } });
         const collector = yield* ImageCollector.ImageCollector;
@@ -632,6 +734,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
         yield* land(node, unit.id, { undo: true });
         assert.strictEqual((yield* sourceOf(node, unit.id)).current?.imageDigest, pulled);
         yield* edited(node, unit.id, { process: { image: NEXT } });
+        yield* powered(node, unit.id, "restart");
         yield* edited(node, unit.id, { process: { buildId: first?.buildId } });
         yield* powered(node, unit.id, "restart");
         const seen4 = yield* letGo;
@@ -792,6 +895,7 @@ layer(TestStore.platform, { buildPerTest: true })("labs/node/Deploys", (it) => {
         assert.strictEqual((yield* sourceOf(node, unit.id)).previous?.imageDigest, digest);
 
         yield* edited(node, unit.id, { process: { image: OTHER } });
+        yield* powered(node, unit.id, "restart");
         const pulled = (yield* sourceOf(node, unit.id)).current?.imageDigest ?? "";
         yield* edited(node, unit.id, { process: { buildId: yield* buildOnce(node) } });
         yield* control.missingImage(pulled);

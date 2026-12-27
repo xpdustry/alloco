@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Calls from "./ApiCalls.ts";
 import { EXIT } from "./CliErrors.ts";
 import { InteractiveErr } from "./CliRender.ts";
+import { Lasting } from "./PowerCommands.ts";
 import { alloco, CURSOR, node, OPERATION, operationAt, parsed, UNIT, unitJson } from "./TestApi.ts";
 
 interface Seen {
@@ -18,6 +19,9 @@ interface Seen {
   readonly ready?: boolean;
   readonly cause?: string;
   readonly runId?: string | null;
+  readonly readyLate?: boolean;
+  readonly deployId?: string | null;
+  readonly probe?: string;
 }
 
 const READ = `GET /v1/units/${UNIT}`;
@@ -33,6 +37,9 @@ const unitAt = ({
   ready = false,
   cause,
   runId = OLD_RUN,
+  readyLate = false,
+  deployId = OPERATION,
+  probe,
 }: Seen) => {
   const unit = unitJson(5);
   return {
@@ -45,9 +52,18 @@ const unitAt = ({
       runId,
       ready,
       readyAt: ready ? "2026-12-06T12:00:05.000Z" : null,
+      readyLate,
+      deployId,
+      readinessProbe:
+        probe === undefined ? null : { at: "2026-12-06T12:00:05.000Z", ok: ready, detail: probe },
     },
   };
 };
+
+const UNDO = [
+  `  go back with: alloco unit deploy ${UNIT} --undo`,
+  "  An undo changes the image, not the volumes: check that the older image can read them.",
+];
 
 const STARTING = unitAt({ observedState: "starting" });
 const UNREADY = unitAt({ observedState: "running" });
@@ -57,6 +73,7 @@ const STOPPED = unitAt({ observedState: "stopped", wantedState: "stopped" });
 
 interface Taken {
   readonly interval?: Duration.Input;
+  readonly lasting?: Duration.Input;
   /** What the node answers the action with besides the unit, the action and its state. */
   readonly answer?: object;
   /** How long the node takes to answer the action. */
@@ -68,7 +85,7 @@ const run = Effect.fn("run")(function* (
   argv: ReadonlyArray<string>,
   action: string,
   reads: ReadonlyArray<object>,
-  { interval = "1 millis", answer = {}, delay }: Taken = {},
+  { interval = "1 millis", lasting = "0 millis", answer = {}, delay }: Taken = {},
 ) {
   let read = 0;
   const fake = node(({ method, path }) => {
@@ -86,6 +103,7 @@ const run = Effect.fn("run")(function* (
   // As on a terminal, where the wait says what it waits for.
   const ran = yield* alloco(argv, fake).pipe(
     Effect.provideService(Calls.PollInterval, interval),
+    Effect.provideService(Lasting, lasting),
     Effect.provideService(InteractiveErr, true),
   );
   return { ...ran, requests: Arr.map(fake.sent, ({ method, path }) => `${method} ${path}`) };
@@ -238,7 +256,7 @@ describe("cli/api unit power waits", () => {
       assert.strictEqual(restarted.code, EXIT.operationFailed);
       assert.deepStrictEqual(restarted.err, [
         `Waiting for ${UNIT} to be ready again; Ctrl-C stops waiting, not the restart.`,
-        `error: ${UNIT} did not restart: run ${LATER_RUN} took over from ${NEW_RUN} before it was ready`,
+        `error: ${UNIT} did not restart: run ${LATER_RUN} took over from ${NEW_RUN}, which ended too early`,
         `  read it with: alloco unit get ${UNIT}`,
       ]);
       const started = yield* run(
@@ -330,7 +348,7 @@ describe("cli/api unit power waits", () => {
 const deploy = Effect.fn("deploy")(function* (
   argv: ReadonlyArray<string>,
   reads: ReadonlyArray<object>,
-  { delay }: { readonly delay?: Duration.Input } = {},
+  { delay, lasting = "0 millis" }: Pick<Taken, "delay" | "lasting"> = {},
 ) {
   let read = 0;
   const fake = node(({ method, path }) => {
@@ -346,7 +364,10 @@ const deploy = Effect.fn("deploy")(function* (
     read += 1;
     return { status: 200, json: { cursor: CURSOR, unit: reads[Math.min(read, reads.length) - 1] } };
   });
-  const ran = yield* alloco(argv, fake).pipe(Effect.provideService(Calls.PollInterval, "1 millis"));
+  const ran = yield* alloco(argv, fake).pipe(
+    Effect.provideService(Calls.PollInterval, "1 millis"),
+    Effect.provideService(Lasting, lasting),
+  );
   return { ...ran, requests: Arr.map(fake.sent, ({ method, path }) => `${method} ${path}`) };
 });
 
@@ -406,7 +427,64 @@ describe("cli/api unit deploy waits", () => {
       assert.deepStrictEqual(ran.err, [
         `error: ${UNIT} did not restart: it is halted (wants running)`,
         `  detail: ${cause}`,
+        ...UNDO,
       ]);
+    }),
+  );
+
+  it.live("exits 7 once the deployed run is past its readiness timeout", () =>
+    Effect.gen(function* () {
+      const late = unitAt({
+        observedState: "running",
+        runId: NEW_RUN,
+        readyLate: true,
+        probe: "Port 8080 refused the connection.",
+      });
+      const lines = [
+        `error: ${UNIT} runs, but is not ready after its readiness timeout`,
+        "  detail: Port 8080 refused the connection.",
+        `  read its log with: alloco unit logs ${UNIT}`,
+      ];
+      const ran = yield* deploy(["unit", "deploy", UNIT], [READY, late]);
+      assert.strictEqual(ran.code, EXIT.operationFailed);
+      assert.deepStrictEqual(ran.err, [...lines, ...UNDO]);
+      const again = yield* deploy(["unit", "deploy", UNIT], [late]);
+      assert.strictEqual(again.code, EXIT.operationFailed, "the image it has is not ready either");
+      const undone = yield* deploy(["unit", "deploy", UNIT, "--undo"], [READY, late]);
+      assert.deepStrictEqual(undone.err, lines, "an undo has nothing left to undo");
+    }),
+  );
+
+  it.live("exits 7 when another deploy or an edit took its place", () =>
+    Effect.gen(function* () {
+      for (const deployId of ["op_01m83gp9e8ef7bz15dxksj99sv", null]) {
+        const other = unitAt({ observedState: "running", runId: NEW_RUN, ready: true, deployId });
+        const ran = yield* deploy(["unit", "deploy", UNIT], [READY, other]);
+        assert.strictEqual(ran.code, EXIT.operationFailed);
+        assert.include(ran.err.join("\n"), "changed again before this deploy was ready");
+      }
+    }),
+  );
+
+  it.live("does not take a run without a check for ready until it has lasted", () =>
+    Effect.gen(function* () {
+      const up = unitAt({ observedState: "running", runId: NEW_RUN, ready: true });
+      const crashed = yield* deploy(
+        ["unit", "deploy", UNIT],
+        [READY, up, up, unitAt({ observedState: "halted", runId: null })],
+        { lasting: "1 minute" },
+      );
+      assert.strictEqual(crashed.code, EXIT.operationFailed);
+      const checked = unitAt({
+        observedState: "running",
+        runId: NEW_RUN,
+        ready: true,
+        probe: "ok",
+      });
+      const passed = yield* deploy(["unit", "deploy", UNIT], [READY, checked], {
+        lasting: "1 minute",
+      });
+      assert.strictEqual(passed.code, EXIT.ok, "a check that passed is enough");
     }),
   );
 
