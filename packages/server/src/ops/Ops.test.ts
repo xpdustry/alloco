@@ -837,6 +837,46 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     ),
   );
 
+  it.effect("resumes an abandon committed just before shutdown", () =>
+    onNode((node) =>
+      Effect.gen(function* () {
+        const steps = registry({
+          replace: { destructive: true, run: () => StepFailed.make({ reason: "interrupted" }) },
+          start: done,
+        });
+        const { id, paper, admin } = yield* node.boot(steps)(
+          Effect.gen(function* () {
+            const { admin, paper } = yield* scene();
+            const runner = yield* OperationRunner;
+            const id = yield* submit(admin, paper, ["replace", "start"], {
+              kind: "volume.restore",
+            });
+            yield* expect(Effect.map(runner.awaitOperation(id), stateOf), "needs_attention");
+            const failpoints = yield* FailpointsControl;
+            yield* failpoints.arm("afterCommit");
+            const interrupted = yield* Effect.flip(runner.recover(admin, id, "abandon"));
+            assert.strictEqual(interrupted._tag, "FailpointTriggered");
+            return { id, paper, admin };
+          }),
+        );
+        yield* node.boot(steps)(
+          Effect.gen(function* () {
+            const runner = yield* OperationRunner;
+            yield* expect(abandonDecided(id), [[1]]);
+            yield* expect(held, [Locks.unitLock(paper)]);
+            const refused = yield* Effect.flip(runner.recover(admin, id, "retry"));
+            assert.strictEqual(refused._tag, "OperationNotRecoverable");
+            yield* expect(runner.resumeAll, [id]);
+            const finished = yield* runner.awaitOperation(id);
+            assert.strictEqual(finished.state, "cancelled");
+            assert.deepStrictEqual(stepStates(finished), ["cancelled", "cancelled"]);
+            yield* expect(held, []);
+          }),
+        );
+      }),
+    ),
+  );
+
   it.effect("abandons again after an abandon cleanup fails, never running the later step", () =>
     onNode((node0) =>
       Effect.gen(function* () {
@@ -2290,6 +2330,30 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           assert.strictEqual(interrupted.state, "needs_attention");
           const abandoned = yield* operationRunner.recover(admin, id, "abandon");
           assert.strictEqual(abandoned.state, "cancelled");
+          yield* expect(held, []);
+        }),
+    ),
+  );
+
+  it.effect("can retry a backup if the driver failed to read the abandon request", () =>
+    onFlakyReads(
+      registry({
+        copy: {
+          run: ({ attempt }) =>
+            attempt === 1 ? WorkerUnstoppable.make({ containerId: "copy-worker" }) : Effect.void,
+        },
+      }),
+      (failReadAt) =>
+        Effect.gen(function* () {
+          const { admin, paper } = yield* scene();
+          const runner = yield* OperationRunner;
+          const id = yield* submit(admin, paper, ["copy"], { kind: "volume.backup" });
+          yield* expect(Effect.map(runner.awaitOperation(id), stateOf), "needs_attention");
+          yield* failReadAt(2);
+          yield* runner.recover(admin, id, "abandon");
+          yield* expect(held, [Locks.unitLock(paper)]);
+          yield* runner.recover(admin, id, "retry");
+          yield* expect(Effect.map(runner.awaitOperation(id), stateOf), "done");
           yield* expect(held, []);
         }),
     ),

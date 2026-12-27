@@ -25,12 +25,6 @@ const isSafety = Schema.is(
   Schema.Struct({ kind: Schema.Literal("safety"), backupId: Ids.BackupId }),
 );
 
-const withoutId = (all: ReadonlySet<Ids.OperationId>, id: Ids.OperationId) => {
-  const next = new Set(all);
-  next.delete(id);
-  return next;
-};
-
 interface OperationDriverDependencies {
   readonly transition: OperationTransitions["transition"];
   readonly stopStepWorker: StepExecution["stopStepWorker"];
@@ -51,13 +45,6 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
   readOrDie,
 }: OperationDriverDependencies) {
   const readDb = yield* ReadDb;
-
-  /**
-   * Abandons requested on this boot that have not yet cancelled the operation's steps. Until
-   * then nothing is discarded, so a restart may safely forget the request. After that, the
-   * journal records it (`endingOf`).
-   */
-  const abandons = yield* Ref.make<ReadonlySet<Ids.OperationId>>(new Set());
 
   const driveState = yield* Ref.make<
     ReadonlyMap<Ids.OperationId, { readonly token: symbol; readonly state: "running" | "rerun" }>
@@ -155,18 +142,6 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
     let verified = false;
     // oxlint-disable-next-line alloco/no-span-around-loop -- a pass per step of one operation, which ends: this span is that operation's trace.
     while (true) {
-      if ((yield* Ref.get(abandons)).has(operationId)) {
-        return yield* Effect.flatMap(
-          readDb.read(Journal.readOperation(operationId)),
-          Option.match({
-            onNone: () => Effect.void,
-            onSome: (operation) =>
-              operation.state === "needs_attention"
-                ? abandon(operation, Option.getOrUndefined(failureOf(operation)))
-                : Effect.void,
-          }),
-        ).pipe(Effect.ensuring(Ref.update(abandons, (all) => withoutId(all, operationId))));
-      }
       const found = yield* readDb.read(Journal.readOperation(operationId));
       if (Option.isNone(found)) return;
       const operation = found.value;
@@ -252,9 +227,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
       function* (cause: Cause.Cause<Effect.Error<ReturnType<typeof drive>>>) {
         yield* Effect.logError("operation driver failed", cause);
         const operation = yield* readDb.read(readOrDie(operationId));
-        if (operation.state !== "running") return;
-        const step = Journal.currentStep(operation);
-        if (Option.isNone(step)) return;
+        if (operation.state !== "running" && operation.abandoning !== true) return;
         const reason = Arr.join(
           Arr.map(Cause.prettyErrors(cause), (error) => error.message),
           "; ",
@@ -272,6 +245,8 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
           );
           return;
         }
+        const step = Journal.currentStep(operation);
+        if (Option.isNone(step)) return;
         yield* transition(operationId, { _tag: "Attention" }, (now) =>
           Effect.andThen(
             Journal.setStepState(operationId, step.value.idx, "needs_attention", now),
@@ -302,7 +277,7 @@ export const makeOperationDriver = Effect.fnUntraced(function* ({
           ),
     );
 
-  return { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive, abandons, driveState };
+  return { fork, fibers, claimDrive, settleDrive, driveLoop, clearDrive, driveState };
 });
 
 export type OperationDriver = Effect.Success<ReturnType<typeof makeOperationDriver>>;
