@@ -177,27 +177,28 @@ export const makeReconcilerState = Effect.fnUntraced(function* ({
       Effect.andThen(putView(unitId, undefined), queue.passed(unitId)),
     );
 
-  /** The store refused the write: take no engine action and show why on the view. */
-  const refused = (unitId: Ids.UnitId) =>
-    Effect.andThen(
-      Effect.sync(() => refusing.set(unitId, STORE_REFUSING)),
-      refreshView(unitId),
-    );
-
   /** Commits `body` and its events, then refreshes the view; a store refusal shows on the view. */
   const recordFor = <E>(
     unitId: Ids.UnitId,
     body: Effect.Effect<ReadonlyArray<Events.EventDraft>, E, Tx>,
   ) =>
-    commits.commit(Effect.map(body, (events) => ({ result: undefined, events }))).pipe(
-      Effect.tapError(() => refused(unitId)),
-      Effect.andThen(
-        Effect.suspend(() => {
-          refusing.delete(unitId);
-          return refreshView(unitId);
-        }),
-      ),
-    );
+    commits
+      .commit(
+        Effect.map(body, (events) => ({
+          result: undefined,
+          events,
+          hotUpdates: [
+            Effect.sync(() => {
+              refusing.delete(unitId);
+            }),
+          ],
+        })),
+      )
+      .pipe(
+        Effect.tapError(() => Effect.sync(() => refusing.set(unitId, STORE_REFUSING))),
+        // A new power command can interrupt the pass just as SQLite commits readiness.
+        Effect.ensuring(refreshView(unitId)),
+      );
 
   /** Wakes units waiting on dependencies, since a unit that now runs may unblock them. */
   const wakeWaiting = Effect.flatMap(SubscriptionRef.get(views), (current) =>
