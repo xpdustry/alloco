@@ -11,6 +11,7 @@ const inactive = { impossible: "no step can run here" } as const;
 const closed = { impossible: "the operation has ended" } as const;
 const noRecovery = { stay: "the operation is not waiting for recovery" } as const;
 const noWork = {
+  ReleaseLocks: inactive,
   Started: inactive,
   Verified: inactive,
   Invalidated: inactive,
@@ -63,6 +64,7 @@ export const Operation = Machine.define({
     cancelled: { data: {}, about: "cancellation and cleanup finished", final: true },
   },
   signals: {
+    ReleaseLocks: { standalone: Schema.Boolean, copied: Schema.Boolean },
     Started: {},
     Verified: {},
     Invalidated: {},
@@ -82,6 +84,14 @@ export const Operation = Machine.define({
   },
   on: {
     running: {
+      ReleaseLocks: [
+        {
+          if: "a standalone backup has its own copy",
+          when: (_, event) => event.standalone && event.copied,
+          to: "running",
+        },
+        { stay: "the operation still needs its locks" },
+      ],
       Started: { to: "running" },
       Verified: { to: "running" },
       Invalidated: { to: "running" },

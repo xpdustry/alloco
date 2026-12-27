@@ -1,4 +1,4 @@
-import { Ownership, Access, Events, Ids } from "@alloco/contract";
+import { Ownership, Access, Events, Ids, OperationSteps } from "@alloco/contract";
 import * as EventBus from "@alloco/core/events/EventBus.ts";
 import { VolumeStartLocks } from "@alloco/core/locks/VolumeStartLocks.ts";
 import * as VolumeStartLocksLayer from "@alloco/core/locks/VolumeStartLocks.ts";
@@ -298,6 +298,37 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         );
       }),
     ),
+  );
+
+  it.effect("rolls back a safety copy that tries to release restore locks", () =>
+    onNode((node) => {
+      const copy = OperationSteps.BACKUP.copy;
+      return node.boot(
+        registry({
+          [copy]: {
+            destructive: true,
+            run: (_, state) =>
+              state.commit(
+                Effect.succeed({
+                  checkpoint: { phase: "copied" },
+                  releasesLocks: true,
+                  result: undefined,
+                }),
+              ),
+          },
+        }),
+      )(
+        Effect.gen(function* () {
+          const { admin, paper } = yield* scene();
+          const runner = yield* OperationRunner;
+          const id = yield* submit(admin, paper, [copy], { kind: "volume.restore" });
+          const blocked = yield* runner.awaitOperation(id);
+          assert.strictEqual(blocked.state, "needs_attention");
+          assert.isUndefined(blocked.steps[0]?.checkpoint.state);
+          yield* expect(held, [Locks.unitLock(paper)]);
+        }),
+      );
+    }),
   );
 
   it.effect("refuses retry and abandon while an unconfirmed worker could still write", () => {
