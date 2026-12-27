@@ -169,9 +169,49 @@ const stateOf = (operation: Journal.OperationRecord): State => {
   return { _tag: state === "running" ? "running" : "attention" };
 };
 
-export const endingOf = (operation: Journal.OperationRecord) => {
-  const state = stateOf(operation);
-  return state._tag === "ending" || state._tag === "blocked" || state._tag === "abandoning";
+const modes = {
+  running: "run",
+  abandoning: "unwind",
+  ending: "unwind",
+  blocked: "unwind",
+  attention: "wait",
+  done: "wait",
+  cancelled: "wait",
+  failed: "wait",
+} as const satisfies Record<State["_tag"], "run" | "unwind" | "wait">;
+
+export const endingOf = (operation: Journal.OperationRecord) =>
+  modes[stateOf(operation)._tag] === "unwind";
+
+const active = (step: Journal.StepRecord) =>
+  step.state === "running" || step.state === "needs_attention";
+
+export const next = (operation: Journal.OperationRecord, verified: boolean) => {
+  const { steps } = operation;
+  switch (modes[stateOf(operation)._tag]) {
+    case "wait":
+      return { _tag: "Wait" } as const;
+    case "run": {
+      if (!verified) return { _tag: "Verify" } as const;
+      const step = steps.find((step) => step.state !== "done");
+      return step === undefined
+        ? ({ _tag: "Complete" } as const)
+        : ({ _tag: "RunStep", step } as const);
+    }
+    case "unwind":
+      return {
+        _tag: "Unwind",
+        stop: steps,
+        cancel: steps.filter(active),
+        clean: steps.filter(
+          (step) =>
+            active(step) ||
+            step.writers.length > 0 ||
+            step.state === "failed" ||
+            step.state === "cancelled",
+        ),
+      } as const;
+  }
 };
 
 const isState = (state: Machine.Tagged): state is State =>
