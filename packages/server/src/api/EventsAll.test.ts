@@ -1,13 +1,15 @@
 import { Access, Catalog, type Ids } from "@alloco/contract";
 import { resourceChanged } from "@alloco/core/events/EventDrafts.ts";
+import * as TraceBudget from "@alloco/core/observability/TraceBudget.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Str from "effect/String";
+import * as Tracer from "effect/Tracer";
 
-import { ADMIN } from "#access/TestAccess.ts";
+import * as TestAccess from "#access/TestAccess.ts";
 import { recipeYaml } from "#recipes/TestRecipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -45,7 +47,9 @@ const until = Effect.fn("EventsAll.until")(function* (live: Live, type: string, 
 });
 
 const makeOrg = (send: Send, cookie: string, name: string) =>
-  send.post("/v1/orgs", cookie, { name, budget: ADMIN.budget }).pipe(bodyAs(Access.Organisation));
+  send
+    .post("/v1/orgs", cookie, { name, budget: TestAccess.ADMIN.budget })
+    .pipe(bodyAs(Access.Organisation));
 
 const makeProject = (send: Send, cookie: string, org: Ids.OrgId, name: string) =>
   send.post(`/v1/orgs/${org}/projects`, cookie, { name }).pipe(bodyAs(Catalog.Project));
@@ -71,6 +75,38 @@ const grant = Effect.fn("EventsAll.grant")(function* (
 });
 
 layer(TestStore.platform, { buildPerTest: true })("events of every organisation", (it) => {
+  it.effect(
+    "opens a busy node in one trace",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const projects = yield* Effect.forEach(
+        Arr.range(1, 18),
+        (i) => TestAccess.project(org, `games${i}`),
+        { concurrency: 1 },
+      );
+      for (let i = 0; i < 45; i++) {
+        const project = Arr.getUnsafe(projects, i % projects.length);
+        const unit = yield* TestAccess.unit(project, `game${i}`);
+        if (i < 40) yield* TestAccess.volume(project, `vol${i}`, [unit]);
+      }
+      const splits: Array<TraceBudget.Split> = [];
+      const names: Array<string> = [];
+      const tracer = TraceBudget.wrap(
+        Tracer.make({
+          span(options) {
+            names.push(options.name);
+            return new Tracer.NativeSpan(options);
+          },
+        }),
+        { onSplit: (split) => splits.push(split) },
+      );
+      yield* open(send, cookie).pipe(Effect.withSpan("request"), Effect.withTracer(tracer));
+      assert.include(names, "EventsStream.visible");
+      assert.include(names, "EventsStream.readsOf");
+      assert.notInclude(names, "PrincipalLoader.resolveFacts");
+      assert.isEmpty(splits);
+    }),
+  );
+
   it.effect(
     "refuses someone signed out",
     withApi(function* ({ send }) {

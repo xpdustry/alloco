@@ -426,7 +426,7 @@ const childScopes = (scope: Extract<StreamScope, { readonly kind: "org" | "proje
     ),
   );
 
-const withChildren = Effect.fn("EventsStream.withChildren")(function* (
+const withChildren = Effect.fnUntraced(function* (
   viewer: Viewer,
   scope: Extract<StreamScope, { readonly kind: "org" | "project" }>,
   own: Access.TenantScope,
@@ -468,7 +468,7 @@ const organisationsSeen = (viewer: Viewer) =>
     );
   });
 
-const visible = Effect.fn("EventsStream.visible")(function* (viewer: Viewer, scope: StreamScope) {
+const visible = Effect.fnUntraced(function* (viewer: Viewer, scope: StreamScope) {
   switch (scope.kind) {
     case "node":
       yield* viewer.require("node.health.read", {});
@@ -709,8 +709,20 @@ export const layer = HttpRouter.use(
         authorizer.watch(principal, (viewer) =>
           Effect.all(
             {
-              view: Effect.flatMap(visible(viewer, scope), (seen) =>
-                Effect.map(readsOf(viewer, seen.scopes), (granted) => ({ ...seen, granted })),
+              // An all-events stream checks several rights per project and unit. Trace each
+              // pass once so the number of spans stays independent of the size of the node.
+              view: visible(viewer, scope).pipe(
+                Effect.withTracerEnabled(false),
+                Effect.withSpan("EventsStream.visible"),
+                Effect.flatMap((seen) =>
+                  readsOf(viewer, seen.scopes).pipe(
+                    Effect.withTracerEnabled(false),
+                    Effect.withSpan("EventsStream.readsOf", {
+                      attributes: { "alloco.scopes": seen.scopes.length },
+                    }),
+                    Effect.map((granted) => ({ ...seen, granted })),
+                  ),
+                ),
               ),
               streamOrg:
                 scope.kind === "node" || scope.kind === "me" || scope.kind === "all"
