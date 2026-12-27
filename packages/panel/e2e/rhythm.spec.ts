@@ -11,7 +11,7 @@ import {
 } from "./harness.ts";
 import { probeMessages } from "./messages.ts";
 import { headOf, probeLook, probeRhythm } from "./rhythm.ts";
-import { checkTaskSurface, test, waitUntilSettled } from "./visualHelpers.ts";
+import { checkTaskSurface, test, touchOn, waitUntilSettled } from "./visualHelpers.ts";
 import type { Schemas } from "./wire.ts";
 
 const problemsOn = async (page: Page) => [
@@ -498,10 +498,102 @@ test("lets no row show below the dock", { tag: "@phone" }, async ({ page, node }
   }
 });
 
+/** Where the cards of a page stand. */
+const cardsOn = (page: Page) =>
+  page.locator('main [data-slot="card"]:visible').evaluateAll((cards) =>
+    cards.map((card) => {
+      const { top, height } = card.getBoundingClientRect();
+      return [Math.round(top), Math.round(height)];
+    }),
+  );
+
+for (const [name, late, path] of [
+  ["the fleet", "**/v1/projects/*/units", (node: WorkerNode) => node.orgPath],
+  ["the settings", "**/v1/checks", () => "/settings"],
+  ["the recipes", "**/v1/checks", () => "/recipes"],
+  ["a server", "**/v1/checks", (node: WorkerNode) => node.paperPath],
+] as const)
+  test(`loads ${name} at the size it keeps`, { tag: "@mobile" }, async ({ page, node }) => {
+    const gate = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(late, async (route) => {
+      held += 1;
+      await gate.promise;
+      await route.continue();
+    });
+    await page.goto(path(node));
+    await expect.poll(() => held).toBeGreaterThan(0);
+    await expect(page.locator('main [data-slot="card"]:visible').first()).toBeVisible();
+    // A placeholder may grow with what else arrives, until only the held answer is missing.
+    await page.waitForTimeout(700);
+    const loading = await cardsOn(page);
+    expect(loading).not.toEqual([]);
+    gate.resolve();
+    // Long enough for what the answer asks for next, and for that to be drawn.
+    await page.waitForTimeout(700);
+    await waitUntilSettled(page);
+    expect(await cardsOn(page)).toEqual(expect.arrayContaining(loading));
+  });
+
+test(
+  "leaves as much room above a project's totals as below them",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    await page.goto(node.projectPath);
+    const totals = page.getByRole("group", { name: "Sort servers" });
+    await expect(totals).toBeVisible();
+    await waitUntilSettled(page);
+    const room = await totals.evaluate((el) => {
+      const { top, bottom } = el.getBoundingClientRect();
+      const tabs = document.querySelector("main [data-section-nav]");
+      const tile = el.parentElement?.querySelector('[data-slot="group-head"] [data-slot="tile"]');
+      if (!tabs || !tile) throw new Error("no tabs or no list below the totals");
+      return {
+        above: Math.round(top - tabs.getBoundingClientRect().bottom),
+        below: Math.round(tile.getBoundingClientRect().top - bottom),
+      };
+    });
+    // The line under the tabs is one pixel.
+    expect(Math.abs(room.below - room.above)).toBeLessThanOrEqual(1);
+  },
+);
+
 test("opens the workspaces on the sheet's margins", { tag: "@phone" }, async ({ page, node }) => {
   await page.goto(node.orgPath);
   await page.getByRole("button", { name: /^Switch workspace/u }).click();
   await checkTaskSurface(page.getByRole("dialog"));
+});
+
+test("scrolls the workspaces with a finger", { tag: "@phone" }, async ({ page, node }) => {
+  await patchJson<{ organisations: Array<{ readonly id: string }> }>(page, "**/v1/orgs", (json) => {
+    const [first] = json.organisations;
+    if (first === undefined) throw new Error("no organisation");
+    for (let index = 10; index < 40; index += 1)
+      json.organisations.push({ ...first, id: `${first.id.slice(0, -2)}${index}` });
+  });
+  await page.route("**/v1/orgs/*/projects", (route) =>
+    route.request().url().includes(node.org)
+      ? route.continue()
+      : route.fulfill({ json: { projects: [], cursor: null } }),
+  );
+  await page.goto(node.orgPath);
+  await page.getByRole("button", { name: /^Switch workspace/u }).tap();
+  const sheet = page.getByRole("dialog", { name: "Switch workspace" });
+  const last = sheet.getByRole("button", { name: "New organisation" });
+  await expect(last).toBeAttached();
+  await waitUntilSettled(page);
+  await expect(last).not.toBeInViewport();
+  const { width = 0, height = 0 } = page.viewportSize() ?? {};
+  const touch = touchOn(await page.context().newCDPSession(page));
+  await expect(async () => {
+    await touch("touchStart", width / 2, height - 150);
+    for (let up = 25; up <= 500; up += 25) await touch("touchMove", width / 2, height - 150 - up);
+    await touch("touchEnd");
+    await expect(last).toBeInViewport({ timeout: 100 });
+  }).toPass({ timeout: 10_000 });
+  await last.tap();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "New organisation" })).toBeVisible();
 });
 
 test(

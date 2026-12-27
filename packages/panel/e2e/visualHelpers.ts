@@ -2,7 +2,7 @@
  * Shared Playwright helpers for deterministic visual, layout-stability, and reduced-motion checks
  * against the local fake node.
  */
-import { expect, type Locator, type Page } from "@playwright/test";
+import { type CDPSession, expect, type Locator, type Page } from "@playwright/test";
 
 import { checkCompactControls } from "./compact.ts";
 import { test as baseTest } from "./harness.ts";
@@ -28,6 +28,15 @@ export const waitUntilSettled = async (page: Page) => {
     );
   });
 };
+
+/** A finger on the screen, for what Playwright's `tap` cannot do. Chromium only. */
+export const touchOn =
+  (session: CDPSession) =>
+  (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+    });
 
 /** Checks overflow, shell framing, and unexpected clipping inside `<main>`. */
 export const assertCleanLayout = async (page: Page, label: string) => {
