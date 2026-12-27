@@ -231,8 +231,11 @@ interface Table {
   readonly on: Readonly<Record<string, Readonly<Record<string, Branch | ReadonlyArray<Branch>>>>>;
 }
 
+type Mode = "run" | "unwind" | "wait";
+
 /** A machine without the types of its states: what runs. */
 export interface Untyped {
+  readonly modes?: Readonly<Record<string, Mode>>;
   readonly id: string;
   readonly table: Table;
   /** Every event by the name `describe` gives it, with the fields it carries. */
@@ -454,11 +457,53 @@ export const decode = <M extends Untyped>(
   // oxlint-disable-next-line typescript/consistent-type-assertions -- the machine's own schema decoded it: it is one of the states its table was typed with.
   machine.decode(stored) as unknown as Effect.Effect<State<M>, Schema.SchemaError | OtherFormat>;
 
+/** Attach an ordered plan to a machine. Each pass reads the caller's current steps.
+ * A restart or failed attempt requires verification before any step can run.
+ * Unwind stops all workers, records cancellation, then cleans up, in that order. */
+export const sequence = <M extends Untyped, Step extends object>(
+  machine: M,
+  options: {
+    readonly modes: {
+      readonly [K in keyof StatesOf<M>]: StatesOf<M>[K] extends { readonly final: true }
+        ? "wait"
+        : Mode;
+    };
+    readonly done: (step: Step) => boolean;
+    readonly active: (step: Step) => boolean;
+    readonly needsCleanup: (step: Step) => boolean;
+  },
+) => {
+  const { modes, done, active, needsCleanup } = options;
+  const next = (state: State<M>, steps: ReadonlyArray<Step>, verified: boolean) => {
+    const mode = modes[state._tag];
+    if (mode === undefined) throw new Error(`No sequence mode for ${machine.id} in ${state._tag}`);
+    switch (mode) {
+      case "wait":
+        return { _tag: "Wait" } as const;
+      case "run": {
+        if (!verified) return { _tag: "Verify" } as const;
+        const step = steps.find((step) => !done(step));
+        return step === undefined
+          ? ({ _tag: "Complete" } as const)
+          : ({ _tag: "RunStep", step } as const);
+      }
+      case "unwind":
+        return {
+          _tag: "Unwind",
+          stop: steps,
+          cancel: steps.filter(active),
+          clean: steps.filter((step) => active(step) || needsCleanup(step)),
+        } as const;
+    }
+  };
+  return { ...machine, modes, next };
+};
+
 const kindOf = (state: StateSpec) =>
   state.asks !== undefined ? "asks" : state.waits !== undefined ? "waits" : "final";
 
 /** A machine as plain data, for a tool that draws it. */
-export const describe = ({ table, version }: Untyped) => {
+export const describe = ({ table, version, modes }: Untyped) => {
   const questions = new Map<string, Question>();
   for (const state of Object.values(table.states)) {
     if (state.asks !== undefined) questions.set(state.asks.name, state.asks);
@@ -476,6 +521,7 @@ export const describe = ({ table, version }: Untyped) => {
     states: Object.entries(table.states).map(([name, state]) => ({
       name,
       about: state.about,
+      ...(modes === undefined ? {} : { mode: modes[name] }),
       data: Object.keys(state.data),
       kind: kindOf(state),
       asks: state.asks?.name ?? null,
