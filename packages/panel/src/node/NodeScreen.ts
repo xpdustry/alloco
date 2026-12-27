@@ -34,6 +34,7 @@ import { ROLES_NOTE, RolesSection } from "../org/RolesSection.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
 import { RelativeTime } from "../ui/RelativeTime.ts";
+import { Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { BuildAndStartSettings } from "./BuildAndStartSettings.ts";
 import { DnsResolversSection } from "./DnsResolversSection.ts";
@@ -93,11 +94,12 @@ const NodeScreenNoDeps = Html.component({
           title: "You don't have access to this section",
           description: "Ask a node admin for access.",
         });
-      return h.div
-        .key(tab)
-        .class("contents", tab === "system" && "group-titles-stick")
-        .children(
-          tab === "health"
+      return Together(h, {
+        key: tab,
+        stacked: tab === "health" || tab === "system",
+        ...(tab === "system" ? { className: "group-titles-stick" } : {}),
+        children: [
+          ...(tab === "health"
             ? [
                 NodeHealthSection(h, { key: "health" }),
                 NodeCapacitySection(h, { key: "capacity" }),
@@ -107,7 +109,7 @@ const NodeScreenNoDeps = Html.component({
                   .class("contents")
                   .children(DnsResolversSection(h, { key: "dns" })),
               ]
-            : null,
+            : []),
           tab === "people"
             ? h.div
                 .class("flex flex-col gap-6")
@@ -116,7 +118,7 @@ const NodeScreenNoDeps = Html.component({
                   InvitesSection(h, { key: "invites", props: { home: NODE_HOME, scope: null } }),
                 )
             : null,
-          tab === "system"
+          ...(tab === "system"
             ? [
                 SystemUpdatesSection(h, { key: "updates" }),
                 NodeRuntimeSection(h, { key: "runtime" }),
@@ -127,7 +129,7 @@ const NodeScreenNoDeps = Html.component({
                 OffsiteBackupsSection(h, { key: "offsite" }),
                 MasterKeySection(h, { key: "master-key" }),
               ]
-            : null,
+            : []),
           tab === "logs" ? NodeLogsTab(h, { key: "logs" }) : null,
           tab === "history"
             ? AuditHistory(h, {
@@ -145,7 +147,8 @@ const NodeScreenNoDeps = Html.component({
                 }),
               )
             : null,
-        );
+        ],
+      });
     };
     return ScopedPage(h, {
       scope: "node",

@@ -17,6 +17,7 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
+import { Awaited } from "../ui/Together.ts";
 import { DOCKER_HUB_CHECK, DockerHubDialog } from "./DockerHubDialog.ts";
 import { UpdateDockerHubCredential } from "./nodeCommands.ts";
 
@@ -112,7 +113,8 @@ export const DockerHubSection = Html.component({
     const gate = gateOf(gates, DOCKER_HUB_CHECK);
     const account = retainedQueryValue(credential);
     const set = account !== null && account.username !== null;
-    if (!gate.allowed) return h.div.class("contents");
+    if (!gate.allowed)
+      return h.div.class("contents").children(gate.state === "checking" ? Awaited(h) : null);
     return h.div.class("contents").children(
       TitledGroup(h, {
         id: h.id("docker-hub"),

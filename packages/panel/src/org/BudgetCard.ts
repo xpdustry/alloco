@@ -253,6 +253,7 @@ export const BudgetCard = Html.component({
                   : [
                       h.div
                         .class("grid place-items-center p-6")
+                        .attr("data-awaited", "")
                         .children(Spinner(h, "text-muted-foreground")),
                     ],
             }),

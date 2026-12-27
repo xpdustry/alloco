@@ -19,6 +19,7 @@ import { Icon } from "../ui/Icons.ts";
 import { FocusFirstInput } from "../ui/keepsFocus.ts";
 import { SliderRow } from "../ui/ResourceSlider.ts";
 import { parseAmount } from "../ui/sliderStops.ts";
+import { Awaited } from "../ui/Together.ts";
 import { firstOf } from "../ui/valueRows.ts";
 import { UpdateNodeSettings } from "./nodeCommands.ts";
 import { NodeRestartRow } from "./NodeRestartRow.ts";
@@ -328,6 +329,8 @@ export const NodeSettingsSection = Html.component({
               ],
             }),
           })
-        : null,
+        : gateOf(h.queries.gates, EDIT).state === "checking"
+          ? Awaited(h)
+          : null,
     ),
 });

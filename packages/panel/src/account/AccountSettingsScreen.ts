@@ -4,6 +4,7 @@ import { Html } from "effect/ui/html";
 
 import { paths } from "../navigation/routes.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
+import { Together } from "../ui/Together.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { ActiveSessionsSection } from "./ActiveSessionsSection.ts";
 import { AgentTokensTab } from "./AgentTokensTab.ts";
@@ -43,9 +44,14 @@ export const AccountSettingsScreen = Html.component({
               title: "Only for them",
               description: `${person.username}’s agent tokens and sessions are theirs alone to see.`,
             }).key("private"),
-        viewing === null ? AgentTokensTab(h, { key: "tokens" }) : null,
-        viewing === null ? ActiveSessionsSection(h, { key: "sessions" }) : null,
-        IdRow(h, { shell: h.reads.viewport.shell, id: { text: person.id, what: "Person ID" } }),
+        Together(h, {
+          key: "yours",
+          children: [
+            viewing === null ? AgentTokensTab(h, { key: "tokens" }) : null,
+            viewing === null ? ActiveSessionsSection(h, { key: "sessions" }) : null,
+            IdRow(h, { shell: h.reads.viewport.shell, id: { text: person.id, what: "Person ID" } }),
+          ],
+        }),
       ],
     });
   },

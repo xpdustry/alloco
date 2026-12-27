@@ -59,6 +59,7 @@ export const LazyPending = <M>(
       )
     : h.div
         .class("grid flex-1 place-items-center py-24")
+        .attr("data-awaited", "")
         .children(Spinner(h, "text-muted-foreground"));
 };
 
