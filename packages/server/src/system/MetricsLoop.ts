@@ -42,7 +42,7 @@ import { UnitContainers } from "#units/UnitContainers.ts";
 import { UnitReconciler } from "#units/UnitReconciler.ts";
 
 import { bucketOf, type Rollup, type Sample, SampleRing } from "./MetricsRing.ts";
-import { NodeProbe } from "./NodeProbe.ts";
+import { NodeCapabilities } from "./NodeCapabilities.ts";
 
 interface Metrics {
   readonly samples: ReadonlyArray<Sample>;
@@ -248,7 +248,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const host = yield* Host;
   const engine = yield* Engine;
   const bus = yield* EventBus;
-  const probe = yield* NodeProbe;
+  const node = yield* NodeCapabilities;
   const gateway = yield* Effect.serviceOption(CaddyContainer);
   const volumes = yield* Volumes;
   const containers = yield* UnitContainers;
@@ -542,8 +542,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const tickOnce: Shape["tickOnce"] = Effect.gen(function* () {
     yield* evict;
     const views = yield* reconciler.views;
-    const capabilities = yield* probe.capabilities;
-    const id = Option.getOrUndefined(capabilities)?.nodeContainerId;
+    const id = yield* node.nodeContainerId;
     yield* sampleComponent(
       "alloco",
       id === undefined ? null : { cgroupPath: Cgroups.nodePath(id), key: id, cpuLimitCores: null },

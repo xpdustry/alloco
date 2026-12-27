@@ -63,8 +63,10 @@ import {
   projectQuotas,
   addressPool,
   managedFiles,
+  missingControllers,
   storageHeadroom,
 } from "./HostChecks.ts";
+import * as NodeCapabilities from "./NodeCapabilities.ts";
 import { HostCommand, lastUpdateCheck, NodeSelf, restartPolicyCheck } from "./NodeContainer.ts";
 import { PROBE_EVERY_MS, unknownBecause } from "./NodeHealth.ts";
 import {
@@ -76,19 +78,6 @@ import {
 } from "./OwnedObjects.ts";
 import { type SeccompGuardVerdict, seccomp, makeSeccompGuard } from "./SeccompGuard.ts";
 import * as StorageUses from "./StorageUses.ts";
-
-interface Capabilities {
-  readonly cgroup: {
-    readonly cpu: boolean;
-    readonly memory: boolean;
-    readonly pids: boolean;
-    readonly io: boolean;
-  };
-  readonly projectQuotas: boolean;
-  /** Resolved by the restart policy check on installed nodes. */
-  readonly nodeContainerId: string | undefined;
-  readonly ipv6: boolean;
-}
 
 type ProbeFailure = EngineOffline | EngineError;
 
@@ -111,8 +100,6 @@ interface Shape {
   readonly recoveryFailure: (reason: Option.Option<string>) => Effect.Effect<void, CommitFailure>;
   /** Takes the volumes whose files escape their disk limits, and reports them from now on. */
   readonly reportEscaped: (escaped: ReadonlyArray<Escaped>) => Effect.Effect<void>;
-  /** Latest detected capabilities, or `None` before the first probe completes. */
-  readonly capabilities: Effect.Effect<Option.Option<Capabilities>>;
 }
 
 export class NodeProbe extends Context.Service<NodeProbe, Shape>()("alloco/system/NodeProbe") {}
@@ -235,7 +222,10 @@ export interface Options {
   readonly backupsDir?: string | undefined;
 }
 
-const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
+const make = Effect.fn("NodeProbe.make")(function* (
+  latest: Ref.Ref<NodeCapabilities.Detected>,
+  options: Options,
+) {
   const host = yield* Host;
   const engine = yield* Engine;
   const authorizer = yield* Authorizer;
@@ -248,7 +238,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const pool = yield* AddressPool.AddressPool;
   const { findOrphans } = yield* makeOwnedObjects;
   const { findForeignGateways } = yield* makeGatewayChecks;
-  const latest = yield* Ref.make(Option.none<Capabilities>());
   const lastEscaped = yield* Ref.make(Option.none<ReadonlyArray<Escaped>>());
   const recovery = yield* Ref.make(Option.none<string>());
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
@@ -326,20 +315,13 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
       },
       DateTime.makeUnsafe(now),
     );
-    // A failed inspect doesn't mean the node went away. Keep sampling its known cgroup.
-    yield* Ref.update(latest, (previous) =>
-      Option.some({
-        cgroup:
-          found.cgroup.version === "2"
-            ? found.cgroup
-            : { cpu: false, memory: false, pids: false, io: false },
-        projectQuotas: Option.getOrElse(quotaVerdict, () => false),
-        nodeContainerId: Result.isSuccess(container)
-          ? Option.getOrUndefined(container.success)?.id
-          : Option.getOrUndefined(previous)?.nodeContainerId,
-        ipv6: hasPublicIpv6(found.ipv6),
-      }),
-    );
+    yield* Ref.update(latest, (previous) => ({
+      missingControllers: missingControllers(found.cgroup),
+      nodeContainerId: Result.isSuccess(container)
+        ? Option.getOrUndefined(container.success)?.id
+        : previous.nodeContainerId,
+      ipv6: hasPublicIpv6(found.ipv6),
+    }));
     const report: Catalog.NodeHealthReport = { checks };
     return { report, now };
   });
@@ -453,7 +435,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         ),
       );
 
-  // Wire on-demand probing so volume preparation waits for a real verdict instead of guessing.
   yield* quotaGuard.probeWith(
     runSystem.pipe(
       Effect.asVoid,
@@ -468,8 +449,20 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     recheck,
     recoveryFailure,
     reportEscaped: (escaped) => Ref.set(lastEscaped, Option.some(escaped)),
-    capabilities: Ref.get(latest),
   });
 });
 
-export const layer = (options?: Options) => Layer.effect(NodeProbe, make(options));
+export const layer = (options: Options = {}) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const latest = yield* Ref.make<NodeCapabilities.Detected>({
+        missingControllers: [],
+        ipv6: undefined,
+        nodeContainerId: undefined,
+      });
+      return Layer.merge(
+        Layer.effect(NodeProbe, make(latest, options)),
+        NodeCapabilities.layer(Ref.get(latest)),
+      );
+    }),
+  );
