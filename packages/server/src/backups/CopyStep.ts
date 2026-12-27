@@ -43,6 +43,7 @@ import {
 } from "./BackupScratch.ts";
 import { CopyInput, CopyState, type Measured, type CopySource, specs } from "./BackupStepStates.ts";
 import type { RestoreMounters } from "./RestoreMounters.ts";
+import { Backup, into } from "./VolumeMachines.ts";
 
 /** One copy of a volume into `scratchRoot/directory`, leaving out what `archiveOf(use)` says. */
 interface CopyJob {
@@ -132,6 +133,8 @@ const tookTooLong = Effect.fail(
     ],
   }),
 );
+
+type Begun = Exclude<typeof CopyState.Type, { _tag: "copied" }>;
 
 interface Taken {
   readonly pauses: boolean;
@@ -230,7 +233,13 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
       leaveOut: scratch ? [SCRATCH] : [],
       managedFiles,
     };
-    yield* checkpoint.write({ phase: "measured", measured });
+    const state = yield* into(
+      Backup,
+      { _tag: "saving", unsaved },
+      { _tag: "Measured", measured },
+      "measured",
+    );
+    yield* checkpoint.write(state);
     return measured;
   });
 
@@ -241,9 +250,10 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
   const saveAll = Effect.fn("BackupSteps.saveAll")(function* (
     context: StepDefinitions.StepContext,
     units: Iterable<Ids.UnitId>,
-    unsaved: Measured["unsaved"],
-    checkpoint: StepDefinitions.Checkpoint<typeof CopyState.Type> | null,
+    begun: Begun,
+    checkpoint: StepDefinitions.Checkpoint<typeof CopyState.Type>,
   ) {
+    const unsaved = begun._tag === "saving" ? begun.unsaved : begun.measured.unsaved;
     const found = yield* Effect.forEach(
       units,
       (unit) => Effect.map(writers.runtimeOf(unit), (runtime) => ({ unit, runtime })),
@@ -253,10 +263,11 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
       found,
       ({ unit, runtime }) => runtime.state !== "stopped" || unsaved.includes(unit),
     );
-    if (checkpoint !== null && asked.length > 0) {
+    if (begun._tag === "saving" && asked.length > 0) {
       // Before anyone is asked: a reboot meanwhile leaves no process to ask again.
       const pending = Arr.map(asked, ({ unit }) => unit);
-      yield* checkpoint.write({ phase: "saving", unsaved: pending });
+      const state = yield* into(Backup, begun, { _tag: "Asked", unsaved: pending }, "saving");
+      yield* checkpoint.write(state);
     }
     const answers = yield* Effect.forEach(
       asked,
@@ -320,6 +331,7 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
     context: StepDefinitions.StepContext,
     volumeId: Ids.VolumeId,
     copy: CopyJob,
+    saved: Begun,
     checkpoint: StepDefinitions.Checkpoint<typeof CopyState.Type>,
   ) {
     const left = yield* VolumeMounters.recordedOn(readDb, context);
@@ -349,12 +361,8 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
     });
 
     const attempt = Effect.gen(function* () {
-      const saved = yield* checkpoint.read;
-      const kept = Option.flatMap(saved, (state) =>
-        state.phase === "measured" ? Option.some(state.measured) : Option.none<Measured>(),
-      );
       if (copy.stopsReaders) {
-        const begun = Option.getOrElse(kept, () => ({ pauses: false, unsaved: [] }));
+        const begun = saved._tag === "measured" ? saved.measured : { pauses: false, unsaved: [] };
         const made = yield* prepareCopy(copy, volume, target, begun, checkpoint);
         return yield* writers.whileQuiet(
           context,
@@ -364,29 +372,24 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
         );
       }
       const running = yield* writers.survey(context, [target], { allowed, how: "backup" });
-      const goesOn = Option.filter(kept, (found) => !found.pauses && running.length === 0);
-      if (Option.isNone(goesOn)) yield* context.discardWorker;
-      const before = Option.match(saved, {
-        onNone: () => [],
-        onSome: (state) =>
-          state.phase === "saving"
-            ? state.unsaved
-            : state.phase === "measured"
-              ? state.measured.unsaved
-              : [],
-      });
-      const unsaved = yield* saveAll(
-        context,
-        allowed,
-        before,
-        Option.isSome(goesOn) ? null : checkpoint,
-      );
+      const resume =
+        saved._tag === "measured"
+          ? yield* into(
+              Backup,
+              saved,
+              { _tag: "Surveyed", running: running.length > 0 },
+              "saving",
+              "measured",
+            )
+          : saved;
+      if (resume._tag === "saving") yield* context.discardWorker;
+      const unsaved = yield* saveAll(context, allowed, resume, checkpoint);
       // The operation's lock refuses new direct writes: this waits for the ones before it.
       yield* writes.exclusive(volume.id, Effect.void);
-      const begun = Option.match(goesOn, {
-        onNone: () => ({ pauses: running.length > 0, unsaved }),
-        onSome: (found) => ({ ...found, unsaved }),
-      });
+      const begun =
+        resume._tag === "saving"
+          ? { pauses: running.length > 0, unsaved }
+          : { ...resume.measured, unsaved };
       const made = yield* prepareCopy(copy, volume, target, begun, checkpoint);
       if (running.length > 0) return yield* pausing(made, running);
       const reading = Effect.tap(readLogs(made), () =>
@@ -405,14 +408,14 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
           Effect.fail(archiveFailure(full, "the volume's backup", "backup")),
       }),
     );
-    const { managedFiles, unsaved, tarBytes, heldBytes } = measured;
+    const { tarBytes, heldBytes } = measured;
     const snapshotted = Option.exists(
       AllocoWorker.resultOf(ran.logs),
       (result) => result.status === "ok" && result.snapshotted === true,
     );
     const snapshot =
       snapshotted && heldBytes !== null ? Option.some({ tarBytes, heldBytes }) : Option.none();
-    return { volume, managedFiles, unsaved: unsaved.length > 0, snapshot };
+    return { volume, measured, snapshot };
   });
 
   /**
@@ -425,8 +428,8 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
     input: typeof CopyInput.Type,
     checkpoint: StepDefinitions.Checkpoint<typeof CopyState.Type>,
   ) {
-    const saved = yield* checkpoint.read;
-    if (Option.isSome(saved) && saved.value.phase === "copied") return;
+    const saved = yield* Effect.map(checkpoint.read, Option.getOrUndefined);
+    if (saved?._tag === "copied") return;
     const safety = input.kind === "safety";
     const restore = safety && input.stopsReaders !== false;
     const exported = input.kind === "export";
@@ -448,9 +451,10 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
         safety,
         stopsReaders: restore,
       },
+      saved ?? { _tag: "saving", unsaved: [] },
       checkpoint,
     );
-    const { volume, managedFiles, unsaved, snapshot } = yield* copying;
+    const { volume, measured, snapshot } = yield* copying;
     // The copy takes its place in the order here, with the locks it lets go: a slow upload after
     // it can never land as newer than a copy taken since.
     yield* checkpoint.commit(
@@ -462,8 +466,8 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
           name: volume.name,
           projectId: volume.projectId,
           organisationId: volume.organisationId,
-          managedFiles,
-          unsaved,
+          managedFiles: measured.managedFiles,
+          unsaved: measured.unsaved.length > 0,
           seq,
           capturedAt,
           ...Option.match(snapshot, {
@@ -473,7 +477,12 @@ export const makeCopyStep = Effect.fnUntraced(function* ({
         };
         return {
           result: undefined,
-          checkpoint: { phase: "copied" as const, source },
+          checkpoint: yield* into(
+            Backup,
+            { _tag: "measured", measured },
+            { _tag: "Copied", source },
+            "copied",
+          ),
           releasesLocks: !safety,
         };
       }),

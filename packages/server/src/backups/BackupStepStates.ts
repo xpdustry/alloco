@@ -43,7 +43,7 @@ const StartInput = Schema.Struct({ volumeId: Ids.VolumeId, keepStopped: Schema.B
  * The volume as `copy` found it: everything `store` needs. A standalone backup releases the
  * volume after copying, so the volume may be deleted before the archive is uploaded.
  */
-const CopySource = Schema.Struct({
+export const CopySource = Schema.Struct({
   id: Ids.VolumeId,
   name: Schema.String,
   projectId: Ids.ProjectId,
@@ -67,10 +67,10 @@ const CopySource = Schema.Struct({
 export type CopySource = typeof CopySource.Type;
 
 /** The writers this operation found with a process and that did not confirm a save in it. */
-const Unsaved = Schema.Array(Ids.UnitId);
+export const Unsaved = Schema.Array(Ids.UnitId);
 
 /** What `copy` decided before its worker was made: a resumed copy keeps all of it. */
-const Measured = Schema.Struct({
+export const Measured = Schema.Struct({
   tarBytes: Schema.Int,
   /** The most disk a snapshot can hold, `null` when the copy archives directly. */
   heldBytes: Schema.NullOr(Schema.Int),
@@ -86,13 +86,17 @@ const Measured = Schema.Struct({
 export type Measured = typeof Measured.Type;
 
 export const CopyState = Schema.Union([
-  Schema.Struct({ phase: Schema.Literal("saving"), unsaved: Unsaved }),
-  Schema.Struct({ phase: Schema.Literal("measured"), measured: Measured }),
-  Schema.Struct({ phase: Schema.Literal("copied"), source: CopySource }),
+  Schema.TaggedStruct("saving", { unsaved: Unsaved }).pipe(Schema.encodeKeys({ _tag: "phase" })),
+  Schema.TaggedStruct("measured", { measured: Measured }).pipe(
+    Schema.encodeKeys({ _tag: "phase" }),
+  ),
+  Schema.TaggedStruct("copied", { source: CopySource }).pipe(Schema.encodeKeys({ _tag: "phase" })),
 ]);
 
 /** A packed snapshot is gone from scratch: a resumed or retried `store` only uploads. */
-export const StoreState = Schema.Struct({ phase: Schema.Literal("packed") });
+export const StoreState = Schema.TaggedStruct("packed", {}).pipe(
+  Schema.encodeKeys({ _tag: "phase" }),
+);
 
 /** Every mounter that wants to run, as `stop` found it: `stopped` had no live container. */
 const StopState = Schema.Struct({
@@ -104,11 +108,14 @@ const StopState = Schema.Struct({
 export type Mounter = (typeof StopState.Type)["mounters"][number];
 
 const ReplaceState = Schema.Union([
-  Schema.Struct({ phase: Schema.Literals(["fetched", "replaced"]) }),
-  Schema.Struct({ phase: Schema.Literal("writing"), attempt: Schema.Int }),
+  Schema.TaggedStruct("fetched", {}).pipe(Schema.encodeKeys({ _tag: "phase" })),
+  Schema.TaggedStruct("replaced", {}).pipe(Schema.encodeKeys({ _tag: "phase" })),
+  Schema.TaggedStruct("writing", { attempt: Schema.Int }).pipe(
+    Schema.encodeKeys({ _tag: "phase" }),
+  ),
 ]);
 
-export type ReplacePhase = (typeof ReplaceState.Type)["phase"];
+export type ReplacePhase = (typeof ReplaceState.Type)["_tag"];
 
 const CheckState = Schema.Struct({ phase: Schema.Literal("checked") });
 

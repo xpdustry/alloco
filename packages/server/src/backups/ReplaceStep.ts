@@ -27,6 +27,7 @@ import {
 import { specs } from "./BackupStepStates.ts";
 import { RESTORE_ARCHIVE, unchanged, type RestoreCheck } from "./RestoreCheck.ts";
 import type { RestoreMounters } from "./RestoreMounters.ts";
+import { into, Restore } from "./VolumeMachines.ts";
 
 const SizeRow = Schema.Struct({ size_bytes: Schema.NullOr(Schema.Int) });
 
@@ -136,19 +137,9 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
     destructive: true,
     run: Effect.fn("BackupSteps.replace")(function* (context, input, checkpoint) {
       const directory = `${scratchRoot}/${context.operationId}`;
-      const saved = yield* Effect.map(checkpoint.read, Option.getOrUndefined);
-      if (saved?.phase === "replaced") return yield* host.removeTree(directory);
-      // A resumed attempt reads its own worker's verdict again; only a retry runs another worker
-      // after one that may have written.
-      const first = saved?.phase === "writing" ? saved.attempt : context.attempt;
-      const wroteBefore = first < context.attempt;
-      let replaced = false;
-      let writing = saved?.phase === "writing";
-      let untouched = false;
-      const failed = (failure: WorkerOutcome) => {
-        untouched = changedNothing(failure);
-        return Effect.fail(archiveFailure(failure, "The restore", "restore"));
-      };
+      const progress = Effect.map(checkpoint.read, Option.getOrUndefined);
+      const saved = yield* progress;
+      if (saved?._tag === "replaced") return yield* host.removeTree(directory);
       const replacing = Effect.gen(function* () {
         const found = yield* prepared(input.volumeId);
         const { volume, owner, target } = found;
@@ -157,14 +148,16 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
         yield* writers
           .survey(context, [target], quiet)
           .pipe(Effect.catchTags({ VolumeLost: refuseLost }));
-        if (saved === undefined) {
+        let ready = saved;
+        if (ready === undefined) {
           const kept = yield* staged(directory);
           if (!kept) yield* fetch(context, input, volume, owner);
-          yield* checkpoint.write({ phase: "fetched" });
+          ready = yield* into(Restore, { _tag: "fetching" }, { _tag: "Ready" }, "fetched");
+          yield* checkpoint.write(ready);
         }
         const row = yield* finished(input.backupId);
         const request = yield* restoreWorker(found, directory, row, input.workerImage);
-        yield* writers.whileQuiet(
+        const writing = yield* writers.whileQuiet(
           context,
           [target],
           quiet,
@@ -174,25 +167,30 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
               const returned = yield* writers.survey(context, [target], quiet);
               if (returned.length > 0) {
                 return yield* StepFailed.make({
-                  reason: writing
-                    ? "A server mounted the volume again before the restore could finish."
-                    : "A server mounted the volume again before the restore could start.",
+                  reason:
+                    ready._tag === "writing"
+                      ? "A server mounted the volume again before the restore could finish."
+                      : "A server mounted the volume again before the restore could start.",
                 });
               }
               yield* context.createWorker(request);
               // A created worker cannot write until the marker and its phase commit together.
+              const writing = yield* into(
+                Restore,
+                ready,
+                { _tag: "Created", attempt: context.attempt },
+                "writing",
+              );
               yield* checkpoint.commit(
                 Effect.map(recordWrite(volume, context.operationId), ({ events }) => ({
                   events,
                   result: undefined,
-                  checkpoint: { phase: "writing" as const, attempt: first },
+                  checkpoint: writing,
                 })),
               );
-              writing = true;
-              yield* context
-                .runWorker(request)
-                .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
+              yield* context.runWorker(request);
               yield* verifyVolume(input.volumeId);
+              return writing;
             }),
           ),
         );
@@ -200,6 +198,7 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
         // the worker without it, and blame the volume for an archive it could not open.
         yield* checkpoint.commit(
           Effect.gen(function* () {
+            const replaced = yield* into(Restore, writing, { _tag: "Verified" }, "replaced");
             const { events: completed } = yield* clearWrite(volume);
             const sql = yield* WriteSql;
             const now = yield* Clock.currentTimeMillis;
@@ -217,49 +216,59 @@ export const makeReplaceStep = Effect.fnUntraced(function* ({
             return {
               result: undefined,
               events: [...completed, ...events],
-              checkpoint: { phase: "replaced" as const },
+              checkpoint: replaced,
             };
           }),
         );
-        replaced = true;
-        yield* host.removeTree(directory);
       });
       // A restore that ends having changed nothing needs its archive no more.
       const ended = (error: { readonly message: string }) =>
         host.removeTree(directory).pipe(Effect.andThen(unchanged(error)));
-      yield* replacing.pipe(
-        Effect.catch((error) => {
-          if (replaced) return Effect.fail(error);
-          if (!writing) return ended(error);
-          if (!untouched || wroteBefore) {
-            return Effect.gen(function* () {
-              const { incomplete } = yield* readDb.read(fetchVolume(input.volumeId));
-              const kept = incomplete?.available === true;
-              const advice = wroteBefore
-                ? `If retrying keeps failing, abandon and restore ${kept ? "the safety backup" : "another backup"}.`
-                : "Retry to restore the whole backup.";
-              const { reason, rest } = saidBy(error);
-              const more = [
-                `Some files may already be replaced. ${advice}`,
-                ...(kept ? [`Safety backup: ${incomplete.safety}`] : []),
-              ];
-              return yield* StepFailed.make({ reason, rest: [...rest, ...more] });
-            });
-          }
-          return checkpoint
-            .commit(
-              Effect.gen(function* () {
-                const current = yield* fetchVolume(input.volumeId);
-                const events =
-                  current.incomplete?.operation === context.operationId
-                    ? (yield* clearWrite(current)).events
-                    : [];
-                return { events, result: undefined, checkpoint: { phase: "fetched" as const } };
-              }),
-            )
-            .pipe(Effect.andThen(ended(error)));
+      const outcome = yield* Effect.result(replacing);
+      if (outcome._tag === "Success") return yield* host.removeTree(directory);
+      const { failure } = outcome;
+      const state = yield* progress;
+      const worker =
+        failure._tag === "WorkerFailed" || failure._tag === "WorkerDiskCapReached"
+          ? failure
+          : undefined;
+      const error =
+        worker === undefined ? failure : archiveFailure(worker, "The restore", "restore");
+      if (state?._tag !== "writing") return yield* ended(error);
+      const next = yield* into(
+        Restore,
+        state,
+        worker !== undefined && changedNothing(worker)
+          ? { _tag: "Unchanged", attempt: context.attempt }
+          : { _tag: "Unknown", why: error.message },
+        "fetched",
+        "writing",
+      );
+      if (next._tag !== "fetched") {
+        const wroteBefore = state.attempt < context.attempt;
+        const { incomplete } = yield* readDb.read(fetchVolume(input.volumeId));
+        const kept = incomplete?.available === true;
+        const advice = wroteBefore
+          ? `If retrying keeps failing, abandon and restore ${kept ? "the safety backup" : "another backup"}.`
+          : "Retry to restore the whole backup.";
+        const { reason, rest } = saidBy(error);
+        const more = [
+          `Some files may already be replaced. ${advice}`,
+          ...(kept ? [`Safety backup: ${incomplete.safety}`] : []),
+        ];
+        return yield* StepFailed.make({ reason, rest: [...rest, ...more] });
+      }
+      yield* checkpoint.commit(
+        Effect.gen(function* () {
+          const current = yield* fetchVolume(input.volumeId);
+          const events =
+            current.incomplete?.operation === context.operationId
+              ? (yield* clearWrite(current)).events
+              : [];
+          return { events, result: undefined, checkpoint: next };
         }),
       );
+      return yield* ended(error);
     }),
     cleanup: (context, input) =>
       Effect.andThen(putBack(context, input), discardAbandonedScratch(context, input)),

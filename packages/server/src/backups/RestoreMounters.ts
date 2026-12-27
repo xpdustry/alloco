@@ -143,7 +143,7 @@ export const makeRestoreMounters = Effect.fnUntraced(function* ({
     readonly matches: (input: { readonly volumeId: Ids.VolumeId }) => boolean;
   }) =>
     VolumeMounters.earlierState(readDb, specs.replace, where).pipe(
-      Effect.map(Option.match({ onNone: () => null, onSome: (found) => found.phase })),
+      Effect.map(Option.match({ onNone: () => null, onSome: (found) => found._tag })),
       Effect.catchTags({ StepFailed: () => Effect.succeed("writing" as const) }),
     );
 
