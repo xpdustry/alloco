@@ -33,6 +33,7 @@ import * as Native from "./Native.ts";
 import { containerGid, containerUid, diskGid, diskUid, hostGid, hostUid } from "./Ownership.ts";
 import * as PathGuard from "./PathGuard.ts";
 import * as Proc from "./Proc.ts";
+import * as ProgramMount from "./ProgramMount.ts";
 
 const encoder = new TextEncoder();
 const PORTS = { httpPort: 80, httpsPort: 443 };
@@ -1005,6 +1006,95 @@ layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer), { buildPerTest: true }
           const usage = yield* walkLocked;
           assert.strictEqual(usage.inodesUsed, 3);
         }),
+      { tags: ["root"] },
+    );
+
+    it.effect(
+      "lets programs run from a directory of a noexec mount, keeping its files, once",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const host = yield* liveHost();
+          const sh = (script: string) =>
+            Effect.sync(() => NodeChildProcess.execFileSync("sh", ["-euc", script]).toString());
+          const base = yield* tempDir;
+          yield* Effect.acquireRelease(
+            sh(`mount -t tmpfs -o noexec,nosuid,nodev tmpfs ${base}`),
+            () => sh(`umount ${base}/managed 2>/dev/null || true; umount ${base}`),
+          );
+          const dir = `${base}/managed`;
+          const program = `${dir}/unt_1/run`;
+          yield* fs.makeDirectory(`${dir}/unt_1`, { recursive: true });
+          yield* sh(`printf '#!/bin/sh\necho ran' > ${program}; chmod 500 ${program}`);
+          const refused = yield* Effect.exit(sh(program));
+          assert.isTrue(Exit.isFailure(refused), "noexec");
+
+          yield* host.allowPrograms(dir);
+          const ran = yield* sh(program);
+          assert.strictEqual(ran, "ran\n");
+          const mounts = sh(`grep -F ' ${base}/' /proc/self/mountinfo`);
+          const made = yield* mounts;
+          assert.match(made, /nosuid,nodev/u);
+          assert.lengthOf(made.trim().split("\n"), 1, "only over the directory");
+          const memory = yield* host.inMemory(dir);
+          assert.isTrue(memory);
+
+          yield* host.allowPrograms(dir);
+          const again = yield* mounts;
+          assert.strictEqual(again, made);
+
+          yield* sh(`umount ${dir}`);
+          const covered = yield* fs.readDirectory(dir);
+          assert.deepStrictEqual(covered, [], "no secret is left below the mount");
+        }).pipe(Effect.scoped),
+      { tags: ["root"] },
+    );
+
+    it.effect(
+      "undoes a mount for programs that alloco itself does not see",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* tempDir;
+          yield* fs.writeFileString(`${dir}/kept`, "kept");
+          const isolated = yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              NodeChildProcess.spawn("unshare", [
+                "--mount",
+                "--propagation=private",
+                "sleep",
+                "60",
+              ]),
+            ),
+            (child) => Effect.sync(() => child.kill()),
+          );
+          const pid = String(isolated.pid);
+          yield* Effect.sync(() =>
+            NodeChildProcess.execFileSync("timeout", [
+              "10",
+              "sh",
+              "-c",
+              `until [ "$(cat /proc/${pid}/comm)" = sleep ]; do sleep 0.05; done`,
+            ]),
+          );
+          const mounting = (script: string) =>
+            NodeChildProcess.spawnSync(
+              "nsenter",
+              ["--mount=/proc/1/ns/mnt", "sh", "-euc", script, "sh", dir, pid],
+              { encoding: "utf8" },
+            );
+          const ran = mounting(ProgramMount.MOUNT);
+          assert.strictEqual(ran.status, 1);
+          assert.include(ran.stderr, "does not reach alloco");
+          const full = mounting(`cp() { command cp "$@"; return 7; }\n${ProgramMount.MOUNT}`);
+          assert.strictEqual(full.status, 7, "a copy cut short");
+          const staged = yield* fs.exists(`${dir}.next`);
+          assert.isFalse(staged, "no copy of a secret is left beside");
+          const mounts = yield* fs.readFileString("/proc/1/mountinfo");
+          assert.notInclude(mounts, dir);
+          const kept = yield* fs.readFileString(`${dir}/kept`);
+          assert.strictEqual(kept, "kept");
+        }).pipe(Effect.scoped),
       { tags: ["root"] },
     );
 

@@ -163,6 +163,8 @@ export interface HostShape {
   readonly storageOf: (path: string) => Effect.Effect<Storage, HostFsError>;
   /** Whether `path` is on a filesystem kept in memory (tmpfs or ramfs), never written to a disk. */
   readonly inMemory: (path: string) => Effect.Effect<boolean, HostFsError>;
+  /** Lets programs run from the directory `path`: on a filesystem mounted noexec, puts a tmpfs of its own there. */
+  readonly allowPrograms: (path: string) => Effect.Effect<void, HostFsError>;
   /** Whether files below `from` can be cloned into the directory `into`, sharing their blocks. */
   readonly canClone: (from: string, into: string) => Effect.Effect<boolean, HostFsError>;
   readonly probeIpv6: Effect.Effect<Ipv6Probe>;

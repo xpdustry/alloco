@@ -1,6 +1,5 @@
 import * as TxScope from "@alloco/core/locks/TxScope.ts";
-import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
-import * as BunPath from "@effect/platform-bun/BunPath";
+import * as BunServices from "@effect/platform-bun/BunServices";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -23,6 +22,7 @@ export const fence = (host: HostShape): HostShape => {
     probeNode: fenced("probeNode", host.probeNode),
     storageOf: fenced("storageOf", host.storageOf),
     inMemory: fenced("inMemory", host.inMemory),
+    allowPrograms: fenced("allowPrograms", host.allowPrograms),
     canClone: fenced("canClone", host.canClone),
     probeIpv6: Effect.andThen(TxScope.assertOutsideWriteTx("Host.probeIpv6"), host.probeIpv6),
     portsInUse: Effect.andThen(TxScope.assertOutsideWriteTx("Host.portsInUse"), host.portsInUse),
@@ -65,7 +65,4 @@ export const fence = (host: HostShape): HostShape => {
 const make = (options?: LiveHost.Options) => Effect.map(LiveHost.make(options), fence);
 
 export const layer = (options?: LiveHost.Options) =>
-  Layer.effect(Host, make(options)).pipe(
-    Layer.provide(BunFileSystem.layer),
-    Layer.provide(BunPath.layer),
-  );
+  Layer.effect(Host, make(options)).pipe(Layer.provide(BunServices.layer));
