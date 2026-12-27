@@ -26,11 +26,13 @@ import { sortedBy, SortKey } from "../server/telemetry.ts";
 import { viewOf } from "../server/unitView.ts";
 import { Button } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
+import { Card } from "../ui/Card.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { plural } from "../ui/format.ts";
 import { GroupHead } from "../ui/Group.ts";
 import { Icon } from "../ui/Icons.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { ViewPicker } from "../ui/ViewPicker.ts";
 import { Viewport } from "../ui/Viewport.ts";
 import { addressesOf, primaryAddress } from "../unit-sections/unitAddresses.ts";
@@ -51,6 +53,7 @@ const Order = Schema.Struct({ key: SortKey, ids: Schema.Array(Ids.UnitId) });
 const ProjectServersMessage = UiSchema.TaggedEnum({
   UpdatedSearch: { search: Schema.String },
   PickedState: { state: StateFilter },
+  ClearedFilters: {},
   Sorted: { key: Schema.NullOr(SortKey) },
   Ranked: { order: Order },
   PickedLayout: { layout: Layout },
@@ -186,13 +189,6 @@ const NoServers = (
       known || problem !== null ? null : PendingBlock(h, "Loading servers"),
     );
 
-const NoMatch = (h: H, text: string) =>
-  h.p
-    .key("none")
-    .class("px-4 py-6 text-center text-sm wrap-anywhere text-muted-foreground")
-    .attr("role", "status")
-    .children(text);
-
 type PerUnit<A> = ReadonlyArray<{
   readonly args: { readonly params: { readonly unitId: Ids.UnitId } };
   readonly result: AsyncResult.AsyncResult<A, unknown>;
@@ -294,6 +290,10 @@ const ProjectServersTabNoDeps = Html.component({
         $.model.order === null
           ? $.evolve({ state })
           : $.evolve({ state }).run(rankBy(units, $.model.order.key)),
+      ClearedFilters: () =>
+        $.model.order === null
+          ? $.evolve({ search: "", state: "all" })
+          : $.evolve({ search: "", state: "all" }).run(rankBy(units, $.model.order.key)),
       Sorted: ({ key }) => rank(key),
       Ranked: ({ order }) => $.evolve({ order }),
       PickedLayout: ({ layout }) =>
@@ -378,12 +378,23 @@ const ProjectServersTabNoDeps = Html.component({
     const layout = layoutOf(model.layout, units.length);
     const list = () => {
       if (shown.length === 0)
-        return NoMatch(
-          h,
-          state !== "all" && !units.some(STATE_FILTERS[state].matches)
-            ? STATE_FILTERS[state].none
-            : `No servers match “${search.trim()}”.`,
-        );
+        return Card(h)
+          .key("none")
+          .children(
+            NoMatch(h, {
+              title:
+                state !== "all" && !units.some(STATE_FILTERS[state].matches)
+                  ? STATE_FILTERS[state].none
+                  : "No matching servers",
+              ...(search.trim() === ""
+                ? {}
+                : {
+                    description: `No servers match “${search.trim()}”${state === "all" ? "" : ` under ${STATE_FILTERS[state].label}`}.`,
+                  }),
+              clear: state !== "all" && search.trim() !== "" ? "Clear filters" : "Clear filter",
+              onClear: ProjectServersMessage.ClearedFilters(),
+            }),
+          );
       if (phone) return PhoneServerList(h, { entries: shown, orgId });
       if (layout === "table" && model.pickerShown)
         return ServerTable(h, { entries: shown, orgId, sort, onSort, onRetry: retry });
@@ -412,6 +423,7 @@ const ProjectServersTabNoDeps = Html.component({
               id: h.id("servers"),
               icon: "server",
               title: "Servers",
+              focusable: true,
               count: { shown: shown.length, total: units.length },
               toolbar: [
                 FilterField(h, {
@@ -435,7 +447,7 @@ const ProjectServersTabNoDeps = Html.component({
                       className: "hidden desk:@xl:flex",
                     }).onMount(WatchPicker()),
               ],
-              ...(filtering || attention > 0
+              ...(attention > 0
                 ? {
                     actions: [
                       Button(h, {

@@ -17,7 +17,7 @@ const roomOf = ({ total }: Count) => ({
   "--count-room": `calc(${2 * `${total}`.length + 4}ch + 0.5rem)`,
 });
 
-export const CountBadge = <M>(h: Html.H<M>, count: string | Count) => {
+const CountBadge = <M>(h: Html.H<M>, count: string | Count) => {
   const badge = Badge(h, { variant: "secondary", size: "sm", className: "tabular-nums" }).attr(
     "aria-live",
     "polite",
@@ -31,8 +31,14 @@ export const CountBadge = <M>(h: Html.H<M>, count: string | Count) => {
       count.shown === count.total
         ? badge.children(`${count.total}`)
         : badge.children(
-            `${count.shown}`,
-            h.span.class("@max-sm/group:sr-only").children(` of ${count.total}`),
+            h.span.children(
+              `${count.shown}`,
+              h.span.class("@max-sm/group:sr-only").children(` of ${count.total}`),
+              h.span
+                .class("@sm/group:hidden")
+                .attr("aria-hidden", "true")
+                .children(`/${count.total}`),
+            ),
           ),
     );
 };
@@ -72,7 +78,7 @@ export const GroupHead = <
         : h.span
             .class(
               "mr-1 grid size-8 shrink-0 place-items-center rounded-lg tile-ink [&_svg]:size-4.5",
-              (head.description ?? head.about) !== undefined && "self-start",
+              (head.description ?? head.about) !== undefined && "self-start pointer-coarse:mt-0.5",
             )
             .attrs({ "data-slot": "tile", "aria-hidden": "true" })
             .children(Icon(h, head.icon)),
@@ -86,25 +92,27 @@ export const GroupHead = <
                 : "basis-28 pr-2",
             )
             .children(
-              h.div.class("flex min-h-8 min-w-0 items-center gap-x-3").children(
-                h.h2
-                  .class(
-                    "flex min-w-0 items-center gap-2 font-heading text-base leading-6 font-semibold wrap-anywhere outline-none",
-                  )
-                  .id(head.id)
-                  .attr("tabindex", head.focusable === true ? "-1" : undefined)
-                  .children(
-                    head.title,
-                    head.count === undefined ? null : CountBadge(h, head.count),
-                  ),
-                head.note === undefined
-                  ? null
-                  : h.div
-                      .class(
-                        "hidden min-w-0 flex-1 truncate text-xs text-muted-foreground @md/group:block",
-                      )
-                      .children(head.note),
-              ),
+              h.div
+                .class("flex min-h-8 min-w-0 items-center gap-x-3 pointer-coarse:min-h-9")
+                .children(
+                  h.h2
+                    .class(
+                      "flex min-w-0 items-center gap-2 font-heading text-base leading-6 font-semibold wrap-anywhere outline-none",
+                    )
+                    .id(head.id)
+                    .attr("tabindex", head.focusable === true ? "-1" : undefined)
+                    .children(
+                      head.title,
+                      head.count === undefined ? null : CountBadge(h, head.count),
+                    ),
+                  head.note === undefined
+                    ? null
+                    : h.div
+                        .class(
+                          "hidden min-w-0 flex-1 truncate text-xs text-muted-foreground @md/group:block",
+                        )
+                        .children(head.note),
+                ),
               head.description === undefined
                 ? null
                 : h.div
@@ -127,7 +135,9 @@ export const GroupHead = <
             .children(head.toolbar),
       head.actions === undefined
         ? null
-        : h.div.class("ml-auto flex min-w-0 flex-wrap items-center gap-2").children(head.actions),
+        : h.div
+            .class("ml-auto flex min-w-0 flex-wrap items-center gap-2 empty:hidden")
+            .children(head.actions),
     );
 
 export const Group = <

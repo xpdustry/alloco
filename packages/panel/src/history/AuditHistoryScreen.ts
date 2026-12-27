@@ -22,6 +22,7 @@ import { FilterField } from "../ui/FilterField.ts";
 import { Fold } from "../ui/Fold.ts";
 import { Icon } from "../ui/Icons.ts";
 import { LazyPending } from "../ui/LazyPending.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { Page } from "../ui/Page.ts";
 import { nowStream } from "../ui/RelativeTime.ts";
 import { SelectField, type SelectOption } from "../ui/SelectField.ts";
@@ -388,21 +389,13 @@ export const AuditHistory = Html.component({
             filters.person !== null ||
             search !== "";
           return [
-            EmptyState(h, {
-              icon: "history",
-              title: filtered ? "No matching activity" : "No activity yet",
-              ...(filtered
-                ? {
-                    action: [
-                      Button(h, {
-                        size: "sm",
-                        onPress: AuditHistoryMessage.ClickedClear(),
-                        children: ["Clear filters"],
-                      }),
-                    ],
-                  }
-                : {}),
-            }),
+            filtered
+              ? NoMatch(h, {
+                  title: "No matching activity",
+                  clear: "Clear filters",
+                  onClear: AuditHistoryMessage.ClickedClear(),
+                })
+              : EmptyState(h, { icon: "history", title: "No activity yet" }),
           ];
         }
         const list = retainedQueryValue(queries.history);

@@ -21,12 +21,12 @@ import { nodeTabsOf, paths } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button } from "../ui/Button.ts";
 import { Disclosure } from "../ui/Disclosure.ts";
-import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { SectionBand, FoldSection } from "../ui/FoldSection.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
 import { SelectField } from "../ui/SelectField.ts";
 import {
@@ -62,6 +62,7 @@ const PeopleWithAccessMessage = UiSchema.TaggedEnum({
   UpdatedText: { text: Schema.String },
   PickedPermission: { value: Schema.String },
   ClickedClearRole: {},
+  ClickedClearFilters: {},
   ToggledSection: { id: Schema.String, open: Schema.Boolean },
   ToggledPerson: { personId: Ids.PersonId, open: Schema.Boolean },
   ClickedMore: { id: Schema.String },
@@ -283,6 +284,10 @@ const PeopleWithAccessNoDeps = Html.component({
     PickedPermission: ($, { value }) =>
       $.evolve({ can: Permissions.isPermissionId(value) ? value : null, filtered: [] }),
     ClickedClearRole: ($) => $.evolve({ filtered: [] }).emit(PeopleWithAccessEvents.ClearedRole()),
+    ClickedClearFilters: ($) => {
+      const cleared = $.evolve({ text: "", can: null, filtered: [] });
+      return $.props.roleId === null ? cleared : cleared.emit(PeopleWithAccessEvents.ClearedRole());
+    },
     ToggledSection: ($, { id, open }) => {
       const { text, can } = $.model;
       const folded = (folds: ReadonlyArray<typeof Fold.Type>) => [
@@ -482,7 +487,12 @@ const PeopleWithAccessNoDeps = Html.component({
                 const names = placeNamesOf(listed);
                 if (filtering && matched === 0)
                   return [
-                    EmptyState(h, { icon: "user", title: "Nobody matches", className: "py-8" }),
+                    NoMatch(h, {
+                      icon: "user",
+                      title: "Nobody matches",
+                      clear: "Clear filters",
+                      onClear: Message.ClickedClearFilters(),
+                    }),
                   ];
                 return groups.map(({ section, kept, open, limit }) => {
                   const label = sectionLabel(section, names);

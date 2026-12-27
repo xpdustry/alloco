@@ -22,6 +22,7 @@ import { Group } from "../ui/Group.ts";
 import { Hint } from "../ui/Hint.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Menu } from "../ui/Menu.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { COLUMN_ROW, nextSort, Sort, SortedTable, sortedRows } from "../ui/SortedTable.ts";
@@ -453,18 +454,6 @@ const NoVariables = (h: H, isUnit: boolean) =>
     className: "py-6",
   });
 
-const NoMatch = (h: H) =>
-  h.div
-    .class("flex flex-wrap items-center justify-center gap-3 p-5 text-sm text-muted-foreground")
-    .children(
-      h.span.attr("role", "status").children("No matching variables."),
-      Button(h, {
-        size: "sm",
-        onPress: UnitVariablesMessage.ClickedClearFilters(),
-        children: ["Clear filters"],
-      }),
-    );
-
 const VariablesModel = Schema.Struct({
   search: Schema.String,
   filter: VariableFilter,
@@ -656,6 +645,7 @@ const UnitVariablesPanelNoDeps = Html.component({
       Group(h, {
         id: h.id("variables"),
         title: isUnit ? "Custom variables" : "Variables",
+        focusable: true,
         icon: "braces",
         count: rows.length === 0 ? undefined : { shown: shown.length, total: rows.length },
         toolbar: rows.length === 0 ? [] : [FilterBar(h, rows, model.search, model.filter)],
@@ -675,7 +665,11 @@ const UnitVariablesPanelNoDeps = Html.component({
               rows.length === 0
                 ? NoVariables(h, isUnit)
                 : shown.length === 0
-                  ? NoMatch(h)
+                  ? NoMatch(h, {
+                      title: "No matching variables",
+                      clear: "Clear filters",
+                      onClear: UnitVariablesMessage.ClickedClearFilters(),
+                    })
                   : VariableTable(h, shown, {
                       sort: model.sort,
                       showSource: inherited.length > 0,

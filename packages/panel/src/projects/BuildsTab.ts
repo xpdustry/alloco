@@ -9,8 +9,6 @@ import { ReadState } from "../account/shared/ReadState.ts";
 import { RetryReads } from "../api/refetch.ts";
 import { retainedQueryValue } from "../api/retainedQueryValue.ts";
 import { CheckAccess } from "../api/sharedQueries.ts";
-import { Button } from "../ui/Button.ts";
-import { ProblemBanner } from "../ui/Callout.ts";
 import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
@@ -19,6 +17,8 @@ import { GatedButton } from "../ui/GatedButton.ts";
 import { Group } from "../ui/Group.ts";
 import { Hint } from "../ui/Hint.ts";
 import { Icon, type IconName } from "../ui/Icons.ts";
+import { MoreRow } from "../ui/MoreRow.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { Moment } from "../ui/RelativeTime.ts";
 import { BuildLogSheet } from "./BuildLogSheet.ts";
 import {
@@ -241,17 +241,10 @@ export const BuildsTab = Html.component({
             className: "py-10",
           })
         : shown.length === 0
-          ? EmptyState(h, {
-              icon: "search",
+          ? NoMatch(h, {
               title: more ? `No match in the ${builds.length} builds loaded` : "No matching builds",
               ...(more ? { description: "Load more to search older ones." } : {}),
-              action: [
-                Button(h, {
-                  size: "sm",
-                  onPress: BuildsTabMessage.UpdatedSearch({ search: "" }),
-                  children: ["Clear filter"],
-                }),
-              ],
+              onClear: BuildsTabMessage.UpdatedSearch({ search: "" }),
             })
           : h.ul
               .key("rows")
@@ -264,6 +257,7 @@ export const BuildsTab = Html.component({
         className: "@container/builds",
         icon: "hammer",
         title: "Builds",
+        focusable: true,
         count: list === null ? undefined : filtering ? { shown: shown.length, total } : `${total}`,
         actions: [
           GatedButton(h, {
@@ -300,19 +294,13 @@ export const BuildsTab = Html.component({
           }),
           list === null || !more
             ? null
-            : h.div
-                .key("more")
-                .class("flex flex-col items-center gap-2 border-t border-border p-2")
-                .children(
-                  list.more._tag === "Failed" ? ProblemBanner(h, { error: list.more.error }) : null,
-                  Button(h, {
-                    variant: "ghost",
-                    size: "sm",
-                    loading: list.more._tag === "Loading",
-                    onPress: BuildsTabMessage.ClickedMore(),
-                    children: ["Load more"],
-                  }),
-                ),
+            : MoreRow(h, {
+                state: list.more._tag,
+                ...(list.more._tag === "Failed"
+                  ? { problem: { title: "Could not load older builds", error: list.more.error } }
+                  : {}),
+                onPress: BuildsTabMessage.ClickedMore(),
+              }),
         ],
       }),
       creating

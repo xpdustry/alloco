@@ -188,7 +188,7 @@ const Health = <M>(h: Html.H<M>, options: ProjectOptions<M>) => {
   if (units.length === 0)
     return h.div.class("text-2xs text-muted-foreground").children("No servers");
   const issues = units.filter(needsAttention).length;
-  return h.div.class("flex items-center gap-2 text-2xs tabular-nums").children(
+  return h.div.class("flex items-center gap-2 text-2xs leading-4 tabular-nums").children(
     h.div
       .class("flex h-1.5 max-w-22 min-w-0 flex-1 gap-0.5")
       .attr("aria-hidden", "true")
@@ -242,7 +242,7 @@ const FoundServer = <M>(
           .class("grid min-w-0 flex-1 justify-items-start gap-0.5")
           .children(
             h.div
-              .class("max-w-full truncate text-sm leading-tight font-semibold")
+              .class("max-w-full truncate text-sm leading-4.5 font-semibold")
               .children(Highlight(h, unit.name, needle)),
             StatePill(h, unit),
             cause === ""
@@ -279,7 +279,7 @@ export const PhoneProjects = <M>(
             h.div.class("flex items-center pr-1.5").children(
               Link(h, paths.project(project.id, "servers", orgId))
                 .class(
-                  "flex min-h-15.5 min-w-0 flex-1 items-center gap-2.5 py-1 pr-1 pl-4 focus-ring-inset transition-colors active:bg-accent/40 max-[23rem]:gap-1.5",
+                  "flex min-h-15.5 min-w-0 flex-1 items-center [--line-gap:0.25rem] gap-2.5 py-1 pr-1 pl-4 focus-ring-inset transition-colors active:bg-accent/40 max-[23rem]:gap-1.5",
                 )
                 .children(
                   ProjectTile(
@@ -294,7 +294,7 @@ export const PhoneProjects = <M>(
                         .class("flex min-w-0 items-center gap-1.5")
                         .children(
                           h.span
-                            .class("truncate text-sm leading-tight font-semibold")
+                            .class("truncate text-sm leading-4.5 font-semibold")
                             .children(Highlight(h, project.name, needle)),
                           pinned ? PinnedIcon(h, "size-3") : null,
                         ),

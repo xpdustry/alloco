@@ -51,6 +51,25 @@
   width: min(24rem, calc(100% - 2 * var(--dock-side)));
   height: var(--dock-height);
 }
+/* The page fades out on its way under the dock, so that no row shows cut off below it. */
+[data-phone-dock]::before {
+  /* Past the edge, which falls between two pixels on some screens. */
+  --under: calc(var(--dock-gap) + var(--safe-bottom) + 0.5rem);
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -1.25rem;
+  bottom: calc(-1 * var(--under));
+  left: 50%;
+  width: 100vw;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    to top,
+    var(--background) var(--under),
+    color-mix(in srgb, var(--background) 80%, transparent) 65%,
+    transparent
+  );
+}
 [data-phone-dock] > button,
 [data-phone-dock] [data-destinations] {
   display: flex;

@@ -229,7 +229,7 @@ export const Dialog = <
                       )
                       .attr("data-slot", "dialog-title")
                       .children(options.title),
-                    dismissible ? CloseButton(h, dialog, "-mr-1", options.closeLabel) : null,
+                    dismissible ? CloseButton(h, dialog, "-mr-2", options.closeLabel) : null,
                   ),
               ),
             dialog

@@ -29,11 +29,11 @@ export const STATE_FILTERS: Readonly<
   all: { label: "All states", none: "", matches: () => true },
   attention: {
     label: "Attention",
-    none: "No servers need attention.",
+    none: "No servers need attention",
     matches: needsAttention,
   },
-  running: { label: "Running", none: "No servers are running.", matches: isRunning },
-  stopped: { label: "Stopped", none: "No servers are stopped.", matches: stoppedOnPurpose },
+  running: { label: "Running", none: "No servers are running", matches: isRunning },
+  stopped: { label: "Stopped", none: "No servers are stopped", matches: stoppedOnPurpose },
 };
 
 export interface Summary {

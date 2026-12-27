@@ -27,20 +27,23 @@ const SORTS = {
 
 const COLUMNS = [
   { id: "Created", label: "Created", sorts: true, className: "w-25 @4xl:w-40" },
-  { id: "Type", label: "Type", className: "w-32 @4xl:w-35 @max-2xl:sr-only" },
+  { id: "Type", label: "Type", className: "w-16 @4xl:w-35 @max-3xl:sr-only" },
   { id: "Volume", label: "Volume", sorts: true },
-  { id: "Destination", label: "Destination", className: "@max-2xl:sr-only @2xl:@max-4xl:px-2" },
+  { id: "Destination", label: "Destination", className: "@max-3xl:sr-only @3xl:@max-4xl:px-2" },
   { id: "Size", label: "Size", sorts: true, end: true, className: "w-23 @4xl:w-26" },
-  { id: "Status", label: "Status", className: "w-24 @4xl:w-26 @max-2xl:sr-only" },
+  { id: "Status", label: "Status", className: "w-24 @4xl:w-26 @max-3xl:sr-only" },
   {
     id: "Actions",
     label: "Actions",
     hidden: true,
-    className: "w-14 pointer-coarse:w-17 @max-2xl:sr-only",
+    className: "w-14 pointer-coarse:w-17 @max-3xl:sr-only",
   },
 ] as const;
 
-const CELL = cn(COLUMN_CELL, "@max-2xl:h-auto @max-2xl:min-w-0 @max-2xl:px-0!");
+/** Holds the first line of a value where it was as the rest unfolds. */
+const UNFOLDS = "@3xl:py-2 @3xl:@max-4xl:py-2.5 @3xl:pointer-coarse:py-0";
+
+const CELL = cn(COLUMN_CELL, "@max-3xl:h-auto! @max-3xl:min-w-0 @max-3xl:px-0!");
 
 const clockOf = (at: DateTime.Utc) =>
   DateTime.formatLocal(at, { locale: "en-GB", hour: "2-digit", minute: "2-digit" });
@@ -53,7 +56,7 @@ const Created = <M>(h: Html.H<M>, { id, createdAt }: Backup, now: DateTime.Utc) 
     key: `created-${id}`,
     props: {
       text: `${formatExact(createdAt)} (${formatRelative(createdAt, now)})`,
-      look: "relative inline-flex cursor-help items-baseline gap-1.5 rounded-sm text-left whitespace-nowrap tabular-nums focus-ring pointer-coarse:pointer-events-none @2xl:@max-4xl:flex-col @2xl:@max-4xl:gap-0",
+      look: "relative inline-flex cursor-help items-baseline gap-1.5 rounded-sm text-left whitespace-nowrap tabular-nums focus-ring pointer-coarse:pointer-events-none @3xl:@max-4xl:flex-col @3xl:@max-4xl:gap-0",
     },
     slots: {
       content: [
@@ -76,7 +79,7 @@ const ManagedMark = <M>(h: Html.H<M>, { id }: Backup) =>
         popover
           .trigger({
             element: PlainButton(h).class(
-              "touch-target relative -mx-1 grid size-6 place-items-center rounded text-warning focus-ring hover:bg-warning/10 @2xl:-my-1 pointer-coarse:size-9",
+              "touch-target relative -mx-1 grid size-6 place-items-center rounded text-warning focus-ring hover:bg-warning/10 @3xl:-my-1 pointer-coarse:size-9",
             ),
             openOnHover: true,
             delay: 300,
@@ -101,17 +104,19 @@ const ManagedMark = <M>(h: Html.H<M>, { id }: Backup) =>
 const Destination = <M>(h: Html.H<M>, { id, destination }: Backup) =>
   destination.kind === "local"
     ? h.span
-        .class(
-          "inline-flex items-center gap-1.5 align-middle whitespace-nowrap text-muted-foreground",
-        )
+        .class("copy-line gap-1.5 align-middle whitespace-nowrap text-muted-foreground")
         .children(Icon(h, "storage", "size-3.5"), "This node")
-    : h.div.class("flex min-w-0 items-center gap-1 @max-2xl:justify-end").children(
-        h.span.class("shrink-0 text-muted-foreground").children("S3"),
-        CopyValue(h, {
-          key: `bucket-${id}`,
-          props: { what: "Bucket name", text: destination.bucket, long: "unfold" },
-        }),
-      );
+    : h.div
+        .class(
+          "flex min-w-0 items-start gap-1 @max-3xl:justify-end @max-3xl:unfold-ends @max-[23rem]:justify-start",
+        )
+        .children(
+          h.span.class("copy-line shrink-0 text-muted-foreground").children("S3"),
+          CopyValue(h, {
+            key: `bucket-${id}`,
+            props: { what: "Bucket name", text: destination.bucket, long: "unfold" },
+          }),
+        );
 
 interface BackupRights {
   readonly restore: (backup: Backup) => Gate;
@@ -178,12 +183,14 @@ const BackupRow = <M>(h: Html.H<M>, backup: Backup, options: TableOptions<M>) =>
   const at = DateTime.toEpochMillis(now);
   const status = statusOf(backup, at);
   const kind = KINDS[backup.kind];
+  const offsite = backup.destination.kind === "s3";
   return h.tr
     .key(backup.id)
     .class(
       cn(
         COLUMN_ROW,
-        "copy-room @max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:items-center @max-2xl:gap-x-2 @max-2xl:gap-y-0.5 @max-2xl:px-4 @max-2xl:py-2 phone:@max-2xl:gap-y-0 phone:@max-2xl:py-1",
+        "copy-room @max-3xl:grid @max-3xl:items-center @max-3xl:gap-x-2 @max-3xl:gap-y-0.5 @max-3xl:px-4 @max-3xl:py-2 phone:@max-3xl:gap-y-0 phone:@max-3xl:py-1",
+        offsite ? "@max-3xl:grid-cols-backup-offsite" : "@max-3xl:grid-cols-backup-local",
         status.variant === "destructive" && "phone:bg-destructive/5",
       ),
     )
@@ -191,15 +198,15 @@ const BackupRow = <M>(h: Html.H<M>, backup: Backup, options: TableOptions<M>) =>
       h.td
         .class(
           CELL,
-          "@2xl:@max-4xl:py-1.5 phone:@max-2xl:flex phone:@max-2xl:min-h-10 phone:@max-2xl:items-center",
+          "@3xl:@max-4xl:py-1.5 phone:@max-3xl:flex phone:@max-3xl:min-h-10 phone:@max-3xl:items-center",
         )
         .children(Created(h, backup, now)),
-      h.td.class(CELL, "py-1 @max-2xl:col-start-1 @max-2xl:row-start-2 @max-2xl:py-0").children(
+      h.td.class(CELL, "py-1 @max-3xl:col-start-1 @max-3xl:row-start-2 @max-3xl:py-0").children(
         h.div
           .class("flex items-center gap-1.5")
           .children(
             Icon(h, kind.icon, "size-3.5 text-muted-foreground"),
-            kind.label,
+            h.span.class("@3xl:@max-4xl:sr-only").children(kind.label),
             backup.includesManagedFiles ? ManagedMark(h, backup) : null,
           ),
         backup.expiresAt !== null && backup.state === "done" && !isExpired(backup, at)
@@ -212,25 +219,34 @@ const BackupRow = <M>(h: Html.H<M>, backup: Backup, options: TableOptions<M>) =>
             )
           : null,
       ),
-      h.td.class(CELL, "@max-2xl:col-start-1 @max-2xl:row-start-3").children(
-        CopyValue(h, {
-          key: `volume-${backup.id}`,
-          props: { what: "Volume name", text: backup.volume.name, long: "unfold" },
-        }),
-        backup.saveUnconfirmed
-          ? h.span.class("mt-0.5 block text-2xs text-warning").children("Save not confirmed")
-          : null,
-      ),
       h.td
         .class(
           CELL,
-          "@max-2xl:col-start-2 @max-2xl:row-start-3 @max-2xl:text-right @2xl:@max-4xl:px-2",
+          UNFOLDS,
+          "@max-3xl:col-start-1 @max-3xl:row-start-3 @max-3xl:self-start",
+          offsite && "@max-[23rem]:col-span-2",
+        )
+        .children(
+          CopyValue(h, {
+            key: `volume-${backup.id}`,
+            props: { what: "Volume name", text: backup.volume.name, long: "unfold" },
+          }),
+          backup.saveUnconfirmed
+            ? h.span.class("mt-0.5 block text-2xs text-warning").children("Save not confirmed")
+            : null,
+        ),
+      h.td
+        .class(
+          CELL,
+          UNFOLDS,
+          "@max-3xl:col-start-2 @max-3xl:row-start-3 @max-3xl:self-start @max-3xl:text-right @3xl:@max-4xl:px-2",
+          offsite && "@max-[23rem]:col-span-2 @max-[23rem]:col-start-1 @max-[23rem]:row-start-4",
         )
         .children(Destination(h, backup)),
       h.td
         .class(
           CELL,
-          "text-right whitespace-nowrap text-muted-foreground @max-2xl:col-start-2 @max-2xl:row-start-2",
+          "text-right whitespace-nowrap text-muted-foreground @max-3xl:col-start-2 @max-3xl:row-start-2",
         )
         .children(
           backup.sizeBytes === null
@@ -240,13 +256,13 @@ const BackupRow = <M>(h: Html.H<M>, backup: Backup, options: TableOptions<M>) =>
       h.td
         .class(
           CELL,
-          "@max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:mr-8 @max-2xl:text-right phone:@max-2xl:mr-9",
+          "@max-3xl:col-start-2 @max-3xl:row-start-1 @max-3xl:mr-8 @max-3xl:text-right phone:@max-3xl:mr-9",
         )
         .children(Badge(h, { variant: status.variant }).children(status.label)),
       h.td
         .class(
           CELL,
-          "text-right @max-2xl:absolute @max-2xl:top-1 @max-2xl:right-4 phone:@max-2xl:top-1.5",
+          "text-right @max-3xl:absolute @max-3xl:top-1 @max-3xl:right-4 phone:@max-3xl:top-1.5",
         )
         .children(
           Menu(h, {
@@ -267,7 +283,7 @@ export const BackupTable = <M>(h: Html.H<M>, options: TableOptions<M>) =>
   SortedTable(h, {
     label: "Backups",
     layout: "columns",
-    className: "table-fixed text-xs @max-2xl:compact-sort",
+    className: "table-fixed text-xs @max-3xl:compact-sort",
     columns: COLUMNS,
     sort: options.sort,
     onSort: options.onSort,

@@ -65,7 +65,12 @@ export const FocusOnClick = Mount.make(
           "click",
           (event) => {
             if (event.target instanceof Node && button.contains(event.target))
-              queueMicrotask(() => room?.querySelector<HTMLElement>(target)?.focus());
+              queueMicrotask(() =>
+                (
+                  room?.querySelector<HTMLElement>(target) ??
+                  document.querySelector<HTMLElement>("[data-page-heading]")
+                )?.focus(),
+              );
           },
           { capture: true, signal: listening.signal },
         );

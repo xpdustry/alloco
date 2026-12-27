@@ -32,6 +32,7 @@ import { Group } from "../ui/Group.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import type { MenuEntry } from "../ui/Menu.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { mountableVolumes } from "../unit-sections/unitMounts.ts";
 import { type Right, RightNote, rightsOf } from "../unit-sections/unitRights.ts";
 import { sectionColumn, UnitSectionRead } from "../unit-sections/UnitSectionRead.ts";
@@ -351,12 +352,6 @@ const AddVolume = (h: H, inProject: boolean, allowed: boolean) =>
     children: [Icon(h, "plus"), inProject ? "New volume" : "Mount volume"],
   });
 
-const NoMatch = (h: H) =>
-  h.p
-    .class("px-4 py-6 text-center text-sm text-muted-foreground")
-    .attr("role", "status")
-    .children("No matching volumes");
-
 interface Mounting {
   readonly unit: Catalog.Unit;
   readonly offered: ReadonlyArray<Runtime.Volume>;
@@ -602,7 +597,11 @@ const VolumesPanelNoDeps = Html.component({
       if (!ready) return null;
       if (count === 0)
         return NoVolumes(h, { orgId, projectId, inUnit: unitId !== null, action: add });
-      if (rows.length === 0) return NoMatch(h);
+      if (rows.length === 0)
+        return NoMatch(h, {
+          title: "No matching volumes",
+          onClear: VolumesMessage.UpdatedSearch({ search: "" }),
+        });
       return VolumeList(
         h,
         unitId === null,
@@ -636,6 +635,7 @@ const VolumesPanelNoDeps = Html.component({
       Group(h, {
         id: h.id("volumes"),
         title: "Volumes",
+        focusable: true,
         icon: "storage",
         count: count === 0 ? undefined : { shown: rows.length, total: count },
         ...(note === null ? {} : { description: note }),

@@ -38,13 +38,13 @@ import { CheckAccess, ListMemberships } from "../api/sharedQueries.ts";
 import { Badge } from "../ui/Badge.ts";
 import { Button, PlainButton } from "../ui/Button.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.ts";
-import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField } from "../ui/FilterField.ts";
 import { FoldContent, Folding } from "../ui/Fold.ts";
 import { SectionBand } from "../ui/FoldSection.ts";
 import { GatedButton } from "../ui/GatedButton.ts";
 import { Icon } from "../ui/Icons.ts";
 import { NameDialog } from "../ui/NameDialog.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { notice } from "../ui/notices.ts";
 import { Problem, problemOf } from "../ui/problem.ts";
 import { RoleGlyph } from "../ui/RoleGlyph.ts";
@@ -370,10 +370,9 @@ const RolesSectionNoDeps = Html.component({
           children: (listed) =>
             found.length === 0
               ? [
-                  EmptyState(h, {
-                    icon: "search",
+                  NoMatch(h, {
                     title: `No role or permission matches “${query.trim()}”`,
-                    className: "py-8",
+                    onClear: Message.UpdatedQuery({ query: "" }),
                   }),
                 ]
               : splitRoles(found, ({ role }) => role.id, catalogOfHome(home)).map(

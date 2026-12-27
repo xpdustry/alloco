@@ -141,7 +141,7 @@ export const PulseStrip = Html.component({
                   h.span
                     .class(
                       cn(
-                        "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap @sm:text-sm desk:@xs:text-sm desk:@md:text-lg",
+                        "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap @xs:text-sm desk:@md:text-lg",
                         key === "network" ? "@5xl:min-w-26" : "@5xl:min-w-12",
                         tone,
                       ),

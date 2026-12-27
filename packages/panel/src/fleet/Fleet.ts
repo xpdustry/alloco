@@ -22,12 +22,14 @@ import { WorkspaceSwitch } from "../shell/WorkspaceSwitch.ts";
 import { StatusDot } from "../ui/Badge.ts";
 import { Button, buttonLook } from "../ui/Button.ts";
 import { ProblemBanner } from "../ui/Callout.ts";
+import { Card } from "../ui/Card.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { FilterField, FocusOnClick } from "../ui/FilterField.ts";
 import { plural } from "../ui/format.ts";
 import { GroupHead } from "../ui/Group.ts";
 import { Icon, Spinner } from "../ui/Icons.ts";
 import { Menu } from "../ui/Menu.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { Page } from "../ui/Page.ts";
 import { iconOf } from "../ui/recipeIcons.ts";
 import { ViewPicker } from "../ui/ViewPicker.ts";
@@ -223,22 +225,19 @@ const NoProjects = (h: H, canCreateProject: boolean) =>
       : [],
   });
 
-const NoMatch = (h: H, { search, state }: FleetModel, phone: boolean) => {
+const NoProjectMatch = (h: H, { search, state }: FleetModel) => {
   const typed = search.trim();
   const byState = state !== "all";
-  const label = phone || (typed !== "" && byState) ? "Clear filters" : "Clear filter";
   const under = byState ? ` under ${STATE_FILTERS[state].label}` : "";
-  return EmptyState(h, {
-    icon: "search",
-    title: typed === "" && byState ? STATE_FILTERS[state].none : "No matching projects or servers",
-    className: "py-8",
-    ...(typed === "" ? {} : { description: `No projects or servers match “${typed}”${under}.` }),
-    action: [
-      Button(h, { onPress: FleetMessage.ClickedClear(), children: [label] }).onMount(
-        FocusOnClick({ target: phone ? "h2" : "input" }),
-      ),
-    ],
-  });
+  return Card(h).children(
+    NoMatch(h, {
+      title:
+        typed === "" && byState ? STATE_FILTERS[state].none : "No matching projects or servers",
+      ...(typed === "" ? {} : { description: `No projects or servers match “${typed}”${under}.` }),
+      clear: typed !== "" && byState ? "Clear filters" : "Clear filter",
+      onClear: FleetMessage.ClickedClear(),
+    }),
+  );
 };
 
 const Toolbar = (h: H, { search, state, layout }: FleetModel, phone: boolean, empty: boolean) => [
@@ -364,7 +363,7 @@ const Projects = (h: H, { model, read, summaries, entries, rights, phone, recipe
             .class("grid place-items-center py-24")
             .children(Spinner(h, "text-muted-foreground"));
     if (empty) return NoProjects(h, rights.canCreateProject);
-    if (entries.length === 0) return NoMatch(h, model, phone);
+    if (entries.length === 0) return NoProjectMatch(h, model);
     if (!phone) return Entries(h, entries, model.layout);
     return PhoneProjects(h, entries, ({ recipeId }) =>
       recipeId === null ? null : (icons.get(recipeId) ?? null),

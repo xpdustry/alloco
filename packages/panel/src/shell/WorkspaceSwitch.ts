@@ -17,6 +17,7 @@ import { Dialog } from "../ui/Dialog.ts";
 import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { OrganisationMark } from "../ui/OrganisationMark.ts";
+import { ScrollFade } from "../ui/ScrollFade.ts";
 import { Asked, ask, ShellDialogs } from "./ShellDialogs.ts";
 
 const WorkspaceSwitchMessage = UiSchema.TaggedEnum({
@@ -27,7 +28,7 @@ const WorkspaceSwitchMessage = UiSchema.TaggedEnum({
 type H = Html.H<typeof WorkspaceSwitchMessage.Type>;
 
 const ROW =
-  "flex min-h-13 w-full items-center gap-3 px-4 py-2 text-left focus-ring-inset active:bg-accent";
+  "flex min-h-11 w-full items-center gap-3 px-4 py-1.5 text-left focus-ring-inset active:bg-accent";
 
 const PlaceRow = <const Mark extends View.Children<typeof WorkspaceSwitchMessage.Type>>(
   h: H,
@@ -147,6 +148,7 @@ export const WorkspaceSwitch = Html.component({
         body: () => [
           h.div
             .class("phone-sheet-bottom min-h-0 flex-1 overflow-y-auto overscroll-contain")
+            .onMount(ScrollFade())
             .children(
               PlaceSection(h, {
                 label: here === undefined ? "Projects" : `Projects in ${here}`,

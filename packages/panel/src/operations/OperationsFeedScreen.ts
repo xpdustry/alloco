@@ -11,6 +11,7 @@ import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.ts";
 import { Fold } from "../ui/Fold.ts";
 import { Icon } from "../ui/Icons.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { Page } from "../ui/Page.ts";
 import { Moment } from "../ui/RelativeTime.ts";
 import { Viewport } from "../ui/Viewport.ts";
@@ -37,6 +38,7 @@ const OperationsFeedMessage = UiSchema.TaggedEnum({
   PickedState: { state: StateChoice },
   PickedPlace: { place: Schema.NullOr(Runtime.Place) },
   ToggledOperation: { id: Ids.OperationId, open: Schema.Boolean },
+  ClickedClear: {},
   ClickedLoadMore: {},
   ClickedRetry: {},
 });
@@ -115,6 +117,7 @@ export const OperationsFeed = Html.component({
     PickedPlace: ($, { place }) => $.evolve({ place }),
     ToggledOperation: ($, { id, open }) =>
       $.evolve({ opened: (opened) => (open ? id : opened === id ? null : opened) }),
+    ClickedClear: ($) => $.evolve({ state: "all", place: null }),
     ClickedLoadMore: ($) => $.loadMore("operations"),
     ClickedRetry: ($) => $.run(RetryReads.make().pipe(Command.asNoop)),
   },
@@ -149,10 +152,13 @@ export const OperationsFeed = Html.component({
         onLoadMore: OperationsFeedMessage.ClickedLoadMore(),
         children: (operations) => [
           operations.length === 0
-            ? EmptyState(h, {
-                icon: "pulse",
-                title: filtered ? "No matching operations" : "No operations yet",
-              })
+            ? filtered
+              ? NoMatch(h, {
+                  title: "No matching operations",
+                  clear: "Clear filters",
+                  onClear: OperationsFeedMessage.ClickedClear(),
+                })
+              : EmptyState(h, { icon: "pulse", title: "No operations yet" })
             : h.ul
                 .attr("aria-label", "Operations")
                 .children(

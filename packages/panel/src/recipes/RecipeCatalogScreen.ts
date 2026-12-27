@@ -21,6 +21,7 @@ import { Icon } from "../ui/Icons.ts";
 import { Link } from "../ui/Link.ts";
 import { ListCount } from "../ui/ListCount.ts";
 import { Menu } from "../ui/Menu.ts";
+import { NoMatch } from "../ui/NoMatch.ts";
 import { Page } from "../ui/Page.ts";
 import { RecipeTile } from "../ui/recipeIcons.ts";
 import { Moment } from "../ui/RelativeTime.ts";
@@ -73,24 +74,23 @@ const RecipeRow = (
         .class("flex min-w-0 items-center gap-2 @xs:gap-3")
         .children(
           RecipeTile(h, recipe, facts?.icon ?? null),
-          h.div
-            .class("min-w-0")
-            .children(
-              Link(h, paths.recipe(recipe.id))
-                .class(
-                  "block truncate text-sm font-semibold outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset @max-xl:line-clamp-2 @max-xl:wrap-anywhere @max-xl:whitespace-normal desk:font-medium",
-                )
-                .children(recipe.name),
-              h.div
-                .class("hidden gap-2 text-xs text-muted-foreground @4xl:flex")
-                .children(
-                  h.span(`Revision ${latestRevision.number}`),
-                  Moment(h, { key: "time", props: { at: latestRevision.createdAt } }),
-                ),
-              h.span
-                .class("hidden truncate text-xs text-muted-foreground @xl:@max-4xl:block")
-                .children(description),
-            ),
+          h.div.class("min-w-0").children(
+            Link(h, paths.recipe(recipe.id))
+              .class(
+                "block truncate text-sm font-semibold outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset @max-xl:line-clamp-2 @max-xl:wrap-anywhere @max-xl:whitespace-normal desk:font-medium",
+              )
+              .children(recipe.name),
+            h.div
+              .class("text-xs text-muted-foreground @max-4xl:hidden!")
+              .attr("data-facts", "")
+              .children(
+                h.span(`Revision ${latestRevision.number}`),
+                Moment(h, { key: "time", props: { at: latestRevision.createdAt } }),
+              ),
+            h.span
+              .class("hidden truncate text-xs text-muted-foreground @xl:@max-4xl:block")
+              .children(description),
+          ),
         ),
       h.span
         .key("description")
@@ -103,8 +103,10 @@ const RecipeRow = (
         : RecipeResources(
             h,
             facts,
-            "col-span-2 row-start-3 gap-x-4 @xl:@max-4xl:row-start-2 @xl:@max-4xl:pl-12 @4xl:gap-x-5 phone:justify-between",
-          ).key("resources"),
+            "col-span-2 row-start-3 grid w-66 grid-cols-3 phone:w-full @xl:@max-4xl:row-start-2 @xl:@max-4xl:ml-12",
+          )
+            .key("resources")
+            .attr("data-columns", ""),
       h.div
         .key("actions")
         .class(
@@ -276,15 +278,10 @@ export const RecipeCatalogScreen = Html.component({
         ],
         children: [
           shown.length === 0
-            ? EmptyState(h, {
-                icon: "search",
+            ? NoMatch(h, {
                 title: "No matching recipes",
-                action: [
-                  Button(h, {
-                    onPress: RecipeCatalogMessage.ClearedFilters(),
-                    children: ["Clear filters"],
-                  }),
-                ],
+                clear: "Clear filters",
+                onClear: RecipeCatalogMessage.ClearedFilters(),
               })
             : h.ul
                 .key("recipes")
