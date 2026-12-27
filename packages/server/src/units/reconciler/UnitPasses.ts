@@ -17,6 +17,7 @@ import type { ReadinessChecks } from "./ReadinessChecks.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
 import { now, type LockedUnit, type ReconcilerState } from "./ReconcilerState.ts";
 import type { UnitStarts } from "./StartAdmission.ts";
+import { afterPass } from "./StartSlot.ts";
 import * as Supervision from "./Supervision.ts";
 
 /** A pass that failed (engine or store error) retries after 1 s, doubling up to 30 s. */
@@ -39,27 +40,6 @@ const entersWait = (read: ReconcileRows.Read, plan: Decisions.Plan, memory: Supe
   Decisions.awaitsStart(plan) &&
   !memory.admitted &&
   !BudgetUsage.holdsBudget(read.rows.state);
-
-/**
- * The unit's place in the start queue after a pass. The queue changed it meanwhile if it granted
- * the unit a slot, which is then the unit's with the deadline it came with, or took an overdue
- * one back, which the pass must not hand out again.
- */
-const slotOf = (
-  seen: Supervision.Memory,
-  planned: Supervision.Memory,
-  now: Supervision.Memory,
-): Pick<Supervision.Memory, "slot" | "readyWithinMs" | "readyBy"> => {
-  if (planned.slot === "queued" && now.slot === "held") {
-    return { slot: "held", readyWithinMs: null, readyBy: now.readyBy };
-  }
-  const takenBack = seen.slot === "held" && now.slot === "none" && planned.slot === "held";
-  return {
-    slot: takenBack ? "none" : planned.slot,
-    readyWithinMs: planned.readyWithinMs,
-    readyBy: planned.readyBy,
-  };
-};
 
 interface UnitPassesDependencies {
   readonly tell: ReconcilerState["tell"];
@@ -262,7 +242,10 @@ export const makeUnitPasses = Effect.fnUntraced(function* ({
       // Only after the record commits: if it was refused, the next pass judges the same evidence
       // again.
       const planned = admits ? { ...plan.memory, admitted: true } : plan.memory;
-      memories.set(unitId, { ...planned, ...slotOf(memory, planned, memoryOf(unitId)) });
+      memories.set(unitId, {
+        ...planned,
+        slot: afterPass(memory.slot, planned.slot, memoryOf(unitId).slot),
+      });
       if (plan.state !== null || plan.close !== null || plan.ready || plan.readyLate) {
         yield* wakeWaiting;
       }

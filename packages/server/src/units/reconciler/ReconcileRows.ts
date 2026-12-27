@@ -27,7 +27,6 @@ import * as StartSettings from "../StartSettings.ts";
 import { RunEndUnread } from "../UnitErrors.ts";
 import { ENDED_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
-import type * as Supervision from "./Supervision.ts";
 
 export interface UnitFacts {
   readonly unitId: Ids.UnitId;
@@ -250,7 +249,8 @@ const unready = (unitId: Ids.UnitId) =>
   );
 
 /** What the reconciler remembers of a unit's start, as a pass over a unit that starts after it sees it. */
-export type StartOf = (unitId: Ids.UnitId) => Pick<Supervision.Memory, "readyBy"> & {
+export type StartOf = (unitId: Ids.UnitId) => {
+  readonly readyBy: number | null;
   /** Since when an operation holds it paused: its deadline has not moved past that yet. */
   readonly pausedSince: number | null;
 };

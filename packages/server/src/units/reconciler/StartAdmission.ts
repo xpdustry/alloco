@@ -29,6 +29,7 @@ import { DISK_LIMIT_CAUSE, NOT_ENOUGH_BUDGET } from "./Causes.ts";
 import type { BudgetAdmission } from "./PowerIntents.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
 import { now, SYSTEM, type LockedUnit, type ReconcilerState } from "./ReconcilerState.ts";
+import { released } from "./StartSlot.ts";
 import * as StartUnit from "./StartUnit.ts";
 import * as Supervision from "./Supervision.ts";
 
@@ -218,7 +219,7 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
     const runId = reserved ?? (yield* Ids.make("run"));
     const clock = yield* now;
     const ready = (yield* readDb.read(ReconcileRows.readinessOf(unitId))).type === "running";
-    const readyBy = memoryOf(unitId).readyBy ?? clock.mono + timeoutMs;
+    const readyBy = memoryOf(unitId).slot.readyBy ?? clock.mono + timeoutMs;
     yield* recordFor(
       unitId,
       Effect.gen(function* () {
@@ -265,7 +266,10 @@ export const makeUnitStarts = Effect.fnUntraced(function* ({
       launched.engineStartedAt,
       clock.mono,
     );
-    memories.set(unitId, ready ? { ...started, slot: "none" } : started);
+    memories.set(
+      unitId,
+      ready ? { ...started, slot: released(started.slot, clock.mono) } : started,
+    );
     yield* wakeWaiting;
     if (request.reuse || request.applies === true) {
       yield* tell({ _tag: "restarted", unitId, outcome: "started" });

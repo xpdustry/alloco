@@ -17,6 +17,7 @@ import {
   RECOVERING_CAUSE,
   WAITING_CAUSE,
 } from "./Causes.ts";
+import { free, released, StartSlot } from "./StartSlot.ts";
 import * as Supervision from "./Supervision.ts";
 
 /** Why a run ended. Only `crash` and `after OOM` count toward a halt. */
@@ -418,7 +419,12 @@ const readying = (
 ): Partial<Plan> => {
   const lasting = thriving(pass, seen);
   const memory = lasting.memory;
-  const settled = { ...memory, slot: "none", probedAt: null, probeSeq: null } as const;
+  const settled = {
+    ...memory,
+    slot: released(memory.slot, pass.now.mono),
+    probedAt: null,
+    probeSeq: null,
+  } as const;
   if (run.readyAt !== null) {
     return { memory: settled, healthy: lasting.healthy, wakeAt: lasting.at };
   }
@@ -434,7 +440,7 @@ const readying = (
   if (answer?.ok === true) {
     return { ready: true, probe, memory: settled, healthy: lasting.healthy, wakeAt: lasting.at };
   }
-  const readyBy = memory.readyBy ?? recoveredReadyBy(pass, run);
+  const readyBy = memory.slot.readyBy ?? recoveredReadyBy(pass, run);
   const late = mono >= readyBy;
   const every = late ? Math.max(readiness.intervalMs, LATE_PROBE_MS) : readiness.intervalMs;
   const due = memory.probedAt === null || mono - memory.probedAt >= every;
@@ -447,8 +453,7 @@ const readying = (
     wakeAt: earliest(probedAt + every, late ? null : readyBy, lasting.at),
     memory: {
       ...memory,
-      readyBy,
-      slot: !late && memory.slot === "held" ? "held" : "none",
+      slot: !late && memory.slot._tag === "held" ? memory.slot : free(readyBy),
       readyLate: late,
       probedAt,
     },
@@ -512,7 +517,7 @@ const adopt = (pass: Pass, row: Row, running: ObservedContainer): Plan => {
     state: changed(pass.rows, "running", null),
     // A container found running takes no start slot; an unready one is checked by the next pass.
     wakeAt: ready ? null : pass.now.mono,
-    memory: { ...Supervision.idle(memory), readyBy: ready ? null : pass.now.mono + timeoutMs },
+    memory: { ...Supervision.idle(memory), slot: free(ready ? null : pass.now.mono + timeoutMs) },
   });
 };
 
@@ -659,8 +664,11 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
       memory: {
         ...memory,
         waitingSince: waitOf(pass).since,
-        slot: "queued",
-        readyWithinMs: startWaitMs(pass),
+        slot: StartSlot.transition(memory.slot, {
+          _tag: "Queue",
+          at: pass.now.mono,
+          withinMs: startWaitMs(pass),
+        }),
       },
     });
   },
@@ -718,14 +726,10 @@ const settled = (decided: Plan, rows: Rows): Plan => {
   if (STARTED.has(decided.row)) return decided;
   const waits = awaitsStart(decided);
   const idle = Supervision.idle(decided.memory);
-  const queued = decided.row === "queued";
-  const slot: Supervision.Memory["slot"] = queued ? "queued" : "none";
-  const readyWithinMs = queued ? decided.memory.readyWithinMs : null;
+  const slot = decided.row === "queued" ? decided.memory.slot : idle.slot;
   const admitted = waits && (idle.admitted || isAdmitted(rows.state));
-  const memory: Supervision.Memory =
-    idle.slot === slot && idle.readyWithinMs === readyWithinMs && idle.admitted === admitted
-      ? idle
-      : { ...idle, slot, readyWithinMs, admitted };
+  const memory =
+    idle.slot === slot && idle.admitted === admitted ? idle : { ...idle, slot, admitted };
   return memory === decided.memory ? decided : { ...decided, memory };
 };
 

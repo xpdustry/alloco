@@ -7,6 +7,8 @@
  */
 import * as Arr from "effect/Array";
 
+import { free, StartSlot, type Slot } from "./StartSlot.ts";
+
 export const POLICY = {
   crashWindowMs: 10 * 60_000,
   haltAfter: 3,
@@ -50,20 +52,7 @@ export interface Memory {
    * already: the start is not admitted again, and a budget lowered meanwhile does not evict it.
    */
   readonly admitted: boolean;
-  /**
-   * The unit's place in the node's queue of automatic starts: `queued` waits for a slot, `held`
-   * has one, from its grant until its run is ready or `readyBy` at the latest.
-   */
-  readonly slot: "none" | "queued" | "held";
-  /** While `queued`: how long the start's run may take to become ready once it has its slot. */
-  readonly readyWithinMs: number | null;
-  /**
-   * When the current start's readiness wait runs out. Set once, as the start gets its turn: with
-   * its slot for an automatic start, as it begins for one somebody asked for, as it is found for a
-   * container adopted running. The run row keeps it for a later process. `null` with no start
-   * under way.
-   */
-  readonly readyBy: number | null;
+  readonly slot: Slot;
   /** The readiness wait ran out, and History was told. */
   readonly readyLate: boolean;
   /** When the run's readiness was last probed. */
@@ -85,9 +74,7 @@ export const EMPTY: Memory = {
   startAnyway: null,
   manual: false,
   admitted: false,
-  slot: "none",
-  readyWithinMs: null,
-  readyBy: null,
+  slot: free(),
   readyLate: false,
   probedAt: null,
   probeSeq: null,
@@ -96,9 +83,8 @@ export const EMPTY: Memory = {
 
 /** Drops what belongs to a start or a run, for a unit that has neither. */
 export const idle = (memory: Memory): Memory =>
-  memory.slot === "none" &&
-  memory.readyWithinMs === null &&
-  memory.readyBy === null &&
+  memory.slot._tag === "none" &&
+  memory.slot.readyBy === null &&
   !memory.readyLate &&
   memory.probedAt === null &&
   memory.probeSeq === null &&
@@ -106,9 +92,7 @@ export const idle = (memory: Memory): Memory =>
     ? memory
     : {
         ...memory,
-        slot: "none",
-        readyWithinMs: null,
-        readyBy: null,
+        slot: free(),
         readyLate: false,
         probedAt: null,
         probeSeq: null,
@@ -117,41 +101,32 @@ export const idle = (memory: Memory): Memory =>
 
 /** The unit has one of the node's start slots at `now`: never past its readiness deadline. */
 export const holdsSlot = (memory: Memory, now: number) =>
-  memory.slot === "held" && memory.readyBy !== null && memory.readyBy > now;
+  memory.slot._tag === "held" && memory.slot.readyBy > now;
 
 /** The node grants a queued start one of its slots: the start's readiness wait runs from here. */
 export const granted = (memory: Memory, now: number): Memory => ({
   ...memory,
-  slot: "held",
-  readyWithinMs: null,
-  readyBy: now + (memory.readyWithinMs ?? 0),
+  slot: StartSlot.transition(memory.slot, { _tag: "Grant", at: now }),
 });
 
 /**
  * A start gets its turn at `now`. One that holds a slot keeps it, and the deadline its grant set;
  * any other may take `withinMs` from here to become ready.
  */
-export const slotted = (memory: Memory, now: number, withinMs: number): Memory =>
-  holdsSlot(memory, now)
-    ? { ...idle(memory), slot: "held", readyBy: memory.readyBy }
-    : { ...idle(memory), readyBy: now + withinMs };
+export const slotted = (memory: Memory, now: number, withinMs: number): Memory => ({
+  ...idle(memory),
+  slot: StartSlot.transition(memory.slot, { _tag: "Start", at: now, withinMs }),
+});
 
 /** An unready run was paused for `pausedMs`: it gets that time back. */
-export const extended = (memory: Memory, pausedMs: number): Memory =>
-  memory.readyBy === null ? memory : { ...memory, readyBy: memory.readyBy + pausedMs };
+export const extended = (memory: Memory, pausedMs: number): Memory => {
+  const { slot } = memory;
+  return slot.readyBy === null
+    ? memory
+    : { ...memory, slot: { ...slot, readyBy: slot.readyBy + pausedMs } };
+};
 
-/** The run ended: drops what belonged to it. */
-export const judged = (memory: Memory): Memory => ({
-  ...memory,
-  runSeen: null,
-  slot: "none",
-  readyWithinMs: null,
-  readyBy: null,
-  readyLate: false,
-  probedAt: null,
-  probeSeq: null,
-  healthy: false,
-});
+export const judged = (memory: Memory): Memory => ({ ...idle(memory), runSeen: null });
 
 const isRun = (seen: RunSeen | null, containerId: string, startedAt: bigint) =>
   seen !== null && seen.containerId === containerId && seen.startedAt === startedAt;
@@ -181,8 +156,7 @@ export const admitted = (memory: Memory): Memory => ({
   crashes: [],
   streak: 0,
   manual: true,
-  slot: "none",
-  readyWithinMs: null,
+  slot: free(memory.slot.readyBy),
 });
 
 export interface Crash {

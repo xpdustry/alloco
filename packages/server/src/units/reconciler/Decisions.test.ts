@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { HALTED_CAUSE, QUEUED_CAUSE, WAITING_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
+import { afterPass, free, released } from "./StartSlot.ts";
 import * as Supervision from "./Supervision.ts";
 
 const UNIT = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzz");
@@ -37,10 +38,10 @@ const DATABASE = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzd");
 const CACHE = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzc");
 /** A start somebody asked for, and an automatic one the node gave a start slot. */
 const ASKED: Supervision.Memory = { ...Supervision.EMPTY, manual: true };
+const QUEUED = { _tag: "queued", withinMs: READY_WAIT_MS, readyBy: null } as const;
 const GRANTED: Supervision.Memory = {
   ...Supervision.EMPTY,
-  slot: "held",
-  readyBy: NOW.mono + READY_WAIT_MS,
+  slot: { _tag: "held", readyBy: NOW.mono + READY_WAIT_MS },
 };
 const at = (mono: number): Decisions.Now => ({ wall: NOW.wall, mono });
 
@@ -255,7 +256,11 @@ describe("units/reconciler/Decisions table", () => {
     assert.strictEqual(first.row, "waitingOnDependencies");
     assert.deepStrictEqual(first.state, { state: "waiting", cause: WAITING_CAUSE });
     assert.strictEqual(first.wakeAt, NOW.mono + READY_WAIT_MS);
-    assert.strictEqual(first.memory.slot, "none", "a unit waiting on others holds no start slot");
+    assert.strictEqual(
+      first.memory.slot._tag,
+      "none",
+      "a unit waiting on others holds no start slot",
+    );
     const later = decide(waiting, null, first.memory, READY, at(NOW.mono + READY_WAIT_MS));
     assert.strictEqual(later.row, "start");
     assert.deepStrictEqual(later.waitedOutFor, [DATABASE], "and says whom it gave up on");
@@ -286,7 +291,7 @@ describe("units/reconciler/Decisions table", () => {
     );
     assert.deepStrictEqual(fresh.action, { _tag: "start", reuse: false, applies: false });
     assert.strictEqual(
-      fresh.memory.readyBy,
+      fresh.memory.slot.readyBy,
       NOW.mono + READY_WAIT_MS,
       "its readiness wait is timed from here",
     );
@@ -302,7 +307,7 @@ describe("units/reconciler/Decisions table", () => {
       { ...GRANTED, streak: 1, due: NOW.mono },
     );
     assert.deepStrictEqual(crashed.action, { _tag: "start", reuse: true, applies: false });
-    assert.strictEqual(crashed.memory.slot, "held", "its slot is kept until the run is ready");
+    assert.strictEqual(crashed.memory.slot._tag, "held", "its slot is kept until the run is ready");
     assert.isNull(crashed.state, "a crash restart keeps saying why");
   });
 
@@ -348,10 +353,10 @@ describe("units/reconciler/Decisions table", () => {
     });
     const queued = decide(edited, null);
     assert.strictEqual(queued.row, "queued");
-    assert.strictEqual(queued.memory.readyWithinMs, LONGER);
+    assert.deepStrictEqual(queued.memory.slot, { ...QUEUED, withinMs: LONGER });
     const asked = decide(edited, null, ASKED);
     assert.strictEqual(asked.action?._tag, "start");
-    assert.strictEqual(asked.memory.readyBy, NOW.mono + LONGER);
+    assert.strictEqual(asked.memory.slot.readyBy, NOW.mono + LONGER);
 
     const crashed = {
       ...edited,
@@ -362,11 +367,11 @@ describe("units/reconciler/Decisions table", () => {
     const memory = { ...ASKED, streak: 1, due: NOW.mono };
     const fresh = decide(crashed, exited(1), memory);
     assert.deepStrictEqual(fresh.action, { _tag: "start", reuse: false, applies: true });
-    assert.strictEqual(fresh.memory.readyBy, NOW.mono + LONGER);
+    assert.strictEqual(fresh.memory.slot.readyBy, NOW.mono + LONGER);
     const reused = decide({ ...crashed, configPending: false }, exited(1), memory);
     assert.deepStrictEqual(reused.action, { _tag: "start", reuse: true, applies: false });
     assert.strictEqual(
-      reused.memory.readyBy,
+      reused.memory.slot.readyBy,
       NOW.mono + READY_WAIT_MS,
       "the container as it was keeps the wait it was made with",
     );
@@ -381,9 +386,9 @@ describe("units/reconciler/Decisions start queue", () => {
     assert.strictEqual(plan.row, "queued");
     assert.deepStrictEqual(plan.state, { state: "waiting", cause: QUEUED_CAUSE });
     assert.deepStrictEqual(plan.action, { _tag: "none" });
-    assert.strictEqual(plan.memory.slot, "queued");
-    assert.strictEqual(plan.memory.readyWithinMs, READY_WAIT_MS, "what its grant will give it");
-    assert.isNull(plan.memory.readyBy, "no clock runs while it is queued");
+    assert.strictEqual(plan.memory.slot._tag, "queued");
+    assert.deepStrictEqual(plan.memory.slot, QUEUED, "what its grant will give it");
+    assert.isNull(plan.memory.slot.readyBy, "no clock runs while it is queued");
     assert.isNull(plan.wakeAt, "the grant wakes it");
     const again = decide({ ...stopped, state: "waiting", cause: QUEUED_CAUSE }, null, plan.memory);
     assert.isTrue(Decisions.isQuiet(again), "queued passes write nothing");
@@ -393,26 +398,26 @@ describe("units/reconciler/Decisions start queue", () => {
     const granted = Supervision.granted(decide(stopped, null).memory, NOW.mono - 1000);
     const plan = decide(stopped, null, granted);
     assert.strictEqual(plan.row, "start");
-    assert.strictEqual(plan.memory.slot, "held");
+    assert.strictEqual(plan.memory.slot._tag, "held");
     assert.strictEqual(
-      plan.memory.readyBy,
+      plan.memory.slot.readyBy,
       NOW.mono - 1000 + READY_WAIT_MS,
       "its deadline is the one its grant set, not moved by the pass that starts it",
     );
   });
 
   it("queued: a slot past its deadline is no longer the unit's, which queues again", () => {
-    const overdue = { ...GRANTED, readyBy: NOW.mono };
+    const overdue = { ...GRANTED, slot: { _tag: "held" as const, readyBy: NOW.mono } };
     const plan = decide({ ...stopped, state: "waiting", cause: QUEUED_CAUSE }, null, overdue);
     assert.strictEqual(plan.row, "queued");
-    assert.strictEqual(plan.memory.slot, "queued");
-    assert.isNull(plan.memory.readyBy);
+    assert.strictEqual(plan.memory.slot._tag, "queued");
+    assert.isNull(plan.memory.slot.readyBy);
   });
 
   it("queued: a start somebody asked for jumps the queue and holds no slot", () => {
-    const plan = decide(stopped, null, { ...ASKED, slot: "queued" });
+    const plan = decide(stopped, null, { ...ASKED, slot: QUEUED });
     assert.strictEqual(plan.row, "start");
-    assert.strictEqual(plan.memory.slot, "none");
+    assert.strictEqual(plan.memory.slot._tag, "none");
   });
 
   it("queued: a start asked of a unit that runs is used up, so its crash restart queues", () => {
@@ -442,7 +447,7 @@ describe("units/reconciler/Decisions start queue", () => {
   });
 
   it("queued: start anyway jumps the queue too", () => {
-    const asked = { ...Supervision.EMPTY, slot: "queued" as const, startAnyway: "person:alice" };
+    const asked = { ...Supervision.EMPTY, slot: QUEUED, startAnyway: "person:alice" };
     const plan = decide({ ...stopped, state: "waiting", cause: QUEUED_CAUSE }, null, asked);
     assert.strictEqual(plan.row, "start");
     assert.isFalse(plan.startAnyway, "it waited for a slot, not for a dependency");
@@ -452,22 +457,32 @@ describe("units/reconciler/Decisions start queue", () => {
     const blocked = { ...stopped, blockers: [{ _tag: "queued" as const, unitId: DATABASE }] };
     const plan = decide(blocked, null, GRANTED);
     assert.strictEqual(plan.row, "waitingOnDependencies");
-    assert.strictEqual(plan.memory.slot, "none");
+    assert.strictEqual(plan.memory.slot._tag, "none");
     assert.isNull(plan.wakeAt, "a queued dependency runs no clock");
   });
 
+  it("a pass committing after a grant or expiry leaves the queue's change in place", () => {
+    const held = Supervision.granted({ ...Supervision.EMPTY, slot: QUEUED }, NOW.mono).slot;
+    assert.deepStrictEqual(afterPass(QUEUED, QUEUED, held), held);
+    const expired = released(held, NOW.mono + READY_WAIT_MS);
+    assert.deepStrictEqual(afterPass(held, held, expired), free(NOW.mono + READY_WAIT_MS));
+    assert.deepStrictEqual(
+      afterPass(QUEUED, free(), held),
+      free(),
+      "a stop cancels a concurrent grant",
+    );
+  });
+
   it("a stop takes the unit out of the queue and frees its slot", () => {
-    for (const slot of ["queued", "held"] as const) {
+    for (const slot of [QUEUED, GRANTED.slot]) {
       const plan = decide(rows({ openRun: null, wanted: "stopped", state: "stopped" }), null, {
         ...Supervision.EMPTY,
         slot,
-        readyWithinMs: slot === "queued" ? READY_WAIT_MS : null,
-        readyBy: slot === "held" ? NOW.mono + READY_WAIT_MS : null,
       });
       assert.strictEqual(plan.row, "stopped");
-      assert.strictEqual(plan.memory.slot, "none");
-      assert.isNull(plan.memory.readyWithinMs);
-      assert.isNull(plan.memory.readyBy);
+      assert.strictEqual(plan.memory.slot._tag, "none");
+
+      assert.isNull(plan.memory.slot.readyBy);
     }
   });
 
@@ -501,17 +516,17 @@ describe("units/reconciler/Decisions start queue", () => {
   it("adopt: a container found running takes no slot", () => {
     const plan = decide(rows({ openRun: null, state: "starting" }), runningSeen(), {
       ...Supervision.EMPTY,
-      slot: "queued",
+      slot: QUEUED,
     });
     assert.strictEqual(plan.row, "adopt");
-    assert.strictEqual(plan.memory.slot, "none");
+    assert.strictEqual(plan.memory.slot._tag, "none");
   });
 
   it("a crash gives the slot back before the restart queues", () => {
     const crashed = decide(rows(), exited(1), GRANTED);
     assert.strictEqual(crashed.row, "backingOff");
-    assert.strictEqual(crashed.memory.slot, "none");
-    assert.isNull(crashed.memory.readyBy);
+    assert.strictEqual(crashed.memory.slot._tag, "none");
+    assert.isNull(crashed.memory.slot.readyBy);
   });
 });
 
@@ -607,7 +622,7 @@ describe("units/reconciler/Decisions readiness", () => {
   it("running: a recorded run without a readiness check is ready as it is seen", () => {
     const plan = decide(rows({ openRun: unready }), runningSeen(), started);
     assert.isTrue(plan.ready);
-    assert.strictEqual(plan.memory.slot, "none", "and its start slot is free");
+    assert.strictEqual(plan.memory.slot._tag, "none", "and its start slot is free");
     assert.isFalse(Decisions.isQuiet(plan), "the pass records it");
   });
 
@@ -615,7 +630,7 @@ describe("units/reconciler/Decisions readiness", () => {
     const first = decide(probed, runningSeen(), started);
     assert.deepStrictEqual(first.action, { _tag: "probe" });
     assert.isFalse(first.ready);
-    assert.strictEqual(first.memory.slot, "held");
+    assert.strictEqual(first.memory.slot._tag, "held");
     assert.strictEqual(first.wakeAt, NOW.mono + 2000);
     assert.isTrue(Decisions.isQuiet(first), "a probing pass writes nothing itself");
     const early = decide(probed, runningSeen(), first.memory, READY, at(NOW.mono + 500));
@@ -629,11 +644,11 @@ describe("units/reconciler/Decisions readiness", () => {
     const deadline = NOW.mono + READY_WAIT_MS;
     const before = decide(probed, runningSeen(), started, READY, at(deadline - 1));
     assert.isFalse(before.readyLate);
-    assert.strictEqual(before.memory.slot, "held");
+    assert.strictEqual(before.memory.slot._tag, "held");
     assert.strictEqual(before.wakeAt, deadline - 1 + 2000 > deadline ? deadline : null);
     const late = decide(probed, runningSeen(), before.memory, READY, at(deadline));
     assert.isTrue(late.readyLate);
-    assert.strictEqual(late.memory.slot, "none");
+    assert.strictEqual(late.memory.slot._tag, "none");
     assert.isFalse(Decisions.isQuiet(late), "History is told");
     const after = decide(probed, runningSeen(), late.memory, READY, at(deadline + 30_000));
     assert.isFalse(after.readyLate, "once");
@@ -645,7 +660,7 @@ describe("units/reconciler/Decisions readiness", () => {
     const plan = decide(rows({ readiness: PROBED }), runningSeen(), started);
     assert.deepStrictEqual(plan.action, { _tag: "none" });
     assert.isFalse(plan.ready);
-    assert.strictEqual(plan.memory.slot, "none");
+    assert.strictEqual(plan.memory.slot._tag, "none");
   });
 
   it("docker: ready once the image's HEALTHCHECK reports healthy", () => {
@@ -669,7 +684,7 @@ describe("units/reconciler/Decisions readiness", () => {
     assert.isTrue(Decisions.isQuiet(same));
     const healthy = decide(checked, runningSeen({ health: "healthy" }), starting.memory);
     assert.isTrue(healthy.ready);
-    assert.strictEqual(healthy.memory.slot, "none");
+    assert.strictEqual(healthy.memory.slot._tag, "none");
   });
 
   it("docker: an image without a HEALTHCHECK never becomes ready, and says why", () => {
@@ -685,16 +700,16 @@ describe("units/reconciler/Decisions readiness", () => {
     );
     assert.strictEqual(adopted.adopt?.ready, false);
     assert.strictEqual(adopted.wakeAt, NOW.mono, "the next pass checks it");
-    assert.strictEqual(adopted.memory.readyBy, NOW.mono + READY_WAIT_MS);
+    assert.strictEqual(adopted.memory.slot.readyBy, NOW.mono + READY_WAIT_MS);
     assert.strictEqual(adopted.adopt?.readyBy, NOW.wall + READY_WAIT_MS, "kept on its run row");
-    assert.strictEqual(adopted.memory.slot, "none");
+    assert.strictEqual(adopted.memory.slot._tag, "none");
   });
 
   it("probe: the deadline a start was given does not move when its wait is changed", () => {
     const longer = { ...probed, readiness: { ...PROBED, timeoutMs: 10 * READY_WAIT_MS } };
     const late = decide(longer, runningSeen(), started, READY, at(NOW.mono + READY_WAIT_MS));
     assert.isTrue(late.readyLate);
-    assert.strictEqual(late.memory.slot, "none");
+    assert.strictEqual(late.memory.slot._tag, "none");
   });
 
   it("probe: a run this process has no memory of keeps the deadline its row recorded", () => {
@@ -704,7 +719,7 @@ describe("units/reconciler/Decisions readiness", () => {
       readiness: PROBED,
     });
     const first = decide(recorded, runningSeen(), Supervision.EMPTY);
-    assert.strictEqual(first.memory.readyBy, NOW.mono + left, "on this process's clock");
+    assert.strictEqual(first.memory.slot.readyBy, NOW.mono + left, "on this process's clock");
     assert.isFalse(first.readyLate);
     const late = decide(recorded, runningSeen(), first.memory, READY, {
       wall: NOW.wall + left,
@@ -715,7 +730,7 @@ describe("units/reconciler/Decisions readiness", () => {
 
   it("a restart resets readiness: the new run is judged from its own start", () => {
     const crashed = decide(probed, exited(1), { ...started, probedAt: 5 });
-    assert.isNull(crashed.memory.readyBy);
+    assert.isNull(crashed.memory.slot.readyBy);
     assert.isNull(crashed.memory.probedAt);
     assert.isFalse(crashed.memory.readyLate);
   });
@@ -795,12 +810,15 @@ describe("units/reconciler/Supervision", () => {
   });
 
   it("gives back the slot of an automatic start that a person's start takes over", () => {
-    const deadline = { readyBy: 9000, readyWithinMs: null };
-    for (const slot of ["queued", "held"] as const) {
-      const admitted = Supervision.admitted({ ...Supervision.EMPTY, slot, ...deadline });
-      assert.strictEqual(admitted.slot, "none");
+    for (const slot of [QUEUED, GRANTED.slot]) {
+      const admitted = Supervision.admitted({ ...Supervision.EMPTY, slot });
+      assert.strictEqual(admitted.slot._tag, "none");
       assert.isFalse(Supervision.holdsSlot(admitted, 0));
-      assert.strictEqual(admitted.readyBy, 9000, "a run already up keeps its deadline");
+      assert.strictEqual(
+        admitted.slot.readyBy,
+        slot.readyBy,
+        "a run already up keeps its deadline",
+      );
     }
   });
 
